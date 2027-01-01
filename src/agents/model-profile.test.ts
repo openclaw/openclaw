@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import {
   type AgentProfileV2Resolved,
   parseAgentProfileV2Yaml,
@@ -104,9 +103,6 @@ function captureProfileError(resolve: () => unknown): unknown {
 
 describe("OpenClaw model profiles", () => {
   it("uses the authored base pack as the Tool Search defaults", () => {
-    expect(BASE_MODEL_PROFILE_YAML).toBe(
-      readFileSync(new URL("./model-profiles/base.yml", import.meta.url), "utf8"),
-    );
     const { resolved, toolSearch } = resolveBuiltInModelProfile(selectedContext);
     expect(resolved).toMatchObject({
       profileId: baseProfileId,

@@ -5,15 +5,10 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import type {
   AgentHarnessAttemptParamsV2,
-  AgentMessage,
   AnyAgentTool,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { NativeSessionBindingAuthority } from "openclaw/plugin-sdk/agent-harness-session-runtime";
-import {
-  appendSessionTranscriptMessageByIdentityStrict,
-  publishSessionTranscriptUpdateByIdentity,
-  withSessionTranscriptWrite,
-} from "openclaw/plugin-sdk/session-transcript-runtime";
+import type { SessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AgentsApiFunctionCall, AgentsApiItem } from "./agentsapi-client.js";
 import {
@@ -22,7 +17,6 @@ import {
   agentsApiNativeToolOutcome,
   agentsApiNativeToolOutput,
 } from "./agentsapi-native-items.js";
-import { requireAgentsApiSessionTarget } from "./agentsapi-target.js";
 
 type TranscriptAssertion = NativeSessionBindingAuthority["assertLegacyCurrent"];
 
@@ -57,6 +51,7 @@ export function bindAgentsApiTranscriptAuthority(
 
 export async function recordAgentsApiNativeToolTranscript(
   params: AgentHarnessAttemptParamsV2,
+  history: SessionTurnHistory,
   sessionId: string,
   turnId: string,
   item: AgentsApiItem,
@@ -66,7 +61,6 @@ export async function recordAgentsApiNativeToolTranscript(
     enclosingStatus?: string;
     capturedOutput?: string;
     captureTruncated?: boolean;
-    historical?: boolean;
   } = {},
 ): Promise<boolean> {
   assertCurrent();
@@ -89,48 +83,56 @@ export async function recordAgentsApiNativeToolTranscript(
     (item.type === "web_search_call"
       ? `Web search ${outcome.status}; native search results are unavailable.`
       : (outcome.error ?? `${tool.name} ${outcome.status}`));
-  await recordAgentsApiNativeToolInvocation(
-    params,
-    sessionId,
-    turnId,
-    item,
-    assertCurrent,
-    nextTimestamp,
-    options.historical,
-  );
-  await appendAgentsApiTranscriptMessage(
-    params,
-    {
-      ...createAgentHarnessToolResultMessage(
-        { id, name: tool.name, text, isError: outcome.isError, details },
-        nextTimestamp(),
-      ),
-      __openclaw: {
-        toolOutput: {
-          source: "execution",
-          modelInput: "unverified",
-          ...(outcome.outcomeUnknown ? { outcome: "unknown" } : {}),
-          ...(options.captureTruncated ? { captureTruncated: true } : {}),
+  await history.append(
+    [
+      createAgentsApiNativeToolCall(params, id, tool, nextTimestamp()),
+      {
+        ...createAgentHarnessToolResultMessage(
+          { id, name: tool.name, text, isError: outcome.isError, details },
+          nextTimestamp(),
+        ),
+        __openclaw: {
+          toolOutput: {
+            source: "execution",
+            modelInput: "unverified",
+            ...(outcome.outcomeUnknown ? { outcome: "unknown" } : {}),
+            ...(options.captureTruncated ? { captureTruncated: true } : {}),
+          },
+          ...(item.type === "web_search_call" ? { resultContentSource: "network" } : {}),
         },
-        ...(item.type === "web_search_call" ? { resultContentSource: "network" } : {}),
+        idempotencyKey: `${id}:result`,
       },
-      idempotencyKey: `${id}:result`,
-    },
-    assertCurrent,
-    undefined,
-    options.historical,
+    ],
+    { onlyUnsaved: true },
   );
+  assertCurrent();
   return true;
+}
+
+function createAgentsApiNativeToolCall(
+  params: AgentHarnessAttemptParamsV2,
+  id: string,
+  tool: NonNullable<ReturnType<typeof agentsApiNativeTool>>,
+  timestamp: number,
+) {
+  return {
+    ...createAgentHarnessToolCallMessage(
+      { api: "openai-agents", provider: "openai", modelId: params.model.id },
+      { id, name: tool.name, arguments: tool.args },
+      timestamp,
+    ),
+    idempotencyKey: `${id}:call`,
+  };
 }
 
 export async function recordAgentsApiNativeToolInvocation(
   params: AgentHarnessAttemptParamsV2,
+  history: SessionTurnHistory,
   sessionId: string,
   turnId: string,
   item: AgentsApiItem,
   assertCurrent: () => void,
   nextTimestamp: () => number,
-  historical = false,
 ): Promise<boolean> {
   assertCurrent();
   const tool = agentsApiNativeTool(item, params);
@@ -138,25 +140,16 @@ export async function recordAgentsApiNativeToolInvocation(
     return false;
   }
   const id = `agentsapi:${sessionId}:${turnId}:${item.id}`;
-  await appendAgentsApiTranscriptMessage(
-    params,
-    {
-      ...createAgentHarnessToolCallMessage(
-        { api: "openai-agents", provider: "openai", modelId: params.model.id },
-        { id, name: tool.name, arguments: tool.args },
-        nextTimestamp(),
-      ),
-      idempotencyKey: `${id}:call`,
-    },
-    assertCurrent,
-    undefined,
-    historical,
-  );
+  await history.append([createAgentsApiNativeToolCall(params, id, tool, nextTimestamp())], {
+    onlyUnsaved: true,
+  });
+  assertCurrent();
   return true;
 }
 
 export async function recordAgentsApiToolTranscript(
   params: AgentHarnessAttemptParamsV2,
+  history: SessionTurnHistory,
   call: AgentsApiFunctionCall,
   result: Awaited<ReturnType<AnyAgentTool["execute"]>>,
   isError: boolean,
@@ -189,66 +182,9 @@ export async function recordAgentsApiToolTranscript(
     ),
     idempotencyKey: `${identity}:result`,
   };
-  await appendAgentsApiTranscriptMessage(params, toolCall, assertCurrent);
-  await appendAgentsApiTranscriptMessage(params, toolResult, assertCurrent);
-}
-
-export async function appendAgentsApiTranscriptMessage<TMessage extends AgentMessage>(
-  params: AgentHarnessAttemptParamsV2,
-  message: TMessage,
-  assertCurrent: TranscriptAssertion,
-  assistantItemIds?: readonly string[],
-  historical = false,
-): Promise<TMessage> {
   assertCurrent();
-  const target = requireAgentsApiSessionTarget(params);
-  let runId: string | undefined = historical ? undefined : params.runId;
-  let attributedMessage = message;
-  const idempotencyKey = asOptionalRecord(message)?.idempotencyKey;
-  if (typeof idempotencyKey === "string") {
-    const facts = await withSessionTranscriptWrite(target, (transcript) =>
-      transcript.readMessageFacts({ idempotencyKeys: [idempotencyKey] }),
-    );
-    assertCurrent();
-    if (facts.existingIdempotencyKeys.has(idempotencyKey)) {
-      const stored = asOptionalRecord(facts.messagesByIdempotencyKey.get(idempotencyKey));
-      const storedRunId = asOptionalRecord(stored?.["__openclaw"])?.runId;
-      runId = typeof storedRunId === "string" ? storedRunId : undefined;
-      const metadata = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]);
-      if (metadata) {
-        const { runId: _currentRunId, ...retained } = metadata;
-        attributedMessage = {
-          ...message,
-          __openclaw: { ...retained, ...(runId ? { runId } : {}) },
-        };
-      }
-    }
-  }
-  const append = await appendSessionTranscriptMessageByIdentityStrict({
-    ...target,
-    config: params.config,
-    runId,
-    message: attributedMessage,
-    preparation: { source: assertCurrent },
-  });
+  await history.append([toolCall, toolResult], { onlyUnsaved: true });
   assertCurrent();
-  if (append.kind !== "result") {
-    throw new Error("Agents API transcript append was refused");
-  }
-  if (assistantItemIds) {
-    await publishSessionTranscriptUpdateByIdentity({
-      ...target,
-      update: {
-        message: append.result.message,
-        messageId: append.result.messageId,
-        ...(append.result.anchor ? { anchor: append.result.anchor } : {}),
-        runId: params.runId,
-        assistantItemIds,
-      },
-    });
-    assertCurrent();
-  }
-  return append.result.message;
 }
 
 export function* iterateAgentsApiTranscriptItems(
@@ -260,7 +196,6 @@ export function* iterateAgentsApiTranscriptItems(
   hasObservedCompletion: (itemId: string) => boolean,
 ): Generator<{ item: AgentsApiItem; terminal: boolean; transcriptReady: boolean }> {
   let transcriptReady = true;
-  let deferredFinalSeen = false;
   for (const item of items) {
     if (item.turn_id && item.turn_id !== turnId) {
       throw new Error("Agents API saved item belongs to a different turn");
@@ -272,18 +207,16 @@ export function* iterateAgentsApiTranscriptItems(
       (item.status == null && completionObserved);
     if (
       transcriptReady &&
-      ((deferredFinalSeen && hasAgentsApiTranscriptRecord(item)) ||
-        !canRecordAgentsApiTranscriptItem(
-          turnId,
-          item,
-          enclosingStatus,
-          recordedGatewayCallIds,
-          completionObserved,
-        ))
+      !canRecordAgentsApiTranscriptItem(
+        turnId,
+        item,
+        enclosingStatus,
+        recordedGatewayCallIds,
+        completionObserved,
+      )
     ) {
       transcriptReady = false;
     }
-    deferredFinalSeen ||= isAgentsApiDeferredFinalText(item);
     yield { item, terminal, transcriptReady };
   }
 }
@@ -334,28 +267,6 @@ export function canRecordAgentsApiTranscriptText(
   );
 }
 
-function isAgentsApiDeferredFinalText(item: AgentsApiItem): boolean {
-  return (
-    item.type === "message" &&
-    item.role === "assistant" &&
-    item.phase !== "commentary" &&
-    item.status === "completed" &&
-    Boolean(item.content?.some((part) => part.type === "output_text" && part.text))
-  );
-}
-
-function hasAgentsApiTranscriptRecord(item: AgentsApiItem): boolean {
-  return (
-    ["command_execution", "mcp_call", "web_search_call", "function_call"].includes(item.type) ||
-    (item.type === "reasoning" &&
-      Boolean(item.summary?.some((part) => part.type === "summary_text" && part.text))) ||
-    (item.type === "message" &&
-      item.role === "assistant" &&
-      item.phase === "commentary" &&
-      Boolean(item.content?.some((part) => part.type === "output_text" && part.text)))
-  );
-}
-
 export function readTextParts(parts: AgentsApiItem["content"], type: string): Map<number, string> {
   const texts = new Map<number, string>();
   parts?.forEach((part, index) => {
@@ -375,6 +286,7 @@ export function joinTextParts(parts: Map<number, string>): string {
 
 export async function recordAgentsApiNativeHistory(
   params: AgentHarnessAttemptParamsV2,
+  history: SessionTurnHistory,
   nativeSessionId: string,
   entries: Array<{ turn: Turn; items: AgentsApiItem[] }>,
   assertCurrent: () => void,
@@ -383,15 +295,13 @@ export async function recordAgentsApiNativeHistory(
     for (const item of items) {
       await recordAgentsApiNativeToolTranscript(
         params,
+        history,
         nativeSessionId,
         turn.id,
         item,
         assertCurrent,
         Date.now,
-        {
-          enclosingStatus: turn.status,
-          historical: true,
-        },
+        { enclosingStatus: turn.status },
       );
       assertCurrent();
     }

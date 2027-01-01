@@ -184,11 +184,11 @@ export type ReplyOperation = {
   markSteeredInputAccepted(params: { inboundAudio: boolean }): void;
   markSourceReplyDelivered(): void;
   onSourceReplyDelivered(listener: () => void): () => void;
-  /** @deprecated Use bindToolAuthoritySnapshotAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use bindToolAuthoritySnapshotAsync. Removal is pending until published plugins have migrated. */
   bindToolAuthoritySnapshot(snapshot: ReplyToolAuthoritySnapshot): void;
   bindToolAuthoritySnapshotAsync(snapshot: ReplyToolAuthoritySnapshot): Promise<void>;
   setAutomaticFallbackRoute(route: ReplyToolAuthorityRoute | undefined): void;
-  /** @deprecated Use projectToolAuthorityFingerprintAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use projectToolAuthorityFingerprintAsync. Removal is pending until published plugins have migrated. */
   projectToolAuthorityFingerprint(overlay: ReplyToolAuthorityOverlay): string | undefined;
   projectToolAuthorityFingerprintAsync(
     this: void,
@@ -201,7 +201,7 @@ export type ReplyOperation = {
     this: void,
     requester: ReplyToolAuthorityRequester,
   ): Promise<string | undefined>;
-  /** @deprecated Use bindToolAuthorityRouteAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use bindToolAuthorityRouteAsync. Removal is pending until published plugins have migrated. */
   bindToolAuthorityRoute(route: ReplyToolAuthorityRoute): string;
   bindToolAuthorityRouteAsync(route: ReplyToolAuthorityRoute): Promise<string>;
   updateSessionId(nextSessionId: string): void;
@@ -620,7 +620,10 @@ export function waitsForChatResult(input: SessionControllerInput): boolean {
 /** A held message lets others pass, the awaited result above all. */
 export function holdsSessionControllerTurnOrder(input: SessionControllerInput): boolean {
   return (
-    !(input.phase === "waiting" && input.custody.enqueued && waitsForChatResult(input)) &&
+    !(
+      input.phase === "waiting" &&
+      (input.paused || (input.custody.enqueued && waitsForChatResult(input)))
+    ) &&
     (input.phase !== "replying" || input.retirementRequested === true) &&
     !input.claim?.operation?.admissionRetired
   );

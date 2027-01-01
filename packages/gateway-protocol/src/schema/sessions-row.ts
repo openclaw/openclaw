@@ -184,6 +184,7 @@ export const SessionRowSchema = Type.Object(
     pinnedAt: Type.Optional(Type.Number()),
     snoozedUntil: Type.Optional(Type.Number()),
     queuePausedAt: Type.Optional(Type.Number()),
+    queueOrder: Type.Optional(Type.Array(Type.String())),
     snoozedAt: Type.Optional(Type.Number()),
     unread: Type.Optional(Type.Boolean()),
     lastReadAt: Type.Optional(Type.Number()),

@@ -1180,6 +1180,37 @@ describe("sessions page lifecycle", () => {
     expect(context.navigate).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["global", "main"],
+    ["global", "work"],
+    ["agent:main:desk", "main"],
+    ["agent:work:desk", "work"],
+  ])("forks the visible %s row for %s", async (key, agentId) => {
+    const sessions = createSessions({
+      createResult: vi.fn<SessionCapability["createResult"]>(async () => ({
+        key: `agent:${agentId}:dashboard:forked`,
+        entry: { sessionId: "forked-id" },
+        initialRun: { status: "idle" },
+      })),
+    });
+    const connection = createGateway();
+    const context = createContext(connection.gateway, sessions);
+    context.agentSelection.state.scopeId = null;
+    const row = sessionRow(key, {
+      key,
+      agentId,
+      kind: key === "global" ? "global" : "direct",
+      sharingRole: "owner",
+    });
+    const page = await createRenderedPage(context, sessionsResult([row], 1), "all");
+    await chooseAdvanced(page, row, "fork");
+    await waitForFast(() => expect(sessions.createResult).toHaveBeenCalledOnce());
+    expect(sessions.createResult).toHaveBeenCalledWith(
+      { parentSessionKey: key, fork: true, ...(key === "global" ? { agentId } : {}) },
+      { signal: expect.any(AbortSignal) },
+    );
+  });
+
   it.each(["operator.write", "operator.sessions.write"])(
     "forks an active owned session with %s",
     async (scope) => {

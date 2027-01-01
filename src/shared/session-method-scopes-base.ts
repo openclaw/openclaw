@@ -176,6 +176,7 @@ const SESSIONS_PATCH_WRITE_SCOPE_MUTATIONS: ReadonlySet<string> = new Set([
   "requestArchiveUndo",
   "snoozedUntil",
   "queuePausedAt",
+  "queueOrder",
   "unread",
   "model",
   "agentRuntime",
