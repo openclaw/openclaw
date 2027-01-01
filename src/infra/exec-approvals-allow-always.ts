@@ -74,13 +74,22 @@ export function matchBoundLoginRule(
   execution: Parameters<typeof matchAllowlist>[1],
   cwd?: string,
 ) {
+  if (!execution?.resolvedPath || !execution.resolvedRealPath) {
+    return undefined;
+  }
+  const standardShell = argv[0] === "/bin/sh" && execution.resolvedPath === argv[0];
+  const canonical = execution.resolvedPath === execution.resolvedRealPath;
   return allowlist.find(
     (entry) =>
       !entry.source &&
+      entry.pattern === execution.resolvedRealPath &&
       entry.argPattern &&
-      (isCwdBoundHashedArgPattern(entry.argPattern) || entry.argPattern.includes("\x00")) &&
-      entry.pattern === execution?.resolvedRealPath &&
-      matchAllowlist([entry], execution, argv, process.platform, cwd),
+      (isCwdBoundHashedArgPattern(entry.argPattern) ||
+        ((canonical || standardShell) && entry.argPattern.includes("\x00"))) &&
+      (matchAllowlist([entry], execution, argv, process.platform, cwd, true) ||
+        (standardShell &&
+          !canonical &&
+          matchAllowlist([entry], execution, argv, process.platform, cwd))),
   );
 }
 

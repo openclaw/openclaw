@@ -64,7 +64,9 @@ describe("command-analysis risks", () => {
     expectInlineEval(["sudo", "sh", "-lc", '$0 "$@"', ...find], "-exec");
     expectInlineEval(["command", ...trampoline, "-execdir", "id", "{}", ";"], "-execdir");
     expectInlineEval(["sh", "-lc", '$0 "$1" "$2"', ...find], "-exec");
-    expectNoInlineEval(["python3", "script.py"]);
+    expectNoInlineEval(["python3", "script.py", "-c", "data"]);
+    expectNoInlineEval(["python3.11", "-W", "default", "report.py", "-c", "data"]);
+    expectInlineEval(["python3.11", "-W", "default", "-c", "print(42)"]);
   });
 
   it("keeps carrier inline eval detection command-boundary aware", () => {

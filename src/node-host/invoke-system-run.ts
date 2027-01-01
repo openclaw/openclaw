@@ -777,6 +777,9 @@ async function evaluateSystemRunPolicyPhase(
     allowlistAuthorizationSatisfied: login ? allowlistSatisfied : allowlistAuthorizationSatisfied,
     segments,
     segmentSatisfiedBy,
+    requireAutoAllowSkills:
+      segmentSatisfiedBy.includes("skills") &&
+      (!login || Boolean(wholeLogin && login.wrappedArgv && !loginMatch)),
     authorizationPlan: allowlistEvaluation.authorizationPlan,
     plannedAllowlistArgv: plannedAllowlistArgv ?? undefined,
     isWindows,
@@ -1007,7 +1010,7 @@ async function executeSystemRunPhase(
     allowlistSatisfied: phase.allowlistAuthorizationSatisfied || phase.durableApprovalSatisfied,
     ...(delayedAuthorization ? { policySnapshot: phase.evaluationPolicySnapshot } : {}),
     loginRule: phase.loginRule,
-    requireAutoAllowSkills: !phase.loginOperation && phase.segmentSatisfiedBy.includes("skills"),
+    requireAutoAllowSkills: phase.requireAutoAllowSkills,
     requireExactCommandApproval: phase.durableApprovalRequirement === "exact-command",
     requireDurableAllowlistApproval: phase.durableApprovalRequirement === "segment-allowlist",
   };

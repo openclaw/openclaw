@@ -1135,11 +1135,11 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
-    "retains the matched launcher and shell alias for a direct login without raw text",
+    "retains the matched shell alias with and without separate payload text",
     async () => {
       const cwd = fixtureDir("login-pair-");
       const alias = path.join(cwd, "sh");
-      fs.symlinkSync("/bin/sh", alias);
+      fs.symlinkSync("/bin/bash", alias);
       const shell = [alias, "-lc", "/usr/bin/id"];
       const command = ["/usr/bin/nice", ...shell];
       const bind = (argv: string[]) => {
@@ -1166,12 +1166,70 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       };
       const allowed = await invoke(command, [launcher, login]);
       expect(runArgv(allowed.runCommand)).toEqual(command);
-      const changed = ["/usr/bin/nice", "/bin/sh", "-lc", "/usr/bin/id"];
+      const rawCommand = "/usr/bin/id";
+      const child = { pattern: fs.realpathSync(rawCommand) };
+      const request = { command, rawCommand, cwd, agentId: "main" };
+      for (const rule of [bind([login.pattern, ...shell.slice(1)]), login]) {
+        const allowlist = [{ pattern: launcher.pattern }, rule, child];
+        approvalsStore.saveExecApprovals(
+          policy("allowlist", "off", "deny", { main: { allowlist } }),
+        );
+        const plan = await buildSystemRunApprovalPlan(request, true, allowlist);
+        requireApprovalPlan(plan);
+        expect(Boolean(plan.wholeLoginAllowed)).toBe(rule === login);
+        const result = await runLocal({ ...request, security: "allowlist", ask: "off" });
+        expect(result.runCommand).toHaveBeenCalledTimes(rule === login ? 1 : 0);
+      }
+      const changed = ["/usr/bin/nice", "/bin/bash", "-lc", "/usr/bin/id"];
       expect((await invoke(changed, [bind(changed), login])).runCommand).not.toHaveBeenCalled();
       expect((await invoke(command, [login])).runCommand).not.toHaveBeenCalled();
       expect(
         (await invoke(command, [launcher, { ...login, source: "allow-always" }])).runCommand,
       ).not.toHaveBeenCalled();
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "rechecks skill trust at commit only when the wrapped login relies on it",
+    async () => {
+      const cwd = fixtureDir("login-skill-");
+      const report = executable(cwd, "report");
+      vi.stubEnv("PATH", cwd + path.delimiter + process.env.PATH);
+      const shell = ["/bin/sh", "-lc", "report"];
+      const command = ["/usr/bin/nice", ...shell];
+      const launcher = { pattern: fs.realpathSync("/usr/bin/nice") };
+      const login = {
+        pattern: fs.realpathSync("/bin/sh"),
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(shell, cwd),
+      };
+      for (const independent of [false, true]) {
+        const allowlist = independent ? [launcher, login, { pattern: report }] : [launcher, login];
+        const save = (autoAllowSkills: boolean) =>
+          approvalsStore.saveExecApprovals(
+            policy("allowlist", "off", "deny", { main: { allowlist, autoAllowSkills } }),
+          );
+        save(true);
+        const commit = vi.fn(async (input: Parameters<typeof commitExecAuthorizationLocked>[0]) => {
+          save(false);
+          return commitExecAuthorizationLocked(input);
+        });
+        const result = await runLocal({
+          command,
+          rawCommand: "report",
+          cwd,
+          agentId: "main",
+          security: "allowlist",
+          ask: "off",
+          skillBinsCurrent: async () => [{ name: "report", resolvedPath: report }],
+          commitExecAuthorization: commit,
+        });
+        expect(commit).toHaveBeenCalledOnce();
+        expect(result.runCommand).toHaveBeenCalledTimes(independent ? 1 : 0);
+        const stored = loadExecApprovals().agents?.main?.allowlist;
+        expect(stored?.map((entry) => entry.lastResolvedPath)).toEqual(
+          allowlist.map((entry) => (independent ? entry.pattern : undefined)),
+        );
+      }
     },
   );
 

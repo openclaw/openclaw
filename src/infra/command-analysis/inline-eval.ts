@@ -656,6 +656,51 @@ export function resolveOptionFilteredPositionalIndex(params: {
   return null;
 }
 
+const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
+
+export function resolvePythonInvocation(argv: string[], pythonInspect = false) {
+  let inspect = pythonInspect;
+  const options: string[] = [];
+  const index = resolveOptionFilteredPositionalIndex({
+    argv,
+    startIndex: 1,
+    options,
+    optionsWithValue: PYTHON_VALUE_OPTIONS,
+    takesValue: (token) => /^-[^WmXc-]+[WX]$/u.test(token),
+  });
+  let interactive = false;
+  for (const option of options) {
+    if (option === "--check-hash-based-pycs") {
+      continue;
+    }
+    if (option === "--version" || option.startsWith("--help")) {
+      return { script: null, terminal: false };
+    }
+    const match = /^-([bBdEhiIOPqRsStuvVx3?]*)(?:([WXcm])(.*))?$/su.exec(option);
+    if (!match) {
+      return { script: "unbound" as const, terminal: true };
+    }
+    const [, flags = "", mode, value] = match;
+    if (/[hV?]/u.test(flags)) {
+      return { script: null, terminal: false };
+    }
+    interactive ||= flags.includes("i");
+    inspect &&= !/[EI]/u.test(flags);
+    if (mode === "c" || mode === "m") {
+      const name = value || (index === null ? undefined : argv[index]);
+      return {
+        script: null,
+        terminal:
+          interactive ||
+          inspect ||
+          (mode === "m" && (name === "code" || name === "asyncio" || name === "pdb")),
+      };
+    }
+  }
+  const stdin = index === null || argv[index] === "-";
+  return { script: stdin ? null : index, terminal: stdin || interactive || inspect };
+}
+
 export function resolveJuliaInvocation(argv: string[]) {
   let inline: string | undefined;
   let interactive = false;
@@ -715,7 +760,11 @@ export function detectInterpreterInlineEvalArgv(
     names.some((name) => entry.names.includes(name)),
   );
   if (spec) {
-    const script = isNodeRuntime(normalized) ? resolveRuntimeScriptPosition(argv).position : null;
+    const script = isNodeRuntime(normalized)
+      ? resolveRuntimeScriptPosition(argv).position
+      : PYTHON_EXECUTABLE.test(normalized)
+        ? resolvePythonInvocation(argv).script
+        : null;
     const end = typeof script === "number" ? script : argv.length;
     for (let idx = 1; idx < end; idx += 1) {
       const token = argv[idx]?.trim();

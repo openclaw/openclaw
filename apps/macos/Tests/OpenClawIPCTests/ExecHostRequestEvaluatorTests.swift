@@ -230,6 +230,37 @@ struct ExecHostRequestEvaluatorTests {
         }
     }
 
+    @Test func `local login approval checks each script in the reviewed directory`() throws {
+        let dir = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func operation(_ payload: String) -> String? {
+            let command = ["/bin/sh", "-lc", payload]
+            guard let chain = ExecLoginApproval.launchers(command: command, cwd: dir.path, env: [:]) else { return nil }
+            return ExecLoginApproval.operation(
+                command: command,
+                launchers: chain,
+                directory: ExecCommandResolution.captureApprovalCwdSnapshot(dir.path),
+                env: nil,
+                agentId: "main",
+                nodeId: "node-1")
+        }
+        let files = ["first.sh", "second.sh"].map { dir.appendingPathComponent($0) }
+        let original = Data("echo original".utf8)
+        for file in files {
+            try original.write(to: file)
+        }
+        let chain = "/bin/sh first.sh && /bin/sh second.sh"
+        let reviewed = try #require(operation(chain))
+        for file in files {
+            try Data("echo edited".utf8).write(to: file)
+            #expect(operation(chain) != reviewed)
+            try original.write(to: file)
+            #expect(operation(chain) == reviewed)
+        }
+        #expect(operation("/bin/sh first.sh && cd sub && /bin/sh second.sh") == nil)
+        #expect(operation("cd sub && /bin/echo ok") != nil)
+    }
+
     @Test func `login scripts named like options stay selected after a shell terminator`() throws {
         let dir = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: dir) }

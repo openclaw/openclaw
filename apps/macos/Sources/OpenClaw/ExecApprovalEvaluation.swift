@@ -275,15 +275,28 @@ enum ExecLoginApproval {
     {
         guard depth < ExecEnvInvocationUnwrapper.maxWrapperDepth else { return nil }
         var payload: [ExecCommandResolution] = []
+        var changedDirectory = false
         for words in ExecCommandResolution.loginPayloadCommands(login) {
+            if let command = words.first, ["cd", "chdir", "popd", "pushd"].contains(command) {
+                changedDirectory = true
+            }
             let executables = self.resolveLaunchers(command: words, cwd: cwd, env: env)
             guard let target = executables.last?.argv else { return nil }
+            let start = payload.count
             if self.applies(to: target, selected: executables.last) {
                 guard let inner = self.payloadLaunchers(target, cwd: cwd, env: env, depth: depth + 1)
                 else { return nil }
                 payload.append(contentsOf: inner)
             }
             payload.append(contentsOf: executables.filter { $0.resolvedPath != nil })
+            if changedDirectory {
+                let step = Array(payload.dropFirst(start))
+                guard let scripts = self.localScripts(step) else { return nil }
+                for script in scripts {
+                    guard let argv = step[script.launcher].argv,
+                          (argv[script.argument] as NSString).isAbsolutePath else { return nil }
+                }
+            }
         }
         return payload
     }
@@ -331,6 +344,16 @@ enum ExecLoginApproval {
         var scripts: [ExecHostLoginScript] = []
         for (index, launcher) in launchers.enumerated() {
             guard let argv = launcher.argv, let selected = launcher.resolvedRealPath else { return nil }
+            if let shell = self.shell(argv, selected: selected) {
+                if let script = ExecInlineCommandParser.posixLoginStartup(
+                    shell, flags: ExecShellWrapperParser.posixInlineFlags).script
+                {
+                    guard let argument = argv.dropFirst().firstIndex(of: script) else { return nil }
+                    scripts.append(ExecHostLoginScript(
+                        position: launchers.count + scripts.count, launcher: index, argument: argument))
+                }
+                continue
+            }
             let name = ExecCommandToken.basenameLower(selected).replacingOccurrences(
                 of: #"-?\d+(?:\.\d+)*t?$"#, with: "", options: .regularExpression)
             let python = name == "python" || name == "pypy"
@@ -389,36 +412,32 @@ enum ExecLoginApproval {
                   let hash = self.fileDigest(URL(fileURLWithPath: real)) else { return nil }
             return [NSNull(), real, hash]
         }
-        if let last = launchers.last, let argv = last.argv,
-           let inner = self.shell(argv, selected: last.resolvedRealPath),
-           let script = ExecInlineCommandParser.posixLoginStartup(
-               inner, flags: ExecShellWrapperParser.posixInlineFlags).script
-        {
-            let outer = ExecEnvInvocationUnwrapper.unwrapDispatchWrappersForResolution(command)
-            guard let index = launchers.firstIndex(where: { $0.argv == outer }),
-                  let identity = scriptIdentity(script) else { return nil }
-            var operand = index + 1
-            if launchers.dropFirst(operand).dropLast()
-                .contains(where: { self.applies(to: $0.argv ?? [], selected: $0) })
+        guard let scripts = loginScripts?.isEmpty == false ? loginScripts : self.localScripts(launchers)
+        else { return nil }
+        var previous = 0
+        for script in scripts {
+            guard launchers.indices.contains(script.launcher),
+                  let argv = launchers[script.launcher].argv,
+                  script.argument > 0, argv.indices.contains(script.argument),
+                  let identity = scriptIdentity(argv[script.argument]) else { return nil }
+            var position = script.position
+            if scripts.count == 1, script.launcher == launchers.count - 1,
+               self.shell(argv, selected: launchers[script.launcher].resolvedRealPath) != nil
             {
-                let interpreter = identities.removeLast()
-                identities.insert(interpreter, at: operand)
-                operand += 1
+                let outer = ExecEnvInvocationUnwrapper.unwrapDispatchWrappersForResolution(command)
+                guard let index = launchers.firstIndex(where: { $0.argv == outer }) else { return nil }
+                position = index + 1
+                if launchers.dropFirst(position).dropLast()
+                    .contains(where: { self.applies(to: $0.argv ?? [], selected: $0) })
+                {
+                    let interpreter = identities.removeLast()
+                    identities.insert(interpreter, at: position)
+                    position += 1
+                }
             }
-            identities.insert(identity, at: operand)
-        } else {
-            guard let scripts = loginScripts?.isEmpty == false ? loginScripts : self.localScripts(launchers)
-            else { return nil }
-            var previous = 0
-            for script in scripts {
-                guard script.position > previous, script.position <= identities.count,
-                      launchers.indices.contains(script.launcher),
-                      let argv = launchers[script.launcher].argv,
-                      script.argument > 0, argv.indices.contains(script.argument),
-                      let identity = scriptIdentity(argv[script.argument]) else { return nil }
-                identities.insert(identity, at: script.position)
-                previous = script.position
-            }
+            guard position > previous, position <= identities.count else { return nil }
+            identities.insert(identity, at: position)
+            previous = position
         }
         let entries = (env ?? [:]).sorted { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }
             .map { [$0.key, $0.value] }

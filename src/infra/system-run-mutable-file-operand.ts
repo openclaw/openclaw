@@ -13,6 +13,7 @@ import {
   resolveJuliaInvocation,
   resolveOptionFilteredPositionalIndex,
   resolveProgramFile,
+  resolvePythonInvocation,
 } from "./command-analysis/inline-eval.js";
 import { detectCarriedShellBuiltinArgv, detectInlineEvalArgv } from "./command-analysis/risks.js";
 import {
@@ -64,7 +65,7 @@ import {
 } from "./system-run-mutable-file-policy.js";
 import {
   hasPerlUnsafeApprovalFlag,
-  hasUnbindableRuntimeApprovalOption,
+  resolveRuntimeFileOptions,
 } from "./system-run-runtime-file-options.js";
 import {
   hasPosixShellCodeLoadingOption,
@@ -88,7 +89,6 @@ const JSHELL_VALUE_OPTIONS = new Set([
   "--execution",
 ]);
 const LUA_VALUE_OPTIONS = new Set(["-e", "-l"]);
-const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
 
 const FIRST_ARGUMENT_INTERPRETERS = new Set(["perl", "php", "ruby"]);
 
@@ -403,47 +403,70 @@ function resolveCommandBinding(
   return undefined;
 }
 
-function resolvePythonInvocation(argv: string[], pythonInspect = false) {
-  let inspect = pythonInspect;
-  const options: string[] = [];
-  const index = resolveOptionFilteredPositionalIndex({
-    argv,
-    startIndex: 1,
-    options,
-    optionsWithValue: PYTHON_VALUE_OPTIONS,
-    takesValue: (token) => /^-[^WmXc-]+[WX]$/u.test(token),
-  });
-  let interactive = false;
-  for (const option of options) {
-    if (option === "--check-hash-based-pycs") {
+function resolveDebuggerInvocation(argv: string[], executable: string) {
+  const lldb = executable === "lldb";
+  let batch = false;
+  let hasCommand = !lldb;
+  let informational = false;
+  let program: { index: number; file: string } | "ambiguous" | null = null;
+  let uncertain = false;
+  for (let index = 1; index < argv.length; index++) {
+    const token = argv[index] ?? "";
+    if (token === "--" || (!lldb && /^--?args$/u.test(token))) {
+      break;
+    }
+    if (!token.startsWith("-")) {
       continue;
     }
-    if (option === "--version" || option.startsWith("--help")) {
-      return { script: null, terminal: false };
+    if (lldb ? token === "-b" || token === "--batch" : /^--?batch(?:-silent)?$/u.test(token)) {
+      batch = true;
+      continue;
     }
-    const match = /^-([bBdEhiIOPqRsStuvVx3?]*)(?:([WXcm])(.*))?$/su.exec(option);
-    if (!match) {
-      return { script: "unbound" as const, terminal: true };
+    if (
+      /^-(?:[vh]|-(?:version|help))$/u.test(token) ||
+      (!lldb && /^-(-?configuration|version|help)$/u.test(token))
+    ) {
+      informational = true;
+      continue;
     }
-    const [, flags = "", mode, value] = match;
-    if (/[hV?]/u.test(flags)) {
-      return { script: null, terminal: false };
+    const option = parseInlineOptionToken(token);
+    const { name } = option;
+    const fileOption = lldb
+      ? /^-(?:[sSK]|-source(?:-before-file|-on-crash)?)$/u.test(name)
+      : /^--?(?:x|ix|eix|command|init-command|early-init-command)$/u.test(name);
+    const command = lldb
+      ? /^-(?:[oOk]|-one-line(?:-before-file|-on-crash)?)$/u.test(name)
+      : /^--?(?:ex|eval-command|iex|init-eval-command|eiex|early-init-eval-command)$/u.test(name);
+    if (fileOption || command) {
+      const value = option.hasInlineValue ? option.inlineValue : argv[++index];
+      hasCommand ||= Boolean(value && !/^-(?:[kK]|-.*-on-crash)$/u.test(name));
+      if (fileOption) {
+        program = program || !value || value === "-" ? "ambiguous" : { index, file: value };
+      }
+      continue;
     }
-    interactive ||= flags.includes("i");
-    inspect &&= !/[EI]/u.test(flags);
-    if (mode === "c" || mode === "m") {
-      const name = value || (index === null ? undefined : argv[index]);
-      return {
-        script: null,
-        terminal:
-          interactive ||
-          inspect ||
-          (mode === "m" && (name === "code" || name === "asyncio" || name === "pdb")),
-      };
+    if (
+      lldb
+        ? /^-(?:[xQ]|-(?:no-lldbinit|source-quietly))$/u.test(token)
+        : /^--?(?:q|quiet|silent|nx|nh|nowindows|nw)$/u.test(token)
+    ) {
+      continue;
+    }
+    uncertain = true;
+    if (
+      lldb
+        ? /^-[sSK]/u.test(name)
+        : ["command", "init-command", "early-init-command"].some((flag) =>
+            flag.startsWith(name.replace(/^--?/u, "")),
+          )
+    ) {
+      program = "ambiguous";
     }
   }
-  const stdin = index === null || argv[index] === "-";
-  return { script: stdin ? null : index, terminal: stdin || interactive || inspect };
+  return {
+    terminal: uncertain || !(informational || (batch && hasCommand)),
+    program: uncertain && program ? ("ambiguous" as const) : program,
+  };
 }
 
 export function selectedInterpreter(realPath?: string): string | undefined {
@@ -456,7 +479,8 @@ export function selectedInterpreter(realPath?: string): string | undefined {
       FIRST_ARGUMENT_INTERPRETERS.has(variant) ||
       variant === "julia" ||
       variant === "deno" ||
-      variant === "gdb",
+      variant === "gdb" ||
+      variant === "lldb",
   );
   if (family) {
     return family;
@@ -531,21 +555,8 @@ export function interpreterReadsTerminalInput(
     const { interactive, inline, script } = resolveJuliaInvocation(argv);
     return interactive || (!inline && script === null && !isInformationalInvocation(argv));
   }
-  if (executable === "gdb") {
-    for (let index = 1; index < argv.length; index++) {
-      const option = argv[index] ?? "";
-      if (/^--?(?:batch|batch-silent|version|help|configuration)$|^-[vh]$/u.test(option)) {
-        return false;
-      }
-      if (
-        /^--?(?:ex|eval-command|iex|init-eval-command|x|command|ix|init-command)$/u.test(option)
-      ) {
-        index++;
-      } else if (!/^--?(?:q|quiet|silent|nx|nh|nowindows|nw)$/u.test(option)) {
-        break;
-      }
-    }
-    return true;
+  if (executable === "gdb" || executable === "lldb") {
+    return resolveDebuggerInvocation(argv, executable).terminal;
   }
   if (executable === "deno" && argv[1] === "repl") {
     return true;
@@ -591,28 +602,6 @@ async function resolveDirectScriptExecutableIndex(
   }
   const resolvedPath = path.resolve(cwd ?? process.cwd(), executable);
   return (await pathLooksMutableForShellPayload(resolvedPath)) ? unwrapped.baseIndex : null;
-}
-
-function resolvePhpFile(argv: string[]) {
-  for (let index = 1; index < argv.length; index++) {
-    const token = argv[index] ?? "";
-    if (!token.startsWith("-") || token === "--") {
-      return null;
-    }
-    const match = /^(?:--file(?:=(.*))?|-[nq]*f(.*))$/su.exec(token);
-    if (match) {
-      const file = match[1] ?? (match[2] || argv[++index]);
-      return file && file !== "-" ? { index, file } : "ambiguous";
-    }
-    if (!/^(?:-[nq]+|--no-php-ini)$/u.test(token)) {
-      return argv
-        .slice(index)
-        .some((arg) => /^(-[^-]*[fF]|--(?:file|process-file)(?:=|$))/u.test(arg))
-        ? "ambiguous"
-        : null;
-    }
-  }
-  return null;
 }
 
 async function resolveMutableFileOperandIndex(
@@ -1005,12 +994,8 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       message: "SYSTEM_RUN_DENIED: approval cannot safely bind shell startup environment",
     };
   }
-  if (
-    hasUnbindableRuntimeApprovalOption({
-      argv: unwrapped.argv,
-      executable,
-    })
-  ) {
+  const runtimeFile = resolveRuntimeFileOptions(unwrapped.argv, executable);
+  if (runtimeFile === "unsafe") {
     return {
       ok: false,
       message: "SYSTEM_RUN_DENIED: approval cannot safely bind runtime code-loading or cwd options",
@@ -1066,16 +1051,18 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       : null;
   const program =
     executable === "php"
-      ? resolvePhpFile(unwrapped.argv)
-      : resolveProgramFile(unwrapped.argv, executable, {
-          resolvedExecutable:
-            mawk && !mawk.policyBlocked
-              ? path.basename(mawk.execution.resolvedRealPath ?? "")
-              : undefined,
-          expands: (index) => params.expansions?.has(unwrapped.baseIndex + index) ?? false,
-          sourceArgv: params.argv,
-          env: params.env,
-        });
+      ? runtimeFile
+      : executable === "gdb" || executable === "lldb"
+        ? resolveDebuggerInvocation(unwrapped.argv, executable).program
+        : resolveProgramFile(unwrapped.argv, executable, {
+            resolvedExecutable:
+              mawk && !mawk.policyBlocked
+                ? path.basename(mawk.execution.resolvedRealPath ?? "")
+                : undefined,
+            expands: (index) => params.expansions?.has(unwrapped.baseIndex + index) ?? false,
+            sourceArgv: params.argv,
+            env: params.env,
+          });
   if (program !== null) {
     if (program === "search") {
       return PROGRAM_SEARCH_DENIED;

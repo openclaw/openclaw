@@ -79,7 +79,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
 
   function installConsoleFixtures() {
     fs.symlinkSync("/bin/sh", path.join(binDir, "console"));
-    for (const interpreter of ["julia", "deno", "jshell", "gdb"]) {
+    for (const interpreter of ["julia", "deno", "jshell", "gdb", "lldb"]) {
       fs.symlinkSync("/bin/echo", path.join(binDir, interpreter));
     }
   }
@@ -281,6 +281,9 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     "/bin/sh -lc 'tcsh -l'",
     "/bin/sh -lc 'gdb -q'",
     "/bin/sh -lc 'gdb -ex --batch'",
+    "/bin/sh -lc lldb",
+    "/bin/sh -lc 'lldb -b'",
+    "/bin/sh -lc 'lldb -o --batch'",
     "/bin/sh -lc /bin/sh",
     "/bin/sh -lc '/usr/bin/env /bin/sh'",
     "/bin/sh -lc '/bin/sh -c /bin/sh'",
@@ -355,6 +358,9 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     { command: "/bin/sh -lc 'gdb -q'", pty: false },
     { command: "/bin/sh -lc 'gdb -q --batch'", pty: true },
     { command: "/bin/sh -lc 'gdb --version'", pty: true },
+    { command: "/bin/sh -lc 'lldb --version'", pty: true },
+    { command: "/bin/sh -lc 'lldb -b -o help'", pty: true },
+    { command: "/bin/sh -lc lldb", pty: false },
     { command: "/bin/sh -lc jshell", pty: false },
     { command: "/bin/sh -lc julia", pty: false },
     { command: "/bin/sh -lc 'julia -e 1'", pty: true },
@@ -421,6 +427,10 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         ["php-run -freport.php input.txt", "report.php"],
         ["php-run --file report.php input.txt", "report.php"],
         ["php-run -f report.php input.txt", "report.php"],
+        ["php-run -f report.php -- -d input.txt", "report.php"],
+        ["gdb --batch -x commands.gdb", "commands.gdb"],
+        ["gdb --command=commands.gdb --batch", "commands.gdb"],
+        ["lldb -b -s commands.lldb", "commands.lldb"],
         ["jshell -v hello.jsh", "hello.jsh"],
         ["julia report.jl input.txt", "report.jl"],
         ["julia -t 2 report.jl input.txt", "report.jl"],
@@ -439,7 +449,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       fs.writeFileSync(node, "#!/bin/sh\n", { mode: 0o755 });
       fs.symlinkSync(node, path.join(binDir, "runner"));
       fs.symlinkSync(path.join(binDir, "php8.2"), path.join(binDir, "php-run"));
-      for (const interpreter of ["perl", "ruby3.1", "jshell", "julia", "php8.2"]) {
+      for (const interpreter of ["perl", "ruby3.1", "jshell", "julia", "php8.2", "gdb", "lldb"]) {
         fs.copyFileSync(node, path.join(binDir, interpreter));
       }
       fs.writeFileSync(path.join(root, script), "original");
@@ -468,10 +478,21 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     },
   );
 
-  it("refuses a login when a Node option leaves the script ambiguous", async () => {
-    fs.symlinkSync(process.execPath, path.join(binDir, "node"));
-    const result = await makeTool("ask").execute("node-unbound", {
-      command: "/bin/sh -lc 'node --unknown report.js input.txt'",
+  it.each([
+    ["node", "--unknown report.js input.txt"],
+    ["gdb", "--batch -x first -x second"],
+    ["php", "-f first -d precision=7"],
+    ["php", "-r pass -d precision=7"],
+  ])("stops unverified login options before consent for %s %s", async (runtime, args) => {
+    if (runtime === "node") {
+      fs.symlinkSync(process.execPath, path.join(binDir, runtime));
+    } else {
+      fs.writeFileSync(path.join(binDir, runtime), "#!/bin/sh\n", { mode: 0o755 });
+    }
+    fs.writeFileSync(path.join(root, "first"), "original");
+    fs.writeFileSync(path.join(root, "second"), "other");
+    const result = await makeTool("ask").execute("unbound", {
+      command: `/bin/sh -lc '${runtime} ${args}'`,
     });
     expect(result.details.status).toBe("failed");
     expect(callGatewayTool).not.toHaveBeenCalled();
