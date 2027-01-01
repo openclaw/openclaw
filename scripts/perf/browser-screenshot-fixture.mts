@@ -33,9 +33,25 @@ const page = `<!doctype html>
 </main>`;
 
 const description = "Fixture description: a circle, a triangle and a square.";
+const inputMessage = z.object({
+  role: z.string(),
+  content: z
+    .union([
+      z.string(),
+      z.array(
+        z.object({
+          type: z.string(),
+          image_url: z.unknown().optional(),
+          text: z.string().optional(),
+        }),
+      ),
+    ])
+    .nullish(),
+});
 const request = z.object({
   model: z.string(),
-  messages: z.array(z.object({ role: z.string(), content: z.unknown() })).optional(),
+  messages: z.array(inputMessage).optional(),
+  input: z.array(inputMessage.extend({ type: z.literal("message").optional() })).optional(),
   stream: z.boolean().optional(),
 });
 
@@ -95,14 +111,25 @@ function describe(res: ServerResponse, body: z.infer<typeof request>) {
   );
 }
 
-function images(value: unknown) {
-  return Array.from(
-    JSON.stringify(value).matchAll(/data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)/gu),
-    ([, type, data]) => {
-      assert.ok(data && type);
-      return { type, bytes: Buffer.from(data, "base64") };
-    },
-  );
+function images({ messages, input }: Pick<z.infer<typeof request>, "messages" | "input">) {
+  const frames = [];
+  for (const { content } of messages ?? input ?? []) {
+    if (!Array.isArray(content)) {
+      continue;
+    }
+    for (const part of content) {
+      if (part.type !== (messages ? "image_url" : "input_image")) {
+        continue;
+      }
+      const url = messages
+        ? z.object({ url: z.string() }).parse(part.image_url).url
+        : z.string().parse(part.image_url);
+      const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/u.exec(url);
+      assert.ok(match?.[1] && match[2], "Expected a screenshot data URL");
+      frames.push({ type: match[1], bytes: Buffer.from(match[2], "base64") });
+    }
+  }
+  return frames;
 }
 
 export async function startScreenshotFixture(options: {
@@ -124,7 +151,7 @@ export async function startScreenshotFixture(options: {
         options.explicit && !providerImage && step >= 2,
         "Unexpected image provider request",
       );
-      const frames = images(input);
+      const frames = images(body);
       assert.equal(frames.length, 1, "Expected one screenshot at the configured provider");
       providerImage = frames[0];
       return describe(res, body);
@@ -138,14 +165,18 @@ export async function startScreenshotFixture(options: {
       if (step === 2) {
         await options.profile?.("stop");
       }
-      const frames = images(tail);
+      const frames = images({ messages: tail });
       assert.equal(
         frames.length,
         options.explicit ? 0 : 1,
         "Unexpected screenshot count at chat model",
       );
       assert.equal(
-        JSON.stringify(tail).includes(description),
+        tail.some(({ content }) =>
+          typeof content === "string"
+            ? content.includes(description)
+            : content?.some((part) => part.type === "text" && part.text?.includes(description)),
+        ),
         options.explicit,
         "Wrong image handoff",
       );

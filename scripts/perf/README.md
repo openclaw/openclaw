@@ -610,9 +610,14 @@ bench=(node --import ./scripts/tsx.mjs scripts/perf/browser-screenshot.mts
 "${bench[@]}" --count --mode explicit --pairs 3 --screenshots 3 --output explicit
 "${bench[@]}" --count --mode explicit-inferred --pairs 3 --screenshots 3 --output inferred
 "${bench[@]}" --pairs 5 --screenshots 6 --max-load 8 --output timing
+node --import ./scripts/tsx.mjs scripts/perf/browser-screenshot.mts \
+  --baseline "$HEAD" --candidate "$HEAD" --chrome "$CHROME" \
+  --pairs 5 --screenshots 6 --max-load 8 --output control
 "${bench[@]}" --cpu-profile --pairs 1 --screenshots 2 --max-load 8 --output profile
 ```
 
+The fixture checks Chat Completions `image_url` parts and Responses
+`input_image` parts. A data URL in text does not count as an image.
 Count runs require one registry build per native screenshot on the baseline
 and zero on the candidate. Both explicit-provider cases require one build
 and a description in place of the image. The inferred case omits the

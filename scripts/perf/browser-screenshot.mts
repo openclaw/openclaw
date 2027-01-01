@@ -82,6 +82,14 @@ if (values.output) {
   mkdirSync(output, { mode: 0o700 });
 }
 const scratch = mkdtempSync(path.join(tmpdir(), "screenshot-gateways-"));
+const interrupted = new AbortController();
+const { signal } = interrupted;
+function interrupt(name: "SIGINT" | "SIGTERM") {
+  if (!signal.aborted) {
+    process.exitCode = name === "SIGINT" ? 130 : 143;
+    interrupted.abort();
+  }
+}
 const explicit = mode !== "native";
 const origin = "127.0.0.1";
 
@@ -179,7 +187,7 @@ async function sample([label, checkout]: (typeof sides)[number], pair: number) {
   if (maxLoad > 0) {
     while ((loadavg()[0] ?? 0) > maxLoad) {
       assert.ok(performance.now() < deadline, "Load threshold exceeded");
-      await delay(1000);
+      await delay(1000, undefined, { signal });
     }
   }
   const name = `${label}-${pair}`;
@@ -210,6 +218,7 @@ async function sample([label, checkout]: (typeof sides)[number], pair: number) {
   try {
     const port = await getFreePort();
     const cdpPort = await getFreePort();
+    signal.throwIfAborted();
     const config = configuration(workspace, fixture.baseUrl + "v1", cdpPort, token);
     const configPath = writeGatewayBenchConfig(root, config, {});
     const flags = values.count
@@ -247,10 +256,11 @@ async function sample([label, checkout]: (typeof sides)[number], pair: number) {
       path: "/readyz",
       startAt,
       deadlineAt: startAt + timeout,
-      isDone: () => gateway?.exitCode !== null || gateway.signalCode !== null,
+      isDone: () => signal.aborted || gateway?.exitCode !== null || gateway.signalCode !== null,
     });
+    signal.throwIfAborted();
     assert.equal(ready.status, 200, `Gateway not ready, see ${log}`);
-    await delay(3000);
+    await delay(3000, undefined, { signal });
     const response = await fetch(`http://${origin}:${port}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
@@ -258,11 +268,11 @@ async function sample([label, checkout]: (typeof sides)[number], pair: number) {
         model: "openclaw",
         messages: [{ role: "user", content: "Open the page and take the screenshots." }],
       }),
-      signal: AbortSignal.timeout(timeout),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
     });
+    assert.equal(response.status, 200, `Gateway returned HTTP ${response.status}, see ${log}`);
     await response.arrayBuffer();
     const frames = fixture.finish();
-    assert.equal(response.status, 200, `Gateway request failed, see ${log}`);
     const stats = profileShot ? readGatewayCpuProfile(profilePath) : undefined;
     if (stats) {
       assert.ok(stats.sampleCount > 0);
@@ -287,10 +297,13 @@ async function sample([label, checkout]: (typeof sides)[number], pair: number) {
 }
 
 const samples: Awaited<ReturnType<typeof sample>>[] = [];
+process.on("SIGINT", interrupt);
+process.on("SIGTERM", interrupt);
 try {
   for (let pair = 0; pair <= pairs; pair++) {
     for (const side of pair === 0 || pair % 2 === 1 ? sides : sides.toReversed()) {
       const result = await sample(side, pair);
+      signal.throwIfAborted();
       console.log(JSON.stringify(result));
       if (pair > 0) {
         samples.push(result);
@@ -323,6 +336,12 @@ try {
     JSON.stringify({ summary, samples }, null, 2) + "\n",
   );
   console.log(JSON.stringify(summary));
+} catch (error) {
+  if (!signal.aborted || !(error instanceof Error && error.name === "AbortError")) {
+    throw error;
+  }
 } finally {
   rmSync(scratch, { recursive: true, force: true });
+  process.off("SIGINT", interrupt);
+  process.off("SIGTERM", interrupt);
 }
