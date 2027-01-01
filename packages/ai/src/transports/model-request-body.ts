@@ -187,8 +187,36 @@ export function modelRequestBodyState(
   return state;
 }
 
+const modelResponseRequestBodyContinuity = new WeakMap<Response, boolean>();
+
+export function recordModelResponseRequestBodyContinuity(
+  response: Response,
+  preserved: boolean,
+): void {
+  modelResponseRequestBodyContinuity.set(response, preserved);
+}
+
+function modelFetchUrl(input: RequestInfo | URL): URL | null {
+  return URL.parse(input instanceof Request ? input.url : input.toString());
+}
+
+function isVertexMessagesPrediction(input: RequestInfo | URL, init?: RequestInit): boolean {
+  const request = input instanceof Request ? input : undefined;
+  if ((init?.method ?? request?.method)?.toUpperCase() !== "POST") {
+    return false;
+  }
+  const pathname = modelFetchUrl(input)?.pathname;
+  return (
+    pathname !== undefined &&
+    /\/projects\/[^/]+\/locations\/[^/]+\/publishers\/anthropic\/models\/(?!count-tokens:)[^/]+:(?:streamRawPredict|rawPredict)$/u.test(
+      pathname,
+    )
+  );
+}
+
 function readSerializedMessagesThinking(
   body: BodyInit | null | undefined,
+  modelInUrl: boolean,
 ): { thinking: unknown; effort: unknown } | undefined {
   try {
     const json =
@@ -204,7 +232,7 @@ function readSerializedMessagesThinking(
     if (request.json[0] !== "{") {
       return undefined;
     }
-    let model = false;
+    let model = modelInUrl;
     let messages = false;
     let thinking: ModelRequestJson | undefined;
     let output: ModelRequestJson | undefined;
@@ -241,10 +269,11 @@ function readSerializedMessagesThinking(
 export function withModelRequestBodyBytes(
   options: object | undefined,
   fetch: typeof globalThis.fetch,
-  observeMessages?: { canonicalProjection: boolean },
+  observeMessages?: { canonicalProjection: boolean; allowVertexModelInUrl?: boolean },
 ): typeof globalThis.fetch {
   const state = modelRequestBodyState(options ?? {});
   state.reportsBytes = true;
+  const usesNativeFetch = observeMessages && fetch === globalThis.fetch;
   return (input, init) => {
     if (typeof init?.body === "string") {
       state.onBytes?.(Buffer.byteLength(init.body, "utf8"));
@@ -261,15 +290,26 @@ export function withModelRequestBodyBytes(
       signal instanceof AbortSignal && !signal.aborted && !init?.signal?.aborted
         ? readModelRequestBodyState(signal)?.rejectMessagesEffort
         : undefined;
-    const guarded = guard && readSerializedMessagesThinking(init?.body);
+    const body = init?.body;
+    const readRequest = () =>
+      readSerializedMessagesThinking(
+        body,
+        observeMessages.allowVertexModelInUrl === true && isVertexMessagesPrediction(input, init),
+      );
+    const guarded = guard && readRequest();
     const rejected = guarded?.effort === undefined ? undefined : guard?.(guarded.effort);
     if (rejected) {
       return Promise.reject(rejected);
     }
-    const body = init?.body;
     return fetch(input, init).then((response) => {
-      if (!isNonValidationStatus(response.status)) {
-        const request = guard ? guarded : readSerializedMessagesThinking(body);
+      if (isNonValidationStatus(response.status)) {
+        return response;
+      }
+      const preserved =
+        modelResponseRequestBodyContinuity.get(response) ??
+        (usesNativeFetch && !response.redirected && modelFetchUrl(input)?.href === response.url);
+      if (preserved) {
+        const request = guard ? guarded : readRequest();
         if (request) {
           recordSelectedMessagesRequest(
             response.headers,

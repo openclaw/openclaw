@@ -1,4 +1,3 @@
-import { isNativeError as isLegacyNativeError } from "node:util/types";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -353,12 +352,6 @@ function isNativeError(error: unknown): error is Error {
   return "isError" in Error && typeof Error.isError === "function" && Error.isError(error) === true;
 }
 
-function isMessagesError(error: unknown): error is Error {
-  return "isError" in Error && typeof Error.isError === "function"
-    ? Error.isError(error) === true
-    : isLegacyNativeError(error);
-}
-
 function responseUsesSelectedCredential(error: unknown): error is Error {
   return (
     isNativeError(error) && providerFailureUsesSelectedCredential(readFailureData(error, "headers"))
@@ -408,7 +401,10 @@ export function replayedProviderFailure(error: unknown) {
     : undefined;
 }
 
-export function unwrapForegroundMessagesRetryError(error: unknown): unknown {
+export function unwrapForegroundMessagesRetryError(
+  error: unknown,
+  isMessagesError: (candidate: unknown) => boolean,
+): unknown {
   const cause = isMessagesError(error) ? readFailureData(error, "cause") : undefined;
   return isMessagesError(cause) &&
     readFailureData(cause, foregroundMessagesReplay) === true &&
@@ -470,6 +466,7 @@ export function rememberProviderFailure(
   target: ProviderErrorProjection,
   failure: ApiRejection,
   error: unknown,
+  isMessagesError: (candidate: unknown) => boolean,
 ): ProviderErrorProjection {
   const detail = failure.rejection;
   const credentialSource = responseUsesSelectedCredential(error) ? error : undefined;

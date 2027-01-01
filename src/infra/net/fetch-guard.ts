@@ -104,6 +104,12 @@ export type GuardedFetchResult = {
   dispatcherReused?: boolean;
 };
 
+const preservedBodyFetchResults = new WeakSet<GuardedFetchResult>();
+
+export function guardedFetchPreservedRequestBody(result: GuardedFetchResult): boolean {
+  return preservedBodyFetchResults.has(result);
+}
+
 export class GuardedFetchRedirectError extends Error {
   readonly status: number;
   readonly maxRedirects: number;
@@ -751,7 +757,7 @@ async function fetchWithSsrFGuardInternal(
         continue;
       }
 
-      return {
+      const result: GuardedFetchResult = {
         response:
           process.versions.bun && !(response instanceof Response)
             ? responseWithAbortSignal(response, init.signal ?? undefined)
@@ -768,6 +774,14 @@ async function fetchWithSsrFGuardInternal(
         refreshTimeout: refresh,
         dispatcherReused: dispatcherLease?.reused,
       };
+      if (
+        params.init?.body != null &&
+        currentInit?.body === params.init.body &&
+        !response.redirected
+      ) {
+        preservedBodyFetchResults.add(result);
+      }
+      return result;
     } catch (err) {
       if (err instanceof SsrFBlockedError) {
         const context = params.auditContext ?? "url-fetch";

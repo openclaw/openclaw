@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { fetchWithSsrFGuard } from "./fetch-guard.js";
+import { fetchWithSsrFGuard, guardedFetchPreservedRequestBody } from "./fetch-guard.js";
 
 it("dispatches fresh bytes from an immutable Blob across redirects and retries", async () => {
   const payload = '{"message":"retained 🦞 request"}';
@@ -33,6 +33,7 @@ it("dispatches fresh bytes from an immutable Blob across redirects and retries",
     });
     try {
       expect(result.response.status).toBe(expectedStatus);
+      expect(guardedFetchPreservedRequestBody(result)).toBe(true);
     } finally {
       await result.release();
     }
@@ -41,4 +42,53 @@ it("dispatches fresh bytes from an immutable Blob across redirects and retries",
 
   // nosemgrep: security.opengrep.ghsa-p536-vvpp-9mc8.openclaw.web-fetch-or-media-unbounded-response-read
   expect(await body.text()).toBe(payload);
+});
+
+it.each([
+  { redirect: 303, location: "/start", method: "GET", preserved: false },
+  { redirect: 307, location: "/next", method: "POST", preserved: true },
+  { redirect: 308, location: "/next", method: "POST", preserved: true },
+] as const)("reports body continuity after a $redirect redirect", async (entry) => {
+  const body = '{"messages":[]}';
+  const result = await fetchWithSsrFGuard({
+    url: "https://public.example/start",
+    fetchImpl: vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: entry.redirect,
+          headers: { location: entry.location },
+        }),
+      )
+      .mockImplementationOnce(async (_input, init) => {
+        expect(init?.method).toBe(entry.method);
+        expect(init?.body).toBe(entry.preserved ? body : undefined);
+        return new Response(null, { status: 422 });
+      }),
+    capture: false,
+    init: { method: "POST", body },
+  });
+  try {
+    expect(result.response.status).toBe(422);
+    expect(result.finalUrl).toBe(new URL(entry.location, "https://public.example/start").href);
+    expect(guardedFetchPreservedRequestBody(result)).toBe(entry.preserved);
+  } finally {
+    await result.release();
+  }
+});
+
+it("withholds body continuity if the underlying transport has already redirected", async () => {
+  const response = new Response(null, { status: 422 });
+  Object.defineProperty(response, "redirected", { value: true });
+  const result = await fetchWithSsrFGuard({
+    url: "https://public.example/start",
+    fetchImpl: vi.fn<typeof fetch>().mockResolvedValue(response),
+    capture: false,
+    init: { method: "POST", body: '{"messages":[]}' },
+  });
+  try {
+    expect(guardedFetchPreservedRequestBody(result)).toBe(false);
+  } finally {
+    await result.release();
+  }
 });

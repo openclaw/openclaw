@@ -14,6 +14,7 @@ import {
   hasMutableModelPayloadHook,
   markModelPayloadObserver,
   modelRequestBodyState,
+  recordModelResponseRequestBodyContinuity,
   rejectedModelRequestError,
   withModelRequestBodyBytes,
 } from "./model-request-body.js";
@@ -28,6 +29,9 @@ async function dispatchMessages({
   fetchOwner = "model host",
   signal,
   status = 400,
+  responseRedirected = false,
+  bodyContinuity = true,
+  vertexPath,
   onPayload,
 }: {
   adapter: Adapter;
@@ -35,6 +39,9 @@ async function dispatchMessages({
   fetchOwner?: FetchOwner;
   signal?: AbortSignal;
   status?: 400 | 422 | 500;
+  responseRedirected?: boolean;
+  bodyContinuity?: boolean | "unknown";
+  vertexPath?: string;
   onPayload?: SimpleStreamOptions["onPayload"];
 }) {
   const model: Model<"anthropic-messages"> = {
@@ -50,9 +57,18 @@ async function dispatchMessages({
     { type: "error", error: { type: "invalid_request_error", message: "Fixture validation" } },
     { status },
   );
+  if (responseRedirected) {
+    Object.defineProperty(response, "redirected", { value: true });
+  }
   const send = vi.fn<typeof globalThis.fetch>(async (input, init) => {
     init?.signal?.throwIfAborted();
-    requests.push(new Request(input, init));
+    const request = new Request(input, init);
+    requests.push(request);
+    if (fetchOwner === "SDK default") {
+      Object.defineProperty(response, "url", { value: request.url });
+    } else if (fetchOwner === "model host" && bodyContinuity !== "unknown") {
+      recordModelResponseRequestBodyContinuity(response, bodyContinuity);
+    }
     return response;
   });
   const host = createAiTransportHost(
@@ -99,6 +115,21 @@ async function dispatchMessages({
                   ...clientOptions,
                   apiKey: options.apiKey,
                   fetch: clientOptions.fetch ?? send,
+                  middleware: vertexPath
+                    ? [
+                        async (request, next) => {
+                          assert(typeof request.body === "string");
+                          const payload = asOptionalRecord(JSON.parse(request.body));
+                          assert(payload);
+                          delete payload.model;
+                          return next({
+                            ...request,
+                            url: new URL(vertexPath, request.url).href,
+                            body: JSON.stringify(payload),
+                          });
+                        },
+                      ]
+                    : undefined,
                 });
               },
       });
@@ -257,6 +288,81 @@ it.each([
       effort: undefined,
       canonicalProjection: adapter !== "custom SDK",
     });
+  },
+);
+
+it("withholds a Messages receipt when native fetch reports an opaque redirect", async () => {
+  const { failure, requests } = await dispatchMessages({
+    adapter: "stock SDK",
+    fetchOwner: "SDK default",
+    status: 422,
+    responseRedirected: true,
+  });
+  expect(requests).toHaveLength(1);
+  expect(failure.errorMessage).toContain("Fixture validation");
+  expect(
+    readMessagesRequestReceipt(captureApiRejection(failure.errorMessage, failure)),
+  ).toBeUndefined();
+});
+
+it.each([false, "unknown"] as const)(
+  "withholds a Messages receipt when the managed body's continuity is %s",
+  async (bodyContinuity) => {
+    const { failure, requests } = await dispatchMessages({
+      adapter: "managed",
+      status: 422,
+      bodyContinuity,
+    });
+    expect(requests).toHaveLength(1);
+    expect(failure.errorMessage).toContain("Fixture validation");
+    expect(
+      readMessagesRequestReceipt(captureApiRejection(failure.errorMessage, failure)),
+    ).toBeUndefined();
+  },
+);
+
+const vertexModels = "/projects/fixture/locations/fixture/publishers/anthropic/models";
+
+it("uses the Vertex prediction URL to qualify a model-free Messages body and guard", async () => {
+  const vertexPath = `${vertexModels}/claude-opus-5-5:streamRawPredict`;
+  const { failure, requests } = await dispatchMessages({
+    adapter: "custom SDK",
+    status: 422,
+    vertexPath,
+  });
+  expect(requests).toHaveLength(1);
+  const request = requests[0];
+  assert(request);
+  expect(new URL(request.url).pathname).toBe(vertexPath);
+  const payload: unknown = await request.json();
+  expect(payload).not.toHaveProperty("model");
+  expect(payload).toMatchObject({
+    thinking: { type: "adaptive" },
+    output_config: { effort: "low" },
+  });
+  const receipt = { thinking: "adaptive", effort: "low", canonicalProjection: false };
+  expect(readMessagesRequestReceipt(captureApiRejection(failure.errorMessage, failure))).toEqual(
+    receipt,
+  );
+  assert(failure.errorMessage);
+  const signal = new AbortController().signal;
+  const rejection = rejectedModelRequestError(failure.errorMessage, failure, true);
+  const guard = vi.fn(() => rejection);
+  modelRequestBodyState(signal).rejectMessagesEffort = guard;
+  const duplicate = await dispatchMessages({ adapter: "custom SDK", vertexPath, signal });
+  expect(guard).toHaveBeenCalledExactlyOnceWith("low");
+  expect(duplicate.send).not.toHaveBeenCalled();
+  expect(duplicate.failure.errorMessage).toBe(failure.errorMessage);
+});
+
+it.each([`${vertexModels}/count-tokens:rawPredict`, "/unrelated/claude-opus-5-5:streamRawPredict"])(
+  "leaves model-free requests on %s outside Messages evidence",
+  async (vertexPath) => {
+    const { failure, requests } = await dispatchMessages({ adapter: "custom SDK", vertexPath });
+    expect(requests).toHaveLength(1);
+    expect(
+      readMessagesRequestReceipt(captureApiRejection(failure.errorMessage, failure)),
+    ).toBeUndefined();
   },
 );
 

@@ -20,6 +20,7 @@ import type { Model, SimpleStreamOptions, StreamFunction } from "../types.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { parseJsonWithRepair } from "../utils/json-parse.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
+import { isMessagesError } from "../utils/provider-error.js";
 import { unwrapForegroundMessagesRetryError } from "../utils/provider-failure.js";
 import { requireApiKey } from "../utils/required-api-key.js";
 import {
@@ -109,6 +110,7 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
 ) => {
   const stream = new AssistantMessageEventStream();
   const observeMessages = {
+    allowVertexModelInUrl: options?.createClient !== undefined,
     canonicalProjection:
       options !== undefined &&
       stockMessagesOptions.has(options) &&
@@ -275,7 +277,7 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
             })
             .asResponse()
             .catch((error: unknown) => {
-              throw unwrapForegroundMessagesRetryError(error);
+              throw unwrapForegroundMessagesRetryError(error, isMessagesError);
             });
           return {
             response,
