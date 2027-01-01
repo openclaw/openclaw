@@ -79,6 +79,8 @@ internal sealed interface ChatDictationRecognitionEvent {
 
   data object Interrupted : ChatDictationRecognitionEvent
 
+  data object Failed : ChatDictationRecognitionEvent
+
   data class PartialTranscript(
     val text: String,
   ) : ChatDictationRecognitionEvent
@@ -333,6 +335,10 @@ internal class ChatDictationController(
 
       ChatDictationRecognitionEvent.Interrupted -> {
         interrupt(operation)
+      }
+
+      ChatDictationRecognitionEvent.Failed -> {
+        settle(operation, ChatDictationState.Failure(ChatDictationFailure.Generic), keepPartial = true)
       }
 
       is ChatDictationRecognitionEvent.PartialTranscript -> {

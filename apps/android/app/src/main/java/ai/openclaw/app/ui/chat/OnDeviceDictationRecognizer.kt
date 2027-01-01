@@ -133,7 +133,11 @@ private class TinyAsrDictation(
     } catch (error: Throwable) {
       if (!cancelled) Log.w("Dictation", "On-device dictation stopped: ${error.javaClass.simpleName}")
       input?.close()
-      if (listening) emit(ChatDictationRecognitionEvent.Interrupted) else post(onUnavailable)
+      when {
+        !listening -> post(onUnavailable)
+        interrupted -> emit(ChatDictationRecognitionEvent.Interrupted)
+        else -> emit(ChatDictationRecognitionEvent.Failed)
+      }
     } finally {
       input?.close()
       audioManager.abandonAudioFocusRequest(focus)

@@ -75,13 +75,18 @@ final class IOSDeviceSettingsConsentPresenter {
         let window = UIApplication.shared.connectedScenes
             .compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
         guard window != nil else { return nil }
-        return await self.confirm(
-            title: String(localized: "Dictate on this device?"),
-            detail: pack.offerText(localeID: languageID),
-            declineLabel: String(localized: "Not now"),
-            acceptLabel: String(localized: "Download"),
-            prefersAccept: true,
-            from: window)
+        let accepted = await withTaskCancellationHandler {
+            await self.confirm(
+                title: String(localized: "Dictate on this device?"),
+                detail: pack.offerText(localeID: languageID),
+                declineLabel: String(localized: "Not now"),
+                acceptLabel: String(localized: "Download"),
+                prefersAccept: true,
+                from: window)
+        } onCancel: {
+            Task { @MainActor in self.cancel() }
+        }
+        return Task.isCancelled ? nil : accepted
     }
 
     private func confirm(

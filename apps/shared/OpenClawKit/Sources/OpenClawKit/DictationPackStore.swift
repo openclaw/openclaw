@@ -82,7 +82,7 @@ public final class DictationPackStore {
     public func status(of pack: DictationPack) -> Status {
         if let progress = self.progress[pack.id] { return progress }
         if self.files(for: pack) != nil { return .downloaded }
-        let partial = pack.model.partialURL(in: self.directory)
+        let partial = pack.model.partialURL(in: self.directory, packID: pack.id)
         return FileManager.default.fileExists(atPath: partial.path) ? .failed(.interrupted) : .notDownloaded
     }
 
@@ -136,13 +136,12 @@ public final class DictationPackStore {
         let download = self.downloads.removeValue(forKey: pack.id)
         download?.cancel()
         await download?.value
-        var assets = [pack.model]
+        var files = [pack.model, pack.voiceDetector].map { $0.partialURL(in: self.directory, packID: pack.id) }
+        files.append(pack.model.installedURL(in: self.directory))
         let othersRemain = self.visiblePacks(localeID: "").contains { $0.id != pack.id }
-        if !othersRemain { assets.append(pack.voiceDetector) }
-        for asset in assets {
-            for url in [asset.installedURL(in: self.directory), asset.partialURL(in: self.directory)] {
-                try? FileManager.default.removeItem(at: url)
-            }
+        if !othersRemain { files.append(pack.voiceDetector.installedURL(in: self.directory)) }
+        for url in files {
+            try? FileManager.default.removeItem(at: url)
         }
         self.progress[pack.id] = .notDownloaded
     }
@@ -185,8 +184,9 @@ extension DictationPack.Asset {
         self.url(in: directory, suffix: "")
     }
 
-    func partialURL(in directory: URL) -> URL {
-        self.url(in: directory, suffix: ".part")
+    /// Packs share the voice detector, so each download keeps its own partial file.
+    func partialURL(in directory: URL, packID: String) -> URL {
+        self.url(in: directory, suffix: "-\(packID).part")
     }
 }
 
@@ -213,10 +213,11 @@ struct DictationPackDownload {
         var completed: Int64 = 0
         for asset in missing {
             let base = completed
-            try await self.fetch(asset, from: pack.baseURL.appending(path: asset.file)) { received in
+            let partial = asset.partialURL(in: self.directory, packID: pack.id)
+            try await self.fetch(asset, from: pack.baseURL.appending(path: asset.file), to: partial) { received in
                 await progress(Double(base + received) / Double(total))
             }
-            try self.install(asset)
+            try self.install(asset, from: partial)
             completed += asset.bytes
         }
     }
@@ -224,9 +225,9 @@ struct DictationPackDownload {
     private func fetch(
         _ asset: DictationPack.Asset,
         from url: URL,
+        to partial: URL,
         progress: @Sendable (Int64) async -> Void) async throws
     {
-        let partial = asset.partialURL(in: self.directory)
         if !FileManager.default.fileExists(atPath: partial.path) {
             try Data().write(to: partial)
         }
@@ -252,6 +253,7 @@ struct DictationPackDownload {
             guard chunk.count == chunkSize else { continue }
             try file.write(contentsOf: chunk)
             received += Int64(chunk.count)
+            guard received <= asset.bytes else { break }
             chunk.removeAll(keepingCapacity: true)
             await progress(received)
         }
@@ -259,8 +261,7 @@ struct DictationPackDownload {
         guard received + Int64(chunk.count) == asset.bytes else { throw URLError(.networkConnectionLost) }
     }
 
-    private func install(_ asset: DictationPack.Asset) throws {
-        let partial = asset.partialURL(in: self.directory)
+    private func install(_ asset: DictationPack.Asset, from partial: URL) throws {
         let archive = try Data(contentsOf: partial, options: .mappedIfSafe)
         guard SHA256.hash(data: archive).map({ String(format: "%02x", $0) }).joined() == asset.sha256 else {
             try FileManager.default.removeItem(at: partial)
@@ -280,7 +281,10 @@ struct DictationPackDownload {
         while let block = try filter.readData(ofLength: 1 << 20), !block.isEmpty {
             try output.write(contentsOf: block)
         }
-        try FileManager.default.moveItem(at: unpacked, to: asset.installedURL(in: self.directory))
+        let installed = asset.installedURL(in: self.directory)
+        if !FileManager.default.fileExists(atPath: installed.path) {
+            try FileManager.default.moveItem(at: unpacked, to: installed)
+        }
         try FileManager.default.removeItem(at: partial)
     }
 }

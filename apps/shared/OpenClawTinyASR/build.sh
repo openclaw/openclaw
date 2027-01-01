@@ -58,24 +58,27 @@ for asr_target in "${asr_targets[@]}"; do
 done
 
 export CARGO_PROFILE_RELEASE_STRIP=debuginfo
-asr_build() {
+asr_flags=(--remap-path-prefix="$asr_source=tinyasr")
+asr_build() (
+  IFS=$'\x1f'
+  export CARGO_ENCODED_RUSTFLAGS="${asr_flags[*]}"
   rustup run "$asr_toolchain" cargo rustc --offline --release --lib --features c-api \
     --manifest-path "$asr_source/Cargo.toml" --target-dir "$asr_output/target" "$@"
-}
+)
 
 if [[ "$asr_platform" == android ]]; then
   : "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to an installed Android NDK}"
   asr_clang=("$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/clang)
+  asr_base_flags=("${asr_flags[@]}" -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-soname,libtinyasr.so)
   asr_index=0
   for asr_arch in "$@"; do
     asr_target="${asr_targets[$asr_index]}"
     asr_index=$((asr_index + 1))
-    asr_features=""
-    [[ "$asr_arch" != armeabi-v7a ]] || asr_features="-C target-feature=+neon "
+    asr_flags=("${asr_base_flags[@]}" -C "link-arg=--target=${asr_target/armv7-/armv7a-}31")
+    [[ "$asr_arch" != armeabi-v7a ]] || asr_flags+=(-C target-feature=+neon)
     asr_variable="CARGO_TARGET_$(tr 'a-z-' 'A-Z_' <<<"$asr_target")_LINKER"
-    env "$asr_variable=${asr_clang[0]}" \
-      RUSTFLAGS="${asr_features}-C link-arg=--target=${asr_target/armv7-/armv7a-}31 -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-soname,libtinyasr.so --remap-path-prefix=$asr_source=tinyasr" \
-      bash -c "$(declare -f asr_build); asr_toolchain='$asr_toolchain' asr_source='$asr_source' asr_output='$asr_output'; asr_build --target '$asr_target' --crate-type cdylib"
+    export "$asr_variable=${asr_clang[0]}"
+    asr_build --target "$asr_target" --crate-type cdylib
     mkdir -p "$asr_output/jniLibs/$asr_arch"
     cp "$asr_output/target/$asr_target/release/libtinyasr.so" "$asr_output/jniLibs/$asr_arch/libtinyasr.so"
   done
@@ -84,7 +87,6 @@ fi
 
 export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-18.0}"
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
-export RUSTFLAGS="--remap-path-prefix=$asr_source=tinyasr"
 asr_archives=()
 for asr_target in "${asr_targets[@]}"; do
   SDKROOT="$(xcrun --sdk "$asr_platform" --show-sdk-path)" asr_build --target "$asr_target" --crate-type staticlib

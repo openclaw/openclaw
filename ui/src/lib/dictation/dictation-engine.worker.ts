@@ -139,6 +139,11 @@ async function install(
         if (done) {
           break;
         }
+        if (received + value.byteLength > file.bytes) {
+          await reader.cancel();
+          partial.truncate(0);
+          throw new Error("Voice pack is larger than expected");
+        }
         received = append(partial, value, received);
         onProgress(received);
       }

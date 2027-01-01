@@ -443,6 +443,7 @@ final class TalkModeManager {
     private var gatewaySpeechLocaleID: String?
     private var onDeviceDictation: OnDeviceDictation?
     private var onDeviceDictationFailed = false
+    private var usesSystemDictation = false
     /// The microphone is closed and the on-device engine is correcting the text.
     private(set) var isFinishingOnDeviceDictation = false
     private var mainSessionKey: String = "main"
@@ -1412,7 +1413,8 @@ final class TalkModeManager {
             captureId: captureId,
             gatewayContext: gatewayContext,
             transcriptionOnly: transcriptionOnly)
-        self.onDeviceDictationFailed = false
+        self.usesSystemDictation = self.onDeviceDictationFailed
+        self.onDeviceDictationFailed = self.onDeviceDictationFailed && !transcriptionOnly
         // Reserve the capture mode before permission awaits so delayed continuous
         // starts cannot open a second microphone while PTT is preparing.
         self.captureMode = .pushToTalk
@@ -1958,7 +1960,7 @@ final class TalkModeManager {
     }
 
     private var onDeviceDictationFiles: DictationPackStore.Files? {
-        guard self.activePushToTalk?.transcriptionOnly == true, !self.onDeviceDictationFailed else { return nil }
+        guard self.activePushToTalk?.transcriptionOnly == true, !self.usesSystemDictation else { return nil }
         return DictationPackStore.shared.readyFiles(localeID: self.dictationLocaleID)
     }
 
@@ -1980,23 +1982,20 @@ final class TalkModeManager {
             },
             onFailure: { [weak self] in
                 Task { @MainActor in
-                    await self?.continueWithSystemDictation(
+                    self?.endFailedOnDeviceDictation(
                         captureId: captureId,
                         recognitionGeneration: recognitionGeneration)
                 }
             })
     }
 
-    private func continueWithSystemDictation(captureId: String, recognitionGeneration: UInt64) async {
+    private func endFailedOnDeviceDictation(captureId: String, recognitionGeneration: UInt64) {
         guard self.recognitionGeneration == recognitionGeneration, self.activePTTCaptureId == captureId else { return }
         self.onDeviceDictationFailed = true
-        self.stopRecognition()
-        do {
-            try await self.requestPushToTalkPermissions(captureId: captureId, canStartCapture: { true })
-            try self.startRecognition(pttCaptureId: captureId)
-        } catch {
-            _ = self.endPushToTalk(captureId: captureId)
-        }
+        self.stopPushToTalkRecognition()
+        self.lastTranscript = ""
+        self.lastHeard = nil
+        _ = self.finishCapturedPushToTalk(captureId, transcript: nil, status: "unavailable")
     }
 
     private func finishOnDeviceDictation(_ dictation: OnDeviceDictation, captureId: String) {

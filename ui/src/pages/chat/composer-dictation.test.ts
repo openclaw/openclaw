@@ -1220,12 +1220,18 @@ describe("on-device dictation", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it("starts Gateway dictation on the same tap when the engine cannot load", async () => {
+  it("asks for another tap before using the Gateway when the engine cannot load", async () => {
     const { controller, onCommit, onError } = await startOnDevice();
     engine.reply({ type: "failed", reason: "stopped" });
+    await waitForFast(() => expect(onError).toHaveBeenCalledOnce());
+    expect(controller.locksComposer).toBe(false);
+    expect(engine.terminate).toHaveBeenCalled();
+    expect(getUserMedia).toHaveBeenCalledOnce();
+    expect(request).not.toHaveBeenCalled();
+
+    expect(controller.startDirect()).toBe(true);
     await waitForFast(() => expect(getUserMedia).toHaveBeenCalledTimes(2));
     await vi.advanceTimersByTimeAsync(0);
-    expect(engine.terminate).toHaveBeenCalled();
     const upload = createDeferred();
     request.mockReturnValueOnce(upload.promise);
     captureAudio();
@@ -1238,7 +1244,7 @@ describe("on-device dictation", () => {
     emit({ type: "close", reason: "completed" });
     expect(await finished).toBe(true);
     expect(onCommit).toHaveBeenCalledExactlyOnceWith("hello Gateway", true);
-    expect(onError).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
   });
 
   it("offers the voice pack once and then dictates through the Gateway", async () => {

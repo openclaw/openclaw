@@ -58,6 +58,7 @@ final class QuickChatController: NSObject {
     @ObservationIgnored private var recentSessionsRequestID = UUID()
     @ObservationIgnored private var dictationStartTask: Task<Void, Never>?
     @ObservationIgnored private var dictationRequestID = UUID()
+    @ObservationIgnored private var onDeviceDictationFailed = false
     @ObservationIgnored private var pasteTask: Task<Void, Never>?
     @ObservationIgnored private var pasteRequestID = UUID()
     @ObservationIgnored private var sendDisclosureRevision: UInt64?
@@ -357,7 +358,9 @@ final class QuickChatController: NSObject {
             if !isCorrecting { self.stopDictation() }
             return
         }
-        self.startDictation(onDevice: QuickChatDictation.includesOnDeviceEngine)
+        let onDevice = QuickChatDictation.includesOnDeviceEngine && !self.onDeviceDictationFailed
+        self.onDeviceDictationFailed = false
+        self.startDictation(onDevice: onDevice)
     }
 
     private func offerDictationPack(localeID: String) async {
@@ -383,7 +386,9 @@ final class QuickChatController: NSObject {
             self.stopDictation()
         case .onDeviceUnavailable:
             self.stopDictation()
-            self.startDictation(onDevice: false)
+            self.onDeviceDictationFailed = true
+            self.model.failDictation(message: String(
+                localized: "On-device dictation couldn't start. Try again to use Apple's speech recognition."))
         case .failed:
             self.stopDictation()
             self.model.failDictation(message: String(

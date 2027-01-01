@@ -114,13 +114,13 @@ async function startOnDevice(
   sessions: ComposerDictationSessions,
   model: DictationModel,
   allowed: () => boolean,
-): Promise<boolean> {
+): Promise<string | undefined> {
   try {
     await sessions.start((callbacks) => new OnDeviceDictationSession(model, callbacks, allowed));
-    return true;
+    return undefined;
   } catch (error) {
     if (error instanceof DictationEngineError) {
-      return false;
+      return t("chat.dictation.onDeviceFailed");
     }
     throw error;
   }

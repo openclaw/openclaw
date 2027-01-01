@@ -13,6 +13,8 @@ const enChatDictation = {
       busy: "Dictation is busy finishing earlier recordings. Try again in a moment.",
       notSetUp: "Dictation isn’t set up yet.",
       setUp: "Set up dictation",
+      onDeviceFailed:
+        "On-device dictation couldn’t start. Press the microphone again to dictate through the Gateway.",
       offerTitle: "Dictate on this device?",
       offerBody:
         "Download the {language} voice pack ({size} MB). Once it is ready, your audio stays on this device. Until then, dictation uses the Gateway.",

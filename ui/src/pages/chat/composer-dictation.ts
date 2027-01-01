@@ -55,6 +55,7 @@ export class ComposerDictationOwner extends EventTarget {
   private cancellationListeners: AbortController | null = null;
   private captureStart: AbortController | undefined;
   private recordingRequested = false;
+  private onDeviceFailed = false;
   private audio?: ReturnType<typeof createComposerAudioRecorder>;
   private dictation: ComposerDictationSessions | undefined;
   private recovery?: RecoveryAttempt;
@@ -361,8 +362,10 @@ export class ComposerDictationOwner extends EventTarget {
         },
       );
       const allowsOnDevice = () => this.options.canDictateOnDevice?.() === true;
+      const useGateway = this.onDeviceFailed;
+      this.onDeviceFailed = false;
       const onDevice =
-        allowsOnDevice() && loadSettings().dictationEngine !== "gateway"
+        !useGateway && allowsOnDevice() && loadSettings().dictationEngine !== "gateway"
           ? await retryControlUiImport(() => import("./composer-dictation-on-device.ts"))
               .then((module) => module.prepareOnDeviceDictation(captureStart.signal))
               .catch(() => undefined)
@@ -373,12 +376,13 @@ export class ComposerDictationOwner extends EventTarget {
       if (onDevice?.start) {
         this.playback.prepare(client);
         describeStartError = describeDictationStartError;
-        if (await onDevice.start(this.dictation, allowsOnDevice)) {
-          return;
+        const failure = await onDevice.start(this.dictation, allowsOnDevice);
+        if (failure && canCapture()) {
+          this.onDeviceFailed = true;
+          this.options.onError(failure, { kind: "capture", preservesText: false });
+          await this.stop({ commit: false });
         }
-        if (!canCapture()) {
-          return;
-        }
+        return;
       }
       const sessionKey = this.options.prepareSession
         ? await this.options.prepareSession()

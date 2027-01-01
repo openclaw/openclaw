@@ -3507,6 +3507,12 @@ final class NodeAppModel {
                     localized: "No speech heard. Try again and speak near the microphone."),
             ])
         }
+        if payload.status == "unavailable" {
+            throw NSError(domain: "ChatDictation", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: String(
+                    localized: "On-device dictation couldn't start. Try again to use Apple's speech recognition."),
+            ])
+        }
         return payload.transcript?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
