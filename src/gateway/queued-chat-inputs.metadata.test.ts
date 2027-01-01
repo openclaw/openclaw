@@ -1594,7 +1594,7 @@ it.each(["unchanged", "reset", "deleted", "revoked", "disabled", "stopped", "con
       ).run(id);
       await continueSessionQueuedInputs(fixture.context, retained.target, {
         ...retained,
-        ownsInput: () => true,
+        inputId: "another-input",
       });
       expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
         { id, state: "queued" },

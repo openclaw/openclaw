@@ -233,7 +233,7 @@ export async function deliverUnreadSend(
         const deferred = await continueSessionQueuedInputs(context, target, {
           signal: new AbortController().signal,
           assertCurrent,
-          ownsInput: (other) => other.input_id !== row.input_id,
+          inputId: row.input_id,
           noticeUndelivered: async () => {},
         });
         if (deferred) {
@@ -612,6 +612,7 @@ export async function continueSessionQueuedInputs(
     physicalAgentId?: string;
     acquireAdmission?: () => Promise<() => void>;
     ownsInput?: (row: SessionPendingInputRow) => boolean;
+    inputId?: string;
     noticeUndelivered?: typeof noticeUndeliveredSend;
   },
 ): Promise<DeferredQueuedInputReplay | undefined> {
@@ -625,9 +626,6 @@ export async function continueSessionQueuedInputs(
   const replayed = new Set<number>();
   const admit = async (row: SessionPendingInputRow) => {
     assertCurrent();
-    if (options.ownsInput?.(row)) {
-      return undefined;
-    }
     const message = parseSessionPendingInputMessage(row.message_json);
     const owedKind = readOwedKind(row.message_json);
     const owedText = message.content;
@@ -713,6 +711,9 @@ export async function continueSessionQueuedInputs(
       const sender = readTranscriptSenderIdentity(message["__openclaw"]?.senderIdentity);
       if (readMessageClientSources(message).some(isBrowserCopilotClient)) {
         throw new Error("Browser-bound queued input requires a fresh browser send");
+      }
+      if (options.ownsInput?.(row)) {
+        return undefined;
       }
       const scriptWake = readScriptWakeOrigin(row, message);
       if (scriptWake) {
@@ -1018,6 +1019,7 @@ export async function continueSessionQueuedInputs(
     assertCurrent();
     const page = await readSessionQueuedInputPage(target, {
       before,
+      id: options.inputId,
     });
     if (page.nextBefore !== undefined) {
       const deferred = await continuePage(page.nextBefore);
@@ -1026,7 +1028,7 @@ export async function continueSessionQueuedInputs(
       }
     }
     const order =
-      page.nextBefore === undefined
+      options.inputId === undefined && page.nextBefore === undefined
         ? getSessionRowProjection(context)?.readCapabilityEntry({
             agentId: target.agentId,
             storePath: target.storePath,
