@@ -11,7 +11,7 @@ export type RunFailureCause = {
   provider: string;
   model?: string;
   failoverReason?: string;
-  providerRuntimeFailureKind?: "connection" | "dns";
+  providerRuntimeFailureKind?: "connection" | "dns" | "interrupted";
   httpStatus?: number;
   /** Absolute provider retry deadline in Unix milliseconds. */
   rateLimitResetAt?: number;
@@ -49,6 +49,23 @@ export const SESSION_REFRESH_PRESENTATION: RunFailurePresentation = {
 // Also used by legacy recipients that read a single error string.
 export const SESSION_REFRESH_GUIDANCE = formatRunFailurePresentationText(
   SESSION_REFRESH_PRESENTATION,
+);
+
+export const RUNNER_OFFLINE_PRESENTATION = {
+  title: "The device runner is offline.",
+  description: "Reconnect it, retry later, or bring the session back to this gateway.",
+  recoveries: ["retry"],
+} satisfies RunFailurePresentation;
+
+export const HISTORY_SUMMARY_FAILED_PRESENTATION = {
+  title: "OpenClaw couldn't summarize this chat's older messages.",
+  description:
+    "It needs that summary before it can continue. Your chat history is saved. Send /compact, then try again.",
+  recoveries: ["retry"],
+} satisfies RunFailurePresentation;
+
+export const HISTORY_SUMMARY_FAILED_MESSAGE = formatRunFailurePresentationText(
+  HISTORY_SUMMARY_FAILED_PRESENTATION,
 );
 
 export const STATE_CONTENTION_PRESENTATION = {
@@ -131,7 +148,8 @@ export function readRunFailureCause(value: unknown): RunFailureCause | undefined
       : undefined;
   const providerRuntimeFailureKind =
     source?.providerRuntimeFailureKind === "connection" ||
-    source?.providerRuntimeFailureKind === "dns"
+    source?.providerRuntimeFailureKind === "dns" ||
+    source?.providerRuntimeFailureKind === "interrupted"
       ? source.providerRuntimeFailureKind
       : undefined;
   const code =

@@ -284,6 +284,9 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
               crash ? { lifecycleRunId: "predecessor" } : { resumeAfterRestart: {} },
             );
             expect(admission.observation.isAgentInputRecoveryPending("main")).toBe(false);
+            expect(
+              admission.observation.isAgentInputRecoveryPending("main", "agent:main:main"),
+            ).toBe(true);
             if (mode === "prepared") {
               open.resolve();
               await withinTest(
@@ -432,6 +435,11 @@ it.each(["crash", "markers", "failed-preparation", "clean-or-unknown"] as const)
         ["cron:job", {}, false],
         ["subagent:child", {}, false],
         ["dashboard:spawned", { createdVia: "spawn" }, false],
+        [
+          "dashboard:independent",
+          { createdVia: "spawn", createdIndependently: true },
+          mode !== "clean-or-unknown",
+        ],
         ["live", {}, false],
         ...(mode === "markers"
           ? [
@@ -451,6 +459,7 @@ it.each(["crash", "markers", "failed-preparation", "clean-or-unknown"] as const)
           sessionId: name,
           updatedAt: 110,
           createdVia: patch.createdVia,
+          createdIndependently: patch.createdIndependently,
         };
         replaceSessionEntrySync(target, initial);
         await persistGatewaySessionLifecycleEvent({

@@ -5,6 +5,12 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createAgentToolResultMiddlewareRunner } from "../agents/harness/tool-result-middleware.js";
+import { createModelRuntimeChoiceOwnerFixture } from "../agents/model-runtime-choice.test-support.js";
+import {
+  captureAgentPluginRuntimeRefresh,
+  createAgentPluginRuntimeRefresh,
+} from "../agents/plugin-runtime-refresh.js";
+import { createPreparedModelRuntimeLease } from "../agents/prepared-model-runtime.plugin-lifetime.js";
 import { retainRuntimePluginWork } from "../agents/runtime-plugin-work.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
 import { resolveConfigWidePluginMetadataSnapshotAsync } from "../config/io.plugin-metadata.js";
@@ -45,7 +51,7 @@ import {
 import { cleanupTrackedTempDirs, makeTrackedTempDir } from "../plugins/test-helpers/fs-fixtures.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { diffConfigPaths } from "./config-diff.js";
@@ -61,12 +67,31 @@ import { createGatewayPluginRuntimeGeneration } from "./server-plugin-runtime-ge
 import { GatewayRequestEntryLifetime } from "./server-request-entry.js";
 import { createGatewaySidecarStopOwner } from "./server-sidecar-owners.js";
 
+type PreparePluginArtifact =
+  (typeof import("../plugins/plugin-generation-worker.js"))["preparePluginGenerationArtifact"];
+const preparation = vi.hoisted(() => ({
+  intercept: undefined as
+    | ((run: () => ReturnType<PreparePluginArtifact>) => ReturnType<PreparePluginArtifact>)
+    | undefined,
+}));
+vi.mock("../plugins/plugin-generation-worker.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../plugins/plugin-generation-worker.js")>();
+  return {
+    ...actual,
+    preparePluginGenerationArtifact: (...args: Parameters<PreparePluginArtifact>) => {
+      const run = () => actual.preparePluginGenerationArtifact(...args);
+      return preparation.intercept ? preparation.intercept(run) : run();
+    },
+  };
+});
+
 const cleanups: Array<() => Promise<void>> = [];
 const tempDirs: string[] = [];
 const logs = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
 
 beforeEach(() => {
   vi.clearAllMocks();
+  preparation.intercept = undefined;
   resetPluginRuntimeStateForTest();
   resetGatewayWorkAdmission();
 });
@@ -78,7 +103,7 @@ afterEach(async () => {
     }
     await clearActivePluginRegistry();
   } finally {
-    closeOpenClawStateDatabaseForTest();
+    await closeStateDatabaseForTest();
     clearRuntimeConfigSnapshot();
     resetGatewayWorkAdmission();
     clearPluginMetadataLifecycleCaches();
@@ -95,11 +120,15 @@ async function verifyInstalledPackageRetention(
     | "recovery-disposal"
     | "mixed-recovery"
     | "selector-mixed"
+    | "prepared-turn"
     | "active-call"
-    | "worker-exit",
+    | "worker-exit"
+    | "copy-first",
 ) {
   const cleanupRetry =
-    scenario === "worker-exit" || scenario === "selector-mixed" ? undefined : scenario;
+    scenario === "worker-exit" || scenario === "selector-mixed" || scenario === "copy-first"
+      ? undefined
+      : scenario;
   const bootstrap = await import("./server-plugin-bootstrap.js");
   const root = makeTrackedTempDir("openclaw-gateway-plugin-ledger-reload", tempDirs);
   const stateDir = path.join(root, "state");
@@ -311,6 +340,14 @@ async function verifyInstalledPackageRetention(
     const siblingRecord = initial.pluginRegistry.plugins.find((record) => record.id === "sibling");
     const siblingHandler = initial.pluginRegistry.gatewayHandlers["sibling.probe"];
     const packageDir = writePackage("installed-probe");
+    if (scenario === "prepared-turn") {
+      const manifestPath = path.join(packageDir, "openclaw.plugin.json");
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      fs.writeFileSync(
+        manifestPath,
+        JSON.stringify({ ...manifest, reload: { turnHandover: true } }),
+      );
+    }
     const canonicalPackageDir = fs.realpathSync(packageDir);
     const config: OpenClawConfig = {
       ...initialConfig,
@@ -348,6 +385,7 @@ async function verifyInstalledPackageRetention(
       scenario === "selector-mixed" ? { resolvedSpec: "installed-probe@1.0.0" } : {},
     );
     fs.writeFileSync(path.join(stateDir, "openclaw.json"), JSON.stringify(config));
+    let expectedSourceDigests: Record<string, string> | undefined;
     const reload = async (
       nextConfig = config,
       pluginIds = ["installed-probe"],
@@ -392,6 +430,7 @@ async function verifyInstalledPackageRetention(
             operationId: "installed-package-reload",
             pluginIds,
             reloadGroups: pluginIds.map((id) => [id]),
+            expectedSourceDigests,
           },
           commitRuntime: async (publication) => {
             publication?.publish();
@@ -495,6 +534,102 @@ async function verifyInstalledPackageRetention(
     }
     const first = await probe("installed-probe");
     expect(first.helper).toBe("A");
+    if (scenario === "copy-first") {
+      const helperPath = path.join(packageDir, "dist", "helper.cjs");
+      const registry = runtime.pluginRuntime.registry;
+      const expectUntouched = async () => {
+        expect(runtime.pluginRuntime.registry).toBe(registry);
+        expect(await probe("installed-probe")).toEqual(first);
+      };
+
+      preparation.intercept = async () => {
+        throw new Error("ENOSPC: no space left on device");
+      };
+      await expect(reload()).rejects.toThrow("ENOSPC");
+      await expectUntouched();
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const copies: string[] = [];
+        let cancelled = false;
+        preparation.intercept = async (run) => {
+          const prepared = await run();
+          copies.push(prepared.artifact.rootDir);
+          expect(fs.existsSync(prepared.artifact.rootDir)).toBe(true);
+          cancelled = true;
+          return prepared;
+        };
+        await expect(
+          reload(config, ["installed-probe"], "reload", () => {
+            if (cancelled) {
+              throw new Error("reload cancelled");
+            }
+          }),
+        ).rejects.toThrow("reload cancelled");
+        expect(copies).toHaveLength(1);
+        expect(copies.filter((copy) => fs.existsSync(copy))).toEqual([]);
+        await expectUntouched();
+      }
+
+      const mismatched: string[] = [];
+      preparation.intercept = async (run) => {
+        const prepared = await run();
+        mismatched.push(prepared.artifact.rootDir);
+        return prepared;
+      };
+      expectedSourceDigests = { "installed-probe": "0".repeat(64) };
+      await expect(reload()).rejects.toThrow("source changed; inspect it before reloading");
+      expectedSourceDigests = undefined;
+      expect(mismatched).toHaveLength(1);
+      expect(mismatched.filter((copy) => fs.existsSync(copy))).toEqual([]);
+      await expectUntouched();
+
+      const during: unknown[] = [];
+      fs.writeFileSync(helperPath, 'module.exports = "copied";');
+      preparation.intercept = async (run) => {
+        const prepared = await run();
+        during.push(await probe("installed-probe").catch((error: unknown) => error));
+        fs.writeFileSync(helperPath, 'module.exports = "edited later";');
+        return prepared;
+      };
+      await reload();
+      expect(during).toEqual([first]);
+      const replaced = await probe("installed-probe");
+      expect(replaced.helper).toBe("copied");
+      expect(replaced.instance).not.toBe(first.instance);
+      expect(await probe("sibling")).toEqual(sibling);
+
+      const distDir = path.join(packageDir, "dist");
+      const originalDir = path.join(packageDir, "dist-original");
+      const otherDir = path.join(packageDir, "dist-other");
+      const entry = fs.readFileSync(path.join(distDir, "index.js"));
+      fs.cpSync(distDir, otherDir, { recursive: true });
+      fs.writeFileSync(path.join(otherDir, "index.js"), 'throw new Error("changed entry");');
+      let previous = replaced;
+      for (const change of ["remove", "retarget"] as const) {
+        if (change === "retarget") {
+          fs.writeFileSync(path.join(distDir, "index.js"), entry);
+        }
+        const copies: string[] = [];
+        preparation.intercept = async (run) => {
+          const prepared = await run();
+          copies.push(prepared.artifact.rootDir);
+          if (change === "retarget") {
+            fs.renameSync(distDir, originalDir);
+            fs.symlinkSync(otherDir, distDir, "junction");
+          } else {
+            fs.rmSync(path.join(distDir, "index.js"));
+          }
+          return prepared;
+        };
+        await reload();
+        expect(copies).toHaveLength(1);
+        const next = await probe("installed-probe");
+        expect(next.helper).toBe("edited later");
+        expect(next.instance).not.toBe(previous.instance);
+        previous = next;
+      }
+      return;
+    }
     if (scenario === "selector-mixed") {
       const previousRecords = await readPersistedInstalledPluginIndexInstallRecordsAsync({ env });
       assert.ok(previousRecords);
@@ -603,6 +738,45 @@ async function verifyInstalledPackageRetention(
       assert.ok(retiredRecord);
       const retiredInstance = getPluginInstance(retiredRecord);
       assert.ok(retiredInstance);
+      if (cleanupRetry === "prepared-turn") {
+        const turn = createAgentPluginRuntimeRefresh();
+        try {
+          await turn.run(async () => {
+            const turnRefresh = captureAgentPluginRuntimeRefresh();
+            turnRefresh.bindConsumer(() => true);
+            const snapshot = createModelRuntimeChoiceOwnerFixture({}, () => true, {
+              pluginRegistry: retiredRegistry,
+            });
+            await using lease = createPreparedModelRuntimeLease(snapshot, {
+              pluginRegistry: retiredRegistry,
+              pluginMetadataSnapshot: snapshot.metadataSnapshot,
+              remoteCatalog: null,
+              inlineProviderModels: [],
+              configuredCatalogEntries: [],
+            });
+            expect(retiredInstance.retainedWorkCount).toBeGreaterThan(0);
+            fs.writeFileSync(
+              path.join(packageDir, "dist", "helper.cjs"),
+              'module.exports = "updated";',
+            );
+            await using child = lease.run(() =>
+              createPreparedModelRuntimeLease(snapshot, lease.pluginGeneration),
+            );
+            await expect(child.run(() => reload())).resolves.toMatchObject({
+              runtime: { pluginIds: ["installed-probe"] },
+            });
+            const current = await probe("installed-probe");
+            expect(current.helper).toBe("updated");
+            expect(registrations).toEqual([first.instance, current.instance]);
+            expect(retiredInstance.disposing).toBe(true);
+            expect(turnRefresh.stopAtStep()).toBe(true);
+            expect(await probe("sibling")).toEqual(sibling);
+          });
+        } finally {
+          turn.close();
+        }
+        return;
+      }
       if (cleanupRetry === "active-call") {
         const release = createDeferredCore();
         const effectsPath = path.join(root, "completed-call.txt");
@@ -1102,3 +1276,9 @@ it("reloads an installed plugin after its preparation worker exits", () =>
 
 it("retains an unchanged installed plugin when its selector and a sibling configuration change", () =>
   verifyInstalledPackageRetention("defaulted", "selector-mixed"));
+
+it("copies replacement files while the previous plugin keeps serving", () =>
+  verifyInstalledPackageRetention("defaulted", "copy-first"));
+
+it("activates changed code when a prepared turn awaits its own reload", () =>
+  verifyInstalledPackageRetention("empty", "prepared-turn"));

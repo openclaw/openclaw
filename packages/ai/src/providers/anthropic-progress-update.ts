@@ -17,6 +17,16 @@ function readVarint(
   return undefined;
 }
 
+function skipVarint(bytes: Uint8Array, offset: number): number | undefined {
+  for (let index = offset; index < bytes.length && index - offset < 10; index += 1) {
+    const byte = bytes[index] ?? 0;
+    if ((byte & 0x80) === 0) {
+      return index - offset === 9 && byte > 1 ? undefined : index + 1;
+    }
+  }
+  return undefined;
+}
+
 function readBytesField(bytes: Uint8Array, field: number): Uint8Array | undefined {
   let found: Uint8Array | undefined;
   let offset = 0;
@@ -28,11 +38,11 @@ function readBytesField(bytes: Uint8Array, field: number): Uint8Array | undefine
     offset = key.next;
     const wireType = key.value % 8;
     if (wireType === 0) {
-      const skipped = readVarint(bytes, offset);
+      const skipped = skipVarint(bytes, offset);
       if (!skipped) {
         return undefined;
       }
-      offset = skipped.next;
+      offset = skipped;
     } else if (wireType === 1 || wireType === 5) {
       offset += wireType === 1 ? 8 : 4;
     } else if (wireType === 2) {

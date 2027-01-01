@@ -141,6 +141,7 @@ describe("GPT-Live Gateway direct transport", () => {
         }
         emitSideband(adopted, { type: "session.started", session: {} });
         await connecting;
+        expect(bridge.pacesInputAudio).toBe(true);
         expect(onReady).toHaveBeenCalledOnce();
         expect(capturedByAttempt).toEqual([[], [Buffer.concat(frames.slice(0, 4))]]);
         capture(frames[4]!);
@@ -178,6 +179,7 @@ describe("GPT-Live Gateway direct transport", () => {
       bridge.sendAudio(Buffer.alloc(16_000, 0x80));
       emitSideband(connectedSocket, { type: "session.started", session: {} });
       await connection;
+      expect(bridge.pacesInputAudio).toBe(false);
       expect(Buffer.concat(readAudio(connectedSocket)).length).toBeGreaterThan(95_000);
       connectedSocket.emit("error", new Error("synthetic transport failure"));
       const closing = bridge.close();

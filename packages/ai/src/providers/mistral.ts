@@ -3,6 +3,7 @@ import { HTTPClient, type Fetcher } from "@mistralai/mistralai/lib/http";
 import type {
   ChatCompletionStreamRequest,
   ChatCompletionStreamRequestMessage,
+  CompletionChunk,
   ContentChunk,
   FunctionTool,
   ReasoningEffort,
@@ -10,7 +11,10 @@ import type {
 import { ReasoningEffort$inboundSchema } from "@mistralai/mistralai/models/components/reasoningeffort.js";
 import { Chat } from "@mistralai/mistralai/sdk/chat";
 import { omitNullRequestHeaders } from "@openclaw/llm-core";
-import { appendAssistantThinking } from "@openclaw/llm-core/event-stream";
+import {
+  appendAssistantThinking,
+  recordAssistantToolSnapshot,
+} from "@openclaw/llm-core/event-stream";
 import { getAiTransportHost } from "../host.js";
 import { isImageWithMediaPayload } from "../media-payload.js";
 import { calculateCost, clampThinkingLevel } from "../model-utils.js";
@@ -234,7 +238,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
       stream.push({ type: "start", partial: output });
       const signal = options?.signal;
       let currentBlock: TextContent | ThinkingContent | null = null;
-      let terminalFinishReason: string | undefined;
+      let terminalAt: number | undefined;
       const blocks = output.content;
       const blockIndex = () => blocks.length - 1;
       type ToolBlock = {
@@ -246,6 +250,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         indexes: Set<number>;
       };
       const toolBlocks: ToolBlock[] = [];
+      const toolAcceptance: { confirmed?: boolean } = {};
       const normalizeMissingToolCallId = createMistralToolCallIdNormalizer();
       const missingToolCallIdScope = randomUUID();
       const createMissingToolCallId = (contentIndex: number) =>
@@ -361,9 +366,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         });
       };
 
-      for await (const event of mistralStream) {
-        notifyLlmRequestActivity(signal);
-        const chunk = event.data;
+      const reduceChunk = (chunk: CompletionChunk) => {
         output.responseId ||= chunk.id;
         if (typeof chunk.model === "string" && chunk.model.length > 0 && chunk.model !== model.id) {
           output.responseModel ||= chunk.model;
@@ -372,7 +375,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         if (chunk.usage) {
           const usageOutput = output.usage;
           const usage = chunk.usage;
-          const terminal = Boolean(terminalFinishReason || chunk.choices[0]?.finishReason);
+          const terminal = terminalAt !== undefined || Boolean(chunk.choices[0]?.finishReason);
           const promptTokens = usage.promptTokens || 0;
           // SAFETY: SDK usage permits extra cache fields; only finite numeric counts are accepted below.
           const record = usage as {
@@ -415,15 +418,18 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
 
         const choice = chunk.choices[0];
         if (!choice) {
-          continue;
+          return;
         }
 
         if (choice.finishReason) {
-          terminalFinishReason = choice.finishReason;
+          terminalAt ??= Date.now();
           const { stopReason, errorMessage } = mapOpenAIStopReason(
             choice.finishReason === "model_length" ? "length" : choice.finishReason,
           );
           output.stopReason = stopReason;
+          if (stopReason !== "toolUse") {
+            toolAcceptance.confirmed = false;
+          }
           if (errorMessage) {
             output.errorMessage = errorMessage;
           }
@@ -516,34 +522,49 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
           if (identity.preview(block.partialJson.length)) {
             block.arguments = parseStreamingJson(block.partialJson);
           }
-          stream.push({
-            type: "toolcall_delta",
+          const preview = {
+            type: "toolcall_delta" as const,
             contentIndex,
             delta: argsDelta,
+            ...(typeof toolCall.function.arguments === "string" ? {} : { buffered: true as const }),
             partial: output,
-          });
+          };
+          recordAssistantToolSnapshot(stream, preview, toolAcceptance);
+          stream.push(preview);
+        }
+      };
+
+      for await (const event of mistralStream) {
+        notifyLlmRequestActivity(signal);
+        try {
+          reduceChunk(event.data);
+        } catch (error) {
+          toolAcceptance.confirmed = false;
+          throw error;
         }
       }
 
       finishCurrentBlock();
-      if (!terminalFinishReason || output.stopReason !== "toolUse") {
+      if (terminalAt === undefined || output.stopReason !== "toolUse") {
         blocks.splice(0, blocks.length, ...blocks.filter((block) => block.type !== "toolCall"));
-        if (!terminalFinishReason) {
+        if (terminalAt === undefined) {
           throw new Error("Mistral stream ended without a terminal finish reason");
         }
       } else {
+        toolAcceptance.confirmed = false;
         finalizeTerminalToolCallArguments(
           toolBlocks.map(({ block }) => block),
           (block) => block.partialJson ?? "",
           "Mistral completed tool call has invalid JSON arguments",
         );
+        toolAcceptance.confirmed = true;
         for (const { block, contentIndex } of toolBlocks) {
           delete block.partialJson;
           stream.push({ type: "toolcall_end", contentIndex, toolCall: block, partial: output });
         }
       }
 
-      finalizeTransportStream({ stream, output, signal: options?.signal });
+      finalizeTransportStream({ stream, output, signal: options?.signal, terminalAt });
     } catch (error) {
       const terminal = assignTransportErrorDetails(output, error, options?.signal);
       output.content = output.content.filter((block) => block.type !== "toolCall");

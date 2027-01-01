@@ -610,39 +610,52 @@ describe("self-hosted model listing outcomes", () => {
     expect(listings).toEqual(["success", "success", "http-error"]);
   });
 
+  function registerListingProvider({ id, label, defaultBaseUrl }: (typeof providers)[number]) {
+    return registerSingleProviderPlugin(
+      defineSelfHostedOpenAICompatibleProvider({
+        id,
+        label,
+        hint: "fixture",
+        groupHint: "fixture",
+        defaultBaseUrl,
+        apiKeyEnvVar: "FIXTURE_SELF_HOSTED_API_KEY",
+        modelPlaceholder: "model",
+      }),
+    );
+  }
+
+  function listingFixture(
+    id: string,
+    provider: Awaited<ReturnType<typeof registerListingProvider>>,
+  ) {
+    const auth = {
+      authStore: { version: 1 as const, profiles: {} },
+      authModes: { [id]: "api_key" as const },
+      providerAuthLabels: new Map(),
+      credentials: { [id]: { type: "api_key" as const, key: apiKey } },
+    };
+    const runCatalog = () =>
+      runProviderCatalog({
+        provider,
+        config: {},
+        env: {},
+        resolveProviderApiKey: () => ({ apiKey }),
+        resolveProviderAuth: () => ({
+          apiKey,
+          discoveryApiKey: undefined,
+          mode: "api_key" as const,
+          source: "env" as const,
+        }),
+      });
+    return { auth, runCatalog };
+  }
+
   it.each(providers)(
     "$id keeps the last good rows when a refresh listing fails",
-    async ({ id, label, defaultBaseUrl }) => {
-      const provider = await registerSingleProviderPlugin(
-        defineSelfHostedOpenAICompatibleProvider({
-          id,
-          label,
-          hint: "fixture",
-          groupHint: "fixture",
-          defaultBaseUrl,
-          apiKeyEnvVar: "FIXTURE_SELF_HOSTED_API_KEY",
-          modelPlaceholder: "model",
-        }),
-      );
-      const auth = {
-        authStore: { version: 1 as const, profiles: {} },
-        authModes: { [id]: "api_key" as const },
-        providerAuthLabels: new Map(),
-        credentials: { [id]: { type: "api_key" as const, key: apiKey } },
-      };
-      const runCatalog = () =>
-        runProviderCatalog({
-          provider,
-          config: {},
-          env: {},
-          resolveProviderApiKey: () => ({ apiKey }),
-          resolveProviderAuth: () => ({
-            apiKey,
-            discoveryApiKey: undefined,
-            mode: "api_key" as const,
-            source: "env" as const,
-          }),
-        });
+    async (fixture) => {
+      const { id } = fixture;
+      const provider = await registerListingProvider(fixture);
+      const { auth, runCatalog } = listingFixture(id, provider);
       const publish = (
         result: Awaited<ReturnType<typeof runCatalog>>,
         inventory: Parameters<typeof prepareModelCatalogPublication>[2],
@@ -692,24 +705,10 @@ describe("self-hosted model listing outcomes", () => {
 
   it.each(providers)(
     "$id lets an answered empty listing replace the previous rows",
-    async ({ id, label, defaultBaseUrl }) => {
-      const provider = await registerSingleProviderPlugin(
-        defineSelfHostedOpenAICompatibleProvider({
-          id,
-          label,
-          hint: "fixture",
-          groupHint: "fixture",
-          defaultBaseUrl,
-          apiKeyEnvVar: "FIXTURE_SELF_HOSTED_API_KEY",
-          modelPlaceholder: "model",
-        }),
-      );
-      const auth = {
-        authStore: { version: 1 as const, profiles: {} },
-        authModes: { [id]: "api_key" as const },
-        providerAuthLabels: new Map(),
-        credentials: { [id]: { type: "api_key" as const, key: apiKey } },
-      };
+    async (fixture) => {
+      const { id } = fixture;
+      const provider = await registerListingProvider(fixture);
+      const { auth, runCatalog } = listingFixture(id, provider);
       const accepted = prepareModelCatalogPublication(
         {
           entries: ["model-a", "model-b"].map((modelId) => ({
@@ -727,18 +726,7 @@ describe("self-hosted model listing outcomes", () => {
       );
 
       fetchWithSsrFGuardMock.mockResolvedValueOnce(guarded(Response.json({ data: [] })));
-      const empty = await runProviderCatalog({
-        provider,
-        config: {},
-        env: {},
-        resolveProviderApiKey: () => ({ apiKey }),
-        resolveProviderAuth: () => ({
-          apiKey,
-          discoveryApiKey: undefined,
-          mode: "api_key" as const,
-          source: "env" as const,
-        }),
-      });
+      const empty = await runCatalog();
       expect(empty?.outcomes).toEqual([{ provider: id, status: "ready" }]);
       const published = prepareModelCatalogPublication(
         {

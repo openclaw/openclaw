@@ -62,7 +62,7 @@ Excerpts are not masked and can contain credentials.
 
 ## Control UI search
 
-- Message search covers the newest 2,000 matching messages in each agent's store. If you see **More matches may exist. Refine your search.**, add a distinctive word or narrow the session filters.
+- Message search covers your whole history but lists only some of the matches when there are many. If you see **More matches may exist. Refine your search.**, add a distinctive word or narrow the session filters.
 - The last word matches as a prefix: `session communi` finds **session communication**. The `sessions_search` tool matches whole words only.
 - Title search ignores punctuation, so `per session communi` finds **Per-session communication controls**.
 - In the command palette, exact titles come first, followed by the newest match. When the list is full, one older, shorter title can appear next.

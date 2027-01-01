@@ -597,11 +597,13 @@ export function ApplicationShell(props: {
           prop:firstUse={view().firstUse}
           prop:pageSessionKey={(props.host.shellRevision(), props.host.activeSessionKey)}
           prop:onNavigate={props.host.shellNavigation.navigate}
-          prop:getPrimaryChatPane={view().callbacks.getPrimaryChatPane}
+          prop:onSheetOpen={props.host.openAssistantSheet}
           prop:pageAgentId={view().selectedAgentId}
           prop:pageRouteId={view().activeRoute}
           prop:pageRouteFailed={
-            (props.host.shellRevision(), props.host.routeState.routeFailed === true)
+            (props.host.shellRevision(),
+            props.host.routeState.routeFailed === true ||
+              props.host.routeState.renderedSessionKey === null)
           }
           prop:minimizeRequestId={
             (props.host.shellRevision(), props.host.custodianMinimizeRequestId)

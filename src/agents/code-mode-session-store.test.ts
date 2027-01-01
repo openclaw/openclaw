@@ -17,7 +17,10 @@ import {
   createCodeModeSessionStoreAccess,
 } from "./code-mode-session-store.js";
 import { createParticipationTestAuthority } from "./participation-ceiling.test-support.js";
-import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
+import {
+  sessionScope,
+  withSessionState,
+} from "./sessions/session-manager-fixtures.test-support.js";
 import { withSelectedTranscriptReader } from "./sessions/session-manager-reader.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { fakeTool } from "./test-helpers/fake-tool.js";
@@ -128,6 +131,95 @@ it("reuses committed encodings across admitted turns while isolating loads and b
         branch.close();
       }
     });
+  }));
+
+async function writeStore(
+  scope: ReturnType<typeof sessionScope>,
+  set: Record<string, unknown>,
+  turns = 0,
+) {
+  await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  await withSelectedTranscriptReader(
+    scope,
+    async () => {
+      const manager = await SessionManager.openAsync(scope);
+      await manager.appendCustomEntryAsync(CODE_MODE_STORE_CUSTOM_TYPE, {
+        set,
+        delete: [],
+        networkContent: Object.fromEntries(Object.keys(set).map((key) => [key, false])),
+      });
+      for (let index = 0; index < turns; index++) {
+        await manager.appendMessageAsync(makeUserMessage(`Scheduled turn ${index}`, index));
+      }
+    },
+    true,
+  );
+}
+
+it("keeps a longer chat's replay while shorter chats replay, until it ages out", () =>
+  withSessionState("store-replay-retention", async ({ scope }) => {
+    const admitted = <T>(target: typeof scope, operation: () => Promise<T>) =>
+      withSelectedTranscriptReader(target, operation, true);
+    await admitted(scope, async () => {
+      const manager = await SessionManager.openAsync(scope);
+      await saveCell(run(manager), "key", "long chat value");
+      await manager.appendMessageAsync(makeUserMessage("Scheduled turn", 1));
+      await manager.appendMessageAsync(makeUserMessage("Next scheduled turn", 2));
+    });
+    let shortChats = 0;
+    const replayShortChats = async (count: number) => {
+      for (const end = shortChats + count; shortChats < end; shortChats++) {
+        const short = sessionScope(scope.storePath, `short-${shortChats}`);
+        await writeStore(short, { key: shortChats });
+        await loadDurableStore(short);
+      }
+    };
+    const stringify = vi.spyOn(codeModeJson, "stringifyCodeModeJsonSafe");
+    const replayLongChat = async () => {
+      stringify.mockClear();
+      await expect(loadDurableStore(scope)).resolves.toEqual({
+        value: "long chat value",
+        networkContent: false,
+      });
+      return stringify.mock.calls.length;
+    };
+    await replayLongChat();
+    await replayShortChats(16);
+    expect(await replayLongChat()).toBe(0);
+    await replayShortChats(48);
+    expect(await replayLongChat()).toBe(1);
+  }));
+
+it("keeps cached replays when a larger replay cannot fit beside them, and lets it in later", () =>
+  withSessionState("store-replay-fit", async ({ scope }) => {
+    const value = "x".repeat(256 * 1024 - 2);
+    const large = { a: value, b: value, c: value, d: value };
+    const chat = (name: string) => sessionScope(scope.storePath, name);
+    await writeStore(chat("small"), { key: "small chat value" });
+    await writeStore(chat("low"), { a: value });
+    for (const name of ["large-0", "large-1", "large-2"]) {
+      await writeStore(chat(name), large, 8);
+      await loadDurableStore(chat(name));
+    }
+    await loadDurableStore(chat("small"));
+    await loadDurableStore(chat("low"));
+    await writeStore(chat("candidate"), large, 5);
+    await loadDurableStore(chat("candidate"));
+
+    const stringify = vi.spyOn(codeModeJson, "stringifyCodeModeJsonSafe");
+    await expect(loadDurableStore(chat("small"))).resolves.toEqual({
+      value: "small chat value",
+      networkContent: false,
+    });
+    await loadDurableStore(chat("large-0"));
+    expect(stringify).not.toHaveBeenCalled();
+
+    await writeStore(chat("medium"), { a: value, b: value, c: value });
+    await loadDurableStore(chat("medium"));
+    await loadDurableStore(chat("candidate"));
+    stringify.mockClear();
+    await loadDurableStore(chat("candidate"));
+    expect(stringify).not.toHaveBeenCalled();
   }));
 
 it("invalidates cached encodings when a transcript rewrite preserves custom entry IDs", () =>

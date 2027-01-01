@@ -164,6 +164,28 @@ it("keeps explicitly marked Codex secrets out of Gateway question records", asyn
   expect(gatewayCallMock).not.toHaveBeenCalled();
 });
 
+it("declines secret input when the turn has nowhere to answer it", async () => {
+  const declining = createAcpElicitationHandler({
+    sourceSessionKey: "agent:main:source",
+    targetSessionKey: "agent:codex:acp:target",
+    outerRequestId: "outer-turn",
+    agentId: "main",
+    runId: "run-1",
+    delivery: { onBlockReply: vi.fn() },
+    isActive: () => true,
+    declineSecretInput: true,
+  });
+  await expect(
+    declining(
+      formRequest({
+        token: { type: "string", title: "Token", _meta: { codex: { isSecret: true } } },
+      }),
+      context("secret-without-surface"),
+    ),
+  ).resolves.toMatchObject({ action: "decline" });
+  expect(gatewayCallMock).not.toHaveBeenCalled();
+});
+
 it("asks before accepting an ACP form elicitation with an empty schema", async () => {
   const answerSubmitted = createDeferred();
   const requests = answerGateway(async (questions) => {

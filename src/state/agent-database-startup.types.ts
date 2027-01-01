@@ -65,5 +65,5 @@ export type PreparedSchemaHeader = Pick<
 export type PreparedSchemaHeaders = {
   statePath: string;
   headers: Map<string, PreparedSchemaHeader>;
-  state?: { identity: string; schemaAdmissionId: string };
+  state?: { identity: string; schemaVersion: number; userVersion: number };
 };

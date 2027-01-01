@@ -3,6 +3,7 @@ import { toStringifiedError } from "@openclaw/normalization-core/stringified-err
 export type DeviceAuthTokenRecord = {
   token?: string;
   scopes?: string[];
+  persistenceOnly?: boolean;
 };
 
 export type DeviceAuthTokenObservation = {

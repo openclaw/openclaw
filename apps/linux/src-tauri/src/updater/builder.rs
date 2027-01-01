@@ -9,7 +9,7 @@ const DESKTOP_TEST_UPDATE_ENDPOINT: &str =
 const WINDOWS_UPDATE_ENDPOINT: &str =
     "https://github.com/openclaw/openclaw/releases/download/windows-stable/latest-windows.json";
 
-fn calendar_release_key(version: &str) -> Option<(u64, u64, u64, u8, u64)> {
+pub(crate) fn calendar_release_key(version: &str) -> Option<(u64, u64, u64, u8, u64)> {
     // Keep recognition and safe integer bounds aligned with scripts/lib/release-version.mjs.
     const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
     let positive_part = |part: &str| {

@@ -14,7 +14,7 @@ Settings for the native session list in the sidebar and for agent access to thos
 
 ### Session catalog
 
-The sidebar lists non-archived Codex sessions from the Gateway computer and eligible paired nodes. It covers the Gateway's Codex home (`CODEX_HOME` or `~/.codex`) and the home of each agent. To turn it off:
+The sidebar lists non-archived Codex sessions from the Gateway computer and eligible paired nodes. It covers the Gateway's Codex home (`CODEX_HOME` or `~/.codex`) and the home of each agent. New installs start with it off; turn it on in [Session sources](/web/control-ui/settings#session-sources) or set `enabled: true`. To turn it off:
 
 ```json5
 {
