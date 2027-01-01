@@ -46,6 +46,7 @@ export type OpenClawDatabaseSchemaPreflight = {
   indeterminate: IndeterminateOpenClawDatabase[];
   agentRefusals?: AgentDatabaseAdmissionRefusal[];
   pendingMigrations?: Omit<IncompatibleOpenClawDatabase, "writerAppVersion">[];
+  withdrawnStateSchema?: number;
   readReadyAgentPaths?: string[];
   deferredSchemaPublications?: DeferredStateSchemaPublication[];
 };

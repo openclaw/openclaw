@@ -11,7 +11,9 @@ import {
   withDatabaseEngineSelection,
 } from "../../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
+import type { DatabaseEngineSelection } from "../../infra/database-engine/types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { isRegularFile } from "../../infra/executable-path.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { readPackageName } from "../../infra/package-json.js";
@@ -34,14 +36,25 @@ import { prepareGitCandidateNodeRuntime } from "../../infra/update-runner-git-no
 import { defaultRuntime } from "../../runtime.js";
 import type { UpdateRecoveryStep } from "../../shared/update-outcome.js";
 import { UPDATE_GLOBAL_PERMISSION_REASON } from "../../shared/update-outcome.js";
-import type { OpenClawDatabaseSchemaPreflight } from "../../state/openclaw-database-preflight.js";
 import {
+  preflightOpenClawDatabaseSchemas,
+  type OpenClawDatabaseSchemaPreflight,
+} from "../../state/openclaw-database-preflight.js";
+import { dropReadableDatabases } from "../../state/openclaw-database-preflight.messages.js";
+import {
+  parseOpenClawSchemaVersions,
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../../state/openclaw-schema-versions.js";
+import { NEWER_DATABASE_SCHEMA_DOCS_URL } from "../../state/openclaw-state-db-contract.js";
 import { isArtifactPreservingStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import { gitPinDowngradeRisk, readGitPinInstallation } from "../../update/installation-identity.js";
+import {
+  gitPinDowngradeRisk,
+  readGitPinInstallation,
+  resolveInstalledPackageFrontend,
+} from "../../update/installation-identity.js";
+import { isManagedReleaseLauncher } from "../../update/launcher.js";
 import { checkGatewayReleasePin } from "../../update/preflight.js";
 import { assertNoLiveSlotSibling } from "../../update/serving-release.js";
 import { hasReleaseUpdateOwner, resolvePrefix } from "../../update/store.js";
@@ -70,7 +83,13 @@ import type {
   ManagedServiceRootRedirect,
   PreManagedServiceStop,
 } from "./update-command-service-context-types.js";
+import { withOwnedManagedUpdateEnv } from "./update-command-service-env.js";
 import type { resolveUpdateCommandTarget } from "./update-command-target.js";
+
+type PreviewReaderContext = {
+  managedEnv?: NodeJS.ProcessEnv;
+  selection: DatabaseEngineSelection;
+};
 
 type UpdateDryRunFailure = {
   recoverySteps?: readonly UpdateRecoveryStep[];
@@ -93,12 +112,65 @@ function previewPackageRestart(service?: PreManagedServiceStop): string {
   return "Run Doctor checks; restart the local Gateway only if this installation can manage it";
 }
 
+async function previewDelegatedReader(
+  root: string,
+  env: NodeJS.ProcessEnv,
+  callerFrontend?: Awaited<ReturnType<typeof resolveInstalledPackageFrontend>> | null,
+) {
+  const launcher = path.join(resolvePrefix(env), "openclaw-launcher.mjs");
+  if (!(await isManagedReleaseLauncher(launcher, env))) {
+    return undefined;
+  }
+  const frontend =
+    callerFrontend === undefined ? await resolveInstalledPackageFrontend(root) : callerFrontend;
+  if (!frontend || !isRegularFile(path.join(frontend.active.releaseRoot, "dist", "entry.js"))) {
+    return undefined;
+  }
+  const manifest = await tryReadJson<{
+    name?: unknown;
+    version?: unknown;
+    openclaw?: { schemaVersions?: unknown; recoverableStateSchema?: unknown };
+  }>(path.join(frontend.active.releaseRoot, "package.json"), { maxBytes: 1024 * 1024 });
+  const supportedVersions = parseOpenClawSchemaVersions(manifest?.openclaw?.schemaVersions);
+  if (
+    manifest?.name !== DEFAULT_PACKAGE_NAME ||
+    manifest.version !== frontend.selectedVersion ||
+    !supportedVersions
+  ) {
+    return undefined;
+  }
+  const schemas = await preflightOpenClawDatabaseSchemas({
+    env,
+    scope: "state",
+    preserveSourceArtifacts: true,
+    supportedVersions,
+  });
+  dropReadableDatabases(schemas);
+  const mismatch = schemas.incompatible[0];
+  const withdrawn = schemas.withdrawnStateSchema;
+  const needsRecovery =
+    withdrawn !== undefined &&
+    supportedVersions.state < withdrawn &&
+    manifest.openclaw?.recoverableStateSchema !== withdrawn;
+  if (!mismatch && !needsRecovery) {
+    return undefined;
+  }
+  const requirement = mismatch
+    ? `requires ${mismatch.readerFloor ?? mismatch.foundVersion}${needsRecovery ? ` with recovery from withdrawn schema ${withdrawn}` : ""}`
+    : `needs recovery from withdrawn schema ${withdrawn}. This updater does not advertise that capability`;
+  return {
+    reason: "database-schema-preflight",
+    message: `The resident updater ${frontend.selectedVersion} supports state schema ${supportedVersions.state}, but this database ${requirement}. The launcher selects this updater before the requested update can run. Leave the Gateway running. See ${NEWER_DATABASE_SCHEMA_DOCS_URL}.`,
+  };
+}
+
 export async function previewUpdateCommand(params: {
   target: NonNullable<Awaited<ReturnType<typeof resolveUpdateCommandTarget>>>;
   prepared: Pick<
     Awaited<ReturnType<typeof prepareUpdateCommand>>,
     | "shouldRestart"
     | "installKind"
+    | "discoveredRoot"
     | "requestedChannel"
     | "controlPlaneUpdateSentinelMeta"
     | "packageActivationNotes"
@@ -180,6 +252,26 @@ export async function previewUpdateCommand(params: {
           reportRefusal({ reason, message, failureFacts });
         },
       );
+    }
+    if (
+      preflight.readerContext &&
+      prepared.preparesRelease &&
+      prepared.installKind === "package" &&
+      target.updateInstallKind === "package"
+    ) {
+      const { managedEnv, selection } = preflight.readerContext;
+      const refusal = await withOwnedManagedUpdateEnv(managedEnv, () =>
+        withDatabaseEngineSelection(selection, () =>
+          previewDelegatedReader(
+            prepared.discoveredRoot,
+            managedEnv ?? env,
+            managedEnv ? undefined : target.callerFrontend,
+          ),
+        ),
+      );
+      if (refusal) {
+        reportRefusal(refusal);
+      }
     }
     const mode = target.mode;
 
@@ -438,6 +530,7 @@ export async function preflightUpdateCommandSchemas(params: {
       gitPin?: string;
       releaseVersion?: string;
       service?: PreManagedServiceStop;
+      readerContext?: PreviewReaderContext;
     }
   | undefined
 > {
@@ -480,6 +573,7 @@ export async function preflightUpdateCommandSchemas(params: {
   const preflightNotes: string[] = [];
   const preflightFailures: UpdateDryRunFailure[] = [];
   let service: PreManagedServiceStop | undefined;
+  let readerContext: PreviewReaderContext | undefined;
   if ((opts.dryRun || updateInstallKind === "package") && updateInstallKind !== "unknown") {
     try {
       const { inspectUpdateDatabaseContexts, inspectUpdateManagedServices } =
@@ -530,13 +624,17 @@ export async function preflightUpdateCommandSchemas(params: {
           import("../../state/state-upgrade-databases.js"),
           import("../../infra/database-engine/config.js"),
         ]);
+        const readerEnv = admission.managedEnv ?? admission.contexts[0]?.env;
         for (const context of installedContexts) {
           await resolveDatabaseEngineSelection(context.config, context.env)
-            .then((selection) =>
-              withDatabaseEngineSelection(selection, () =>
+            .then((selection) => {
+              if (context.env === readerEnv) {
+                readerContext = { managedEnv: admission.managedEnv, selection };
+              }
+              return withDatabaseEngineSelection(selection, () =>
                 discoverDatabases(resolveStateDir(context.env), context.config, context.env),
-              ),
-            )
+              );
+            })
             .catch((error: unknown) =>
               preflightNotes.push(`Would refuse update: ${formatErrorMessage(error)}`),
             );
@@ -691,6 +789,7 @@ export async function preflightUpdateCommandSchemas(params: {
     preflightNotes,
     preflightFailures,
     service,
+    readerContext,
     gitPin,
     releaseVersion,
   };

@@ -137,7 +137,7 @@ service and run `openclaw doctor --fix`.
 | `config-read-failed`                        | Config file unreadable, with a filesystem error code when known.                                                                                                                      |
 | `gateway-ownership-unverified`              | A Gateway is using the state. Stop it and retry.                                                                                                                                      |
 | `gateway-maintenance-busy`                  | Maintenance is running. Wait, or stop it.                                                                                                                                             |
-| `database-schema-preflight`                 | The databases do not fit the target version. See `lastRun.origin.nextAction` in `openclaw update status --json`.                                                                      |
+| `database-schema-preflight`                 | Incompatible resident updater or target. `--dry-run`: warning or JSON `failures`. Refusal: `openclaw update status --json` (`lastRun.origin.nextAction`).                             |
 | `database-engine-preflight`                 | You use PostgreSQL and the target does not support it. Stay on the current version, or move back to SQLite first.                                                                     |
 | `plugins.load.paths: plugin path not found` | Older updaters only. Restore the custom plugin directory or remove its path.                                                                                                          |
 

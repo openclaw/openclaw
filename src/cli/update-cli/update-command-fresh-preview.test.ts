@@ -12,10 +12,24 @@ import { createManagedHandoffLeaseStore } from "../../infra/update-managed-servi
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../../infra/update-npm-prefix.js";
 import { createSystemPackageOwnershipInspection } from "../../infra/update-system-package-ownership.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
+import {
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+  OPENCLAW_STATE_SCHEMA_VERSION,
+  WITHDRAWN_STATE_SCHEMA_VERSION,
+} from "../../state/openclaw-schema-versions.js";
+import { NEWER_DATABASE_SCHEMA_DOCS_URL } from "../../state/openclaw-state-db-contract.js";
+import {
+  closeOpenClawStateDatabaseForTest,
+  openOpenClawStateDatabase,
+} from "../../state/openclaw-state-db.js";
+import { writeStateSchemaContentVersion } from "../../state/openclaw-state-schema-publication.js";
 import { markForwarding } from "../../update/attach-launcher.js";
+import * as installation from "../../update/installation-identity.js";
+import { writeLauncher } from "../../update/launcher.js";
 import { resolvePrefix } from "../../update/store.js";
 import { invokeUpdateCli } from "../update-cli-invocation.test-support.js";
 import { registerUpdateCli } from "../update-cli.js";
+import { captureTargetDatabaseSchemaContext } from "./schema-preflight.js";
 import * as shared from "./shared.js";
 import * as databaseContext from "./update-command-database-context.js";
 import {
@@ -305,7 +319,9 @@ describe("update command admission with fresh state", () => {
 
   it("previews a reinstalled CLI against the selected release without a Gateway service", async () => {
     const { frontend, selected, slot } = createNpmRelease("2026.9.4");
+    const lookup = vi.spyOn(installation, "resolveInstalledPackageFrontend");
     fixture.root = frontend;
+    await writeLauncher(resolvePrefix());
 
     await updateCommand({ dryRun: true, json: true });
     expectJson({
@@ -318,6 +334,7 @@ describe("update command admission with fresh state", () => {
       downgradeRisk: false,
       actions: expect.arrayContaining([expect.stringContaining("beside the serving release")]),
     });
+    expect(lookup).toHaveBeenCalledTimes(1);
     expect(fetchNpmPackageTargetStatus).not.toHaveBeenCalled();
     await updateCommand({ tag: "2026.9.2", dryRun: true, json: true });
     expectJson({
@@ -330,8 +347,9 @@ describe("update command admission with fresh state", () => {
     expect(fs.readlinkSync(slot)).toBe(selected);
   });
 
-  it("does not borrow a leftover release or lend npm ownership to a different service", async () => {
-    const { frontend, selected } = createNpmRelease("2026.9.4");
+  function createNpmServiceWithRelease() {
+    const release = createNpmRelease("2026.9.4");
+    const { frontend } = release;
     fixture.root = frontend;
     fixture.servicePlan = {
       rootRedirect: null,
@@ -345,6 +363,162 @@ describe("update command admission with fresh state", () => {
         },
       },
     };
+    return release;
+  }
+
+  const state = OPENCLAW_STATE_SCHEMA_VERSION;
+  const withdrawn = WITHDRAWN_STATE_SCHEMA_VERSION;
+  it.each([
+    { reader: "incompatible", warning: "floor" },
+    { reader: "compatible", supported: state },
+    { reader: "incompatible service", warning: "floor" },
+    { reader: "compatible service" },
+    { reader: "readable floor" },
+    {
+      reader: "withdrawn schema below floor",
+      retained: true,
+      recovery: withdrawn,
+      warning: "floor",
+    },
+    {
+      reader: "withdrawn schema without recovery",
+      retained: true,
+      supported: 42,
+      warning: "recovery",
+    },
+    {
+      reader: "withdrawn schema with invalid recovery metadata",
+      retained: true,
+      supported: 42,
+      recovery: "43",
+      warning: "recovery",
+    },
+    {
+      reader: "withdrawn schema with recovery",
+      retained: true,
+      supported: 42,
+      recovery: withdrawn,
+    },
+    { reader: "withdrawn schema supported directly", retained: true, supported: withdrawn },
+    { reader: "missing metadata" },
+    { reader: "missing entrypoint" },
+    { reader: "unknown launcher" },
+    { reader: "git checkout" },
+  ])("previews the delegated reader before a compatible package target ($reader)", async (row) => {
+    const { reader, supported, retained, recovery, warning } = row;
+    const { prefix, frontend, manifest, selected, slot } = createNpmServiceWithRelease();
+    if (reader === "git checkout") {
+      execFileSync("git", ["init", "-q", selected]);
+    }
+    if (reader !== "unknown launcher") {
+      await writeLauncher(prefix);
+    }
+    if (reader !== "missing entrypoint") {
+      fs.mkdirSync(path.join(selected, "dist"));
+      fs.writeFileSync(
+        path.join(selected, "dist", "entry.js"),
+        'throw new Error("preview ran the updater");',
+      );
+    }
+    const agent = OPENCLAW_AGENT_SCHEMA_VERSION;
+    vi.mocked(shared.resolveTargetVersion).mockResolvedValue({ version: "2026.9.5" });
+    vi.mocked(fetchNpmPackageTargetStatus).mockResolvedValue({
+      version: "2026.9.5",
+      nodeEngine: null,
+      schemaVersions: { state, agent },
+    });
+    if (reader !== "missing metadata") {
+      writeFreshJson(manifest, {
+        name: "openclaw",
+        version: "2026.9.3",
+        openclaw: {
+          schemaVersions: { agent, state: supported ?? state - 1 },
+          recoverableStateSchema: recovery,
+        },
+      });
+    }
+    const { db } = openOpenClawStateDatabase({ env: process.env });
+    if (reader === "readable floor" || reader === "incompatible service") {
+      writeStateSchemaContentVersion(db, state - 1);
+    } else if (retained) {
+      db.exec(`UPDATE schema_meta SET schema_version = ${withdrawn};
+        PRAGMA user_version = ${withdrawn};`);
+    }
+    closeOpenClawStateDatabaseForTest();
+    const caller = process.env.OPENCLAW_STATE_DIR;
+    if (reader === "incompatible service" || reader === "compatible service") {
+      const serviceDir = dirs.make("openclaw-reader-service-");
+      const serviceEnv = {
+        ...process.env,
+        OPENCLAW_STATE_DIR: serviceDir,
+        OPENCLAW_CONFIG_PATH: path.join(serviceDir, "openclaw.json"),
+      };
+      const servicePrefix = resolvePrefix(serviceEnv);
+      const release = path.join(servicePrefix, "releases", "service", "openclaw");
+      fs.mkdirSync(path.join(release, "dist"), { recursive: true });
+      fs.writeFileSync(path.join(release, "dist", "entry.js"), "");
+      writeFreshJson(path.join(release, "package.json"), {
+        name: "openclaw",
+        version: "2026.9.2",
+        openclaw: { schemaVersions: { agent, state: state - 1 } },
+      });
+      fs.symlinkSync(release, path.join(servicePrefix, "openclaw"), "junction");
+      await writeLauncher(servicePrefix);
+      const serviceDb = openOpenClawStateDatabase({ env: serviceEnv });
+      if (reader === "compatible service") {
+        writeStateSchemaContentVersion(serviceDb.db, state - 1);
+      }
+      closeOpenClawStateDatabaseForTest();
+      const inspect = vi.mocked(databaseContext.inspectUpdateDatabaseContexts);
+      const inspectFresh = inspect.getMockImplementation()!;
+      const managed = await captureTargetDatabaseSchemaContext(serviceEnv);
+      inspect.mockImplementation(async (params) => {
+        const callerInspection = await inspectFresh(params);
+        return {
+          ...callerInspection,
+          contexts: [...callerInspection.contexts, managed],
+          service: {
+            ...fixture.servicePlan!.service!,
+            stopped: false,
+            inspected: true,
+            runtimeInspected: true,
+            serviceEnv,
+            serviceDefinitionEnv: serviceEnv,
+          },
+          managedEnv: managed.env,
+        };
+      });
+    }
+
+    await updateCommand({ tag: "2026.9.5", dryRun: true, json: true });
+    expect(process.env.OPENCLAW_STATE_DIR).toBe(caller);
+
+    expectJson({ root: frontend, currentVersion: "2026.9.4", targetVersion: "2026.9.5" });
+    const preview = expect(vi.mocked(defaultRuntime.writeJson).mock.calls[0]?.[0]);
+    if (warning) {
+      const version = reader === "incompatible service" ? "2026.9.2" : "2026.9.3";
+      const message = expect.stringContaining(
+        warning === "recovery"
+          ? `resident updater ${version} supports state schema 42, but this database needs recovery from withdrawn schema 43`
+          : `resident updater ${version} supports state schema ${state - 1}, but this database requires ${state}`,
+      );
+      preview.toMatchObject({
+        failures: [{ reason: "database-schema-preflight", message }],
+        notes: expect.arrayContaining([
+          message,
+          expect.stringContaining("Leave the Gateway running"),
+          expect.stringContaining(NEWER_DATABASE_SCHEMA_DOCS_URL),
+        ]),
+      });
+    } else {
+      preview.not.toHaveProperty("failures");
+    }
+    expect(fs.readlinkSync(slot)).toBe(selected);
+    expect(fs.existsSync(path.join(frontend, ".openclaw-launcher"))).toBe(false);
+  });
+
+  it("does not borrow a leftover release or lend npm ownership to a different service", async () => {
+    const { frontend, selected } = createNpmServiceWithRelease();
     await updateCommand({ tag: "2026.9.2", dryRun: true, json: true });
     expectJson({ root: frontend, currentVersion: "2026.9.4", targetVersion: "2026.9.2" });
 

@@ -17,6 +17,7 @@
       "logbook",
       "team-reports"
     ],
+    "recoverableStateSchema": 43,
     "schemaVersions": {
       "state": 43,
       "agent": 50
