@@ -380,26 +380,35 @@ export function resolveMemorySearchStaleness(
     return resolveMemoryIndexSearchDiagnostic(diagnostic, status, agentId).staleness;
   }
   const reason = status.lastSyncError?.trim();
-  const unreadable = Array.isArray(status.custom?.unreadableMemoryFolders)
-    ? status.custom.unreadableMemoryFolders.flatMap((entry) => {
-        const folder = asNullableRecord(entry);
-        return typeof folder?.path === "string"
-          ? [`"${folder.path || "."}"${typeof folder.code === "string" ? ` (${folder.code})` : ""}`]
-          : [];
-      })
-    : [];
-  if (!reason && unreadable.length) {
-    return {
-      stale: true,
-      warning:
-        unreadable.length === 1
-          ? `Memory index is incomplete: memory folder ${unreadable[0]} cannot be read, so results from it may be out of date or missing.`
-          : `Memory index is incomplete: memory folders ${unreadable.join(", ")} cannot be read, so results from them may be out of date or missing.`,
-      action:
-        unreadable.length === 1
-          ? "Make the folder readable or remove it from the memory paths."
-          : "Make the folders readable or remove them from the memory paths.",
-    };
+  const warnings: string[] = [];
+  const actions: string[] = [];
+  for (const [field, kind] of [
+    ["unreadableMemoryFolders", "folder"],
+    ["unreadableMemoryFiles", "file"],
+  ] as const) {
+    const entries = status.custom?.[field];
+    const unreadable = Array.isArray(entries)
+      ? entries.flatMap((entry) => {
+          const source = asNullableRecord(entry);
+          return typeof source?.path === "string"
+            ? [
+                `"${source.path || "."}"${typeof source.code === "string" ? ` (${source.code})` : ""}`,
+              ]
+            : [];
+        })
+      : [];
+    if (unreadable.length) {
+      const plural = unreadable.length > 1;
+      warnings.push(
+        `Memory index is incomplete: memory ${kind}${plural ? "s" : ""} ${unreadable.join(", ")} cannot be read, so results from ${plural ? "them" : "it"} may be out of date or missing.`,
+      );
+      actions.push(
+        `Make the ${kind}${plural ? "s" : ""} readable or remove ${plural ? "them" : "it"} from the memory paths.`,
+      );
+    }
+  }
+  if (!reason && warnings.length) {
+    return { stale: true, warning: warnings.join(" "), action: actions.join(" ") };
   }
   if (!reason) {
     return status.dirty
