@@ -497,11 +497,17 @@ export function createDuplicateParagraphProjector(
         Boolean(ownership?.unsettledDefinitionStarts.length);
       codeProbeTail = probe.slice(-3);
     }
+    const reuseListMatch =
+      mode === "stream" &&
+      !added &&
+      !completedParagraph &&
+      !refreshOwnership &&
+      !codeProtectionRequired;
     const duplicate =
       Boolean(paragraph) &&
       equal &&
       normalizedLength === lastNormalized?.length &&
-      compareLists().same;
+      (reuseListMatch ? wasDuplicate : compareLists().same);
     const collapsed = hasDuplicate || duplicate;
     let delta = input.delta;
     if (refreshOwnership || (codeProtectionRequired && nonlocalMarkersSeen && backticksSeen)) {

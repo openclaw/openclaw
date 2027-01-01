@@ -206,7 +206,7 @@ it.each([
   expect(markdownOwnershipWork.scannedCharacters - before).toBeLessThan(length * 16);
 });
 
-it("skips repeated list parsing while streaming updates add no visible text", () => {
+it("skips repeated list parsing while a preview or block stream buffers whitespace", () => {
   using parse = vi.spyOn(markdown, "markdownToIRWithMeta");
   const label = "x".repeat(4096);
   const first = `- Build\n\n  - ${label}`;
@@ -215,12 +215,20 @@ it("skips repeated list parsing while streaming updates add no visible text", ()
   expect(stream.append(source).text).toBe(first);
   expect(parse).toHaveBeenCalled();
   parse.mockClear();
+  const block = createAssistantVisibleStreamText("final_answer", {
+    preserveTrailingWhitespace: true,
+  });
+  expect(block.replace(source).text).toBe(first);
+  expect(parse).toHaveBeenCalled();
+  parse.mockClear();
   for (let i = 0; i < 64; i++) {
     expect(stream.append("")).toEqual({ text: first, delta: "" });
+    expect(block.append("\u00a0")).toEqual({ text: first, delta: "" });
   }
   expect(stream.append(" ")).toEqual({ text: first, delta: "" });
   expect(parse.mock.calls).toHaveLength(0);
   expect(stream.append("again").text).toBe(source + " again");
+  expect(block.append("again").text).toBe(source + "\u00a0".repeat(64) + "again");
 });
 
 function expectBoundedListParsing(source: string, expected: string) {
