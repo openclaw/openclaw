@@ -136,7 +136,7 @@ it.each([false, true])(
   },
 );
 
-it.each(["manual form", "failed wizard"])(
+it.each(["manual form", "failed wizard", "Escape"])(
   "resets first-run setup and restores focus when closing the %s",
   async (closeFrom) => {
     onTestFinished(installDialogPolyfill());
@@ -215,8 +215,14 @@ it.each(["manual form", "failed wizard"])(
     );
     const key = () =>
       page.container.querySelector<HTMLInputElement>('.model-setup__manual input[type="password"]');
-    if (closeFrom === "manual form") {
-      page.container.querySelector<HTMLButtonElement>("openclaw-modal-actions button")!.click();
+    if (closeFrom !== "failed wizard") {
+      if (closeFrom === "Escape") {
+        page.container
+          .querySelector("openclaw-modal-dialog")!
+          .dispatchEvent(new CustomEvent("modal-cancel", { cancelable: true }));
+      } else {
+        page.container.querySelector<HTMLButtonElement>("openclaw-modal-actions button")!.click();
+      }
       await waitForSolid(() => expect(key()?.value).toBe("synthetic-recovery-key"));
     }
     page.container.querySelector<HTMLButtonElement>(".model-provider-flow__close")!.click();
@@ -439,7 +445,7 @@ const localModel = {
   credentials: true,
 };
 
-it.each(["account methods", "failed sign-in"])(
+it.each(["account methods", "failed sign-in", "failed sign-in footer", "failed sign-in Escape"])(
   "returns from %s to the same filtered catalog and local results",
   async (step) => {
     const { page, request } = await openDetectedCatalog({ candidates: [localModel] });
@@ -465,7 +471,7 @@ it.each(["account methods", "failed sign-in"])(
     );
     expect(catalog.hidden).toBe(true);
     expect(page.querySelector("[data-models-login-choice] button")).toBe(document.activeElement);
-    if (step === "failed sign-in") {
+    if (step !== "account methods") {
       const original = request.getMockImplementation()!;
       request.mockImplementation(async (method, ...args) => {
         if (method === "models.authLogin") {
@@ -480,7 +486,15 @@ it.each(["account methods", "failed sign-in"])(
         ),
       );
     }
-    page.querySelector<HTMLButtonElement>(".model-provider-flow__breadcrumbs button")!.click();
+    if (step === "failed sign-in footer") {
+      page.querySelector<HTMLButtonElement>(".model-setup-wizard__footer button")!.click();
+    } else if (step === "failed sign-in Escape") {
+      page
+        .querySelector("openclaw-modal-dialog")!
+        .dispatchEvent(new CustomEvent("modal-cancel", { cancelable: true }));
+    } else {
+      page.querySelector<HTMLButtonElement>(".model-provider-flow__breadcrumbs button")!.click();
+    }
     await waitForSolid(() => expect(catalog.hidden).toBe(false));
     expect(page.querySelector("[data-models-catalog]")).toBe(catalog);
     expect(page.querySelector("[data-models-catalog-search]")).toBe(search);

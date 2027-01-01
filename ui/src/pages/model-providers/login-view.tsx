@@ -31,21 +31,14 @@ export function ModelProviderLoginView(props: {
         >
           <ModelSetupWizard
             {...wizard()}
-            onBack={
-              wizard().state.phase === "done"
-                ? undefined
-                : () => {
-                    const { state, onClose, onCancel } = wizard();
-                    if (state.phase === "starting" || state.phase === "step") {
-                      onCancel();
-                    } else {
-                      onClose();
-                    }
-                  }
-            }
             onClose={() => {
-              wizard().onClose();
-              props.onClose();
+              const { state, onBack, onClose } = wizard();
+              if (state.phase === "error" && onBack) {
+                onBack();
+              } else {
+                onClose();
+                props.onClose();
+              }
             }}
             busy={props.controller.saving()}
             doneAction={props.controller.doneAction()}

@@ -234,6 +234,9 @@ suite.define(() => {
       const dialog = page.locator("openclaw-modal-dialog");
       await dialog.getByText("This sign-in session ended.", { exact: false }).waitFor();
       expect(await dialog.getByRole("button", { name: "Start sign-in again" }).count()).toBe(0);
+      expect(
+        await dialog.getByRole("button", { name: "Add a provider", exact: true }).count(),
+      ).toBe(0);
       await dialog.getByRole("button", { name: "Close", exact: true }).click();
       await dialog.waitFor({ state: "detached" });
       await page.getByRole("heading", { name: "Providers", exact: true }).waitFor();

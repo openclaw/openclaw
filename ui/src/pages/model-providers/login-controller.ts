@@ -718,6 +718,12 @@ export function createModelProviderLogin(options: {
       });
       return {
         ...current,
+        onBack:
+          returnFocusTarget && current.state.phase !== "done"
+            ? current.state.phase === "starting" || current.state.phase === "step"
+              ? current.onCancel
+              : current.onClose
+            : undefined,
         onDialogRef: setDialog,
         admissionPending: mutationActive && current.state.phase === "idle",
       };

@@ -600,6 +600,7 @@ suite.define(() => {
               raw: JSON.stringify({ agents: { defaults: { model: "openai/gpt-5.5" } } }),
               valid: true,
             },
+            "usage.status": { updatedAt: now, providers: [] },
             "models.authStatus": {
               ts: now,
               providers: [
@@ -746,6 +747,7 @@ suite.define(() => {
         expect(await dialog.textContent()).not.toContain(signInUrl);
         await captureProviderProof("login-browser-waiting.png", dialog);
         await gateway.resolveDeferred("wizard.next");
+        await dialog.locator(".model-setup-wizard__success").waitFor();
         await dialog.getByText("Close", { exact: true }).click();
         await expect.poll(() => page.locator("openclaw-modal-dialog").count()).toBe(0);
         await popup.close();
