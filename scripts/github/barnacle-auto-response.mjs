@@ -20,6 +20,7 @@ import {
   capacityAdmissionKey,
   capacityEpisode,
   capacityNotice,
+  hasCapacityAdmissionReceipt,
   markCapacityRestriction,
   readContributorCapacity,
 } from "./pr-capacity.mjs";
@@ -1364,7 +1365,7 @@ async function applyCapacityAdmission({ github, checksGithub, context, core, pul
   const settleAdmission = async (decision) => {
     const labels = new Set(decision.candidate.pr.labels.map((label) => label.name ?? label));
     await removeLabels(github, context, pullRequest.number, [activePrLimitLabel], labels);
-    if (!admittedCapacity(decision.candidate)) {
+    if (!hasCapacityAdmissionReceipt(decision.candidate)) {
       await github.rest.issues.createComment({
         ...context.repo,
         issue_number: pullRequest.number,

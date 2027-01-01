@@ -90,6 +90,11 @@ export function admittedCapacity(snapshot) {
   ) {
     return true;
   }
+  return hasCapacityAdmissionReceipt(snapshot);
+}
+
+export function hasCapacityAdmissionReceipt(snapshot) {
+  const episode = capacityEpisode(snapshot);
   return Boolean(
     episode &&
     snapshot.comments.some(
@@ -213,15 +218,15 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
     .slice(0, PROTECTED_PR_LIMIT)
     .map((item) => item.snapshot.pr.number);
   const active = snapshots.length - protectedNumbers.length;
-  const earlierActive = snapshots.filter((snapshot) => {
+  const occupiedActive = snapshots.filter((snapshot) => {
     if (snapshot.pr.number === candidateNumber || protectedNumbers.includes(snapshot.pr.number)) {
       return false;
     }
-    return precedesCandidate(snapshot);
+    return precedesCandidate(snapshot) || admittedCapacity(snapshot);
   }).length;
   let status =
     admittedCapacity(candidate) ||
-    earlierActive + (protectedNumbers.includes(candidateNumber) ? 0 : 1) <= ACTIVE_PR_LIMIT
+    occupiedActive + (protectedNumbers.includes(candidateNumber) ? 0 : 1) <= ACTIVE_PR_LIMIT
       ? "admit"
       : "restrict";
   if (status === "restrict") {

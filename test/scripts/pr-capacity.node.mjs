@@ -1125,7 +1125,7 @@ describe("protected contributor capacity", () => {
   for (const [action, incomplete] of ["opened", "reopened"].flatMap((event) =>
     ["inventory", "history"].map((source) => [event, source]),
   )) {
-    it(`preserves ${action} admission ordering after incomplete ${incomplete}`, async () => {
+    it(`reconciles ${action} after incomplete ${incomplete} while later settled admissions occupy capacity`, async () => {
       const h = harness(inventory(20, 1), 20, action);
       const target = h.state.get(20);
       if (action === "reopened") {
@@ -1161,10 +1161,21 @@ describe("protected contributor capacity", () => {
       await h.run();
       assert.match(next.comments[0].body, /episode=initial admitted/);
       h.state.get(1).pr.labels = [];
+      h.state.get(1).timeline.push({
+        id: 9999,
+        event: "unlabeled",
+        label: { name: READY },
+        actor: sweeper,
+        created_at: new Date(NOW).toISOString(),
+      });
       h.context.payload = opening;
       await h.run();
       assert.deepEqual(closed(h), []);
       assert.equal(h.state.get(20).pr.state, "open");
+      assert.equal(target.comments.length, 0);
+      assert.ok(h.messages.some((message) => /reconciliation/i.test(message)));
+      h.state.get(21).pr.state = "closed";
+      await h.run();
       assert.ok(
         target.comments[0].body.includes(
           `episode=${action === "opened" ? "initial" : "reopen-900"} admitted`,
@@ -1744,13 +1755,28 @@ describe("protected contributor capacity", () => {
           actor: author,
         });
       }
+      target.timeline.push({
+        id: 901,
+        event: "labeled",
+        label: { name: "r: too-many-prs-override" },
+        created_at: new Date(NOW).toISOString(),
+        actor: author,
+      });
       h.context.payload.pull_request = structuredClone(target.pr);
       await h.run();
       assert.deepEqual(closed(h), []);
       assert.ok(!target.pr.labels.some((label) => label.name === "r: too-many-prs"));
       assert.ok(target.pr.labels.some((label) => label.name === "r: too-many-prs-override"));
       if (action !== "synchronize") {
-        assert.ok(target.comments.some((comment) => comment.body.includes(" admitted -->")));
+        assert.equal(
+          target.comments.filter((comment) => comment.body.includes(" admitted -->")).length,
+          1,
+        );
+        await h.run();
+        assert.equal(
+          target.comments.filter((comment) => comment.body.includes(" admitted -->")).length,
+          1,
+        );
       }
     });
   }
