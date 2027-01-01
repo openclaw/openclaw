@@ -200,7 +200,9 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
       status: "skipped",
       provider: "ollama",
       model: "diagnostic-model",
-      error: expect.stringContaining("Start the local provider or correct its configured endpoint"),
+      error: expect.stringContaining(
+        "Start the local provider or correct its configured endpoint. If this automation has no further scheduled run, use Run Now.",
+      ),
       diagnostics: diagnostic(
         "model-preflight",
         "warn",

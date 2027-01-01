@@ -25,11 +25,17 @@ vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal)
     await importOriginal<typeof import("openclaw/plugin-sdk/session-transcript-runtime")>();
   return {
     ...actual,
-    appendSessionTranscriptMessagesByIdentity: async (
-      ...args: Parameters<typeof actual.appendSessionTranscriptMessagesByIdentity>
-    ) => {
-      await transcriptAppendControl.beforeAppend?.();
-      return await actual.appendSessionTranscriptMessagesByIdentity(...args);
+    createSessionTurnHistory: (...args: Parameters<typeof actual.createSessionTurnHistory>) => {
+      const history = actual.createSessionTurnHistory(...args);
+      return {
+        ...history,
+        append: async (...saved: Parameters<typeof history.append>) => {
+          if (saved[0].length > 1) {
+            await transcriptAppendControl.beforeAppend?.();
+          }
+          return await history.append(...saved);
+        },
+      };
     },
   };
 });

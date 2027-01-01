@@ -4,6 +4,7 @@ import {
   hasInboundMetadataSentinel,
   stripInboundMetadata,
 } from "../../auto-reply/reply/strip-inbound-meta.js";
+import { isSilentReplyText } from "../../auto-reply/tokens.js";
 import {
   getBootEchoContextForSession,
   stripBootEchoFromOutboundText,
@@ -12,6 +13,7 @@ import { parseJsonMessageParam } from "../../infra/outbound/message-action-param
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { stripFormattedReasoningMessage } from "../../shared/text/formatted-reasoning-message.js";
 import { stripReasoningTagsFromText } from "../../shared/text/reasoning-tags.js";
+import { parseInlineDirectives } from "../../utils/directive-tags.js";
 import { stripInternalRuntimeContext } from "../internal-runtime-context.js";
 import { readStringArrayParam, readToolStringParam } from "./common.js";
 
@@ -221,9 +223,23 @@ function readStructuredAttachmentMediaParam(value: unknown): string | undefined 
   return media;
 }
 
+const SEND_TEXT_FIELDS = ["message", "text", "content", "caption", "SendMessage"] as const;
+
+export function hasNoReplyControlToken(params: Record<string, unknown>): boolean {
+  return SEND_TEXT_FIELDS.some((field) => {
+    const value = params[field];
+    return (
+      typeof value === "string" &&
+      isSilentReplyText(
+        parseInlineDirectives(value, { stripAudioTag: true, stripReplyTags: true }).text,
+      )
+    );
+  });
+}
+
 export function hasSanitizedSendPayloadContent(params: Record<string, unknown>): boolean {
   let text: string | undefined;
-  for (const field of ["message", "text", "content", "caption", "SendMessage"]) {
+  for (const field of SEND_TEXT_FIELDS) {
     const value = typeof params[field] === "string" ? params[field] : "";
     if (value.trim()) {
       text = value;

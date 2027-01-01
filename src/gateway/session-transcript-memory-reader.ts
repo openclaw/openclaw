@@ -7,8 +7,12 @@ import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript
 import { createChatHistoryRecoveryProjection } from "./chat-display-projection.core.js";
 import { isSubagentCoordinationHistoryInput } from "./chat-display-projection.history.js";
 import { prepareSessionHistorySubagentFacts } from "./session-history-delta-visibility.js";
-import { filterSessionMessageHistoryVisibility } from "./session-transcript-read-kernel.js";
+import {
+  createExactMessageProjector,
+  filterSessionMessageHistoryVisibility,
+} from "./session-transcript-read-kernel.js";
 import type {
+  ReadSessionMessageByIdResult,
   SessionTranscriptReader,
   SessionTranscriptVisitor,
   SubagentCoordinationDisplayResolver,
@@ -58,7 +62,77 @@ export function createSessionActorTranscriptReader(
       return hidden;
     },
   };
-  const prepareVisibility = async (messages: unknown[]) => {
+  const resolveSourceSessions = async (keys: Iterable<string>) => {
+    const unresolved = new Set<string>();
+    for (const sessionKey of keys) {
+      if (sources.has(sessionKey)) {
+        continue;
+      }
+      if (isSubagentSessionFromEntry(sessionKey, undefined)) {
+        sources.set(sessionKey, true);
+      } else {
+        unresolved.add(sessionKey);
+      }
+    }
+    if (!unresolved.size) {
+      return;
+    }
+    const [{ readAcpSessionEntryAsync }, { getRuntimeConfig }] = await Promise.all([
+      import("../acp/runtime/session-meta-read.js"),
+      import("../config/io.runtime.js"),
+    ]);
+    const cfg = getRuntimeConfig();
+    await Promise.all(
+      Array.from(unresolved, async (sessionKey) => {
+        const source = await readAcpSessionEntryAsync({
+          sessionKey,
+          cfg,
+          env: memory.target.env,
+          assertCurrent: memory.assertCurrent,
+        });
+        sources.set(sessionKey, isSubagentSessionFromEntry(sessionKey, source?.entry, source?.acp));
+      }),
+    );
+  };
+  const prepareHiddenThrough = async (
+    inputs: SessionActorMemoryHistoryReads["session.history.visibility-inputs"]["output"],
+  ) => {
+    const inputSourceKeys = new Set<string>();
+    for (const { message } of inputs) {
+      isSubagentCoordinationHistoryInput(message, (key) => {
+        inputSourceKeys.add(key);
+        return false;
+      });
+    }
+    await resolveSourceSessions(inputSourceKeys);
+    const hiddenThrough = new Map<string, number>();
+    for (const { seq, message } of inputs) {
+      const metadata = message["__openclaw"];
+      const key = message.idempotencyKey ?? metadata.idempotencyKey;
+      const coordination = isSubagentCoordinationHistoryInput(
+        message,
+        subagentCoordination.isSubagentSession,
+      );
+      if (!coordination) {
+        for (const id of [metadata.steerTargetRunId, readSessionTranscriptRunId(message)]) {
+          if (typeof id === "string") {
+            const inputKey = buildRunUserTurnIdempotencyKey(id);
+            if (hiddenThrough.get(inputKey) === Infinity) {
+              hiddenThrough.set(inputKey, seq - 1);
+            }
+          }
+        }
+      }
+      if (typeof key === "string" && !metadata.steerTargetRunId && !hiddenThrough.has(key)) {
+        hiddenThrough.set(key, coordination ? Infinity : -1);
+      }
+    }
+    return hiddenThrough;
+  };
+  const prepareVisibility = async (
+    messages: unknown[],
+    preparedHiddenThrough?: Map<string, number>,
+  ) => {
     const requested = prepareSessionHistorySubagentFacts(
       { isSubagentSession: () => false, isSubagentRunMessage: () => false },
       (recording) => {
@@ -69,72 +143,19 @@ export function createSessionActorTranscriptReader(
         }
       },
     );
-    const runIds = [...new Set(requested.runMessages.map(([runId]) => runId))];
-    const inputs =
-      runIds.length && !memory.missing
-        ? await memory.read("session.history.visibility-inputs", { runIds })
-        : [];
-    const sourceKeys = new Set(requested.sessions.map(([key]) => key));
-    for (const { message } of inputs) {
-      isSubagentCoordinationHistoryInput(message, (key) => {
-        sourceKeys.add(key);
-        return false;
-      });
-    }
-    for (const sessionKey of sourceKeys) {
-      if (isSubagentSessionFromEntry(sessionKey, undefined)) {
-        sources.set(sessionKey, true);
-        sourceKeys.delete(sessionKey);
-      }
-    }
-    if (sourceKeys.size) {
-      const [{ readAcpSessionEntryAsync }, { getRuntimeConfig }] = await Promise.all([
-        import("../acp/runtime/session-meta-read.js"),
-        import("../config/io.runtime.js"),
-      ]);
-      const cfg = getRuntimeConfig();
-      await Promise.all(
-        Array.from(sourceKeys, async (sessionKey) => {
-          const source = await readAcpSessionEntryAsync({
-            sessionKey,
-            cfg,
-            env: memory.target.env,
-            assertCurrent: memory.assertCurrent,
-          });
-          sources.set(
-            sessionKey,
-            isSubagentSessionFromEntry(sessionKey, source?.entry, source?.acp),
-          );
-        }),
-      );
-    }
+    await resolveSourceSessions(requested.sessions.map(([key]) => key));
+    const hiddenThrough =
+      preparedHiddenThrough ??
+      (await prepareHiddenThrough(
+        requested.runMessages.length && !memory.missing
+          ? await memory.read("session.history.visibility-inputs", {
+              runIds: [...new Set(requested.runMessages.map(([runId]) => runId))],
+            })
+          : [],
+      ));
     for (const [runId, messageSeq] of requested.runMessages) {
-      const inputKey = buildRunUserTurnIdempotencyKey(runId);
-      const anchor = inputs.find(({ message }) => {
-        const metadata = message["__openclaw"];
-        return (
-          (message.idempotencyKey ?? metadata.idempotencyKey) === inputKey &&
-          !metadata.steerTargetRunId
-        );
-      });
-      const hidden = Boolean(
-        messageSeq !== undefined &&
-        anchor &&
-        isSubagentCoordinationHistoryInput(
-          anchor.message,
-          subagentCoordination.isSubagentSession,
-        ) &&
-        !inputs.some(({ seq, message }) => {
-          const metadata = message["__openclaw"];
-          return (
-            seq > anchor.seq &&
-            seq <= messageSeq &&
-            (metadata.steerTargetRunId === runId ||
-              readSessionTranscriptRunId(message) === runId) &&
-            !isSubagentCoordinationHistoryInput(message, subagentCoordination.isSubagentSession)
-          );
-        }),
-      );
+      const through = hiddenThrough.get(buildRunUserTurnIdempotencyKey(runId));
+      const hidden = messageSeq !== undefined && through !== undefined && messageSeq <= through;
       let bySequence = runs.get(runId);
       if (!bySequence) {
         bySequence = new Map();
@@ -193,6 +214,38 @@ export function createSessionActorTranscriptReader(
       signal?.throwIfAborted();
       memory.assertCurrent();
       return value;
+    },
+    async readSessionMessagesByIdsAsync(scope, batch, signal) {
+      signal?.throwIfAborted();
+      if (memory.missing) {
+        memory.assertCurrent();
+        return batch.messageIds.map(() => ({ found: false, oversized: false }));
+      }
+      const captured = structuredClone(batch);
+      const selected = await memory.read("session.history.by-ids", { batch: captured });
+      const project = createExactMessageProjector(scope, captured, reader);
+      const preparedHiddenThrough = await prepareHiddenThrough(selected.inputs);
+      const results: ReadSessionMessageByIdResult[] = [];
+      for (const group of selected.groups()) {
+        signal?.throwIfAborted();
+        memory.assertCurrent();
+        const messages: unknown[] = [];
+        for (const result of group) {
+          if (result.message) {
+            messages.push(result.message);
+          }
+          if (result.historyContext?.precedingMessage) {
+            messages.push(result.historyContext.precedingMessage);
+          }
+        }
+        await prepareVisibility(messages, preparedHiddenThrough);
+        for (const result of group) {
+          results.push(await project(result, captured.messageIds[results.length]!));
+        }
+      }
+      signal?.throwIfAborted();
+      memory.assertCurrent();
+      return results;
     },
     async readSessionMessagesMatchingIdAsync(_scope, messageId) {
       return (

@@ -514,7 +514,9 @@ export async function runActiveReplySteer(
         error: finalization.outcome.errorMessage.slice(0, 512),
       });
       return markReplyPayloadForSourceSuppressionDelivery({
-        text: AGENT_INPUT_UNCONFIRMED_MESSAGE,
+        text: finalization.outcome.errorMessage.includes("database or disk is full")
+          ? "The disk is full, so OpenClaw could not confirm your last message. Free up space on the computer running OpenClaw, then check the conversation before sending it again."
+          : AGENT_INPUT_UNCONFIRMED_MESSAGE,
         isError: true,
       });
     }

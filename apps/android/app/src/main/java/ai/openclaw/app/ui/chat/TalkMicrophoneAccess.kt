@@ -198,9 +198,6 @@ internal fun rememberTalkEntry(viewModel: MainViewModel): TalkEntry {
       )
     }
   LaunchedEffect(gatewayId) { entry.setupOpen = false }
-  LaunchedEffect(gatewayId, connection.isConnected) {
-    if (connection.isConnected) viewModel.refreshTalkSetupReadiness()
-  }
   RefreshOnResume(LocalLifecycleOwner.current, entry) {
     if (entry.step == TalkEntryStep.MicrophoneBlocked && context.hasPermission(Manifest.permission.RECORD_AUDIO)) entry.proceed()
   }

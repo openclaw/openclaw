@@ -3,15 +3,10 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatFullMessageState
-import ai.openclaw.app.chat.ChatFullMessageUnavailable
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
-import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawTheme
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
@@ -31,13 +26,15 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-private class ChatMessageDisclosureRead(
+/** A null [read] means the transcript already holds the whole reply. */
+private class FullMessageReading(
   val message: ChatMessage,
-  val read: ChatController.FullMessageRead,
+  val read: ChatController.FullMessageRead?,
 ) {
   var job: Job? = null
 }
 
+/** Owns the full-message reader for a conversation, so recycling the row behind it never closes it. */
 @Composable
 internal fun ChatMessageDisclosure(
   messages: List<ChatMessage>,
@@ -45,54 +42,44 @@ internal fun ChatMessageDisclosure(
   selectionGeneration: Long,
   catalogRevision: Long,
   prepareRead: (ChatMessage) -> ChatController.FullMessageRead?,
-  content: @Composable ((ChatMessage) -> List<ChatMessageContent>, @Composable (ChatMessage) -> Unit) -> Unit,
+  content: @Composable (openFullMessage: (ChatMessage) -> Unit, loadedMessage: (ChatMessage) -> List<ChatMessageContent>?) -> Unit,
 ) {
-  // The selected read belongs to the list, not a recycled row. Rekey only its state,
-  // leaving ordinary bubble expansion, menus, and media at their existing owners.
   val scope = key(owner, selectionGeneration, catalogRevision) { rememberCoroutineScope() }
-  var selected by remember(scope) { mutableStateOf<ChatMessageDisclosureRead?>(null) }
-  var expanded by remember(scope) { mutableStateOf(false) }
+  var selected by remember(scope) { mutableStateOf<FullMessageReading?>(null) }
+  var visible by remember(scope) { mutableStateOf(false) }
   val navigation = LocalChatReaderNavigation.current
   val selection = selected
-  val active = selection?.takeIf { messages.any(it.message::matchesFullRead) }
+  val active = selection?.takeIf { messages.any(it.message::isSameReading) }
   if (selection != null && active == null) {
     SideEffect {
       // Removal or a changed preview retires the cache permanently, even if reinserted later.
       if (selected === selection) {
         selection.job?.cancel()
         selected = null
-        expanded = false
+        visible = false
       }
     }
   }
-  val result =
-    key(active) {
-      active
-        ?.read
-        ?.state
-        ?.collectAsState()
-        ?.value
-    }
 
   fun open(
     message: ChatMessage,
     retry: Boolean = false,
   ) {
     // Admission happens in the tap, before queued coroutine work can outlive this render.
-    val admitted = prepareRead(message) ?: return
+    val admitted = if (message.canReadFullMessage) prepareRead(message) ?: return else null
     navigation?.pause()
-    if (retry || selected?.message?.matchesFullRead(message) != true) {
+    if (retry || selected?.message?.isSameReading(message) != true) {
       selected?.job?.cancel()
-      val next = ChatMessageDisclosureRead(message, admitted)
+      val next = FullMessageReading(message, admitted)
       selected = next
-      next.job = scope.launch { admitted.execute() }
+      next.job = admitted?.let { scope.launch { it.execute() } }
     }
-    expanded = true
+    visible = true
   }
 
   fun close() {
     navigation?.pause()
-    expanded = false
+    visible = false
     // Retry can replace the holder before recomposition; cancel it in this tap,
     // before a queued transport write can resume ahead of the next frame.
     val current = selected
@@ -102,56 +89,28 @@ internal fun ChatMessageDisclosure(
     }
   }
 
-  BackHandler(enabled = expanded && active != null, onBack = ::close)
-
-  content(
-    { message ->
-      if (expanded && active?.message?.matchesFullRead(message) == true && result is ChatFullMessageState.Loaded) {
-        // History can append TTS audio or canvas previews from later transcript rows.
-        // Single-message retrieval owns the base content, not those display supplements.
-        result.content + message.content.filter { it.type != "text" && it !in result.content }
-      } else {
-        message.content
+  val state =
+    active?.let {
+      key(it) {
+        it.read
+          ?.state
+          ?.collectAsState()
+          ?.value ?: ChatFullMessageState.Loaded(it.message.content)
       }
-    },
-  ) { message ->
-    if (message.canReadFullMessage) {
-      if (expanded && active?.message?.matchesFullRead(message) == true) {
-        if (result !is ChatFullMessageState.Loaded) {
-          Text(
-            when (result) {
-              is ChatFullMessageState.Unavailable -> {
-                when (result.reason) {
-                  ChatFullMessageUnavailable.GatewayUpdate -> nativeString("Update the Gateway to load the full message.")
-                  ChatFullMessageUnavailable.Disconnected -> nativeString("Reconnect to load the full message.")
-                  ChatFullMessageUnavailable.NotFound -> nativeString("The full message is no longer available.")
-                  ChatFullMessageUnavailable.TooLarge -> nativeString("The full message is too large to display.")
-                }
-              }
+    }
 
-              ChatFullMessageState.Failed -> {
-                nativeString("The full message could not be loaded.")
-              }
+  content({ message -> open(message) }) { message ->
+    (state as? ChatFullMessageState.Loaded)?.content?.takeIf { active.message.isSameReading(message) }
+  }
 
-              else -> {
-                nativeString("Loading full message…")
-              }
-            },
-            style = ClawTheme.type.caption,
-          )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          if (result == ChatFullMessageState.Failed) {
-            ChatMessageDisclosureButton(nativeString("Retry")) { open(message, retry = true) }
-          }
-          ChatMessageDisclosureButton(nativeString("Show less"), ::close)
-        }
-      } else {
-        ChatMessageDisclosureButton(nativeString("View all")) { open(message) }
-      }
+  if (visible && active != null && state != null) {
+    key(active) {
+      ChatFullMessageReader(state, onRetry = { open(active.message, retry = true) }, onDismiss = ::close)
     }
   }
 }
+
+private fun ChatMessage.isSameReading(other: ChatMessage): Boolean = if (canReadFullMessage) matchesFullRead(other) else (entryId ?: id) == (other.entryId ?: other.id) && content == other.content
 
 @Composable
 internal fun ChatMessageDisclosureButton(
