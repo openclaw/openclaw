@@ -773,7 +773,7 @@ async function resumeRestartStore(
     }
     type RestartSelection = {
       snapshot: InternalSessionEntry;
-      committed?: { entry: InternalSessionEntry; captured: boolean };
+      committed?: InternalSessionEntry;
     };
     const resumeEntry = async (
       sessionKey: string,
@@ -816,7 +816,6 @@ async function resumeRestartStore(
         }
         const resumed = await applySessionEntryReplacements<
           | {
-              captured: boolean;
               entry: InternalSessionEntry;
               marker: NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
               parked: ReturnType<typeof resolveSessionYieldWait>;
@@ -832,6 +831,19 @@ async function resumeRestartStore(
           update: async (current) => {
             const selected = current.find((row) => row.sessionKey === sessionKey)?.entry;
             if (!selected) {
+              return { result: undefined };
+            }
+            // A Stop registered at discovery still targets the original turn. Never
+            // attach its signal to a replacement, even before cancellation arrives.
+            if (
+              stop &&
+              !isSameRestartTurn(
+                selected,
+                selection.committed ?? snapshotEntry,
+                selection.committed ? "committed" : "summary",
+              )
+            ) {
+              skipReason = "turn-replaced";
               return { result: undefined };
             }
             const skip = restartResumeSkipReason(sessionKey, selected);
@@ -874,13 +886,6 @@ async function resumeRestartStore(
               ))
             ) {
               parked = undefined;
-            }
-            const captured = selection.committed
-              ? selection.committed.captured &&
-                isSameRestartTurn(selected, selection.committed.entry, "committed")
-              : isSameRestartTurn(selected, snapshotEntry, "summary");
-            if (stop?.aborted && !captured) {
-              return { result: undefined };
             }
             const sameRun = selected.lifecycleRunId === snapshotEntry.lifecycleRunId;
             const retained =
@@ -931,7 +936,7 @@ async function resumeRestartStore(
                   : {}),
             };
             return {
-              result: marker ? { entry, marker, parked, skip, childResume, captured } : undefined,
+              result: marker ? { entry, marker, parked, skip, childResume } : undefined,
               replacements:
                 orphanedRun ||
                 selected.mainRestartRecovery ||
@@ -954,7 +959,7 @@ async function resumeRestartStore(
         const { entry, marker, parked, skip, childResume } = resumed;
         // Interrupting an orphan clears lifecycleRunId, even for a generic marker.
         // Carry our committed transition through access retries without adopting a replacement.
-        selection.committed = { entry, captured: resumed.captured };
+        selection.committed = entry;
         const pendingShell = selectPendingRestartShellCalls(entry, marker);
         let admissionStage = "principal";
         if (skip && !childResume) {
@@ -1201,7 +1206,6 @@ async function resumeRestartStore(
             );
           }
           const acknowledge = () =>
-            (!stopped || resumed.captured) &&
             acknowledgeRestartResumeMarker(
               { ...target, agentId, sessionKey },
               entry,

@@ -132,9 +132,9 @@ it("requests original recorded custody only at the actual marked restart admissi
     }
   }));
 
-it.each([false, true])(
-  "checks the committed restart marker when Stop follows an access outage (replaced=%s)",
-  (replaced) =>
+it.each(["original", "replacement", "replacement before retry"] as const)(
+  "checks the committed restart marker when Stop follows an access outage (%s)",
+  (scenario) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const cfg = { agents: { entries: { main: {} } } };
       setRuntimeConfigSnapshot(cfg);
@@ -167,20 +167,31 @@ it.each([false, true])(
         expect(entry.lastRunId).toBe(runId);
         expect(entry.resumeAfterRestart).toEqual(marker);
         const replacement = { sourcePolicy: { context: "new" } };
+        const replaced = scenario !== "original";
         if (replaced) {
           replaceSessionEntrySync(target, { ...entry, resumeAfterRestart: replacement });
         }
-        const stop = captureWaitingRestartTurns(
-          {
-            sessionKeys: [target.sessionKey],
-            sessionId: target.sessionId,
-            agentId: target.agentId,
-            runId,
-          },
-          context.resolveGatewayContext,
-        );
-        expect(stop.stop("run")).toBe(true);
-        await stop.settle();
+        const capture = () =>
+          captureWaitingRestartTurns(
+            {
+              sessionKeys: [target.sessionKey],
+              sessionId: target.sessionId,
+              agentId: target.agentId,
+              runId,
+            },
+            context.resolveGatewayContext,
+          );
+        const stop = capture();
+        if (scenario === "replacement before retry") {
+          expect(stop.turns).toHaveLength(1);
+          authority.mockClear();
+          await vi.waitFor(() => expect(capture().turns).toHaveLength(0));
+          expect(authority).not.toHaveBeenCalled();
+          expect(stop.stop("run")).toBe(false);
+        } else {
+          expect(stop.stop("run")).toBe(true);
+          await stop.settle();
+        }
         expect(loadExactSessionEntry(target)!.entry.resumeAfterRestart).toEqual(
           replaced ? replacement : undefined,
         );

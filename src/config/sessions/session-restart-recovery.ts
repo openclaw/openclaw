@@ -86,9 +86,11 @@ export async function acknowledgeRestartResumeMarker(
   await patchSessionEntryCore(
     target,
     (current) => {
+      // Parking consumes our own marker while Stop can be in flight.
+      // Compare the committed result, including an already absent marker.
       if (
         stopped
-          ? !entry.resumeAfterRestart || !isSameRestartTurn(current, entry, "committed")
+          ? !isSameRestartTurn(current, entry, "committed")
           : !isSameSessionOccurrence(current, entry) ||
             !isDeepStrictEqual(current.resumeAfterRestart, marker)
       ) {

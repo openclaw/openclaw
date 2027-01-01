@@ -15,14 +15,17 @@ import {
 } from "../agents/subagents/registry/subagent-registry-sweep-settle.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import * as entries from "../config/sessions/session-accessor.js";
 import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { appendTranscriptMessage } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
 import { resolvePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
+import { captureWaitingRestartTurns } from "../sessions/session-restart-waiting-turns.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { ensureSessionPendingInputsSchema } from "../state/openclaw-agent-pending-inputs-schema.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -244,8 +247,8 @@ it.for([
   }),
 );
 
-it.for(["pending-lost-exec", "owed-exec"] as const)(
-  "keeps a yielded root parked when a background exec wake survives restart (%s)",
+it.for(["pending-lost-exec", "owed-exec", "clear at commit", "writer changed at commit"] as const)(
+  "settles a yielded root when a background exec wake survives restart (%s)",
   (wakeKind, test) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const cfg: OpenClawConfig = {
@@ -307,7 +310,8 @@ it.for(["pending-lost-exec", "owed-exec"] as const)(
       const warn = vi.fn();
       const completedKey = "agent:main:completed-before-startup";
       const legacyKey = "agent:main:ineligible-legacy-recovery";
-      if (wakeKind === "owed-exec") {
+      const clearing = wakeKind === "clear at commit" || wakeKind === "writer changed at commit";
+      if (wakeKind !== "pending-lost-exec") {
         const completed = { agentId: "main", sessionKey: completedKey };
         replaceSessionEntrySync(completed, {
           sessionId: "completed-before-startup",
@@ -335,13 +339,58 @@ it.for(["pending-lost-exec", "owed-exec"] as const)(
           resumeAfterRestart: { sourceRunId: runId },
         });
       }
+      const context = createContext([], () => cfg);
+      context.resolveGatewayContext = () => context;
+      const write = entries.applySessionEntryReplacements;
+      using writes = vi.spyOn(entries, "applySessionEntryReplacements");
+      let stopping: Promise<void> | undefined;
+      if (clearing) {
+        // Deliver Stop after the durable write and before recovery sees its result.
+        writes.mockImplementation(async (params) => {
+          const result = await write(params);
+          if (!stopping && params.sessionKeys?.includes(target.sessionKey)) {
+            const entry = loadExactSessionEntry(target)!.entry;
+            expect(entry.resumeAfterRestart).toBeUndefined();
+            const stop = captureWaitingRestartTurns(
+              { sessionKeys: [target.sessionKey], sessionId: target.sessionId },
+              context.resolveGatewayContext,
+            );
+            if (wakeKind === "writer changed at commit") {
+              replaceSessionEntrySync(target, { ...entry, activeWriterRunId: "new-writer" });
+            }
+            expect(stop.stop("clear")).toBe(true);
+            stopping = stop.settle();
+          }
+          return result;
+        });
+      }
       const recovery = resumeMarkedSessions({
-        context: createContext([], () => cfg),
+        context,
         signal: test.signal,
         log: { warn },
       });
       try {
         await withinTest(recovery, test.signal);
+        if (clearing) {
+          expect(stopping).toBeDefined();
+          await stopping;
+          expect(replay).toHaveBeenCalledOnce();
+          const restored = await readSessionEntryReadOnlyInWorker(target);
+          if (wakeKind === "writer changed at commit") {
+            expect(restored?.activeWriterRunId).toBe("new-writer");
+            expect(replay.mock.calls[0]?.[2]?.endCause).not.toBe("user-stop");
+          } else {
+            expect(restored?.status).toBe("killed");
+            expect(
+              await readSessionSubmittedInput(
+                { ...target, storePath: resolvePhysicalSessionStorePath(target, cfg) },
+                "exec:owed-after-yield",
+                { includeSource: true },
+              ),
+            ).toMatchObject({ source: "pending", state: "cancelled", endCause: "user-stop" });
+          }
+          return;
+        }
         if (wakeKind === "owed-exec") {
           expect(replay).toHaveBeenCalledOnce();
           await logs.flush();

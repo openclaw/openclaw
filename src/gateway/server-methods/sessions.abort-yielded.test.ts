@@ -301,6 +301,20 @@ function registerDormantRestart(runId: string) {
   return { stop, unregister };
 }
 
+it("leaves saved follow-ups intact for a run-specific dormant Stop", async () => {
+  await seedDormantChild();
+  const { stop, unregister } = registerDormantRestart(childRunId);
+  const respond = vi.fn();
+  try {
+    await stopSession(childKey, respond, abortContext(), { runId: childRunId }, stopAdmin);
+    await fixture.settle();
+    expect(respond.mock.calls[0]?.[1]).toMatchObject({ ok: true, status: "aborted" });
+    expect(stop).toHaveBeenCalledExactlyOnceWith("run");
+  } finally {
+    unregister();
+  }
+});
+
 it("refuses a run-specific dormant Stop while a different run is waiting for restart", async () => {
   await seedDormantChild();
   const context = abortContext();
