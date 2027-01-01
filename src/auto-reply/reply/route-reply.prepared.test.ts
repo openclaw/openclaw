@@ -196,6 +196,7 @@ describe("prepared reply routing", () => {
             return { visibleReplySent: false };
           }
           taskWrites.push(batch.payloads.map((payload) => payload.text ?? ""));
+          return undefined;
         },
         { ownsCompletion: (channel: string | undefined) => channel === "matrix" },
       );

@@ -127,7 +127,9 @@ export async function dispatchA2aInbound(params: {
       visibleReplySent:
         task?.status.state === "TASK_STATE_COMPLETED" &&
         Boolean(text.trim()) &&
-        task.artifacts.some((artifact) => artifact.parts.some((part) => part.text === text)),
+        task.artifacts.some((artifact) =>
+          artifact.parts.some((part) => "text" in part && part.text === text),
+        ),
     };
   };
   const run: ActiveA2aRun = { finals: [], steered: [] };
@@ -148,6 +150,7 @@ export async function dispatchA2aInbound(params: {
       await finishRun(batch.completion);
       return receipt;
     }
+    return undefined;
   };
   deliverQueuedReply.ownsCompletion = (channel) => channel === "a2a";
   deliverQueuedReply.onYielded = () => {
