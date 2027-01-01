@@ -12,9 +12,13 @@ import {
   iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
+  getOrLoadSqliteDatabaseAdmissionForPath,
+  getSqliteDatabaseAdmissionIdentityForPath,
   readSqliteDatabaseScopedWriteToken,
   sqliteSessionIdWriteScope,
+  type SqliteDatabaseAdmissionKey,
 } from "../../infra/sqlite-database-admission.js";
 import { hasUncommittedSqliteWrites } from "../../infra/sqlite-schema-facts.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -36,8 +40,6 @@ import {
 import { isModelContextSource } from "./session-model-context-read.js";
 import type { ContextEntry } from "./session-model-context-window.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
-import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
-import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import type { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { parseSessionTranscriptTreeEntry } from "./transcript-tree.js";
@@ -47,9 +49,10 @@ const MAX_VERIFIED_PREFIXES = 512;
 const RESET_REPLY_LOOKUP_BATCHES = [1, 4, 16, 64, 256];
 
 type VerifiedPrefix = {
-  token: string;
+  generation: string;
   start: number;
-  version: SessionTranscriptContextVersion;
+  startSeq: number;
+  pivotSeq: number;
   thinking?: {
     event_seq: number;
     active_position: number;
@@ -59,6 +62,11 @@ type VerifiedPrefix = {
 };
 
 const verifiedPrefixes = createSqliteQueryCache(() => new Map<string, VerifiedPrefix>());
+const verifiedPrefixAdmission: SqliteDatabaseAdmissionKey<Map<string, VerifiedPrefix>> = {
+  name: "model-context-verified-prefixes",
+  schemaDependent: true,
+  read: (value) => (value instanceof Map ? value : undefined),
+};
 
 function readCompactedModelContextPageSequences(
   database: Pick<OpenClawAgentDatabase, "db">,
@@ -330,25 +338,42 @@ export function readCompactedModelContextNavigation(
           return undefined;
         }
       }
-      // A turn fence or anchor checks different ancestry. Only share complete prefix
-      // checks when the session token still matches the one captured before the snapshot.
-      const token =
+      // A turn fence or anchor checks different ancestry. Share complete prefix checks
+      // across post-compaction appends and idle connection reopens while generation,
+      // compaction boundary, and the active event at `start` stay unchanged. Metadata
+      // edits that preserve generation (`transcriptRewritePreservesAdmission`) only
+      // touch `__openclaw` metadata on message rows and cannot alter entry type, ID,
+      // thinking level, or background-result placement.
+      const generation = projection.version.generation;
+      const startSeq = window[0]?.event_seq;
+      const cacheable =
         !fence &&
         !through &&
         options.prefixToken !== undefined &&
-        projection.version.generation !== null &&
+        generation !== null &&
+        startSeq !== undefined &&
         !hasUncommittedSqliteWrites(database.db) &&
         options.prefixToken ===
-          readSqliteDatabaseScopedWriteToken(database.db, [sqliteSessionIdWriteScope(sessionId)])
-          ? options.prefixToken
-          : undefined;
-      const prefixes = token === undefined ? undefined : verifiedPrefixes(database.db);
+          readSqliteDatabaseScopedWriteToken(database.db, [sqliteSessionIdWriteScope(sessionId)]);
+      const prefixes = !cacheable
+        ? undefined
+        : !isPostgresSqlConnection(database.db) &&
+            database.path &&
+            database.path !== ":memory:" &&
+            getSqliteDatabaseAdmissionIdentityForPath(database.path) !== undefined
+          ? getOrLoadSqliteDatabaseAdmissionForPath(
+              database.path,
+              verifiedPrefixAdmission,
+              () => new Map<string, VerifiedPrefix>(),
+            )
+          : verifiedPrefixes(database.db);
       const verified = prefixes?.get(sessionId);
       const reusePrefix =
         verified !== undefined &&
-        verified.token === token &&
+        verified.generation === generation &&
         verified.start === start &&
-        sameSessionTranscriptContextVersion(verified.version, projection.version);
+        verified.startSeq === startSeq &&
+        verified.pivotSeq === seq;
       if (reusePrefix && prefixes && verified) {
         prefixes.delete(sessionId);
         prefixes.set(sessionId, verified);
@@ -454,6 +479,7 @@ export function readCompactedModelContextNavigation(
           pending.set(row.event_id!, row);
         }
       }
+      const prefixThinking = thinking;
       if (window.some((row) => row.event_type === "thinking_level_change")) {
         thinking = undefined;
       }
@@ -547,9 +573,21 @@ export function readCompactedModelContextNavigation(
       if (!entries.some(isModelContextSource) || (kind === "fork" && !entries.some(isMessage))) {
         return undefined;
       }
-      if (token !== undefined && !reusePrefix && pending.size === 0 && prefixes) {
+      if (
+        prefixes &&
+        !reusePrefix &&
+        pending.size === 0 &&
+        generation !== null &&
+        startSeq !== undefined
+      ) {
         prefixes.delete(sessionId);
-        prefixes.set(sessionId, { token, start, version: projection.version, thinking });
+        prefixes.set(sessionId, {
+          generation,
+          start,
+          startSeq,
+          pivotSeq: seq,
+          thinking: prefixThinking,
+        });
         pruneMapToMaxSize(prefixes, MAX_VERIFIED_PREFIXES);
       }
       return {

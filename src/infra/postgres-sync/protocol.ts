@@ -43,7 +43,7 @@ export type BridgeCommand =
     }
   | {
       operation: "query";
-      trace?: PostgresTrace & { remaining: number };
+      trace?: PostgresTrace & { remaining: number; store?: string };
       schema: string;
       sql: string;
       parameters: readonly SQLInputValue[];
@@ -53,6 +53,7 @@ export type BridgeCommand =
 export type BridgeRequest = BridgeCommand & {
   id: number;
   deadlineMs: number;
+  busyServerGraceMs?: number;
 };
 export type BridgeReply = { id: number; batch?: PostgresStatementBatch } & (
   | { result: PostgresResult }

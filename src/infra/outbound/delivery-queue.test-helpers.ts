@@ -176,7 +176,7 @@ export function setQueuedEntryState(
     lastError?: string;
     enqueuedAt?: number;
     platformSendStartedAt?: number;
-    recoveryState?: "send_attempt_started" | "unknown_after_send";
+    recoveryState?: "producer_claimed" | "send_attempt_started" | "unknown_after_send";
     producerClaimId?: string;
     availableAt?: number;
   },

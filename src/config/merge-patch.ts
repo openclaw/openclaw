@@ -94,10 +94,13 @@ export function mergePatchConflicts(
   if (!baseIsObject && !currentIsObject && !isDeepStrictEqual(base, current)) {
     return true;
   }
-  const baseRecord = baseIsObject ? base : {};
-  const currentRecord = currentIsObject ? current : {};
   return Object.entries(patch).some(([key, childPatch]) =>
-    mergePatchConflicts(baseRecord[key], currentRecord[key], childPatch, options),
+    mergePatchConflicts(
+      baseIsObject && Object.hasOwn(base, key) ? base[key] : undefined,
+      currentIsObject && Object.hasOwn(current, key) ? current[key] : undefined,
+      childPatch,
+      options,
+    ),
   );
 }
 

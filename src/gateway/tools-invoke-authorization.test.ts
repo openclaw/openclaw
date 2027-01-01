@@ -1,6 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import {
   gateAgentToolExecution,
   markAgentToolExecutionUnavailable,
@@ -10,12 +12,14 @@ import { resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js"
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { callGatewayTool, readGatewayToolOperatorScopes } from "../agents/tools/gateway.js";
+import { resolveGenerateAction } from "../agents/tools/media-tool-shared.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { GroupToolPolicyBySenderConfig } from "../config/types.tools.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { linkOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.worker.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
@@ -27,6 +31,7 @@ import {
   setOpenClawIdTunnelPrincipalLookup,
 } from "./openclaw-id/tunnel-principal.js";
 import { expectRpcFailure, expectRpcSuccess } from "./rpc-frame.test-support.js";
+import { gatewayProfile } from "./server/client-fixtures.test-support.js";
 import {
   createDispatchTestHarness,
   createOperatorWsClient,
@@ -183,6 +188,95 @@ it.each(["list", "get", "runs"])(
   },
 );
 
+it("passes a top-level action to union tools without overwriting a nested action", async () => {
+  await withToolsInvokeTestState({ label: "tool-actions" }, async () => {
+    const status = Type.Object({ action: Type.String() });
+    const legacy = Type.Object({ to: Type.String() });
+    const union = Type.Union([status, legacy]);
+    const invoke = async (
+      parameters: FixtureTool["parameters"],
+      args: Record<string, string>,
+      expected: Record<string, string>,
+    ) => {
+      runtime.createTools.mockResolvedValueOnce([
+        {
+          name: "plugin_doctor",
+          parameters,
+          execute: async (_id, params) => ({ content: [], details: params }),
+        },
+      ]);
+      const response = await postToolsInvoke({ name: "plugin_doctor", action: "status", args });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        ok: true,
+        result: { content: [], details: expected },
+      });
+      expect(runtime.beforeHook).toHaveBeenLastCalledWith(
+        expect.objectContaining({ params: expected }),
+      );
+    };
+    const target = { to: "explicit-recipient" };
+    await invoke(union, target, { ...target, action: "status" });
+    await invoke(union, { action: "inspect" }, { action: "inspect" });
+    await invoke(status, {}, { action: "status" });
+    await invoke(legacy, target, target);
+  });
+});
+
+it.each([undefined, "", "   ", 42, null])(
+  "preserves an optional tool's default for action %j",
+  async (action) => {
+    await withToolsInvokeTestState({ label: "default-tool-action" }, async () => {
+      runtime.createTools.mockResolvedValueOnce([
+        {
+          name: "plugin_doctor",
+          parameters: Type.Object({ action: Type.Optional(Type.String()), prompt: Type.String() }),
+          execute: async (_id, params) => ({
+            content: [],
+            details: resolveGenerateAction(asNonArrayRecord(params)),
+          }),
+        },
+      ]);
+      const args = { prompt: "A tree" };
+      const response = await postToolsInvoke({ name: "plugin_doctor", action, args });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ result: { details: "generate" } });
+      expect(runtime.beforeHook).toHaveBeenCalledWith(expect.objectContaining({ params: args }));
+    });
+  },
+);
+
+it.each([
+  { action: " ", union: false },
+  { action: 42, union: false },
+  { action: " ", union: true },
+  { action: 42, union: true },
+  { action: null, union: true },
+])(
+  "rejects invalid top-level action $action before execution (union=$union)",
+  async ({ action, union }) => {
+    await withToolsInvokeTestState({ label: "invalid-tool-action" }, async () => {
+      const explicit = Type.Object({ action: Type.String() });
+      runtime.createTools.mockResolvedValueOnce([
+        {
+          name: "plugin_doctor",
+          parameters: union ? Type.Union([explicit, Type.Object({ to: Type.String() })]) : explicit,
+          execute: runtime.execute,
+        },
+      ]);
+      const response = await postToolsInvoke({
+        name: "plugin_doctor",
+        action,
+        args: { to: "explicit-recipient" },
+      });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: { type: "invalid_request" } });
+      expect(runtime.beforeHook).not.toHaveBeenCalled();
+      expect(runtime.execute).not.toHaveBeenCalled();
+    });
+  },
+);
+
 it.each(["HTTP", "WebSocket"] as const)(
   "reports a gated tool as blocked before hooks over %s",
   async (transport) => {
@@ -221,6 +315,138 @@ it.each(["HTTP", "WebSocket"] as const)(
       }
       expect(runtime.beforeHook).not.toHaveBeenCalled();
       expect(source.execute).not.toHaveBeenCalled();
+    });
+  },
+);
+
+describe("per-person tool rules", () => {
+  const bob = gatewayProfile("bob", "Bob Example");
+  const shared = gatewayProfile(GATEWAY_OWNER_PROFILE_ID);
+  const deny = { deny: ["session_status"] };
+  const allow = { allow: ["session_status"] };
+  it.each<{
+    rules: GroupToolPolicyBySenderConfig;
+    person: typeof bob | undefined;
+    owner?: boolean;
+    ok: boolean;
+  }>([
+    { rules: { "id:bob": deny }, person: bob, ok: false },
+    { rules: { "name:Bob Example": deny }, person: bob, ok: false },
+    { rules: { "*": deny, "id:bob": allow }, person: bob, ok: true },
+    { rules: { "*": deny, "id:alice": allow }, person: bob, ok: false },
+    { rules: { "channel:telegram:bob": allow, "id:bob": deny }, person: bob, ok: false },
+    { rules: { "channel:webchat:bob": deny }, person: bob, ok: false },
+    { rules: { "id:bob": deny }, person: undefined, ok: true },
+    { rules: { "*": deny }, person: shared, ok: true },
+    { rules: { "*": deny }, person: bob, owner: true, ok: true },
+  ])("applies $rules to $person (owner=$owner)", async ({ rules, person, owner, ok }) => {
+    await withToolsInvokeTestState({ label: "person-tool-rules" }, async () => {
+      runtime.cfg = { ...runtime.cfg, tools: { toolsBySender: rules } };
+      const outcome = await invokeGatewayTool({
+        cfg: runtime.cfg,
+        input: { name: "session_status", sessionKey: "agent:main:main" },
+        messageChannel: "telegram",
+        authenticatedUserProfile: person,
+        senderIsOwner: owner ?? false,
+        operatorScopes: ["operator.write"],
+        toolCallIdPrefix: "http",
+      });
+      expect(outcome.ok).toBe(ok);
+      expect(runtime.execute).toHaveBeenCalledTimes(ok ? 1 : 0);
+    });
+  });
+
+  it.each([
+    { inheritedToolDeny: [], ok: true },
+    { inheritedToolDeny: ["plugin_doctor"], ok: false },
+  ])(
+    "keeps a helper chat's inherited limits for a signed-in person: $inheritedToolDeny",
+    async ({ inheritedToolDeny, ok }) => {
+      await withToolsInvokeTestState({ label: "person-helper-limits" }, async () => {
+        const sessionKey = "agent:main:subagent:limited-helper";
+        await upsertSessionEntryCore(
+          { agentId: "main", sessionKey },
+          {
+            sessionId: "limited-helper",
+            updatedAt: 1,
+            spawnedBy: "agent:main:main",
+            spawnDepth: 1,
+            inheritedToolPolicyVersion: 1,
+            inheritedToolDeny,
+          },
+        );
+        const outcome = await invokeGatewayTool({
+          cfg: runtime.cfg,
+          input: { name: "plugin_doctor", sessionKey },
+          authenticatedUserProfile: bob,
+          operatorScopes: ["operator.write"],
+          toolCallIdPrefix: "http",
+        });
+        expect(outcome.ok).toBe(ok);
+        expect(runtime.execute).toHaveBeenCalledTimes(ok ? 1 : 0);
+      });
+    },
+  );
+});
+
+const bob = {
+  profileId: "bob",
+  displayName: "Bob",
+  avatarRevision: "test",
+  hasAvatar: false,
+  updatedAt: 1,
+};
+
+it.each([
+  { parent: "telegram:group:-100123", profile: bob, ok: false },
+  { parent: "telegram:group:-100123", profile: undefined, ok: false },
+  {
+    parent: "telegram:group:-100123",
+    profile: { ...bob, profileId: GATEWAY_OWNER_PROFILE_ID },
+    ok: false,
+  },
+  { parent: "telegram:group:-100123", profile: bob, senderIsOwner: true, ok: false },
+  { parent: "telegram:group:-100123", profile: bob, saved: ["exec"], ok: false },
+  { parent: "telegram:group:-100123", profile: undefined, saved: ["exec"], ok: false },
+  {
+    parent: "telegram:group:-100123",
+    profile: bob,
+    senderIsOwner: true,
+    saved: ["exec"],
+    ok: false,
+  },
+  { parent: "telegram:direct:42", profile: undefined, saved: ["plugin_doctor"], ok: false },
+  { parent: "telegram:direct:42", profile: bob, ok: true },
+])(
+  "applies the parent room's tool rules to a direct call in a child of $parent",
+  async ({ parent, profile, senderIsOwner, saved, ok }) => {
+    await withToolsInvokeTestState({ label: "parent-room" }, async () => {
+      const sessionKey = "agent:main:subagent:older-helper";
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        {
+          sessionId: "older-helper",
+          updatedAt: 1,
+          spawnedBy: `agent:main:${parent}`,
+          spawnDepth: 1,
+          ...(saved && { inheritedToolPolicyVersion: 1, inheritedToolDeny: saved }),
+        },
+      );
+      const outcome = await invokeGatewayTool({
+        cfg: {
+          ...runtime.cfg,
+          channels: {
+            telegram: { groups: { "-100123": { tools: { deny: ["plugin_doctor"] } } } },
+          },
+        },
+        input: { name: "plugin_doctor", sessionKey },
+        authenticatedUserProfile: profile,
+        senderIsOwner,
+        operatorScopes: ["operator.write"],
+        toolCallIdPrefix: "http",
+      });
+      expect(outcome.ok).toBe(ok);
+      expect(runtime.execute).toHaveBeenCalledTimes(ok ? 1 : 0);
     });
   },
 );

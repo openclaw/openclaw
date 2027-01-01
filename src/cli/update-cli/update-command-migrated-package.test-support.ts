@@ -211,7 +211,7 @@ export async function expectMigratedPackageFinalization(
         candidateRow = readCandidateRow();
         await closeStateDatabaseForTest();
         const migrated = new DatabaseSync(databasePath);
-        migrated.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+        migrated.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`);
         migrated.close();
         observeMigratedStateOpens(databasePath, oldRuntimeOpens);
       }

@@ -29,6 +29,7 @@ import { readExecApprovalsSnapshot } from "../../infra/exec-approvals.js";
 import { buildSystemRunApprovalBinding } from "../../infra/system-run-approval-binding.js";
 import { resetLogger, setLoggerOverride } from "../../logging.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../shared/provider-refusal-notice.test-support.js";
 import { expectObjectFields as expectRecordFields } from "../../test-utils/mock-call-assertions.js";
 import { clearAndRestoreTimers } from "../../test-utils/mock-cleanup.js";
 import { setGatewayDedupeEntry, waitForAgentJob } from "../agent-turn/agent-job.js";
@@ -668,7 +669,7 @@ describe("projectChatDisplayMessages", () => {
       content: [
         {
           type: "text",
-          text: "The provider refused this request (category: reasoning_extraction). Revise the request and try again.",
+          text: PROVIDER_REFUSAL_NOTICE,
         },
       ],
     },

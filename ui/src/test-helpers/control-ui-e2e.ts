@@ -211,7 +211,6 @@ export async function reconnectMockGateway(
   if (bootId) {
     await gateway.setGatewayBootId(bootId);
   }
-  await gateway.closeLatest(1001, "mock Gateway restart");
   await gateway.setOnline(false);
   await page.waitForFunction(
     () => {
@@ -327,7 +326,7 @@ export async function startControlUiE2eServer(
   };
 }
 
-function controlUiE2eGatewayAssetPathPlugin(outDir: string): Plugin {
+function controlUiE2eGatewayAssetPathPlugin(outDir: string, assetEncoding?: "identity"): Plugin {
   const assetRoot = `${path.resolve(outDir, "assets")}${path.sep}`;
   return {
     name: "control-ui-e2e-gateway-asset-paths",
@@ -343,6 +342,9 @@ function controlUiE2eGatewayAssetPathPlugin(outDir: string): Plugin {
           void stat(assetPath).then(
             (file) => {
               if (file.isFile()) {
+                if (assetEncoding) {
+                  req.headers["accept-encoding"] = assetEncoding;
+                }
                 res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
               }
               next();
@@ -536,6 +538,7 @@ export async function startBuiltControlUiE2eServer(
   outDir: string,
   bootstrapConfig?: Record<string, unknown>,
   port?: number,
+  assetEncoding?: "identity",
 ): Promise<ControlUiE2eProductionServer> {
   const [{ preview }, { default: controlUiViteConfig }] = await Promise.all([
     import("vite"),
@@ -548,7 +551,7 @@ export async function startBuiltControlUiE2eServer(
     plugins: [
       publication.plugin,
       ...(sharedConfig.plugins ?? []),
-      controlUiE2eGatewayAssetPathPlugin(outDir),
+      controlUiE2eGatewayAssetPathPlugin(outDir, assetEncoding),
       controlUiE2ePreviewConfigPlugin(bootstrapConfig),
     ],
     preview: {
@@ -571,7 +574,7 @@ export async function startBuiltControlUiE2eServer(
 
 export async function startBundledControlUiE2eServer(outDir: string): Promise<ControlUiE2eServer> {
   await buildControlUiE2e(outDir, DEFAULT_CONTROL_UI_E2E_BUILD_INFO.buildId, {}, "--bundled-build");
-  return startBuiltControlUiE2eServer(outDir);
+  return startBuiltControlUiE2eServer(outDir, undefined, undefined, "identity");
 }
 
 export async function startProductionControlUiE2eServer(
@@ -980,7 +983,7 @@ function installControlUiMockGateway(
       },
     };
     committedChatInputs.push(source);
-    if (media.length) {
+    if (media.length || params.queueMode === "followup" || params.queueMode === "collect") {
       window.queueMicrotask(() => {
         const currentSession = sessions.read(row.key);
         if (currentSession.sessionId !== source.sessionId) {
@@ -1004,6 +1007,161 @@ function installControlUiMockGateway(
       window.sessionStorage.setItem(chatInputsStorageKey, JSON.stringify(committedChatInputs));
     } catch {}
     return source;
+  }
+
+  type WaitingChatInput = {
+    sessionKey: string;
+    runId: string;
+    params: Record<string, unknown>;
+    acceptedAt: number;
+    paused?: true;
+  };
+  let waitingChatInputs: WaitingChatInput[] = [];
+  const queuedSessionKeys = new Set<string>();
+
+  function emitChatInputChange(sessionKey: string, reason: string): void {
+    window.queueMicrotask(() => {
+      const session = sessions.read(sessionKey);
+      emitGatewayEvent(MockWebSocket.latest, "sessions.changed", {
+        ...session,
+        sessionKey,
+        reason,
+        ts: Date.now(),
+        session,
+      });
+    });
+  }
+
+  function holdChatInput(params: unknown): boolean {
+    if (
+      !isRecord(params) ||
+      typeof params.idempotencyKey !== "string" ||
+      (params.queueMode !== "followup" && params.queueMode !== "collect")
+    ) {
+      return false;
+    }
+    const runId = params.idempotencyKey;
+    if (waitingChatInputs.some((waiting) => waiting.runId === runId)) {
+      return true;
+    }
+    const row = sessions.read(
+      typeof params.sessionKey === "string" ? params.sessionKey : scenario.sessionKey,
+    );
+    if (
+      !row.hasActiveRun ||
+      (Array.isArray(row.activeRunIds) && row.activeRunIds.includes(runId)) ||
+      committedChatInputs.some((waiting) => waiting.runId === runId)
+    ) {
+      return false;
+    }
+    waitingChatInputs.push({ sessionKey: row.key, runId, params, acceptedAt: Date.now() });
+    queuedSessionKeys.add(row.key);
+    emitChatInputChange(row.key, "agent.input.queued");
+    return true;
+  }
+
+  function startWaitingChatInput(key: string): void {
+    const row = sessions.read(key);
+    const next = waitingChatInputs.find(
+      (waiting) => waiting.sessionKey === row.key && !waiting.paused,
+    );
+    if (!next || row.hasActiveRun) {
+      return;
+    }
+    waitingChatInputs = waitingChatInputs.filter((waiting) => waiting !== next);
+    commitDefaultChatInput(next.params);
+    sessions.trackRun(row.key, next.runId, "running");
+    emitChatInputChange(row.key, "agent.run.started");
+  }
+
+  function pendingChatInputs(sessionKey: string) {
+    const held = waitingChatInputs.filter((waiting) => waiting.sessionKey === sessionKey);
+    return {
+      total: held.length,
+      queuedCount: held.length,
+      items: held.map(({ runId, params, acceptedAt, paused }, order) => ({
+        id: `mock-input:${runId}`,
+        runId,
+        acceptedAt,
+        state: "queued",
+        queued: true,
+        order,
+        paused,
+        message: {
+          role: "user",
+          content: params.message,
+          timestamp: acceptedAt,
+          __openclaw: { id: `pending:mock-input:${runId}`, idempotencyKey: `${runId}:user` },
+        },
+      })),
+    };
+  }
+
+  function pauseWaitingChatInputs(params: unknown): void {
+    if (!isRecord(params) || params.pauseQueued !== true || typeof params.key !== "string") {
+      return;
+    }
+    const { key } = sessions.read(params.key);
+    for (const waiting of waitingChatInputs) {
+      if (waiting.sessionKey === key) {
+        waiting.paused = true;
+      }
+    }
+    emitChatInputChange(key, "agent.input.settled");
+  }
+
+  function commitQueueRequest(method: string, params: unknown, response: unknown): unknown {
+    if (!isRecord(params)) {
+      return response;
+    }
+    if (method === "chat.steerNow" && params.retryQueued === true) {
+      const waiting = waitingChatInputs.find(({ runId }) => runId === params.runId);
+      if (!waiting) {
+        return response;
+      }
+      waitingChatInputs = waitingChatInputs.filter((candidate) => candidate !== waiting);
+      commitDefaultChatInput(waiting.params);
+      emitChatInputChange(waiting.sessionKey, "agent.input.settled");
+      return { status: "accepted" };
+    }
+    if (method === "chat.abort") {
+      const waiting = waitingChatInputs.find(({ runId }) => runId === params.runId);
+      if (!waiting) {
+        return response;
+      }
+      waitingChatInputs = waitingChatInputs.filter((candidate) => candidate !== waiting);
+      emitChatInputChange(waiting.sessionKey, "agent.input.settled");
+      return { ok: true, aborted: true, runIds: [] };
+    }
+    const key = typeof params.key === "string" ? sessions.read(params.key).key : undefined;
+    if (method === "sessions.abort" && params.pauseQueued === true && isRecord(response)) {
+      return {
+        ...response,
+        queuePaused: waitingChatInputs.some(
+          (waiting) => waiting.sessionKey === key && waiting.paused,
+        ),
+      };
+    }
+    if (method === "sessions.patch" && key) {
+      if (Array.isArray(params.queueOrder)) {
+        const order = params.queueOrder;
+        const place = (waiting: WaitingChatInput) => {
+          const index = order.indexOf(waiting.runId);
+          return index < 0 ? order.length : index;
+        };
+        waitingChatInputs = waitingChatInputs.toSorted((left, right) => place(left) - place(right));
+        emitChatInputChange(key, "patch");
+      }
+      if (params.queuePausedAt === null) {
+        for (const waiting of waitingChatInputs) {
+          if (waiting.sessionKey === key) {
+            delete waiting.paused;
+          }
+        }
+        window.queueMicrotask(() => startWaitingChatInput(key));
+      }
+    }
+    return response;
   }
 
   function recordSessionsPatchMany(params: unknown, response: unknown): unknown {
@@ -1060,9 +1218,13 @@ function installControlUiMockGateway(
     if (isRecord(inputResponse) && (inputResponse["__mockError"] || inputResponse.ok === false)) {
       return inputResponse;
     }
-    const response = socket
-      ? preferenceFixtures.commit(socket, preferenceScope, method, params, inputResponse)
-      : inputResponse;
+    const response = commitQueueRequest(
+      method,
+      params,
+      socket
+        ? preferenceFixtures.commit(socket, preferenceScope, method, params, inputResponse)
+        : inputResponse,
+    );
     if (method === "session.reactions.set" && isRecord(params)) {
       return reactionFixtures.set(params);
     }
@@ -1080,7 +1242,8 @@ function installControlUiMockGateway(
       typeof params.sessionKey === "string" &&
       isRecord(response) &&
       response.status === "started" &&
-      typeof response.runId === "string"
+      typeof response.runId === "string" &&
+      !holdChatInput(params)
     ) {
       sessions.trackRun(params.sessionKey, response.runId, "running");
     }
@@ -1124,6 +1287,19 @@ function installControlUiMockGateway(
     if (
       (method === "chat.history" || method === "chat.startup") &&
       isRecord(params) &&
+      isRecord(response) &&
+      !hasOwn(response, "pendingInputs")
+    ) {
+      const { key } = sessions.read(
+        typeof params.sessionKey === "string" ? params.sessionKey : scenario.sessionKey,
+      );
+      if (queuedSessionKeys.has(key)) {
+        response.pendingInputs = pendingChatInputs(key);
+      }
+    }
+    if (
+      (method === "chat.history" || method === "chat.startup") &&
+      isRecord(params) &&
       Array.isArray(params.inputRunIds) &&
       isRecord(response) &&
       !hasOwn(response, "inputReceipts")
@@ -1135,11 +1311,16 @@ function installControlUiMockGateway(
         ...response,
         inputReceipts: committedChatInputs
           .filter((source) => source.sessionId === sessionId && inputRunIds.includes(source.runId))
-          .map((source) => ({
+          .map((source): Record<string, unknown> => ({
             runId: source.runId,
             state: "consumed",
             consumedByEventId: source.message["__openclaw"].id,
-          })),
+          }))
+          .concat(
+            waitingChatInputs
+              .filter((waiting) => inputRunIds.includes(waiting.runId))
+              .map(({ runId }) => ({ runId, state: "pending", queued: true })),
+          ),
       };
     }
     if (method === "sessions.patch" && isRecord(params) && typeof params.key === "string") {
@@ -1208,6 +1389,14 @@ function installControlUiMockGateway(
       return;
     }
     socket?.deliver(presence.eventFrame(socket.sessionMessageSubscriptions, event, payload, ++seq));
+    if (
+      event === "chat" &&
+      isRecord(payload) &&
+      typeof payload.sessionKey === "string" &&
+      (payload.state === "final" || payload.state === "error" || payload.state === "aborted")
+    ) {
+      startWaitingChatInput(payload.sessionKey);
+    }
   }
 
   function stopRepeatingSessionEvents(): void {
@@ -1337,6 +1526,27 @@ function installControlUiMockGateway(
       }
     }
     const configured = responseFixtures.select(method, params);
+    if (!configured.found && method === "approval.resolve" && isRecord(params)) {
+      const denied = params.decision === "deny";
+      return {
+        applied: true,
+        approval: {
+          id: params.id,
+          urlPath: `/approve/${String(params.id)}`,
+          createdAtMs: Date.now(),
+          expiresAtMs: Date.now() + 60_000,
+          resolvedAtMs: Date.now(),
+          presentation: {
+            kind: "exec",
+            commandText: "mock command",
+            allowedDecisions: ["allow-once", "allow-always", "deny"],
+          },
+          status: denied ? "denied" : "allowed",
+          decision: params.decision,
+          reason: "user",
+        },
+      };
+    }
     if (configured.found) {
       const configuredValue = responseFixtures.applyAgentModel(method, configured.value);
       return method === "sessions.list"
@@ -1621,7 +1831,7 @@ function installControlUiMockGateway(
           realtime: { ready: true, providers: [] },
         };
       case "chat.send": {
-        const source = commitDefaultChatInput(params);
+        const source = holdChatInput(params) ? undefined : commitDefaultChatInput(params);
         return {
           runId:
             isRecord(params) && typeof params.idempotencyKey === "string"
@@ -2014,7 +2224,10 @@ function installControlUiMockGateway(
       super();
       this.url = String(url);
       this.record = { url: this.url, socket: this };
-      MockWebSocket.latest = this;
+      const { latest } = MockWebSocket;
+      if (latest?.readyState !== MockWebSocket.OPEN || latest.url !== this.url) {
+        MockWebSocket.latest = this;
+      }
       sockets.push(this.record);
       window.setTimeout(() => {
         this.openConnection();
@@ -2078,6 +2291,12 @@ function installControlUiMockGateway(
         return;
       }
       requests.push({ id, method, params: frame.params });
+      if (method === "connect") {
+        MockWebSocket.latest = this;
+      }
+      if (method === "sessions.abort") {
+        pauseWaitingChatInputs(frame.params);
+      }
       const preferenceScope = this.preferenceScope;
       const respond = (response: unknown, deferred = false) => {
         const payload = commitFixtureResponse(

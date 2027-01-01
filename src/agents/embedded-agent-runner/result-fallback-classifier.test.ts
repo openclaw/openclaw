@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { buildKnownAgentRunFailureReplyPayload } from "../../auto-reply/reply/agent-runner-failure-reply.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../shared/provider-refusal-notice.test-support.js";
 import { FailoverError } from "../failover-error.js";
 import { appendFailoverErrorDetail } from "../failover/assistant-request-failure-copy.js";
 import { LEGACY_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
@@ -147,7 +148,7 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     payloads: [
       {
         isError: true,
-        text: "The provider refused this request (category: cyber). Revise the request and try again.",
+        text: PROVIDER_REFUSAL_NOTICE,
       },
     ],
     meta: {
@@ -168,13 +169,7 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
   });
 
   it("classifies a replay-safe embedded OpenAI cyber refusal for policy failover", () => {
-    expect(
-      classifyEmbeddedAgentRunResultForModelFallback({
-        provider: "openai",
-        model: "gpt-general",
-        result: cyberRefusalResult(),
-      }),
-    ).toMatchObject({
+    expect(classifyResult("openai", "gpt-general", cyberRefusalResult())).toMatchObject({
       reason: "unknown",
       code: "OPENAI_CYBER_POLICY_REFUSAL",
       preserveResultOnExhaustion: true,
@@ -185,13 +180,7 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     const result = cyberRefusalResult();
     result.meta.agentMeta.providerRefusal.category = "misalignment";
     result.meta.error.fallbackSafe = true;
-    expect(
-      classifyEmbeddedAgentRunResultForModelFallback({
-        provider: "openai",
-        model: "gpt-general",
-        result,
-      }),
-    ).toBeNull();
+    expect(classifyResult("openai", "gpt-general", result)).toBeNull();
   });
 
   it.each([
@@ -205,30 +194,20 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
       result.meta.agentMeta.provider = provider;
       result.meta.agentMeta.agentHarnessId = harness;
       Object.assign(result.meta, replayInvalid ? { replayInvalid: true } : {});
-      expect(
-        classifyEmbeddedAgentRunResultForModelFallback({
-          provider,
-          model: "gpt-general",
-          result,
-        }),
-      ).toBeNull();
+      expect(classifyResult(provider, "gpt-general", result)).toBeNull();
     },
   );
 
   it("does not fallback when sessions_spawn accepted a child session", () => {
     expect(
-      classifyEmbeddedAgentRunResultForModelFallback({
-        provider: "mock-openai",
-        model: "gpt-5.5",
-        result: {
-          meta: { durationMs: 1 },
-          acceptedSessionSpawns: [
-            {
-              runId: "run-child",
-              childSessionKey: "agent:qa:subagent:child",
-            },
-          ],
-        },
+      classifyResult("mock-openai", "gpt-5.5", {
+        meta: { durationMs: 1 },
+        acceptedSessionSpawns: [
+          {
+            runId: "run-child",
+            childSessionKey: "agent:qa:subagent:child",
+          },
+        ],
       }),
     ).toBeNull();
   });
@@ -392,12 +371,7 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
               }
             : { payloads: [{ text: "fallback ok" }], meta: { durationMs: 1 } };
         },
-        classifyResult: ({ provider, model, result: runResult }) =>
-          classifyEmbeddedAgentRunResultForModelFallback({
-            provider,
-            model,
-            result: runResult,
-          }),
+        classifyResult: classifyEmbeddedAgentRunResultForModelFallback,
       });
 
       expect(runs).toEqual([
@@ -439,11 +413,7 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     },
   ])("does not retry generic external runner failure text with $name", ({ payload }) => {
     expect(
-      classifyEmbeddedAgentRunResultForModelFallback({
-        provider: "external",
-        model: "primary",
-        result: { payloads: [payload], meta: { durationMs: 42 } },
-      }),
+      classifyResult("external", "primary", { payloads: [payload], meta: { durationMs: 42 } }),
     ).toBeNull();
   });
 
@@ -470,22 +440,18 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
   });
 
   it("preserves hook block results with auth-like error payload text", () => {
-    const result = classifyEmbeddedAgentRunResultForModelFallback({
-      provider: "custom",
-      model: "gpt-5.5",
-      result: {
-        payloads: [
-          {
-            isError: true,
-            text: "Access denied by policy",
-          },
-        ],
-        meta: {
-          durationMs: 42,
-          error: {
-            kind: "hook_block",
-            message: "Access denied by policy",
-          },
+    const result = classifyResult("custom", "gpt-5.5", {
+      payloads: [
+        {
+          isError: true,
+          text: "Access denied by policy",
+        },
+      ],
+      meta: {
+        durationMs: 42,
+        error: {
+          kind: "hook_block",
+          message: "Access denied by policy",
         },
       },
     });
@@ -507,31 +473,27 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
   });
 
   it("keeps tool-authored incomplete summaries fallback-eligible", () => {
-    const result = classifyEmbeddedAgentRunResultForModelFallback({
-      provider: "openai",
-      model: "gpt-5.5",
-      result: {
-        payloads: [
-          {
-            isError: true,
-            text:
-              "Web fetch completed.\nOrigin: https://example.com\nStatus: 200\n\n" +
-              "⚠️ Agent couldn't generate a response. Please try again.",
-          },
-        ],
-        meta: {
-          durationMs: 42,
-          replayInvalid: true,
-          agentHarnessResultClassification: "empty",
-          toolSummary: {
-            calls: 1,
-          },
-          error: {
-            kind: "incomplete_turn",
-            message: "Agent couldn't generate a response.",
-            fallbackSafe: true,
-            terminalPresentation: true,
-          },
+    const result = classifyResult("openai", "gpt-5.5", {
+      payloads: [
+        {
+          isError: true,
+          text:
+            "Web fetch completed.\nOrigin: https://example.com\nStatus: 200\n\n" +
+            "⚠️ Agent couldn't generate a response. Please try again.",
+        },
+      ],
+      meta: {
+        durationMs: 42,
+        replayInvalid: true,
+        agentHarnessResultClassification: "empty",
+        toolSummary: {
+          calls: 1,
+        },
+        error: {
+          kind: "incomplete_turn",
+          message: "Agent couldn't generate a response.",
+          fallbackSafe: true,
+          terminalPresentation: true,
         },
       },
     });
@@ -579,13 +541,9 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
       },
     },
   ])("does not fallback after $label", ({ meta, payloads }) => {
-    const result = classifyEmbeddedAgentRunResultForModelFallback({
-      provider: "openai",
-      model: "gpt-5.5",
-      result: {
-        payloads,
-        meta: { durationMs: 42, ...meta },
-      },
+    const result = classifyResult("openai", "gpt-5.5", {
+      payloads,
+      meta: { durationMs: 42, ...meta },
     });
 
     expect(result).toBeNull();
@@ -595,16 +553,12 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     "keeps a clean empty %s turn fallback-eligible",
     (terminalReplyExpectation) => {
       expect(
-        classifyEmbeddedAgentRunResultForModelFallback({
-          provider: "openai",
-          model: "gpt-5.5",
-          result: {
-            payloads: [],
-            meta: {
-              durationMs: 42,
-              terminalReply: { disposition: "empty" },
-              terminalReplyExpectation,
-            },
+        classifyResult("openai", "gpt-5.5", {
+          payloads: [],
+          meta: {
+            durationMs: 42,
+            terminalReply: { disposition: "empty" },
+            terminalReplyExpectation,
           },
         }),
       ).toMatchObject({ reason: "format", code: "empty_result" });
@@ -674,22 +628,18 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
   });
 
   it("keeps side-effecting incomplete tool turns out of fallback before harness classification", () => {
-    const result = classifyEmbeddedAgentRunResultForModelFallback({
-      provider: "openai",
-      model: "gpt-5.5",
-      result: {
-        payloads: [{ isError: true, text: "Agent couldn't generate a response." }],
-        meta: {
-          durationMs: 42,
-          agentHarnessResultClassification: "empty",
-          toolSummary: {
-            calls: 1,
-          },
-          error: {
-            kind: "incomplete_turn",
-            message: "Agent couldn't generate a response.",
-            fallbackSafe: false,
-          },
+    const result = classifyResult("openai", "gpt-5.5", {
+      payloads: [{ isError: true, text: "Agent couldn't generate a response." }],
+      meta: {
+        durationMs: 42,
+        agentHarnessResultClassification: "empty",
+        toolSummary: {
+          calls: 1,
+        },
+        error: {
+          kind: "incomplete_turn",
+          message: "Agent couldn't generate a response.",
+          fallbackSafe: false,
         },
       },
     });
@@ -698,19 +648,15 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
   });
 
   it("does not trust fallback-safe metadata over concrete outbound delivery evidence", () => {
-    const result = classifyEmbeddedAgentRunResultForModelFallback({
-      provider: "openai",
-      model: "gpt-5.5",
-      result: {
-        payloads: [{ isError: true, text: "Agent couldn't generate a response." }],
-        messagingToolSentTexts: ["already delivered"],
-        meta: {
-          durationMs: 42,
-          error: {
-            kind: "incomplete_turn",
-            message: "Agent couldn't generate a response.",
-            fallbackSafe: true,
-          },
+    const result = classifyResult("openai", "gpt-5.5", {
+      payloads: [{ isError: true, text: "Agent couldn't generate a response." }],
+      messagingToolSentTexts: ["already delivered"],
+      meta: {
+        durationMs: 42,
+        error: {
+          kind: "incomplete_turn",
+          message: "Agent couldn't generate a response.",
+          fallbackSafe: true,
         },
       },
     });

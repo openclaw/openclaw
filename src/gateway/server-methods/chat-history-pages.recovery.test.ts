@@ -361,7 +361,7 @@ describe("historical page recovery context", () => {
       ],
       async ({ read, raw }) => {
         const persisted = await raw();
-        const exactReads = vi.spyOn(anchorReader, "readSessionMessageByIdAsync");
+        const exactReads = vi.spyOn(anchorReader, "readSessionMessagesByIdsAsync");
         const sourceReads = vi.spyOn(anchorReader, "readSessionMessagesWithSourceAsync");
         const page = await read({ max: 2, offset: 0 });
 
@@ -379,6 +379,7 @@ describe("historical page recovery context", () => {
           expect(message).not.toHaveProperty("__openclaw.replyToMessage.message.model");
         }
         expect(exactReads).toHaveBeenCalledTimes(1);
+        expect(exactReads.mock.calls[0]?.[1].messageIds).toEqual(["original"]);
         expect(sourceReads).not.toHaveBeenCalled();
         expect(await raw()).toEqual(persisted);
       },
@@ -422,7 +423,11 @@ describe("historical page recovery context", () => {
       ],
       async ({ read }) => {
         const sourceReads = vi.spyOn(anchorReader, "readSessionMessagesWithSourceAsync");
+        const batches = vi.spyOn(anchorReader, "readSessionMessagesByIdsAsync");
         const page = await read({ max: references.length, offset: 0 });
+        expect(batches.mock.calls.map(([, batch]) => batch.messageIds)).toEqual([
+          ["missing", "announce", "announce-reply", "oversized"],
+        ]);
 
         expect(page.messages.map(readChatHistoryMessageId)).toEqual(
           references.map(([target]) => `reply-${target}`),
@@ -634,6 +639,82 @@ describe("historical page recovery context", () => {
         const hidden = { __openclaw: { id: "command", silentTurnActivity: true } };
         expect((await read({ offset: 2 })).messages).toMatchObject([hidden]);
         expect((await read({ max: 3 })).messages).toMatchObject([user, hidden, steer]);
+      },
+    );
+  });
+
+  it("keeps work visible when the session message it follows is on an older page", async () => {
+    const run = { __openclaw: { runId: "sent-run" } };
+    await withTranscript(
+      [
+        ["user", user],
+        [
+          "sent",
+          {
+            role: "user",
+            content: "Which job is stuck?",
+            idempotencyKey: "sent-run:user",
+            provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+          },
+        ],
+        [
+          "call",
+          {
+            ...answer,
+            ...run,
+            stopReason: "toolUse",
+            content: [
+              { type: "text", text: "Checking the jobs." },
+              { type: "toolCall", id: "read", name: "read", arguments: {} },
+            ],
+          },
+        ],
+        ["result", { ...toolResult("read", "read", "Clean"), ...run }],
+        ["end", { ...answer, ...run, content: "NO_REPLY" }],
+      ],
+      async ({ read }) => {
+        for (const [offset, id] of [
+          [1, "result"],
+          [2, "call"],
+        ] as const) {
+          const { messages } = await read({ offset });
+          expect(messages.map(readChatHistoryMessageId)).toEqual([id]);
+          expect(messages[0]).not.toHaveProperty("__openclaw.silentTurnActivity", true);
+        }
+      },
+    );
+  });
+
+  it("hides the result of a tool that started before a session message on an older page", async () => {
+    const run = { __openclaw: { runId: "busy-run" } };
+    const call = {
+      ...answer,
+      ...run,
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "read", name: "read", arguments: {} }],
+    };
+    await withTranscript(
+      [
+        ["user", user],
+        ["call", call],
+        [
+          "sent",
+          {
+            role: "user",
+            content: "Which job is stuck?",
+            idempotencyKey: "sent-run:user",
+            provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+            __openclaw: { steerTargetRunId: "busy-run" },
+          },
+        ],
+        ["result", { ...toolResult("read", "read", "Clean"), ...run }],
+        ["end", { ...answer, ...run, content: "NO_REPLY" }],
+      ],
+      async ({ read }) => {
+        const result = await read({ offset: 1 });
+        expect(result.messages).toMatchObject([
+          { __openclaw: { id: "result", silentTurnActivity: true } },
+        ]);
       },
     );
   });

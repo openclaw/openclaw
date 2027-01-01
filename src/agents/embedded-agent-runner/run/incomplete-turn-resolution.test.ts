@@ -1,6 +1,7 @@
 import { APIError } from "openai/core/error";
 import { describe, expect, it } from "vitest";
 import { projectProviderError } from "../../../../packages/ai/src/utils/provider-error.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../../shared/provider-refusal-notice.test-support.js";
 import {
   MISSING_REPLY_NOTICE_TEXT,
   MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
@@ -149,7 +150,7 @@ describe("incomplete-turn terminal metadata", () => {
     const attempt = refusalAttempt("anthropic", false);
 
     expect(payloadText(attempt)).toBe(
-      "The provider refused this request (category: cyber). Revise the request and try again. Note: some tool actions may have already been executed — please verify before retrying.",
+      `${PROVIDER_REFUSAL_NOTICE} Note: some tool actions may have already been executed — please verify before retrying.`,
     );
   });
 
@@ -179,7 +180,7 @@ describe("incomplete-turn terminal metadata", () => {
     const attempt = refusalAttempt("openai", true);
     const incompleteTurnText = payloadText(attempt);
 
-    expect(incompleteTurnText).toContain("provider refused this request");
+    expect(incompleteTurnText).toBe(PROVIDER_REFUSAL_NOTICE);
     expect(resolveReplayInvalidFlag({ attempt, incompleteTurnText })).toBe(false);
   });
 

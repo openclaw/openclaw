@@ -62,10 +62,12 @@ import {
   resolveSessionListBoundary,
 } from "../session-sharing-read.js";
 import { createSessionListEntryFilter } from "../session-sharing.js";
+import { resolveConfiguredAgentIdOrRespondError } from "./agent-id-shared.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { loadUsageStatusStaleWhileRevalidate } from "./models-auth-status-usage-cache.js";
 import { respondError } from "./response.js";
 import type { GatewayRequestHandlers } from "./types.js";
+import { accountUsageHandler } from "./usage-account.js";
 import { formatDateLabel, resolveDayBucket } from "./usage-date-range.js";
 import {
   createUsageOverviewReporter,
@@ -109,7 +111,26 @@ let latencyReads: {
 } = { revision: "", reads: new Map() };
 
 export const usageHandlers: GatewayRequestHandlers = {
-  "usage.status": async ({ respond, context, client }) => {
+  "usage.account": accountUsageHandler,
+  "usage.status": async ({ respond, context, client, params }) => {
+    const config = context.getRuntimeConfig();
+    let agentId: string | undefined;
+    if (params.agentId !== undefined) {
+      if (typeof params.agentId !== "string") {
+        respondError(respond, ErrorCodes.INVALID_REQUEST, "Expected an agent ID.");
+        return;
+      }
+      const selected = resolveConfiguredAgentIdOrRespondError(
+        params.agentId,
+        config,
+        respond,
+        client,
+      );
+      if (!selected) {
+        return;
+      }
+      agentId = selected;
+    }
     const coldRead = hasGatewayClientCap(
       client?.connect?.caps,
       GATEWAY_CLIENT_CAPS.USAGE_REFRESHING,
@@ -117,7 +138,8 @@ export const usageHandlers: GatewayRequestHandlers = {
       ? ("refresh-marker" as const)
       : undefined;
     const summary = await loadUsageStatusStaleWhileRevalidate({
-      config: context.getRuntimeConfig(),
+      config,
+      agentId,
       coldRead,
     });
     respond(true, summary, undefined);
@@ -128,6 +150,14 @@ export const usageHandlers: GatewayRequestHandlers = {
       return;
     }
 
+    if (params.creatorModel !== undefined && params.projection !== "overview") {
+      respondError(
+        respond,
+        ErrorCodes.INVALID_REQUEST,
+        "creatorModel requires the overview projection",
+      );
+      return;
+    }
     const activity = params.projection === "activity";
     const creatorKey = normalizeOptionalString(params.creatorKey);
     if (activity && !creatorKey) {
@@ -215,6 +245,7 @@ export const usageHandlers: GatewayRequestHandlers = {
           query: p.query,
           selectedDays: p.selectedDays,
           selectedHours: p.selectedHours,
+          creatorModel: p.creatorModel,
           selectedSessions: p.selectedSessions,
           recentKeys: p.recentKeys,
           sort: p.sort,
@@ -267,6 +298,9 @@ export const usageHandlers: GatewayRequestHandlers = {
       p.recentKeys === undefined
         ? {
             ...(activity ? { creatorsOnly: true } : {}),
+            ...(p.creatorModel && !p.selectedSessions?.length
+              ? { creatorModel: p.creatorModel }
+              : {}),
             size: Math.max(0, p.offset ?? 0) + limit,
             ...(effectiveAgentId ? { hydrate: { offset: Math.max(0, p.offset ?? 0), limit } } : {}),
             sort: p.sort ?? "recent",
@@ -889,6 +923,12 @@ export const usageHandlers: GatewayRequestHandlers = {
       }
       if ("overview" in slice) {
         slice.overview.selectedRows = slice.overview.selectedRows.map(withUsageRowAttribution);
+        if (
+          p.creatorModel &&
+          (partial || (result.cacheStatus && result.cacheStatus.status !== "fresh"))
+        ) {
+          slice.overview.creatorModelUsage = { ...p.creatorModel, unavailable: true };
+        }
       }
       getAsyncWorkSignal()?.throwIfAborted();
       const report = {

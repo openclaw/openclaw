@@ -260,11 +260,11 @@ function rebalanceReasoningItalics(source: string, chunks: string[], maxChars: n
 }
 
 function renderInlineCode(body: string, delimiter: string): string | undefined {
-  const runs = new Set(Array.from(body.matchAll(/`+/g), (match) => match[0].length));
+  const runs = body.includes("`") ? new Set(body.match(/`+/g)) : undefined;
   let marker = delimiter;
-  if (runs.has(marker.length) || (marker.length >= 3 && /[\r\n]/.test(body))) {
+  if (runs?.has(marker) || (marker.length >= 3 && /[\r\n]/.test(body))) {
     marker = "`";
-    while (runs.has(marker.length)) {
+    while (runs?.has(marker)) {
       marker += "`";
     }
   }
@@ -316,18 +316,18 @@ function createDiscordRanges(source: string, maxChars: number, maxLines: number)
         continue;
       }
       const code = expectDefined(span.source, "inline code source map");
-      const atomicTicks =
-        (renderInlineCode("`", marker)?.length ?? Infinity) + code.prefix.text.length > maxChars;
-      const pattern = atomicTicks ? /`+|\r\n|[\s\S]/gu : /\r\n|[\s\S]/gu;
+      const budget = maxChars - code.prefix.text.length;
+      const atomicTicks = (renderInlineCode("`", marker)?.length ?? Infinity) > budget;
       let fits = true;
-      for (const { index, 0: raw } of source.slice(start, finish).matchAll(pattern)) {
-        const value = code.value.slice(code.offsets[index], code.offsets[index + raw.length]);
-        fits =
-          !value ||
-          (renderInlineCode(value, marker)?.length ?? Infinity) + code.prefix.text.length <=
-            maxChars;
-        if (!fits) {
-          break;
+      const paddedLength = code.value.length + 2 * (marker.length + 1);
+      if (paddedLength > budget || /[`\r\n]/.test(code.value)) {
+        const pattern = atomicTicks ? /`+|\r\n|[\s\S]/gu : /\r\n|[\s\S]/gu;
+        for (const { index, 0: raw } of source.slice(start, finish).matchAll(pattern)) {
+          const value = code.value.slice(code.offsets[index], code.offsets[index + raw.length]);
+          if (value && (renderInlineCode(value, marker)?.length ?? Infinity) > budget) {
+            fits = false;
+            break;
+          }
         }
       }
       if (fits && (maxLines > 1 || !code.value.includes("\n"))) {

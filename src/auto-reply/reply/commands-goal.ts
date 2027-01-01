@@ -194,6 +194,7 @@ export async function executeSessionGoalCommand(params: {
 export const handleGoalCommand: CommandHandler = defineAuthorizedTextCommand(
   { label: "/goal", match: parseGoalCommand },
   async (params, parsed) => {
+    let changed = false;
     try {
       const result = await executeSessionGoalCommand({
         parsed,
@@ -203,6 +204,7 @@ export const handleGoalCommand: CommandHandler = defineAuthorizedTextCommand(
         agentId: params.agentId,
         readOnlyStatus: true,
       });
+      changed = result.changed;
       if (result.changed || parsed.action === "status" || parsed.action === "clear") {
         await refreshGoalSessionEntry(params);
       }
@@ -221,7 +223,11 @@ export const handleGoalCommand: CommandHandler = defineAuthorizedTextCommand(
       return goalReply(result.text);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      return goalReply(`Goal error: ${message}`);
+      return goalReply(
+        changed
+          ? `Goal change saved, but the next step failed: ${message}\nCheck /goal status before repeating the change.`
+          : `Goal error: ${message}`,
+      );
     }
   },
 );

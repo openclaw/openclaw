@@ -168,6 +168,7 @@ type GatewayClientModule = typeof import("./client.js");
 type GatewayClientInstance = InstanceType<GatewayClientModule["GatewayClient"]>;
 
 let GatewayClient: GatewayClientModule["GatewayClient"];
+let helloSentSuppliedTokenAlone: (hello: object) => boolean;
 let isGatewayConnectAssemblyError: GatewayClientModule["isGatewayConnectAssemblyError"];
 
 const defaultIdentity = createClientTestIdentity("fixture-client-device");
@@ -179,6 +180,8 @@ function createClient(options: GatewayClientOptions): GatewayClientInstance {
 async function loadGatewayClientModule() {
   vi.resetModules();
   ({ GatewayClient, isGatewayConnectAssemblyError } = await import("./client.js"));
+  ({ helloSentSuppliedTokenAlone } =
+    await import("../../packages/gateway-client/src/hello-auth-evidence.js"));
 }
 
 function getLatestWs(): MockWebSocket {
@@ -759,6 +762,33 @@ describe("GatewayClient connect auth payload", () => {
   function connectRequestFrom(ws: MockWebSocket) {
     return parseConnectRequest(ws);
   }
+
+  const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+  it.each([
+    [GATEWAY_CLIENT_MODES.CLI, traceparent, traceparent],
+    [GATEWAY_CLIENT_MODES.CLI, "x".repeat(129), undefined],
+    [GATEWAY_CLIENT_MODES.BACKEND, traceparent, undefined],
+  ] as const)(
+    "sends valid TRACEPARENT only on CLI RPC frames (%s, %s)",
+    async (mode, value, expected) => {
+      const onHelloOk = vi.fn();
+      const client = createClient({ mode, env: { TRACEPARENT: value }, onHelloOk });
+      try {
+        const { ws, connect } = await startClientAndConnect({ client });
+        expect(connect).not.toHaveProperty("traceparent");
+        emitHelloOk(ws, connect.id);
+        await waitForFast(() => expect(onHelloOk).toHaveBeenCalledOnce());
+        const request = client.request("health");
+        const frame = JSON.parse(ws.sent.at(-1) ?? "null");
+        ws.receive({ type: "res", id: frame.id, ok: true, payload: {} });
+        await request;
+        expect(frame.method).toBe("health");
+        expect(frame.traceparent).toBe(expected);
+      } finally {
+        client.stop();
+      }
+    },
+  );
 
   async function advanceToNextReconnect(): Promise<MockWebSocket> {
     const previousCount = wsInstances.length;
@@ -2123,7 +2153,8 @@ describe("GatewayClient connect auth payload", () => {
       token: "stored-device-token",
       scopes: ["operator.read"],
     });
-    const client = createClient({ url: "ws://127.0.0.1:18789", token: "shared-token" });
+    const onHelloOk = vi.fn();
+    const client = createClient({ url: "ws://127.0.0.1:18789", token: "shared-token", onHelloOk });
     const { ws: firstWs, connect } = await startClientAndConnect({ client });
     expect(connect.params?.auth?.token).toBe("shared-token");
     expect(connect.params?.auth?.deviceToken).toBeUndefined();
@@ -2137,6 +2168,22 @@ describe("GatewayClient connect auth payload", () => {
       deviceToken: "stored-device-token",
     });
     expect(connectScopesFrom(getLatestWs())).toEqual(["operator.read"]);
+    emitHelloOk(getLatestWs(), connectRequestFrom(getLatestWs()).id);
+    await waitForFast(() => expect(onHelloOk).toHaveBeenCalledOnce());
+    expect(onHelloOk.mock.calls[0]).toHaveLength(1);
+    expect(helloSentSuppliedTokenAlone(onHelloOk.mock.calls[0]?.[0])).toBe(false);
+    client.stop();
+  });
+
+  it("reports a sign-in that sent the supplied token alone", async () => {
+    loadDeviceAuthTokenMock.mockReturnValue({ token: "stored-device-token" });
+    const onHelloOk = vi.fn();
+    const client = createClient({ url: "ws://127.0.0.1:18789", token: "shared-token", onHelloOk });
+    const { ws, connect } = await startClientAndConnect({ client });
+    emitHelloOk(ws, connect.id);
+    await waitForFast(() => expect(onHelloOk).toHaveBeenCalledOnce());
+    expect(onHelloOk.mock.calls[0]).toHaveLength(1);
+    expect(helloSentSuppliedTokenAlone(onHelloOk.mock.calls[0]?.[0])).toBe(true);
     client.stop();
   });
 

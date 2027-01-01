@@ -160,6 +160,38 @@ it.skipIf(process.platform === "win32").each(bootstrapModes)(
   20_000,
 );
 
+it.runIf(process.platform === "win32")(
+  "keeps Windows host stdin out of the attachment broker",
+  async () => {
+    const input = "host-lifeline";
+    const worker = path.join(tempDirs.make("openclaw-broker-stdin-"), "worker.mts");
+    writeFileSync(
+      worker,
+      `import {text} from 'node:stream/consumers';
+       await text(process.stdin);
+       await import(${JSON.stringify(new URL("./worker.ts", import.meta.url).href)});`,
+    );
+    const script = `
+      import {text} from 'node:stream/consumers';
+      import {createAttachmentBrokerHost} from ${JSON.stringify(new URL("./host.js", import.meta.url).href)};
+      process.channel.ref();
+      const broker = createAttachmentBrokerHost(new URL(${JSON.stringify(pathToFileURL(worker).href)}));
+      await broker.ready();
+      process.stdout.write(await text(process.stdin));
+      await broker.close();
+      process.disconnect();
+    `;
+    const { code, signal, stdout, stderr } = await runFixture(
+      script,
+      { stdio: ["pipe", "pipe", "pipe", "ipc"], timeout: 15_000, killSignal: "SIGKILL" },
+      input,
+    );
+    expect({ code, signal }, stderr).toEqual({ code: 0, signal: null });
+    expect(stdout).toBe(input);
+  },
+  20_000,
+);
+
 it.skipIf(skipBrokerTests)(
   "starts, spawns, and closes without Gateway runtime recovery or logging",
   async () => {

@@ -16,7 +16,7 @@ Manage isolated agents. Each agent has its own workspace, credentials, and routi
 openclaw agents list
 openclaw agents list --bindings
 openclaw agents add work --workspace ~/.openclaw/workspace-work
-openclaw agents add work --workspace ~/.openclaw/workspace-work --bind telegram:*
+openclaw agents add work --workspace ~/.openclaw/workspace-work --bind "telegram:*"
 openclaw agents add ops --workspace ~/.openclaw/workspace-ops --bind telegram:ops --non-interactive
 openclaw agents add research --role researcher --non-interactive
 openclaw agents team create --non-interactive
@@ -113,7 +113,7 @@ If any of the IDs exists, no agents are added. The coordinator can delegate only
 | `--force` | Skip the confirmation. Required when there is no terminal. |
 | `--json`  | Output JSON.                                               |
 
-The workspace, agent state, and transcripts move to Trash. The confirmation lists the paths. You cannot delete the only configured agent.
+The agent's state and transcripts move to Trash. Its workspace does too, unless another agent uses it. For a local Gateway, the confirmation also shows the workspace path from this machine's config. For an agent that is no longer in your config, it lists the paths that still exist. You cannot delete the only configured agent.
 
 What happens during deletion:
 

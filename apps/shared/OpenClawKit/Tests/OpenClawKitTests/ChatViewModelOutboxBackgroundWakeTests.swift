@@ -44,22 +44,27 @@ struct ChatViewModelOutboxBackgroundWakeTests {
         let vm = await makeOutboxViewModel(transport: transport, outbox: store, retryDelaysMs: [2000, 8000])
 
         await MainActor.run { vm.load() }
+        await vm.bootstrapTask?.value
         try await queueWhileOffline(vm, text: "rejected once")
+        let firstSend = OutboxTestGate()
         await transport.state.update {
+            $0.sendGate = firstSend
             $0.sendRejects = true
             $0.healthy = true
         }
         let started = Date()
 
         // Inside the 2 s backoff the drain only waits: one attempt spent, row still queued.
-        #expect(await drain(vm, timeoutMs: 1500) == .pending)
+        async let firstDrain = drain(vm, timeoutMs: 1500)
+        try await finishOutboxFlush(vm, at: firstSend)
         let afterRejection = await store.loadCommands()
         #expect(afterRejection.map(\.status) == [.queued])
         #expect(afterRejection.map(\.retryCount) == [1])
 
-        // The outbox's own retry timer sends it again inside the wake window.
+        // From here any send succeeds, so one that skipped the backoff would deliver early.
         await transport.state.update { $0.sendRejects = false }
-        #expect(await drain(vm, timeoutMs: 5000) == .delivered)
+        #expect(await firstDrain == .pending)
+        #expect(await drain(vm, timeoutMs: 20000) == .delivered)
         #expect(Date().timeIntervalSince(started) >= 2)
         #expect(await transport.state.sentMessages == ["rejected once"])
     }
@@ -90,6 +95,8 @@ struct ChatViewModelOutboxBackgroundWakeTests {
         let vm = await makeOutboxViewModel(transport: transport, outbox: store)
 
         await MainActor.run { vm.load() }
+        // Opening the chat ends with its own health check, which has its own limit.
+        await vm.bootstrapTask?.value
         try await queueWhileOffline(vm, text: "slow link")
         // A slow reconnect left little of the wake: the Gateway answers health only after 5 s.
         await transport.state.update {

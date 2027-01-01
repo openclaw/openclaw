@@ -66,34 +66,107 @@ extension SettingsProTab {
         }
     }
 
+    private var gatewayReconnectStatus: GatewayStatusSource {
+        if self.isReconnectingGateway { return .progress(.connecting) }
+        return GatewayStatusBuilder.reconnectSource(
+            appModel: self.appModel,
+            stableID: self.gatewayRegistry.activeStableID,
+            pendingID: self.gatewayController.pendingConnectionStableID)
+    }
+
+    private var reconnectButtonBusy: Bool {
+        self.isReconnectingGateway || (self.appModel.isManualGatewayConnectPending &&
+            self.gatewayReconnectStatus.displayState == .connecting)
+    }
+
     var gatewayDestination: some View {
         Group {
-            if !self.appModel.isLocalGatewayFixtureEnabled, !self.gatewayRegistry.entries.isEmpty {
-                self.pairedGatewaysCard
-                self.tailscaleIdentityCard
-            }
-            if !self.appModel.isOperatorGatewayConnected, !self.gatewayRegistry.entries.isEmpty {
+            if let current = self.gatewayRegistry.activeEntry {
                 Section {
-                    self.gatewayActionButton(
-                        title: "Reconnect",
-                        isBusy: self.isReconnectingGateway,
-                        isDisabled: self.appModel.isAppleReviewDemoModeEnabled)
+                    self.pairedGatewayRow(current)
+                    self.gatewayStatusRow
+                    self.watchRecoveryRow(current)
+                } footer: {
+                    if let gatewayActionStatusText {
+                        SettingsFootnote(verbatim: gatewayActionStatusText)
+                    } else if case let .problem(problem) = self.gatewayReconnectStatus,
+                              !problem.isUnreachable || problem.kind == .unknown ||
+                              problem != self.appModel.connection.sessionRetryProblem
                     {
-                        Task { await self.reconnectGateway() }
+                        SettingsFootnote(verbatim: problem.localizedMessage)
                     }
                 }
+                self.tailscaleIdentityCard(current)
             }
-
-            self.gatewaySetupCard
-
+            self.pairedGatewaysCard
             Section {
                 self.gatewayNavigationRow("Connection details", route: .gatewayDetails)
                 self.gatewayNavigationRow("Diagnostics", route: .diagnostics)
-            } header: {
-                SettingsSectionTitle("Connection")
-            } footer: {
-                self.gatewayActionStatusView
             }
+        }
+    }
+
+    private var gatewayRetryAvailable: Bool {
+        !self.reconnectButtonBusy && self.gatewayReconnectStatus.offersReconnect(
+            operatorConnected: self.appModel.isOperatorGatewayConnected)
+    }
+
+    private func retrySavedGateway() {
+        Task {
+            guard self.gatewayRetryAvailable else { return }
+            await self.reconnectGateway()
+        }
+    }
+
+    @ViewBuilder private var gatewayStatusRow: some View {
+        let status = self.gatewayReconnectStatus
+        let title = if case let .problem(problem) = status, problem.kind == .connectionRefused {
+            String(localized: "Connection refused")
+        } else {
+            status.statusText
+        }
+        let label = HStack(spacing: 7) {
+            Group {
+                switch status {
+                case .phase(.connected):
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(OpenClawBrand.ok)
+                case .progress(.awaitingTrust):
+                    Image(systemName: "lock.shield").foregroundStyle(.secondary)
+                case .problem, .phase(.paused):
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(OpenClawBrand.danger)
+                case .progress, .phase(.connecting):
+                    ProgressView().controlSize(.small)
+                default:
+                    Image(systemName: "minus.circle").foregroundStyle(.secondary)
+                }
+            }
+            .font(SettingsType.label)
+            .frame(width: 20)
+            .accessibilityHidden(true)
+            Text(verbatim: title)
+                .font(SettingsType.label)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if self.gatewayRetryAvailable {
+            let layout = self.gatewayTextSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 12))
+            Button(action: self.retrySavedGateway) {
+                layout {
+                    label.frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Reconnect")
+                        .font(SettingsType.label)
+                        .foregroundStyle(Color(uiColor: OpenClawBrand.uiInfo))
+                        .layoutPriority(1)
+                }
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Reconnect")
+            .accessibilityValue(Text(verbatim: title))
+            .disabled(self.appModel.isAppleReviewDemoModeEnabled)
+        } else {
+            label
         }
     }
 
@@ -385,13 +458,6 @@ extension SettingsProTab {
         }
     }
 
-    @ViewBuilder
-    var gatewayActionStatusView: some View {
-        if let gatewayActionStatusText {
-            SettingsFootnote(verbatim: gatewayActionStatusText)
-        }
-    }
-
     @ViewBuilder var licensesDestination: some View {
         let documents = LicenseDocumentLoader.bundledDocuments()
         if documents.isEmpty {
@@ -513,91 +579,109 @@ extension SettingsProTab {
         .accessibilityLabel(Text(title))
     }
 
-    var gatewaySetupCard: some View {
+    @ViewBuilder private var gatewaySetupRows: some View {
         let session = self.appModel.connection.operator.connectedInfo
-        return Section {
-            if let link = self.stagedGatewaySetupLink {
-                if let destination = GatewayProxyLoginDestination(link: link) {
-                    NavigationLink {
-                        GatewayProxyLoginSettingsView(destination: destination)
-                    } label: {
-                        Text("Proxy login").font(SettingsType.label)
-                    }
-                }
-                self.gatewayActionButton(
-                    title: "Connect",
-                    isBusy: self.setupAttemptID != nil,
-                    isDisabled: self.connectingGateway != nil)
-                {
-                    Task { await self.applySetupCodeAndConnect() }
-                }
-            } else {
-                Button {
-                    self.showPairingCode()
-                    self.showGatewayPairing = true
+        if let link = self.stagedGatewaySetupLink {
+            if let destination = GatewayProxyLoginDestination(link: link) {
+                NavigationLink {
+                    GatewayProxyLoginSettingsView(destination: destination)
                 } label: {
-                    Text(session?.offersPairingUpgrade == true ? "Upgrade access" : "Add Gateway")
-                        .font(SettingsType.label)
+                    Text("Proxy login").font(SettingsType.label)
                 }
-                .disabled(self.connectingGateway != nil)
-                .accessibilityIdentifier("SettingsHub.PairGateway")
             }
-        } footer: {
-            if let status = self.setupStatusLine, self.setupStatusText != nil {
-                SettingsFootnote(verbatim: status)
+            self.gatewayActionButton(
+                title: "Connect",
+                isBusy: self.setupAttemptID != nil,
+                isDisabled: self.connectingGateway != nil)
+            {
+                Task { await self.applySetupCodeAndConnect() }
             }
-            if let session, !session.hasAdminScope, self.stagedGatewaySetupLink == nil {
-                switch session.roleAllowsAdmin {
-                case false?:
-                    SettingsFootnote("Your role limits access. Ask an administrator to change your role.")
-                case true?:
-                    SettingsFootnote("Pair again with a full-access setup code.")
-                case nil:
-                    SettingsFootnote(
-                        "Pair again with a full-access setup code, or ask an administrator to check your role.")
+        } else {
+            Button {
+                self.showPairingCode()
+                self.showGatewayPairing = true
+            } label: {
+                Text(session?.offersPairingUpgrade == true ? "Upgrade access" : "Add Gateway")
+                    .font(SettingsType.label)
+            }
+            .disabled(self.connectingGateway != nil)
+            .tint(Color(uiColor: OpenClawBrand.uiInfo))
+            .accessibilityIdentifier("SettingsHub.PairGateway")
+        }
+    }
+
+    @ViewBuilder private var gatewaySetupFooter: some View {
+        let session = self.appModel.connection.operator.connectedInfo
+        if let status = self.setupStatusLine, self.setupStatusText != nil {
+            SettingsFootnote(verbatim: status)
+        }
+        if let session, !session.hasAdminScope, self.stagedGatewaySetupLink == nil {
+            switch session.roleAllowsAdmin {
+            case false?:
+                SettingsFootnote("Your role limits access. Ask an administrator to change your role.")
+            case true?:
+                SettingsFootnote("Pair again with a full-access setup code.")
+            case nil:
+                SettingsFootnote(
+                    "Pair again with a full-access setup code, or ask an administrator to check your role.")
+            }
+        }
+    }
+
+    @ViewBuilder private func watchRecoveryRow(_ entry: GatewaySettingsStore.GatewayRegistryEntry) -> some View {
+        if self.appModel.hasHeldWatchMessages(for: entry.stableID) {
+            NavigationLink {
+                WatchMessageJournalView(recoveringFor: entry.stableID)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Recover Watch messages").font(SettingsType.label)
+                    Text("Review older Watch data before forgetting this connection.")
+                        .font(SettingsType.description)
+                        .foregroundStyle(SettingsInk.secondary)
                 }
             }
         }
     }
 
-    var pairedGatewaysCard: some View {
-        Section {
-            if self.gatewayRegistry.entries.isEmpty {
-                Text("Pair a Gateway to see it here.")
-                    .font(SettingsType.label)
-                    .foregroundStyle(SettingsInk.secondary)
-            } else {
-                ForEach(self.gatewayRegistry.entries) { entry in
-                    self.pairedGatewayRow(entry)
-                    if self.appModel.hasHeldWatchMessages(for: entry.stableID) {
-                        NavigationLink {
-                            WatchMessageJournalView(recoveringFor: entry.stableID)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Recover Watch messages").font(SettingsType.label)
-                                Text("Review older Watch data before forgetting this connection.")
-                                    .font(SettingsType.description)
-                                    .foregroundStyle(SettingsInk.secondary)
-                            }
-                        }
-                    }
-                }
-            }
-        } header: {
-            SettingsSectionTitle("Saved connections")
+    private var pairedGatewaysCard: some View {
+        let others = self.gatewayRegistry.entries.filter {
+            !GatewayStableIdentifier.matches($0.stableID, self.gatewayRegistry.activeStableID)
         }
-        .task { _ = try? await self.appModel.watchMessageJournal() }
+        return Section {
+            ForEach(others) { entry in
+                self.pairedGatewayRow(entry)
+                self.watchRecoveryRow(entry)
+            }
+            self.gatewaySetupRows
+        } header: {
+            if !others.isEmpty {
+                SettingsSectionTitle("Other Gateways")
+            }
+        } footer: {
+            self.gatewaySetupFooter
+            if self.gatewayRegistry.activeEntry == nil, let gatewayActionStatusText {
+                SettingsFootnote(verbatim: gatewayActionStatusText)
+            }
+        }
+        .task(id: self.gatewayRegistry.entries.isEmpty) {
+            await Self.prepareGatewayWatchJournal(
+                appModel: self.appModel,
+                hasSavedGateways: !self.gatewayRegistry.entries.isEmpty)
+        }
+    }
+
+    static func prepareGatewayWatchJournal(appModel: NodeAppModel, hasSavedGateways: Bool) async {
+        guard !appModel.isLocalGatewayFixtureEnabled, hasSavedGateways else { return }
+        _ = try? await appModel.watchMessageJournal()
     }
 
     /// Offered for the selected Gateway when it is reached through Tailscale Serve.
-    @ViewBuilder var tailscaleIdentityCard: some View {
-        if let entry = self.gatewayRegistry.entries.first(where: {
-            GatewayStableIdentifier.matches($0.stableID, self.gatewayRegistry.activeStableID)
-        }), entry.personalTailscaleAuthentication == true ||
+    @ViewBuilder private func tailscaleIdentityCard(_ entry: GatewaySettingsStore.GatewayRegistryEntry) -> some View {
+        if entry.personalTailscaleAuthentication == true ||
             (entry.useTLS && entry.host?.lowercased().hasSuffix(".ts.net") == true)
         {
             Section {
-                self.settingsToggle("Sign in with my Tailscale account", isOn: Binding(
+                self.settingsToggle("Use my Tailscale account", isOn: Binding(
                     get: { entry.personalTailscaleAuthentication == true },
                     set: { enabled in
                         guard GatewaySettingsStore.savePersonalTailscaleAuthentication(
@@ -613,7 +697,7 @@ extension SettingsProTab {
                     .disabled(self.connectingGateway != nil || self.isReconnectingGateway)
             } footer: {
                 SettingsFootnote(
-                    "Chat and the Dashboard act as your Tailscale user, not the shared owner. No shared token is sent.")
+                    "Chat and Dashboard use your Tailscale identity instead of the shared token.")
             }
         }
     }
@@ -626,39 +710,35 @@ extension SettingsProTab {
             GatewayStableIdentifier.matches($0, entry.stableID)
         }
         let endpoint = self.gatewayEndpointSummary(entry)
-        return HStack(spacing: 12) {
-            Button {
-                guard !isActive else { return }
-                Task { await self.switchGateway(to: entry) }
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: entry.displayName)
-                        .font(SettingsType.label)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    if entry.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        .caseInsensitiveCompare(endpoint) != .orderedSame
-                    {
-                        Text(verbatim: endpoint)
-                            .font(SettingsType.description)
-                            .foregroundStyle(SettingsInk.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                }
-                Spacer(minLength: 8)
+        let identity = VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: entry.displayName)
+                .font(isActive ? SettingsType.label.weight(.semibold) : SettingsType.label)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if entry.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+                .caseInsensitiveCompare(endpoint) != .orderedSame
+            {
+                Text(verbatim: endpoint)
+                    .font(SettingsType.description)
+                    .foregroundStyle(SettingsInk.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
-            .buttonStyle(.plain)
-            .disabled(self.connectingGateway != nil)
-
-            if self.connectingGateway == .gateway(entry.id) {
-                ProgressView()
-                    .controlSize(.small)
-            } else if isActive {
-                Image(systemName: "checkmark")
-                    .font(SettingsType.label.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .accessibilityLabel("Selected connection")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        return HStack(spacing: 8) {
+            if isActive {
+                identity.accessibilityAddTraits(.isSelected)
+            } else {
+                Button {
+                    Task { await self.switchGateway(to: entry) }
+                } label: { identity }
+                    .buttonStyle(.plain)
+                    .disabled(self.connectingGateway != nil)
+            }
+            if !isActive, self.connectingGateway == .gateway(entry.id) {
+                ProgressView().controlSize(.small)
             }
             Menu {
                 Button {
@@ -887,9 +967,10 @@ extension SettingsProTab {
 
     var diagnosticsAdvancedCard: some View {
         Section {
-            self.settingsToggle("Debug logs", isOn: self.$discoveryDebugLogsEnabled) { enabled in
-                self.gatewayController.setDiscoveryDebugLoggingEnabled(enabled)
-            }
+            self.settingsToggle("Debug logs", isOn: self.$discoveryDebugLogsEnabled)
+                .onChange(of: self.discoveryDebugLogsEnabled) { _, enabled in
+                    self.gatewayController.setDiscoveryDebugLoggingEnabled(enabled)
+                }
             // The discovery status is the Discovery check's description above; this row only opens the log.
             NavigationLink {
                 GatewayDiscoveryDebugLogView()
@@ -918,30 +999,11 @@ extension SettingsProTab {
 
     func settingsToggle(
         _ title: LocalizedStringKey,
-        isOn: Binding<Bool>,
-        onChange: ((Bool) -> Void)? = nil) -> some View
+        isOn: Binding<Bool>) -> some View
     {
-        // Native Toggle rows can ignore visible-row taps on iOS 26; reuse the shared indicator row.
-        Button {
-            isOn.wrappedValue.toggle()
-        } label: {
-            HStack {
-                Text(title)
-                    .font(SettingsType.label)
-                Spacer(minLength: 8)
-                // Like the system switch, the indicator overhangs the text line instead of
-                // making the row taller than a row with a native Toggle.
-                OpenClawToggleIndicator(isOn: isOn.wrappedValue).padding(.vertical, -4)
-            }
-            .contentShape(Rectangle())
+        Toggle(isOn: isOn) {
+            Text(title).font(SettingsType.label)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(title))
-        .accessibilityValue(isOn.wrappedValue
-            ? String(localized: "On")
-            : String(localized: "Off"))
-        .onChange(of: isOn.wrappedValue) { _, enabled in
-            onChange?(enabled)
-        }
+        .tint(OpenClawBrand.switchOn)
     }
 }

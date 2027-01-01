@@ -59,6 +59,7 @@ export type GatewaySessionRow = Omit<SessionRow, "archivedBy" | "updatedAt" | "w
   systemSent?: boolean;
   abortedLastRun?: boolean;
   thinkingLevel?: string;
+  effectiveThinkingLevel?: string;
   contextWindow?: string;
   contextWindows?: GatewayContextWindowOption[];
   contextWindowDefault?: string;
@@ -78,6 +79,7 @@ export type GatewaySessionRow = Omit<SessionRow, "archivedBy" | "updatedAt" | "w
   sendPolicy?: "allow" | "deny";
   goal?: SessionGoal;
   goalRunState?: "continuing" | "waiting" | "idle";
+  goalWaitingChildren?: number;
   hasActiveRun?: boolean;
   backgroundProcessCount?: number;
   waitingForBackgroundProcess?: boolean;
