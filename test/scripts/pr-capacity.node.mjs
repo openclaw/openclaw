@@ -1073,6 +1073,164 @@ describe("protected contributor capacity", () => {
       assert.deepEqual(closed(h), [22]);
     });
   }
+  for (const action of ["opened", "reopened"]) {
+    for (const incomplete of ["inventory", "history"]) {
+      it(`reconciles ${action} replay when original protected capacity cannot be disproved after incomplete ${incomplete}`, async () => {
+        const h = harness(inventory(21, 1), 21, action);
+        const target = h.state.get(21);
+        const opened = "2026-12-21T00:00:00Z";
+        target.pr.updated_at = opened;
+        if (action === "opened") {
+          target.pr.created_at = opened;
+        } else {
+          target.timeline.push({ id: 900, event: "reopened", created_at: opened, actor: author });
+        }
+        h.context.payload.pull_request = structuredClone(target.pr);
+        const opening = structuredClone(h.context.payload);
+        const graphql = h.github.graphql;
+        const comments = h.github.rest.issues.listComments;
+        if (incomplete === "inventory") {
+          h.github.graphql = async (query, vars) => {
+            const result = await graphql(query, vars);
+            if (vars.login) {
+              result.user.pullRequests.totalCount++;
+            }
+            return result;
+          };
+        } else {
+          h.github.rest.issues.listComments = async () => {
+            throw new Error("history unavailable");
+          };
+        }
+        await h.run();
+        assert.deepEqual(h.writes, []);
+        h.github.graphql = graphql;
+        h.github.rest.issues.listComments = comments;
+        const ready = h.state.get(1);
+        ready.pr.labels = [];
+        ready.timeline.push({
+          id: 901,
+          event: "unlabeled",
+          label: { name: READY },
+          created_at: "2026-12-22T00:00:00Z",
+          actor: sweeper,
+        });
+        target.pr.title = "fix: clarify contribution";
+        target.pr.updated_at = "2026-12-22T01:00:00Z";
+        await h.run();
+        assert.deepEqual(closed(h), []);
+        assert.equal(target.pr.state, "open");
+        assert.equal(target.comments.length, 0);
+        assert.ok(
+          h.messages.some((message) => /original.*capacity|capacity.*original/i.test(message)),
+        );
+        const next = entry(22);
+        next.pr.created_at = next.pr.updated_at = "2026-12-23T00:00:00Z";
+        h.state.set(22, next);
+        h.context.payload = { action: "opened", pull_request: structuredClone(next.pr) };
+        await h.run();
+        assert.deepEqual(closed(h), [22]);
+        h.context.payload = opening;
+        await h.run();
+        assert.equal(target.pr.state, "open");
+        target.pr.updated_at = "2026-12-24T00:00:00Z";
+        target.timeline.push({
+          id: 902,
+          event: "reopened",
+          created_at: target.pr.updated_at,
+          actor: author,
+        });
+        h.context.payload = { action: "reopened", pull_request: structuredClone(target.pr) };
+        await h.run();
+        assert.deepEqual(closed(h), [22, 21]);
+      });
+    }
+  }
+  for (const recovered of [false, true]) {
+    it(`requires original and current excess after an incomplete opening: recovered=${recovered}`, async () => {
+      const h = harness(inventory(21));
+      const read = h.github.graphql;
+      h.github.graphql = async (query, vars) => {
+        const result = await read(query, vars);
+        if (vars.login) {
+          result.user.pullRequests.totalCount++;
+        }
+        return result;
+      };
+      await h.run();
+      assert.equal(h.writes.length, 0);
+      h.github.graphql = read;
+      if (recovered) {
+        h.state.get(1).pr.state = "closed";
+      }
+      await h.run();
+      assert.deepEqual(closed(h), recovered ? [] : [21]);
+      assert.equal(h.state.get(21).pr.state, recovered ? "open" : "closed");
+      if (recovered) {
+        assert.match(h.state.get(21).comments[0].body, /episode=initial admitted/);
+      }
+    });
+  }
+  for (const history of [
+    "removed-before",
+    "added-after",
+    "same-second",
+    "missing-time",
+    "missing-id",
+    "missing-name",
+    "duplicate-id",
+    "current-mismatch",
+  ]) {
+    it(`uses a conservative original-capacity bound with ${history} ready-label history`, async () => {
+      const h = harness(inventory(21));
+      const target = h.state.get(21);
+      target.pr.created_at = target.pr.updated_at = "2026-12-21T00:00:00Z";
+      h.context.payload.pull_request = structuredClone(target.pr);
+      const earlier = h.state.get(1);
+      const assigned = {
+        id: 10,
+        event: "labeled",
+        label: { name: READY },
+        actor: sweeper,
+        created_at: "2026-12-19T00:00:00Z",
+      };
+      const removed = {
+        id: 11,
+        event: "unlabeled",
+        label: { name: READY },
+        actor: sweeper,
+        created_at: "2026-12-20T00:00:00Z",
+      };
+      earlier.timeline.push(assigned, removed);
+      if (history === "added-after") {
+        assigned.created_at = "2026-12-22T00:00:00Z";
+        removed.created_at = "2026-12-23T00:00:00Z";
+      } else if (history === "same-second") {
+        removed.created_at = "2026-12-21T00:00:00.500Z";
+      } else if (history === "missing-time") {
+        removed.created_at = "";
+      } else if (history === "missing-id") {
+        removed.id = 0;
+      } else if (history === "missing-name") {
+        removed.label.name = "";
+      } else if (history === "duplicate-id") {
+        removed.id = assigned.id;
+      } else if (history === "current-mismatch") {
+        earlier.timeline.pop();
+      }
+      const proven = ["removed-before", "added-after"].includes(history);
+      const result = await h.read();
+      assert.equal(result.active, 21);
+      assert.equal(result.protected, 0);
+      assert.equal(result.status, proven ? "restrict" : "reconcile");
+      await h.run();
+      assert.deepEqual(closed(h), proven ? [21] : []);
+      if (!proven) {
+        assert.equal(target.comments.length, 0);
+        assert.equal(h.writes.length, 0);
+      }
+    });
+  }
   it("does not close a previously admitted PR when protection changes and its event replays", async () => {
     const h = harness(inventory(21, 1));
     await h.run();
@@ -1342,6 +1500,13 @@ describe("protected contributor capacity", () => {
     const h = harness(inventory(21));
     h.state.get(21).pr.draft = true;
     h.state.get(21).pr.labels.push({ name: READY });
+    h.state.get(21).timeline.push({
+      id: 901,
+      event: "labeled",
+      label: { name: READY },
+      actor: author,
+      created_at: at(30),
+    });
     await h.run();
     assert.deepEqual(closed(h), [21]);
   });

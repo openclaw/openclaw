@@ -2,6 +2,7 @@ import {
   admissionKey,
   cheapProtection,
   labelsOf,
+  READY_FOR_MAINTAINER,
   reader,
   snapshotOf,
   time,
@@ -11,6 +12,7 @@ import { addLabelsWithinCap } from "./labeler-labels.mjs";
 import { quotaCiRun, quotaIneligibility, quotaReadiness } from "./maintainer-handoff.mjs";
 
 const ACTIVE_PR_LIMIT = 20;
+const ORIGINAL_PROTECTED_PR_LIMIT = 10;
 const PROTECTED_PR_LIMIT = 10;
 const CAPACITY_LABEL = "r: too-many-prs";
 const CAPACITY_OVERRIDE = "r: too-many-prs-override";
@@ -102,6 +104,45 @@ export function admittedCapacity(snapshot) {
   );
 }
 
+function unlabelledAtCapacityEpisode(snapshot, episode, now) {
+  const labelEvents = snapshot.timeline.filter((event) =>
+    ["labeled", "unlabeled"].includes(event.event),
+  );
+  if (labelEvents.some((event) => typeof event.label?.name !== "string" || !event.label.name)) {
+    return false;
+  }
+  const assignments = labelEvents.filter((event) => event.label.name === READY_FOR_MAINTAINER);
+  if (
+    assignments.some(
+      (event) =>
+        !Number.isSafeInteger(event.id) ||
+        event.id <= 0 ||
+        !time(event.created_at) ||
+        time(event.created_at) < time(snapshot.pr.created_at) ||
+        time(event.created_at) > now,
+    ) ||
+    new Set(assignments.map((event) => event.id)).size !== assignments.length
+  ) {
+    return false;
+  }
+  const ordered = assignments.toSorted(
+    (a, b) => time(a.created_at) - time(b.created_at) || a.id - b.id,
+  );
+  const labelled = labelsOf(snapshot.pr).includes(READY_FOR_MAINTAINER);
+  if (!ordered.length) {
+    return !labelled;
+  }
+  if ((ordered.at(-1).event === "labeled") !== labelled) {
+    return false;
+  }
+  const openingSecond = Math.floor(episode.at / 1000);
+  if (ordered.some((event) => Math.floor(time(event.created_at) / 1000) === openingSecond)) {
+    return false;
+  }
+  const prior = ordered.findLast((event) => time(event.created_at) < episode.at);
+  return prior ? prior.event === "unlabeled" : ordered[0].event === "labeled";
+}
+
 function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
   const candidate = snapshots.find((snapshot) => snapshot.pr.number === candidateNumber);
   const episode = candidate && capacityEpisode(candidate);
@@ -167,12 +208,33 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
     }
     return precedesCandidate(snapshot);
   }).length;
+  let status =
+    admittedCapacity(candidate) ||
+    earlierActive + (protectedNumbers.includes(candidateNumber) ? 0 : 1) <= ACTIVE_PR_LIMIT
+      ? "admit"
+      : "restrict";
+  if (status === "restrict") {
+    const original = snapshots.filter(
+      (snapshot) => snapshot === candidate || precedesCandidate(snapshot),
+    );
+    const possiblyProtected = original.filter(
+      (snapshot) => !unlabelledAtCapacityEpisode(snapshot, episode, now),
+    ).length;
+    if (
+      original.length - Math.min(possiblyProtected, ORIGINAL_PROTECTED_PR_LIMIT) <=
+      ACTIVE_PR_LIMIT
+    ) {
+      status = "reconcile";
+    }
+  }
   return {
-    status:
-      admittedCapacity(candidate) ||
-      earlierActive + (protectedNumbers.includes(candidateNumber) ? 0 : 1) <= ACTIVE_PR_LIMIT
-        ? "admit"
-        : "restrict",
+    status,
+    ...(status === "reconcile"
+      ? {
+          reason:
+            "Original opening capacity could not be proven over the limit; the PR stays open and counted for reconciliation. No admission or exemption was granted.",
+        }
+      : {}),
     open: snapshots.length,
     ready: ready.length,
     protected: protectedNumbers.length,
