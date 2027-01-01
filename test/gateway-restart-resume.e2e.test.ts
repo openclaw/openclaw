@@ -2572,6 +2572,11 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
         await client.stopAndWait();
         client = undefined;
         provider.restart();
+        model.config.models[0].contextWindow = 128_000;
+        await instance.state.writeConfig({
+          ...config,
+          ...restartResumeConfig(model, sharedStore),
+        });
         await instance.startGateway();
         client = await connectRestartClient(instance, {}, signal);
         await waitProvider("resume:2:stream");
@@ -2625,6 +2630,9 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
         await waitProvider("resume:2:stream");
         provider.release(2);
         await waitFinal(crashKey, `HANDLED_${queued(2, 1)}`);
+        expect(provider.calls.filter((call) => call.cycle === 2 && call.resumeInput)).toHaveLength(
+          2,
+        );
         expect(
           provider.calls.filter(
             (call) => call.cycle === 2 && !call.resumeInput && call.current.includes(CRASH_QUEUED),
