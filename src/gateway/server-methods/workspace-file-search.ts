@@ -15,6 +15,7 @@ import {
   literalHomeRelativePath,
   sortDirents,
   toWorkspaceBrowserEntry,
+  type WorkspaceDirEntry,
   type WorkspaceRoot,
 } from "./workspace-fs.js";
 
@@ -31,6 +32,14 @@ export const SEARCH_INCOMPLETE_DIRS = new Set([
   "node_modules",
 ]);
 
+type SearchResult = {
+  query: string;
+  entries: SessionFileBrowserEntry[];
+  candidates: { browserPath: string; dirent: WorkspaceDirEntry }[];
+  truncated: boolean;
+  open: boolean;
+};
+
 export async function searchWorkspaceEntries(
   readRoot: string | WorkspaceRoot,
   searches: readonly string[],
@@ -38,10 +47,10 @@ export async function searchWorkspaceEntries(
   assertCurrent?: () => void,
   contents?: { folderBudgetMs: number },
 ) {
-  const results = searches.map((search) => ({
+  const results = searches.map<SearchResult>((search) => ({
     query: foldSearchCase(search).normalize("NFC"),
-    // SAFETY: each search starts with an empty list populated only with browser entries.
-    entries: [] as SessionFileBrowserEntry[],
+    entries: [],
+    candidates: [],
     truncated: false,
     open: true,
   }));
@@ -87,7 +96,6 @@ export async function searchWorkspaceEntries(
       continue;
     }
     const children: string[] = [];
-    const contentCandidates: { browserPath: string; dirent: (typeof dirents)[number] }[] = [];
     for (const dirent of sortDirents(dirents)) {
       if (shouldStop()) {
         break;
@@ -95,27 +103,25 @@ export async function searchWorkspaceEntries(
       visited += 1;
       const browserPath = dir ? `${dir}/${dirent.name}` : dirent.name;
       const folded = foldSearchCase(browserPath).normalize("NFC");
-      let unmatched = false;
       for (const result of results) {
-        if (result.open && folded.includes(result.query)) {
-          const entry = contents
-            ? undefined
-            : toWorkspaceBrowserEntry(browserPath, dirent, relevance);
+        if (!result.open) {
+          continue;
+        }
+        if (contents) {
+          if (
+            dirent.isFile &&
+            dirent.size > 0 &&
+            dirent.size <= WORKSPACE_PREVIEW_MAX_BYTES &&
+            !folded.includes(result.query)
+          ) {
+            result.candidates.push({ browserPath, dirent });
+          }
+        } else if (folded.includes(result.query)) {
+          const entry = toWorkspaceBrowserEntry(browserPath, dirent, relevance);
           if (entry) {
             result.entries.push(entry);
           }
-        } else if (result.open) {
-          unmatched = true;
         }
-      }
-      if (
-        contents &&
-        unmatched &&
-        dirent.isFile &&
-        dirent.size > 0 &&
-        dirent.size <= WORKSPACE_PREVIEW_MAX_BYTES
-      ) {
-        contentCandidates.push({ browserPath, dirent });
       }
       if (dirent.isDirectory) {
         if (SEARCH_INCOMPLETE_DIRS.has(dirent.name)) {
@@ -127,42 +133,12 @@ export async function searchWorkspaceEntries(
         }
       }
     }
-    if (contents && contentCandidates.length > 0) {
-      const queries = results.map((result) => result.query);
-      assertCurrent?.();
-      const found = contentRoot
-        ? await searchFolderText(
-            contentRoot,
-            contentCandidates.map(({ browserPath }) => browserPath),
-            queries,
-            deadline,
-            assertCurrent,
-          )
-        : undefined;
-      assertCurrent?.();
-      for (const [index, { browserPath, dirent }] of contentCandidates.entries()) {
-        const matches = found?.[index];
-        const pathFolded = foldSearchCase(browserPath).normalize("NFC");
-        for (const [resultIndex, result] of results.entries()) {
-          if (pathFolded.includes(result.query)) {
-            continue;
-          }
-          if (matches === undefined) {
-            result.truncated = true;
-            continue;
-          }
-          const match = matches[resultIndex];
-          if (!match) {
-            continue;
-          }
-          if (result.entries.length >= MAX_SEARCH_ENTRIES) {
-            result.truncated = true;
-            continue;
-          }
-          const entry = toWorkspaceBrowserEntry(browserPath, dirent, relevance);
-          if (entry) {
-            result.entries.push({ ...entry, match });
-          }
+    if (contents) {
+      for (const result of results) {
+        if (result.candidates.length) {
+          await searchFolderText(contentRoot, result, deadline, relevance, assertCurrent);
+          assertCurrent?.();
+          result.candidates.length = 0;
         }
       }
     }
@@ -172,29 +148,30 @@ export async function searchWorkspaceEntries(
 }
 
 async function searchFolderText(
-  rootDir: string,
-  paths: string[],
-  queries: string[],
+  rootDir: string | undefined,
+  result: SearchResult,
   deadline: number,
+  relevance?: ReadonlyMap<string, SessionFileRelevance>,
   assertCurrent?: () => void,
 ) {
-  const found: ({ line: number; text: string }[] | undefined)[] = [];
+  const { candidates, entries, query } = result;
   const controller = new AbortController();
   try {
-    for (let offset = 0; offset < paths.length; offset += TEXT_SEARCH_BATCH_SIZE) {
+    for (let offset = 0; offset < candidates.length; offset += TEXT_SEARCH_BATCH_SIZE) {
       const remaining = deadline - (performance.timeOrigin + performance.now());
-      if (remaining <= 0) {
-        break;
+      if (!rootDir || remaining <= 0 || entries.length >= MAX_SEARCH_ENTRIES) {
+        result.truncated = true;
+        return;
       }
-      const batch = paths.slice(offset, offset + TEXT_SEARCH_BATCH_SIZE);
+      const batch = candidates.slice(offset, offset + TEXT_SEARCH_BATCH_SIZE);
       const reply = await withTimeout(
         runFsSafeFilesystemTask(
           {
             type: "search-workspace-text",
             nativeMode: getFsSafeNativeConfig().mode,
             rootDir,
-            paths: batch.map(literalHomeRelativePath),
-            queries,
+            paths: batch.map(({ browserPath }) => literalHomeRelativePath(browserPath)),
+            query,
             maxBytes: WORKSPACE_PREVIEW_MAX_BYTES,
             deadline,
           },
@@ -206,22 +183,28 @@ async function searchFolderText(
         remaining,
       );
       assertFsSafeFilesystemSuccess(reply);
-      if (reply.retryable || !reply.matches || !reply.failed) {
-        break;
+      if (reply.retryable || reply.matches?.length !== batch.length) {
+        result.truncated = true;
+        return;
       }
-      found.push(...batch.map(() => []));
-      for (const file of reply.failed) {
-        found[offset + file] = undefined;
-      }
-      for (const { file, query, line, text } of reply.matches) {
-        const matches = found[offset + file];
-        if (matches) {
-          matches[query] = { line, text };
+      result.truncated ||= Boolean(reply.truncated);
+      for (const [index, match] of reply.matches.entries()) {
+        if (!match) {
+          continue;
+        }
+        if (entries.length >= MAX_SEARCH_ENTRIES) {
+          result.truncated = true;
+          return;
+        }
+        const { browserPath, dirent } = batch[index]!;
+        const entry = toWorkspaceBrowserEntry(browserPath, dirent, relevance);
+        if (entry) {
+          entries.push({ ...entry, match });
         }
       }
     }
   } catch {
     controller.abort();
+    result.truncated = true;
   }
-  return found;
 }

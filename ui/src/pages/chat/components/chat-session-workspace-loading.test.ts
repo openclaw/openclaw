@@ -287,6 +287,7 @@ it("shows name matches first and adds text matches from the current search only"
   };
   const searchListing = (search: string, entries: (typeof named | typeof inside)[]) => ({
     ...listing,
+    root: "/workspace",
     browser: { path: "", search, entries },
   });
   const contents = new Map<string, ReturnType<typeof createDeferred<SessionWorkspaceListResult>>>();
@@ -358,6 +359,7 @@ it("keeps mobile Files search to names", async () => {
   const props = () => createSessionWorkspaceProps(state, { presentation: "mobile" });
   listFiles.mockReset().mockResolvedValue({
     ...listing,
+    root: "/workspace",
     browser: { path: "", search: "inventory", entries: [] },
   });
   vi.useFakeTimers();

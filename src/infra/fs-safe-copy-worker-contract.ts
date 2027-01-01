@@ -109,7 +109,7 @@ export type FsSafeWorkspaceObservationCommand = { nativeMode: FsSafeNativeMode }
       type: "search-workspace-text";
       rootDir: string;
       paths: string[];
-      queries: string[];
+      query: string;
       maxBytes: number;
       deadline: number;
     }
@@ -130,8 +130,8 @@ export type FsSafeWorkspaceObservationReply =
     }
   | {
       type: "search-workspace-text";
-      matches?: { file: number; query: number; line: number; text: string }[];
-      failed?: number[];
+      matches?: ({ line: number; text: string } | null)[];
+      truncated?: boolean;
       retryable?: true;
     }
   | {
