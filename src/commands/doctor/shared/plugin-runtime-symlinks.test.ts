@@ -1,12 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as terminal from "../../../../packages/terminal-core/src/note.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { hasErrnoCode } from "../../../infra/errno.js";
 import { createMacosAppInstallOwner } from "../../test-runtime-config-helpers.js";
 import { writePluginJson } from "./missing-configured-plugin-install.fixtures.test-support.js";
 import {
   collectStalePluginRuntimeSymlinkHealthFindings,
+  noteStalePluginRuntimeSymlinks,
   removeStalePluginRuntimeSymlinks,
 } from "./plugin-runtime-symlinks.js";
 
@@ -38,7 +40,10 @@ async function tryDirectorySymlink(target: string, link: string): Promise<boolea
 }
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 let tempDir: string;
 let packageRoot: string;
 
@@ -47,6 +52,48 @@ beforeEach(async () => {
   packageRoot = path.join(tempDir, "prefix", "node_modules", "openclaw");
   await fs.mkdir(packageRoot, { recursive: true });
 });
+
+async function linkMissingRuntime() {
+  const target = path.join(tempDir, "plugin-runtime-deps", "missing");
+  return tryDirectorySymlink(target, path.join(path.dirname(packageRoot), "missing"));
+}
+
+it.runIf(process.platform !== "win32")(
+  "keeps the lint profile in stale link repair hints",
+  async ({ skip }) => {
+    if (!(await linkMissingRuntime())) {
+      skip("Directory symlinks unavailable");
+    }
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    const [finding] = await collectStalePluginRuntimeSymlinkHealthFindings({
+      packageRoot,
+      env: { OPENCLAW_PROFILE: "default" },
+    });
+    expect(finding?.fixHint).toContain("`openclaw --profile default doctor --fix`");
+    const [devFinding] = await collectStalePluginRuntimeSymlinkHealthFindings({
+      packageRoot,
+      env: { OPENCLAW_PROFILE: "dev" },
+    });
+    expect(devFinding?.fixHint).toContain("`openclaw doctor --fix`");
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "keeps the active profile in the stale link repair note",
+  async ({ skip }) => {
+    if (!(await linkMissingRuntime())) {
+      skip("Directory symlinks unavailable");
+    }
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    const note = vi.spyOn(terminal, "note").mockImplementation(() => {});
+    await noteStalePluginRuntimeSymlinks(packageRoot);
+    expect(note.mock.calls[0]?.[0]).toContain("`openclaw --profile work doctor --fix`");
+    vi.stubEnv("OPENCLAW_PROFILE", "dev");
+    await noteStalePluginRuntimeSymlinks(packageRoot);
+    expect(note.mock.calls[1]?.[0]).toContain("`openclaw doctor --fix`");
+  },
+);
 
 it.runIf(process.platform !== "win32")(
   "preserves POSIX relative runtime links across directory symlinks and ..",

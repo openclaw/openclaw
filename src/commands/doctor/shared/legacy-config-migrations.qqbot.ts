@@ -3,6 +3,7 @@ import {
   normalizeUniqueStringEntries,
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
+import { parseAccessGroupAllowFromEntry } from "../../../channels/allow-from.js";
 import {
   getRecord,
   type LegacyConfigMigrationSpec,
@@ -65,7 +66,10 @@ export function normalizeLegacyAllowFrom(value: unknown): string[] {
   return uniqueStrings(
     normalizeIds(value).map((id) => {
       const unprefixed = id.replace(/^qqbot:/i, "");
-      if (unprefixed === "*" || unprefixed === APPROVALS_DISABLED_SENTINEL) {
+      if (unprefixed.trim() === "*") {
+        return "*";
+      }
+      if (unprefixed === APPROVALS_DISABLED_SENTINEL) {
         return unprefixed;
       }
       return unprefixed.toUpperCase();
@@ -209,9 +213,23 @@ function readPairedIds(accountId?: string): string[] | undefined {
   }
 }
 
+function listAccessGroupMembers(ids: string[], raw: Record<string, unknown>): string[] {
+  const groups = getRecord(raw.accessGroups);
+  return ids.flatMap((id) => {
+    const name = parseAccessGroupAllowFromEntry(id);
+    const group = name === null ? undefined : getRecord(groups?.[name]);
+    const members = group?.type === "message.senders" ? getRecord(group.members) : undefined;
+    return normalizeLegacyAllowFrom([
+      ...normalizeIds(members?.["*"]),
+      ...normalizeIds(members?.qqbot),
+    ]);
+  });
+}
+
 function migrateDirectSenders(
   { entry, inheritedEntry, path, aliasSuffix, changes }: QQBotConfigMigrationParams,
   allowFromBefore: unknown,
+  raw: Record<string, unknown>,
 ) {
   const dmPolicy = entry.dmPolicy ?? "allowlist";
   if (inheritedEntry || (dmPolicy !== "allowlist" && dmPolicy !== "pairing")) {
@@ -230,7 +248,8 @@ function migrateDirectSenders(
   const listed = normalizeIds(entry.directSenderAllowFrom);
   entry.directSenderAllowFrom = uniqueStrings([...listed, ...lost]);
   const paired = readPairedIds(aliasSuffix);
-  const others = paired?.concat(listed).filter((id) => ![...kept, ...lost].includes(id));
+  const allowed = new Set([...kept, ...lost, ...listAccessGroupMembers(lost, raw)]);
+  const others = paired?.concat(listed).filter((id) => !allowed.has(id));
   if (dmPolicy !== "pairing" && others?.length !== 0) {
     changes.push(
       `These people can't message the bot directly any more: ${lost.join(", ")}. They're now in ${path}.directSenderAllowFrom, but that list needs ${path}.dmPolicy "pairing". Doctor didn't set that, because ${others ? `these people could then message the bot too: ${uniqueStrings(others).join(", ")}` : "there may be old pairings, and those people could then message the bot again"}. Run openclaw doctor to see how to check them first.`,
@@ -575,25 +594,37 @@ function someQQBotGroup(
   });
 }
 
-function migrateGroupCommandLevels(params: QQBotConfigMigrationParams): void {
+function limitsCommandsToNamedPeople(
+  commandsAllowFrom: string[] | undefined,
+  allowFrom: unknown,
+  groupSenders: unknown,
+) {
+  const ids = (commandsAllowFrom ?? normalizeLegacyAllowFrom(allowFrom))
+    .map((id) => id.trim())
+    .filter(Boolean);
+  return (
+    ids.length > 0 &&
+    !ids.some(
+      (id) => id === "*" || id === APPROVALS_DISABLED_SENTINEL || id.startsWith("ACCESSGROUP:"),
+    ) &&
+    (commandsAllowFrom !== undefined ||
+      normalizeLegacyAllowFrom(groupSenders).every((id) => ids.includes(id)))
+  );
+}
+
+function migrateGroupCommandLevels(
+  params: QQBotConfigMigrationParams & { commandsAllowFrom?: string[] },
+  allowFromBefore: unknown,
+): void {
   const groups = getRecord(params.entry.groups);
   if (!groups) {
-    const inheritsRestrictiveCommandLevel = someQQBotGroup(
-      params.inheritedEntry,
-      (group) => Object.hasOwn(group, "commandLevel") && group.commandLevel !== "all",
-    );
-    if (
-      inheritsRestrictiveCommandLevel &&
-      params.entry.groupPolicy !== undefined &&
-      params.entry.groupPolicy !== "disabled"
-    ) {
-      params.entry.groupPolicy = "disabled";
-      params.changes.push(
-        `Set ${params.path}.groupPolicy=disabled because this default account overrides the root lock while inheriting a safety/strict group command policy that Tencent QQBot 2.0 cannot represent.`,
-      );
-    }
     return;
   }
+  const namedOnly = limitsCommandsToNamedPeople(
+    params.commandsAllowFrom,
+    allowFromBefore,
+    params.entry.groupSenderAllowFrom,
+  );
   let requiresLock = false;
   for (const [groupId, groupValue] of Object.entries(groups)) {
     const group = getRecord(groupValue);
@@ -609,7 +640,7 @@ function migrateGroupCommandLevels(params: QQBotConfigMigrationParams): void {
       `Removed unsupported ${params.path}.groups.${groupId}.commandLevel=${String(commandLevel)} for Tencent QQBot 2.0.`,
     );
   }
-  if (!requiresLock) {
+  if (!requiresLock || namedOnly) {
     return;
   }
   params.entry.groupPolicy = "disabled";
@@ -760,7 +791,10 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
         hasDefaultAccountFields(qqbot) ? [undefined, "default", selectedAccount] : [],
       );
       let listed = normalizeLegacyAllowFrom(qqbot.allowFrom);
-      migrateDefaultAccount(qqbot, changes);
+      const movedAccountId = migrateDefaultAccount(qqbot, changes);
+      if (movedAccountId) {
+        defaultAccountIds.add(movedAccountId);
+      }
       const commandsAllowFrom = resolveLegacyQQBotCommandsAllowFrom(raw);
       const moved = isQQBotMovedToTencent(raw);
       for (const item of listQQBotConfigEntries(qqbot)) {
@@ -778,7 +812,7 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
         const allowFromBefore = item.entry.allowFrom;
         migrateExecApprovals({ changes, commandsAllowFrom, converting, moved, ...item });
         if (!moved || converting) {
-          migrateDirectSenders({ changes, ...item }, allowFromBefore);
+          migrateDirectSenders({ changes, ...item }, allowFromBefore, raw);
         }
         const kept = normalizeLegacyAllowFrom([
           ...normalizeIds(item.entry.allowFrom),
@@ -794,7 +828,7 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
         }
         migrateAllowFrom({ changes, ...item });
         migrateStreamingTransport({ changes, ...item });
-        migrateGroupCommandLevels({ changes, ...item });
+        migrateGroupCommandLevels({ changes, commandsAllowFrom, ...item }, allowFromBefore);
         if (usesRootGroups) {
           copyRootGroupTools({ changes, ...item }, rootGroups);
         }

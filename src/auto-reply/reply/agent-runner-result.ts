@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
+import { owesIdleSummaryNotes } from "../../agents/prompt-cache-idle-summary-store.js";
 import { createMissingReplyNotice } from "../../agents/reply-completion.js";
 import {
   createSessionMaintenanceFollowup,
@@ -55,7 +56,8 @@ async function scheduleMaintenance(
     accounting.preserveUserFacingSessionState ||
     execution.status !== "ok" ||
     accounting.fallbackExhausted ||
-    accounting.autoCompactionCount > 0 ||
+    (accounting.autoCompactionCount > 0 &&
+      !owesIdleSummaryNotes(followupRun.run.agentId, sessionKey)) ||
     meta?.aborted ||
     meta?.error ||
     meta?.agentMeta?.agentHarnessId !== OPENCLAW_AGENT_RUNTIME_ID ||

@@ -618,8 +618,15 @@ export async function prepareVitestControlUi(
   return 0;
 }
 
-function isE2eBuildSkipped(env: NodeJS.ProcessEnv) {
+export function isE2eBuildSkipped(env: NodeJS.ProcessEnv) {
   return env.OPENCLAW_E2E_SKIP_BUILD === "1" || env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1";
+}
+
+export function useE2eSource() {
+  console.error(
+    "[test] selected E2E files run from source; skipping the build (take a file that needs dist off e2eSourceTestFiles in test/vitest/vitest.unit-paths.mjs)",
+  );
+  return { OPENCLAW_E2E_SKIP_BUILD: "1" };
 }
 
 export async function prepareE2eVitestRuntime(env: NodeJS.ProcessEnv) {

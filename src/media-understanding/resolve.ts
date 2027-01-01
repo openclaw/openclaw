@@ -14,6 +14,7 @@ import {
   mergeProviderRequestHeaders,
   normalizeBaseUrl,
   resolveConfiguredBearerToken,
+  sanitizeConfiguredProviderRequest,
 } from "../agents/provider-request-config.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { normalizeChatType } from "../channels/chat-type.js";
@@ -113,6 +114,7 @@ export async function resolveImageRequestEndpoint(
   config: MediaUnderstandingConfig | undefined,
   entry: MediaUnderstandingModelConfig | undefined,
   resolveModelRequest?: ResolveImageModelRequest,
+  authEntry?: MediaUnderstandingModelConfig,
 ) {
   const imageBaseUrl = normalizeBaseUrl(config?.baseUrl);
   const baseUrl = normalizeBaseUrl(entry?.baseUrl, imageBaseUrl);
@@ -161,7 +163,31 @@ export async function resolveImageRequestEndpoint(
       assertSecretInputResolved({ value, path: `request.headers.${name}` });
     }
   }
-  return { baseUrl, headers };
+  const endpoint = { baseUrl, headers };
+  const authOwner = authEntry?.request?.auth ? authEntry : entry?.request?.auth ? entry : image;
+  const namedAuth = authOwner?.request?.auth;
+  if (
+    authOwner &&
+    namedAuth?.mode === "header" &&
+    !(
+      authOwner === image &&
+      Object.keys(modelHeaders ?? {}).some(
+        (name) => name.toLowerCase() === namedAuth.headerName.trim().toLowerCase(),
+      )
+    )
+  ) {
+    Object.defineProperty(endpoint, Symbol.for("openclaw.ollamaImageRequestAuth"), {
+      enumerable: true,
+      value: async () => {
+        const namedRequest = resolveModelRequest
+          ? await resolveModelRequest(authOwner, [], false, true)
+          : authOwner.request;
+        const selectedAuth = sanitizeConfiguredProviderRequest({ auth: namedRequest?.auth })?.auth;
+        return selectedAuth?.mode === "header" ? selectedAuth : undefined;
+      },
+    });
+  }
+  return endpoint;
 }
 
 function resolveMaxChars(params: MediaEntryRunParams): number | undefined {

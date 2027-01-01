@@ -454,7 +454,7 @@ final class RootSearchModel {
             sessions: CommandCenterTab.listedSessions(found.sessions ?? [])
                 .filter { !ChatSessionSidebarModel.isHiddenInternalSession($0.key) },
             excluding: Set(self.sessionKeys).union(self.archived.map(\.key)))
-        self.searchedRecentOnly = found.truncated == true
+        self.searchedRecentOnly = found.truncated == true && found.results.isEmpty
         self.isIndexing = found.indexing == true
         self.messagePhase = .done
     }

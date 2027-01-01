@@ -31,6 +31,7 @@ extension OpenClawSnapshotUITests {
         app.buttons["Reply"].tap()
         let cancel = app.buttons["chat-reply-pill-cancel"]
         XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(cancel.frame.midY, workers.frame.midY, accuracy: 1)
         XCTAssertLessThan(cancel.frame.maxX, workers.frame.minX)
         cancel.tap()

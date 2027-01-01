@@ -227,6 +227,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   ConversationLabel?: string;
   GroupSubject?: string;
   GroupChannel?: string;
+  GroupPolicyChannel?: string;
   GroupSpace?: string;
   MemberRoleIds?: string[];
   GroupMembers?: string;
