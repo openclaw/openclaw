@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 /* @vitest-environment-options {"url":"http://chat-pane-retained.test/"} */
 
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished as afterTest, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SessionWorkspaceGetResult } from "../../api/types.ts";
@@ -830,7 +830,9 @@ describe("chat pane retained presentation lifecycle", () => {
     async (outcome) => {
       const slashPrefixed = outcome === "submitted slash-prefixed";
       if (slashPrefixed) {
-        onTestFinished(() => vi.restoreAllMocks());
+        afterTest(() => {
+          vi.restoreAllMocks();
+        });
         installOutboxBrowserStorage();
         vi.stubGlobal("sessionStorage", createStorageMock());
       }
