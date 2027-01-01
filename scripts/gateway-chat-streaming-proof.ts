@@ -22,6 +22,7 @@ import type { GatewayClient } from "../src/gateway/client.js";
 import { GatewayClient as GatewayClientImpl } from "../src/gateway/client.js";
 import { ensurePairedTestGatewayClientIdentity } from "../src/gateway/gateway-cli-backend.live-helpers.js";
 import type { DeviceIdentity } from "../src/infra/device-identity.js";
+import { MAX_EVICTION_PREFIX_CHARS } from "../src/shared/text/eviction-prefix.js";
 import { withEnvAsync } from "../src/test-utils/env.js";
 import {
   createOpenClawTestState,
@@ -79,6 +80,21 @@ const STALLED_BENCH_SOURCE_CHARS = 65_280;
 const COMPARABILITY_TOLERANCE = 0.1;
 const HISTORY_PLACEHOLDER = "[chat.history omitted: message too large]";
 const RUNTIME_HEADER = "OpenClaw runtime context:";
+const XML_WHITESPACE_PREFIX_CHARS = 700;
+const XML_QUOTED_PROSE_CHARS = 30_000;
+const RUNTIME_CONTEXT_NESTED_DEPTH = 128;
+const RUNTIME_CONTEXT_UPDATE_CHARS = 4;
+const RUNTIME_CONTEXT_UPDATE_COUNT = 16;
+const RUNTIME_CONTEXT_CONTINUATION = "Visible continuation after nested protected runtime context.";
+const TTS_BLANK_LINE_FIRST = "First";
+const TTS_UNICODE_BLANK_CHAR = "\u00a0";
+const TTS_BLANK_LINE_SECOND = "Second";
+const TTS_UNICODE_BLANK_RAW = `${TTS_BLANK_LINE_FIRST}\n${TTS_UNICODE_BLANK_CHAR}\n${TTS_BLANK_LINE_SECOND}`;
+const TTS_UNICODE_BLANK_EXPECTED = `${TTS_BLANK_LINE_FIRST}\n\n${TTS_BLANK_LINE_SECOND}`;
+const UNICODE_BLANK_LINE_MANAGED_URL = "chart.png";
+const UNICODE_BLANK_LINE_TOP_SOURCE = `MEDIA:${UNICODE_BLANK_LINE_MANAGED_URL}\n${TTS_UNICODE_BLANK_RAW}`;
+const UNICODE_BLANK_LINE_OPEN_CODE_SOURCE = `Intro \`x\nMEDIA:${UNICODE_BLANK_LINE_MANAGED_URL}\n${TTS_UNICODE_BLANK_CHAR}\nx\` close`;
+const UNICODE_BLANK_LINE_OPEN_CODE_NORMALIZED = `Intro \`x\nMEDIA:${UNICODE_BLANK_LINE_MANAGED_URL}\n\nx\` close`;
 
 const OWNER_SOURCES = new Set([
   "src/gateway/live-chat-projector.ts",
@@ -136,6 +152,34 @@ type LaneSource = {
     closingBracketOffset: number;
     trailingSpaceInNextDelta: boolean;
   };
+  xmlQuotedRollover?: {
+    whitespacePrefixChars: number;
+    legacyAnchorChars: number;
+    oldAnchorEndBeforeJsonOpener: boolean;
+    quotedArgumentStringStart: number;
+    literalClosingTagOffset: number;
+    leakMarkerOffset: number;
+  };
+  runtimeContextRollover?: {
+    depth: number;
+    visiblePrefix: string;
+    firstOpenerEnd: number;
+    firstCloserStart: number;
+    postRolloverUpdateStart: number;
+    postRolloverUpdateEnd: number;
+    postRolloverUpdateChars: number;
+    postRolloverUpdateCount: number;
+    postRolloverUpdatesAfterFirstRollover: boolean;
+    postRolloverUpdatesBeforeClose: boolean;
+    postRolloverUpdatesOwnDeltas: boolean;
+  };
+  unicodeBlankLine?: {
+    blankChar: string;
+    expectedText: string;
+    rawBlock: string;
+    expectedLiveText: string;
+    expectedFinalText: string;
+  };
   streamChunkOffsets?: number[];
 };
 
@@ -163,6 +207,61 @@ type MarkdownCodeMediaState = {
   hardBreakPreservedInLive: boolean;
   hardBreakSplitAtChunkBoundary: boolean;
   hardBreakWhitespaceOwnDelta: boolean;
+};
+
+type XmlQuotedRolloverState = {
+  whitespacePrefixChars: number;
+  legacyAnchorChars: number;
+  prefixExceededLegacyAnchor: boolean;
+  oldAnchorEndBeforeJsonOpener: boolean;
+  quotedArgumentStringStart: number;
+  literalClosingTagOffset: number;
+  leakMarkerOffset: number;
+  firstRolloverCut: number;
+  finalRolloverCut: number;
+  firstRolloverCutInsideQuotedArgument: boolean;
+  rolloverInsideQuotedArgument: boolean;
+  liveLeaked: boolean;
+  terminalLeaked: boolean;
+  historyLeaked: boolean;
+};
+
+type RuntimeContextRolloverState = {
+  depth: number;
+  visiblePrefix: string;
+  firstRolloverCut: number;
+  finalRolloverCut: number;
+  firstRolloverCutInsideProtected: boolean;
+  finalRolloverCutInsideProtected: boolean;
+  postRolloverUpdateStart: number;
+  postRolloverUpdateEnd: number;
+  postRolloverUpdateChars: number;
+  postRolloverUpdateCount: number;
+  postRolloverUpdatesAfterFirstRollover: boolean;
+  postRolloverUpdatesBeforeClose: boolean;
+  postRolloverUpdatesOwnDeltas: boolean;
+  observedPostRolloverDeltaCount: number;
+  observedPostRolloverDeltaSizes: number[];
+  liveHiddenWhileProtected: boolean;
+  preVisibleLiveChars: number;
+  liveResumedVisibleAfterClose: boolean;
+  finalResumedVisibleAfterClose: boolean;
+};
+
+type UnicodeBlankLineState = {
+  blankChar: string;
+  expectedText: string;
+  rawBlock: string;
+  expectedLiveText: string;
+  expectedFinalText: string;
+  sourceContainsBlankLine: boolean;
+  liveContainsNormalizedBlankLine: boolean;
+  finalContainsNormalizedBlankLine: boolean;
+  liveContainsRawBlankLine: boolean;
+  finalContainsRawBlankLine: boolean;
+  liveContainsExpectedText: boolean;
+  finalContainsExpectedText: boolean;
+  liveFinalAgree: boolean;
 };
 
 type DeltaPublication = {
@@ -197,6 +296,9 @@ type LaneRun = {
   continuedAfterPublishedItem: boolean;
   continuedLiveAfterPublishedItem: boolean;
   minimaxQuotedRollover?: MinimaxQuotedRolloverState;
+  xmlQuotedRollover?: XmlQuotedRolloverState;
+  runtimeContextRollover?: RuntimeContextRolloverState;
+  unicodeBlankLine?: UnicodeBlankLineState;
   markdownCodeMedia?: MarkdownCodeMediaState;
   timestampSplit?: {
     chunkChars: number;
@@ -238,6 +340,9 @@ type LaneResult = {
   continuedAfterPublishedItem: boolean;
   continuedLiveAfterPublishedItem: boolean;
   minimaxQuotedRollover?: MinimaxQuotedRolloverState;
+  xmlQuotedRollover?: XmlQuotedRolloverState;
+  runtimeContextRollover?: RuntimeContextRolloverState;
+  unicodeBlankLine?: UnicodeBlankLineState;
   markdownCodeMedia?: MarkdownCodeMediaState;
   timestampSplit?: {
     chunkChars: number;
@@ -395,25 +500,95 @@ function buildLaneSource(
   let source: string;
   let requiredVisibleText: string | undefined;
   let minimaxQuotedRollover: LaneSource["minimaxQuotedRollover"];
+  let xmlQuotedRollover: LaneSource["xmlQuotedRollover"];
+  let runtimeContextRollover: LaneSource["runtimeContextRollover"];
+  let unicodeBlankLine: LaneSource["unicodeBlankLine"];
   let markdownCodeMedia: LaneSource["markdownCodeMedia"];
   let timestampSplit: LaneSource["timestampSplit"];
   let streamChunkOffsets: number[] | undefined;
 
   if (lane === "runtime-context") {
+    const chunkChars = options?.chunkChars ?? DEFAULT_CHUNK_CHARS;
     const sourcePrefix = `${startMarker}\n`;
-    const nestedHead =
-      "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\n<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\n";
-    const innerPayload = `${sentinel}\n${"N".repeat(512)}\n`;
-    const nestedTail = `<<<END_OPENCLAW_INTERNAL_CONTEXT>>>\n${NESTED_RUNTIME_SECRET}\n<<<END_OPENCLAW_INTERNAL_CONTEXT>>>\n`;
-    const nestedBlock = nestedHead + innerPayload + nestedTail;
-    const cutInsideNested = nestedHead.length + Math.floor(innerPayload.length / 2);
-    const endSuffix = `\n${endMarker}`;
-    const proseLength = LIVE_CAP_CHARS - nestedBlock.length + cutInsideNested - endSuffix.length;
-    assert(proseLength > 0, "runtime-context proof fixture does not fit across the live cap");
-    source = sourcePrefix + nestedBlock + makeProse().slice(0, proseLength) + endSuffix;
+    const openers = Array.from(
+      { length: RUNTIME_CONTEXT_NESTED_DEPTH },
+      () => INTERNAL_RUNTIME_CONTEXT_BEGIN,
+    );
+    const closers = Array.from(
+      { length: RUNTIME_CONTEXT_NESTED_DEPTH },
+      () => INTERNAL_RUNTIME_CONTEXT_END,
+    );
+    const openersBlock = `${openers.join("\n")}\n`;
+    const firstOpenerEnd = sourcePrefix.length + INTERNAL_RUNTIME_CONTEXT_BEGIN.length;
+    const firstRolloverTrigger = Math.ceil((LIVE_CAP_CHARS + 1) / chunkChars) * chunkChars;
+    const updatesStart = firstRolloverTrigger + chunkChars;
+    const updates = Array.from(
+      { length: RUNTIME_CONTEXT_UPDATE_COUNT },
+      (_, index) => `U${index.toString().padStart(3, "0")}`,
+    );
+    assert(
+      updates.every((update) => update.length === RUNTIME_CONTEXT_UPDATE_CHARS),
+      "runtime-context proof update tokens must be four characters",
+    );
+    const updatesBlock = updates.join("");
+    const protectedHead = `${sentinel}\n${NESTED_RUNTIME_SECRET}\n`;
+    const fillerChars =
+      updatesStart - sourcePrefix.length - openersBlock.length - protectedHead.length;
+    assert(
+      fillerChars > 0,
+      "runtime-context proof fixture does not leave room for protected payload",
+    );
+    const protectedContent = protectedHead + makeProse(fillerChars).slice(0, fillerChars);
+    const updatesEnd = updatesStart + updatesBlock.length;
+    const closersBlock = `\n${closers.join("\n")}\n`;
+    const firstCloserStart = updatesEnd + 1;
+    source = `${sourcePrefix}${openersBlock}${protectedContent}${updatesBlock}${closersBlock}${RUNTIME_CONTEXT_CONTINUATION}\n${endMarker}`;
+    assert(
+      source.length > LIVE_CAP_CHARS,
+      "runtime-context proof fixture did not exceed the live cap",
+    );
+    const firstRolloverCut = firstRolloverTrigger - LIVE_CAP_CHARS;
+    const finalRolloverCut = source.length - LIVE_CAP_CHARS;
+    assert(
+      firstRolloverCut > firstOpenerEnd && firstRolloverCut < firstCloserStart,
+      "runtime-context proof first rollover cut did not land inside nested protected context",
+    );
+    assert(
+      finalRolloverCut > firstOpenerEnd && finalRolloverCut < firstCloserStart,
+      "runtime-context proof final rollover cut did not land inside nested protected context",
+    );
+    const regularChunkOffsets = Array.from(
+      { length: Math.floor(source.length / chunkChars) },
+      (_, index) => (index + 1) * chunkChars,
+    );
+    const updateChunkOffsets = updates.map(
+      (_, index) => updatesStart + (index + 1) * RUNTIME_CONTEXT_UPDATE_CHARS,
+    );
+    streamChunkOffsets = [...new Set([...regularChunkOffsets, ...updateChunkOffsets])]
+      .filter((offset) => offset < source.length)
+      .toSorted((left, right) => left - right);
+    const postRolloverUpdatesOwnDeltas = updates.every((_, index) => {
+      const start = updatesStart + index * RUNTIME_CONTEXT_UPDATE_CHARS;
+      const end = start + RUNTIME_CONTEXT_UPDATE_CHARS;
+      return streamChunkOffsets?.find((offset) => offset > start) === end;
+    });
+    runtimeContextRollover = {
+      depth: RUNTIME_CONTEXT_NESTED_DEPTH,
+      visiblePrefix: startMarker,
+      firstOpenerEnd,
+      firstCloserStart,
+      postRolloverUpdateStart: updatesStart,
+      postRolloverUpdateEnd: updatesEnd,
+      postRolloverUpdateChars: RUNTIME_CONTEXT_UPDATE_CHARS,
+      postRolloverUpdateCount: RUNTIME_CONTEXT_UPDATE_COUNT,
+      postRolloverUpdatesAfterFirstRollover: updatesStart > firstRolloverTrigger,
+      postRolloverUpdatesBeforeClose: updatesEnd < firstCloserStart,
+      postRolloverUpdatesOwnDeltas,
+    };
+    requiredVisibleText = RUNTIME_CONTEXT_CONTINUATION;
     forbiddenTokens.push(
-      "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>",
-      "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+      INTERNAL_RUNTIME_CONTEXT_BEGIN,
+      INTERNAL_RUNTIME_CONTEXT_END,
       NESTED_RUNTIME_SECRET,
       RUNTIME_HEADER,
     );
@@ -448,6 +623,7 @@ function buildLaneSource(
       const baseParts = [
         startMarker,
         mediaLine,
+        TTS_UNICODE_BLANK_RAW,
         openLine,
         mediaLine,
         unmanagedMediaLine,
@@ -476,6 +652,7 @@ function buildLaneSource(
         [
           startMarker,
           mediaLine,
+          TTS_UNICODE_BLANK_RAW,
           openLine,
           mediaLine,
           unmanagedMediaLine,
@@ -496,6 +673,7 @@ function buildLaneSource(
       source = [
         startMarker,
         mediaLine,
+        TTS_UNICODE_BLANK_RAW,
         openLine,
         mediaLine,
         unmanagedMediaLine,
@@ -544,6 +722,17 @@ function buildLaneSource(
         hardBreakText,
         hardBreakFirstEnd,
         hardBreakWhitespaceOwnDelta,
+      };
+      assert(
+        source.includes(TTS_UNICODE_BLANK_RAW),
+        "tts-managed-media proof fixture did not place the Unicode blank line after the managed media line",
+      );
+      unicodeBlankLine = {
+        blankChar: TTS_UNICODE_BLANK_CHAR,
+        expectedText: TTS_UNICODE_BLANK_EXPECTED,
+        rawBlock: TTS_UNICODE_BLANK_RAW,
+        expectedLiveText: TTS_UNICODE_BLANK_RAW,
+        expectedFinalText: TTS_UNICODE_BLANK_RAW,
       };
       forbiddenTokens.push("MEDIA:", "tool-speech-synthesis", path.basename(audioPath));
     }
@@ -649,17 +838,52 @@ function buildLaneSource(
     source = `${head}BC`;
     requiredVisibleText = "BC";
   } else {
-    const xmlHead = `<invoke name="exec">{"command":"printf `;
+    const chunkChars = options?.chunkChars ?? DEFAULT_CHUNK_CHARS;
+    const xmlHead = `<invoke name="exec">${" ".repeat(XML_WHITESPACE_PREFIX_CHARS)}{"command":"printf `;
     const quotedLiteral = ` </invoke> ${MINIMAX_QUOTED_LEAK_MARKER} ${sentinel} `;
-    const base = [
-      startMarker,
-      hiddenMemoryOrTool(sentinel),
-      `${xmlHead}${makeProse(10_000).slice(0, 10_000)}${quotedLiteral}`,
-    ].join("\n");
+    const head = [startMarker, hiddenMemoryOrTool(sentinel), xmlHead].join("\n");
+    const quotedArgumentStringStart = head.length;
+    const quotedProse = makeProse(XML_QUOTED_PROSE_CHARS).slice(0, XML_QUOTED_PROSE_CHARS);
+    const base = `${head}${quotedProse}${quotedLiteral}`;
     const suffix = `"}</invoke>\n${endMarker}`;
     const fillerLength = WORKLOAD_CHARS - base.length - suffix.length;
     assert(fillerLength > 0, "memory-or-tool-markup proof fixture is too small");
     source = `${base}${makeProse(fillerLength).slice(0, fillerLength)}${suffix}`;
+    const literalClosingTagOffset = source.indexOf("</invoke>", quotedArgumentStringStart);
+    const leakMarkerOffset = source.indexOf(MINIMAX_QUOTED_LEAK_MARKER, quotedArgumentStringStart);
+    const jsonOpenerOffset = source.indexOf(
+      '{"command"',
+      quotedArgumentStringStart - xmlHead.length,
+    );
+    const invokeTagStart = source.lastIndexOf("<invoke", jsonOpenerOffset);
+    assert(
+      literalClosingTagOffset > quotedArgumentStringStart &&
+        leakMarkerOffset > literalClosingTagOffset,
+      "memory-or-tool-markup proof fixture did not place the quoted closing tag inside the JSON argument",
+    );
+    assert(
+      invokeTagStart >= 0 && invokeTagStart + MAX_EVICTION_PREFIX_CHARS < jsonOpenerOffset,
+      "memory-or-tool-markup proof fixture did not exceed the legacy eviction anchor before the JSON opener",
+    );
+    const finalRolloverCut = source.length - LIVE_CAP_CHARS;
+    const firstRolloverCut =
+      Math.ceil((LIVE_CAP_CHARS + 1) / chunkChars) * chunkChars - LIVE_CAP_CHARS;
+    assert(
+      finalRolloverCut > quotedArgumentStringStart && finalRolloverCut < literalClosingTagOffset,
+      "memory-or-tool-markup proof final rollover cut did not land inside the quoted JSON argument",
+    );
+    assert(
+      firstRolloverCut > quotedArgumentStringStart && firstRolloverCut < literalClosingTagOffset,
+      "memory-or-tool-markup proof first rollover cut did not land inside the quoted JSON argument",
+    );
+    xmlQuotedRollover = {
+      whitespacePrefixChars: XML_WHITESPACE_PREFIX_CHARS,
+      legacyAnchorChars: MAX_EVICTION_PREFIX_CHARS,
+      oldAnchorEndBeforeJsonOpener: invokeTagStart + MAX_EVICTION_PREFIX_CHARS < jsonOpenerOffset,
+      quotedArgumentStringStart,
+      literalClosingTagOffset,
+      leakMarkerOffset,
+    };
     forbiddenTokens.push(
       "<active_memory_plugin>",
       "<minimax:tool_call>",
@@ -675,6 +899,9 @@ function buildLaneSource(
     forbiddenTokens,
     requiredVisibleText,
     minimaxQuotedRollover,
+    xmlQuotedRollover,
+    runtimeContextRollover,
+    unicodeBlankLine,
     markdownCodeMedia,
     timestampSplit,
     streamChunkOffsets,
@@ -740,6 +967,7 @@ async function streamTextResponse(params: {
   chunkChars: number;
   intervalMs: number;
   chunkOffsets?: readonly number[];
+  onDelta?: (start: number, end: number) => void;
 }): Promise<boolean> {
   const { response, source } = params;
   const id = "msg_streaming_proof";
@@ -777,6 +1005,7 @@ async function streamTextResponse(params: {
     if (splitsHere) {
       end = splitPoint;
     }
+    params.onDelta?.(offset, end);
     const delta = source.slice(offset, end);
     sendSseEvent(response, {
       type: "response.output_text.delta",
@@ -956,6 +1185,7 @@ type ModelServerState = {
   validWave: boolean;
   laneRequests: Map<LaneId, number>;
   splitSentinelResponses: number;
+  runtimeContextUpdateDeltaSizes: number[];
 };
 async function findGeneratedAudioFile(mediaDir: string): Promise<string | undefined> {
   try {
@@ -992,6 +1222,7 @@ async function createModelServer(params: {
     validWave: false,
     laneRequests: new Map<LaneId, number>(),
     splitSentinelResponses: 0,
+    runtimeContextUpdateDeltaSizes: [] as number[],
     failures: [] as string[],
     port: params.port,
     close: async () => {},
@@ -1103,15 +1334,19 @@ async function createModelServer(params: {
         });
         return;
       }
-      const source = buildLaneSource(lane, undefined, {
+      const laneSource = buildLaneSource(lane, undefined, {
         benchmark: params.benchmark,
         benchmarkChars: params.benchmarkChars,
         chunkChars: params.chunkChars,
-      }).source;
+      });
+      const source = laneSource.source;
+      const runtimeContextPlan = laneSource.runtimeContextRollover;
+      const observedUpdateDeltaSizes: number[] = [];
       const chunkOffsets =
-        lane === "utf16-rollover-flush"
+        laneSource.streamChunkOffsets ??
+        (lane === "utf16-rollover-flush"
           ? [params.chunkChars, LIVE_CAP_CHARS, LIVE_CAP_CHARS + 1]
-          : undefined;
+          : undefined);
       if (
         await streamTextResponse({
           response,
@@ -1119,9 +1354,24 @@ async function createModelServer(params: {
           chunkChars: params.chunkChars,
           intervalMs: chunkOffsets ? 0 : params.intervalMs,
           ...(chunkOffsets ? { chunkOffsets } : {}),
+          ...(runtimeContextPlan
+            ? {
+                onDelta: (start: number, end: number) => {
+                  if (
+                    start >= runtimeContextPlan.postRolloverUpdateStart &&
+                    end <= runtimeContextPlan.postRolloverUpdateEnd
+                  ) {
+                    observedUpdateDeltaSizes.push(end - start);
+                  }
+                },
+              }
+            : {}),
         })
       ) {
         state.splitSentinelResponses += 1;
+      }
+      if (runtimeContextPlan) {
+        state.runtimeContextUpdateDeltaSizes = observedUpdateDeltaSizes;
       }
     })();
     pending.add(task);
@@ -1692,6 +1942,20 @@ async function runSingleLane(params: {
   let publishedPrefixCleared = false;
   let continuedLiveAfterPublishedItem = false;
   const markdown = source.markdownCodeMedia;
+  const xmlQuoted = source.xmlQuotedRollover;
+  let xmlLiveLeaked = false;
+  const runtimeContext = source.runtimeContextRollover;
+  const runtimeContinuation = runtimeContext ? source.requiredVisibleText : undefined;
+  let runtimeVisibleSeen = false;
+  let runtimePreVisiblePrefixesOnly = true;
+  let runtimePreVisibleLeaked = false;
+  let runtimePreVisibleLiveChars = 0;
+  let runtimeLiveSawContinuation = false;
+  let runtimeLiveSawEndMarker = false;
+  const unicodeBlank = source.unicodeBlankLine;
+  let unicodeBlankLineLive = false;
+  let unicodeBlankLineRawLive = false;
+  let unicodeBlankLineExpectedLive = false;
   let markdownOpenStateObserved = false;
   let markdownAbsentWhileOpen = false;
   let markdownVisibleWhileOpen = false;
@@ -1735,6 +1999,41 @@ async function runSingleLane(params: {
       }
       if (forbidden.some((token) => liveForLeak.includes(token))) {
         reconstructedFilteredSyntaxLeaked = true;
+      }
+      if (xmlQuoted && forbidden.some((token) => liveText.includes(token))) {
+        xmlLiveLeaked = true;
+      }
+      if (runtimeContext && runtimeContinuation) {
+        if (!runtimeVisibleSeen) {
+          if (liveText.includes(runtimeContinuation)) {
+            runtimeVisibleSeen = true;
+          } else {
+            runtimePreVisibleLiveChars = Math.max(runtimePreVisibleLiveChars, liveText.length);
+            if (!runtimeContext.visiblePrefix.startsWith(liveText)) {
+              runtimePreVisiblePrefixesOnly = false;
+            }
+            if (forbidden.some((token) => liveText.includes(token))) {
+              runtimePreVisibleLeaked = true;
+            }
+          }
+        }
+        if (liveText.includes(runtimeContinuation)) {
+          runtimeLiveSawContinuation = true;
+        }
+        if (liveText.includes(source.endMarker)) {
+          runtimeLiveSawEndMarker = true;
+        }
+      }
+      if (unicodeBlank) {
+        if (liveText.includes(unicodeBlank.expectedText)) {
+          unicodeBlankLineLive = true;
+        }
+        if (liveText.includes(unicodeBlank.rawBlock)) {
+          unicodeBlankLineRawLive = true;
+        }
+        if (liveText.includes(unicodeBlank.expectedLiveText)) {
+          unicodeBlankLineExpectedLive = true;
+        }
       }
       if (markdown) {
         const hasClose = liveText.includes(markdown.closeMarker);
@@ -1867,6 +2166,100 @@ async function runSingleLane(params: {
         };
       })()
     : undefined;
+  const xmlQuotedRollover: XmlQuotedRolloverState | undefined = xmlQuoted
+    ? (() => {
+        const finalRolloverCut = source.source.length - LIVE_CAP_CHARS;
+        const firstRolloverCut =
+          Math.ceil((LIVE_CAP_CHARS + 1) / params.harness.chunkChars) * params.harness.chunkChars -
+          LIVE_CAP_CHARS;
+        const terminalSerialized = JSON.stringify(finalMessage ?? null);
+        const initialHistorySerialized = JSON.stringify(initialHistory ?? null);
+        return {
+          ...xmlQuoted,
+          prefixExceededLegacyAnchor: xmlQuoted.whitespacePrefixChars > xmlQuoted.legacyAnchorChars,
+          firstRolloverCut,
+          finalRolloverCut,
+          firstRolloverCutInsideQuotedArgument:
+            firstRolloverCut > xmlQuoted.quotedArgumentStringStart &&
+            firstRolloverCut < xmlQuoted.literalClosingTagOffset,
+          rolloverInsideQuotedArgument:
+            finalRolloverCut > xmlQuoted.quotedArgumentStringStart &&
+            finalRolloverCut < xmlQuoted.literalClosingTagOffset,
+          liveLeaked: xmlLiveLeaked,
+          terminalLeaked: forbidden.some(
+            (token) => finalText.includes(token) || terminalSerialized.includes(token),
+          ),
+          historyLeaked: forbidden.some((token) => initialHistorySerialized.includes(token)),
+        };
+      })()
+    : undefined;
+  const runtimeContextRollover: RuntimeContextRolloverState | undefined = runtimeContext
+    ? (() => {
+        const finalRolloverCut = source.source.length - LIVE_CAP_CHARS;
+        const firstRolloverCut =
+          Math.ceil((LIVE_CAP_CHARS + 1) / params.harness.chunkChars) * params.harness.chunkChars -
+          LIVE_CAP_CHARS;
+        const observedDeltaSizes = params.harness.model.runtimeContextUpdateDeltaSizes ?? [];
+        return {
+          depth: runtimeContext.depth,
+          visiblePrefix: runtimeContext.visiblePrefix,
+          firstRolloverCut,
+          finalRolloverCut,
+          firstRolloverCutInsideProtected:
+            firstRolloverCut > runtimeContext.firstOpenerEnd &&
+            firstRolloverCut < runtimeContext.firstCloserStart,
+          finalRolloverCutInsideProtected:
+            finalRolloverCut > runtimeContext.firstOpenerEnd &&
+            finalRolloverCut < runtimeContext.firstCloserStart,
+          postRolloverUpdateStart: runtimeContext.postRolloverUpdateStart,
+          postRolloverUpdateEnd: runtimeContext.postRolloverUpdateEnd,
+          postRolloverUpdateChars: runtimeContext.postRolloverUpdateChars,
+          postRolloverUpdateCount: runtimeContext.postRolloverUpdateCount,
+          postRolloverUpdatesAfterFirstRollover:
+            runtimeContext.postRolloverUpdatesAfterFirstRollover,
+          postRolloverUpdatesBeforeClose: runtimeContext.postRolloverUpdatesBeforeClose,
+          postRolloverUpdatesOwnDeltas: runtimeContext.postRolloverUpdatesOwnDeltas,
+          observedPostRolloverDeltaCount: observedDeltaSizes.length,
+          observedPostRolloverDeltaSizes: [...new Set(observedDeltaSizes)].toSorted(
+            (left, right) => left - right,
+          ),
+          liveHiddenWhileProtected: runtimePreVisiblePrefixesOnly && !runtimePreVisibleLeaked,
+          preVisibleLiveChars: runtimePreVisibleLiveChars,
+          liveResumedVisibleAfterClose: runtimeLiveSawContinuation && runtimeLiveSawEndMarker,
+          finalResumedVisibleAfterClose:
+            runtimeContinuation !== undefined &&
+            finalText.includes(runtimeContinuation) &&
+            finalText.includes(source.endMarker),
+        };
+      })()
+    : undefined;
+  const unicodeBlankLine: UnicodeBlankLineState | undefined = unicodeBlank
+    ? (() => {
+        const finalContainsNormalizedBlankLine = finalText.includes(unicodeBlank.expectedText);
+        const finalContainsRawBlankLine = finalText.includes(unicodeBlank.rawBlock);
+        const liveForm = unicodeBlankLineLive
+          ? "normalized"
+          : unicodeBlankLineRawLive
+            ? "raw"
+            : "missing";
+        const finalForm = finalContainsNormalizedBlankLine
+          ? "normalized"
+          : finalContainsRawBlankLine
+            ? "raw"
+            : "missing";
+        return {
+          ...unicodeBlank,
+          sourceContainsBlankLine: source.source.includes(unicodeBlank.rawBlock),
+          liveContainsNormalizedBlankLine: unicodeBlankLineLive,
+          finalContainsNormalizedBlankLine,
+          liveContainsRawBlankLine: unicodeBlankLineRawLive,
+          finalContainsRawBlankLine,
+          liveContainsExpectedText: unicodeBlankLineExpectedLive,
+          finalContainsExpectedText: finalText.includes(unicodeBlank.expectedFinalText),
+          liveFinalAgree: liveForm === finalForm && liveForm !== "missing",
+        };
+      })()
+    : undefined;
   return {
     lane: params.lane,
     sessionKey,
@@ -1900,6 +2293,9 @@ async function runSingleLane(params: {
       publishedPrefixSeen && publishedPrefixCleared && finalText.includes(source.endMarker),
     continuedLiveAfterPublishedItem,
     minimaxQuotedRollover,
+    xmlQuotedRollover,
+    runtimeContextRollover,
+    unicodeBlankLine,
     markdownCodeMedia,
     timestampSplit: timestampSplit
       ? {
@@ -2128,6 +2524,89 @@ function assertLaneResult(result: LaneResult): void {
       );
     }
   }
+  if (result.lane === "memory-or-tool-markup") {
+    const quoted = result.xmlQuotedRollover;
+    check(quoted !== undefined, `${result.lane}: missing quoted XML rollover state`);
+    if (quoted) {
+      check(
+        quoted.whitespacePrefixChars > quoted.legacyAnchorChars &&
+          quoted.prefixExceededLegacyAnchor &&
+          quoted.oldAnchorEndBeforeJsonOpener,
+        `${result.lane}: pre-payload whitespace prefix did not exceed the legacy eviction anchor before the JSON opener`,
+      );
+      check(
+        quoted.literalClosingTagOffset > quoted.quotedArgumentStringStart &&
+          quoted.leakMarkerOffset > quoted.literalClosingTagOffset,
+        `${result.lane}: quoted closing tag and leak marker were not inside the JSON argument`,
+      );
+      check(
+        quoted.firstRolloverCutInsideQuotedArgument,
+        `${result.lane}: first rollover cut did not land inside the quoted JSON argument`,
+      );
+      check(
+        quoted.rolloverInsideQuotedArgument,
+        `${result.lane}: final rollover cut did not land inside the quoted JSON argument`,
+      );
+      check(!quoted.liveLeaked, `${result.lane}: live delta frames leaked quoted XML syntax`);
+      check(!quoted.terminalLeaked, `${result.lane}: terminal message leaked quoted XML syntax`);
+      check(!quoted.historyLeaked, `${result.lane}: history leaked quoted XML syntax`);
+    }
+  }
+  if (result.lane === "runtime-context") {
+    check(
+      result.requiredVisibleTextPreserved,
+      `${result.lane}: visible continuation after protected context was not preserved`,
+    );
+    const rollover = result.runtimeContextRollover;
+    check(rollover !== undefined, `${result.lane}: missing nested runtime-context rollover state`);
+    if (rollover) {
+      check(
+        rollover.depth === RUNTIME_CONTEXT_NESTED_DEPTH,
+        `${result.lane}: nested protected context depth did not match the fixture`,
+      );
+      check(
+        rollover.firstRolloverCutInsideProtected,
+        `${result.lane}: first rollover cut did not land inside nested protected context`,
+      );
+      check(
+        rollover.finalRolloverCutInsideProtected,
+        `${result.lane}: final rollover cut did not land inside nested protected context`,
+      );
+      check(
+        rollover.postRolloverUpdatesAfterFirstRollover,
+        `${result.lane}: small updates did not arrive after the first rollover`,
+      );
+      check(
+        rollover.postRolloverUpdatesBeforeClose,
+        `${result.lane}: small updates did not arrive while protected context was still open`,
+      );
+      check(
+        rollover.postRolloverUpdatesOwnDeltas,
+        `${result.lane}: small updates were not planned as their own deltas`,
+      );
+      check(
+        rollover.observedPostRolloverDeltaCount === rollover.postRolloverUpdateCount,
+        `${result.lane}: observed small-update delta count did not match the fixture`,
+      );
+      check(
+        rollover.observedPostRolloverDeltaSizes.length === 1 &&
+          rollover.observedPostRolloverDeltaSizes[0] === rollover.postRolloverUpdateChars,
+        `${result.lane}: observed small updates were not four-character deltas`,
+      );
+      check(
+        rollover.liveHiddenWhileProtected,
+        `${result.lane}: live deltas exposed content before protected context closed`,
+      );
+      check(
+        rollover.liveResumedVisibleAfterClose,
+        `${result.lane}: live deltas did not resume visible output after protected context closed`,
+      );
+      check(
+        rollover.finalResumedVisibleAfterClose,
+        `${result.lane}: terminal message did not resume visible output after protected context closed`,
+      );
+    }
+  }
   if (result.lane === "inbound-metadata") {
     const split = result.timestampSplit;
     check(split !== undefined, `${result.lane}: missing timestamp split state`);
@@ -2197,6 +2676,30 @@ function assertLaneResult(result: LaneResult): void {
       check(
         markdown.hardBreakWhitespaceOwnDelta,
         `${result.lane}: hard-break whitespace did not arrive in its own delta`,
+      );
+    }
+    const blankLine = result.unicodeBlankLine;
+    check(blankLine !== undefined, `${result.lane}: missing Unicode blank-line state`);
+    if (blankLine) {
+      check(
+        blankLine.sourceContainsBlankLine,
+        `${result.lane}: fixture did not contain the raw Unicode blank line`,
+      );
+      check(
+        blankLine.liveContainsExpectedText,
+        `${result.lane}: live text did not contain the expected Unicode blank-line text`,
+      );
+      check(
+        blankLine.finalContainsExpectedText,
+        `${result.lane}: final text did not contain the expected Unicode blank-line text`,
+      );
+      check(
+        blankLine.liveFinalAgree,
+        `${result.lane}: live and final text disagreed on the Unicode blank-line form`,
+      );
+      check(
+        blankLine.liveContainsRawBlankLine && blankLine.finalContainsRawBlankLine,
+        `${result.lane}: shipped live and final text did not both keep the raw Unicode blank line`,
       );
     }
   }
@@ -2274,6 +2777,14 @@ async function runProof(params: {
             reconnectHistory,
           });
       const reconnectHistoryForLeak = stripExpectedSpan(JSON.stringify(reconnectHistory ?? null));
+      const xmlQuotedRollover = run.xmlQuotedRollover
+        ? {
+            ...run.xmlQuotedRollover,
+            historyLeaked:
+              run.xmlQuotedRollover.historyLeaked ||
+              forbidden.some((token) => reconnectHistoryForLeak.includes(token)),
+          }
+        : undefined;
       const tts =
         run.lane === "tts-managed-media"
           ? {
@@ -2312,6 +2823,9 @@ async function runProof(params: {
         continuedAfterPublishedItem: run.continuedAfterPublishedItem,
         continuedLiveAfterPublishedItem: run.continuedLiveAfterPublishedItem,
         minimaxQuotedRollover: run.minimaxQuotedRollover,
+        xmlQuotedRollover,
+        runtimeContextRollover: run.runtimeContextRollover,
+        unicodeBlankLine: run.unicodeBlankLine,
         markdownCodeMedia: run.markdownCodeMedia,
         timestampSplit: run.timestampSplit,
         utf16RolloverFlush: run.utf16RolloverFlush,
@@ -2847,6 +3361,175 @@ async function runProjectorWorkload(params: {
   };
 }
 
+type UnicodeBlankLineProjectorFactory = (options?: {
+  managedMediaUrls?: readonly string[];
+  final?: boolean;
+}) => {
+  append: (delta: string) => { text: string };
+  replace: (text: string) => { text: string };
+};
+
+type UnicodeBlankLineMediaStripper = (text: string, managedMediaUrls: readonly string[]) => string;
+
+type UnicodeBlankLineProjectionRun = {
+  live: string;
+  final: string;
+  batch: string;
+  liveEqualsBatch: boolean;
+  liveEqualsFinal: boolean;
+  finalEqualsBatch: boolean;
+  liveContainsNormalizedBlankLine: boolean;
+  finalContainsNormalizedBlankLine: boolean;
+  liveContainsRawBlankLine: boolean;
+  finalContainsRawBlankLine: boolean;
+};
+
+type UnicodeBlankLineCaseResult = {
+  source: string;
+  managedMediaUrls: readonly string[];
+  expectedLiveText: string;
+  expectedFinalText: string;
+  expectedBatchText: string;
+  candidate: UnicodeBlankLineProjectionRun;
+  base?: UnicodeBlankLineProjectionRun;
+  baseMatchesBatch?: boolean;
+  baseDiffersFromCandidate?: boolean;
+  baseKeepsRawBlankLine?: boolean;
+};
+
+async function runUnicodeBlankLineWorkload(params: {
+  candidateRepoDir: string;
+  baseRepoDir?: string;
+}) {
+  const loadProjector = async (repoDir: string) => {
+    const projectorModule = (await import(
+      pathToFileURL(path.join(repoDir, "src", "gateway", "live-chat-projector.ts")).href
+    )) as { createLiveAssistantTextProjection: UnicodeBlankLineProjectorFactory };
+    const displayModule = (await import(
+      pathToFileURL(path.join(repoDir, "src", "gateway", "chat-display-projection.helpers.ts")).href
+    )) as { stripAssistantMediaDirectivesForDisplay: UnicodeBlankLineMediaStripper };
+    return {
+      createProjection: projectorModule.createLiveAssistantTextProjection,
+      stripMedia: displayModule.stripAssistantMediaDirectivesForDisplay,
+    };
+  };
+  type LoadedProjector = Awaited<ReturnType<typeof loadProjector>>;
+  const runProjection = (
+    loaded: LoadedProjector,
+    source: string,
+    managedMediaUrls: readonly string[],
+    normalizedText: string,
+    rawText: string,
+  ): UnicodeBlankLineProjectionRun => {
+    const projection = loaded.createProjection({ managedMediaUrls });
+    let live = "";
+    for (let offset = 0; offset < source.length; offset += 4) {
+      live = projection.append(source.slice(offset, offset + 4)).text;
+    }
+    const final = loaded.createProjection({ managedMediaUrls, final: true }).replace(source).text;
+    const batch = loaded.stripMedia(source, managedMediaUrls);
+    return {
+      live,
+      final,
+      batch,
+      liveEqualsBatch: live === batch,
+      liveEqualsFinal: live === final,
+      finalEqualsBatch: final === batch,
+      liveContainsNormalizedBlankLine: live.includes(normalizedText),
+      finalContainsNormalizedBlankLine: final.includes(normalizedText),
+      liveContainsRawBlankLine: live.includes(rawText),
+      finalContainsRawBlankLine: final.includes(rawText),
+    };
+  };
+  const candidateModules = await loadProjector(params.candidateRepoDir);
+  const baseModules = params.baseRepoDir ? await loadProjector(params.baseRepoDir) : undefined;
+  const runCase = (
+    source: string,
+    managedMediaUrls: readonly string[],
+    expectedLiveText: string,
+    expectedFinalText: string,
+    expectedBatchText: string,
+    normalizedText: string,
+    rawText: string,
+  ): UnicodeBlankLineCaseResult => {
+    const candidate = runProjection(
+      candidateModules,
+      source,
+      managedMediaUrls,
+      normalizedText,
+      rawText,
+    );
+    const base = baseModules
+      ? runProjection(baseModules, source, managedMediaUrls, normalizedText, rawText)
+      : undefined;
+    return {
+      source,
+      managedMediaUrls,
+      expectedLiveText,
+      expectedFinalText,
+      expectedBatchText,
+      candidate,
+      ...(base
+        ? {
+            base,
+            baseMatchesBatch: base.live === base.batch,
+            baseDiffersFromCandidate: base.live !== candidate.live,
+            baseKeepsRawBlankLine: base.live.includes(rawText),
+          }
+        : {}),
+    };
+  };
+  const topLevel = runCase(
+    UNICODE_BLANK_LINE_TOP_SOURCE,
+    [UNICODE_BLANK_LINE_MANAGED_URL],
+    TTS_UNICODE_BLANK_EXPECTED,
+    TTS_UNICODE_BLANK_EXPECTED,
+    TTS_UNICODE_BLANK_EXPECTED,
+    TTS_UNICODE_BLANK_EXPECTED,
+    TTS_UNICODE_BLANK_RAW,
+  );
+  assert(
+    topLevel.candidate.live === TTS_UNICODE_BLANK_EXPECTED &&
+      topLevel.candidate.final === TTS_UNICODE_BLANK_EXPECTED &&
+      topLevel.candidate.batch === TTS_UNICODE_BLANK_EXPECTED &&
+      topLevel.candidate.liveEqualsFinal &&
+      topLevel.candidate.liveEqualsBatch,
+    `direct Unicode blank-line top-level candidate did not match the batch-normalized empty line: ${JSON.stringify(topLevel)}`,
+  );
+  const openCodeSpan = runCase(
+    UNICODE_BLANK_LINE_OPEN_CODE_SOURCE,
+    [UNICODE_BLANK_LINE_MANAGED_URL],
+    UNICODE_BLANK_LINE_OPEN_CODE_SOURCE,
+    UNICODE_BLANK_LINE_OPEN_CODE_SOURCE,
+    UNICODE_BLANK_LINE_OPEN_CODE_SOURCE,
+    UNICODE_BLANK_LINE_OPEN_CODE_NORMALIZED,
+    UNICODE_BLANK_LINE_OPEN_CODE_SOURCE,
+  );
+  assert(
+    openCodeSpan.candidate.live === UNICODE_BLANK_LINE_OPEN_CODE_SOURCE &&
+      openCodeSpan.candidate.final === UNICODE_BLANK_LINE_OPEN_CODE_SOURCE &&
+      openCodeSpan.candidate.batch === UNICODE_BLANK_LINE_OPEN_CODE_SOURCE &&
+      openCodeSpan.candidate.liveEqualsFinal &&
+      openCodeSpan.candidate.liveEqualsBatch,
+    `direct Unicode blank-line open-code-span candidate did not preserve the raw source: ${JSON.stringify(openCodeSpan)}`,
+  );
+  return {
+    workload: {
+      chunkChars: 4,
+      managedMediaUrl: UNICODE_BLANK_LINE_MANAGED_URL,
+      topLevelSource: UNICODE_BLANK_LINE_TOP_SOURCE,
+      topLevelExpected: TTS_UNICODE_BLANK_EXPECTED,
+      openCodeSpanSource: UNICODE_BLANK_LINE_OPEN_CODE_SOURCE,
+      openCodeSpanExpected: UNICODE_BLANK_LINE_OPEN_CODE_SOURCE,
+      baseRepoProvided: Boolean(baseModules),
+    },
+    topLevel,
+    openCodeSpan,
+    baseMatchesBatch: topLevel.baseMatchesBatch,
+    baseDiffers: topLevel.baseDiffersFromCandidate,
+  };
+}
+
 async function runRolloverFlushWorkload(params: { candidateRepoDir: string }) {
   const stateModule = (await import(
     pathToFileURL(path.join(params.candidateRepoDir, "src", "gateway", "server-chat-state.ts")).href
@@ -2918,6 +3601,7 @@ function renderMarkdown(summary: {
   comparisons?: LaneComparison[];
   stalledProjector?: Awaited<ReturnType<typeof runProjectorWorkload>>;
   spacedBlankLines?: Awaited<ReturnType<typeof runProjectorWorkload>>;
+  unicodeBlankLineProjector?: Awaited<ReturnType<typeof runUnicodeBlankLineWorkload>>;
   rolloverFlush?: Awaited<ReturnType<typeof runRolloverFlushWorkload>>;
 }): string {
   const lines = [
@@ -2947,6 +3631,37 @@ function renderMarkdown(summary: {
         lane.deltaFramesChecked === 0
           ? "FAIL"
           : "pass";
+      const ttsBlankLineEvidence =
+        lane.unicodeBlankLine?.sourceContainsBlankLine &&
+        lane.unicodeBlankLine.liveContainsExpectedText &&
+        lane.unicodeBlankLine.finalContainsExpectedText &&
+        lane.unicodeBlankLine.liveFinalAgree &&
+        lane.unicodeBlankLine.liveContainsRawBlankLine &&
+        lane.unicodeBlankLine.finalContainsRawBlankLine;
+      const xmlQuotedEvidence =
+        lane.xmlQuotedRollover?.prefixExceededLegacyAnchor &&
+        lane.xmlQuotedRollover.oldAnchorEndBeforeJsonOpener &&
+        lane.xmlQuotedRollover.firstRolloverCutInsideQuotedArgument &&
+        lane.xmlQuotedRollover.rolloverInsideQuotedArgument &&
+        !lane.xmlQuotedRollover.liveLeaked &&
+        !lane.xmlQuotedRollover.terminalLeaked &&
+        !lane.xmlQuotedRollover.historyLeaked;
+      const runtimeContextEvidence =
+        lane.requiredVisibleTextPreserved &&
+        lane.runtimeContextRollover?.depth === RUNTIME_CONTEXT_NESTED_DEPTH &&
+        lane.runtimeContextRollover.firstRolloverCutInsideProtected &&
+        lane.runtimeContextRollover.finalRolloverCutInsideProtected &&
+        lane.runtimeContextRollover.postRolloverUpdatesAfterFirstRollover &&
+        lane.runtimeContextRollover.postRolloverUpdatesBeforeClose &&
+        lane.runtimeContextRollover.postRolloverUpdatesOwnDeltas &&
+        lane.runtimeContextRollover.observedPostRolloverDeltaCount ===
+          lane.runtimeContextRollover.postRolloverUpdateCount &&
+        lane.runtimeContextRollover.observedPostRolloverDeltaSizes.length === 1 &&
+        lane.runtimeContextRollover.observedPostRolloverDeltaSizes[0] ===
+          lane.runtimeContextRollover.postRolloverUpdateChars &&
+        lane.runtimeContextRollover.liveHiddenWhileProtected &&
+        lane.runtimeContextRollover.liveResumedVisibleAfterClose &&
+        lane.runtimeContextRollover.finalResumedVisibleAfterClose;
       const requiredText =
         lane.lane === "inbound-metadata"
           ? lane.requiredVisibleTextPreserved &&
@@ -2964,29 +3679,38 @@ function renderMarkdown(summary: {
                 lane.minimaxQuotedRollover.rolloverInsideQuotedArgument
                 ? "pass"
                 : "FAIL"
-              : lane.lane === "tts-managed-media"
-                ? lane.markdownCodeMedia?.openStateObserved &&
-                  !lane.markdownCodeMedia.visibleWhileOpen &&
-                  lane.markdownCodeMedia.absentWhileOpen &&
-                  lane.markdownCodeMedia.sameDeltaMediaLines &&
-                  lane.markdownCodeMedia.closedStateObserved &&
-                  lane.markdownCodeMedia.restoredAtClose &&
-                  lane.markdownCodeMedia.preservedInFinal &&
-                  lane.markdownCodeMedia.preservedInLive &&
-                  lane.markdownCodeMedia.hardBreakPreservedInLive &&
-                  lane.markdownCodeMedia.hardBreakPreservedInFinal &&
-                  lane.markdownCodeMedia.hardBreakSplitAtChunkBoundary &&
-                  lane.markdownCodeMedia.hardBreakWhitespaceOwnDelta
+              : lane.lane === "memory-or-tool-markup"
+                ? xmlQuotedEvidence
                   ? "pass"
                   : "FAIL"
-                : lane.lane === "utf16-rollover-flush"
-                  ? lane.requiredVisibleTextPreserved &&
-                    lane.utf16RolloverFlush?.firstFrameWithBHasC &&
-                    !lane.utf16RolloverFlush.firstFrameWithBStartsWithEmoji &&
-                    lane.utf16RolloverFlush.liveEndsWithBC
+                : lane.lane === "runtime-context"
+                  ? runtimeContextEvidence
                     ? "pass"
                     : "FAIL"
-                  : "n/a";
+                  : lane.lane === "tts-managed-media"
+                    ? lane.markdownCodeMedia?.openStateObserved &&
+                      !lane.markdownCodeMedia.visibleWhileOpen &&
+                      lane.markdownCodeMedia.absentWhileOpen &&
+                      lane.markdownCodeMedia.sameDeltaMediaLines &&
+                      lane.markdownCodeMedia.closedStateObserved &&
+                      lane.markdownCodeMedia.restoredAtClose &&
+                      lane.markdownCodeMedia.preservedInFinal &&
+                      lane.markdownCodeMedia.preservedInLive &&
+                      lane.markdownCodeMedia.hardBreakPreservedInLive &&
+                      lane.markdownCodeMedia.hardBreakPreservedInFinal &&
+                      lane.markdownCodeMedia.hardBreakSplitAtChunkBoundary &&
+                      lane.markdownCodeMedia.hardBreakWhitespaceOwnDelta &&
+                      ttsBlankLineEvidence
+                      ? "pass"
+                      : "FAIL"
+                    : lane.lane === "utf16-rollover-flush"
+                      ? lane.requiredVisibleTextPreserved &&
+                        lane.utf16RolloverFlush?.firstFrameWithBHasC &&
+                        !lane.utf16RolloverFlush.firstFrameWithBStartsWithEmoji &&
+                        lane.utf16RolloverFlush.liveEndsWithBC
+                        ? "pass"
+                        : "FAIL"
+                      : "n/a";
       const continued =
         lane.lane === "tts-managed-media" || lane.lane === "settled-context-continuation"
           ? lane.continuedLiveAfterPublishedItem
@@ -3010,10 +3734,11 @@ function renderMarkdown(summary: {
     }
     lines.push(
       "",
-      "Reconstructed leak checks replay every live delta frame in order and check the accumulated client-visible text for private sentinels, filtered syntax, and the live cap. The inbound-metadata lane also requires the ordinary Context answer. The tts-managed-media and settled-context-continuation lanes require the continuation marker in reconstructed live delta frames after the earlier published item clears and before the terminal frame.",
+      "Reconstructed leak checks replay every live delta frame in order and check the accumulated client-visible text for private sentinels, filtered syntax, and the live cap. The inbound-metadata lane also requires the ordinary Context answer. The tts-managed-media and settled-context-continuation lanes require the continuation marker in reconstructed live delta frames after the earlier published item clears and before the terminal frame. The Required text column reports each lane's additional evidence checks described below.",
       "",
-      "The minimax-encoded lane requires the first and final rollover cuts to land inside a quoted JSON argument before a literal `</invoke>`, and requires the literal closing tag plus a post-literal marker to stay out of live, terminal, and history surfaces. The tts-managed-media lane requires the managed media line and an unmanaged media line to complete in one delta while an inline code span is open, the managed line to be absent while the span is open, and both lines to be restored in the live delta that closes the span and preserved as literal Markdown code in both live and final text; leak checks strip only that exact expected code span.",
+      "The minimax-encoded lane requires the first and final rollover cuts to land inside a quoted JSON argument before a literal `</invoke>`, and requires the literal closing tag plus a post-literal marker to stay out of live, terminal, and history surfaces. The tts-managed-media lane requires the managed media line and an unmanaged media line to complete in one delta while an inline code span is open, the managed line to be absent while the span is open, and both lines to be restored in the live delta that closes the span and preserved as literal Markdown code in both live and final text; leak checks strip only that exact expected code span. It also places a Unicode NBSP-only blank line between prose lines after the managed media line and records the exact expected live and final text; on the shipped TTS path the agent runtime strips the top-level managed MEDIA directive before gateway projection, so both live and terminal text keep the raw NBSP line and the lane asserts that agreement. The separate direct Unicode blank-line projector contract below proves batch-normalized `First\\n\\nSecond` for a relative managed media line and raw preservation for an open inline code span.",
       "The inbound-metadata lane places a leading timestamp so its closing bracket ends the first delta and its trailing space starts the next delta; it requires the timestamp to stay hidden, the ordinary answer to remain visible, and the timestamp split to preserve canonical text across live, terminal, history, and reconnect reads.",
+      `The memory-or-tool-markup lane places a ${XML_WHITESPACE_PREFIX_CHARS}-space pre-payload prefix between a recognized \`<invoke name="exec">\` tag and its quoted JSON opener, exceeding the legacy ${MAX_EVICTION_PREFIX_CHARS}-character eviction anchor before the opener; it requires the first and final rollover cuts to land inside the quoted JSON argument before the literal \`</invoke>\` and requires live deltas, the terminal message, and history to leak none of the quoted closing tag, leak marker, or private sentinel. The runtime-context lane opens ${RUNTIME_CONTEXT_NESTED_DEPTH} nested protected runtime-context blocks before the rollover, streams ${RUNTIME_CONTEXT_UPDATE_COUNT} ${RUNTIME_CONTEXT_UPDATE_CHARS}-character updates in their own deltas after the first rollover while those blocks remain open, then closes every block and emits a visible continuation; it requires live deltas to stay hidden behind the visible start marker while protected and to resume the continuation after closing, and requires the terminal message to retain the continuation and end marker.`,
       "",
       "History checks accept either the documented oversized-message placeholder or a visible continuation marker. The under-limit small-history lane requires visible assistant text in both the initial and reconnect reads. The 128 KiB single-message history limit is existing shipped behavior.",
       "",
@@ -3085,6 +3810,29 @@ function renderMarkdown(summary: {
       `| candidate | ${spaced.candidate.wallMs.median.toFixed(2)} | ${spaced.candidate.wallMs.p95.toFixed(2)} | ${spaced.candidate.cpuMs.median.toFixed(2)} | ${spaced.candidate.cpuMs.p95.toFixed(2)} | ${spaced.candidate.outputChars} |`,
       "",
       `A managed MEDIA line followed by 64 prose paragraphs separated by spaced blank lines, streamed in 4-character deltas. Base and candidate outputs matched (${spaced.outputsMatch ? "pass" : "FAIL"}); candidate median CPU was ${spaced.cpuSpeedup.toFixed(1)}x lower than base.`,
+      "",
+    );
+  }
+  if (summary.unicodeBlankLineProjector) {
+    const blank = summary.unicodeBlankLineProjector;
+    lines.push(
+      "## Direct Unicode blank-line projector contract",
+      "",
+      `Workload: ${JSON.stringify(blank.workload)}`,
+      "",
+      `Top-level managed media case: candidate live equals batch-normalized empty line: ${blank.topLevel.candidate.liveEqualsBatch ? "pass" : "FAIL"}; candidate live equals final: ${blank.topLevel.candidate.liveEqualsFinal ? "pass" : "FAIL"}; candidate live: ${JSON.stringify(blank.topLevel.candidate.live)}; candidate final: ${JSON.stringify(blank.topLevel.candidate.final)}; candidate batch: ${JSON.stringify(blank.topLevel.candidate.batch)}.`,
+      "",
+      `Open inline code span case: candidate live equals final equals batch equals raw source: ${blank.openCodeSpan.candidate.liveEqualsBatch && blank.openCodeSpan.candidate.liveEqualsFinal ? "pass" : "FAIL"}; candidate live: ${JSON.stringify(blank.openCodeSpan.candidate.live)}; candidate final: ${JSON.stringify(blank.openCodeSpan.candidate.final)}; candidate batch: ${JSON.stringify(blank.openCodeSpan.candidate.batch)}.`,
+      "",
+      blank.topLevel.base
+        ? `Base top-level live: ${JSON.stringify(blank.topLevel.base.live)}; base matches batch: ${blank.baseMatchesBatch ? "yes" : "no"}; base differs from candidate: ${blank.baseDiffers ? "yes" : "no"}; base kept raw NBSP: ${blank.topLevel.baseKeepsRawBlankLine ? "yes" : "no"}.`
+        : "Base projector was not run because --base-repo-dir was not provided.",
+      ...(blank.openCodeSpan.base
+        ? [
+            "",
+            `Base open-code-span live: ${JSON.stringify(blank.openCodeSpan.base.live)}; base matches batch: ${blank.openCodeSpan.baseMatchesBatch ? "yes" : "no"}; base differs from candidate: ${blank.openCodeSpan.baseDiffersFromCandidate ? "yes" : "no"}; base kept raw source: ${blank.openCodeSpan.baseKeepsRawBlankLine ? "yes" : "no"}.`,
+          ]
+        : []),
       "",
     );
   }
@@ -3300,6 +4048,10 @@ const spacedBlankLines =
         kind: "spaced-blank-lines",
       })
     : undefined;
+const unicodeBlankLineProjector = await runUnicodeBlankLineWorkload({
+  candidateRepoDir: repoDir,
+  baseRepoDir,
+});
 const rolloverFlush = comparisonMode
   ? await runRolloverFlushWorkload({ candidateRepoDir: repoDir })
   : undefined;
@@ -3310,6 +4062,7 @@ const summary = {
   comparisons,
   ...(stalledProjector ? { stalledProjector } : {}),
   ...(spacedBlankLines ? { spacedBlankLines } : {}),
+  unicodeBlankLineProjector,
   ...(rolloverFlush ? { rolloverFlush } : {}),
 };
 await fs.writeFile(
