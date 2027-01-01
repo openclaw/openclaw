@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -17,13 +18,12 @@ afterEach(async () => {
   );
 });
 
-it("round-trips codex-acp request_user_input through real processes without empty answers", async () => {
+async function createCodexProcessRuntime() {
   const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-acpx-elicitation-"));
   temporaryDirectories.push(stateDir);
   const codexAcpPath = createRequire(import.meta.url).resolve("@agentclientprotocol/codex-acp");
-  const appServerPath = path.resolve("extensions/acpx/test/fixtures/codex-app-server.mjs");
-  vi.stubEnv("CODEX_PATH", appServerPath);
-  const runtime = new AcpxRuntime({
+  vi.stubEnv("CODEX_PATH", path.resolve("extensions/acpx/test/fixtures/codex-app-server.mjs"));
+  return new AcpxRuntime({
     cwd: process.cwd(),
     sessionStore: createFileSessionStore({ stateDir }),
     agentRegistry: createAgentRegistry({
@@ -33,6 +33,40 @@ it("round-trips codex-acp request_user_input through real processes without empt
     elicitationModes: ["form", "url"],
     timeoutMs: 5_000,
   });
+}
+
+it("asks each turn's question in that turn's context, not the one that started the process", async () => {
+  const runtime = await createCodexProcessRuntime();
+  const turnOwner = new AsyncLocalStorage<string>();
+  const askedBy: Array<string | undefined> = [];
+  const onElicitation = vi.fn(async () => {
+    askedBy.push(turnOwner.getStore());
+    return { action: "accept" as const, content: { question: "round-trip" } };
+  });
+  const runTurn = (requestId: string) =>
+    Array.fromAsync(
+      runtime.runTurn({ handle, text: "ask", mode: "prompt", requestId, onElicitation }),
+    );
+  const handle = await turnOwner.run("spawning-turn", () =>
+    runtime.ensureSession({
+      sessionKey: "agent:elicitation:acp:later-turn",
+      agent: "codex",
+      mode: "persistent",
+    }),
+  );
+
+  try {
+    await turnOwner.run("spawning-turn", () => runTurn("first-turn"));
+    await turnOwner.run("later-turn", () => runTurn("later-turn"));
+  } finally {
+    await runtime.close({ handle, reason: "test-complete" });
+  }
+
+  expect(askedBy).toEqual(["spawning-turn", "later-turn"]);
+});
+
+it("round-trips codex-acp request_user_input through real processes without empty answers", async () => {
+  const runtime = await createCodexProcessRuntime();
   const handle = await runtime.ensureSession({
     sessionKey: "agent:elicitation:acp:process",
     agent: "codex",

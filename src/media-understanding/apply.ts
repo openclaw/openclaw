@@ -35,6 +35,7 @@ import { buildProviderRegistry, normalizeMediaAttachments, runCapability } from 
 
 export type ApplyMediaUnderstandingResult = {
   extractedFileImages: ExtractedFileImage[];
+  renderMediaBody?: (body: string) => string;
   enableLocalPathSelfServe?: (
     contexts: MsgContext[],
     stagedPaths?: ReadonlyMap<number, string>,
@@ -315,6 +316,7 @@ export async function applyMediaUnderstanding(params: {
       return text ? [{ text, consumesMarkerBudget: true }] : [];
     });
     const contextBlocks = applyAttachmentMarkerBudget([...fileContext.blocks, ...mediaMarkers]);
+    let renderMediaBody: ApplyMediaUnderstandingResult["renderMediaBody"];
     if (outputs.length > 0 || contextBlocks.length > 0) {
       const fileSuffix = contextBlocks.length > 0 ? contextBlocks.join("\n\n").trim() : undefined;
       const enrich = (body?: string, suffix = fileSuffix) => {
@@ -325,6 +327,7 @@ export async function applyMediaUnderstanding(params: {
         const base = typeof formatted === "string" ? formatted.trim() : "";
         return base ? `${base}\n\n${suffix}`.trim() : suffix;
       };
+      renderMediaBody = enrich;
       const agentBody = ctx.agentText ?? ctx.BodyForAgent ?? ctx.Body;
       if (mediaMarkers.length > 0 && ctx.MediaUnderstandingTranscriptText === undefined) {
         ctx.MediaUnderstandingTranscriptText = enrich(
@@ -339,6 +342,7 @@ export async function applyMediaUnderstanding(params: {
 
     return {
       extractedFileImages: fileContext.images,
+      renderMediaBody,
       ...(fileContext.localPathSelfServeUpgrades.length > 0
         ? {
             enableLocalPathSelfServe: (

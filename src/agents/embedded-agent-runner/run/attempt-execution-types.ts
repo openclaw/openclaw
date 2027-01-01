@@ -1,6 +1,7 @@
 import type { ContextEngine } from "../../../context-engine/types.js";
 import type { DiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import type { AgentTool } from "../../runtime/index.js";
+import type { SettingsManager } from "../../sessions/settings-manager.js";
 import type { prepareEmbeddedAttemptBootstrap } from "./attempt-bootstrap-prepare.js";
 import type { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
 import type { createPromptBuildToolPolicy } from "./attempt-prompt-support.js";
@@ -35,6 +36,7 @@ export type EmbeddedAttemptExecutionPhaseInput = {
   prepared: {
     bootstrap: Prepared<typeof prepareEmbeddedAttemptBootstrap>;
     bundleTools: Prepared<typeof prepareEmbeddedAttemptBundleTools>;
+    providerRetry: ReturnType<SettingsManager["getProviderRetrySettings"]>;
     sessionRuntime: Prepared<typeof prepareEmbeddedAttemptSessionRuntime>;
     systemPrompt: Prepared<typeof prepareEmbeddedAttemptSystemPrompt>;
     toolBase: Prepared<typeof prepareEmbeddedAttemptToolBase>;

@@ -735,6 +735,35 @@ describe("prepareCliRunContext", () => {
     ).rejects.toThrow("This agent run is no longer active");
   });
 
+  it.each([false, true])(
+    "decides command start after selecting the actual live transport (plugin=%s)",
+    async (plugin) => {
+      const order: string[] = [];
+      const executeV2: CliBackendExecuteV2 = async function* () {
+        yield { type: "result", result: "done" };
+      };
+      setCliBackendForPrepareTest({
+        liveSession: true,
+        prepareExecution: async () => {
+          order.push("selected");
+          return plugin ? { executeV2 } : undefined;
+        },
+      });
+      const onCommandStart = async () => {
+        await Promise.resolve();
+        order.push("started");
+      };
+      const context = await fixture.prepare({ provider: "claude-cli", onCommandStart });
+      try {
+        expect(context.executionTarget.kind).toBe(plugin ? "plugin" : "process");
+        expect(order).toEqual(plugin ? ["selected"] : ["selected", "started"]);
+        expect(context.params.onCommandStart).toBe(plugin ? onCommandStart : undefined);
+      } finally {
+        await context.preparedBackend.cleanup?.();
+      }
+    },
+  );
+
   it.each([true, false])(
     "selects the prepared plugin transport (executeV2 present: %s)",
     async (withV2) => {
@@ -1456,6 +1485,68 @@ describe("prepareCliRunContext", () => {
     });
   });
 
+  it.each(["agent_turn_prepare", "before_prompt_build"] as const)(
+    "awaits command start before dispatching an eligible %s hook",
+    async (hookName) => {
+      const order: string[] = [];
+      const handler = vi.fn(() => {
+        order.push("hook");
+      });
+      const { runner } = createHookRunnerWithRegistry([
+        { hookName, handler, conversationAccessAllowed: true },
+      ]);
+      mockGetGlobalHookRunner.mockReturnValue(runner);
+      const onCommandStart = vi.fn(async () => {
+        await Promise.resolve();
+        order.push("started");
+      });
+      await fixture.prepare({ runId: `cli-dispatch-${hookName}`, trigger: "user", onCommandStart });
+      expect(order).toEqual(["started", "hook"]);
+      const refused = new Error("command start refused");
+      onCommandStart.mockRejectedValueOnce(refused);
+      await expect(
+        fixture.prepare({ runId: `cli-refused-${hookName}`, trigger: "user", onCommandStart }),
+      ).rejects.toBe(refused);
+      expect(handler).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("awaits command start before dispatching an eligible tool-authorized prompt hook", async () => {
+    const order: string[] = [];
+    const { runner } = createHookRunnerWithRegistry([
+      {
+        hookName: "before_prompt_build",
+        requiresToolAuthority: true,
+        conversationAccessAllowed: true,
+        handler: () => {
+          order.push("hook");
+        },
+      },
+    ]);
+    mockGetGlobalHookRunner.mockReturnValue(runner);
+    const onCommandStart = async () => {
+      await Promise.resolve();
+      order.push("started");
+    };
+    await fixture.prepare({ runId: "cli-ineligible", trigger: "cron", onCommandStart });
+    expect(order).toEqual([]);
+    const runId = "cli-authorized";
+    const admission = prepareSystemAgentRunAdmission({}, runId, "main", "prompt-hook");
+    try {
+      const context = await fixture.prepare({
+        runId,
+        trigger: "cron",
+        onCommandStart,
+        preparedRunAdmission: admission,
+        toolAuthorityFingerprint: "turn-authority",
+      });
+      await context.preparedBackend.cleanup?.();
+      expect(order).toEqual(["started", "hook"]);
+    } finally {
+      admission.close();
+    }
+  });
+
   it("keeps the prompt unread when queued context fails before plugin dispatch", async () => {
     const beforePrompt = vi.fn(async () => {});
     const handler = vi.fn();
@@ -1464,7 +1555,9 @@ describe("prepareCliRunContext", () => {
     using drain = vi
       .spyOn(hostHookState, "drainPluginNextTurnInjectionContext")
       .mockRejectedValueOnce(new Error("session unavailable"));
-    await fixture.prepare({ runId: "cli-drain-failure", beforePrompt });
+    const onCommandStart = vi.fn(async () => {});
+    await fixture.prepare({ runId: "cli-drain-failure", beforePrompt, onCommandStart });
+    expect(onCommandStart).not.toHaveBeenCalled();
     expect(drain).toHaveBeenCalledOnce();
     expect(handler).not.toHaveBeenCalled();
     expect(beforePrompt).not.toHaveBeenCalled();
@@ -3854,6 +3947,66 @@ describe("prepareCliRunContext", () => {
       userTurnTranscriptRecorder: recorder,
     });
     expect(claude.forkImages?.map((image) => image.data)).toEqual([png.toString("base64")]);
+  });
+
+  it("gives a fresh Gemini CLI fork the screenshots from answered parent turns", async () => {
+    const { dir, sessionTarget } = fixture.session;
+    setCliBackendForPrepareTest({
+      id: "google-gemini-cli",
+      pluginId: "google",
+      modelProvider: "google",
+      imageArg: "@",
+      reseedFromRawTranscriptWhenUncompacted: true,
+    });
+    const parent = SessionManager.open(sessionTarget, dir);
+    const png = createSolidPngBuffer(1, 1, { r: 200, g: 40, b: 90 });
+    const saved = await saveMediaBuffer(png, "image/png");
+    const screenshot = {
+      ...makeUserMessage("What is in this screenshot?", 1),
+      __openclaw: {
+        media: [{ kind: "image", url: `media://inbound/${saved.id}` }],
+        mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+      },
+    };
+    await parent.appendMessageAsync(screenshot);
+    const reply = await appendInjectedAssistantMessageToTranscript({
+      ...sessionTarget,
+      message: "A pink square.",
+    });
+    expect(reply.ok).toBe(true);
+    const sessionKey = "agent:main:subagent:gemini-fork";
+    const fork = await forkSessionEntryFromParent({
+      agentId: sessionTarget.agentId,
+      fallbackEntry: { sessionId: "", updatedAt: 2 },
+      storePath: sessionTarget.storePath,
+      parentSessionKey: sessionTarget.sessionKey,
+      sessionKey,
+    });
+    if (fork.status !== "forked") {
+      throw new Error(`Expected a transcript fork, got ${fork.status}`);
+    }
+    const prompt = "Describe the screenshot the user sent earlier.";
+    const child = {
+      provider: "google-gemini-cli",
+      sessionId: fork.fork.sessionId,
+      sessionFile: fork.fork.sessionFile,
+      sessionKey,
+      sessionEntry: fork.sessionEntry,
+      sessionTarget: { ...sessionTarget, sessionId: fork.fork.sessionId, sessionKey },
+      prompt,
+    };
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: prompt, idempotencyKey: "gemini-fork-opening" },
+      target: { ...child.sessionTarget, sessionEntry: fork.sessionEntry },
+    });
+    await recorder.persistApproved();
+
+    const fresh = await fixture.prepare({ ...child, userTurnTranscriptRecorder: recorder });
+    expect(fresh.openClawHistoryPrompt).toContain("[Screenshot 1]");
+    expect(fresh.historyImages?.map((image) => image.data)).toEqual([png.toString("base64")]);
+
+    const resumed = await fixture.prepare({ ...child, cliSessionId: "child-native-session" });
+    expect(resumed.historyImages).toBeUndefined();
   });
 
   it("does not replay the already-admitted current user turn during fresh CLI recovery", async () => {

@@ -16,7 +16,9 @@ export function resolveVideoGenerationSupportedDurations(params: {
   }
   const model = params.model?.trim();
   const modelSpecific =
-    model && caps?.supportedDurationSecondsByModel
+    model &&
+    caps?.supportedDurationSecondsByModel &&
+    Object.hasOwn(caps.supportedDurationSecondsByModel, model)
       ? caps.supportedDurationSecondsByModel[model]
       : undefined;
   const values = modelSpecific ?? caps?.supportedDurationSeconds;

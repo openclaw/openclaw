@@ -8,6 +8,8 @@ use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::Update;
 
 mod builder;
+#[cfg(target_os = "linux")]
+pub(crate) use builder::calendar_release_key;
 
 pub(crate) const NOT_AVAILABLE_EVENT: &str = "updater://not-available";
 pub(crate) const AVAILABLE_EVENT: &str = "updater://available";

@@ -41,7 +41,7 @@ export type GatewayInstanceAgentDispatchOptions = {
 };
 
 export type GatewayApprovalEventPublisher = {
-  /** @deprecated Use publishRequestedAsync; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+  /** @deprecated Use publishRequestedAsync; removal is pending until published plugins have migrated. */
   publishRequested: (kind: ChannelApprovalKind, request: unknown) => number;
   publishRequestedAsync?: (kind: ChannelApprovalKind, request: unknown) => Promise<number>;
   publishResolved: (kind: ChannelApprovalKind, resolved: unknown) => void;

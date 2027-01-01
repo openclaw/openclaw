@@ -1,5 +1,6 @@
 import Combine
 import CoreImage
+import OpenClawKit
 import SwiftUI
 import Testing
 import UIKit
@@ -38,9 +39,49 @@ private struct SourceLine: View {
             .environment(\.openClawForwardedSessionAccess, .init(
                 generation: 1, missing: self.$state.missing, read: self.state.read))
             .environment(\.openClawForwardedSession) { _ in }
-            .environment(\.openClawChatSessionLinkAvailable) { url in
+            .environment(\.openClawChatSessionLinkAvailable, .init(unavailable: self.state.missing) { url in
                 OpenClawChatSessionLink.parse(url, context: nil).map { !self.state.missing.contains($0) }
-            }
+            })
+    }
+}
+
+@MainActor
+@Observable
+private final class RedrawState {
+    var pass = 0
+    @ObservationIgnored var hostRuns = 0
+    @ObservationIgnored var messageRuns = 0
+}
+
+private struct RedrawMessage: View {
+    @Environment(\.openURL) private var openURL
+    @Environment(\.openClawChatPluginTile) private var pluginTile
+    @Environment(\.openClawChatPullRequestLink) private var pullRequestLink
+    @Environment(\.openClawChatSessionLinkAvailable) private var isAvailable
+    let state: RedrawState
+
+    var body: some View {
+        self.state.messageRuns += 1
+        return Color.clear
+    }
+}
+
+private struct RedrawHost: View {
+    @State private var links = TranscriptLinkOpener()
+    @State private var session: OpenClawChatSessionLink?
+    let state: RedrawState
+    let app: NodeAppModel
+    let viewModel: OpenClawChatViewModel
+
+    var body: some View {
+        self.state.hostRuns += 1
+        let pass = self.state.pass
+        return RedrawMessage(state: self.state)
+            .modifier(ChatPullRequestLinkSheet(viewModel: self.viewModel))
+            .environment(\.openClawChatPluginTile, OpenClawChatPluginTile { id, _ in AnyView(Text(verbatim: id)) })
+            .environment(\.openClawChatSessionLinkAvailable, .init(unavailable: []) { _ in pass > 0 })
+            .environment(\.openURL, self.links.action(
+                app: self.app, session: self.$session, automation: .init(get: { nil }, set: { _ in _ = pass })))
     }
 }
 
@@ -73,6 +114,8 @@ struct ChatTranscriptTypographyTests {
             let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))
             let expected = UIFontMetrics(forTextStyle: .body).scaledFont(for: base, compatibleWith: traits).pointSize
             let actual = font.resolve(in: environment.fontResolutionContext).pointSize
+            let work = OpenClawChatTypography.transcriptWork.resolve(in: environment.fontResolutionContext)
+            #expect(work.pointSize == actual)
             #expect(actual == expected)
             #expect(actual >= 11)
         }
@@ -120,7 +163,8 @@ struct ChatTranscriptTypographyTests {
                 environment.dynamicTypeSize = size
                 let resolution = environment.fontResolutionContext
                 #expect(normal.font?.resolve(in: resolution).pointSize == code.resolve(in: resolution).pointSize)
-                #expect(strong.font?.resolve(in: resolution).pointSize == emphasizedCode.resolve(in: resolution).pointSize)
+                #expect(strong.font?.resolve(in: resolution).pointSize == emphasizedCode.resolve(in: resolution)
+                    .pointSize)
             }
         }
     }
@@ -193,9 +237,9 @@ struct ChatTranscriptTypographyTests {
                 let pixels = try self.pixels(view
                     .frame(width: 320)
                     .chatMarkdownFileLinks()
-                    .environment(\.openClawChatSessionLinkAvailable) { url in
+                    .environment(\.openClawChatSessionLinkAvailable, .init(unavailable: []) { url in
                         OpenClawChatSessionLink.parse(url, context: nil).map { _ in true }
-                    }
+                    })
                     .environment(\.openClawChatUserAccent, accent)
                     .environment(\.colorScheme, scheme))
                 #expect(self.count(link, in: pixels) > 60, "\(sample) for \(role) in \(scheme)")
@@ -255,11 +299,34 @@ struct ChatTranscriptTypographyTests {
         for isMissing in [false, true] {
             let pixels = try self.pixels(content()
                 .frame(width: 320)
-                .environment(\.openClawChatSessionLinkAvailable) { _ in !isMissing }
+                .environment(\.openClawChatSessionLinkAvailable, .init(unavailable: []) { _ in !isMissing })
                 .environment(\.colorScheme, .light))
             let linked = self.count(ink, in: pixels)
             #expect(isMissing ? linked == 0 : linked > 60, comment)
         }
+    }
+
+    @Test func `messages do not redraw when only the chat around them does`() async throws {
+        let state = RedrawState()
+        let window = try self.window(RedrawHost(
+            state: state,
+            app: NodeAppModel(),
+            viewModel: OpenClawChatViewModel(
+                sessionKey: "main",
+                transport: IOSGatewayChatTransport(gateway: GatewayNodeSession()))))
+        defer { self.close(window) }
+        try await Task.sleep(for: .milliseconds(300))
+        state.pass += 1
+        try await Task.sleep(for: .milliseconds(100))
+        let first = state.messageRuns
+        #expect(first > 0)
+        let hostRuns = state.hostRuns
+        for _ in 0..<5 {
+            state.pass += 1
+            try await Task.sleep(for: .milliseconds(60))
+        }
+        #expect(state.hostRuns >= hostRuns + 5)
+        #expect(state.messageRuns == first)
     }
 
     @Test func `the source line follows its chat without flickering`() async throws {
@@ -315,7 +382,8 @@ struct ChatTranscriptTypographyTests {
         let visit = ChatSideChatVisit(key: "agent:main:main", appModel: app, incognito: false)
         let blue = Color(.sRGB, red: 91 / 255, green: 156 / 255, blue: 246 / 255)
         let window = try self.window(ChatSideChatSheet(
-            visit: visit, assistantName: "Molty", userAccent: blue, options: [])
+            visit: visit, assistantName: "Molty", userAccent: blue, options: [],
+            dictationControl: nil, voiceNoteControl: nil, onClose: {})
             .environment(app))
         defer { self.close(window) }
         for _ in 0..<50 where visit.model.messages.isEmpty {
@@ -393,6 +461,26 @@ struct ChatTranscriptTypographyTests {
             #expect(try #require(link.font).resolve(in: context) == base.weight(.regular).resolve(in: context))
             #expect(link.inlinePresentationIntent?.contains(.stronglyEmphasized) != true)
         }
+    }
+
+    @Test func `link color is searched once per mode until the accent changes`() {
+        var links = OpenClawChatTheme.MessageLinks()
+        var searches = 0
+        func link(_ scheme: ColorScheme, _ accent: Color?, finds result: Color) -> Color {
+            links.link(in: scheme, accent: accent) {
+                searches += 1
+                return result
+            }
+        }
+
+        #expect(link(.light, .blue, finds: .red) == .red)
+        #expect(link(.dark, .blue, finds: .green) == .green)
+        #expect(link(.light, .blue, finds: .black) == .red)
+        #expect(link(.dark, .blue, finds: .black) == .green)
+        #expect(searches == 2)
+        #expect(link(.light, nil, finds: .orange) == .orange)
+        #expect(link(.dark, .blue, finds: .black) == .green)
+        #expect(searches == 3)
     }
 
     @Test func `link color stays readable for every accent`() {

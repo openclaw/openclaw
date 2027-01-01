@@ -321,6 +321,7 @@ export function buildEmbeddedRunPayloads(params: {
                 providerFailure: {
                   reason: failureFacts?.reason ?? null,
                   rawError: rawErrorMessage,
+                  code: assistantForPayload.errorCode,
                   ...(typeof assistantForPayload.retryAfterMs === "number" &&
                   Number.isFinite(assistantForPayload.retryAfterMs) &&
                   assistantForPayload.retryAfterMs > 0
@@ -502,6 +503,8 @@ export function buildEmbeddedRunPayloads(params: {
     textStart = segment.textEnd;
   }
   appendSegmentAnswer({ ...params, assistantTexts: params.assistantTexts.slice(textStart) });
+  hasIntentionalSilentFinal ||=
+    !hasUserFacingReply && params.preparedTerminalReply?.terminalReply.disposition === "silent";
   replyItems.push(...sourceReplyStateFor([...pendingAuthoredReplies]).replyItems);
   const respectIntentionalSilence =
     hasIntentionalSilentFinal &&

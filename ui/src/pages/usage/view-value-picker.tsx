@@ -35,7 +35,7 @@ export type UsageValuePickerConfig = {
   multiple: boolean;
   searchLabel: () => string;
   onToggle: (value: string) => void;
-  onClear: () => void;
+  onClear?: () => void;
   onSelectAll?: (values: string[]) => void;
   controls?: MenuControls;
 };
@@ -125,7 +125,7 @@ export function createUsageValuePicker(config: UsageValuePickerConfig, closeMenu
           onKeyUp={clearCompositionEnd}
         />
         <Show
-          when={selectedCount() > 0}
+          when={selectedCount() > 0 && config.onClear}
           fallback={
             <Show when={config.onSelectAll && rows().all.length > 0}>
               <button
@@ -145,7 +145,7 @@ export function createUsageValuePicker(config: UsageValuePickerConfig, closeMenu
             type="button"
             class="usage-value-picker__action"
             data-form-control=""
-            onClick={() => config.onClear()}
+            onClick={() => config.onClear?.()}
           >
             {t("usage.filters.clear")}
           </button>

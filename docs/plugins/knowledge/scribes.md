@@ -300,8 +300,15 @@ The schedule checks for missed work. Existing jobs keep their instructions and
 schedule until you choose **Keep caught up**. Review the replacement first.
 
 Each batch bills your model without a daily cap. The scribe estimates remaining
-work from recent runs. **Disable** pauses learning. Provider limits or three
-unsuccessful batches pause it automatically. Check the reason before **Enable**.
+work from recent runs. The built-in runner can retry a rejected rate-limited
+request with a timing hint within the current run. Existing retry settings apply.
+Learning still pauses on thrown provider-limit errors, limits returned by
+plugin-harness transports, limits without a timing hint, and limits that outlast
+the retries. Existing long-window checks remain in effect. The run timeout includes
+retry waits. If it expires first, the batch fails as a timeout and follows normal
+failure backoff instead of pausing immediately for a provider limit. Other failures
+can pause learning after three unsuccessful batches. Use **Disable** to pause it.
+Check the reason before **Enable**.
 
 <a id="example-prompt" />
 
@@ -376,13 +383,13 @@ Each run ends its reply with a status line, such as
 
 Per-run targets:
 
-| Scribe                  | Scheduled run                                                 | One-time run          |
-| ----------------------- | ------------------------------------------------------------- | --------------------- |
-| Learn from chat history | The beginning with inventory support: up to 8 chats per batch | Every pending chat    |
-| Learn from Granola      | 4 meetings                                                    | Every pending meeting |
-| Learn from Mail         | 10 threads, oldest change first; triages at most 80           | Every listed thread   |
-| Learn from Notion       | 8 pages, oldest edit first; fetches at most 40                | Every listed page     |
-| Learn from Slack        | 6 channels with new messages, oldest checkpoint first         | Every channel         |
+| Scribe                  | Scheduled run                                         | One-time run          |
+| ----------------------- | ----------------------------------------------------- | --------------------- |
+| Learn from chat history | Up to 8 chats per batch                               | Every pending chat    |
+| Learn from Granola      | 4 meetings                                            | Every pending meeting |
+| Learn from Mail         | 10 threads, oldest change first; triages at most 80   | Every listed thread   |
+| Learn from Notion       | 8 pages, oldest edit first; fetches at most 40        | Every listed page     |
+| Learn from Slack        | 6 channels with new messages, oldest checkpoint first | Every channel         |
 
 A Granola run reports `needs attention` when it left meetings pending and ingested
 none. A meeting stays pending while it is being recorded or its transcript is not

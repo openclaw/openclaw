@@ -8,6 +8,7 @@ import type {
   SessionEntryReadWorkerInput,
 } from "../config/sessions/session-entry-read.types.js";
 import type { SessionEntryWritePostimages } from "../config/sessions/session-entry-write-postimage.js";
+import type { TranscriptInitialization } from "../config/sessions/session-transcript-initialization.types.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { deferSqliteWorkerCommitReceipt } from "../infra/sqlite-worker-operation-admission.js";
 import type { createAgentDatabaseMaintenanceOwner } from "./openclaw-agent-execution-maintenance.js";
@@ -16,7 +17,6 @@ import {
   initializeReplacementTranscript,
   loadAgentTranscriptOperations,
   loadAgentTranscriptReadOperations,
-  type TranscriptInitialization,
 } from "./openclaw-agent-execution-transcript.worker.js";
 import { loadUsageCacheOperations } from "./openclaw-agent-execution-usage.worker.js";
 import { loadAgentVoiceSessionOperations } from "./openclaw-agent-execution-voice-operations.js";
@@ -106,7 +106,7 @@ async function loadAgentReplacementOperations() {
           result,
           current,
           {
-            captureFullFacts: true,
+            captureFullFacts: !input.fieldPatch,
             postimages,
           },
         );
@@ -191,6 +191,7 @@ async function loadAgentTurnOperations() {
   return {
     "session.turn.prepare": turn.prepareSessionTurn,
     "session.turn.commit": turn.commitSessionTurn,
+    "session.turn.commitGroup": turn.commitSessionTurnGroup,
   } satisfies Handlers;
 }
 
@@ -605,6 +606,7 @@ export function createAgentWorkerOperationLoaders(
     "session.entry.patch.commit": loadAgentEntryPatchOperations,
     "session.turn.prepare": loadAgentTurnOperations,
     "session.turn.commit": loadAgentTurnOperations,
+    "session.turn.commitGroup": loadAgentTurnOperations,
     "session.lifecycle.reset": async () => ({
       "session.lifecycle.reset": (await import("../config/sessions/session-reset.worker.js"))
         .commitSessionReset,
