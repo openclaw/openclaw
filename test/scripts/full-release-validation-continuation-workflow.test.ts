@@ -77,6 +77,7 @@ it("binds both release callers to the admitted GitHub-hosted watcher", () => {
     const stable = ["release/2026.12.24", "stable", "2026.12.24", "b"] as const;
     const stable25 = ["release/2026.12.25", "stable", "2026.12.25", "b"] as const;
     const stable26 = ["release/2026.12.26", "stable", "2026.12.26", "b"] as const;
+    const stable27 = ["release/2026.12.27", "stable", "2026.12.27", "b"] as const;
     for (const [ref, profile, version, sha, hosted, overrides = {}] of [
       ["release/2026.12.24", "beta", "2026.12.24-beta.2", "a", true],
       ["refs/heads/release/2026.12.24", "beta", "2026.12.24-beta.2", "a", true],
@@ -114,7 +115,12 @@ it("binds both release callers to the admitted GitHub-hosted watcher", () => {
       ["release/2026.12.26", "beta", "2026.12.24-beta.3", "a", false],
       ["release/2026.12.26", "beta", "2026.12.26", "a", false],
       ["release/2026.12.26", "stable", "2026.12.26-beta.1", "b", false],
-      ["release/2026.12.27", "stable", "2026.12.27", "b", false],
+      ["release/2026.12.26", "stable", "2026.12.27", "b", false],
+      ["release/2026.12.27", "stable", "2026.12.26", "b", false],
+      ["release/2026.12.27", "beta", "2026.12.27", "b", false],
+      ["release/2026.12.27", "full", "2026.12.27", "b", false],
+      ["release/2026.12.27", "stable", "2026.12.27-beta.1", "b", false],
+      ["release/2026.12.28", "stable", "2026.12.28", "b", false],
       [...stable26, true],
       ["refs/heads/release/2026.12.26", "stable", "2026.12.26", "a", true, { expected: "a" }],
       [...stable26, false, { expected: "" }],
@@ -126,6 +132,17 @@ it("binds both release callers to the admitted GitHub-hosted watcher", () => {
       [...stable26, false, { outcome: "failure" }],
       [...stable26, false, { trustedSha: "c" }],
       [...stable26, false, { trustedRef: `${temporaryRef}0` }],
+      [...stable27, true],
+      ["refs/heads/release/2026.12.27", "stable", "2026.12.27", "a", true, { expected: "a" }],
+      [...stable27, false, { expected: "" }],
+      [...stable27, false, { repository: "other/openclaw" }],
+      [...stable27, false, { event: "push" }],
+      [...stable27, false, { workflowRef: "refs/heads/main", trustedRef: "refs/heads/main" }],
+      [...stable27, false, { expected: "c" }],
+      [...stable27, false, { admission: "" }],
+      [...stable27, false, { outcome: "failure" }],
+      [...stable27, false, { trustedSha: "c" }],
+      [...stable27, false, { trustedRef: `${temporaryRef}0` }],
       [...stable, false, { repository: "other/openclaw" }],
       [...stable, false, { event: "push" }],
       [...stable, false, { workflowRef: "refs/heads/main", trustedRef: "refs/heads/main" }],
