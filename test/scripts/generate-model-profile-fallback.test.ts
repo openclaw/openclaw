@@ -1,11 +1,14 @@
 import { readFileSync } from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { parseAgentProfileV2Yaml } from "agentprofiles";
+import { transform } from "esbuild";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   generateModelProfileModules,
   type ProfileSource,
 } from "../../scripts/generate-model-profile-base.mjs";
+import type { ProviderModelProfilePolicy } from "../../src/agents/model-profile.types.js";
+import { loadBundledPluginFacade } from "../../src/test-utils/bundled-plugin-public-surface.js";
 
 const files = vi.hoisted(() => new Map<string, string>());
 vi.mock("node:fs", async (importOriginal) => {
@@ -305,6 +308,253 @@ it("checks transport-only effort without installing a host binding", async () =>
   put(thinkingSource, leaf("synthetic-thinking", thinkingClass, { reasoning: { level: "max" } }));
   await expect(generateModelProfileModules([source])).rejects.toThrow(
     "Unsupported default thinking level",
+  );
+});
+
+const familySource = "extensions/synthetic/model-profiles/family.yml";
+const routeSource = "extensions/synthetic/model-profiles/route.yml";
+const layeredContext = {
+  providerId: "openai",
+  runtime: "embedded",
+  task: "chat",
+  canonicalModelId: "layered-model",
+  wireModelId: "wire/layered-model",
+} as const;
+
+function putLayeredInventory() {
+  files.clear();
+  put(manifestSource, { ...manifest, providers: ["openai"] });
+  const family = {
+    ...resource("synthetic-family"),
+    extends: "openclaw/base",
+    appliesTo: { providers: ["openai"], runtimes: ["embedded"], tasks: ["chat"] },
+    spec: { common: common({ tools: { parallelCalls: false } }) },
+  };
+  put(familySource, family);
+  const route = {
+    ...resource("synthetic-route"),
+    extends: "openclaw/synthetic-family",
+    spec: { common: common({ cache: { retention: "short" }, generation: { verbosity: "low" } }) },
+  };
+  put(routeSource, route);
+  put(thinkingSource, {
+    ...resource("synthetic-model"),
+    extends: "openclaw/synthetic-route",
+    appliesTo: { modelIds: [{ exact: layeredContext.wireModelId }] },
+    spec: { common: common({ cache: { retention: "long" } }) },
+  });
+  const recipe = [
+    ["FAMILY", familySource],
+    ["ROUTE", routeSource],
+    [
+      "MODEL",
+      thinkingSource,
+      {
+        selector: { canonicalModelId: layeredContext.canonicalModelId },
+        route: { provider: "openai", wireModelId: layeredContext.wireModelId },
+      },
+    ],
+  ] as const satisfies readonly ProfileSource[];
+  return { family, route, recipe };
+}
+
+async function compileGeneratedModule(source: string) {
+  const { code } = await transform(source, { loader: "ts", format: "esm" });
+  return "data:text/javascript;base64," + Buffer.from(code).toString("base64");
+}
+
+it("loads generated ancestor resources into the actual host resolver", async () => {
+  const { recipe } = putLayeredInventory();
+  const outputs = await generateModelProfileModules(recipe, { compileHostRegistry: true });
+  const compiledInventory = await compileGeneratedModule(
+    expectDefined(
+      outputs.get("src/agents/model-profiles/plugin-bindings.generated.ts"),
+      "bindings",
+    ),
+  );
+  const compiledPublicIds = await compileGeneratedModule(
+    expectDefined(outputs.get("src/agents/model-profiles/public-ids.generated.ts"), "profile IDs"),
+  );
+  vi.resetModules();
+  vi.doMock(
+    "../../src/agents/model-profiles/plugin-bindings.generated.js",
+    async (importOriginal) => ({
+      ...(await importOriginal<
+        typeof import("../../src/agents/model-profiles/plugin-bindings.generated.js")
+      >()),
+      ...(await import(/* @vite-ignore */ compiledInventory)),
+    }),
+  );
+  vi.doMock("../../src/agents/model-profiles/public-ids.generated.js", async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("../../src/agents/model-profiles/public-ids.generated.js")
+    >()),
+    ...(await import(/* @vite-ignore */ compiledPublicIds)),
+  }));
+  try {
+    const { resolveBuiltInModelProfile } =
+      await import("../../src/agents/model-profiles/built-in.js");
+    const { createModelProfileCacheResolver } =
+      await import("../../src/agents/model-profile-selection.js");
+    const { buildModelProfileReport } =
+      await import("../../src/agents/system-prompt-profile-report.js");
+    const { resolveExtraParams } =
+      await import("../../src/agents/embedded-agent-runner/extra-params.js");
+    const policy = await loadBundledPluginFacade<ProviderModelProfilePolicy>({
+      pluginId: "openai",
+      artifactBasename: "provider-policy-api",
+    });
+    const selected = resolveBuiltInModelProfile(layeredContext, undefined, policy);
+    const report = buildModelProfileReport(selected);
+    expect(selected.resolved.selection.source).toBe("model");
+    expect(report.ancestry.map(({ profileId }) => profileId)).toEqual([
+      "openclaw/base",
+      "openclaw/synthetic-family",
+      "openclaw/synthetic-route",
+      "openclaw/synthetic-model",
+    ]);
+    expect(selected.resolved.common?.behavior?.chat?.defaults).toEqual({
+      cache: { retention: "long" },
+      generation: { verbosity: "low" },
+      tools: { parallelCalls: false },
+    });
+    expect(report.origins).toEqual(
+      expect.arrayContaining([
+        {
+          field: "/behavior/chat/defaults/tools/parallelCalls",
+          profileId: "openclaw/synthetic-family",
+          kind: "profile",
+          inherited: true,
+        },
+        {
+          field: "/behavior/chat/defaults/cache/retention",
+          profileId: "openclaw/synthetic-model",
+          kind: "profile",
+          inherited: false,
+        },
+      ]),
+    );
+    expect(
+      resolveExtraParams({
+        cfg: undefined,
+        provider: "openai",
+        modelId: layeredContext.canonicalModelId,
+        modelProfile: selected,
+        profilePolicy: policy,
+      }),
+    ).toEqual({ parallel_tool_calls: false, text_verbosity: "low" });
+    for (const mismatch of [
+      { providerId: "other" },
+      { runtime: "muse" },
+      { canonicalModelId: "unlisted-model" },
+      { wireModelId: layeredContext.canonicalModelId },
+    ]) {
+      expect(
+        resolveBuiltInModelProfile({ ...layeredContext, ...mismatch }).resolved.profileId,
+      ).toBe("openclaw/base");
+    }
+    const requestRoute = {
+      provider: layeredContext.providerId,
+      modelId: layeredContext.canonicalModelId,
+      model: {
+        provider: layeredContext.providerId,
+        id: layeredContext.wireModelId,
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+      },
+    } as const;
+    const cache = createModelProfileCacheResolver(requestRoute, () => selected);
+    expect(cache(requestRoute)).toMatchObject({ retention: "long" });
+    expect(
+      cache({
+        ...requestRoute,
+        model: { ...requestRoute.model, id: layeredContext.canonicalModelId },
+      }),
+    ).toBeUndefined();
+  } finally {
+    vi.doUnmock("../../src/agents/model-profiles/plugin-bindings.generated.js");
+    vi.doUnmock("../../src/agents/model-profiles/public-ids.generated.js");
+    vi.resetModules();
+  }
+});
+
+it("rejects orphan ancestors and parents outside the host inventory", async () => {
+  const { recipe } = putLayeredInventory();
+  await expect(
+    generateModelProfileModules(recipe.slice(0, 2), { compileHostRegistry: true }),
+  ).rejects.toThrow("Unbound model profile must be an ancestor of a registered profile");
+  const preSelection = [
+    "FAMILY",
+    familySource,
+    { provider: "openai", classId: cacheClass, fallback: "cacheRetention", pluginOnly: true },
+  ] as const satisfies ProfileSource;
+  await expect(
+    generateModelProfileModules([preSelection, recipe[1], recipe[2]], {
+      compileHostRegistry: true,
+    }),
+  ).rejects.toThrow("extends a resource unavailable to the host: openclaw/synthetic-family");
+});
+
+it("rejects an exact-route witness attached to a class selector in a JS recipe", async () => {
+  const { recipe } = putLayeredInventory();
+  const malformed = [
+    recipe[2][0],
+    recipe[2][1],
+    { ...recipe[2][2], selector: { classId: cacheClass } },
+  ];
+  await expect(
+    Reflect.apply(generateModelProfileModules, undefined, [
+      [recipe[0], recipe[1], malformed],
+      { compileHostRegistry: true },
+    ]),
+  ).rejects.toThrow("Class profile selectors cannot declare an exact model route");
+});
+
+it("keeps existing prompt profiles out of nonprompt layered ancestry", async () => {
+  const { family, recipe } = putLayeredInventory();
+  put(familySource, { ...family, extends: "openclaw/gpt-5" });
+  await expect(
+    generateModelProfileModules([["GPT5", "src/agents/model-profiles/gpt-5.yml"], ...recipe], {
+      compileHostRegistry: true,
+    }),
+  ).rejects.toThrow(
+    "Layered chat profiles cannot inherit or declare prompts: openclaw/synthetic-family",
+  );
+});
+
+it("rejects layered request defaults when their author has no consumer", async () => {
+  const { family, route, recipe } = putLayeredInventory();
+  put(routeSource, {
+    ...route,
+    spec: { common: common({ generation: { maxOutputTokens: 256 } }) },
+  });
+  await expect(generateModelProfileModules(recipe, { compileHostRegistry: true })).rejects.toThrow(
+    "Unsupported layered chat behavior: openclaw/synthetic-route",
+  );
+
+  put(routeSource, { ...route, appliesTo: { providers: ["openai"], runtimes: ["embedded"] } });
+  put(familySource, { ...family, appliesTo: { tasks: ["chat"] } });
+  await expect(generateModelProfileModules(recipe, { compileHostRegistry: true })).rejects.toThrow(
+    "Layered cache and request defaults require embedded OpenAI chat: openclaw/synthetic-family",
+  );
+});
+
+it("rejects inherited reasoning defaults on a new layered route", async () => {
+  const { family, recipe } = putLayeredInventory();
+  const reasoningSource = "extensions/synthetic/model-profiles/prior-reasoning.yml";
+  put(reasoningSource, {
+    ...resource("prior-reasoning"),
+    extends: "openclaw/base",
+    spec: { common: common({ reasoning: { level: "medium" } }) },
+  });
+  put(familySource, { ...family, extends: "openclaw/prior-reasoning" });
+  await expect(
+    generateModelProfileModules(
+      [["PRIOR_REASONING", reasoningSource, { selector: { classId: thinkingClass } }], ...recipe],
+      { compileHostRegistry: true },
+    ),
+  ).rejects.toThrow(
+    "Layered chat profiles cannot inherit or declare reasoning defaults: openclaw/synthetic-family",
   );
 });
 

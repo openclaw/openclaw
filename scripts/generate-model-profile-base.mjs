@@ -1439,6 +1439,9 @@ function validatedSelectorOnlyBinding(binding, source, profileId, prepared) {
     if (typeof classId !== "string" || !classId || classId.trim() !== classId) {
       throw new Error(`Invalid plugin profile binding: ${source}`);
     }
+    if ("route" in binding) {
+      throw new Error(`Class profile selectors cannot declare an exact model route: ${source}`);
+    }
     return { classId };
   }
   if (!("canonicalModelId" in selector)) {
@@ -1510,8 +1513,67 @@ function runtimeProfile(profile) {
   return { ...profile, metadata };
 }
 
-/** @param {readonly ProfileSource[]} sources */
-export async function generateModelProfileModules(sources = profileSources) {
+/** @param {import("agentprofiles").AgentProfileV2Resource} profile */
+function resourceId(profile) {
+  return `${profile.metadata.namespace}/${profile.metadata.name}`;
+}
+
+/** @param {object | undefined} value @param {readonly string[]} keys */
+function hasOnlyKeys(value, keys) {
+  return Object.keys(value ?? {}).every((key) => keys.includes(key));
+}
+
+/** @param {readonly import("agentprofiles").AgentProfileV2Resource[]} chain */
+function checkLayeredHostChatSource(chain) {
+  const profile = chain[chain.length - 1];
+  if (chain.some(({ spec }) => spec.common?.behavior?.chat?.prompt !== undefined)) {
+    throw new Error(
+      `Layered chat profiles cannot inherit or declare prompts: ${resourceId(profile)}`,
+    );
+  }
+  if (chain.some(({ spec }) => spec.common?.behavior?.chat?.defaults?.reasoning !== undefined)) {
+    throw new Error(
+      `Layered chat profiles cannot inherit or declare reasoning defaults: ${resourceId(profile)}`,
+    );
+  }
+  const { spec } = profile;
+  const behavior = spec.common?.behavior;
+  const defaults = behavior?.chat?.defaults;
+  if (
+    profile.requiredOwners?.length ||
+    !isDeepStrictEqual(effectiveProfileScope(chain, "tasks"), ["chat"]) ||
+    (defaults?.cache?.retention === undefined &&
+      defaults?.generation?.verbosity === undefined &&
+      defaults?.tools?.parallelCalls === undefined) ||
+    !hasOnlyKeys(spec, ["common"]) ||
+    !hasOnlyKeys(spec.common, ["behavior"]) ||
+    !hasOnlyKeys(behavior, ["chat"]) ||
+    !hasOnlyKeys(behavior?.chat, ["defaults"]) ||
+    !hasOnlyKeys(defaults, ["cache", "generation", "tools"]) ||
+    !hasOnlyKeys(defaults?.cache, ["retention"]) ||
+    !hasOnlyKeys(defaults?.generation, ["verbosity"]) ||
+    !hasOnlyKeys(defaults?.tools, ["parallelCalls"])
+  ) {
+    throw new Error(`Unsupported layered chat behavior: ${resourceId(profile)}`);
+  }
+  if (
+    !isDeepStrictEqual(effectiveProfileScope(chain, "providers"), ["openai"]) ||
+    !isDeepStrictEqual(effectiveProfileScope(chain, "runtimes"), ["embedded"])
+  ) {
+    throw new Error(
+      `Layered cache and request defaults require embedded OpenAI chat: ${resourceId(profile)}`,
+    );
+  }
+}
+
+/**
+ * @param {readonly ProfileSource[]} sources
+ * @param {{ compileHostRegistry?: boolean }} options
+ */
+export async function generateModelProfileModules(
+  sources = profileSources,
+  { compileHostRegistry = sources === profileSources } = {},
+) {
   /** @type {Map<string, string>} */
   const outputs = new Map();
   const baseTarget = `${profileDir}/base.generated.ts`;
@@ -1530,10 +1592,57 @@ export async function generateModelProfileModules(sources = profileSources) {
     profiles: [base, ...entries.map((entry) => entry.profile)],
     bindings: [],
   });
-  if (sources === profileSources) {
+  const selectorOnlyBindings = new Map(
+    entries.flatMap(({ binding, profile, source }) => {
+      if (!binding || !("selector" in binding)) {
+        return [];
+      }
+      const id = resourceId(profile);
+      return [
+        /** @type {const} */ ([id, validatedSelectorOnlyBinding(binding, source, id, prepared)]),
+      ];
+    }),
+  );
+  if (compileHostRegistry) {
     if (base.extends || base.spec.common?.behavior || base.requiredOwners?.length) {
       throw new Error("Unsupported built-in chat behavior or ancestry: openclaw/base");
     }
+    const baseId = resourceId(base);
+    const hostEntries = entries.filter(
+      ({ association }) =>
+        !association ||
+        (!("task" in association) && !("pluginOnly" in association && association.pluginOnly)),
+    );
+    const ids = new Set([baseId, ...hostEntries.map(({ profile }) => resourceId(profile))]);
+    const unboundIds = new Set(
+      hostEntries
+        .filter(
+          ({ binding, exportStem }) => !binding && exportStem !== "GPT5" && exportStem !== "SMALL",
+        )
+        .map(({ profile }) => resourceId(profile)),
+    );
+    const reachable = new Set();
+    for (const { profile } of hostEntries) {
+      const id = resourceId(profile);
+      if (unboundIds.has(id)) {
+        continue;
+      }
+      for (const ancestor of prepared.data.chains[id]) {
+        const ancestorId = resourceId(ancestor);
+        if (!ids.has(ancestorId)) {
+          throw new Error(
+            `Built-in profile ${id} extends a resource unavailable to the host: ${ancestorId}`,
+          );
+        }
+        reachable.add(ancestorId);
+      }
+    }
+    for (const id of unboundIds) {
+      if (!reachable.has(id)) {
+        throw new Error(`Unbound model profile must be an ancestor of a registered profile: ${id}`);
+      }
+    }
+
     for (const { exportStem, association, profile } of entries) {
       if (
         profile.spec["openclaw.ai"]?.embedded?.chat?.defaults?.tools?.compactToolSearch !==
@@ -1542,12 +1651,27 @@ export async function generateModelProfileModules(sources = profileSources) {
         throw new Error("Only openclaw/base can declare compact Tool Search defaults");
       }
       if (!association || "model" in association) {
-        checkHostChatSource(profile, exportStem);
+        const id = resourceId(profile);
+        const chain = prepared.data.chains[id];
+        const selector = selectorOnlyBindings.get(id);
+        const layered =
+          unboundIds.has(id) ||
+          (selector &&
+            "canonicalModelId" in selector &&
+            chain.some((ancestor) => unboundIds.has(resourceId(ancestor))));
+        if (layered) {
+          if (resourceId(chain[0]) !== baseId) {
+            throw new Error(`Layered chat profile must extend ${baseId}: ${id}`);
+          }
+          checkLayeredHostChatSource(chain);
+        } else {
+          checkHostChatSource(profile, exportStem);
+        }
       }
     }
   }
   const tools = base.spec["openclaw.ai"].embedded.chat.defaults.tools;
-  if (sources === profileSources && !tools.compactToolSearch) {
+  if (compileHostRegistry && !tools.compactToolSearch) {
     throw new Error("Missing compact Tool Search defaults in openclaw/base");
   }
   outputs.set(
@@ -1574,14 +1698,12 @@ export async function generateModelProfileModules(sources = profileSources) {
   const manifestDefaults = new Map();
   const pluginProfiles = [];
   const pluginBindings = [];
+  const pluginAncestors = [];
   const publicIds = [`${base.metadata.namespace}/${base.metadata.name}`];
   for (const { exportStem, source, binding, association: manifestDefault, profile } of entries) {
     const { namespace, name } = profile.metadata;
     const profileId = `${namespace}/${name}`;
-    const selectorOnly =
-      binding && "selector" in binding
-        ? validatedSelectorOnlyBinding(binding, source, profileId, prepared)
-        : undefined;
+    const selectorOnly = selectorOnlyBindings.get(profileId);
     const hostTarget = `${profileDir}/${name}.generated.ts`;
     const hostScalar = manifestDefault && "target" in manifestDefault;
     if (
@@ -1683,14 +1805,16 @@ export async function generateModelProfileModules(sources = profileSources) {
         `export ${declaration}`,
       ].join("\n"),
     );
-    // Host resources have no plugin binding. Only the full inventory can replace
-    // the plugin table. Plugin-only defaults have already returned.
-    if (sources === profileSources && exportStem !== "GPT5" && exportStem !== "SMALL") {
+    if (compileHostRegistry && exportStem !== "GPT5" && exportStem !== "SMALL") {
       const symbol = `${exportStem}_MODEL_PROFILE`;
       pluginProfiles.push({ target: hostTarget, declaration });
-      const selectors = selectorOnly ? [selectorOnly] : pluginSelectors(binding, source);
-      for (const selector of selectors) {
-        pluginBindings.push(`[${symbol}, ${JSON.stringify(selector)}],`);
+      if (binding) {
+        const selectors = selectorOnly ? [selectorOnly] : pluginSelectors(binding, source);
+        for (const selector of selectors) {
+          pluginBindings.push(`[${symbol}, ${JSON.stringify(selector)}],`);
+        }
+      } else {
+        pluginAncestors.push(`${symbol},`);
       }
     }
     if (!manifestDefault || !("model" in manifestDefault)) {
@@ -1773,6 +1897,8 @@ export async function generateModelProfileModules(sources = profileSources) {
 
   if (sources === profileSources) {
     checkRetiredManifestDefaults(manifestDefaults);
+  }
+  if (compileHostRegistry) {
     const bindingsTarget = `${profileDir}/plugin-bindings.generated.ts`;
     const idsTarget = `${profileDir}/public-ids.generated.ts`;
     for (const target of [bindingsTarget, idsTarget]) {
@@ -1794,6 +1920,10 @@ export async function generateModelProfileModules(sources = profileSources) {
           'import type { AgentProfileV2Resource } from "agentprofiles";',
           "",
           ...pluginProfiles.map(({ declaration }) => declaration),
+          "export const PLUGIN_MODEL_PROFILE_ANCESTORS = [",
+          ...pluginAncestors,
+          "] as const;",
+          "",
           "export const PLUGIN_MODEL_PROFILE_BINDINGS = [",
           ...pluginBindings,
           "] as const;",

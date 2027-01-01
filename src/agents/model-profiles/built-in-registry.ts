@@ -8,7 +8,10 @@ import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import { GPT5_PROMPT_CLASS } from "../model-selection-profile-classes.js";
 import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
 import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
-import { PLUGIN_MODEL_PROFILE_BINDINGS } from "./plugin-bindings.generated.js";
+import {
+  PLUGIN_MODEL_PROFILE_ANCESTORS,
+  PLUGIN_MODEL_PROFILE_BINDINGS,
+} from "./plugin-bindings.generated.js";
 import { SMALL_MODEL_PROFILE } from "./small.generated.js";
 
 type HostBinding = readonly [
@@ -30,7 +33,8 @@ function profileId({ metadata }: AgentProfileV2Resource) {
 const baseProfile = parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML);
 const baseProfileId = profileId(baseProfile);
 const packIdentity = `${baseProfile.metadata.namespace}/built-in`;
-const profiles = [...new Set([baseProfile, ...hostBindings.map(([profile]) => profile)])];
+const boundProfiles = [...new Set(hostBindings.map(([profile]) => profile))];
+const profiles = [baseProfile, ...PLUGIN_MODEL_PROFILE_ANCESTORS, ...boundProfiles];
 
 export const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
   {
@@ -51,7 +55,7 @@ export const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
 );
 
 const builtInProfileRegistry = resolvePreparedBuiltInProfile.prepared;
-export const profilesWithReasoningDefault = profiles.flatMap((profile) => {
+export const profilesWithReasoningDefault = boundProfiles.flatMap((profile) => {
   const id = profileId(profile);
   const ancestry = expectDefined(builtInProfileRegistry.data.chains[id], `profile chain for ${id}`);
   return ancestry.some(
