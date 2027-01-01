@@ -1545,6 +1545,30 @@ it("sends a picked level through a partial list and a failed refresh", async () 
   expect(draft.sent()).toBe("xhigh");
 });
 
+it("sends a saved level while the first list lacks the default model", async () => {
+  const draft = openCreate(
+    { models: [testModel("demo", "low")], pendingProviders: ["openai"] },
+    { thinkingLevel: "xhigh" },
+  );
+  await draft.settle();
+  expect(draft.sent()).toBe("xhigh");
+  await draft.refresh(Promise.resolve({ models: [recoveredSol] }));
+  expect(draft.stops()).toContain("xhigh");
+  expect(draft.sent()).toBe("xhigh");
+});
+
+it.each([
+  { offered: ["off"], expected: undefined },
+  { offered: ["off", "ultra"], expected: "off" },
+])("restores a saved Off of a model without reasoning that lists $offered", async (row) => {
+  const draft = openCreate(
+    { models: [{ ...recoveredSol, reasoning: false, thinkingLevels: levels(row.offered) }] },
+    { thinkingLevel: "off" },
+  );
+  await draft.settle();
+  expect(draft.sent()).toBe(row.expected);
+});
+
 it("keeps a saved level that the recovered list omits until Default clears it", async () => {
   const draft = openCreate(
     { models: [{ ...recoveredSol, thinkingLevels: levels(["low", "medium"]) }] },

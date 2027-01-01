@@ -422,8 +422,13 @@ export function reconcileDraftModelSelection(params: {
     profile?.thinkingLevels?.some(
       (level) => normalizeThinkingOptionValue(level.id) === normalizedThinking,
     );
-  const recovered =
-    params.recoverEffortLevels && offers(resolveThinkingDisplayProfile(...thinkingArgs));
+  const display = params.recoverEffortLevels
+    ? resolveThinkingDisplayProfile(...thinkingArgs)
+    : undefined;
+  const recovered = targetEntry
+    ? offers(display) &&
+      (targetEntry.reasoning !== false || display?.thinkingLevels?.some(({ id }) => id !== "off"))
+    : display?.thinkingLevels?.some((level) => level.fallback);
   const supported = offers(resolveThinkingProfileForSession(...thinkingArgs));
   if (!recovered && (targetEntry?.reasoning === false || supported === false)) {
     return { ...selection, thinkingLevel: "", repaired: true };
