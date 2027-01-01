@@ -182,15 +182,15 @@ export function captureCronNoticeTrace(
     if (!bridge || !occurrence) {
       return run();
     }
-    if (parent && resolveExportedTraceContext(bridge, parent)?.spanId) {
-      return runWithChildDiagnosticTraceContext(parent, run);
+    const preferred = parent && resolveExportedTraceContext(bridge, parent);
+    if (preferred?.spanId) {
+      return runWithChildDiagnosticTraceContext(preferred, run);
     }
-    if (
-      occurrence.kind === "run" &&
-      attempt?.root &&
-      resolveExportedTraceContext(bridge, attempt.root)?.spanId
-    ) {
-      return runWithChildDiagnosticTraceContext(attempt.root, run);
+    if (occurrence.kind === "run" && attempt?.root) {
+      const root = resolveExportedTraceContext(bridge, attempt.root);
+      if (root?.spanId) {
+        return runWithChildDiagnosticTraceContext(root, run);
+      }
     }
     if (!bridge.recordCronFailure) {
       return run();
@@ -205,7 +205,10 @@ export function captureCronNoticeTrace(
     if (attempt) {
       attempt.trace = trace;
     }
-    return runWithChildDiagnosticTraceContext(trace, run);
+    return runWithChildDiagnosticTraceContext(
+      resolveExportedTraceContext(bridge, trace) ?? trace,
+      run,
+    );
   };
 }
 

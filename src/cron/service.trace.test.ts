@@ -58,6 +58,7 @@ it("exports each command and script tool under its own cron attempt", async () =
       },
     });
     let rejectAlert: (() => Promise<void>) | undefined;
+    const noticeDispatched = Promise.withResolvers<void>();
     const cron = new CronService(
       cronTestDeps({
         storePath: state.statePath("cron", "jobs.json"),
@@ -88,9 +89,15 @@ it("exports each command and script tool under its own cron attempt", async () =
           sessionId: "script-wake",
           generation: "original",
         }),
-        enqueueSessionEvent: async () => {
+        enqueueSessionEvent: async (_text, options) => {
+          if (options?.jobId) {
+            await evictRetainedContexts();
+          }
           logMessageDispatchStarted({ channel: "webchat", source: "replyResolver" });
           logMessageProcessed({ channel: "webchat", outcome: "completed", durationMs: 1 });
+          if (options?.jobId) {
+            noticeDispatched.resolve();
+          }
           return { ok: true };
         },
         runScriptJob: async (request) => {
@@ -122,10 +129,9 @@ it("exports each command and script tool under its own cron attempt", async () =
         jobs.push({ id: job.id, code });
       }
       expect(rejectAlert).toBeDefined();
-      for (let count = 0; count < 1025; count++) {
-        await runWithBackgroundCompletionTrace("session-observer", async () => undefined);
-      }
+      await evictRetainedContexts();
       await rejectAlert?.();
+      await noticeDispatched.promise;
       const script = await cron.add(
         cronTestInput({
           displayName: "Read report",
@@ -227,3 +233,9 @@ it("exports each command and script tool under its own cron attempt", async () =
     }
   });
 });
+
+async function evictRetainedContexts() {
+  for (let count = 0; count < 1025; count++) {
+    await runWithBackgroundCompletionTrace("session-observer", async () => undefined);
+  }
+}

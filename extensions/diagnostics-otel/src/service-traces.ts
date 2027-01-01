@@ -58,10 +58,6 @@ export function createDiagnosticsTraceRuntime(
   >();
   const retainedTrustedSpanContexts = new Map<string, SpanContext>();
   const cronRunContexts = new WeakMap<DiagnosticTraceContext, SpanContext>();
-  const retainTrustedSpanContext = (key: string, context: SpanContext) => {
-    retainedTrustedSpanContexts.set(key, context);
-    pruneMapToMaxSize(retainedTrustedSpanContexts, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
-  };
   const owners = new WeakMap<
     ReturnType<typeof tracer.startSpan> | SpanContext,
     { kind: "turn" | "skill-workshop-review"; trace: DiagnosticTraceContext }
@@ -169,17 +165,12 @@ export function createDiagnosticsTraceRuntime(
     const active =
       activeExportedSpan(spanId, http) ??
       (http ? undefined : activeTrustedSpanAlias(spanId, owner));
-    let span =
+    const span =
       active?.spanContext() ??
       (http
         ? retainedHttpContexts.get(retainedTrustedSpanContextKey(traceContext.traceId, spanId))
-        : retainedTrustedSpanContext(traceContext, spanId, owner));
-    if (!span && target === "span" && !http) {
-      span = cronRunContexts.get(traceContext);
-      if (span && isSpanContextValid(span)) {
-        retainTrustedSpanContext(retainedTrustedSpanContextKey(traceContext.traceId, spanId), span);
-      }
-    }
+        : retainedTrustedSpanContext(traceContext, spanId, owner)) ??
+      (target === "span" && !http ? cronRunContexts.get(traceContext) : undefined);
     if (!span && target === "parent" && !http) {
       const dispatch = runtimeOptions.dispatchSpans.parentContext({
         traceId: traceContext.traceId,
@@ -424,10 +415,11 @@ export function createDiagnosticsTraceRuntime(
       const traceId = traceContext.traceId;
       const retainedSpanId = retainedKey.spanId;
       const owner = retainedKey.owner;
-      retainTrustedSpanContext(
+      retainedTrustedSpanContexts.set(
         retainedTrustedSpanContextKey(traceId, retainedSpanId, owner),
         spanContext,
       );
+      pruneMapToMaxSize(retainedTrustedSpanContexts, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
     }
   };
 
@@ -443,7 +435,8 @@ export function createDiagnosticsTraceRuntime(
       }
       const exported = span.spanContext();
       owners.set(exported, { kind: "turn", trace: context });
-      retainTrustedSpanContext(labelTurnKey(context.traceId, context.spanId), exported);
+      retainedTrustedSpanContexts.set(labelTurnKey(context.traceId, context.spanId), exported);
+      pruneMapToMaxSize(retainedTrustedSpanContexts, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
     }
     span.end(endTimeMs);
   };
