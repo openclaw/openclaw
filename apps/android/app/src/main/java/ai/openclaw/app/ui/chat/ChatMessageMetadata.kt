@@ -31,6 +31,11 @@ import androidx.compose.ui.unit.sp
 import java.text.DateFormat
 import java.util.Date
 
+internal fun chatMessageTimestampMs(
+  message: ChatMessage,
+  metadata: List<Pair<String, String>>,
+): Long? = message.timestampMs?.takeUnless { message.role == "assistant" && message.phase == "commentary" && metadata.isEmpty() }
+
 /** A bubble describes its own recorded call, never the latest session/run snapshot. */
 internal fun chatMessageMetadata(message: ChatMessage): List<Pair<String, String>> {
   if (message.role != "assistant" || message.isSyntheticDisplay || message.isTranscriptOnlyOpenClawAssistant() || message.isForwardedBoundary()) return emptyList()

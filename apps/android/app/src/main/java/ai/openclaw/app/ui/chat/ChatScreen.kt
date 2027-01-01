@@ -2143,6 +2143,7 @@ private fun ChatMessageList(
                   when (item) {
                     is ChatTimelineItem.Message -> {
                       val messageBubble: @Composable () -> Unit = {
+                        val metadata = chatMessageMetadata(item.message)
                         ChatBubble(
                           codeReaders = codeReaderFor(item),
                           messageId = item.message.id,
@@ -2150,8 +2151,8 @@ private fun ChatMessageList(
                           role = item.message.role,
                           live = false,
                           content = visibleContent(item.message).filter { it.toolActivity == null },
-                          timestampMs = item.message.timestampMs,
-                          metadata = chatMessageMetadata(item.message),
+                          timestampMs = chatMessageTimestampMs(item.message, metadata),
+                          metadata = metadata,
                           interrupted = item.message.interrupted,
                           reactions = messageReactions[item.message.entryId].orEmpty(),
                           reactionViewerId = reactionViewerId,
