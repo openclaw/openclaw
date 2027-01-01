@@ -162,6 +162,8 @@ describe("runMessageAction plugin dispatch", () => {
       if (mode === "directory only") {
         delete plugin.actions.handleAction;
       }
+      let configured = true;
+      plugin.config.isConfigured = () => configured;
       const prepareThreadListing = vi.fn(async () => {
         throw new Error("Only the Gateway prepares the directory");
       });
@@ -179,6 +181,13 @@ describe("runMessageAction plugin dispatch", () => {
         gateway: { clientName: "cli", mode: "cli" },
         params: { channel, target: "chat" },
       };
+      await expect(runMessageAction({ ...input, dryRun: true })).resolves.toMatchObject({
+        action: "thread-list",
+        accountId: "default",
+        dryRun: true,
+        handledBy: "dry-run",
+      });
+      expectUncalled(mocks.callGatewayLeastPrivilege, prepareThreadListing, handleAction);
       const result = await runMessageAction(input);
       expect(result).toMatchObject({ payload: { parent: "chat", threads: [], partial: true } });
       expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledWith(
@@ -191,6 +200,15 @@ describe("runMessageAction plugin dispatch", () => {
         await expect(
           runMessageAction({ ...input, params: { channel, guildId: "guild" } }),
         ).rejects.toThrow(/thread-list not supported/);
+        for (const preview of [
+          { conversationReadOrigin: "delegated" as const },
+          { params: { channel, guildId: "guild" } },
+          { gateway: undefined },
+        ]) {
+          await expect(runMessageAction({ ...input, ...preview, dryRun: true })).rejects.toThrow(
+            /thread-list not supported/,
+          );
+        }
         expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledOnce();
       }
       for (const apply of [false, true]) {
@@ -212,6 +230,9 @@ describe("runMessageAction plugin dispatch", () => {
           }),
         );
       }
+      configured = false;
+      await expect(runMessageAction({ ...input, dryRun: true })).rejects.toThrow(/unavailable/);
+      expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledTimes(3);
       expectUncalled(prepareThreadListing, handleAction);
     },
   );
@@ -329,6 +350,26 @@ describe("runMessageAction plugin dispatch", () => {
     expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledTimes(3);
   });
 
+  it("checks the scoped thread limit before a preview or a directory read", async () => {
+    const { channel, prepareThreadListing, run } = setupScopedThreadListing();
+    for (const dryRun of [false, true]) {
+      await expect(run(true, dryRun, { target: "chat", limit: "101" })).rejects.toThrow(
+        "between 1 and 100",
+      );
+    }
+    await expect(run(true, true, { target: "chat", limit: "100" })).resolves.toEqual({
+      kind: "action",
+      action: "thread-list",
+      channel,
+      accountId: "default",
+      to: "chat",
+      handledBy: "dry-run",
+      dryRun: true,
+      payload: { ok: true, dryRun: true, channel, action: "thread-list" },
+    });
+    expectUncalled(mocks.callGatewayLeastPrivilege, prepareThreadListing);
+  });
+
   it("requests an authorized scoped page and acknowledges only a displayed thread notice", async () => {
     const { channel, prepareThreadListing, run } = setupScopedThreadListing();
     const page = { conversations: [], threads: { parent: "chat", partial: true, hasMore: false } };
@@ -428,6 +469,86 @@ describe("runMessageAction plugin dispatch", () => {
     );
     expect(prepareThreadListing).not.toHaveBeenCalled();
   });
+
+  it("checks thread availability on the selected account before reporting a dry run", async () => {
+    const channel = "threadchat";
+    const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+    const plugin = createActionPlugin(channel, {
+      actions: ["thread-create", "thread-close", "thread-delete", "reply"],
+      threading: {
+        operations: {
+          reply: {
+            action: "reply",
+            resolveTarget: ({ target, threadId }) => ({ target, messageId: threadId }),
+          },
+        },
+      },
+      messaging: { targetResolver: { looksLikeId: () => true } },
+      handleAction,
+    });
+    const describeActions = vi.fn<NonNullable<typeof plugin.actions.describeMessageToolAsync>>(
+      async ({ accountId }) => ({
+        actions: accountId === "default" ? ["thread-create"] : [],
+      }),
+    );
+    plugin.actions.describeMessageToolAsync = describeActions;
+    plugin.actions.describeOperatorThreadActions = () => ["thread-delete"];
+    setTestPlugin(plugin, channel);
+    const run = (
+      action: ActionInput["action"],
+      origin: ActionInput["conversationReadOrigin"] = "direct-operator",
+    ) =>
+      runMessageAction({
+        cfg: createEnabledMessageActionConfig(channel),
+        action,
+        params: { channel, target: "chat", name: "Build" },
+        defaultAccountId: "default",
+        dryRun: true,
+        conversationReadOrigin: origin,
+      });
+    await expect(run("thread-create")).resolves.toMatchObject({ dryRun: true });
+    expect(describeActions).toHaveBeenCalledWith(expect.objectContaining({ accountId: "default" }));
+    await expect(run("thread-close")).rejects.toThrow(/unavailable/);
+    await expect(run("reply")).rejects.toThrow(/unavailable/);
+    await expect(run("thread-delete", "delegated")).rejects.toThrow(/unavailable/);
+    await expect(run("thread-delete")).resolves.toMatchObject({ dryRun: true });
+    setTestPlugin({ ...plugin, actions: undefined }, channel);
+    await expect(run("thread-create")).rejects.toThrow(/not supported/);
+    expect(handleAction).not.toHaveBeenCalled();
+    expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [true, /Omit both --apply and --dry-run to preview/],
+    [false, /supported thread directory/],
+  ] as const)(
+    "rejects imports on channels without a thread directory (dryRun=%s)",
+    async (dryRun, error) => {
+      const channel = "threadchat";
+      const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+      setTestPlugin(
+        createActionPlugin(channel, {
+          actions: ["thread-list"],
+          messaging: { targetResolver: { looksLikeId: () => true } },
+          handleAction,
+        }),
+        channel,
+      );
+      await expect(
+        runMessageAction({
+          cfg: createEnabledMessageActionConfig(channel),
+          action: "thread-list",
+          params: { channel, target: "chat" },
+          dryRun,
+          gateway: { clientName: "cli", mode: "cli" },
+          conversationReadOrigin: "direct-operator",
+          threadImport: { apply: false, entries: [{ id: "12" }] },
+        }),
+      ).rejects.toThrow(error);
+      expect(handleAction).not.toHaveBeenCalled();
+      expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+    },
+  );
 
   it("keeps an explicitly selected account during directory-based inheritance", async () => {
     const channel = "threadchat";
@@ -1232,4 +1353,168 @@ describe("runMessageAction plugin dispatch", () => {
       expect(handleAction).toHaveBeenCalled();
     });
   });
+
+  it.each([
+    { mode: "automatic", params: {}, threadId: "77", lookups: 1 },
+    { mode: "explicit", params: { threadId: "001" }, threadId: "001", lookups: 0 },
+    { mode: "suppressed", params: { threadId: null }, threadId: undefined, lookups: 0 },
+    { mode: "top-level", params: { topLevel: true }, threadId: undefined, lookups: 0 },
+    { mode: "prepared empty", params: {}, threadId: undefined, lookups: 1 },
+  ])(
+    "previews the same $mode thread as native dispatch",
+    async ({ mode, params, threadId, lookups }) => {
+      const channel = "threadchat";
+      const handleAction = vi.fn<PluginOptions["handleAction"]>(async () =>
+        jsonResult({ ok: true }),
+      );
+      const resolveAutoThreadId = vi.fn(({ replyToId }: { replyToId?: string | null }) =>
+        mode !== "prepared empty" && replyToId === "005" ? "77" : undefined,
+      );
+      setTestPlugin(
+        createActionPlugin(channel, {
+          actions: ["thread-reply"],
+          gatewayActions: [],
+          messaging: { targetResolver: { looksLikeId: () => true } },
+          threading: {
+            resolveAutoThreadId,
+            ...(mode === "prepared empty"
+              ? { resolveCurrentChannelId: ({ to }: { to: string }) => to }
+              : {}),
+          },
+          handleAction,
+        }),
+        channel,
+      );
+      const request = { target: "room", message: "Update", replyTo: "005", ...params };
+      const preview = await runDelegated(
+        channel,
+        "thread-reply",
+        { ...request },
+        {
+          dryRun: true,
+          cliThreadAction: "thread-reply",
+        },
+      );
+      expect(preview.kind === "action" && preview.threadPreview).toStrictEqual({
+        target: "room",
+        ...(threadId ? { threadId } : {}),
+      });
+      expectUncalled(handleAction, mocks.callGatewayLeastPrivilege);
+      expect(resolveAutoThreadId).toHaveBeenCalledTimes(lookups);
+      await runDelegated(channel, "thread-reply", { ...request });
+      expect(handleAction).toHaveBeenCalledOnce();
+      expect(handleAction.mock.calls[0]?.[0].params.threadId ?? undefined).toBe(threadId);
+      expect(resolveAutoThreadId).toHaveBeenCalledTimes(lookups * 2);
+      expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { mode: "inherited", params: {}, threadId: "88", accountId: "branch", lookups: 1 },
+    {
+      mode: "explicit thread",
+      params: { threadId: "88" },
+      threadId: "88",
+      accountId: "branch",
+      lookups: 0,
+    },
+    {
+      mode: "explicit account",
+      params: { accountId: "default" },
+      threadId: "88",
+      accountId: "default",
+      lookups: 1,
+    },
+    { mode: "empty", params: {}, threadId: undefined, accountId: "default", lookups: 1 },
+  ])(
+    "selects the native reply account once per request ($mode)",
+    async ({ mode, params, threadId, accountId, lookups }) => {
+      const channel = "threadchat";
+      const handleAction = vi.fn<PluginOptions["handleAction"]>(async () =>
+        jsonResult({ ok: true }),
+      );
+      const resolveAutoThreadId = vi.fn(
+        ({
+          replyToId,
+          accountId: lookupAccount,
+        }: {
+          replyToId?: string | null;
+          accountId?: string | null;
+        }) =>
+          mode === "empty"
+            ? lookupAccount
+              ? "77"
+              : undefined
+            : replyToId === "005"
+              ? "88"
+              : undefined,
+      );
+      const plugin = createActionPlugin(channel, {
+        actions: ["reply"],
+        gatewayActions: [],
+        messaging: {
+          inferTargetChatType: () => "group",
+          targetResolver: { looksLikeId: () => true },
+        },
+        threading: {
+          resolveAutoThreadId,
+          resolveCurrentChannelId: ({ to, threadId: id }) => (id ? `${to}:${id}` : to),
+        },
+        handleAction,
+      });
+      setTestPlugin(
+        { ...plugin, config: { ...plugin.config, listAccountIds: () => ["default", "branch"] } },
+        channel,
+      );
+      const options: Partial<ActionInput> = {
+        agentId: "main",
+        defaultAccountId: undefined,
+        cfg: {
+          ...createEnabledMessageActionConfig(channel),
+          bindings: [
+            {
+              agentId: "main",
+              match: { channel, accountId: "default", peer: { kind: "group", id: "room" } },
+            },
+            {
+              agentId: "main",
+              match: { channel, accountId: "branch", peer: { kind: "group", id: "room:88" } },
+            },
+          ],
+        },
+      };
+      const request = {
+        target: "room",
+        messageId: "007",
+        message: "Update",
+        replyTo: "005",
+        ...params,
+      };
+      const preview = await runDelegated(
+        channel,
+        "reply",
+        { ...request },
+        {
+          ...options,
+          dryRun: true,
+          cliThreadAction: "thread-reply",
+          cliThreadRootMessageId: "007",
+        },
+      );
+      expect(preview).toMatchObject({ kind: "action", accountId });
+      expect(preview.kind === "action" && preview.threadPreview).toStrictEqual({
+        target: "room",
+        rootMessageId: "007",
+        ...(threadId ? { threadId } : {}),
+      });
+      expectUncalled(handleAction, mocks.callGatewayLeastPrivilege);
+      expect(resolveAutoThreadId).toHaveBeenCalledTimes(lookups);
+      await runDelegated(channel, "reply", { ...request }, options);
+      expect(resolveAutoThreadId).toHaveBeenCalledTimes(lookups * 2);
+      expect(handleAction).toHaveBeenCalledOnce();
+      const sent = handleAction.mock.calls[0]?.[0];
+      expect(sent).toMatchObject({ accountId, params: { messageId: "007", replyTo: "005" } });
+      expect(sent?.params.threadId ?? undefined).toBe(threadId);
+    },
+  );
 });

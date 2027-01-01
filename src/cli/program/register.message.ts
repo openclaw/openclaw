@@ -8,7 +8,11 @@ import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { channelDisabledReason } from "../../channels/account-config-enabled.js";
 import { listExplicitlyDisabledChannelIdsForConfig } from "../../channels/config-presence.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
-import { isCliThreadAction, type CliThreadAction } from "../../channels/plugins/thread-actions.js";
+import {
+  isCliThreadAction,
+  resolveCliThreadAction,
+  type CliThreadAction,
+} from "../../channels/plugins/thread-actions.js";
 import { CHANNEL_MESSAGE_ACTION_NAMES } from "../../channels/plugins/types.public.js";
 import { parseAccountSelector } from "../../commands/channels/account-selector.js";
 import { parseChannelSelector } from "../../commands/channels/channel-selector.js";
@@ -199,12 +203,12 @@ async function selectMessageChannel(
 
 async function resolveCliThreadRequest(action: CliThreadAction, args: Record<string, unknown>) {
   const adapt = (selectedChannel: string, plugin: ReturnType<typeof getChannelPlugin>) => {
-    const input = { action, args: { ...args, channel: selectedChannel } };
-    const request = plugin?.actions?.resolveCliActionRequest?.(input) ?? input;
+    const request = resolveCliThreadAction(plugin, action, { ...args, channel: selectedChannel });
     return {
       action: request.action,
       args: {
         ...request.args,
+        cliThreadRootMessageId: request.rootMessageId,
         channel: selectedChannel,
         ...(args.account ? { account: args.account } : {}),
         ...(args.dryRun === true ? { dryRun: true } : {}),
@@ -346,6 +350,9 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
           const { account, ...rest } = opts;
           const commandOptions = {
             ...rest,
+            ...(opts.dryRun === true && isCliThreadAction(requestedAction)
+              ? { cliThreadAction: requestedAction }
+              : {}),
             accountId: typeof account === "string" ? account : rest.accountId,
             action,
           };
@@ -492,7 +499,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
         .option("--delivery <json>", "Shared delivery preferences as JSON")
         .option("--pin", "Request that the delivered message be pinned when supported", false)
         .option("--reply-to <id>", "Reply-to message id")
-        .option("--thread-id <id>", "Thread id (Telegram forum thread)")
+        .option("--thread-id <id>", "Native thread ID for the target conversation, when supported")
         .option("--gif-playback", "Treat video media as GIF playback (WhatsApp only).", false)
         .option(
           "--force-document",
@@ -529,7 +536,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
       "Send poll silently without notification (Telegram + Discord where supported)",
       false,
     )
-    .option("--thread-id <id>", "Thread id (Telegram forum topic / Slack thread ts)")
+    .option("--thread-id <id>", "Native thread ID for channels that support polls in threads")
     .action((opts) => helpers.runMessageAction("poll", opts));
   helpers
     .withMessageBase(message.command("react").description("Add or remove a reaction"), "required")
@@ -691,6 +698,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
     .option("--limit <n>", "Result limit");
 
   register(thread, "reply", "Reply in a thread", "thread-reply", ["message", "target"])
+    .option("--thread-id <id>", "Native thread ID when the target is the parent conversation")
     .option(
       "--media <path-or-url>",
       "Attach media (image/audio/video/document). Accepts local paths or URLs.",

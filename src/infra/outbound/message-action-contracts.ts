@@ -12,6 +12,7 @@ import {
   normalizeConversationReadInvocationOrigin,
   type ConversationReadInvocationOrigin,
 } from "../../channels/plugins/conversation-read-origin.js";
+import type { CliThreadAction } from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
   ChannelId,
@@ -88,6 +89,9 @@ export type MessageActionInput = Pick<
   threadImport?: NonNullable<
     import("../../../packages/gateway-protocol/src/schema/agent.js").ConversationListParams["threads"]
   >["import"];
+  cliThreadAction?: CliThreadAction;
+  /** @internal A thread anchor explicitly selected by the CLI adapter, never a quoted resource. */
+  cliThreadRootMessageId?: string;
   interactiveThreadListing?: boolean;
   workspaceDir?: string;
   /** @internal Captured creation readiness; never persisted or sent to channel adapters. */
@@ -158,6 +162,14 @@ export type MessageActionNormalization = {
   notice: string;
 };
 
+// A preview describes a destination before dispatch. A root message ID is
+// an address here, never the ID of a newly delivered message.
+type ThreadReplyPreview = {
+  target: string;
+  threadId?: string;
+  rootMessageId?: string;
+};
+
 export type MessageActionResult =
   | {
       kind: "send";
@@ -172,6 +184,7 @@ export type MessageActionResult =
       deliveredPayloads?: ReplyPayload[];
       toolResult?: AgentToolResult<unknown>;
       sendResult?: MessageSendResult;
+      threadPreview?: ThreadReplyPreview;
       dryRun: boolean;
     }
   | {
@@ -212,6 +225,7 @@ export type MessageActionResult =
       accountId?: string;
       handledBy: "plugin" | "dry-run";
       acknowledgeThreadNotice?: () => Promise<void>;
+      threadPreview?: ThreadReplyPreview;
       payload: unknown;
       toolResult?: AgentToolResult<unknown>;
       dryRun: boolean;

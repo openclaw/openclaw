@@ -83,12 +83,82 @@ fallback/retention, cleanup, and receipt behavior cannot drift silently.
 `channels capabilities` recognizes the account's advertised `thread-create`,
 `thread-list`, `thread-reply`, `topic-edit`, `thread-close`, `thread-reopen`,
 `thread-hide` and `thread-unhide` actions. If your adapter uses a
-different action for an operation, declare the mapping in `actions.threadActions`
-on the SDK's `ChannelMessageActionAdapter`.
-For example, use `{ reply: "send" }` only when a send can target a thread.
-Share that mapping with `resolveCliActionRequest` and validate the destination
-before mapping a thread reply to a send. Discovery filters these declarations
-through the account's available actions. They grant no permissions.
+different action for an operation, declare it in `threading.operations`.
+Discovery checks each operation against the account's enabled actions.
+A reply mode, a binding or a channel's ordinary send action alone cannot
+advertise thread support.
+
+Choose `threading.threadAddressing` by how a normal reply affects placement.
+
+- Use `"address"` (the default) when the destination already identifies the
+  thread. This includes a parent plus a separate thread ID and a native
+  channel that represents the thread. A quoted message alone does not move
+  delivery into its own thread.
+- Use `"message"` when replying to a message enters its thread. The provider
+  can supply the root ID during message lookup.
+
+Keep IDs opaque in core. Validate them using the platform's rules in
+`resolveTarget`. Return a complete target when the platform embeds the ID
+in the address. For a separate thread field, a plugin can declare the
+following route.
+
+```ts
+import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
+
+const threading = {
+  threadAddressing: "address",
+  operations: {
+    reply: {
+      action: "send",
+      resolveTarget({ target, threadId }) {
+        if (!threadId) {
+          throw new Error("Provide the root message ID with --thread-id.");
+        }
+        return { target, threadId };
+      },
+    },
+  },
+} satisfies NonNullable<ChannelPlugin["threading"]>;
+```
+
+Use `action: "thread-reply"` for a dedicated thread action. For native
+message replies, declare `action: "reply"` and return a `messageId`.
+A reply action alone does not advertise threading. Keep quotes in
+`replyTo` unless the endpoint uses the quote as its thread anchor.
+Reject incomplete or conflicting addresses before dispatch.
+
+With a typed reply adapter, `resolveCliActionRequest` runs once on the
+original command. Use it to translate options such as media. The declared
+action and the destination from `resolveTarget` take precedence. OpenClaw
+trims the resolver's `messageId` and replaces both hook spellings with it.
+Without a typed adapter, the hook selects the action and can supply a root.
+
+Declare `messageActionTargetAliases` on the selected action. When a hook
+maps `thread-reply` to `reply`, declare them on `reply`.
+
+- Put destination fields in `deliveryTargetAliases`. They must match
+  the target. OpenClaw removes them from typed hook output. If you provide
+  `resolveDeliveryTarget` without a list, all aliases are destinations.
+- For a quote in `messageId` and a root in `message_id`, put only
+  `messageId` in `aliases` and set `deliveryTargetAliases: []`. You can
+  reverse the spellings. Read each field by its exact key, such as
+  `readStringOrNumberParam(args, "message_id")`. Check optional keys first.
+  A missing `messageId` can fall back to `message_id`.
+- Both spellings can hold distinct resources, even on typed replies.
+  Neither appears as the preview root. Without a delivery list or resolver,
+  differing IDs with an ambiguous alias pass through without a preview root.
+
+For a native hook, an unaliased message ID supplies the root. Two unaliased
+IDs must agree. Matching values identify the root if either is unaliased.
+OpenClaw drops nullish IDs and compares the rest using `readStringOrNumberParam`.
+It trims strings and converts finite numbers to strings, so `7` matches
+`" 7 "` but conflicts with `"007"`. Conflicts stop preview and delivery.
+Preview reports the resolved anchor as `rootMessageId` and runs the selected
+action's thread policy without calling its handler. Native `reply` and
+`thread-reply` follow the same account selection even without a parser.
+
+For creation, `operations.create` selects the advertised action after the hook
+has translated the options.
 
 Use `actions.describeOperatorThreadActions` to report enabled administrator operations separately. The Gateway requires `operator.admin` for `thread-delete`. The message tool never exposes that action to agents. A plugin must also verify the operator's confirmation, the complete destination, and the platform's deletion permissions before acting.
 
@@ -121,6 +191,13 @@ selection still takes precedence.
 ### Known threads
 
 Use `directory.prepareThreadListing` when the channel can identify threads from an address but the platform cannot return a complete directory. The adapter takes one account and parent. Return candidate directory entries and a synchronous `resolve` function that rejects addresses outside that parent and maps valid conversations to an explicit delivery target and thread ID. Check the saved `peerId` and delivery `target` when a `threadId` could also identify a reply chain. Return the current thread name from `resolve`. The Gateway stores the address separately so a stale directory name cannot overwrite a session label.
+
+With a configured Gateway, operators can preview a scoped listing with
+`message thread list --target <parent> --dry-run`. The preview checks the
+selected account and validates `--limit` (1 to 100, default 50) without
+reading the directory. A plugin can supply this directory without a
+native listing action. Guild and delegated requests still require native
+support.
 
 The Gateway resolves each route and inserts authorized missing addresses into the conversation registry without creating sessions. It checks access before pagination. An operator can request a scoped page with `conversations.list` and `threads: { accountId, parent, pageToken? }` alongside `agentId` and `channel`. A partial result may have no more pages.
 

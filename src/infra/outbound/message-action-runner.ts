@@ -70,6 +70,8 @@ import {
 } from "./message-action-routing.js";
 import { withSendNormalization } from "./message-action-send-payload.js";
 import { buildMessagePayload, executeMessageSend } from "./message-action-send.js";
+import { resolveNativeActionTarget } from "./message-action-spec.js";
+import { resolveActionDeliveryThread } from "./message-action-threading.js";
 import {
   enforceMessageActionAllowlist,
   resolveEffectiveMessageToolsConfig,
@@ -574,7 +576,7 @@ export async function runMessageAction(
     actionParams: params,
     agentId: resolvedAgentId,
   });
-  return await withChannelReadAuthority(
+  const result = await withChannelReadAuthority(
     route.assertReadAuthorityCurrent,
     async () => {
       const context = await withMessageTargetPreparation(
@@ -734,13 +736,49 @@ export async function runMessageAction(
       if (action === "poll") {
         return executeMessagePoll(context);
       }
-      if (route.threadDirectoryGateway && !context.dryRun) {
+      if (route.threadDirectoryGateway) {
         throwIfAborted(context.abortSignal);
         const { listKnownThreads } = await import("./message-thread-directory.js");
         return listKnownThreads({ ...context, gateway: route.threadDirectoryGateway });
+      }
+      if (context.dryRun && (action === "reply" || action === "thread-reply")) {
+        // A native reply without a projected recipient has no earlier selection.
+        // Use the same address and quote as live dispatch, including plugin aliases.
+        const nativeTarget = resolveNativeActionTarget(action, params, {
+          channel: context.channel,
+          aliasSpec: context.channelPlugin.actions?.messageActionTargetAliases?.[action],
+        });
+        const to =
+          nativeTarget ??
+          readToolStringParam(params, "to") ??
+          readToolStringParam(params, "channelId");
+        if (to) {
+          resolveActionDeliveryThread(context, to, Boolean(readToolStringParam(params, "replyTo")));
+          context.input.preparedThreadTarget ??= context.resolvedTarget;
+        }
       }
       return executeMessagePlugin(context);
     },
     input.abortSignal,
   );
+  if (
+    result.dryRun &&
+    input.cliThreadAction === "thread-reply" &&
+    (result.kind === "send" || result.kind === "action")
+  ) {
+    // Routing may replace or suppress the requested thread. Read the checked
+    // destination and keep quoted messages out of the thread address.
+    const target =
+      result.to ?? readToolStringParam(params, "channelId") ?? readToolStringParam(params, "to");
+    if (target) {
+      const threadId = readToolStringParam(params, "threadId");
+      const rootMessageId = result.kind === "action" ? input.cliThreadRootMessageId : undefined;
+      result.threadPreview = {
+        target,
+        ...(threadId ? { threadId } : {}),
+        ...(rootMessageId ? { rootMessageId } : {}),
+      };
+    }
+  }
+  return result;
 }

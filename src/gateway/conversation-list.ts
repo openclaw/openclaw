@@ -3,7 +3,7 @@ import type {
   ConversationListResult,
 } from "../../packages/gateway-protocol/src/schema/agent.js";
 import { resolveChannelAccount } from "../channels/account-resolution.js";
-import type { ChannelDirectoryAdapter } from "../channels/plugins/types.adapters.js";
+import type { ChannelThreadListing } from "../channels/plugins/types.adapters.js";
 import type { ChannelDirectoryEntry } from "../channels/plugins/types.core.js";
 import {
   buildConversationIdentity,
@@ -30,11 +30,7 @@ import {
 
 const log = createSubsystemLogger("gateway/conversations");
 
-type ThreadListing = Awaited<
-  ReturnType<NonNullable<ChannelDirectoryAdapter["prepareThreadListing"]>>
->;
-
-function matchesThreadOwner(row: ConversationRecord, listing: ThreadListing) {
+function matchesThreadOwner(row: ConversationRecord, listing: ChannelThreadListing) {
   // A legacy session has no evidence of which bot owned its private address.
   // It cannot lend a label to, or prevent an import for, a namespaced listing.
   return row.threadOwnerId === listing.threadOwnerId;
@@ -44,7 +40,7 @@ type ThreadImportTargets = Map<string, { threadId: string; identity: Conversatio
 
 async function planThreadImport(
   scope: PreparedConversationRegistryScope,
-  listing: ThreadListing,
+  listing: ChannelThreadListing,
   wanted: ThreadImportTargets,
   channel: string,
   accountId: string,
@@ -131,11 +127,11 @@ async function planThreadImport(
 
 function projectThreadPage(
   rows: readonly ConversationRecord[],
-  listing: ThreadListing,
+  listing: ChannelThreadListing,
   limit: number,
   pageToken?: string,
 ): ConversationListResult {
-  type ThreadAddress = NonNullable<ReturnType<ThreadListing["resolve"]>>;
+  type ThreadAddress = NonNullable<ReturnType<ChannelThreadListing["resolve"]>>;
   const byTarget = new Map<string, { row: ConversationRecord; entry: ThreadAddress }>();
   for (const row of rows) {
     const entry = listing.resolve(row);
@@ -237,7 +233,7 @@ export async function runGatewayConversationList(params: {
     return name === undefined ? { id } : { id, name };
   });
   const scope = await prepareConversationRegistryScope(params);
-  let listing: ThreadListing | undefined;
+  let listing: ChannelThreadListing | undefined;
   const assertScopeCurrent = () => {
     if (params.readCurrentConfig && params.readCurrentConfig() !== params.config) {
       throw new Error(

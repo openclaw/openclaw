@@ -1,28 +1,10 @@
 import type { ChannelId } from "../../channel-id.types.js";
 import { listBundledChannelPluginIds } from "./bundled-channel-plugin-loader.js";
 
-type ThreadingContractRef = {
-  id: ChannelId;
-};
-
 type DirectoryContractRef = {
   id: ChannelId;
   coverage: "lookups" | "presence";
 };
-
-const threadingContractPluginIds = new Set<ChannelId>([
-  "discord",
-  "googlechat",
-  "line",
-  "matrix",
-  "mattermost",
-  "msteams",
-  "slack",
-  "telegram",
-  "x",
-  "zalo",
-  "zalouser",
-]);
 
 const directoryContractPluginIds = new Set<ChannelId>([
   "buzz",
@@ -42,7 +24,7 @@ const directoryContractPluginIds = new Set<ChannelId>([
   "zalouser",
 ]);
 
-function getBundledChannelPluginIdsForShard(params: {
+export function getSurfaceContractRegistryShardIds(params: {
   shardIndex: number;
   shardCount: number;
 }): readonly ChannelId[] {
@@ -51,29 +33,13 @@ function getBundledChannelPluginIdsForShard(params: {
   );
 }
 
-export function getSurfaceContractRegistryShardIds(params: {
-  shardIndex: number;
-  shardCount: number;
-}): readonly ChannelId[] {
-  return getBundledChannelPluginIdsForShard(params);
-}
-
-export function getThreadingContractRegistryShardRefs(params: {
-  shardIndex: number;
-  shardCount: number;
-}): ThreadingContractRef[] {
-  return getBundledChannelPluginIdsForShard(params)
-    .filter((id) => threadingContractPluginIds.has(id))
-    .map((id) => ({ id }));
-}
-
 const directoryPresenceOnlyIds = new Set(["whatsapp", "zalouser"]);
 
 export function getDirectoryContractRegistryShardRefs(params: {
   shardIndex: number;
   shardCount: number;
 }): DirectoryContractRef[] {
-  return getBundledChannelPluginIdsForShard(params)
+  return getSurfaceContractRegistryShardIds(params)
     .filter((id) => directoryContractPluginIds.has(id))
     .map((id) => ({
       id,

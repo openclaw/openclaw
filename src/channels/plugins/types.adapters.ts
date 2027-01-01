@@ -308,6 +308,29 @@ type ChannelDirectoryListParams = {
   runtime: RuntimeEnv;
 };
 
+export type ChannelThreadListing = {
+  parent: string;
+  /** Stable non-secret owner of a thread namespace within this account. */
+  threadOwnerId?: string;
+  entries: readonly ChannelDirectoryEntry[];
+  resolveImport?: (
+    entries: readonly { id: string; name?: string }[],
+  ) => Promise<ChannelDirectoryEntry[]>;
+  resolve: (conversation: { target: string; peerId?: string; threadId?: string }) =>
+    | {
+        target: string;
+        threadId: string;
+        name?: string;
+        source?: "configured" | "binding" | "observed" | "imported";
+        observedAt?: number;
+        closed?: boolean;
+        hidden?: boolean;
+      }
+    | undefined;
+  onRegistered?: () => Promise<void>;
+  notice?: (params: { operatorId: string }) => Promise<string | undefined>;
+};
+
 type ChannelThreadDirectoryParams = {
   cfg: OpenClawConfig;
   accountId: string;
@@ -318,28 +341,9 @@ type ChannelThreadDirectoryParams = {
 };
 
 export type ChannelDirectoryAdapter = {
-  prepareThreadListing?: (params: ChannelThreadDirectoryParams & { agentId: string }) => Promise<{
-    parent: string;
-    /** Stable non-secret owner of a thread namespace within this account. */
-    threadOwnerId?: string;
-    entries: readonly ChannelDirectoryEntry[];
-    resolveImport?: (
-      entries: readonly { id: string; name?: string }[],
-    ) => Promise<ChannelDirectoryEntry[]>;
-    resolve: (conversation: { target: string; peerId?: string; threadId?: string }) =>
-      | {
-          target: string;
-          threadId: string;
-          name?: string;
-          source?: "configured" | "binding" | "observed" | "imported";
-          observedAt?: number;
-          closed?: boolean;
-          hidden?: boolean;
-        }
-      | undefined;
-    onRegistered?: () => Promise<void>;
-    notice?: (params: { operatorId: string }) => Promise<string | undefined>;
-  }>;
+  prepareThreadListing?: (
+    params: ChannelThreadDirectoryParams & { agentId: string },
+  ) => Promise<ChannelThreadListing>;
   acknowledgeThreadNotice?: (
     params: ChannelThreadDirectoryParams & { operatorId: string },
   ) => Promise<void>;
