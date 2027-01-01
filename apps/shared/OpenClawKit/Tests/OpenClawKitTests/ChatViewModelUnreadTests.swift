@@ -732,6 +732,21 @@ struct ChatViewModelUnreadTests {
         #expect(await transport.listCalls == 0)
     }
 
+    @Test(arguments: [(createdAt: nil, patches: 1), (createdAt: 1, patches: 0)] as [(createdAt: Double?, patches: Int)])
+    func `opening a chat saves its first read only without timestamps`(
+        testCase: (createdAt: Double?, patches: Int)) async
+    {
+        var entry = self.entry(key: "a", unread: false, lastActivityAt: 20)
+        entry.createdAt = testCase.createdAt
+        let transport = UnreadTestTransport(sessions: [entry])
+        let viewModel = self.viewModel(sessionKey: "a", transport: transport)
+
+        viewModel.load()
+        await viewModel.bootstrapTask?.value
+
+        #expect(await transport.unreadPatchAttempts().count == testCase.patches)
+    }
+
     @Test func `successful activation clears unread once`() async throws {
         let transport = UnreadTestTransport(sessions: [self.entry(key: "a", unread: true)])
         let viewModel = self.viewModel(sessionKey: "a", transport: transport)

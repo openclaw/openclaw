@@ -2,7 +2,6 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.HomeDestination
 import ai.openclaw.app.MainViewModel
-import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.ui.chat.rememberChatOfflineNotice
 import ai.openclaw.app.ui.design.ClawDesignTheme
@@ -28,7 +27,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.res.stringResource
 import androidx.window.layout.DisplayFeature
 import kotlinx.coroutines.launch
 
@@ -40,6 +38,7 @@ internal enum class Tab {
   ProvidersModels,
   Files,
   Dashboard,
+  DashboardPages,
 }
 
 @Composable
@@ -252,35 +251,36 @@ fun ShellScreen(
         SessionActionsHost(sessionActions, viewModel, onOpenChat = openChat)
 
         if (commandOpen) {
-          CommandPalette(
+          GlobalSearchScreen(
             viewModel = viewModel,
             onDismiss = { commandOpen = false },
-            onOpen = { action ->
-              when (action) {
-                CommandAction.Chat, CommandAction.Voice -> {
-                  nav.selectTab(Tab.Chat)
+            onOpenPage = { page ->
+              when (page) {
+                is SearchPage.Destination -> {
+                  nav.openDetailTab(checkNotNull(page.destination.tab))
+                  page.destination.sessionFilter?.let { nav.sessionFilter = it }
                 }
 
-                CommandAction.Sessions -> {
-                  nav.openDetailTab(Tab.Sessions)
-                }
-
-                is CommandAction.Settings -> {
+                is SearchPage.Settings -> {
                   when {
                     // Keep the provider command on its standalone screen; entering
                     // Settings detail would also start the Home summary refreshes.
-                    action.route == SettingsRoute.ProvidersModels -> nav.openDetailTab(Tab.ProvidersModels)
+                    page.route == SettingsRoute.ProvidersModels -> nav.openDetailTab(Tab.ProvidersModels)
 
-                    action.route != SettingsRoute.Home && nav.activeTab == Tab.Settings && nav.settingsRoute == SettingsRoute.Home -> nav.openSettingsRouteFromHome(action.route)
+                    page.route != SettingsRoute.Home && nav.activeTab == Tab.Settings && nav.settingsRoute == SettingsRoute.Home -> nav.openNestedSettingsRoute(page.route)
 
-                    else -> nav.openSettingsRoute(action.route)
+                    else -> nav.openSettingsRoute(page.route)
                   }
                 }
               }
               commandOpen = false
             },
-            onOpenSession = { sessionKey, ownerAgentId ->
-              viewModel.switchChatSession(sessionKey, ownerAgentId)
+            onOpenSession = { session ->
+              openSession(session)
+              commandOpen = false
+            },
+            onOpenMessage = { hit ->
+              viewModel.openChatMessage(hit)
               nav.selectTab(Tab.Chat)
               commandOpen = false
             },
@@ -296,8 +296,6 @@ fun ShellScreen(
           // cannot hide a changed TLS identity prompt.
           GatewayTrustDialog(
             prompt = prompt,
-            confirmLabel = stringResource(R.string.trust_and_continue),
-            cancelLabel = stringResource(R.string.cancel),
             onAccept = { viewModel.acceptGatewayTrustPrompt(prompt, it) },
             onUseSystemTrust = { viewModel.useSystemGatewayTrustPrompt(prompt) },
             onDecline = { viewModel.declineGatewayTrustPrompt(prompt) },

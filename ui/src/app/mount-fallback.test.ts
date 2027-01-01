@@ -316,7 +316,12 @@ describe("Control UI mount fallback", () => {
     const win = createIsolatedWindow(undefined, fetch);
     const readyState = vi.spyOn(win.document, "readyState", "get").mockReturnValue("loading");
     installShell(win);
+    Object.defineProperty(win, "performance", {
+      configurable: true,
+      value: { getEntriesByType: () => [{ initiatorType: "link" }] },
+    });
     await vi.advanceTimersByTimeAsync(mountTimeoutMs + 1_000);
+    expect(fallbackElement(win).hidden).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
     readyState.mockReturnValue("interactive");
     win.document.dispatchEvent(new win.Event("DOMContentLoaded"));
@@ -486,9 +491,17 @@ describe("Control UI mount fallback", () => {
     expect(navigations(win)).toHaveLength(1);
   });
 
-  it("reloads an app that is only slow without fetching its files again", async () => {
+  it("reloads a stalled app only after its startup files stop arriving", async () => {
     const fetch = vi.fn((_url: string, _init?: RequestInit) => Promise.resolve(new Response("ok")));
     const win = boot(fetch as never, "http://localhost:3000/chat", "complete");
+    await vi.advanceTimersByTimeAsync(mountTimeoutMs / 2);
+    Object.defineProperty(win, "performance", {
+      configurable: true,
+      value: { getEntriesByType: () => [{ initiatorType: "script" }] },
+    });
+    await vi.advanceTimersByTimeAsync(mountTimeoutMs / 2);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(fallbackElement(win).hidden).toBe(true);
     await vi.advanceTimersByTimeAsync(mountTimeoutMs);
     expect(navigations(win)).toHaveLength(1);
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([

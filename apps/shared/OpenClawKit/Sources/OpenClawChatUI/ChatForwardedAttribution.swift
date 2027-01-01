@@ -22,9 +22,15 @@ struct ChatForwardedSource: Equatable {
 public struct OpenClawForwardedSessionAccess {
     public let generation: UInt64
     let canRead: @MainActor (OpenClawChatSessionLink) async -> Bool
+    let readSend: @MainActor (_ sessionKey: String, _ runID: String) async -> Data?
 
-    public init(generation: UInt64, canRead: @escaping @MainActor (OpenClawChatSessionLink) async -> Bool) {
+    public init(
+        generation: UInt64,
+        readSend: @escaping @MainActor (_ sessionKey: String, _ runID: String) async -> Data? = { _, _ in nil },
+        canRead: @escaping @MainActor (OpenClawChatSessionLink) async -> Bool)
+    {
         self.generation = generation
+        self.readSend = readSend
         self.canRead = canRead
     }
 }
@@ -36,8 +42,10 @@ extension EnvironmentValues {
 
 extension OpenClawChatViewModel {
     func refreshForwardedAccessIfNeeded(_ event: OpenClawChatTransportEvent) {
-        guard case let .sessionsChanged(change) = event, change.reason == "sharing" else { return }
-        self.forwardedSharingChanges.send(change.sessionKey ?? change.session?.key)
+        guard case let .sessionsChanged(change) = event else { return }
+        let key = change.sessionKey ?? change.session?.key
+        if let key { self.sessionChanges.send(key) }
+        if change.reason == "sharing" { self.forwardedSharingChanges.send(key) }
     }
 
     func forwardedSource(for message: OpenClawChatMessage) -> ChatForwardedSource? {

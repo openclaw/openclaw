@@ -20,7 +20,7 @@ To start a server only when it is needed, see [Local model services](/gateway/lo
 
 ## Hardware floor
 
-The smallest recommended model needs 8 GiB of memory. Larger ones need more. See [model recommendations](/plugins/llama-cpp#model-recommendations).
+The smallest recommended model needs 8 GiB of memory. Larger ones need more. See [model recommendations](/plugins/llama-cpp#model-recommendations). To check a model's fit before pulling it, run `llmman search qwen3` with [llmman](/providers/llmman) 0.1.509 or newer: `FIT` is the share of GPU memory, or RAM with no GPU, that the weights take.
 
 Leave room for the system prompt, tools, history, and reply. A model that answers a short prompt can still fail an agent turn, so test real tasks before you make it your default.
 
@@ -410,7 +410,7 @@ The strict check can also stop output that repeats on purpose, such as CSV data.
 
 `openclaw/small` gives a small model a shorter system prompt and fewer tool definitions. The model can still find and use every tool you allow. OpenClaw can [select it automatically](/gateway/config-agents/models#agents-defaults-modelprofile) for models up to 20 billion parameters.
 
-To set it yourself, use `agents.defaults.modelProfile: "openclaw/small"`, or `"openclaw/base"` for the normal prompt. Send `/context detail` to see which one is in use.
+To set it yourself, use `agents.defaults.modelProfile: "openclaw/small"`, or `"openclaw/base"` for the normal prompt. The small profile applies only to the built-in runtime, so runs on Codex or another native runtime, such as subagents, choose their profile automatically. Send `/context detail` to see which one is in use.
 
 The small profile also shortens workspace files:
 

@@ -56,8 +56,11 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -145,11 +148,13 @@ private data class TalkStatus(
   val route: TalkModeRoute? = null,
   val failureAcknowledged: Boolean = false,
   val turnFailure: TalkTurnFailure? = null,
+  val connecting: Boolean = false,
 )
 
 /** A failed native Talk turn; its identity is the notice owner. */
 private class TalkTurnFailure(
   val text: NativeText,
+  val unspokenReply: String? = null,
 )
 
 private val TalkModeRoute.description: NativeText?
@@ -165,6 +170,19 @@ private val TalkModeRoute.description: NativeText?
 internal data class TalkFailureNotice(
   val text: String,
   val owner: Any,
+  /** False when only one reply failed and the conversation can continue. */
+  val endedTalk: Boolean,
+  /** A completed reply whose audio could not play. */
+  val unspokenReply: String? = null,
+)
+
+internal enum class TalkPhase { Starting, Listening, Waiting, Speaking }
+
+/** What the current Talk conversation shows. [words] never carries text from an earlier conversation. */
+internal data class TalkPresentation(
+  val phase: TalkPhase = TalkPhase.Starting,
+  val turnBased: Boolean = false,
+  val words: String = "",
 )
 
 private data class TalkConfigCache(
@@ -260,9 +278,9 @@ class TalkModeManager internal constructor(
   internal val failureNotice: StateFlow<TalkFailureNotice?> =
     LocaleResolvingStateFlow(status) { status ->
       if (status.state == TalkStatusState.TalkFailure && !status.failureAcknowledged) {
-        TalkFailureNotice(status.text.resolveNativeText(), status.owner)
+        TalkFailureNotice(status.text.resolveNativeText(), status.owner, endedTalk = true)
       } else {
-        status.turnFailure?.let { TalkFailureNotice(it.text.resolveNativeText(), it) }
+        status.turnFailure?.let { TalkFailureNotice(it.text.resolveNativeText(), it, endedTalk = false, unspokenReply = it.unspokenReply) }
       }
     }
 
@@ -296,8 +314,11 @@ class TalkModeManager internal constructor(
     setStatus(text, state = TalkStatusState.TalkFailure)
   }
 
-  private fun setTurnFailure(text: NativeText) {
-    setStatus(TalkStatus(text = text, state = TalkStatusState.Active, route = currentStatus.route, turnFailure = TalkTurnFailure(text)))
+  private fun setTurnFailure(
+    text: NativeText,
+    unspokenReply: String? = null,
+  ) {
+    setStatus(TalkStatus(text = text, state = TalkStatusState.Active, route = currentStatus.route, turnFailure = TalkTurnFailure(text, unspokenReply)))
   }
 
   /** Dismisses this failure across Chat recreation while retaining its terminal status. */
@@ -317,6 +338,33 @@ class TalkModeManager internal constructor(
 
   private val _conversation = MutableStateFlow<List<VoiceConversationEntry>>(emptyList())
   val conversation: StateFlow<List<VoiceConversationEntry>> = _conversation
+
+  // Turn-based recognition publishes words before the silence monitor submits them as a turn.
+  private val liveTranscript = MutableStateFlow("")
+
+  internal val presentation: Flow<TalkPresentation> =
+    combine(status, _isSpeaking, _conversation, liveTranscript) { status, speaking, conversation, live ->
+      val phase =
+        when {
+          speaking -> TalkPhase.Speaking
+          status.state != TalkStatusState.Active || status.connecting -> TalkPhase.Starting
+          status.awaitingAgent -> TalkPhase.Waiting
+          else -> TalkPhase.Listening
+        }
+
+      fun lastWords(role: VoiceConversationRole) = conversation.lastOrNull { it.role == role }?.text.orEmpty()
+      TalkPresentation(
+        phase = phase,
+        turnBased = status.route != null && status.route != TalkModeRoute.RealtimeRelay,
+        words =
+          when (phase) {
+            TalkPhase.Starting -> ""
+            TalkPhase.Listening -> live.ifBlank { conversation.lastOrNull()?.text.orEmpty() }
+            TalkPhase.Waiting -> lastWords(VoiceConversationRole.User)
+            TalkPhase.Speaking -> lastWords(VoiceConversationRole.Assistant)
+          },
+      )
+    }.distinctUntilChanged()
 
   private var recognizer: SpeechRecognizer? = null
   private var nativeMuteCompletion: CompletableDeferred<Unit>? = null
@@ -494,7 +542,11 @@ class TalkModeManager internal constructor(
       nativeCallKeyChecked = false
       selectedChatKey = selectedKey?.takeUnless { it.equals("global", true) || it.equals("main", true) || it == sessionKey }
       enabledSessionKey = sessionKey?.trim()?.takeIf { it.isNotEmpty() }
-      if (enabled) finishChimesLocked()
+      if (enabled) {
+        finishChimesLocked()
+        _conversation.value = emptyList()
+        liveTranscript.value = ""
+      }
       _isEnabled.value = enabled
     }
     if (enabled) {
@@ -1325,7 +1377,7 @@ class TalkModeManager internal constructor(
 
     synchronized(realtimeCapturePauseLock) {
       if (generation != startGeneration.get() || !_isEnabled.value || stopRequested) throw CancellationException("realtime talk stopped while connecting")
-      setStatus(nativeText("Connecting…"), awaitingAgent = true, route = TalkModeRoute.RealtimeRelay)
+      setStatus(TalkStatus(nativeText("Connecting…"), TalkStatusState.Active, awaitingAgent = true, route = TalkModeRoute.RealtimeRelay, connecting = true))
     }
     val language = realtimeTranscriptionLanguage(resolvedSpeechLocaleTag())
     val lease = change?.lease ?: session.captureRequestLease(gatewayStableId()) ?: error("Gateway not connected")
@@ -2552,6 +2604,7 @@ class TalkModeManager internal constructor(
     } else {
       pttLivePartial = trimmed
     }
+    if (activePttCaptureId == null) liveTranscript.value = PushToTalkTranscriptMerger.merge(pttFinalSegments, pttLivePartial)
     lastHeardAtMs = SystemClock.elapsedRealtime()
   }
 
@@ -2602,6 +2655,7 @@ class TalkModeManager internal constructor(
     var spokenToEnd = false
     listeningMode = false
     _isListening.value = false
+    _conversation.appendVoiceEntry(role = VoiceConversationRole.User, text = transcript)
     setStatus(nativeText("Thinking…"), awaitingAgent = true)
     clearRecognizedTranscript()
     // Do not start synthesis while native recognition is still queued for teardown on Main.
@@ -2644,6 +2698,8 @@ class TalkModeManager internal constructor(
         Log.w(tag, "assistant text timeout runId=$runId")
         return
       }
+      val spokenReply = TalkDirectiveParser.parse(assistant).stripped.trim()
+      if (spokenReply.isNotEmpty()) _conversation.appendVoiceEntry(role = VoiceConversationRole.Assistant, text = spokenReply)
       val playbackToken = cancelActivePlayback()
       // Muting owns only this reply's audio. Stopping capture still cancels the
       // parent turn and must never restart listening over a replacement PTT hold.
@@ -2651,10 +2707,10 @@ class TalkModeManager internal constructor(
         val playback = async { playAssistant(assistant, playbackToken) }
         try {
           val failure = playback.await()
-          failure?.let(::setTurnFailure)
+          failure?.let { setTurnFailure(it, unspokenReply = spokenReply) }
           spokenToEnd =
             failure == null && playbackEnabled && playbackToken == playbackGeneration.get() &&
-            TalkDirectiveParser.parse(assistant).stripped.isNotBlank()
+            spokenReply.isNotEmpty()
         } catch (err: CancellationException) {
           currentCoroutineContext().ensureActive()
         }
@@ -2759,6 +2815,7 @@ class TalkModeManager internal constructor(
   private fun clearRecognizedTranscript() {
     pttFinalSegments.clear()
     pttLivePartial = ""
+    liveTranscript.value = ""
     lastHeardAtMs = null
   }
 

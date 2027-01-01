@@ -15,11 +15,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
 
 /** What one person may do in a chat. The owner is reported apart from the levels a member can have. */
 internal enum class ChatAccess(
@@ -81,24 +78,9 @@ internal data class PresenceEntry(
   val watchedSessions: List<String> = emptyList(),
 )
 
-/** A whole roster in [presence], or what changed in it since [base]. Row keys belong to the Gateway. */
 @Serializable
-private data class PresenceUpdate(
-  val presence: List<JsonObject>? = null,
-  val keys: List<String> = emptyList(),
-  val version: Long? = null,
-  val base: Long? = null,
-  val upsert: List<PresenceUpsert> = emptyList(),
-  val remove: List<String> = emptyList(),
-  val order: List<String> = emptyList(),
-)
-
-@Serializable
-private data class PresenceUpsert(
-  val key: String,
-  val presence: JsonObject? = null,
-  val set: Map<String, JsonElement> = emptyMap(),
-  val unset: List<String> = emptyList(),
+private data class PresencePayload(
+  val presence: List<PresenceEntry>,
 )
 
 @Serializable
@@ -168,8 +150,6 @@ internal class ChatSessionPeople(
   private var viewerId: String? = null
   private var target: ChatPeopleTarget? = null
   private var visible = false
-  private var presenceRows: Map<String, JsonObject> = emptyMap()
-  private var presenceVersion: Long? = null
   private var roster: List<PresenceEntry> = emptyList()
   private var sharing: ChatSharing? = null
   private var typists: List<Typist> = emptyList()
@@ -192,14 +172,17 @@ internal class ChatSessionPeople(
     val next = Connection(lease, routing).takeIf { hasMultiplePeople }
     synchronized(lock) {
       connection = next
-      clearRosterLocked()
+      roster = emptyList()
       clearChatLocked()
       publishLocked()
     }
     if (next == null) return
     scope.launch {
       declare()
-      readPresence(next)
+      if (next.lease.supportsMethod(PRESENCE)) {
+        val entries = attempt { json.decodeFromString<List<PresenceEntry>>(next.lease.request(PRESENCE, "{}")) }
+        if (entries != null) replaceRoster(next, entries)
+      }
       refreshAccess()
     }
   }
@@ -207,7 +190,7 @@ internal class ChatSessionPeople(
   fun disconnect() {
     synchronized(lock) {
       connection = null
-      clearRosterLocked()
+      roster = emptyList()
       typists = emptyList()
       typingSentAtMs = null
       typistExpiry?.cancel()
@@ -250,8 +233,7 @@ internal class ChatSessionPeople(
     when (event) {
       "presence" -> {
         val current = synchronized(lock) { connection } ?: return
-        val update = decode { json.decodeFromString<PresenceUpdate>(payloadJson) } ?: return
-        if (!applyPresence(current, update)) scope.launch { readPresence(current) }
+        decode { json.decodeFromString<PresencePayload>(payloadJson) }?.let { replaceRoster(current, it.presence) }
       }
 
       "session.typing" -> {
@@ -331,48 +313,15 @@ internal class ChatSessionPeople(
     }
   }
 
-  private suspend fun readPresence(expected: Connection) {
-    if (!expected.lease.supportsMethod(PRESENCE)) return
-    val update =
-      attempt {
-        // Gateways that do not send changes answer with the plain list.
-        val response = json.parseToJsonElement(expected.lease.request(PRESENCE, """{"snapshot":true}"""))
-        if (response is JsonArray) PresenceUpdate(presence = response.map { it.jsonObject }) else json.decodeFromJsonElement(PresenceUpdate.serializer(), response)
-      }
-    if (update != null) applyPresence(expected, update)
-  }
-
-  /** False when an earlier change was missed, so the whole roster has to be read again. */
-  private fun applyPresence(
+  private fun replaceRoster(
     expected: Connection,
-    update: PresenceUpdate,
-  ): Boolean {
+    entries: List<PresenceEntry>,
+  ) {
     synchronized(lock) {
-      val known = presenceVersion
-      if (connection !== expected || (known != null && update.version != null && update.version < known)) return true
-      presenceRows =
-        if (update.presence != null) {
-          update.presence.withIndex().associate { (index, row) -> (update.keys.getOrNull(index) ?: index.toString()) to row }
-        } else {
-          if (update.version == known) return true
-          if (known == null || update.base != known) return false
-          val rows = presenceRows - update.remove.toSet() + update.upsert.map { it.key to JsonObject((it.presence ?: presenceRows[it.key].orEmpty()) - it.unset.toSet() + it.set) }
-          update.order.mapNotNull { key -> rows[key]?.let { key to it } }.toMap()
-        }
-      presenceVersion = update.version
-      roster =
-        presenceRows.values
-          .mapNotNull { row -> decode { json.decodeFromJsonElement(PresenceEntry.serializer(), row) } }
-          .filter { it.reason != "disconnect" && it.user != null }
+      if (connection !== expected) return
+      roster = entries.filter { it.reason != "disconnect" && it.user != null }
       publishLocked()
-      return true
     }
-  }
-
-  private fun clearRosterLocked() {
-    presenceRows = emptyMap()
-    presenceVersion = null
-    roster = emptyList()
   }
 
   private fun applyTyping(event: SessionTypingEvent) {

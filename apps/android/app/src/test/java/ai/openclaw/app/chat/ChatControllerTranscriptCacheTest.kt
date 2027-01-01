@@ -498,7 +498,7 @@ class ChatControllerTranscriptCacheTest {
       val cache = FakeTranscriptCache()
       cache.transcripts[TranscriptKey("gateway-a", "main", "main")] =
         listOf(
-          cachedMessage("cached hello", role = "user", timestampMs = 10).copy(senderLabel = "Alex (Slack)"),
+          cachedMessage("cached hello", role = "user", timestampMs = 10).copy(sender = ChatMessageSender(name = "Alex (Slack)")),
           cachedMessage("stale line", role = "assistant", timestampMs = 11),
         )
       val historyGate = CompletableDeferred<Unit>()
@@ -533,7 +533,7 @@ class ChatControllerTranscriptCacheTest {
         listOf("cached hello", "stale line"),
         controller.messages.value.map { it.content.single().text },
       )
-      assertEquals(listOf("Alex (Slack)", null), controller.messages.value.map { it.senderLabel })
+      assertEquals(listOf("Alex (Slack)", null), controller.messages.value.map { it.sender?.name })
       val cachedFirstMessageId =
         controller.messages.value
           .first()
@@ -547,7 +547,7 @@ class ChatControllerTranscriptCacheTest {
         listOf("cached hello", "fresh reply"),
         controller.messages.value.map { it.content.single().text },
       )
-      assertEquals(listOf("Alex (Slack)", null), controller.messages.value.map { it.senderLabel })
+      assertEquals(listOf("Alex (Slack)", null), controller.messages.value.map { it.sender?.name })
       // Existing reconciliation keeps stable ids for rows the live history confirms.
       val liveFirstMessageId =
         controller.messages.value
@@ -563,7 +563,7 @@ class ChatControllerTranscriptCacheTest {
         listOf("cached hello", "fresh reply"),
         savedTranscript.messages.map { it.content.single().text },
       )
-      assertEquals(listOf("Alex (Slack)", null), savedTranscript.messages.map { it.senderLabel })
+      assertEquals(listOf("Alex (Slack)", null), savedTranscript.messages.map { it.sender?.name })
     }
 
   @Test

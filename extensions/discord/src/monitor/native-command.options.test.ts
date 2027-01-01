@@ -15,7 +15,7 @@ import {
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { installDiscordIngressTestRuntime } from "../test-support/ingress-runtime.js";
 import { createDiscordLivePolicyReader } from "./live-policy.js";
-import type { DiscordLivePolicy, DiscordLivePolicyReader } from "./live-policy.js";
+import type { DiscordLivePolicyReader } from "./live-policy.js";
 
 const { loadModelCatalogMock } = vi.hoisted(() => ({ loadModelCatalogMock: vi.fn() }));
 
@@ -277,7 +277,7 @@ it("passes the effective agent runtime into dynamic /think choices", async () =>
 it("returns empty autocomplete before its deadline when policy later rejects", async () => {
   vi.useFakeTimers();
   try {
-    const pendingPolicy = createDeferred<DiscordLivePolicy>();
+    const pendingPolicy = createDeferred<Awaited<ReturnType<DiscordLivePolicyReader>>>();
     const autocomplete = autocompleteFor(
       createNativeCommand("think", { readPolicy: () => pendingPolicy.promise }),
     );

@@ -177,7 +177,7 @@ function selectSessionControllerMailbox(
   const eligible = mailbox.entries.filter(
     (input) => input.phase !== "consumed" && holdsSessionControllerTurnOrder(input),
   );
-  let priority = mailbox.priority;
+  let priority = mailbox.priority?.paused ? undefined : mailbox.priority;
   if (!priority) {
     for (const input of eligible) {
       const order = input.steer?.requestedAtSequence;
