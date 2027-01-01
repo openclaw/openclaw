@@ -4,7 +4,7 @@ import { escapeRegExp } from "../shared/regexp.js";
 const AUTHORIZATION_SECRET_HEADERS = new Set(["authorization", "proxy-authorization"]);
 const REDACTED_SECRET = "***";
 const MAX_DECODE_PASSES = 8;
-export const MIN_EMBEDDED_MATCH_LENGTH = 6;
+const MIN_EMBEDDED_MATCH_LENGTH = 6;
 
 const PERCENT_ESCAPE = /%[0-9A-F]{2}/giu;
 const DOUBLE_PERCENT_ESCAPE = /%25[0-9A-F]{2}/giu;
