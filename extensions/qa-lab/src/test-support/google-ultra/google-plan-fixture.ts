@@ -4,7 +4,6 @@ import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
 } from "openclaw/plugin-sdk/ssrf-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { z } from "zod";
 import { GOOGLE_PLAN_QA_CLIENT, GOOGLE_PLAN_TOKEN_URL } from "./google-plan-wire.mjs";
 
@@ -56,7 +55,7 @@ export async function seedGooglePlanGrant({
     init: { mode: "same-origin" },
     policy,
     maxRedirects: 1,
-    timeoutMs: resolveTimeoutMs("plugin.qa-lab.google-plan-grant-request", 5_000),
+    timeoutMs: 5000,
     capture: false,
   });
   const callback = new URL(authorized.finalUrl);
@@ -92,7 +91,7 @@ export async function seedGooglePlanGrant({
     url: tokenUrl,
     policy,
     maxRedirects: 0,
-    timeoutMs: resolveTimeoutMs("plugin.qa-lab.google-plan-grant-request", 5_000),
+    timeoutMs: 5000,
     capture: false,
     init: {
       method: "POST",

@@ -3,7 +3,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { QaSourceCleanupError, withQaSourceGateway } from "./performance-source-gateway.js";
 import {
   renderQaSourcePerformance,
@@ -64,14 +63,7 @@ export async function runQaSourcePerformance(options: QaSourcePerformanceOptions
     overrides: Partial<QaScenarioCommandExecution> = {},
     trusted = false,
   ) => {
-    const execution = {
-      command,
-      args,
-      cwd: targetRoot,
-      env,
-      timeoutMs: resolveTimeoutMs("plugin.qa-lab.source-command", 3_600_000),
-      ...overrides,
-    };
+    const execution = { command, args, cwd: targetRoot, env, timeoutMs: 3_600_000, ...overrides };
     const result = await runQaScenarioCommandLifecycle(
       transport && !trusted ? transportQaSourceCommand(transport, execution) : execution,
     );
@@ -99,7 +91,7 @@ export async function runQaSourcePerformance(options: QaSourcePerformanceOptions
         ],
         cwd: targetRoot,
         env,
-        timeoutMs: resolveTimeoutMs("plugin.qa-lab.source-artifact-read", 30_000),
+        timeoutMs: 30_000,
         onOutput: (stream, chunk) => {
           if (stream !== "stdout") {
             return;
@@ -127,7 +119,7 @@ export async function runQaSourcePerformance(options: QaSourcePerformanceOptions
       args: ["-c", `safe.directory=${root}`, "-C", root, "rev-parse", "HEAD"],
       cwd: harnessRoot,
       env,
-      timeoutMs: resolveTimeoutMs("plugin.qa-lab.source-revision", 30_000),
+      timeoutMs: 30_000,
     });
   const report: QaSourcePerformanceReport = {
     schemaVersion: "qa-source-performance.v1",

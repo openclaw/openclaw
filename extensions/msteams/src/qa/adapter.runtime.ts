@@ -9,7 +9,6 @@ import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
 } from "openclaw/plugin-sdk/ssrf-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { startMSTeamsQaBotFrameworkServer } from "./bot-framework-server.js";
 
 type AdapterFactory = NonNullable<QaRunnerCliRegistration["adapterFactory"]>;
@@ -64,18 +63,16 @@ function createMSTeamsQaBotToken() {
 
 async function waitForMSTeamsChannelReady(
   gateway: Parameters<AdapterDefinition["waitReady"]>[0]["gateway"],
-  timeoutMs = resolveTimeoutMs("plugin.msteams.qa-ready", 60_000),
+  timeoutMs = 60_000,
   pollIntervalMs = 500,
 ) {
   const deadline = Date.now() + timeoutMs;
-  const statusTimeoutMs = resolveTimeoutMs("plugin.msteams.qa-status", 2_000);
-  const rpcTimeoutMs = resolveTimeoutMs("plugin.msteams.qa-status-rpc", 5_000);
   let lastAccounts: unknown;
-  for (let remaining = deadline - Date.now(); remaining > 0; remaining = deadline - Date.now()) {
+  while (Date.now() < deadline) {
     const payload = (await gateway.call(
       "channels.status",
-      { probe: false, timeoutMs: Math.min(remaining, statusTimeoutMs, rpcTimeoutMs) },
-      { timeoutMs: Math.min(remaining, rpcTimeoutMs) },
+      { probe: false, timeoutMs: 2_000 },
+      { timeoutMs: 5_000 },
     )) as {
       channelAccounts?: Record<string, Array<Record<string, unknown>>>;
     };
@@ -90,7 +87,7 @@ async function waitForMSTeamsChannelReady(
     ) {
       return;
     }
-    await sleep(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())));
+    await sleep(pollIntervalMs);
   }
   throw new Error(`msteams did not become ready; last accounts: ${JSON.stringify(lastAccounts)}`);
 }

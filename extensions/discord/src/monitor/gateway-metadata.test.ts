@@ -6,7 +6,6 @@ import { createRuntimeSpies } from "../../../test-support/runtime-spies.js";
 import {
   fetchDiscordGatewayInfoWithTimeout,
   fetchDiscordGatewayMetadataGuarded,
-  resolveDiscordGatewayInfoTimeoutMs,
   resolveGatewayInfoWithFallback,
 } from "./gateway-metadata.js";
 
@@ -41,29 +40,23 @@ function stubGuardedFetch(response: Response) {
 }
 
 describe("Discord gateway metadata", () => {
-  it("resolves gateway info timeouts from strict integer env values", () => {
-    expect(
-      ["90000", "0x1000", "1e3"].map((value) =>
-        resolveDiscordGatewayInfoTimeoutMs({
-          env: { OPENCLAW_DISCORD_GATEWAY_INFO_TIMEOUT_MS: value },
-        }),
-      ),
-    ).toEqual([90_000, 30_000, 30_000]);
-  });
-
   it.each([
+    { cfgMs: undefined, envMs: "90000", callMs: undefined, expectedMs: 90_000 },
+    { cfgMs: undefined, envMs: "0x1000", callMs: undefined, expectedMs: 30_000 },
+    { cfgMs: undefined, envMs: "1e3", callMs: undefined, expectedMs: 30_000 },
     { cfgMs: 150_000, envMs: undefined, callMs: undefined, expectedMs: 150_000 },
     { cfgMs: 150_000, envMs: "17", callMs: undefined, expectedMs: 17 },
     { cfgMs: 150_000, envMs: "17", callMs: 9, expectedMs: 9 },
   ])(
-    "aborts the metadata request after $expectedMs ms",
+    "aborts the metadata request after $expectedMs ms (env=$envMs, call=$callMs)",
     async ({ cfgMs, envMs, callMs, expectedMs }) => {
       vi.useFakeTimers();
       try {
         const onAbort = vi.fn();
         const pending = fetchDiscordGatewayInfoWithTimeout({
           token: "test",
-          cfg: { timeouts: { "plugin.discord.gateway-metadata": cfgMs } },
+          cfg:
+            cfgMs === undefined ? {} : { timeouts: { "plugin.discord.gateway-metadata": cfgMs } },
           env: { OPENCLAW_DISCORD_GATEWAY_INFO_TIMEOUT_MS: envMs },
           timeoutMs: callMs,
           fetchImpl: async (_input, init) => {

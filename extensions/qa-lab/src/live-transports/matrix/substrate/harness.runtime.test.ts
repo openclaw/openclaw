@@ -6,6 +6,7 @@ import type {
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  MATRIX_QA_CLEANUP_TIMEOUT_MS,
   isMatrixVersionsReachable,
   waitForReachableMatrixBaseUrl,
   writeMatrixQaHarnessFiles,
@@ -133,40 +134,27 @@ describe("matrix harness runtime", () => {
     });
   });
 
-  it.each([
-    [undefined, 90_000],
-    [5, 5],
-    [120_000, 120_000],
-    [-1, 90_000],
-  ] as const)(
-    "bounds the full restart with configured timeout %s",
-    async (configured, expected) => {
-      vi.stubEnv(
-        "OPENCLAW_TIMEOUTS",
-        JSON.stringify({ "plugin.qa-lab.matrix.homeserver.restart": configured }),
-      );
-      vi.useFakeTimers();
-      io.execCommand.mockImplementation(
-        runCommands({
-          "restart matrix-qa-homeserver": () => new Promise<never>(() => {}),
-          "ps --format json": () => '[{"State":"running"}]\n',
-        }),
-      );
-      try {
-        await withStartedMatrixHarness(async ({ result }) => {
-          const restarting = result.restartService();
-          const rejection = expect(restarting).rejects.toThrow(
-            `Matrix homeserver restart timed out after ${expected}ms`,
-          );
-          await vi.advanceTimersByTimeAsync(expected);
-          await rejection;
-        });
-      } finally {
-        vi.useRealTimers();
-        vi.unstubAllEnvs();
-      }
-    },
-  );
+  it("bounds the full homeserver restart and readiness phase", async () => {
+    vi.useFakeTimers();
+    io.execCommand.mockImplementation(
+      runCommands({
+        "restart matrix-qa-homeserver": () => new Promise<never>(() => {}),
+        "ps --format json": () => '[{"State":"running"}]\n',
+      }),
+    );
+    try {
+      await withStartedMatrixHarness(async ({ result }) => {
+        const restarting = result.restartService();
+        const rejection = expect(restarting).rejects.toThrow(
+          `Matrix homeserver restart timed out after ${MATRIX_QA_CLEANUP_TIMEOUT_MS}ms`,
+        );
+        await vi.advanceTimersByTimeAsync(MATRIX_QA_CLEANUP_TIMEOUT_MS);
+        await rejection;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("lets Docker atomically assign an unpinned loopback port", async () => {
     const calls: string[] = [];
@@ -222,57 +210,6 @@ describe("matrix harness runtime", () => {
     await expect(pending).resolves.toBe(false);
     expect(probeSignals[0]?.aborted).toBe(true);
   });
-
-  it("stops waiting even when the versions request ignores cancellation", async () => {
-    const controller = new AbortController();
-    io.fetchHealthUrl.mockImplementationOnce(() => new Promise<never>(() => {}));
-    const finished = vi.fn();
-    vi.useFakeTimers();
-    try {
-      void isMatrixVersionsReachable(host, controller.signal).then(finished);
-      controller.abort();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(finished).toHaveBeenCalledExactlyOnceWith(false);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it.each([
-    { elapsed: 499, ready: true },
-    { elapsed: 500, ready: false },
-    { elapsed: 501, ready: false },
-  ])(
-    "checks a versions response at $elapsed ms against the readiness deadline",
-    async ({ elapsed, ready }) => {
-      vi.stubEnv(
-        "OPENCLAW_TIMEOUTS",
-        JSON.stringify({ "plugin.qa-lab.matrix.homeserver.reachable": 500 }),
-      );
-      vi.useFakeTimers();
-      try {
-        io.fetchHealthUrl.mockImplementationOnce(async () => {
-          vi.advanceTimersByTime(elapsed);
-          return { ok: true };
-        });
-        const result = waitForReachableMatrixBaseUrl({
-          composeFile: "compose.yml",
-          hostBaseUrl: host,
-          containerBaseUrl: null,
-        });
-        if (ready) {
-          await expect(result).resolves.toBe(host);
-        } else {
-          await expect(result).rejects.toThrow("Matrix homeserver did not become healthy");
-        }
-        expect(io.fetchHealthUrl).toHaveBeenCalledOnce();
-        expect(io.sleep).not.toHaveBeenCalled();
-      } finally {
-        vi.useRealTimers();
-        vi.unstubAllEnvs();
-      }
-    },
-  );
 
   it.each([container, host])("returns %s without waiting for a stalled peer", async (healthy) => {
     const { fetchImpl, probeSignals } = createStalledVersionsFetch(healthy);

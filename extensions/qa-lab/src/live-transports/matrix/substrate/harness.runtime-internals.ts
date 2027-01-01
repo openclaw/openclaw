@@ -2,11 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import {
-  racePromiseWithAbortSignal,
-  raceWithTimeout,
-  resolveTimeoutMs,
-} from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { fetchHealthUrl } from "../../../docker-runtime.js";
 
 const MATRIX_QA_DEFAULT_IMAGE =
@@ -14,9 +10,8 @@ const MATRIX_QA_DEFAULT_IMAGE =
 const MATRIX_QA_DEFAULT_SERVER_NAME = "matrix-qa.test";
 export const MATRIX_QA_INTERNAL_PORT = 8008;
 export const MATRIX_QA_SERVICE = "matrix-qa-homeserver";
-function resolveHealthRequestTimeoutMs() {
-  return resolveTimeoutMs("plugin.qa-lab.matrix.homeserver.health-request", 2_000);
-}
+export const MATRIX_QA_CLEANUP_TIMEOUT_MS = 90_000;
+const MATRIX_QA_HEALTH_REQUEST_TIMEOUT_MS = 2_000;
 
 function buildVersionsUrl(baseUrl: string) {
   return `${baseUrl}_matrix/client/versions`;
@@ -24,15 +19,13 @@ function buildVersionsUrl(baseUrl: string) {
 
 export async function isMatrixVersionsReachable(
   baseUrl: string,
-  timeoutSignal = AbortSignal.timeout(resolveHealthRequestTimeoutMs()),
+  timeoutSignal = AbortSignal.timeout(MATRIX_QA_HEALTH_REQUEST_TIMEOUT_MS),
   signal?: AbortSignal,
 ) {
   try {
-    const probeSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-    const response = await racePromiseWithAbortSignal(
-      () => fetchHealthUrl(buildVersionsUrl(baseUrl), { signal: probeSignal }),
-      probeSignal,
-    );
+    const response = await fetchHealthUrl(buildVersionsUrl(baseUrl), {
+      signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal,
+    });
     return response.ok;
   } catch {
     return false;
@@ -54,21 +47,20 @@ export async function waitForReachableMatrixBaseUrl(params: {
   containerBaseUrl: string | null;
   hostBaseUrl: string;
 }) {
-  const timeoutMs = resolveTimeoutMs("plugin.qa-lab.matrix.homeserver.reachable", 60_000);
-  const healthRequestMs = resolveHealthRequestTimeoutMs();
-  const deadline = performance.now() + timeoutMs;
+  const startedAt = Date.now();
+  const deadline = startedAt + 60_000;
   const candidateBaseUrls = params.containerBaseUrl
     ? [params.hostBaseUrl, params.containerBaseUrl]
     : [params.hostBaseUrl];
 
-  while (true) {
-    const remainingMs = deadline - performance.now();
+  while (Date.now() < deadline) {
+    const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) {
       break;
     }
     const probeController = new AbortController();
     let reachableCandidate: string | undefined;
-    const requestTimeoutMs = Math.min(healthRequestMs, Math.floor(remainingMs));
+    const requestTimeoutMs = Math.min(MATRIX_QA_HEALTH_REQUEST_TIMEOUT_MS, remainingMs);
     try {
       reachableCandidate = await Promise.any(
         candidateBaseUrls.map(async (baseUrl) => {
@@ -88,14 +80,13 @@ export async function waitForReachableMatrixBaseUrl(params: {
     } finally {
       probeController.abort();
     }
-    const remainingSleepMs = deadline - performance.now();
-    if (remainingSleepMs <= 0) {
-      break;
-    }
     if (reachableCandidate) {
       return reachableCandidate;
     }
-    await sleep(Math.min(1_000, remainingSleepMs));
+    const remainingSleepMs = deadline - Date.now();
+    if (remainingSleepMs > 0) {
+      await sleep(Math.min(1_000, remainingSleepMs));
+    }
   }
 
   const candidateLabel = params.containerBaseUrl
@@ -103,7 +94,7 @@ export async function waitForReachableMatrixBaseUrl(params: {
     : params.hostBaseUrl;
   throw new Error(
     [
-      `Matrix homeserver did not become healthy within ${timeoutMs / 1000}s.`,
+      "Matrix homeserver did not become healthy within 60s.",
       `Last checked: ${candidateLabel}`,
       `Hint: check container logs with \`docker compose -f ${params.composeFile} logs ${MATRIX_QA_SERVICE}\`.`,
     ].join("\n"),

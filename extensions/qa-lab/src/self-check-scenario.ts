@@ -1,5 +1,4 @@
 import type { QaBusMessage } from "openclaw/plugin-sdk/qa-channel-protocol";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { extractToolPayload as extractQaToolPayload } from "openclaw/plugin-sdk/tool-payload";
 import type { QaTransportState } from "./qa-transport.js";
 import type { QaScenarioDefinition } from "./scenario.js";
@@ -8,6 +7,7 @@ import { waitForOutboundMessage } from "./suite-runtime-transport.js";
 export function createQaSelfCheckScenario(options?: {
   waitTimeoutMs?: number;
 }): QaScenarioDefinition {
+  const waitTimeoutMs = options?.waitTimeoutMs ?? 5_000;
   let lifecycle: { target: string; threadId: string; message: QaBusMessage } | undefined;
   const waitForReply = (state: QaTransportState, inbound: QaBusMessage) =>
     waitForOutboundMessage(
@@ -17,7 +17,7 @@ export function createQaSelfCheckScenario(options?: {
         message.conversation.kind === inbound.conversation.kind &&
         message.threadId === inbound.threadId &&
         message.text.includes(`qa-echo: ${inbound.text}`),
-      options?.waitTimeoutMs ?? resolveTimeoutMs("plugin.qa-lab.self-check-reply", 5_000),
+      waitTimeoutMs,
       { accountId: inbound.accountId },
     );
   return {

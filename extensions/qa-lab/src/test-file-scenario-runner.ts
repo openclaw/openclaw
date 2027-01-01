@@ -4,7 +4,6 @@ import path from "node:path";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resolvePositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { shellEscape as shellQuote } from "openclaw/plugin-sdk/string-normalization-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveQaArtifactPath, toRepoArtifactPath } from "./cli-paths.js";
 import { captureQaEvidenceLaunchIdentity } from "./evidence-environment.js";
 import { createQaEvidenceInvocation } from "./evidence-invocation.js";
@@ -110,6 +109,7 @@ type QaTestFileExecutionUnit =
 
 export type QaTestFileScenarioRunResult = Awaited<ReturnType<typeof runQaTestFileScenarios>>;
 
+const DEFAULT_QA_TEST_FILE_COMMAND_TIMEOUT_MS = 30 * 60_000;
 export function isQaTestFileScenario(
   scenario: QaSeedScenarioWithSource,
 ): scenario is QaTestFileScenario {
@@ -271,7 +271,7 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
   await fs.mkdir(params.outputDir, { recursive: true });
   const commandTimeoutMs = resolvePositiveTimerTimeoutMs(
     params.commandTimeoutMs,
-    resolveTimeoutMs("plugin.qa-lab.test-file-command", 30 * 60_000),
+    DEFAULT_QA_TEST_FILE_COMMAND_TIMEOUT_MS,
   );
   const env = stripGoogleUltraQaStateEnv(
     params.envMode === "replace" ? (params.env ?? {}) : { ...process.env, ...params.env },

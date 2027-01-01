@@ -147,15 +147,15 @@ export function createGoogleChatWebhookRequestHandler(params: {
           req,
           res,
           profile: headerBearer ? "post-auth" : "pre-auth",
-          ...(!headerBearer
-            ? {
+          ...(headerBearer
+            ? { timeoutMs: resolveTimeoutMs("webhook.body.post-auth", 30_000) }
+            : {
                 maxBytes: ADD_ON_PREAUTH_MAX_BYTES,
                 timeoutMs: Math.min(
                   ADD_ON_PREAUTH_TIMEOUT_MS,
                   resolveTimeoutMs("plugin.googlechat.webhook-read", ADD_ON_PREAUTH_TIMEOUT_MS),
                 ),
-              }
-            : {}),
+              }),
           emptyObjectOnEmpty: false,
           invalidJsonMessage: "invalid payload",
         });

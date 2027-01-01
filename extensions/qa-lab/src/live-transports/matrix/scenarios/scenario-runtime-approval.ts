@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { ChannelApprovalKind } from "openclaw/plugin-sdk/approval-handler-runtime";
 import { normalizeUniqueStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   resolveLiveQaApprovalDecision,
   waitForLiveQaApprovalDecision,
@@ -29,6 +28,7 @@ import type { MatrixQaScenarioExecution } from "./scenario-types.js";
 const MATRIX_QA_APPROVAL_ALLOW_ONCE_REACTION = "✅";
 const MATRIX_QA_APPROVAL_DENY_REACTION = "❌";
 const MATRIX_QA_APPROVAL_DECISION_TIMEOUT_MS = 30_000;
+const MATRIX_QA_APPROVAL_SHORT_WINDOW_MS = 4_000;
 const MATRIX_QA_APPROVAL_LONG_COMMAND_TEXT = "matrix approval chunk fallback ".repeat(40);
 
 type MatrixQaApprovalDecision = "allow-once" | "deny";
@@ -162,10 +162,7 @@ async function waitForObservedApprovalEvent(params: {
       observedEvents: params.context.observedEvents,
       predicate: isExpectedObservedApproval,
       roomId: primaryRoomId,
-      timeoutMs: Math.min(
-        resolveTimeoutMs("plugin.qa-lab.matrix.approval.event-poll", 1_000, params.context),
-        remainingMs,
-      ),
+      timeoutMs: Math.min(1_000, remainingMs),
     });
     await sleep(Math.min(100, Math.max(25, params.timeoutMs - (Date.now() - startedAt))));
   }
@@ -206,11 +203,7 @@ async function requestApproval(
     },
     {
       expectFinal: false,
-      timeoutMs: resolveTimeoutMs(
-        "plugin.qa-lab.matrix.approval.rpc",
-        MATRIX_QA_APPROVAL_DECISION_TIMEOUT_MS + 5_000,
-        context,
-      ),
+      timeoutMs: MATRIX_QA_APPROVAL_DECISION_TIMEOUT_MS + 5_000,
     },
   );
 }
@@ -240,7 +233,7 @@ async function resolveApprovalDecision(params: {
     decision: "allow-once",
     gateway: { call: params.context.gatewayCall },
     kind: "exec",
-    timeoutMs: resolveTimeoutMs("plugin.qa-lab.matrix.approval.resolve", 5_000, params.context),
+    timeoutMs: 5_000,
   });
 }
 
@@ -388,11 +381,7 @@ async function runApprovalReactionScenario(params: {
     approvalId,
     gateway: { call: params.context.gatewayCall },
     kind,
-    timeoutMs: resolveTimeoutMs(
-      "plugin.qa-lab.matrix.approval.rpc",
-      MATRIX_QA_APPROVAL_DECISION_TIMEOUT_MS + 5_000,
-      params.context,
-    ),
+    timeoutMs: MATRIX_QA_APPROVAL_DECISION_TIMEOUT_MS + 5_000,
   });
   assertApprovalDecisionResult({
     approvalId,
@@ -515,11 +504,7 @@ export async function runApprovalChannelTargetBothScenario(context: MatrixQaScen
       event.eventId !== channelApproval.event.eventId &&
       event.eventId !== dmApproval.eventId,
     roomId: context.roomId,
-    timeoutMs: resolveTimeoutMs(
-      "plugin.qa-lab.matrix.observation.approval-duplicate",
-      4_000,
-      context,
-    ),
+    timeoutMs: MATRIX_QA_APPROVAL_SHORT_WINDOW_MS,
   });
   if (lateDuplicate.matched) {
     throw new Error(`approval ${approvalId} was re-delivered after resolution`);

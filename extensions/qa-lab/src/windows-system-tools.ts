@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 const DEFAULT_WINDOWS_SYSTEM_ROOT = "C:\\Windows";
 
@@ -66,7 +65,7 @@ export function runQaWindowsTaskkill(params: {
       {
         stdio: "ignore",
         windowsHide: true,
-        timeout: resolveTimeoutMs("plugin.qa-lab.windows-taskkill", 5_000),
+        timeout: 5_000,
       },
     );
     if (!result.error && result.status === 0) {

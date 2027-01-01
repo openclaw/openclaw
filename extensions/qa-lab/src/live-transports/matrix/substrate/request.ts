@@ -1,7 +1,6 @@
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 const MATRIX_QA_JSON_MAX_BYTES = 16 * 1024 * 1024;
 
@@ -50,14 +49,7 @@ export async function requestMatrixJson<T>(params: {
         ...(params.accessToken ? { authorization: `Bearer ${params.accessToken}` } : {}),
       },
       ...(params.body !== undefined ? { body: JSON.stringify(params.body) } : {}),
-      signal:
-        params.signal ??
-        AbortSignal.timeout(
-          resolveTimerTimeoutMs(
-            params.timeoutMs,
-            resolveTimeoutMs("plugin.qa-lab.matrix.http.request", 20_000),
-          ),
-        ),
+      signal: params.signal ?? AbortSignal.timeout(resolveTimerTimeoutMs(params.timeoutMs, 20_000)),
     },
   });
   try {

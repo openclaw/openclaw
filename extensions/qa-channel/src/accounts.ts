@@ -4,7 +4,6 @@ import {
 } from "openclaw/plugin-sdk/account-helpers";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/account-id";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { CoreConfig, QaChannelAccountConfig, ResolvedQaChannelAccount } from "./types.js";
 
 const DEFAULT_POLL_TIMEOUT_MS = 1_000;
@@ -44,15 +43,7 @@ export function resolveQaChannelAccount(params: {
     baseUrl,
     botUserId,
     botDisplayName,
-    pollTimeoutMs:
-      merged.pollTimeoutMs ??
-      Math.max(
-        100,
-        Math.min(
-          30_000,
-          resolveTimeoutMs("plugin.qa-channel.bus-long-poll", DEFAULT_POLL_TIMEOUT_MS, params.cfg),
-        ),
-      ),
+    pollTimeoutMs: merged.pollTimeoutMs ?? DEFAULT_POLL_TIMEOUT_MS,
     mediaMaxBytes: resolveChannelMediaMaxBytes({
       cfg: params.cfg,
       accountId,

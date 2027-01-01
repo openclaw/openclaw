@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ChannelApprovalKind } from "openclaw/plugin-sdk/approval-handler-runtime";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   requestLiveQaApproval,
   resolveLiveQaApprovalDecision,
@@ -141,7 +140,6 @@ export async function runSlackApprovalScenario(params: {
     approvalId: requestedApprovalId,
     approvalKind: params.run.approvalKind,
     channel: "slack",
-    cfg: params.context.cfg,
     gateway: params.context.gateway,
     timeoutMs: SLACK_QA_APPROVAL_DECISION_TIMEOUT_MS,
     token: params.run.token,
@@ -166,7 +164,6 @@ export async function runSlackApprovalScenario(params: {
   });
   return completeSlackApprovalScenario({
     approvalId,
-    cfg: params.context.cfg,
     gateway: params.context.gateway,
     observation,
     pending,
@@ -178,11 +175,7 @@ export async function runSlackApprovalScenario(params: {
           approvalId,
           gateway: params.context.gateway,
           kind: params.run.approvalKind,
-          timeoutMs: resolveTimeoutMs(
-            "plugin.qa-lab.slack.approval-decision-rpc",
-            35_000,
-            params.context.cfg,
-          ),
+          timeoutMs: SLACK_QA_APPROVAL_DECISION_TIMEOUT_MS + 5_000,
         }),
       });
     },
@@ -190,7 +183,6 @@ export async function runSlackApprovalScenario(params: {
 }
 
 export async function completeSlackApprovalScenario(params: {
-  cfg?: SlackQaApprovalContext["cfg"];
   approvalId: string;
   gateway: Pick<SlackQaScenarioContext["gateway"], "call">;
   observation: SlackApprovalObservation;
@@ -201,7 +193,6 @@ export async function completeSlackApprovalScenario(params: {
   const { approvalId, gateway, observation, pending, requestStartedAt } = params;
   const checkpoint = {
     approvalId,
-    cfg: params.cfg,
     approvalKind: observation.approvalKind,
     channelId: observation.channelId,
     scenarioId: observation.scenarioId,
@@ -217,7 +208,7 @@ export async function completeSlackApprovalScenario(params: {
     gateway,
     decision: observation.decision,
     kind: observation.approvalKind,
-    timeoutMs: resolveTimeoutMs("plugin.qa-lab.slack.approval-decision-rpc", 35_000, params.cfg),
+    timeoutMs: SLACK_QA_APPROVAL_DECISION_TIMEOUT_MS + 5_000,
   });
   await params.verifyDecision();
   const resolved = await waitForSlackApprovalMessage({

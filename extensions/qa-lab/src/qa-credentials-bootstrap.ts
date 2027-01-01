@@ -3,6 +3,7 @@ import path from "node:path";
 
 const BROKER_DEPLOYMENT = "reminiscent-ibex-847";
 const BROKER_SITE_URL = `https://${BROKER_DEPLOYMENT}.convex.site`;
+const CLI_LOOKUP_TIMEOUT_MS = 15_000;
 
 type QaConvexLauncher = { command: string; prefix: string[]; label: string };
 export type QaConvexLookupOptions = {
@@ -79,27 +80,9 @@ function errorCode(error: unknown): string | undefined {
     : undefined;
 }
 
-function resolveLaunchTimeout(key: string, fallbackMs: number, env: NodeJS.ProcessEnv): number {
-  try {
-    const settings: unknown = JSON.parse(env.OPENCLAW_TIMEOUTS ?? "{}");
-    if (settings && typeof settings === "object" && Object.hasOwn(settings, key)) {
-      const value: unknown = Reflect.get(settings, key);
-      if (
-        typeof value === "number" &&
-        Number.isSafeInteger(value) &&
-        value > 0 &&
-        value <= 2_147_000_000
-      ) {
-        return value;
-      }
-    }
-  } catch {}
-  return fallbackMs;
-}
-
 export async function runQaConvexLookup(
   args: string[],
-  options: QaConvexLookupOptions & { timeoutMs?: number },
+  options: QaConvexLookupOptions,
   execute: QaConvexCommandExecutor,
 ): Promise<string> {
   if (!fs.statSync(options.cwd, { throwIfNoEntry: false })?.isDirectory()) {
@@ -119,9 +102,7 @@ export async function runQaConvexLookup(
       cwd: options.cwd,
       env,
       signal: options.signal,
-      timeoutMs:
-        options.timeoutMs ??
-        resolveLaunchTimeout("plugin.qa-lab.credential-cli-lookup", 15_000, options.env),
+      timeoutMs: CLI_LOOKUP_TIMEOUT_MS,
     });
   } catch (error) {
     options.signal?.throwIfAborted();

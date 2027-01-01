@@ -5,7 +5,7 @@ import {
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { FeishuConfig, FeishuTimeoutConfig } from "./types.js";
 
-export const FEISHU_HTTP_TIMEOUT_MS = 30_000;
+const FEISHU_HTTP_TIMEOUT_MS = 30_000;
 const FEISHU_HTTP_TIMEOUT_MAX_MS = 300_000;
 const FEISHU_HTTP_TIMEOUT_ENV_VAR = "OPENCLAW_FEISHU_HTTP_TIMEOUT_MS";
 

@@ -173,7 +173,7 @@ async function nativeAdapterFixture(
   capturedEvents: Array<Record<string, unknown>> = [],
 ) {
   const deadlines = new WeakMap<AbortSignal, AbortController>();
-  const requestTimeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+  vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
     const deadline = new AbortController();
     deadlines.set(deadline.signal, deadline);
     return deadline.signal;
@@ -231,7 +231,6 @@ async function nativeAdapterFixture(
     outputDir,
     requests,
     requestMethods,
-    requestTimeout,
     deletedMessageIds: () =>
       requests
         .filter((request) => request.method === "chat.delete")
@@ -304,35 +303,6 @@ describe("Slack live adapter reconciliation", () => {
 
     expect(mocks.createCaptureReader).not.toHaveBeenCalled();
     expectLeaseReleased();
-  });
-
-  it("aborts the outstanding Web API response body at the reply deadline", async () => {
-    const held = holdSlackResponse();
-    const f = await nativeAdapterFixture((method, init) =>
-      method === "conversations.replies" ? held.respond(init) : undefined,
-    );
-    const root = await f.driver.send({ text: "hello", mention: false });
-    vi.useFakeTimers();
-    const result = f.driver.waitForReply({ threadId: root.id, timeoutMs: 2_000 }).then(
-      () => "matched",
-      (error: unknown) => (error instanceof Error ? error.message : String(error)),
-    );
-    const signal = await held.started;
-    try {
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect(signal?.aborted).toBe(true);
-      expect(await result).toBe("Timed out waiting for a correlated stored Slack SUT reply");
-    } finally {
-      if (!signal?.aborted) {
-        held.resolve({
-          ok: true,
-          messages: [{ ts: "2.000000", thread_ts: root.id, user: "U-sut" }],
-        });
-      }
-      vi.useRealTimers();
-      await result;
-      await f.cleanup();
-    }
   });
 
   it("aborts an in-flight observer fetch when the adapter stops", async () => {
@@ -491,7 +461,6 @@ describe("Slack agent E2E request settlement", () => {
   );
 
   it("continues cleanup after a stuck deletion settles and releases the lease", async () => {
-    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.qa-lab.slack.web-api": 91_250 }));
     const response = holdSlackResponse();
     let deletes = 0;
     const f = await nativeAdapterFixture((method, init) =>
@@ -501,7 +470,6 @@ describe("Slack agent E2E request settlement", () => {
     const second = await f.driver.send({ text: "second receipt" });
     const cleaned = expect(f.cleanup()).rejects.toThrow(privateEvidence);
     const signal = await response.started;
-    expect(f.requestTimeout).toHaveBeenLastCalledWith(91_250);
     f.expire(signal);
     await cleaned;
 

@@ -7,7 +7,6 @@ import {
   parseStrictPositiveInteger,
 } from "openclaw/plugin-sdk/number-runtime";
 import { isRecord as isPlainObject } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveQaWindowsPowerShellExePath } from "./windows-system-tools.js";
 
 type ProcessTreeSnapshot = {
@@ -16,8 +15,7 @@ type ProcessTreeSnapshot = {
   rssByPid: Map<number, number>;
 };
 
-const processTreeSnapshotTimeoutMs = () =>
-  resolveTimeoutMs("plugin.qa-lab.process-tree-snapshot", 5_000);
+const PROCESS_TREE_SNAPSHOT_TIMEOUT_MS = 5_000;
 
 function parsePsCpuTimeMs(raw: string): number | null {
   const match = raw.trim().match(/^(?:(\d+)-)?(\d+):(\d{2}(?:\.\d+)?)(?::(\d{2}(?:\.\d+)?))?$/u);
@@ -184,7 +182,7 @@ function readWindowsProcessTreeSnapshot(): ProcessTreeSnapshot | null {
       killSignal: "SIGKILL",
       maxBuffer: 16 * 1024 * 1024,
       stdio: ["ignore", "pipe", "ignore"],
-      timeout: processTreeSnapshotTimeoutMs(),
+      timeout: PROCESS_TREE_SNAPSHOT_TIMEOUT_MS,
     },
   );
   if (result.status !== 0) {
@@ -223,7 +221,7 @@ function readProcessTreeMetric(params: {
     encoding: "utf8",
     killSignal: "SIGKILL",
     stdio: ["ignore", "pipe", "ignore"],
-    timeout: processTreeSnapshotTimeoutMs(),
+    timeout: PROCESS_TREE_SNAPSHOT_TIMEOUT_MS,
   });
   if (result.status !== 0) {
     onUnavailable?.(`ps-failed status=${result.status}`);
@@ -311,7 +309,7 @@ function readLinuxProcessCpuMs(pid: number): number | null {
   if (linuxClockTicksPerSecond === undefined) {
     const clock = spawnSync("getconf", ["CLK_TCK"], {
       encoding: "utf8",
-      timeout: processTreeSnapshotTimeoutMs(),
+      timeout: PROCESS_TREE_SNAPSHOT_TIMEOUT_MS,
       stdio: ["ignore", "pipe", "ignore"],
     });
     if (clock.status !== 0) {
@@ -356,7 +354,7 @@ export function readQaProcessTreeResourceSnapshot(rootPid: number | null | undef
       encoding: "utf8",
       killSignal: "SIGKILL",
       stdio: ["ignore", "pipe", "ignore"],
-      timeout: processTreeSnapshotTimeoutMs(),
+      timeout: PROCESS_TREE_SNAPSHOT_TIMEOUT_MS,
     });
     if (result.status !== 0) {
       return unavailable;

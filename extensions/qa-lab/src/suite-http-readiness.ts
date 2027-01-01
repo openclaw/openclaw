@@ -8,26 +8,26 @@ export async function waitForQaHttpReady(
   pollIntervalMs: number,
   auditContext: string,
 ): Promise<boolean> {
-  const deadline = performance.now() + timeoutMs;
-  let remainingMs: number;
-  while ((remainingMs = deadline - performance.now()) > 0) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
     try {
       const { response, release } = await fetchWithSsrFGuard({
         url,
         policy: { allowPrivateNetwork: true },
-        timeoutMs: Math.ceil(remainingMs),
+        timeoutMs: Math.max(1, deadline - Date.now()),
         auditContext,
       });
       try {
+        const ready = response.ok;
         await discardIgnoredResponseBody(response);
+        if (ready) {
+          return true;
+        }
       } finally {
         await release();
       }
-      if (response.ok) {
-        return performance.now() < deadline;
-      }
     } catch {}
-    remainingMs = deadline - performance.now();
+    const remainingMs = deadline - Date.now();
     if (remainingMs > 0) {
       await sleep(Math.min(pollIntervalMs, remainingMs));
     }

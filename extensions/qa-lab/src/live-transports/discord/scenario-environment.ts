@@ -83,7 +83,6 @@ export function createDiscordQaScenarioEnvironment(params: {
               },
             );
             await patchLiveQaGatewayConfig({
-              cfg,
               gateway: input.gateway,
               patch: cfg as Record<string, unknown>,
               replacePaths: [
@@ -99,7 +98,7 @@ export function createDiscordQaScenarioEnvironment(params: {
               timeoutMs: input.timeoutMs,
               waitForConfigRestartSettle: input.waitForConfigRestartSettle,
             });
-            await waitForDiscordChannelRunning(input.gateway, params.accountId, { cfg });
+            await waitForDiscordChannelRunning(input.gateway as never, params.accountId);
             return cfg;
           };
           const cfg = await applyConfig(false);

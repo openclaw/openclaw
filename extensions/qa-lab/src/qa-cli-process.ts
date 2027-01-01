@@ -1,7 +1,6 @@
 import path from "node:path";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   appendQaChildOutput,
   createQaChildOutputCapture,
@@ -13,10 +12,10 @@ import { QaSuiteInfraError } from "./errors.js";
 import { parseQaCliJsonOutput } from "./json.js";
 import { verifyQaMemoryIndexCommand } from "./memory-index-oracle.js";
 import { resolveQaNodeExecPath } from "./node-exec.js";
-import type { QaSuiteRuntimeEnv, QaSuiteTimeoutEnv } from "./suite-runtime-types.js";
+import type { QaSuiteRuntimeEnv } from "./suite-runtime-types.js";
 
 export async function runQaCli(
-  env: Pick<QaSuiteRuntimeEnv, "gateway" | "repoRoot"> & QaSuiteTimeoutEnv,
+  env: Pick<QaSuiteRuntimeEnv, "gateway" | "repoRoot">,
   args: string[],
   opts?: { timeoutMs?: number; json?: boolean; env?: NodeJS.ProcessEnv },
 ): Promise<unknown> {
@@ -33,10 +32,7 @@ export async function runQaCli(
       baseEnv: env.gateway.runtimeEnv,
       env: opts?.env,
       input: "",
-      timeoutMs: resolveTimerTimeoutMs(
-        opts?.timeoutMs,
-        resolveTimeoutMs("plugin.qa-lab.cli-command", 60_000, env.cfg),
-      ),
+      timeoutMs: resolveTimerTimeoutMs(opts?.timeoutMs, 60_000),
       killProcessTree: true,
       requireProcessTreeExtinction: true,
       killSignal: "SIGKILL",

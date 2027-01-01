@@ -3,7 +3,6 @@ import { writeSync } from "node:fs";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { closeQaRuntimeStores } from "openclaw/plugin-sdk/qa-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { runQaGatewayCliCommand } from "./gateway-child-command.js";
 import { QaGatewayChildLifecycle, type QaGatewayStopOptions } from "./gateway-child-lifecycle.js";
 import {
@@ -153,14 +152,7 @@ async function startOwnedGatewayChild(
       });
     }
     lifetime.assertOpen();
-    const health = {
-      cfg: launch.cfg,
-      baseUrl: launch.baseUrl,
-      logs,
-      child,
-      getChildFailure,
-      timeoutMs: resolveTimeoutMs("plugin.qa-lab.gateway-child.readiness", 120_000, launch.cfg),
-    };
+    const health = { baseUrl: launch.baseUrl, logs, child, getChildFailure, timeoutMs: 120_000 };
     if (initial) {
       await waitForGatewayListening(health);
       lifetime.assertOpen();
@@ -179,18 +171,13 @@ async function startOwnedGatewayChild(
     }
     lifetime.assertOpen();
     lifetime.rpcClient = await startQaGatewayRpcClient({
-      cfg: launch.cfg,
       wsUrl: launch.wsUrl,
       token: gatewayToken,
       password: params.rpcPassword,
       logs,
       onEvent: params.onGatewayEvent,
     });
-    await lifetime.rpcClient.request(
-      "config.get",
-      {},
-      { timeoutMs: resolveTimeoutMs("plugin.qa-lab.gateway-child.config-get", 30_000, launch.cfg) },
-    );
+    await lifetime.rpcClient.request("config.get", {}, { timeoutMs: 30_000 });
     throwActiveChildFailure();
     if (active.identity && lifetime.controller) {
       await lifetime.controller.markReady(active.identity);
@@ -289,17 +276,15 @@ async function startOwnedGatewayChild(
       await signalActiveProcess(signal);
       if (signal === "SIGUSR2") {
         await waitForQaGatewayRestartBoundary({
-          cfg,
           readLogsSince: (mark) => output.readSince(mark),
           mark: restartLogMark,
         });
         await waitForGatewayReady({
-          cfg,
           baseUrl,
           logs,
           child: active.child,
           getChildFailure,
-          timeoutMs: resolveTimeoutMs("plugin.qa-lab.gateway-child.readiness", 120_000, cfg),
+          timeoutMs: 120_000,
         });
       }
     },

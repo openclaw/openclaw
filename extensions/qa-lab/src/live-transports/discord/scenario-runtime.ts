@@ -174,7 +174,6 @@ export async function runDiscordScenario(
       timeoutMs: scenario.timeoutMs,
     });
     const evidence = await writeDiscordStatusReactionEvidence({
-      cfg,
       outputDir: environment.outputDir,
       timeline,
     });

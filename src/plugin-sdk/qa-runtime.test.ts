@@ -225,148 +225,43 @@ it("reports a blank dedicated QA scenario selection without dispatching", async 
   expect(dispatchedScenarioIds).toEqual([]);
 });
 
-it.each([
-  { commandTimeoutMs: null, expected: [500, 325] },
-  { commandTimeoutMs: 350, expected: [350, 325] },
-])(
-  "shares the Compose readiness budget with the runner (command cap $commandTimeoutMs)",
-  async ({ commandTimeoutMs, expected }) => {
-    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin-sdk.qa.docker-service-health": 500 }));
-    let elapsed = 0;
-    const now = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
-    const run = vi
-      .spyOn(await import("./process-runtime.js"), "runExec")
-      .mockImplementationOnce(async () => {
-        elapsed += 75;
-        return commandOutput('[{"Health":"starting"}]');
-      })
-      .mockResolvedValue(commandOutput('{"State":"running"}\n'));
-    const sleep = vi.fn(async (ms: number) => {
-      elapsed += ms;
-    });
-    try {
-      const runtime = module.createQaDockerRuntime({ auditContext: "qa-test", commandTimeoutMs });
-      await runtime.waitForDockerServiceHealth(
-        "homeserver",
-        composeFile,
-        repoRoot,
-        runtime.execCommand,
-        sleep,
-        undefined,
-        100,
-      );
-      expect(run.mock.calls.map((call) => call[2])).toEqual(
-        expected.map((timeoutMs) => expect.objectContaining({ cwd: repoRoot, timeoutMs })),
-      );
-      expect(sleep).toHaveBeenCalledExactlyOnceWith(100);
-    } finally {
-      run.mockRestore();
-      now.mockRestore();
-    }
-  },
-);
+it("shares Docker health parsing across array and jsonl compose output", async () => {
+  const dockerPsOutputs = ['[{"Health":"starting"}]', '{"State":"running"}\n'];
+  const runCommand = vi.fn(async () =>
+    commandOutput(dockerPsOutputs.shift() ?? '{"State":"running"}'),
+  );
+  const sleepImpl = mockAsync();
+  await dockerRuntime().waitForDockerServiceHealth(
+    "homeserver",
+    composeFile,
+    repoRoot,
+    runCommand,
+    sleepImpl,
+  );
 
-it.each([
-  { source: "Compose", ready: true, probeMs: 500, sleeps: [] },
-  { source: "HTTP", ready: true, probeMs: 500, sleeps: [] },
-  { source: "Compose", ready: false, probeMs: 450, sleeps: [50] },
-  { source: "HTTP", ready: false, probeMs: 450, sleeps: [50] },
-])(
-  "rejects expired $source readiness (ready=$ready, probeMs=$probeMs)",
-  async ({ source, ready, probeMs, sleeps }) => {
-    let elapsed = 0;
-    const now = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
-    const sleep = vi.fn(async (ms: number) => {
-      elapsed += ms;
-    });
-    const probe = vi.fn(() => {
-      elapsed += probeMs;
-    });
-    const runtime = dockerRuntime();
-    try {
-      const wait =
-        source === "Compose"
-          ? runtime.waitForDockerServiceHealth(
-              "homeserver",
-              composeFile,
-              repoRoot,
-              async () => {
-                probe();
-                return commandOutput(JSON.stringify({ State: ready ? "running" : "starting" }));
-              },
-              sleep,
-              500,
-            )
-          : runtime.waitForHealth(healthUrl, {
-              fetchImpl: async () => ({ ok: ready, body: { cancel: probe } }),
-              sleepImpl: sleep,
-              timeoutMs: 500,
-            });
-      await expect(wait).rejects.toThrow("did not become healthy");
-      expect(probe).toHaveBeenCalledOnce();
-      expect(sleep.mock.calls.flat()).toEqual(sleeps);
-    } finally {
-      now.mockRestore();
-    }
-  },
-);
-
-it.each(["Compose", "HTTP"])("stops waiting for an unresponsive %s probe", async (source) => {
-  vi.useFakeTimers();
-  try {
-    const runtime = dockerRuntime();
-    const probe = vi.fn(() => new Promise<never>(() => {}));
-    const sleep = mockAsync();
-    const wait =
-      source === "Compose"
-        ? runtime.waitForDockerServiceHealth("homeserver", composeFile, repoRoot, probe, sleep, 500)
-        : runtime.waitForHealth(healthUrl, { fetchImpl: probe, sleepImpl: sleep, timeoutMs: 500 });
-    const rejected = vi.fn();
-    void wait.catch(rejected);
-    await vi.advanceTimersByTimeAsync(500);
-    expect(rejected).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        message: expect.stringContaining("did not become healthy"),
-      }),
-    );
-    expect(probe).toHaveBeenCalledOnce();
-    expect(sleep).not.toHaveBeenCalled();
-  } finally {
-    vi.useRealTimers();
-  }
+  expect(runCommand).toHaveBeenCalledTimes(2);
+  expect(sleepImpl).toHaveBeenCalledTimes(1);
 });
 
-it.each([
-  [0, "http://172.18.0.4:18789/"],
-  [2000, null],
-] as const)(
-  "releases the Compose URL probe and checks readiness after %dms",
-  async (elapsed, expected) => {
-    const runCommand = vi.fn<QaDockerRunCommand>(async (_command, args) =>
-      commandOutput(args.includes("ps") ? "qa-gateway-one\n" : "172.18.0.4\n"),
-    );
-    const probe = cancelTrackedFetchResponse(true);
-    const now = vi.spyOn(performance, "now").mockReturnValue(0);
-    probe.cancel.mockImplementation(async () => {
-      now.mockReturnValue(elapsed);
-    });
-    try {
-      await expect(
-        dockerRuntime().resolveComposeServiceUrl(
-          "gateway",
-          18789,
-          composeFile,
-          repoRoot,
-          runCommand,
-          async () => probe.response,
-        ),
-      ).resolves.toBe(expected);
-      expect(probe.cancel).toHaveBeenCalledOnce();
-    } finally {
-      now.mockRestore();
-    }
-  },
-);
+it("cancels compose service health probe response bodies", async () => {
+  const runCommand = vi.fn<QaDockerRunCommand>(async (_command, args) =>
+    commandOutput(args.includes("ps") ? "qa-gateway-one\n" : "172.18.0.4\n"),
+  );
+  const probe = cancelTrackedFetchResponse(true);
+  const fetchImpl = vi.fn(async () => probe.response);
+
+  await expect(
+    dockerRuntime().resolveComposeServiceUrl(
+      "gateway",
+      18789,
+      composeFile,
+      repoRoot,
+      runCommand,
+      fetchImpl,
+    ),
+  ).resolves.toBe("http://172.18.0.4:18789/");
+  expect(probe.cancel).toHaveBeenCalledOnce();
+});
 
 it("cancels the guarded default health response before stripping its body", async () => {
   const cancel = vi.fn();
@@ -432,52 +327,44 @@ it("bounds a stalled waitForHealth probe by the remaining overall deadline", asy
   }
 });
 
-it.each([true, false])(
-  "retries a timed-out probe within the readiness budget (honors abort: %s)",
-  async (honorsAbort) => {
-    vi.useFakeTimers();
-    const healthy = cancelTrackedFetchResponse(true);
-    const controller = new AbortController();
-    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(controller.signal);
-    const fetchImpl = vi
-      .fn<QaDockerFetchLike>(async () => healthy.response)
-      .mockImplementationOnce(async (_input, init) => {
-        if (!honorsAbort) {
-          return new Promise<never>(() => {});
-        }
-        const signal = init?.signal;
-        if (!signal) {
-          throw new Error("health probe signal missing");
-        }
-        await once(signal, "abort");
-        throw new Error("health probe aborted");
-      });
-    const sleepImpl = mockAsync();
-    try {
-      const wait = dockerRuntime().waitForHealth(healthUrl, {
-        fetchImpl,
-        sleepImpl,
-        timeoutMs: 2_500,
-        pollMs: 1,
-      });
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect(fetchImpl).toHaveBeenCalledOnce();
-      expect(fetchImpl.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
-      controller.abort();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(fetchImpl).toHaveBeenCalledTimes(2);
-      await expect(wait).resolves.toBeUndefined();
-      expect(timeout).toHaveBeenNthCalledWith(1, 2_000);
-      expect(timeout).toHaveBeenNthCalledWith(2, 500);
-      expect(controller.signal.aborted).toBe(true);
-      expect(sleepImpl).toHaveBeenCalledExactlyOnceWith(1);
-      expect(healthy.cancel).toHaveBeenCalledOnce();
-    } finally {
-      timeout.mockRestore();
-      vi.useRealTimers();
-    }
-  },
-);
+it("retries a timed-out health probe while the overall deadline still has time", async () => {
+  const healthy = cancelTrackedFetchResponse(true);
+  let probeSignal: AbortSignal | undefined;
+  const now = vi.spyOn(performance, "now").mockReturnValue(100.25).mockReturnValueOnce(100);
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(AbortSignal.abort());
+  const fetchImpl = vi
+    .fn<QaDockerFetchLike>(async () => healthy.response)
+    .mockImplementationOnce(async (_input, init) => {
+      probeSignal = init?.signal ?? undefined;
+      if (!probeSignal) {
+        throw new Error("health probe signal missing");
+      }
+      if (!probeSignal.aborted) {
+        await once(probeSignal, "abort");
+      }
+      now.mockReturnValue(2100.25);
+      throw new Error("health probe aborted");
+    });
+  const sleepImpl = mockAsync();
+
+  try {
+    await dockerRuntime().waitForHealth(healthUrl, {
+      fetchImpl,
+      sleepImpl,
+      timeoutMs: 2_500,
+      pollMs: 1,
+    });
+
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(timeout).toHaveBeenNthCalledWith(1, 2_000);
+    expect(probeSignal?.aborted).toBe(true);
+    expect(sleepImpl).toHaveBeenCalledExactlyOnceWith(1);
+    expect(healthy.cancel).toHaveBeenCalledOnce();
+  } finally {
+    timeout.mockRestore();
+    now.mockRestore();
+  }
+});
 
 it("resolves an unpinned QA Docker host port away from an occupied loopback default", async () => {
   const reservation = await occupyLoopbackPort();

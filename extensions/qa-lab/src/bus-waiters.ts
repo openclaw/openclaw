@@ -6,7 +6,8 @@ import type {
   QaBusThread,
   QaBusWaitForInput,
 } from "openclaw/plugin-sdk/qa-channel-protocol";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+
+const DEFAULT_WAIT_TIMEOUT_MS = 5_000;
 
 export function throwQaBusClosed(): never {
   throw new Error("qa-bus closed");
@@ -50,9 +51,7 @@ export function createQaBusWaiterStore(getSnapshot: () => QaBusStateSnapshot) {
     timeoutMs: number | undefined,
     observation?: { assertHealthy: () => void; describeTimeout: () => string },
   ): Promise<T> => {
-    const resolvedTimeoutMs = Number.isFinite(timeoutMs)
-      ? resolveTimerTimeoutMs(timeoutMs, 0, 0)
-      : resolveTimeoutMs("plugin.qa-lab.bus.wait", 5_000);
+    const resolvedTimeoutMs = resolveTimerTimeoutMs(timeoutMs, DEFAULT_WAIT_TIMEOUT_MS, 0);
     const deadline = Date.now() + resolvedTimeoutMs;
     const timeoutError = () =>
       new Error(

@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { runCommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { z } from "zod";
 import type { DifferentialStep } from "./release-differential.js";
 
@@ -82,7 +81,7 @@ export async function runOnboardDoctorLane(
             DOCKER_E2E_HARNESS_ROOT_DIR: repoRoot,
           },
           repoRoot,
-          resolveTimeoutMs("plugin.qa-lab.release-onboard", 30 * 60_000),
+          30 * 60_000,
         );
       } finally {
         await fs.chmod(receipt, 0o600);
@@ -93,7 +92,7 @@ export async function runOnboardDoctorLane(
         ["npm", "install", "--prefix", scratch, "--no-save", "--no-fund", "--no-audit", tarball],
         nativeEnv,
         scratch,
-        resolveTimeoutMs("plugin.qa-lab.release-doctor-install", 600_000),
+        600_000,
       );
       const root = path.join(scratch, "node_modules", "openclaw");
       await run(
@@ -108,7 +107,7 @@ export async function runOnboardDoctorLane(
         ],
         nativeEnv,
         repoRoot,
-        resolveTimeoutMs("plugin.qa-lab.release-doctor", 300_000),
+        300_000,
       );
     }
     return (await fs.readFile(receipt, "utf8"))

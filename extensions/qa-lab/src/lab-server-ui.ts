@@ -9,7 +9,6 @@ import tls from "node:tls";
 import { fileURLToPath, format as formatUrl } from "node:url";
 import { walkDirectorySync } from "@openclaw/fs-safe/walk";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { writeError } from "./bus-server.js";
 
 const CONTROL_UI_CREDENTIAL_QUERY_KEYS = new Set([
@@ -235,6 +234,8 @@ export async function proxyHttpRequest(params: {
   params.req.pipe(upstreamReq);
 }
 
+const PROXY_UPSTREAM_CONNECT_TIMEOUT_MS = 10_000;
+
 export function proxyUpgradeRequest(params: {
   req: IncomingMessage;
   socket: Duplex;
@@ -244,7 +245,6 @@ export function proxyUpgradeRequest(params: {
 }) {
   const requestUrl = new URL(params.req.url ?? "/", "http://127.0.0.1");
   const port = Number(params.target.port || (params.target.protocol === "https:" ? 443 : 80));
-  const timeout = resolveTimeoutMs("plugin.qa-lab.ui-proxy-connect", 10_000);
   const usesTls = params.target.protocol === "https:";
   const upstream =
     params.target.protocol === "https:"
@@ -252,12 +252,12 @@ export function proxyUpgradeRequest(params: {
           host: params.target.hostname,
           port,
           servername: params.target.hostname,
-          timeout,
+          timeout: PROXY_UPSTREAM_CONNECT_TIMEOUT_MS,
         })
       : net.connect({
           host: params.target.hostname,
           port,
-          timeout,
+          timeout: PROXY_UPSTREAM_CONNECT_TIMEOUT_MS,
         });
 
   const headerLines: string[] = [];

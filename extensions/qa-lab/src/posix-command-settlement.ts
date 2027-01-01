@@ -1,5 +1,4 @@
 import type { ChildProcess } from "node:child_process";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { isQaPosixProcessGroupAlive, signalQaPosixProcessGroup } from "./posix-process-group.js";
 
 type QaPosixCommandPrimary =
@@ -146,10 +145,7 @@ export function createQaPosixCommandSettlement(params: QaPosixCommandSettlementP
   };
   const armDrainDeadline = () => {
     if (!drainDeadline && !stdioDrained) {
-      drainDeadline = schedule(
-        onDrainDeadline,
-        resolveTimeoutMs("plugin.qa-lab.process-stdio-drain", 1_000),
-      );
+      drainDeadline = schedule(onDrainDeadline, 1_000);
     }
   };
   const freeze = (nextPrimary: QaPosixCommandPrimary, initialSignal?: "SIGINT" | "SIGTERM") => {
@@ -161,7 +157,7 @@ export function createQaPosixCommandSettlement(params: QaPosixCommandSettlementP
   };
   const armIdle = () => {
     clearTimeout(drainIdle);
-    drainIdle = schedule(startCleanup, resolveTimeoutMs("plugin.qa-lab.process-stdio-idle", 100));
+    drainIdle = schedule(startCleanup, 100);
   };
   const onOutput = () => {
     if (primary?.type === "exit" && !drainTimedOut && !stdioDrained) {

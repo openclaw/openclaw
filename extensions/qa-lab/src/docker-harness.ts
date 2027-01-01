@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
-import { resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 import { toRepoRelativePath } from "./cli-paths.js";
 import { seedQaAgentWorkspace } from "./qa-agent-workspace.js";
 import {
@@ -23,7 +22,7 @@ function renderHealthcheck(port: number, retries: number, startPeriod: number) {
         - -e
         - fetch("http://127.0.0.1:${port}/healthz").then(async(r)=>{await r.body?.cancel();process.exitCode=r.ok?0:1}).catch(()=>{process.exitCode=1})
       interval: 10s
-      timeout: ${resolveTimeoutSeconds("plugin.qa-lab.docker.compose-healthcheck", 5)}s
+      timeout: 5s
       retries: ${retries}
       start_period: ${startPeriod}s
 `;

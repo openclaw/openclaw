@@ -1,11 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { ChannelApprovalKind } from "openclaw/plugin-sdk/approval-handler-runtime";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
+  SLACK_QA_APPROVAL_CHECKPOINT_DEFAULT_TIMEOUT_MS,
   type SlackQaApprovalDecision,
   type SlackApprovalCheckpointState,
   SLACK_QA_APPROVAL_CHECKPOINT_DIR_ENV,
@@ -14,8 +13,7 @@ import {
 } from "./slack-live.contracts.js";
 import { buildSlackApprovalCheckpointMessage } from "./slack-live.observations.js";
 
-function resolveSlackApprovalCheckpointConfig(cfg?: OpenClawConfig) {
-  const env = process.env;
+function resolveSlackApprovalCheckpointConfig(env: NodeJS.ProcessEnv = process.env) {
   const checkpointDir = env[SLACK_QA_APPROVAL_CHECKPOINT_DIR_ENV]?.trim();
   if (!checkpointDir) {
     return undefined;
@@ -23,7 +21,7 @@ function resolveSlackApprovalCheckpointConfig(cfg?: OpenClawConfig) {
   const rawTimeout = env[SLACK_QA_APPROVAL_CHECKPOINT_TIMEOUT_MS_ENV]?.trim();
   const timeoutMs = rawTimeout
     ? parseStrictPositiveInteger(rawTimeout)
-    : resolveTimeoutMs("plugin.qa-lab.slack.approval-checkpoint", 120_000, cfg);
+    : SLACK_QA_APPROVAL_CHECKPOINT_DEFAULT_TIMEOUT_MS;
   if (timeoutMs === undefined) {
     throw new Error(`${SLACK_QA_APPROVAL_CHECKPOINT_TIMEOUT_MS_ENV} must be a positive integer.`);
   }
@@ -58,7 +56,6 @@ async function waitForSlackApprovalCheckpointAck(params: {
 }
 
 export async function writeSlackApprovalCheckpoint(params: {
-  cfg?: OpenClawConfig;
   approvalId: string;
   approvalKind: ChannelApprovalKind;
   channelId: string;
@@ -68,7 +65,7 @@ export async function writeSlackApprovalCheckpoint(params: {
   scenarioId: string;
   state: SlackApprovalCheckpointState;
 }) {
-  const config = resolveSlackApprovalCheckpointConfig(params.cfg);
+  const config = resolveSlackApprovalCheckpointConfig();
   if (!config) {
     return;
   }

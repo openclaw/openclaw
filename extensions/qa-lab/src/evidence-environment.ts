@@ -3,19 +3,16 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { QaEvidenceIdentity } from "./evidence-summary-schema.js";
 
-function resolveGitProbeTimeoutMs() {
-  return resolveTimeoutMs("plugin.qa-lab.evidence.git-probe", 5_000);
-}
+const QA_EVIDENCE_GIT_PROBE_TIMEOUT_MS = 5_000;
 const execFileAsync = promisify(execFile);
 
 export async function captureQaEvidenceSourceIdentity(
   repoRoot: string,
   params: { gitTimeoutMs?: number } = {},
 ) {
-  const gitTimeoutMs = params.gitTimeoutMs ?? resolveGitProbeTimeoutMs();
+  const gitTimeoutMs = params.gitTimeoutMs ?? QA_EVIDENCE_GIT_PROBE_TIMEOUT_MS;
   if (!Number.isSafeInteger(gitTimeoutMs) || gitTimeoutMs <= 0) {
     throw new Error("Source identity Git timeout must be a positive integer.");
   }
@@ -72,7 +69,7 @@ function resolveQaEvidenceCheckoutRef(repoRoot?: string) {
       encoding: "utf8",
       killSignal: "SIGKILL",
       stdio: ["ignore", "pipe", "ignore"],
-      timeout: resolveGitProbeTimeoutMs(),
+      timeout: QA_EVIDENCE_GIT_PROBE_TIMEOUT_MS,
     }).trim();
     return ref || undefined;
   } catch {

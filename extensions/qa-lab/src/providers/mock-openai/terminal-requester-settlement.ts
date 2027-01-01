@@ -1,6 +1,6 @@
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 
 type TerminalRequester = {
   caseName: string;
@@ -43,7 +43,7 @@ export function createTerminalRequesterSettleGate() {
               search: requester.sessionKey,
               limit: 100,
             },
-            { timeoutMs: resolveTimeoutMs("plugin.qa-lab.mock-requester-query", 10_000) },
+            { timeoutMs: 10_000 },
           ),
         );
         const session = Array.isArray(response?.sessions)
@@ -76,13 +76,9 @@ export function createTerminalRequesterSettleGate() {
         return await existing.promise;
       }
       const completed = createDeferred();
-      const promise = raceWithTimeout(
-        completed.promise,
-        resolveTimeoutMs("plugin.qa-lab.mock-requester-settle", 120_000),
-        () => {
-          throw new Error(`terminal requester did not settle: ${caseName} (${childSessionKey})`);
-        },
-      ).finally(() => waiters.delete(key));
+      const promise = raceWithTimeout(completed.promise, 120_000, () => {
+        throw new Error(`terminal requester did not settle: ${caseName} (${childSessionKey})`);
+      }).finally(() => waiters.delete(key));
       waiters.set(key, { ...completed, promise });
       await promise;
     },

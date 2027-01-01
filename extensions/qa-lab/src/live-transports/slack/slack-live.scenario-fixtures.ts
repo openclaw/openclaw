@@ -1,6 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   SLACK_QA_CHART_TITLE,
   SLACK_QA_CHART_CATEGORIES,
@@ -150,7 +148,6 @@ function slackMarkerEnvelope(text: string, marker: string) {
 export function buildSlackProgressCommentaryRun(
   sutUserId: string,
   expectation: SlackProgressCommentaryExpectation,
-  cfg?: OpenClawConfig,
 ): SlackQaMessageScenarioRun {
   const suffix = randomUUID().slice(0, 8).toUpperCase();
   const commentaryMarker = `SLACK-QA-COMMENTARY-${suffix}`;
@@ -172,7 +169,7 @@ export function buildSlackProgressCommentaryRun(
       `After the command finishes, reply with only this exact marker: ${finalMarker}`,
     ].join(" "),
     matchText: finalMarker,
-    settleObservedMs: resolveTimeoutMs("plugin.qa-lab.slack.progress-observation", 3_000, cfg),
+    settleObservedMs: 3_000,
     verifyObserved: ({ finalMessage, messages }) => {
       function fail(reason: string): never {
         const identities = new Map<string, number>();

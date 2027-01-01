@@ -12,7 +12,6 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
 import { writeExternalFileWithinRoot } from "openclaw/plugin-sdk/security-runtime";
 import { uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { chromium } from "playwright-core";
 import { z } from "zod";
 import type { QaGatewayChild } from "../../gateway-child.js";
@@ -145,8 +144,8 @@ async function requestDiscord<T>(
 ): Promise<T> {
   const apiBaseUrl = discordQaApiBaseByToken.get(token);
   return await requestDiscordLive<T>(requestPath, token, {
+    timeoutMs: 15_000,
     ...options,
-    timeoutMs: options?.timeoutMs ?? resolveTimeoutMs("plugin.qa-lab.discord.http", 15_000),
     ...(apiBaseUrl
       ? { endpointRuntime: null, fetcher: createDiscordQaEndpointFetcher(apiBaseUrl) }
       : {}),
@@ -605,47 +604,33 @@ export function computeDiscordRttMs(triggerTimestamp?: string, replyTimestamp?: 
 export async function writeDiscordStatusReactionEvidence(params: {
   outputDir: string;
   timeline: DiscordStatusReactionTimeline;
-  cfg?: OpenClawConfig;
 }) {
   const htmlPath = path.join(params.outputDir, `${params.timeline.scenarioId}-timeline.html`);
   const screenshotPath = path.join(params.outputDir, `${params.timeline.scenarioId}-timeline.png`);
   const html = renderDiscordStatusReactionHtml(params.timeline);
   await fs.writeFile(htmlPath, html, { encoding: "utf8", mode: 0o600 });
-  const screenshot = await writeHtmlScreenshot({ htmlPath, screenshotPath, cfg: params.cfg });
+  const screenshot = await writeHtmlScreenshot({ htmlPath, screenshotPath });
   return { htmlPath, ...screenshot };
 }
 
-async function writeHtmlScreenshot(params: {
-  htmlPath: string;
-  screenshotPath: string;
-  cfg?: OpenClawConfig;
-}) {
+async function writeHtmlScreenshot(params: { htmlPath: string; screenshotPath: string }) {
   try {
     const browser = await chromium.launch({
       channel: "chrome",
       headless: true,
-      timeout:
-        resolveTimeoutMs("plugin.qa-lab.discord.evidence-browser-launch", 0, params.cfg) ||
-        undefined,
     });
     try {
       const page = await browser.newPage({ viewport: { width: 1104, height: 760 } });
       await page.goto(pathToFileURL(params.htmlPath).toString(), {
         waitUntil: "domcontentloaded",
-        timeout: resolveTimeoutMs("plugin.qa-lab.discord.evidence-navigation", 15_000, params.cfg),
+        timeout: 15_000,
       });
       await fs.mkdir(path.dirname(params.screenshotPath), { recursive: true });
       await writeExternalFileWithinRoot({
         rootDir: path.dirname(params.screenshotPath),
         path: path.basename(params.screenshotPath),
         write: async (tempPath) => {
-          await page.screenshot({
-            path: tempPath,
-            fullPage: true,
-            timeout:
-              resolveTimeoutMs("plugin.qa-lab.discord.evidence-screenshot", 0, params.cfg) ||
-              undefined,
-          });
+          await page.screenshot({ path: tempPath, fullPage: true });
         },
       });
       return { screenshotPath: params.screenshotPath };
@@ -659,7 +644,6 @@ async function writeHtmlScreenshot(params: {
 
 async function writeDiscordThreadReplyAttachmentEvidence(params: {
   evidence: DiscordThreadReplyAttachmentEvidence;
-  cfg: OpenClawConfig;
   outputDir: string;
 }) {
   const htmlPath = path.join(params.outputDir, `${params.evidence.scenarioId}-attachment.html`);
@@ -678,7 +662,7 @@ async function writeDiscordThreadReplyAttachmentEvidence(params: {
       mode: 0o600,
     });
   }
-  const screenshot = await writeHtmlScreenshot({ htmlPath, screenshotPath, cfg: params.cfg });
+  const screenshot = await writeHtmlScreenshot({ htmlPath, screenshotPath });
   return { htmlPath, ...(uiPath ? { uiPath } : {}), ...screenshot };
 }
 
@@ -878,7 +862,6 @@ export async function runDiscordThreadReplyFilePathAttachmentScenario(params: {
       threadName,
     };
     const artifactEvidence = await writeDiscordThreadReplyAttachmentEvidence({
-      cfg: params.cfg,
       evidence,
       outputDir: params.outputDir,
     });
@@ -908,19 +891,12 @@ export async function runDiscordThreadReplyFilePathAttachmentScenario(params: {
   }
 }
 
-export async function waitForDiscordChannelRunning(
-  gateway: Pick<QaGatewayChild, "call"> & Partial<Pick<QaGatewayChild, "cfg">>,
-  accountId: string,
-  options?: { timeoutMs?: number; cfg?: Pick<OpenClawConfig, "timeouts"> },
-) {
-  const cfg = options?.cfg ?? gateway.cfg;
+export async function waitForDiscordChannelRunning(gateway: QaGatewayChild, accountId: string) {
   await waitForLiveQaChannelAccount({
     gateway,
     channel: "discord",
     accountId,
-    cfg,
-    timeoutMs:
-      options?.timeoutMs ?? resolveTimeoutMs("plugin.qa-lab.discord.channel-ready", 45_000, cfg),
+    timeoutMs: 45_000,
     pollMs: 500,
     isReady: (status) =>
       Boolean(status.running && status.connected === true && status.restartPending !== true),

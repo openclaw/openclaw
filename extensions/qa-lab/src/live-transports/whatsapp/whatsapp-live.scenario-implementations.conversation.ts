@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { toQaError } from "../../errors.js";
 import type { WhatsAppQaScenarioImplementation } from "./whatsapp-live.contracts.js";
 import {
@@ -144,11 +143,7 @@ export const whatsappConversationScenarios = {
             await waitForScenarioObservedMessage(context, {
               match: (message) => message.text.includes(alwaysMarker),
               observedAfter: alwaysStartedAt,
-              timeoutMs: resolveTimeoutMs(
-                "plugin.qa-lab.whatsapp.conversation-observation",
-                60_000,
-                context.cfg,
-              ),
+              timeoutMs: 60_000,
             });
           } catch (error) {
             activationProbeError = error;
@@ -161,11 +156,7 @@ export const whatsappConversationScenarios = {
             await waitForScenarioObservedMessage(context, {
               match: (message) => /\bactivation\b.*\bmention\b/iu.test(message.text),
               observedAfter: restoreStartedAt,
-              timeoutMs: resolveTimeoutMs(
-                "plugin.qa-lab.whatsapp.conversation-observation",
-                60_000,
-                context.cfg,
-              ),
+              timeoutMs: 60_000,
             });
           } catch (error) {
             restoreError = error;
@@ -235,11 +226,7 @@ export const whatsappConversationScenarios = {
           const quotedTriggerMessageId = quotedTrigger.messageId;
           await waitForWhatsAppQuotedMessage(context, {
             observedAfter: quotedStartedAt,
-            timeoutMs: resolveTimeoutMs(
-              "plugin.qa-lab.whatsapp.conversation-observation",
-              60_000,
-              context.cfg,
-            ),
+            timeoutMs: 60_000,
             textMarker: triggerMarker,
             quotedMessageId: quotedTriggerMessageId,
             diagnosticLabels: ["containsTriggerMarker", "quotesTrigger"],

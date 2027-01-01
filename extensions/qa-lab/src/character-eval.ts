@@ -7,7 +7,7 @@ import {
   filterStringEntries,
   normalizeUniqueStringEntries,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { formatDurationCompact, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { formatDurationCompact } from "openclaw/plugin-sdk/time-runtime";
 import { createQaArtifactRunId } from "./artifact-run-id.js";
 import { isQaFastModeModelRef } from "./model-selection.js";
 import {
@@ -25,6 +25,7 @@ const DEFAULT_CHARACTER_SCENARIO_ID = "character-vibes-gollum";
 const DEFAULT_CHARACTER_THINKING: QaThinkingLevel = "high";
 const DEFAULT_CHARACTER_EVAL_CONCURRENCY = 16;
 const DEFAULT_JUDGE_THINKING: QaThinkingLevel = "xhigh";
+const DEFAULT_JUDGE_TIMEOUT_MS = 300_000;
 
 export type QaCharacterModelOptions = (typeof DEFAULT_JUDGE_MODEL_OPTIONS)[string];
 
@@ -338,8 +339,7 @@ export async function runQaCharacterEval(params: QaCharacterEvalParams) {
     DEFAULT_CHARACTER_EVAL_CONCURRENCY,
     { min: 1 },
   );
-  const judgeTimeoutMs =
-    params.judgeTimeoutMs ?? resolveTimeoutMs("plugin.qa-lab.character-eval.judge", 300_000);
+  const judgeTimeoutMs = params.judgeTimeoutMs ?? DEFAULT_JUDGE_TIMEOUT_MS;
   logCharacterEvalProgress(
     params.progress,
     `judges start judges=${judgeModels.length} judgeConcurrency=${judgeConcurrency} timeout=${formatDuration(judgeTimeoutMs)} labels=${params.judgeBlindModels === true ? "blind" : "visible"}`,

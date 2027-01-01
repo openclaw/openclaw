@@ -6,34 +6,26 @@ import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { writeGatewayRestartIntentSync } from "openclaw/plugin-sdk/qa-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord as isPlainObject } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { QaSuiteInfraError } from "./errors.js";
 import { discardIgnoredResponseBody } from "./ignored-response-body.js";
 import { resolveQaLiveTurnTimeoutMs } from "./live-timeout.js";
 import { waitForLiveQaGatewayConfigApplied } from "./live-transports/shared/live-gateway-config.runtime.js";
 import { waitForQaHttpReady } from "./suite-http-readiness.js";
 import { applyQaMergePatch } from "./suite-merge-patch.js";
-import type {
-  QaConfigSnapshot,
-  QaSuiteRuntimeEnv,
-  QaSuiteTimeoutEnv,
-} from "./suite-runtime-types.js";
+import type { QaConfigSnapshot, QaSuiteRuntimeEnv } from "./suite-runtime-types.js";
 
 type QaGatewayMutationEnv = Pick<
   QaSuiteRuntimeEnv,
   "gateway" | "transport" | "providerMode" | "primaryModel" | "alternateModel"
-> &
-  QaSuiteTimeoutEnv;
+>;
 
-async function fetchJson<T>(
-  url: string,
-  timeoutMs?: number,
-  cfg?: QaSuiteRuntimeEnv["cfg"],
-): Promise<T> {
+const QA_SUITE_FETCH_JSON_TIMEOUT_MS = 15_000;
+
+async function fetchJson<T>(url: string, timeoutMs = QA_SUITE_FETCH_JSON_TIMEOUT_MS): Promise<T> {
   const { response, release } = await fetchWithSsrFGuard({
     url,
     policy: { allowPrivateNetwork: true },
-    timeoutMs: timeoutMs ?? resolveTimeoutMs("plugin.qa-lab.suite-fetch-json", 15_000, cfg),
+    timeoutMs,
     auditContext: "qa-lab-suite-fetch-json",
   });
   try {
@@ -47,14 +39,7 @@ async function fetchJson<T>(
   }
 }
 
-async function waitForGatewayHealthy(
-  env: Pick<QaSuiteRuntimeEnv, "gateway"> & QaSuiteTimeoutEnv,
-  budget?: number | { defaultMs: number },
-) {
-  const timeoutMs =
-    typeof budget === "number"
-      ? budget
-      : resolveTimeoutMs("plugin.qa-lab.gateway-ready", budget?.defaultMs ?? 45_000, env.cfg);
+async function waitForGatewayHealthy(env: Pick<QaSuiteRuntimeEnv, "gateway">, timeoutMs = 45_000) {
   const ready = await waitForQaHttpReady(
     `${env.gateway.baseUrl}/readyz`,
     timeoutMs,
@@ -67,17 +52,9 @@ async function waitForGatewayHealthy(
 }
 
 async function waitForTransportReady(
-  env: Pick<QaSuiteRuntimeEnv, "gateway" | "transport"> & QaSuiteTimeoutEnv,
-  budget?: number | { defaultMs: number },
+  env: Pick<QaSuiteRuntimeEnv, "gateway" | "transport">,
+  timeoutMs = 45_000,
 ) {
-  const timeoutMs =
-    typeof budget === "number"
-      ? budget
-      : resolveTimeoutMs(
-          "plugin.qa-lab.transport-ready",
-          env.transport.resolveReadyTimeoutMs?.(env.cfg) ?? budget?.defaultMs ?? 45_000,
-          env.cfg,
-        );
   try {
     await env.transport.waitReady({
       gateway: env.gateway,
@@ -96,63 +73,36 @@ async function waitForTransportReady(
 }
 
 async function waitForConfigRestartSettle(
-  env: Pick<QaSuiteRuntimeEnv, "gateway" | "transport"> & QaSuiteTimeoutEnv,
+  env: Pick<QaSuiteRuntimeEnv, "gateway" | "transport">,
   restartDelayMs = 1_000,
-  budget?: number | { mutationTimeoutMs: number; restartDeferred: boolean },
+  timeoutMs = 60_000,
   settleBufferMs = 750,
 ) {
-  const timeoutMs =
-    typeof budget === "number"
-      ? budget
-      : resolveTimeoutMs(
-          "plugin.qa-lab.config-restart-settle",
-          budget?.mutationTimeoutMs ?? 60_000,
-          env.cfg,
-        );
-  const deferred = typeof budget === "object" && budget.restartDeferred;
-  const startedAt = performance.now();
+  const startedAt = Date.now();
   const deadline = startedAt + timeoutMs;
-  const readyAt = deferred ? startedAt : startedAt + restartDelayMs + settleBufferMs;
-  const probeTimeoutMs = deferred
-    ? timeoutMs
-    : resolveTimeoutMs("plugin.qa-lab.config-restart-health-probe", 1_000, env.cfg);
-  let lastHealthError: unknown;
+  const readyAfterMs = restartDelayMs + settleBufferMs;
+  let lastHealthError: unknown = null;
 
-  const settle = async () => {
-    for (;;) {
-      const probeStart = performance.now();
-      if (probeStart >= deadline) {
-        return false;
-      }
-      try {
-        await waitForGatewayHealthy(
-          env,
-          Math.min(probeTimeoutMs, Math.ceil(deadline - probeStart)),
-        );
-        if (probeStart >= readyAt) {
-          const remainingMs = Math.ceil(deadline - performance.now());
-          if (remainingMs <= 0) {
-            return false;
-          }
-          await waitForTransportReady(env, remainingMs);
-          return true;
-        }
-      } catch (error) {
-        if (deferred) {
-          throw error;
-        }
-        lastHealthError = error;
-      }
-      const nextProbe = probeStart < readyAt ? Math.min(readyAt, deadline) : deadline;
-      const pauseMs = Math.min(250, nextProbe - performance.now());
-      if (pauseMs > 0) {
-        await sleep(pauseMs);
-      }
-    }
-  };
-  if ((await raceWithTimeout(settle, timeoutMs, () => false)) && performance.now() < deadline) {
+  if (restartDelayMs >= timeoutMs) {
+    await waitForGatewayHealthy(env, timeoutMs);
+    await waitForTransportReady(env, timeoutMs);
     return;
   }
+
+  while (Date.now() < deadline) {
+    try {
+      await waitForGatewayHealthy(env, Math.max(1, Math.min(1_000, deadline - Date.now())));
+      if (Date.now() - startedAt >= readyAfterMs) {
+        const remainingMs = Math.max(1, deadline - Date.now());
+        await waitForTransportReady(env, remainingMs);
+        return;
+      }
+    } catch (error) {
+      lastHealthError = error;
+    }
+    await sleep(Math.min(250, Math.max(1, deadline - Date.now())));
+  }
+
   throw new QaSuiteInfraError(
     "transport_ready_timeout",
     `timed out after ${timeoutMs}ms waiting for config restart readiness${
@@ -186,11 +136,11 @@ function isConfigMutationNoopForSnapshot(
       );
 }
 
-async function readConfigSnapshot(env: Pick<QaSuiteRuntimeEnv, "gateway"> & QaSuiteTimeoutEnv) {
+async function readConfigSnapshot(env: Pick<QaSuiteRuntimeEnv, "gateway">) {
   const snapshot = (await env.gateway.call(
     "config.get",
     {},
-    { timeoutMs: resolveTimeoutMs("plugin.qa-lab.config-read", 60_000, env.cfg) },
+    { timeoutMs: 60_000 },
   )) as QaConfigSnapshot;
   if (!snapshot.hash || !snapshot.config) {
     throw new Error("config.get returned no hash/config");
@@ -219,12 +169,7 @@ async function runConfigMutation(params: {
   skipRestartDeferral?: boolean;
 }) {
   const restartDelayMs = params.restartDelayMs ?? 1_000;
-  const defaultMutationTimeoutMs = resolveQaLiveTurnTimeoutMs(params.env, 180_000);
-  const timeoutMs = resolveTimeoutMs(
-    "plugin.qa-lab.config-mutation",
-    defaultMutationTimeoutMs,
-    params.env.cfg,
-  );
+  const timeoutMs = resolveQaLiveTurnTimeoutMs(params.env, 180_000);
   const snapshot = await readConfigSnapshot(params.env);
   if (
     isConfigMutationNoopForSnapshot(params.action, snapshot.config, params.raw) &&
@@ -300,25 +245,10 @@ async function runConfigMutation(params: {
       { timeoutMs },
     );
   }
-  const restart =
-    isPlainObject(result) && isPlainObject(result.restart) ? result.restart : undefined;
-  const scheduledDelayMs = typeof restart?.delayMs === "number" ? restart.delayMs : undefined;
-  const sentinel =
-    isPlainObject(result) && isPlainObject(result.sentinel) ? result.sentinel : undefined;
-  const payload = isPlainObject(sentinel?.payload) ? sentinel.payload : undefined;
-  const restartPending =
-    (isPlainObject(result) && result.restartPending === true) ||
-    (isPlainObject(payload?.stats) && payload.stats.requiresRestart === true);
-  const restartDeferred =
-    !params.skipRestartDeferral &&
-    !restart &&
-    !restartPending &&
-    params.restartDelayMs !== undefined &&
-    params.restartDelayMs >= defaultMutationTimeoutMs;
   await waitForConfigRestartSettle(
     params.env,
-    scheduledDelayMs ?? restartDelayMs,
-    { mutationTimeoutMs: timeoutMs, restartDeferred },
+    restartDelayMs,
+    timeoutMs,
     params.restartSettleBufferMs,
   );
   return result;

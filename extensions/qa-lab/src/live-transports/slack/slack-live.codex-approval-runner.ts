@@ -138,7 +138,6 @@ async function runSlackCodexApprovalScenarioInner(params: {
   });
   return completeSlackApprovalScenario({
     approvalId,
-    cfg: params.context.cfg,
     gateway: params.context.gateway,
     observation,
     pending,

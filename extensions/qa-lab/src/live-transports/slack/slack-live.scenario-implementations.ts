@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { waitForSlackReaction } from "./slack-live.codex-approval.js";
-import type {
-  SlackQaApprovalScenarioRun,
-  SlackQaCodexApprovalScenarioRun,
-  SlackQaScenarioImplementation,
-  SlackQaMessageScenarioRun,
-  SlackQaConfigOverrides,
-  SlackQaScenarioContext,
+import {
+  SLACK_QA_NATIVE_DATA_VERIFY_TIMEOUT_MS,
+  SLACK_QA_LOG_TAIL_TIMEOUT_MS,
+  type SlackQaApprovalScenarioRun,
+  type SlackQaCodexApprovalScenarioRun,
+  type SlackQaScenarioImplementation,
+  type SlackQaMessageScenarioRun,
+  type SlackQaConfigOverrides,
+  type SlackQaScenarioContext,
 } from "./slack-live.contracts.js";
 import { waitForSlackScenarioReply } from "./slack-live.message-observations.js";
 import {
@@ -36,22 +37,14 @@ function createSlackMarkerScenario(
 ): SlackQaScenarioImplementation {
   return {
     ...(options.configOverrides ? { configOverrides: options.configOverrides } : {}),
-    buildRun: (sutUserId, cfg) => {
+    buildRun: (sutUserId) => {
       const token = `SLACK_QA_${marker}_${randomUUID().slice(0, 8).toUpperCase()}`;
       const expectReply = options.expectReply ?? true;
       return {
         expectReply,
         input: `${options.mention === false ? "" : `<@${sutUserId}> `}reply with only this exact marker: ${token}`,
         matchText: token,
-        ...(!expectReply
-          ? {
-              noReplyObservationMs: resolveTimeoutMs(
-                "plugin.qa-lab.slack.no-reply-observation",
-                8_000,
-                cfg,
-              ),
-            }
-          : {}),
+        ...(!expectReply ? { noReplyObservationMs: 8_000 } : {}),
         ...(options.verify ? { verify: options.verify } : {}),
       };
     },
@@ -67,7 +60,7 @@ export const slackQaMentionGatingScenario = createSlackMarkerScenario("NOMENTION
 
 export const slackQaMpimAppMentionDedupeScenario: SlackQaScenarioImplementation = {
   configOverrides: { groupDmEnabled: true, replyToMode: "all", streamingMode: "off" },
-  buildRun: (sutUserId, cfg) => {
+  buildRun: (sutUserId) => {
     const suffix = randomUUID().slice(0, 8).toUpperCase();
     const seedMarker = `SLACK_QA_MPIM_SEED_${suffix}`;
     const recallMarker = `SLACK_QA_MPIM_RECALL_${suffix}`;
@@ -100,7 +93,7 @@ export const slackQaMpimAppMentionDedupeScenario: SlackQaScenarioImplementation 
         "Do not include angle brackets, spaces, Markdown, or punctuation.",
       ].join(" "),
       matchText: seedMarker,
-      settleObservedMs: resolveTimeoutMs("plugin.qa-lab.slack.mpim-observation", 60_000, cfg),
+      settleObservedMs: 60_000,
       beforeRun: async (context) => {
         const driverAuth = await context.driverClient.auth.test();
         const driverUserId = driverAuth.user_id?.trim();
@@ -181,7 +174,7 @@ export const slackQaMpimAppMentionDedupeScenario: SlackQaScenarioImplementation 
           sentTs: sent.ts,
           sutIdentity: context.sutIdentity,
           threadTs: context.sentTs,
-          timeoutMs: resolveTimeoutMs("plugin.qa-lab.slack.mpim-recall", 60_000, cfg),
+          timeoutMs: 60_000,
         });
         if (reply.message.thread_ts !== context.sentTs) {
           throw new Error("MPIM assistant-history recall reply escaped the native Slack thread");
@@ -211,23 +204,19 @@ export const slackQaAllowlistBlockScenario = createSlackMarkerScenario("BLOCK", 
 
 export const slackQaChannelDisabledWarningScenario: SlackQaScenarioImplementation = {
   configOverrides: { channelEnabled: false },
-  buildRun: (sutUserId, cfg) => {
+  buildRun: (sutUserId) => {
     const marker = `SLACK_QA_DISABLED_${randomUUID().slice(0, 8).toUpperCase()}`;
     let logCursor = 0;
     return {
       expectReply: false,
       input: `<@${sutUserId}> reply with only this exact marker: ${marker}`,
       matchText: marker,
-      noReplyObservationMs: resolveTimeoutMs(
-        "plugin.qa-lab.slack.no-reply-observation",
-        8_000,
-        cfg,
-      ),
+      noReplyObservationMs: 8_000,
       beforeRun: async ({ gateway }) => {
         const gatewayLogTail = (await gateway.call(
           "logs.tail",
           { limit: 1, maxBytes: 32_000 },
-          { timeoutMs: resolveTimeoutMs("plugin.qa-lab.slack.logs-tail", 20_000, cfg) },
+          { timeoutMs: SLACK_QA_LOG_TAIL_TIMEOUT_MS },
         )) as { cursor?: unknown };
         logCursor = typeof gatewayLogTail.cursor === "number" ? gatewayLogTail.cursor : 0;
       },
@@ -235,7 +224,7 @@ export const slackQaChannelDisabledWarningScenario: SlackQaScenarioImplementatio
         const gatewayLogTail = (await gateway.call(
           "logs.tail",
           { cursor: logCursor, limit: 200, maxBytes: 256_000 },
-          { timeoutMs: resolveTimeoutMs("plugin.qa-lab.slack.logs-tail", 20_000, cfg) },
+          { timeoutMs: SLACK_QA_LOG_TAIL_TIMEOUT_MS },
         )) as { lines?: unknown };
         const gatewayLogLines = Array.isArray(gatewayLogTail.lines)
           ? gatewayLogTail.lines.filter((line): line is string => typeof line === "string")
@@ -271,7 +260,7 @@ function createSlackProgressScenario(
 ): SlackQaScenarioImplementation {
   return {
     configOverrides: { progress },
-    buildRun: (sutUserId, cfg) => buildSlackProgressCommentaryRun(sutUserId, expectation, cfg),
+    buildRun: (sutUserId) => buildSlackProgressCommentaryRun(sutUserId, expectation),
   };
 }
 
@@ -303,7 +292,7 @@ export const slackQaProgressCommentaryVerboseFullScenario = createSlackProgressS
 function createSlackNativeDataScenario(kind: "chart" | "table"): SlackQaScenarioImplementation {
   return {
     configOverrides: { messageTool: true },
-    buildRun: (sutUserId, cfg) => {
+    buildRun: (sutUserId) => {
       const suffix = randomUUID().slice(0, 8).toUpperCase();
       const prefix = kind.toUpperCase();
       const summaryText = `SLACK_QA_${prefix}_SUMMARY_${suffix}`;
@@ -343,7 +332,7 @@ function createSlackNativeDataScenario(kind: "chart" | "table"): SlackQaScenario
               ),
             messageId,
             sutIdentity: context.sutIdentity,
-            timeoutMs: resolveTimeoutMs("plugin.qa-lab.slack.native-data-readback", 15_000, cfg),
+            timeoutMs: SLACK_QA_NATIVE_DATA_VERIFY_TIMEOUT_MS,
           });
           return `verified native ${isChart ? "data_visualization" : "data_table"} block and deterministic accessible text`;
         },
@@ -367,7 +356,7 @@ export const slackQaTableInvalidBlocksFallbackScenario: SlackQaScenarioImplement
 
 export const slackQaReactionGlyphNativeScenario: SlackQaScenarioImplementation = {
   configOverrides: { messageTool: true },
-  buildRun: (sutUserId, cfg) => {
+  buildRun: (sutUserId) => {
     const token = `SLACK_QA_REACTION_${randomUUID().slice(0, 8).toUpperCase()}`;
     return {
       expectReply: true,
@@ -380,7 +369,6 @@ export const slackQaReactionGlyphNativeScenario: SlackQaScenarioImplementation =
       matchText: token,
       afterReply: async (_message, context) => {
         await waitForSlackReaction({
-          cfg,
           channelId: context.channelId,
           client: context.sutReadClient,
           messageId: context.sentTs,

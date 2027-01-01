@@ -1,6 +1,5 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
-import { resolveMantisWorktreeCleanupTimeoutMs } from "./run-command.constants.js";
+import { MANTIS_WORKTREE_CLEANUP_TIMEOUT_MS } from "./run-command.constants.js";
 import { findMantisFailureArtifactPath } from "./run-failure.runtime.js";
 
 type MantisCliInterrupt = "SIGINT" | "SIGTERM" | "SIGHUP";
@@ -27,12 +26,7 @@ function requestMantisShutdownGrace(): void {
   }
   try {
     process.send({
-      graceMs:
-        resolveMantisWorktreeCleanupTimeoutMs() +
-        resolveTimeoutMs(
-          "plugin.qa-lab.mantis-interrupt-reporting-grace",
-          MANTIS_INTERRUPT_REPORTING_GRACE_MS,
-        ),
+      graceMs: MANTIS_WORKTREE_CLEANUP_TIMEOUT_MS + MANTIS_INTERRUPT_REPORTING_GRACE_MS,
       type: RUN_NODE_SHUTDOWN_GRACE_MESSAGE_TYPE,
     });
   } catch {}

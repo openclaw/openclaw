@@ -89,24 +89,6 @@ function guardedStream(events: string[], name: string, release: () => Promise<vo
 }
 
 describe("qa suite gateway helpers", () => {
-  it.each([
-    { configured: undefined, explicit: undefined, expected: 45_000 },
-    { configured: 120, explicit: undefined, expected: 120 },
-    { configured: 90_000, explicit: undefined, expected: 90_000 },
-    { configured: 0, explicit: undefined, expected: 45_000 },
-    { configured: 90_000, explicit: 50, expected: 50 },
-  ])(
-    "passes the selected readiness budget to the transport ($expected ms)",
-    async ({ configured, explicit, expected }) => {
-      env.cfg =
-        configured === undefined
-          ? {}
-          : { timeouts: { "plugin.qa-lab.transport-ready": configured } };
-      await waitForTransportReady(env, explicit);
-      expect(waitReady).toHaveBeenCalledWith({ gateway: env.gateway, timeoutMs: expected });
-    },
-  );
-
   it("classifies transport readiness failures without replacing typed infrastructure errors", async () => {
     const readinessError = new Error("transport readiness failed: proxy returned 502");
     waitReady.mockRejectedValueOnce(readinessError);
@@ -341,18 +323,8 @@ describe("qa suite gateway helpers", () => {
     ]);
   });
 
-  it.each([
-    [0, 180_000],
-    [1, 179_999],
-    [37, 179_963],
-  ])("deducts %i ms of health work from a deferred restart", async (elapsed, expected) => {
-    vi.useFakeTimers();
-    fetchWithSsrFGuardMock.mockResolvedValue({
-      response: { ok: true },
-      release: async () => {
-        vi.advanceTimersByTime(elapsed);
-      },
-    });
+  it("does not wait for a deferred restart beyond the mutation timeout", async () => {
+    mockHealthyResponse();
     gatewayCall.mockImplementation(mockGateway({ tools: {} }));
 
     await patchConfig({
@@ -361,194 +333,10 @@ describe("qa suite gateway helpers", () => {
       restartDelayMs: 300_000,
     });
 
-    expect(waitReady).toHaveBeenCalledExactlyOnceWith({
+    expect(waitReady).toHaveBeenCalledWith({
       gateway: env.gateway,
-      timeoutMs: expected,
+      timeoutMs: 180_000,
     });
-  });
-
-  describe.each([false, true])("restart settle (deferred: %s)", (restartDeferred) => {
-    function settle() {
-      return waitForConfigRestartSettle(env, 0, { mutationTimeoutMs: 100, restartDeferred }, 0);
-    }
-
-    it.each([
-      [100, 0],
-      [101, 0],
-      [40, 60],
-      [40, 61],
-    ])(
-      "rejects late readiness after %i ms health and %i ms transport",
-      async (health, transport) => {
-        useFakePromiseTimers();
-        fetchWithSsrFGuardMock.mockResolvedValue({
-          response: { ok: true },
-          release: async () => {
-            vi.advanceTimersByTime(health);
-          },
-        });
-        waitReady.mockImplementation(async () => {
-          vi.advanceTimersByTime(transport);
-        });
-        await Promise.all([
-          expect(settle()).rejects.toBeInstanceOf(QaSuiteInfraError),
-          vi.runAllTimersAsync(),
-        ]);
-        if (health >= 100) {
-          expect(waitReady).not.toHaveBeenCalled();
-        } else {
-          expect(waitReady).toHaveBeenCalledExactlyOnceWith({
-            gateway: env.gateway,
-            timeoutMs: 60,
-          });
-        }
-        expect(fetchWithSsrFGuardMock).toHaveBeenCalledOnce();
-      },
-    );
-
-    it("rejects readiness when the deadline timer is still queued", async () => {
-      vi.useFakeTimers();
-      const clock = vi.spyOn(performance, "now").mockReturnValue(0);
-      mockHealthyResponse();
-      waitReady.mockImplementation(async () => {
-        clock.mockReturnValue(100);
-      });
-      await expect(settle()).rejects.toMatchObject({ code: "transport_ready_timeout" });
-      expect(waitReady).toHaveBeenCalledOnce();
-    });
-
-    it.each(["health", "transport"])(
-      "stops waiting for pending %s at the shared deadline",
-      async (phase) => {
-        useFakePromiseTimers();
-        const pending = createDeferred<void>();
-        if (phase === "health") {
-          fetchWithSsrFGuardMock.mockResolvedValue({
-            response: { ok: true },
-            release: () => pending.promise,
-          });
-        } else {
-          mockHealthyResponse();
-          waitReady.mockReturnValue(pending.promise);
-        }
-        const failed = vi.fn();
-        const result = settle().catch(failed);
-        try {
-          await vi.advanceTimersByTimeAsync(99);
-          expect(failed).not.toHaveBeenCalled();
-          await vi.advanceTimersByTimeAsync(1);
-          expect(failed).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({ code: "transport_ready_timeout" }),
-          );
-        } finally {
-          pending.resolve();
-          await vi.runAllTimersAsync();
-          await result;
-        }
-        expect(waitReady).toHaveBeenCalledTimes(phase === "health" ? 0 : 1);
-      },
-    );
-  });
-
-  it("does not accept HTTP health released at the probe deadline", async () => {
-    vi.useFakeTimers();
-    fetchWithSsrFGuardMock.mockResolvedValue({
-      response: { ok: true },
-      release: async () => {
-        vi.advanceTimersByTime(100);
-      },
-    });
-    await expect(waitForGatewayHealthy(env, 100)).rejects.toMatchObject({
-      code: "gateway_ready_timeout",
-    });
-  });
-
-  it("rechecks health when a pre-restart response is released after the restart", async () => {
-    useFakePromiseTimers();
-    mockHealthyResponse();
-    fetchWithSsrFGuardMock.mockResolvedValueOnce({
-      response: { ok: true },
-      release: async () => {
-        vi.advanceTimersByTime(60);
-      },
-    });
-    const settling = waitForConfigRestartSettle(env, 50, 100, 0);
-    await vi.runAllTimersAsync();
-    await settling;
-    expect(fetchWithSsrFGuardMock).toHaveBeenCalledTimes(2);
-    expect(waitReady).toHaveBeenCalledExactlyOnceWith({ gateway: env.gateway, timeoutMs: 40 });
-  });
-
-  it("does not accept pre-restart health when a scheduled restart outlasts the settle budget", async () => {
-    useFakePromiseTimers();
-    mockHealthyResponse();
-    env.cfg = { timeouts: { "plugin.qa-lab.config-restart-settle": 250 } };
-    const patching = patchConfig({
-      env,
-      patch: { tools: { deny: ["read"] } },
-      restartDelayMs: 500,
-      restartSettleBufferMs: 0,
-    });
-    await Promise.all([
-      expect(patching).rejects.toThrow(
-        "timed out after 250ms waiting for config restart readiness",
-      ),
-      vi.advanceTimersByTimeAsync(500),
-    ]);
-    expect(waitReady).not.toHaveBeenCalled();
-  });
-
-  it("never accepts old health when the Gateway schedules a restart beyond the mutation RPC budget", async () => {
-    useFakePromiseTimers();
-    mockHealthyResponse();
-    env.cfg = {
-      timeouts: {
-        "plugin.qa-lab.config-mutation": 500,
-        "plugin.qa-lab.config-restart-settle": 5_000,
-      },
-    };
-    env.gateway.call = vi
-      .fn()
-      .mockImplementationOnce(mockGateway())
-      .mockResolvedValueOnce({
-        ok: true,
-        restart: { delayMs: 2_000 },
-      });
-    const patching = patchConfig({ env, patch: { gateway: { port: 43124 } } });
-    await vi.advanceTimersByTimeAsync(2_749);
-    expect(waitReady).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    await patching;
-    expect(waitReady).toHaveBeenCalledOnce();
-  });
-
-  it("can wait for post-restart health beyond the mutation RPC budget", async () => {
-    useFakePromiseTimers();
-    const started = Date.now();
-    fetchWithSsrFGuardMock.mockImplementation(async () => ({
-      response: { ok: Date.now() - started >= 2_000 },
-      release: async () => {},
-    }));
-    env.cfg = {
-      timeouts: {
-        "plugin.qa-lab.config-mutation": 1_000,
-        "plugin.qa-lab.config-restart-settle": 4_000,
-      },
-    };
-    const patching = patchConfig({
-      env,
-      patch: { tools: { deny: ["read"] } },
-      restartDelayMs: 500,
-      restartSettleBufferMs: 0,
-    });
-    await Promise.all([
-      expect(patching).resolves.toEqual({ ok: true }),
-      vi.advanceTimersByTimeAsync(4_000),
-    ]);
-    expect(gatewayCall).toHaveBeenCalledWith("config.patch", expect.anything(), {
-      timeoutMs: 1_000,
-    });
-    expect(waitReady).toHaveBeenCalledOnce();
   });
 
   it("keeps polling gateway health instead of sleeping blindly through restart settle", async () => {

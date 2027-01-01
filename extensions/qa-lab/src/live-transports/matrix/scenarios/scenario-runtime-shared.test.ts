@@ -17,19 +17,13 @@ describe("matrix scenario runtime shared", () => {
   it("normalizes the Matrix QA no-reply window env", () => {
     expect(resolveMatrixQaNoReplyWindowMs(30_000)).toBe(8_000);
 
-    const cfg = { timeouts: { "plugin.qa-lab.matrix.observation.no-reply": 18_000 } };
-    expect(resolveMatrixQaNoReplyWindowMs(30_000, cfg)).toBe(18_000);
-    expect(resolveMatrixQaNoReplyWindowMs(2_000, cfg)).toBe(2_000);
-
     vi.stubEnv("OPENCLAW_QA_MATRIX_NO_REPLY_WINDOW_MS", "12000");
-    expect(resolveMatrixQaNoReplyWindowMs(30_000, cfg)).toBe(12_000);
     expect(resolveMatrixQaNoReplyWindowMs(30_000)).toBe(12_000);
     expect(resolveMatrixQaNoReplyWindowMs(5_000)).toBe(5_000);
 
     for (const value of ["1e3", "0x1000", "1.5", "nope"]) {
       vi.stubEnv("OPENCLAW_QA_MATRIX_NO_REPLY_WINDOW_MS", value);
       expect(resolveMatrixQaNoReplyWindowMs(30_000)).toBe(8_000);
-      expect(resolveMatrixQaNoReplyWindowMs(30_000, cfg)).toBe(18_000);
     }
   });
 
@@ -82,12 +76,10 @@ describe("matrix scenario runtime shared", () => {
     { observeTrigger: false, reply: false, error: "did not observe the trigger event" },
     { observeTrigger: true, reply: false, error: undefined },
     { observeTrigger: true, reply: true, error: "unexpected SUT reply" },
-    { observeTrigger: true, reply: true, early: true, error: "unexpected SUT reply" },
   ])(
-    "requires observed ingress throughout the no-reply window (trigger=$observeTrigger, reply=$reply, early=$early)",
-    async ({ observeTrigger, reply, early, error }) => {
+    "requires observed ingress throughout the no-reply window (trigger=$observeTrigger, reply=$reply)",
+    async ({ observeTrigger, reply, error }) => {
       vi.useFakeTimers();
-      const replyAt = Date.now() + (early ? 2_000 : 8_000);
       let polls = 0;
       mockMatrixQaHttp(async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : input);
@@ -99,15 +91,14 @@ describe("matrix scenario runtime shared", () => {
         }
         polls += 1;
         if (polls > 1) {
-          const pollMs = Number(url.searchParams.get("timeout"));
           await new Promise<void>((resolve) => {
-            setTimeout(resolve, reply ? Math.min(pollMs, replyAt - Date.now()) : pollMs);
+            setTimeout(resolve, Number(url.searchParams.get("timeout")));
           });
         }
         const event =
           polls === 1 && observeTrigger
             ? matrixMessage("$trigger", "marker", "@observer:matrix-qa.test")
-            : reply && Date.now() >= replyAt
+            : polls > 1 && reply
               ? matrixMessage("$reply", "marker", "@sut:matrix-qa.test")
               : undefined;
         return matrixSyncResponse("!room:matrix-qa.test", event ? [event] : [], `batch-${polls}`);
@@ -128,10 +119,9 @@ describe("matrix scenario runtime shared", () => {
               "trigger event: $trigger\ntrigger sender: @observer:matrix-qa.test\nwaited 8000ms with no SUT reply",
           });
       try {
-        await vi.advanceTimersByTimeAsync(early ? 1_999 : 7_999);
+        await vi.advanceTimersByTimeAsync(7_999);
         expect(settled).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
-        expect(settled).toHaveBeenCalledOnce();
         await assertion;
       } finally {
         await vi.runAllTimersAsync();

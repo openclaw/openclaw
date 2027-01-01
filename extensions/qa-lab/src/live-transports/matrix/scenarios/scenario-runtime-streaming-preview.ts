@@ -1,4 +1,3 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { MatrixQaObservedEvent } from "../substrate/events.js";
 import {
   buildMatrixQaToken,
@@ -90,10 +89,7 @@ export async function runStreamingReplacementRetentionScenario(
         (event.redactsEventId === firstDraftEventId || event.body?.includes(firstToken) === true),
       roomId: context.roomId,
       since: firstPreview.since,
-      timeoutMs: Math.min(
-        resolveTimeoutMs("plugin.qa-lab.matrix.observation.replacement", 8_000, context),
-        context.timeoutMs,
-      ),
+      timeoutMs: Math.min(8_000, context.timeoutMs),
     });
     if (firstWindow.matched) {
       throw new Error(`Matrix failed replacement did not retain draft ${firstDraftEventId}`);
@@ -153,10 +149,7 @@ export async function runStreamingReplacementRetentionScenario(
         event.kind === "redaction",
       roomId: context.roomId,
       since: secondRedaction.since,
-      timeoutMs: Math.min(
-        resolveTimeoutMs("plugin.qa-lab.matrix.observation.replacement", 8_000, context),
-        context.timeoutMs,
-      ),
+      timeoutMs: Math.min(8_000, context.timeoutMs),
     });
     if (duplicateRedaction.matched) {
       throw new Error(

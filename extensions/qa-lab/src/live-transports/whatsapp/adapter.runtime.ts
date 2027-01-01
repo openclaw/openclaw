@@ -6,7 +6,7 @@ import { buildQaTarget } from "openclaw/plugin-sdk/qa-channel-protocol";
 import type { QaRunnerCliRegistration } from "openclaw/plugin-sdk/qa-runner-runtime";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
-import { createQaPollingErrorState, type QaTransportAdapter } from "../../qa-transport.js";
+import { createQaPollingErrorState } from "../../qa-transport.js";
 import { releaseQaCredentialLease } from "../shared/credential-lease-cleanup.js";
 import {
   acquireQaCredentialLease,
@@ -23,19 +23,13 @@ import {
   type WhatsAppQaRuntimeEnv,
 } from "./whatsapp-live.contracts.js";
 import { startWhatsAppQaDriverSessionWithRetry } from "./whatsapp-live.driver.js";
-import {
-  resolveWhatsAppChannelReadyTimeoutMs,
-  unpackWhatsAppAuthArchive,
-  waitForWhatsAppChannelStable,
-} from "./whatsapp-live.setup.js";
+import { unpackWhatsAppAuthArchive, waitForWhatsAppChannelStable } from "./whatsapp-live.setup.js";
 
 type AdapterFactory = NonNullable<QaRunnerCliRegistration["adapterFactory"]>;
 
 export async function createWhatsAppQaTransportAdapter(
   context: Parameters<AdapterFactory["create"]>[0],
-): Promise<
-  Awaited<ReturnType<AdapterFactory["create"]>> & Pick<QaTransportAdapter, "resolveReadyTimeoutMs">
-> {
+): Promise<Awaited<ReturnType<AdapterFactory["create"]>>> {
   const options = context.adapterOptions ?? {};
   const lease = await acquireQaCredentialLease<WhatsAppQaRuntimeEnv>({
     kind: "whatsapp",
@@ -190,9 +184,8 @@ export async function createWhatsAppQaTransportAdapter(
       runtimeEnv,
       sutAuthDir,
     }).prepareFlow,
-    resolveReadyTimeoutMs: resolveWhatsAppChannelReadyTimeoutMs,
-    waitReady: async ({ gateway, timeoutMs }) =>
-      await waitForWhatsAppChannelStable(gateway, accountId, { timeoutMs }),
+    waitReady: async ({ gateway }) =>
+      await waitForWhatsAppChannelStable(gateway as never, accountId),
     buildAgentDelivery: () => ({
       channel: "whatsapp",
       to: dmTargets.gatewayTarget,

@@ -1,4 +1,3 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { QaProviderDefinition } from "../shared/types.js";
 
 function isOpenAiModel(modelRef: string) {
@@ -22,19 +21,9 @@ export const liveFrontierProviderDefinition: QaProviderDefinition = {
   }),
   resolveTurnTimeoutMs: ({ fallbackMs, modelRef }) => {
     if (isAnthropicFamilyModel(modelRef)) {
-      return Math.max(
-        fallbackMs,
-        modelRef.includes("claude-opus")
-          ? resolveTimeoutMs("plugin.qa-lab.live-opus-turn", 240_000)
-          : resolveTimeoutMs("plugin.qa-lab.live-anthropic-turn", 180_000),
-      );
+      return Math.max(fallbackMs, modelRef.includes("claude-opus") ? 240_000 : 180_000);
     }
-    return Math.max(
-      fallbackMs,
-      modelRef.startsWith("openai/gpt-5")
-        ? resolveTimeoutMs("plugin.qa-lab.live-openai-gpt5-turn", 360_000)
-        : resolveTimeoutMs("plugin.qa-lab.live-frontier-turn", 120_000),
-    );
+    return Math.max(fallbackMs, modelRef.startsWith("openai/gpt-5") ? 360_000 : 120_000);
   },
   buildGatewayModels: ({ liveProviderConfigs }) => {
     const providers = liveProviderConfigs ?? {};

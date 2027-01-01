@@ -1,7 +1,6 @@
 import path from "node:path";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { runPluginCommandWithTimeout } from "openclaw/plugin-sdk/run-command";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { toRepoRelativePath } from "./cli-paths.js";
 import { captureQaEvidenceLaunchIdentity } from "./evidence-environment.js";
 import { createQaEvidenceInvocation } from "./evidence-invocation.js";
@@ -629,7 +628,7 @@ async function prepareQaSuiteNativeRuntime(repoRoot: string) {
   const result = await runPluginCommandWithTimeout({
     argv,
     cwd: repoRoot,
-    timeoutMs: resolveTimeoutMs("plugin.qa-lab.native-runtime-build", 20 * 60_000),
+    timeoutMs: 20 * 60_000,
     env: {
       [QA_GOOGLE_ULTRA_STATE_DIR]: undefined,
       [QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR]: undefined,

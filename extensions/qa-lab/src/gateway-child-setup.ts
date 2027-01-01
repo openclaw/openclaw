@@ -9,7 +9,6 @@ import { SUPERVISOR_HINT_ENV_VARS } from "openclaw/plugin-sdk/process-runtime";
 import { closeQaRuntimeStores } from "openclaw/plugin-sdk/qa-runtime";
 import { uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   createQaBundledPluginsDir,
   resolveQaOwnerPluginIdsForProviderIds,
@@ -374,7 +373,6 @@ export async function prepareQaGatewayChild(
             ...gatewayCommand.processBoundary.runtimeArgsPrefix,
           ],
         },
-        getConfig: () => lifetime.cfg,
         launcherPath: nodeExecPath,
         tempRoot,
       })
@@ -400,7 +398,6 @@ export async function prepareQaGatewayChild(
       baseUrl = `http://127.0.0.1:${gatewayPort}`;
       wsUrl = `ws://127.0.0.1:${gatewayPort}`;
       cfg = await buildStagedGatewayConfig(gatewayPort);
-      lifetime.cfg = cfg;
       const allowedPluginIds = uniqueStrings(
         [...(cfg.plugins?.allow ?? []), "openai"].filter(
           (pluginId): pluginId is string => typeof pluginId === "string" && pluginId.length > 0,
@@ -469,9 +466,7 @@ export async function prepareQaGatewayChild(
         OPENCLAW_SKIP_STARTUP_MODEL_PREWARM: "1",
         OPENCLAW_NO_RESPAWN: "1",
         OPENCLAW_TEST_FAST: "1",
-        OPENCLAW_EMBEDDED_ABORT_SETTLE_TIMEOUT_MS: String(
-          resolveTimeoutMs("plugin.qa-lab.gateway-child.embedded-abort-settle", 2_000, cfg),
-        ),
+        OPENCLAW_EMBEDDED_ABORT_SETTLE_TIMEOUT_MS: "2000",
         OPENCLAW_QA_TEMP_ROOT: tempRoot,
         ...(lifetime.stagedBundledPluginsRoot
           ? { OPENCLAW_QA_STAGED_RUNTIME_ROOT: lifetime.stagedBundledPluginsRoot }

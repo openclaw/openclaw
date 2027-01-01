@@ -5,7 +5,7 @@ import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { hasNodeErrorCode } from "openclaw/plugin-sdk/path-existence-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { asOptionalObjectRecord, readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { withTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { withTimeout } from "openclaw/plugin-sdk/time-runtime";
 
 export type QaFixtureFetchJsonOptions = {
   fetchImpl?: (url: string, init: RequestInit) => Promise<Response>;
@@ -14,6 +14,7 @@ export type QaFixtureFetchJsonOptions = {
 };
 
 const DEFAULT_FETCH_BODY_MAX_BYTES = 1024 * 1024;
+const DEFAULT_FETCH_TIMEOUT_MS = 5_000;
 
 export function readPositiveIntEnv(name: string, fallback: number, env: NodeJS.ProcessEnv) {
   const raw = env[name] ?? fallback;
@@ -63,27 +64,21 @@ export async function fetchQaFixtureJson(
   init: RequestInit = {},
   options: QaFixtureFetchJsonOptions = {},
 ): Promise<unknown> {
-  const timeoutMs = resolveTimerTimeoutMs(
-    options.timeoutMs,
-    resolveTimeoutMs("plugin.qa-lab.fixture.fetch", 5_000),
-  );
+  const timeoutMs = resolveTimerTimeoutMs(options.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS);
   const maxBodyBytes = Math.max(1, options.maxBodyBytes ?? DEFAULT_FETCH_BODY_MAX_BYTES);
   const controller = new AbortController();
-  const signal = init.signal
-    ? AbortSignal.any([init.signal, controller.signal])
-    : controller.signal;
   const error = timeoutError(`HTTP request to ${url} timed out after ${timeoutMs}ms`);
   const { response, text } = await withTimeout(
     Promise.resolve().then(async () => {
       const fetchedResponse = await (options.fetchImpl ?? fetch)(url, {
         ...init,
-        signal,
+        signal: controller.signal,
       });
       const responseText = await readBoundedResponseText({
         response: fetchedResponse,
         url,
         maxBytes: maxBodyBytes,
-        signal,
+        signal: controller.signal,
       });
       return { response: fetchedResponse, text: responseText };
     }),

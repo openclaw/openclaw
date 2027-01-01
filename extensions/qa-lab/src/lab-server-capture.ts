@@ -10,7 +10,6 @@ import {
   asNullableObjectRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { safeParseQaJson } from "./json.js";
 
 export function createQaCaptureLifecycle() {
@@ -119,7 +118,7 @@ async function probeTcpReachability(rawUrl: string) {
         socket.destroy();
         reject(error);
       };
-      socket.setTimeout(resolveTimeoutMs("plugin.qa-lab.capture-connect", 700));
+      socket.setTimeout(700);
       socket.once("connect", () => {
         socket.end();
         resolve();

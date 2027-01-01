@@ -8,7 +8,6 @@ import {
   normalizeOptionalString as trimToValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { shellEscapeBackslash as shellQuote } from "openclaw/plugin-sdk/string-normalization-runtime";
-import { resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 import { isTruthyOptIn } from "../mantis-options.runtime.js";
 
 const SOURCE_BUILD_MIN_MEMORY_MIB = 16 * 1024;
@@ -304,7 +303,7 @@ function sshCommandForPort(inspect: CrabboxInspect, sshPort: string) {
     "-o",
     "BatchMode=yes",
     "-o",
-    `ConnectTimeout=${resolveTimeoutSeconds("plugin.qa-lab.mantis-ssh-connect", 15)}`,
+    "ConnectTimeout=15",
     "-o",
     "StrictHostKeyChecking=no",
     "-o",

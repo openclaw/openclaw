@@ -1,7 +1,6 @@
 import type { WhatsAppQaDriverObservedMessage } from "@openclaw/whatsapp/api.js";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type {
   WhatsAppQaDriverQuotedMessageKey,
   WhatsAppQaMessageScenarioContext,
@@ -76,8 +75,7 @@ export async function waitForWhatsAppSutReactionSequenceToTrigger(
   emojis: readonly string[],
 ) {
   requireWhatsAppTriggerMessageId(context);
-  const deadline =
-    Date.now() + resolveTimeoutMs("plugin.qa-lab.whatsapp.reaction-sequence", 60_000, context.cfg);
+  const deadline = Date.now() + 60_000;
   const matched: WhatsAppQaDriverObservedMessage[] = [];
   let lastMatchedObservedAtMs = context.requestStartedAt.getTime();
   let lastMatchedObservedIndex = -1;
@@ -143,9 +141,7 @@ export async function waitForScenarioObservedMessage(
     context.driver,
     {
       observedAfter: params.observedAfter,
-      timeoutMs:
-        params.timeoutMs ??
-        resolveTimeoutMs("plugin.qa-lab.whatsapp.observed-message", 45_000, context.cfg),
+      timeoutMs: params.timeoutMs ?? 45_000,
       match: (candidate) =>
         isWhatsAppScenarioSutMessage(candidate, {
           observedAfter: params.observedAfter ?? new Date(0),

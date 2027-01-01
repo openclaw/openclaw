@@ -157,7 +157,7 @@ export async function runMatrixQaAllowlistHotReloadScenario(
       mentionUserIds: [context.sutUserId],
       roomId: context.roomId,
       sutUserId: context.sutUserId,
-      timeoutMs: resolveMatrixQaNoReplyWindowMs(context.timeoutMs, context),
+      timeoutMs: resolveMatrixQaNoReplyWindowMs(context.timeoutMs),
       token,
     });
 

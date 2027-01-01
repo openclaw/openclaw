@@ -2,7 +2,12 @@ import { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import * as httpBody from "../infra/http-body.js";
+import { resolveWebhookPreAuthTimeoutMs } from "../infra/webhook-body-timeout.js";
 import { enqueueCommandInLane } from "../process/command-queue.js";
 import {
   captureGatewayRootWorkReleaseObserver,
@@ -161,27 +166,46 @@ it("keeps exported webhook defaults static when configured budgets differ", ({
 
 it.for([
   ["pre-auth", 12_000, 5_000],
-  ["pre-auth", 350, 350],
-  ["post-auth", 42_000, 42_000],
+  ["pre-auth", 350, 5_000],
+  ["post-auth", 42_000, 30_000],
+  [undefined, 900, 30_000],
 ] as const)(
-  "applies the %s webhook read budget (%i ms)",
+  "keeps the %s SDK body deadline unless the caller opts in (host: %i ms)",
   async ([profile, configured, expected], { onTestFinished }) => {
-    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ [`webhook.body.${profile}`]: configured }));
+    const timeouts = { [`webhook.body.${profile ?? "post-auth"}`]: configured };
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify(timeouts));
     onTestFinished(() => {
+      clearRuntimeConfigSnapshot();
       vi.unstubAllEnvs();
     });
-    const read = vi.spyOn(httpBody, "readRequestBodyWithLimit");
-    onTestFinished(() => {
-      read.mockRestore();
-    });
-    expect(
-      await readWebhookBodyOrReject({
-        req: createMockRequest({ chunks: ["ok"] }),
-        res: createMockServerResponse(),
-        profile,
-      }),
-    ).toEqual({ ok: true, value: "ok" });
-    expect(read.mock.lastCall?.[1].timeoutMs).toBe(expected);
+    using raw = vi.spyOn(httpBody, "readRequestBodyWithLimit");
+    using json = vi.spyOn(httpBody, "readJsonBodyWithLimit");
+    const check = async (timeoutMs: number | undefined, deadline: number) => {
+      const options = { profile, ...(timeoutMs !== undefined && { timeoutMs }) };
+      expect(
+        await readWebhookBodyOrReject({
+          req: createMockRequest({ chunks: ["ok"] }),
+          res: createMockServerResponse(),
+          ...options,
+        }),
+      ).toEqual({ ok: true, value: "ok" });
+      const rawTimeoutMs = raw.mock.lastCall?.[1].timeoutMs;
+      expect(
+        await readJsonWebhookBodyOrReject({
+          req: createMockRequest({ chunks: ["{}"] }),
+          res: createMockServerResponse(),
+          ...options,
+        }),
+      ).toEqual({ ok: true, value: {} });
+      expect([rawTimeoutMs, json.mock.lastCall?.[1].timeoutMs]).toEqual([deadline, deadline]);
+    };
+    await check(undefined, expected);
+    vi.stubEnv("OPENCLAW_TIMEOUTS", undefined);
+    setRuntimeConfigSnapshot({ timeouts });
+    await check(undefined, expected);
+    const selected = profile === "pre-auth" ? resolveWebhookPreAuthTimeoutMs() : configured;
+    await check(selected, profile === "pre-auth" ? Math.min(configured, 5_000) : configured);
+    await check(8_000, 8_000);
   },
 );
 

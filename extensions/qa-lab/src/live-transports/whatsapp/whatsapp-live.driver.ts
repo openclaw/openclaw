@@ -5,7 +5,6 @@ import {
 } from "@openclaw/whatsapp/api.js";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type {
   WhatsAppQaMessageScenarioContext,
   WhatsAppQaResolvedScenarioTarget,
@@ -98,7 +97,7 @@ export async function waitForDistinctWhatsAppSutMessages(
   while (matched.size < params.matchers.length) {
     const next = await waitForScenarioObservedMessage(context, {
       observedAfter: params.observedAfter,
-      timeoutMs: resolveTimeoutMs("plugin.qa-lab.whatsapp.distinct-message", 60_000, context.cfg),
+      timeoutMs: 60_000,
       match: (message) => {
         const key = messageKey(message);
         return (

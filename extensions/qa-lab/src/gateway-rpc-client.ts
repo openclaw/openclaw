@@ -1,11 +1,10 @@
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage, toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   GatewayClient,
   startGatewayClientWhenEventLoopReady,
 } from "openclaw/plugin-sdk/gateway-runtime";
-import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { formatQaGatewayLogsForError } from "./gateway-log-redaction.js";
 
 type QaGatewayClientOptions = ConstructorParameters<typeof GatewayClient>[0];
@@ -33,9 +32,7 @@ type QaGatewayRpcClient = {
 
 type QaGatewayConnectionGate = ReturnType<typeof createQaGatewayConnectionGate>;
 
-function resolveRequestTimeoutMs(cfg?: OpenClawConfig) {
-  return resolveTimeoutMs("plugin.qa-lab.gateway-rpc.request", 20_000, cfg);
-}
+const QA_GATEWAY_RPC_TIMEOUT_MS = 20_000;
 
 function createQaGatewayConnectionGate() {
   const { promise, resolve, reject } = createDeferred<void>();
@@ -67,7 +64,6 @@ async function waitForQaGatewayConnection(
 }
 
 export async function startQaGatewayRpcClient(params: {
-  cfg?: OpenClawConfig;
   wsUrl: string;
   token: string;
   password?: string;
@@ -91,7 +87,7 @@ export async function startQaGatewayRpcClient(params: {
   const client = new GatewayClient({
     url: params.wsUrl,
     ...(params.password !== undefined ? { password: params.password } : { token: params.token }),
-    requestTimeoutMs: resolveRequestTimeoutMs(params.cfg),
+    requestTimeoutMs: QA_GATEWAY_RPC_TIMEOUT_MS,
     clientName: "gateway-client",
     deviceIdentity: params.deviceIdentity ?? null,
     ...(params.deviceIdentity ? { sharedStateMode: "read-only" as const } : {}),
@@ -134,14 +130,9 @@ export async function startQaGatewayRpcClient(params: {
   });
 
   try {
-    const startupTimeoutMs = resolveTimeoutMs(
-      "plugin.qa-lab.gateway-rpc.startup",
-      20_000,
-      params.cfg,
-    );
-    const startupExpiresAt = Date.now() + startupTimeoutMs;
+    const startupExpiresAt = Date.now() + QA_GATEWAY_RPC_TIMEOUT_MS;
     const readiness = await startGatewayClientWhenEventLoopReady(client, {
-      timeoutMs: startupTimeoutMs,
+      timeoutMs: QA_GATEWAY_RPC_TIMEOUT_MS,
     });
     if (!readiness.ready) {
       throw new Error("gateway event loop readiness timeout");
@@ -162,7 +153,7 @@ export async function startQaGatewayRpcClient(params: {
         assertNotStopped();
         const startedAt = Date.now();
         const expiresAt = Math.min(
-          startedAt + (opts?.timeoutMs ?? resolveRequestTimeoutMs(params.cfg)),
+          startedAt + (opts?.timeoutMs ?? QA_GATEWAY_RPC_TIMEOUT_MS),
           opts?.deadlineMs ?? Infinity,
         );
         await waitForQaGatewayConnection(connection, expiresAt);

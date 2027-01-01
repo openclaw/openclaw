@@ -12,9 +12,13 @@ import {
   waitForHealth,
 } from "./docker-runtime.js";
 
+const QA_DOCKER_HEALTH_REQUEST_TIMEOUT_MS = 2_000;
+
 async function isQaLabDockerHealthReachable(url: string) {
   try {
-    const response = await fetchHealthUrl(url);
+    const response = await fetchHealthUrl(url, {
+      signal: AbortSignal.timeout(QA_DOCKER_HEALTH_REQUEST_TIMEOUT_MS),
+    });
     return response.ok;
   } catch {
     return false;

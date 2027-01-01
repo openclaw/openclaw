@@ -1,15 +1,4 @@
-function dashboardRequestSignal() {
-  const configured = Number(
-    globalThis.document
-      ?.querySelector('meta[name="qa-lab-http-timeout-ms"]')
-      ?.getAttribute("content"),
-  );
-  return AbortSignal.timeout(
-    Number.isSafeInteger(configured) && configured > 0 && configured <= 2_147_483_647
-      ? configured
-      : 30_000,
-  );
-}
+const QA_LAB_API_REQUEST_TIMEOUT_MS = 30_000;
 
 async function readJsonResponse<T>(response: Response, label: string): Promise<T> {
   const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
@@ -27,12 +16,11 @@ async function readJsonResponse<T>(response: Response, label: string): Promise<T
   }
 }
 
-function fetchDashboard(path: string, init: RequestInit) {
-  return fetch(path, { ...init, signal: dashboardRequestSignal() });
-}
-
 export async function getJson<T>(path: string, cache?: RequestCache): Promise<T> {
-  const response = await fetchDashboard(path, { cache });
+  const response = await fetch(path, {
+    cache,
+    signal: AbortSignal.timeout(QA_LAB_API_REQUEST_TIMEOUT_MS),
+  });
   if (!response.ok) {
     throw new Error(`${response.status} ${response.statusText}`);
   }
@@ -40,10 +28,11 @@ export async function getJson<T>(path: string, cache?: RequestCache): Promise<T>
 }
 
 export async function postJson<T>(path: string, body: unknown): Promise<T> {
-  const response = await fetchDashboard(path, {
+  const response = await fetch(path, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(QA_LAB_API_REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) {
     const payload: { error?: string } = await readJsonResponse<{ error?: string }>(

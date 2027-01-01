@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { z } from "zod";
 import {
   joinQaCredentialEndpoint,
@@ -13,8 +12,7 @@ import {
 } from "./qa-credentials-common.runtime.js";
 import { fingerprintQaCredentialId } from "./qa-credentials-fingerprint.runtime.js";
 
-const credentialHttpTimeoutMs = () =>
-  resolveTimeoutMs("plugin.qa-lab.credential-admin-http", 15_000);
+const DEFAULT_HTTP_TIMEOUT_MS = 15_000;
 const QA_CREDENTIAL_ADMIN_MAX_RESPONSE_BYTES = 1024 * 1024;
 
 const actorRoleSchema = z.union([z.literal("ci"), z.literal("maintainer")]);
@@ -198,7 +196,7 @@ export async function diagnoseQaCredentialBroker(options: AdminBaseOptions = {})
     const timeoutMs = parsePositiveIntegerEnv(
       env,
       "OPENCLAW_QA_CREDENTIAL_HTTP_TIMEOUT_MS",
-      credentialHttpTimeoutMs(),
+      DEFAULT_HTTP_TIMEOUT_MS,
     );
     return `${timeoutMs}ms`;
   });
@@ -268,7 +266,7 @@ function resolveAdminConfig(options: AdminBaseOptions, operation: "add" | "remov
     httpTimeoutMs: parsePositiveIntegerEnv(
       env,
       "OPENCLAW_QA_CREDENTIAL_HTTP_TIMEOUT_MS",
-      credentialHttpTimeoutMs(),
+      DEFAULT_HTTP_TIMEOUT_MS,
     ),
     url: joinQaCredentialEndpoint(normalizedSiteUrl, endpointPrefix, `admin/${operation}`),
     fetchImpl: options.fetchImpl ?? fetch,
@@ -281,7 +279,7 @@ async function postJson<T>(
     responseSchema: z.ZodType<T>;
   },
 ) {
-  const httpTimeoutMs = resolveTimerTimeoutMs(params.httpTimeoutMs, credentialHttpTimeoutMs());
+  const httpTimeoutMs = resolveTimerTimeoutMs(params.httpTimeoutMs, DEFAULT_HTTP_TIMEOUT_MS);
   let response: Response;
   let text: string;
   try {

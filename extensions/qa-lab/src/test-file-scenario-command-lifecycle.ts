@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   appendQaChildOutput,
   appendQaChildOutputTail,
@@ -38,6 +37,9 @@ type QaScenarioCommandTerminalResult = Pick<
   "exitCode" | "failureMessage" | "signal"
 >;
 
+const QA_SCENARIO_COMMAND_TIMEOUT_KILL_GRACE_MS = 2_000;
+const QA_SCENARIO_COMMAND_TIMEOUT_FORCE_SETTLE_MS = 500;
+
 export function runQaScenarioCommandLifecycle(
   execution: QaScenarioCommandExecution,
 ): Promise<QaScenarioCommandResult> {
@@ -55,7 +57,7 @@ export function runQaScenarioCommandLifecycle(
     createQaPosixCommandSettlement({
       child,
       settlementFailureMessage: `${commandLabel} settlement failed`,
-      forceKillAfterMs: resolveTimeoutMs("plugin.qa-lab.scenario-command-kill-grace", 2_000),
+      forceKillAfterMs: QA_SCENARIO_COMMAND_TIMEOUT_KILL_GRACE_MS,
       ...(isWindows
         ? {
             windowsCleanup: {
@@ -133,7 +135,7 @@ export function runQaScenarioCommandLifecycle(
         execution.onOutput?.("stdout", buffered);
       },
       processGroupId: isWindows ? undefined : child.pid,
-      verifyAfterMs: resolveTimeoutMs("plugin.qa-lab.scenario-command-verify", 500),
+      verifyAfterMs: QA_SCENARIO_COMMAND_TIMEOUT_FORCE_SETTLE_MS,
     });
   });
 }

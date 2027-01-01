@@ -1,9 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { QaSuiteInfraError } from "./errors.js";
 import {
   hasQaGatewayChildExited,
@@ -11,6 +9,7 @@ import {
   throwQaGatewayChildFailure,
 } from "./gateway-child-process.js";
 
+const QA_GATEWAY_CHILD_RESTART_BOUNDARY_TIMEOUT_MS = 90_000;
 const QA_GATEWAY_MIGRATION_CONVERGENCE_RESTART_PREFIX =
   "OpenClaw plugin migration inputs changed during startup convergence;";
 
@@ -26,17 +25,16 @@ export function needsQaGatewayMigrationRestart(details: string) {
 async function fetchLocalGatewayProbe(params: {
   baseUrl: string;
   kind: "health" | "listening";
-  timeoutMs: number;
+  timeoutMs?: number;
 }): Promise<boolean> {
   const { response, release } = await fetchWithSsrFGuard({
     url: `${params.baseUrl}/${params.kind === "health" ? "readyz" : "healthz"}`,
-    timeoutMs: params.timeoutMs,
     init: {
       method: params.kind === "health" ? "GET" : "HEAD",
       headers: {
         connection: "close",
       },
-      signal: AbortSignal.timeout(params.timeoutMs),
+      signal: AbortSignal.timeout(params.timeoutMs ?? 2_000),
     },
     policy: { allowPrivateNetwork: true },
     auditContext: `qa-lab-gateway-child-${params.kind}`,
@@ -75,13 +73,10 @@ async function fetchLocalGatewayProbe(params: {
 export async function waitForQaGatewayRestartBoundary(params: {
   readLogsSince: (mark: number) => string;
   mark: number;
-  cfg?: OpenClawConfig;
   pollMs?: number;
   timeoutMs?: number;
 }) {
-  const timeoutMs =
-    params.timeoutMs ??
-    resolveTimeoutMs("plugin.qa-lab.gateway-child.restart-boundary", 90_000, params.cfg);
+  const timeoutMs = params.timeoutMs ?? QA_GATEWAY_CHILD_RESTART_BOUNDARY_TIMEOUT_MS;
   const pollMs = resolveTimerTimeoutMs(params.pollMs ?? 100, 100, 0);
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
@@ -98,7 +93,6 @@ export async function waitForQaGatewayRestartBoundary(params: {
 }
 
 type QaGatewayProbeParams = {
-  cfg?: OpenClawConfig;
   baseUrl: string;
   logs: () => string;
   child: QaGatewayHealthChild;
@@ -107,15 +101,7 @@ type QaGatewayProbeParams = {
 };
 
 async function waitForGatewayProbe(params: QaGatewayProbeParams, kind: "health" | "listening") {
-  const deadline =
-    Date.now() +
-    (params.timeoutMs ??
-      resolveTimeoutMs("plugin.qa-lab.gateway-child.probe-wait", 60_000, params.cfg));
-  const probeTimeoutMs = resolveTimeoutMs(
-    "plugin.qa-lab.gateway-child.http-probe",
-    2_000,
-    params.cfg,
-  );
+  const deadline = Date.now() + (params.timeoutMs ?? 60_000);
   const phase = kind === "health" ? "becoming healthy" : "listening";
   let remainingMs: number;
   while ((remainingMs = deadline - Date.now()) > 0) {
@@ -131,7 +117,7 @@ async function waitForGatewayProbe(params: QaGatewayProbeParams, kind: "health" 
         await fetchLocalGatewayProbe({
           baseUrl: params.baseUrl,
           kind,
-          timeoutMs: Math.min(probeTimeoutMs, remainingMs),
+          timeoutMs: kind === "health" ? Math.min(2_000, remainingMs) : undefined,
         })
       ) {
         return;
@@ -141,7 +127,7 @@ async function waitForGatewayProbe(params: QaGatewayProbeParams, kind: "health" 
         throw error;
       }
     }
-    await sleep(Math.min(kind === "health" ? 250 : 100, Math.max(0, deadline - Date.now())));
+    await sleep(kind === "health" ? Math.min(250, Math.max(0, deadline - Date.now())) : 100);
   }
   throw new QaSuiteInfraError(
     "gateway_startup_unhealthy",

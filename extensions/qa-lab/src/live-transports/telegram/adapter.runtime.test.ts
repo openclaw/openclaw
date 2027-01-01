@@ -358,43 +358,6 @@ it("maps, filters, edits, and resets native messages under lease health", async 
   expect(() => readMessages()).toThrow("Telegram userbot is closed.");
 });
 
-it.each([
-  [undefined, 10_000],
-  [0, 10_000],
-  [250, 250],
-  [60_000, 60_000],
-])(
-  "bounds both group access checks independently of readiness with %s",
-  async (configured, expected) => {
-    vi.stubEnv(
-      "OPENCLAW_TIMEOUTS",
-      JSON.stringify({
-        "plugin.qa-lab.telegram.channel-ready": 50,
-        "plugin.qa-lab.telegram.private-bot-api": 75,
-        "plugin.qa-lab.telegram.group-access": configured,
-      }),
-    );
-    try {
-      const release = vi.fn();
-      mocks.fetchWithSsrFGuard.mockResolvedValueOnce({
-        response: new Response("invalid"),
-        release,
-      });
-      await using adapter = await createAdapter({});
-      expect(mocks.fetchWithSsrFGuard.mock.calls.map(([request]) => request.timeoutMs)).toEqual([
-        expected,
-        expected,
-      ]);
-      expect(release).toHaveBeenCalledOnce();
-      expect(adapter.describeTransportState?.()).toContain(
-        "primary group bot access=[privacy mode=unavailable, role=unavailable]",
-      );
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  },
-);
-
 it("reports filtered updates and recent message writes on a canary timeout", async () => {
   const onUpdate = observe();
   const state = createQaBusState();

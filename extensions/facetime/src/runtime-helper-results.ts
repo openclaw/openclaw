@@ -69,7 +69,7 @@ function hasDefinitiveDialHelperAbsence(
   );
 }
 
-export const OUTBOUND_RECONCILE_ATTEMPTS = 12;
+const OUTBOUND_RECONCILE_ATTEMPTS = 12;
 export const OUTBOUND_RECONCILE_INTERVAL_MS = 250;
 
 export async function reconcilePendingFaceTimeCarrier(params: {

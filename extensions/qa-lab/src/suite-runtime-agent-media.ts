@@ -112,7 +112,7 @@ async function ensureImageGenerationConfigured(env: QaSuiteRuntimeEnv) {
     }),
   });
   await waitForGatewayHealthy(env);
-  await waitForTransportReady(env, { defaultMs: 60_000 });
+  await waitForTransportReady(env, 60_000);
 }
 
 export { ensureImageGenerationConfigured, extractMediaPathFromText, resolveGeneratedImagePath };

@@ -2,7 +2,6 @@ import { spawn } from "node:child_process";
 import { existsSync, writeSync } from "node:fs";
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   appendQaChildOutput,
   appendQaChildOutputTail,
@@ -28,6 +27,8 @@ export type QaGatewayChildCommand = {
   usePackagedPlugins?: boolean;
   processBoundary?: QaGatewayProcessBoundaryConfig;
 };
+
+const QA_GATEWAY_CLI_EXECUTION_TIMEOUT_MS = 120_000;
 
 export function resolveQaGatewayChildCommand(repoRoot: string): QaGatewayChildCommand {
   for (const relativePath of ["scripts/run-node.mjs", "dist/index.mjs", "dist/index.js"]) {
@@ -114,19 +115,14 @@ export async function runQaGatewayCliCommand(params: {
     });
     const onAbort = () => fail("qa gateway CLI cancelled: lifecycle is closed");
     lifetime.signal.addEventListener("abort", onAbort, { once: true });
-    const executionTimeoutMs = resolveTimeoutMs(
-      "plugin.qa-lab.gateway-child.cli-execution",
-      120_000,
-      lifetime.cfg,
-    );
     const executionTimer = setTimeout(
       () =>
         fail(
           repair
-            ? `qa gateway CLI made no update repair phase progress for ${executionTimeoutMs}ms`
-            : `qa gateway CLI exceeded ${executionTimeoutMs}ms`,
+            ? `qa gateway CLI made no update repair phase progress for ${QA_GATEWAY_CLI_EXECUTION_TIMEOUT_MS}ms`
+            : `qa gateway CLI exceeded ${QA_GATEWAY_CLI_EXECUTION_TIMEOUT_MS}ms`,
         ),
-      executionTimeoutMs,
+      QA_GATEWAY_CLI_EXECUTION_TIMEOUT_MS,
     );
     let observingProgress = true;
     const observeProgress = repair

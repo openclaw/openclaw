@@ -46,8 +46,6 @@ export type QaSuiteRuntimeEnv = {
   cfg: OpenClawConfig;
 };
 
-export type QaSuiteTimeoutEnv = Partial<Pick<QaSuiteRuntimeEnv, "cfg">>;
-
 export type QaSkillStatusEntry = {
   name?: string;
   eligible?: boolean;

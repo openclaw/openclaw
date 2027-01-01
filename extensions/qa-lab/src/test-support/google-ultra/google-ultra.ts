@@ -3,7 +3,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR,
   QA_GOOGLE_ULTRA_LIVE_MODEL,
@@ -96,7 +95,7 @@ export async function proveGoogleUltraOAuthTurn(
           OPENCLAW_CONFIG_PATH: config,
         },
         signal,
-        timeoutMs: resolveTimeoutMs("plugin.qa-lab.google-proof-command", 150_000),
+        timeoutMs: 150_000,
         killProcessTree: true,
         requireProcessTreeExtinction: true,
         outputCapture: "discard",

@@ -116,7 +116,6 @@ async function prepareRuntimeEnv(
 
 type SsrFetchCall = {
   url: string;
-  timeoutMs?: number;
   init?: RequestInit;
   policy?: unknown;
   auditContext?: string;
@@ -234,7 +233,6 @@ describe("waitForGatewayReady", () => {
     try {
       const readiness = waitForGatewayReady({
         baseUrl,
-        cfg: { timeouts: { "plugin.qa-lab.gateway-child.http-probe": 719 } },
         logs: () => "startup logs",
         child: { exitCode: null, signalCode: null },
         timeoutMs: 1_000,
@@ -248,7 +246,6 @@ describe("waitForGatewayReady", () => {
         `${baseUrl}/readyz`,
       ]);
       const healthRequest = requireSsrFetchCall();
-      expect(healthRequest.timeoutMs).toBe(719);
       expect(healthRequest.init?.method).toBe("GET");
       expect(healthRequest.init?.headers).toEqual({ connection: "close" });
       expect(healthRequest.policy).toEqual({ allowPrivateNetwork: true });

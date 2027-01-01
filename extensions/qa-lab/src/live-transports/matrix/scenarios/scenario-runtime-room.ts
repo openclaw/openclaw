@@ -168,7 +168,7 @@ export async function runMembershipLossScenario(context: MatrixQaScenarioContext
       mentionUserIds: [context.sutUserId],
       roomId,
       sutUserId: context.sutUserId,
-      timeoutMs: resolveMatrixQaNoReplyWindowMs(context.timeoutMs, context),
+      timeoutMs: resolveMatrixQaNoReplyWindowMs(context.timeoutMs),
       token: noReplyToken,
     });
 

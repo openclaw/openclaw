@@ -49,7 +49,7 @@ const discordGatewayBotInfoSchema = Type.Object({
 
 const gatewayMetadataFallbackLogLastAt = new WeakMap<RuntimeEnv, number>();
 
-export function resolveDiscordGatewayInfoTimeoutMs(params?: {
+function resolveDiscordGatewayInfoTimeoutMs(params?: {
   env?: NodeJS.ProcessEnv;
   cfg?: OpenClawConfig;
 }): number {

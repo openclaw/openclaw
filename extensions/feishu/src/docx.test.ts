@@ -3,7 +3,6 @@ import path from "node:path";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { FEISHU_HTTP_TIMEOUT_MS } from "./client-timeout.js";
 import { createToolFactoryHarness } from "./tool-factory-test-harness.js";
 
 const createFeishuClientMock = vi.hoisted(() => vi.fn());
@@ -278,8 +277,8 @@ describe("feishu_doc image fetch hardening", () => {
 
     expect(readRemoteMediaBufferMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        responseHeaderTimeoutMs: FEISHU_HTTP_TIMEOUT_MS,
-        readIdleTimeoutMs: FEISHU_HTTP_TIMEOUT_MS,
+        responseHeaderTimeoutMs: 30_000,
+        readIdleTimeoutMs: 30_000,
       }),
     );
     expect(driveUploadAllMock).not.toHaveBeenCalled();

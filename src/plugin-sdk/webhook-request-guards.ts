@@ -4,7 +4,6 @@ import {
   resolveIntegerOption,
 } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalLowercaseString } from "../../packages/normalization-core/src/string-coerce.js";
-import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   isRequestBodyLimitError,
@@ -18,10 +17,6 @@ import {
   waitForHttpRequestRejection,
 } from "../infra/http-request-lifecycle.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
-import {
-  MAX_PRE_AUTH_BODY_TIMEOUT_MS,
-  resolveWebhookPreAuthTimeoutMs,
-} from "../infra/webhook-body-timeout.js";
 import { runWithGatewayDetachedWorkContinuation } from "../process/gateway-work-admission.js";
 import type { FixedWindowRateLimiter } from "./webhook-memory-guards.js";
 
@@ -41,30 +36,21 @@ export {
   requestBodyErrorToText,
 } from "../infra/http-body.js";
 
-const DEFAULT_POST_AUTH_BODY_TIMEOUT_MS = 30_000;
-
 export const WEBHOOK_BODY_READ_DEFAULTS = Object.freeze({
   preAuth: {
     maxBytes: 64 * 1024,
-    timeoutMs: MAX_PRE_AUTH_BODY_TIMEOUT_MS,
+    timeoutMs: 5_000,
   },
   postAuth: {
     maxBytes: 1024 * 1024,
-    timeoutMs: DEFAULT_POST_AUTH_BODY_TIMEOUT_MS,
+    timeoutMs: 30_000,
   },
   postAuthResponseFirst: {
     maxBytes: 1024 * 1024,
-    timeoutMs: DEFAULT_POST_AUTH_BODY_TIMEOUT_MS,
+    timeoutMs: 30_000,
     destroyOnLimit: false,
   },
 });
-
-function resolveWebhookBodyReadTimeoutMs(profile: WebhookBodyReadProfile): number {
-  if (profile === "pre-auth") {
-    return resolveWebhookPreAuthTimeoutMs();
-  }
-  return resolveTimeoutMs("webhook.body.post-auth", DEFAULT_POST_AUTH_BODY_TIMEOUT_MS);
-}
 
 export const WEBHOOK_IN_FLIGHT_DEFAULTS = Object.freeze({
   maxInFlightPerKey: 8,
@@ -91,10 +77,7 @@ function resolveWebhookBodyReadLimits(params: {
   const timeoutMs = asPositiveFiniteNumber(params.timeoutMs);
   return {
     maxBytes: maxBytes === undefined ? defaults.maxBytes : Math.floor(maxBytes),
-    timeoutMs:
-      timeoutMs === undefined
-        ? resolveWebhookBodyReadTimeoutMs(params.profile ?? "post-auth")
-        : Math.floor(timeoutMs),
+    timeoutMs: timeoutMs === undefined ? defaults.timeoutMs : Math.floor(timeoutMs),
   };
 }
 

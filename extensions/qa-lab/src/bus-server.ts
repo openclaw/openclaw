@@ -6,7 +6,6 @@ import type {
   QaBusPollInput,
   QaBusSearchMessagesInput,
 } from "openclaw/plugin-sdk/qa-channel-protocol";
-import { resolveTimeoutMs, resolveWebhookPreAuthTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   isRequestBodyLimitError,
   readRequestBodyWithLimit,
@@ -18,6 +17,7 @@ import type { QaBusState } from "./bus-state.js";
 
 const QA_HTTP_JSON_MAX_BODY_BYTES = 1024 * 1024;
 const QA_HTTP_MEDIA_JSON_MAX_BODY_BYTES = 16 * 1024 * 1024;
+const QA_HTTP_JSON_BODY_TIMEOUT_MS = 5_000;
 const QA_BUS_POLL_TIMEOUT_MAX_MS = 30_000;
 const QA_BUS_POLL_LIMIT_MAX = 500;
 const QA_BUS_SEARCH_LIMIT_MAX = 100;
@@ -196,7 +196,7 @@ export async function readQaJsonBody(
   const text = (
     await readRequestBodyWithLimit(req, {
       maxBytes: options?.maxBytes ?? QA_HTTP_JSON_MAX_BODY_BYTES,
-      timeoutMs: resolveWebhookPreAuthTimeoutMs(),
+      timeoutMs: QA_HTTP_JSON_BODY_TIMEOUT_MS,
       destroyOnLimit: false,
     })
   ).trim();
@@ -330,12 +330,9 @@ export async function closeQaHttpServer(server: Server, state?: QaBusState): Pro
       server.close((error) => (error ? reject(error) : resolve()));
       state?.reset(true);
       server.closeIdleConnections?.();
-      forceCloseTimer = setTimeout(
-        () => {
-          server.closeAllConnections?.();
-        },
-        resolveTimeoutMs("plugin.qa-lab.bus.http-close", 250),
-      );
+      forceCloseTimer = setTimeout(() => {
+        server.closeAllConnections?.();
+      }, 250);
     });
   } finally {
     if (forceCloseTimer) {

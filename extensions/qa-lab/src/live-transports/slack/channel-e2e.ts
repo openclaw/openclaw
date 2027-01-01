@@ -1,8 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { z } from "zod";
 import type { QaChannelE2eDriver, QaChannelE2eMessage } from "../shared/channel-e2e.types.js";
 import { createSlackE2eObservations, sanitizeSlackFailure } from "./channel-e2e-observations.js";
@@ -43,13 +41,11 @@ export type SlackChannelE2eSession = {
 };
 
 export function createSlackChannelE2e(params: {
-  cfg?: OpenClawConfig;
   channelId: string;
   driverIdentity: SlackAuthIdentity;
   sutIdentity: SlackAuthIdentity;
   driverClient: SlackQaWebClient;
   sutClient: SlackQaWebClient;
-  createReplyReadClient: (signal: AbortSignal) => SlackQaWebClient;
   sutWriteClient: SlackQaWebClient;
   cleanupDriverClient: SlackQaWebClient;
   cleanupSutClient: SlackQaWebClient;
@@ -347,13 +343,10 @@ export function createSlackChannelE2e(params: {
           .at(-1)?.ts;
         return { file, sharedId };
       };
-      const shareDeadline =
-        Date.now() + resolveTimeoutMs("plugin.qa-lab.slack.file-share", 30_000, params.cfg);
+      const shareDeadline = Date.now() + 30_000;
       let share = await readShare();
       while (!share.sharedId && Date.now() < shareDeadline) {
-        await sleep(Math.min(1000, shareDeadline - Date.now()), undefined, {
-          signal: params.signal,
-        });
+        await sleep(1000, undefined, { signal: params.signal });
         assertActive();
         share = await readShare();
       }
@@ -382,83 +375,52 @@ export function createSlackChannelE2e(params: {
       if (!afterId || !root) {
         throw new Error("Slack reply wait requires this run's ingress receipt and thread");
       }
-      const timeoutMs =
-        input.timeoutMs ?? resolveTimeoutMs("plugin.qa-lab.slack.reply", 60_000, params.cfg);
-      const deadline = Date.now() + timeoutMs;
-      const abort = new AbortController();
-      const signal = params.signal ? AbortSignal.any([params.signal, abort.signal]) : abort.signal;
-      const expired = () => new Error("Timed out waiting for a correlated stored Slack SUT reply");
-      const assertWaiting = () => {
-        signal.throwIfAborted();
-        if (Date.now() >= deadline) {
-          throw expired();
+      const deadline = Date.now() + (input.timeoutMs ?? 60_000);
+      while (true) {
+        const messages = await readNative({ threadId: root, after: afterId, limit: 1000 });
+        if (!input.threadId && !own(afterId).message.threadId && input.textIncludes) {
+          const writes = await checked("captured SUT writes", params.readNativeWrites);
+          const acceptedIds = new Set(
+            writes
+              .filter(
+                (write) =>
+                  write.evidence === "api-accepted" &&
+                  write.method === "chat.postMessage" &&
+                  write.channelId === params.channelId,
+              )
+              .map((write) => write.messageId),
+          );
+          const topLevel = await readNative({ after: afterId, limit: 1000 });
+          messages.push(
+            ...topLevel.filter((message) => !message.threadId && acceptedIds.has(message.id)),
+          );
         }
-      };
-      const reply = await raceWithTimeout(
-        async () => {
-          const client = params.createReplyReadClient(signal);
-          while (true) {
-            const messages = await readNative(
-              { threadId: root, after: afterId, limit: 1000 },
-              client,
-              assertWaiting,
-            );
-            assertWaiting();
-            if (!input.threadId && !own(afterId).message.threadId && input.textIncludes) {
-              const writes = await checked("captured SUT writes", params.readNativeWrites);
-              const acceptedIds = new Set(
-                writes
-                  .filter(
-                    (write) =>
-                      write.evidence === "api-accepted" &&
-                      write.method === "chat.postMessage" &&
-                      write.channelId === params.channelId,
-                  )
-                  .map((write) => write.messageId),
-              );
-              const topLevel = await readNative(
-                { after: afterId, limit: 1000 },
-                client,
-                assertWaiting,
-              );
-              assertWaiting();
-              messages.push(
-                ...topLevel.filter((message) => !message.threadId && acceptedIds.has(message.id)),
-              );
-            }
-            const match = messages.find(
-              (message) =>
-                message.actor === "sut" &&
-                Number(message.id) > Number(afterId) &&
-                (message.threadId === root ||
-                  (!input.threadId && !message.threadId && Boolean(input.textIncludes))) &&
-                (!input.textIncludes || message.text.includes(input.textIncludes)),
-            );
-            if (match) {
-              return match;
-            }
-            await sleep(Math.min(1000, deadline - Date.now()), undefined, { signal });
-            assertActive();
-          }
-        },
-        timeoutMs,
-        () => {
-          const error = expired();
-          abort.abort(error);
-          throw error;
-        },
-        { signal: params.signal },
-      );
-      receipts.set(reply.id, { message: reply });
-      evidence.push({
-        operation: "waitForReply",
-        outcome: "stored",
-        messageId: reply.id,
-        fileIds: reply.attachments?.map((file) => file.id),
-      });
-      await persist();
-      assertActive();
-      return reply;
+        const reply = messages.find(
+          (message) =>
+            message.actor === "sut" &&
+            Number(message.id) > Number(afterId) &&
+            (message.threadId === root ||
+              (!input.threadId && !message.threadId && Boolean(input.textIncludes))) &&
+            (!input.textIncludes || message.text.includes(input.textIncludes)),
+        );
+        if (reply) {
+          receipts.set(reply.id, { message: reply });
+          evidence.push({
+            operation: "waitForReply",
+            outcome: "stored",
+            messageId: reply.id,
+            fileIds: reply.attachments?.map((file) => file.id),
+          });
+          await persist();
+          assertActive();
+          return reply;
+        }
+        if (Date.now() >= deadline) {
+          throw new Error("Timed out waiting for a correlated stored Slack SUT reply");
+        }
+        await sleep(Math.min(1000, deadline - Date.now()), undefined, { signal: params.signal });
+        assertActive();
+      }
     },
   };
 

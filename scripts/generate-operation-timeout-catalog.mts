@@ -404,22 +404,6 @@ function js(source: Source, add: Add, findNumber: FindNumber) {
       const [keyNode, valueNode, defaultNode] = node.arguments;
       const line = node.loc!.start.line;
       const target = imported(node.callee, scope, file);
-      if (
-        file === "extensions/qa-lab/src/qa-credentials-bootstrap.ts" &&
-        target?.name === "resolveLaunchTimeout" &&
-        t.isStringLiteral(keyNode) &&
-        KEY.test(keyNode.value)
-      ) {
-        const fallback = readFallback(valueNode, scope);
-        add("environment operation", keyNode.value, "ms", fallback, line);
-        if (
-          t.isLogicalExpression(path.parent, { operator: "??" }) &&
-          path.parent.right === node &&
-          t.matchesPattern(path.parent.left, "options.timeoutMs")
-        ) {
-          add("operation", keyNode.value, "ms", fallback, line);
-        }
-      }
       const owner = target && owners.get(target.module);
       if (owner && KEYED_CALL.test(target.name)) {
         const unit = target.name.endsWith("Seconds") ? "s" : "ms";

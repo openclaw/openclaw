@@ -4,9 +4,8 @@ import {
   resolvePositiveTimerTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import { runCommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { readQaScenarioById } from "../scenario-catalog.js";
-import { resolveMantisWorktreeCleanupTimeoutMs } from "./run-command.constants.js";
+import { MANTIS_WORKTREE_CLEANUP_TIMEOUT_MS } from "./run-command.constants.js";
 
 type MantisCommandStage = "worktree-add" | "install" | "build" | "qa" | "worktree-cleanup";
 export type MantisCommandExecution = {
@@ -68,7 +67,7 @@ function resolveQaCommandTimeoutMs(scenarioId: string): number {
   const attemptedTimeoutMs = timeoutMs * attemptCount;
   const timeoutWithGraceMs = addTimerTimeoutGraceMs(
     attemptedTimeoutMs,
-    resolveTimeoutMs("plugin.qa-lab.mantis-qa-grace", QA_COMMAND_TIMEOUT_GRACE_MS),
+    QA_COMMAND_TIMEOUT_GRACE_MS,
   );
   return resolvePositiveTimerTimeoutMs(timeoutWithGraceMs, timeoutMs);
 }
@@ -81,20 +80,11 @@ export function resolveMantisCommandTimeouts(
   const timeout = (stage: MantisCommandStage, fallback: number) =>
     resolvePositiveTimerTimeoutMs(overrides?.[stage], fallback);
   return {
-    "worktree-add": timeout(
-      "worktree-add",
-      resolveTimeoutMs("plugin.qa-lab.mantis-worktree-add", DEFAULT_WORKTREE_ADD_TIMEOUT_MS),
-    ),
-    install: timeout(
-      "install",
-      resolveTimeoutMs("plugin.qa-lab.mantis-install", DEFAULT_INSTALL_TIMEOUT_MS),
-    ),
-    build: timeout(
-      "build",
-      resolveTimeoutMs("plugin.qa-lab.mantis-build", DEFAULT_BUILD_TIMEOUT_MS),
-    ),
+    "worktree-add": timeout("worktree-add", DEFAULT_WORKTREE_ADD_TIMEOUT_MS),
+    install: timeout("install", DEFAULT_INSTALL_TIMEOUT_MS),
+    build: timeout("build", DEFAULT_BUILD_TIMEOUT_MS),
     qa: timeout("qa", qaTimeoutMs),
-    "worktree-cleanup": timeout("worktree-cleanup", resolveMantisWorktreeCleanupTimeoutMs()),
+    "worktree-cleanup": timeout("worktree-cleanup", MANTIS_WORKTREE_CLEANUP_TIMEOUT_MS),
   };
 }
 

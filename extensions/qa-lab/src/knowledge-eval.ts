@@ -6,7 +6,6 @@ import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
 } from "openclaw/plugin-sdk/ssrf-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { z } from "zod";
 import { resolveQaCommandOutputDir } from "./cli-report.js";
 import { captureQaEvidenceSourceIdentity } from "./evidence-environment.js";
@@ -39,7 +38,7 @@ async function complete(
       body: JSON.stringify(body),
     },
     policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl),
-    timeoutMs: resolveTimeoutMs("plugin.qa-lab.knowledge-completion", 500_000),
+    timeoutMs: 500_000,
     auditContext: "qa-lab-knowledge-completion",
   });
   const result = await readQaJsonResponse<unknown>(response, release, "Chat completion failed");

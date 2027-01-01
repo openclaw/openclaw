@@ -3,7 +3,6 @@ import { disposeRegisteredAgentHarnesses } from "openclaw/plugin-sdk/agent-harne
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { QaRunnerTransportArtifacts } from "openclaw/plugin-sdk/qa-runner-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { createQaGatewayChild } from "./gateway-child.js";
 import {
   formatQaScenarioFailureSuffix,
@@ -167,18 +166,11 @@ export async function runQaFlowSuiteStandard(
     env = activeEnv;
 
     if (!gatewayRuntimeOptions?.allowUnhealthyStartup) {
-      const readinessBudget = (defaultMs?: number) =>
-        resolveQaSuiteTransportReadyTimeoutMs(
-          params?.transportReadyTimeoutMs,
-          process.env,
-          activeEnv.cfg,
-          defaultMs,
-        );
-      const transportReadyTimeoutMs = readinessBudget(
-        transport.resolveReadyTimeoutMs?.(activeEnv.cfg),
+      const transportReadyTimeoutMs = resolveQaSuiteTransportReadyTimeoutMs(
+        params?.transportReadyTimeoutMs,
       );
       await waitForTransportReady(activeEnv, transportReadyTimeoutMs).catch(async () => {
-        await waitForGatewayHealthy(activeEnv, readinessBudget());
+        await waitForGatewayHealthy(activeEnv, transportReadyTimeoutMs);
         await waitForTransportReady(activeEnv, transportReadyTimeoutMs);
       });
     }
@@ -259,8 +251,7 @@ export async function runQaFlowSuiteStandard(
                 expected: scenario.execution.expectedUpdateOutcome,
                 deadlineMs:
                   scenario.execution.timeoutMs === undefined
-                    ? Date.now() +
-                      resolveTimeoutMs("plugin.qa-lab.update-observation", 120_000, activeEnv.cfg)
+                    ? Date.now() + 120_000
                     : scenarioExecutionStartedAt.getTime() + scenario.execution.timeoutMs,
               });
             } catch (error) {
@@ -374,11 +365,7 @@ export async function runQaFlowSuiteStandard(
             scenarioResult: runtimeParityScenario,
             ...runtimeParityCellTiming,
             mockBaseUrl: activeMock?.baseUrl,
-            pendingToolResultWaitMs: resolveTimeoutMs(
-              "plugin.qa-lab.parity-pending-tool-result",
-              10_000,
-              activeEnv.cfg,
-            ),
+            pendingToolResultWaitMs: 10_000,
           })
         : undefined;
     const scenarioFinishedAt = new Date();
@@ -451,7 +438,6 @@ export async function runQaFlowSuiteStandard(
               outputDir,
               providerMode,
               provider: activeMock,
-              cfg: activeEnv?.cfg,
             })
         : undefined,
       stopProvider: activeMock ? () => activeMock.stop() : undefined,

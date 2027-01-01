@@ -313,9 +313,9 @@ export async function runLlamaCppMediaSetup(
         ...provider.localService,
         command: managed.command,
         idleStopMs: 1,
-        ...(!existing && {
-          readyTimeoutMs: resolveTimeoutMs("plugin.llama-cpp.server-ready", 30_000, ctx.config),
-        }),
+        readyTimeoutMs:
+          provider.localService?.readyTimeoutMs ??
+          resolveTimeoutMs("plugin.llama-cpp.server-ready", 30_000, ctx.config),
       },
     };
     const candidateConfig = {

@@ -1,15 +1,10 @@
 import { Agent, createServer, request } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { QaBusPollResult } from "openclaw/plugin-sdk/qa-channel-protocol";
-import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { createMockIncomingRequest, postRawWebhook } from "openclaw/plugin-sdk/test-env";
-import * as webhookIngress from "openclaw/plugin-sdk/webhook-ingress";
+import { postRawWebhook } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
-import { closeQaHttpServer, readQaJsonBody, startQaBusServer } from "./bus-server.js";
+import { closeQaHttpServer, startQaBusServer } from "./bus-server.js";
 import { createQaBusState } from "./bus-state.js";
 
 async function requestOnce(params: { port: number; agent: Agent }): Promise<void> {
@@ -72,28 +67,6 @@ async function expectSuccess(response: Response, body: object) {
 }
 const messageIds = (result: QaBusPollResult) =>
   result.events.flatMap((event) => ("message" in event ? [event.message.id] : []));
-
-it("reloads the capped pre-auth deadline for QA JSON reads", async () => {
-  vi.stubEnv("OPENCLAW_TIMEOUTS", undefined);
-  using read = vi.spyOn(webhookIngress, "readRequestBodyWithLimit");
-  try {
-    for (const [configured, expected] of [
-      [undefined, 5_000],
-      [350, 350],
-      [12_000, 5_000],
-    ] as const) {
-      setRuntimeConfigSnapshot(
-        configured ? { timeouts: { "webhook.body.pre-auth": configured } } : {},
-      );
-      const req = createMockIncomingRequest(["{}"]);
-      await expect(readQaJsonBody(req)).resolves.toEqual({});
-      expect(read.mock.lastCall?.[1].timeoutMs).toBe(expected);
-    }
-  } finally {
-    clearRuntimeConfigSnapshot();
-    vi.unstubAllEnvs();
-  }
-});
 
 describe("closeQaHttpServer", () => {
   it("closes idle keep-alive sockets so suite processes can exit", async () => {

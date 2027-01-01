@@ -192,6 +192,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function expectMediaReadiness(expected: number) {
+  expect(
+    mocks.inference.mock.calls
+      .slice(-2)
+      .map(
+        ([request]) => request.cfg.models?.providers?.["llama-cpp"]?.localService?.readyTimeoutMs,
+      ),
+  ).toEqual([expected, expected]);
+}
+
 it.each([
   [false, "hf:ggml-org/embeddinggemma-2-GGUF/embeddinggemma-2-Q8_0.gguf"],
   [true, "hf:ggml-org/embeddinggemma-300m-qat-q8_0-GGUF/embeddinggemma-300m-qat-Q8_0.gguf"],
@@ -204,10 +214,7 @@ it.each([
     }
     const result = await unchangedSetup(ctx);
     const configured = applyProviderAuthConfigPatch(ctx.config, result.configPatch, result);
-    const verifiedService =
-      mocks.inference.mock.calls[0]?.[0].cfg.models?.providers?.["llama-cpp"]?.localService;
-    assert(verifiedService);
-    expect(verifiedService.readyTimeoutMs).toBe(existing ? undefined : 30_000);
+    expectMediaReadiness(30_000);
     expect(configured.models?.providers?.["llama-cpp"]?.localService).not.toHaveProperty(
       "readyTimeoutMs",
     );
@@ -249,11 +256,7 @@ it.each(["local", "local-media"] as const)(
     ctx.config.timeouts = { "plugin.llama-cpp.server-ready": 45_000 };
     const saved = await reopen();
     if (method === "local-media") {
-      expect(
-        mocks.inference.mock.calls[0]?.[0].cfg.models?.providers?.["llama-cpp"]?.localService,
-      ).toMatchObject({
-        readyTimeoutMs: 45_000,
-      });
+      expectMediaReadiness(45_000);
     }
     const definition = saved.models[0];
     assert(definition && saved.baseUrl && registeredProvider.normalizeResolvedModel);
@@ -292,6 +295,9 @@ it.each(["local", "local-media"] as const)(
     };
     expect(normalizedModel()?.requestTimeoutMs).toBe(1_200_000);
     await reopen();
+    if (method === "local-media") {
+      expectMediaReadiness(75_000);
+    }
     const resolved = normalizedModel();
     assert(resolved);
     expect(resolved.requestTimeoutMs).toBe(1_200_000);
@@ -330,6 +336,7 @@ it.each([
         "plugin.llama-cpp.server-ready": readiness,
       };
       const result = await unchangedSetup(ctx);
+      expectMediaReadiness(ready);
       const config = applyProviderAuthConfigPatch(ctx.config, result.configPatch, result);
       await reopenSavedConfig(config);
       expect(ctx.config.models?.providers?.["llama-cpp"]).toMatchObject({

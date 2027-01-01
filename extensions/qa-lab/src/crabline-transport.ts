@@ -20,7 +20,6 @@ import {
   readStringValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { createQaBusState, type QaBusState } from "./bus-state.js";
 import { startCrablineDiscordReplies } from "./crabline-discord-replies.js";
 import {
@@ -326,7 +325,7 @@ export async function createQaCrablineTransportAdapter(params: {
         const providerInbound = adapter.createInbound({
           input: createCrablineProviderInboundInput(adapter, input),
         });
-        const receive = async (signal?: AbortSignal, cfg?: Pick<OpenClawConfig, "timeouts">) => {
+        const receive = async (signal?: AbortSignal) => {
           const { response, release } = await fetchWithSsrFGuard({
             url: adapter.manifest.endpoints.adminInboundUrl,
             init: {
@@ -338,16 +337,7 @@ export async function createQaCrablineTransportAdapter(params: {
               method: "POST",
             },
             policy: { allowPrivateNetwork: true },
-            ...(signal
-              ? {
-                  signal,
-                  timeoutMs: resolveTimeoutMs(
-                    "plugin.qa-lab.crabline.inbound-injection",
-                    15_000,
-                    cfg,
-                  ),
-                }
-              : {}),
+            ...(signal ? { signal, timeoutMs: 15_000 } : {}),
             auditContext: `qa-lab-crabline-${adapter.channel}-inbound`,
           });
           const label = `Crabline ${adapter.channel} inbound injection failed`;
@@ -384,8 +374,8 @@ export async function createQaCrablineTransportAdapter(params: {
           return ingress;
         };
         const ingress = slackIngress
-          ? await slackIngress.forward(async (signal, cfg) => {
-              const value = await receive(signal, cfg);
+          ? await slackIngress.forward(async (signal) => {
+              const value = await receive(signal);
               return { event: isRecord(value.response) ? value.response.event : undefined, value };
             })
           : await receive();

@@ -2,13 +2,13 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord, uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { waitForLiveQaChannelAccount } from "../shared/live-channel-status.js";
 
 type TelegramGatewayClient = {
   call: (method: string, params?: unknown, options?: { timeoutMs?: number }) => Promise<unknown>;
 };
 
+const TELEGRAM_QA_DEFAULT_READY_TIMEOUT_MS = 45_000;
 const TELEGRAM_GROUP_ROLES = [
   "creator",
   "administrator",
@@ -25,7 +25,7 @@ async function readTelegramBotApi(url: string, body: Record<string, string>) {
       policy: { allowPrivateNetwork: true },
       auditContext: "qa-lab-telegram-group-access",
       capture: false,
-      timeoutMs: resolveTimeoutMs("plugin.qa-lab.telegram.group-access", 10_000),
+      timeoutMs: 10_000,
       init: {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -134,10 +134,10 @@ export function buildTelegramQaConfig(params: {
 }
 
 function resolveTelegramQaReadyTimeoutMs(env: NodeJS.ProcessEnv = process.env) {
-  return (
-    parseStrictPositiveInteger(env.OPENCLAW_QA_TRANSPORT_READY_TIMEOUT_MS) ??
-    resolveTimeoutMs("plugin.qa-lab.telegram.channel-ready", 45_000)
-  );
+  const raw = env.OPENCLAW_QA_TRANSPORT_READY_TIMEOUT_MS;
+  return raw
+    ? (parseStrictPositiveInteger(raw) ?? TELEGRAM_QA_DEFAULT_READY_TIMEOUT_MS)
+    : TELEGRAM_QA_DEFAULT_READY_TIMEOUT_MS;
 }
 
 export async function waitForTelegramChannelRunning(

@@ -6,7 +6,6 @@ import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtim
 import { readSecretFileSync } from "openclaw/plugin-sdk/secret-file-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeOptionalString as trimToValue } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { ensureRepoBoundDirectory, resolveTimestampedQaOutputDir } from "../cli-paths.js";
 import { isTruthyOptIn } from "../mantis-options.runtime.js";
 
@@ -160,7 +159,7 @@ async function callDiscordApi<T>(params: {
       headers,
       body,
     },
-    signal: AbortSignal.timeout(resolveTimeoutMs("plugin.qa-lab.mantis-discord-request", 15_000)),
+    signal: AbortSignal.timeout(15_000),
     policy: { hostnameAllowlist: ["discord.com"] },
     auditContext: "qa-lab-mantis-discord-smoke",
   });

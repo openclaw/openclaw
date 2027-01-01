@@ -1,12 +1,11 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { AsyncDebugProxyCaptureReader } from "openclaw/plugin-sdk/proxy-capture";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { safeParseQaJson } from "../../json.js";
 import type { SlackObservedMessage } from "./slack-live.contracts.js";
 import { collectSlackBlockText } from "./slack-live.observations.js";
 
 const SLACK_QA_CAPTURE_EVENT_LIMIT = 5_000;
+const SLACK_QA_CAPTURE_SETTLE_TIMEOUT_MS = 5_000;
 const SLACK_QA_MESSAGE_TEXT_MAX_CHARS = 2_048;
 const SLACK_QA_BLOCK_TEXT_MAX_ITEMS = 64;
 const SLACK_QA_MESSAGE_WRITE_METHODS = new Set(["chat.postMessage", "chat.update"]);
@@ -217,13 +216,11 @@ async function collectSlackQaMessageWrites(params: {
 }
 
 export async function readSlackQaMessageWrites(params: {
-  cfg?: OpenClawConfig;
   afterRequestEventId: number;
   sessionId: string;
   store: AsyncDebugProxyCaptureReader;
 }): Promise<SlackObservedMessage[]> {
-  const deadline =
-    Date.now() + resolveTimeoutMs("plugin.qa-lab.slack.capture-settle", 5_000, params.cfg);
+  const deadline = Date.now() + SLACK_QA_CAPTURE_SETTLE_TIMEOUT_MS;
   while (true) {
     const result = await collectSlackQaMessageWrites({
       afterRequestEventId: params.afterRequestEventId,

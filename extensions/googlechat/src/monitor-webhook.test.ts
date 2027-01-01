@@ -210,6 +210,30 @@ describe("googlechat monitor webhook", () => {
     });
   });
 
+  it.each([undefined, 350, 42_000])(
+    "opts into the verified body deadline after bearer authentication (%s)",
+    async (configured) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        configured === undefined
+          ? undefined
+          : JSON.stringify({ "webhook.body.post-auth": configured }),
+      );
+      try {
+        prepare(message());
+        await runWebhookHandler("Bearer fixture");
+        expect(readJsonWebhookBodyOrReject).toHaveBeenCalledWith(
+          expect.objectContaining({
+            profile: "post-auth",
+            timeoutMs: configured ?? 30_000,
+          }),
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("normalizes add-on card-click payloads for approval actions", async () => {
     ingressReceive.mockResolvedValue({ kind: "ignored" });
     const parameters = { openclaw_action: "approval", token: "token-1" };

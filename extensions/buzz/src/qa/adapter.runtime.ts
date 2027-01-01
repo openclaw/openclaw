@@ -1,10 +1,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { addTimerTimeoutGraceMs } from "openclaw/plugin-sdk/number-runtime";
 import type { QaBusConversationKind } from "openclaw/plugin-sdk/qa-channel-protocol";
 import type { QaRunnerCliRegistration } from "openclaw/plugin-sdk/qa-runner-runtime";
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { BuzzInboundMessage } from "../message-event.js";
 import { buildBuzzTarget } from "../target.js";
 import { parseBuzzQaCredentialPayload, readBuzzQaCredentialFile } from "./credentials.js";
@@ -14,6 +12,7 @@ type AdapterFactory = NonNullable<QaRunnerCliRegistration["adapterFactory"]>;
 type AdapterDefinition = Awaited<ReturnType<AdapterFactory["create"]>>;
 
 const BUZZ_GATEWAY_ACCOUNT_ID = "default";
+const BUZZ_MESSAGE_ID_MAPPING_TIMEOUT_MS = 5_000;
 
 function isBuzzMention(text: string) {
   return /(^|\s)@openclaw\b/iu.test(text);
@@ -25,16 +24,15 @@ async function waitForBuzzChannelRunning(params: {
   pollIntervalMs?: number;
   timeoutMs?: number;
 }) {
-  const timeoutMs = params.timeoutMs ?? resolveTimeoutMs("plugin.buzz.qa.channel-ready", 60_000);
+  const timeoutMs = params.timeoutMs ?? 60_000;
   const pollIntervalMs = params.pollIntervalMs ?? 500;
   const startedAt = Date.now();
   let lastStatus: unknown;
   while (Date.now() - startedAt < timeoutMs) {
-    const probeMs = resolveTimeoutMs("plugin.buzz.qa.channel-status", 2_000);
     const payload = (await params.gateway.call(
       "channels.status",
-      { probe: false, timeoutMs: probeMs },
-      { timeoutMs: addTimerTimeoutGraceMs(probeMs, 3_000) ?? probeMs },
+      { probe: false, timeoutMs: 2_000 },
+      { timeoutMs: 5_000 },
     )) as { channelAccounts?: Record<string, Array<Record<string, unknown>>> };
     const status = payload.channelAccounts?.buzz?.find(
       (entry) => entry.accountId === params.accountId,
@@ -105,8 +103,7 @@ export async function createBuzzQaTransportAdapter(
       return undefined;
     }
     const startedAt = Date.now();
-    const timeoutMs = resolveTimeoutMs("plugin.buzz.qa.message-id", 5_000);
-    while (Date.now() - startedAt < timeoutMs) {
+    while (Date.now() - startedAt < BUZZ_MESSAGE_ID_MAPPING_TIMEOUT_MS) {
       const busId = busMessageIds.get(nativeId);
       if (busId) {
         return busId;

@@ -1,4 +1,3 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   MATRIX_QA_HOMESERVER_ROOM_KEY,
   MATRIX_QA_RESTART_ROOM_KEY,
@@ -101,10 +100,7 @@ export async function runStaleSyncReplayDedupeScenario(context: MatrixQaScenario
   const syncStore = await waitForMatrixSyncStoreWithCursor({
     context,
     stateDir,
-    timeoutMs: Math.min(
-      resolveTimeoutMs("plugin.qa-lab.matrix.restart.sync-store", 5_000, context),
-      context.timeoutMs,
-    ),
+    timeoutMs: Math.min(5_000, context.timeoutMs),
   });
   const staleCursor = syncStore.cursor;
 
@@ -126,10 +122,7 @@ export async function runStaleSyncReplayDedupeScenario(context: MatrixQaScenario
     accountId: context.sutAccountId,
     eventId: replayDriverEventId,
     stateDir,
-    timeoutMs: Math.min(
-      resolveTimeoutMs("plugin.qa-lab.matrix.restart.ingress-completion", 5_000, context),
-      context.timeoutMs,
-    ),
+    timeoutMs: Math.min(5_000, context.timeoutMs),
   });
 
   await context.restartGatewayAfterStateMutation(async () => {
@@ -151,7 +144,7 @@ export async function runStaleSyncReplayDedupeScenario(context: MatrixQaScenario
       }),
     roomId,
     since: firstMatchedSince ?? startSince,
-    timeoutMs: resolveMatrixQaNoReplyWindowMs(context.timeoutMs, context),
+    timeoutMs: resolveMatrixQaNoReplyWindowMs(context.timeoutMs),
   });
   if (duplicate.matched) {
     throw new Error(
@@ -182,7 +175,7 @@ export async function runStaleSyncReplayDedupeScenario(context: MatrixQaScenario
       `stale sync cursor: ${staleCursor}`,
       `first driver event: ${replayDriverEventId}`,
       ...buildMatrixReplyDetails("first reply", firstReply),
-      `duplicate replay window: ${resolveMatrixQaNoReplyWindowMs(context.timeoutMs, context)}ms`,
+      `duplicate replay window: ${resolveMatrixQaNoReplyWindowMs(context.timeoutMs)}ms`,
       `fresh post-restart driver event: ${postRestart.driverEventId}`,
       ...buildMatrixReplyDetails("fresh reply", postRestart.reply),
     ].join("\n"),

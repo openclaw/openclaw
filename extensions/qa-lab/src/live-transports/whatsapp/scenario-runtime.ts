@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import type { WhatsAppQaDriverObservedMessage } from "@openclaw/whatsapp/api.js";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   requestLiveQaApproval,
   resolveLiveQaApprovalDecision,
@@ -31,7 +30,7 @@ import {
 } from "./whatsapp-live.observations.js";
 import { waitForWhatsAppChannelStable } from "./whatsapp-live.setup.js";
 
-const WHATSAPP_QA_APPROVAL_EXPIRY_MS = 60_000;
+const WHATSAPP_QA_APPROVAL_DECISION_TIMEOUT_MS = 60_000;
 
 async function runWhatsAppScenarioAttempt(params: {
   environment: WhatsAppQaScenarioEnvironment;
@@ -40,7 +39,6 @@ async function runWhatsAppScenarioAttempt(params: {
   const driver = params.environment.getDriver();
   const { runtimeEnv, scenario } = params.environment;
   const scenarioRun = params.run;
-  const cfg = params.environment.preparedScenario?.cfg;
   const resolvedTarget = resolveWhatsAppQaScenarioTarget({
     groupJid: runtimeEnv.groupJid,
     scenarioId: scenario.id,
@@ -70,13 +68,12 @@ async function runWhatsAppScenarioAttempt(params: {
         ? `whatsapp-qa-exec-${randomUUID()}`
         : `whatsapp-qa-plugin-${randomUUID()}`;
     const approvalId = await requestLiveQaApproval({
-      cfg,
       approvalId: requestedApprovalId,
       gateway,
       turnSourceTo: approvalTurnSourceTo,
       approvalKind: scenarioRun.approvalKind,
       channel: "whatsapp",
-      timeoutMs: WHATSAPP_QA_APPROVAL_EXPIRY_MS,
+      timeoutMs: WHATSAPP_QA_APPROVAL_DECISION_TIMEOUT_MS,
       token: scenarioRun.token,
       sutAccountId,
     });
@@ -165,11 +162,7 @@ async function runWhatsAppScenarioAttempt(params: {
           decision: scenarioRun.decision,
           gateway,
           kind: scenarioRun.approvalKind,
-          timeoutMs: resolveTimeoutMs(
-            "plugin.qa-lab.whatsapp.approval-decision-rpc",
-            WHATSAPP_QA_APPROVAL_EXPIRY_MS + 5_000,
-            cfg,
-          ),
+          timeoutMs: WHATSAPP_QA_APPROVAL_DECISION_TIMEOUT_MS + 5_000,
         });
       }
       assertApprovalDecisionResult({
@@ -178,11 +171,7 @@ async function runWhatsAppScenarioAttempt(params: {
           approvalId,
           gateway,
           kind: scenarioRun.approvalKind,
-          timeoutMs: resolveTimeoutMs(
-            "plugin.qa-lab.whatsapp.approval-decision-rpc",
-            WHATSAPP_QA_APPROVAL_EXPIRY_MS + 5_000,
-            cfg,
-          ),
+          timeoutMs: WHATSAPP_QA_APPROVAL_DECISION_TIMEOUT_MS + 5_000,
         }),
       });
     } catch (error) {
@@ -223,15 +212,13 @@ async function runWhatsAppScenarioAttempt(params: {
       ...resolvedTarget,
     });
     await waitForWhatsAppChannelStable(
-      params.environment.gateway,
+      params.environment.gateway as never,
       params.environment.sutAccountId,
-      { cfg },
     );
   }
   const requestStartedAt = new Date();
   const sent = await send(scenarioRun.input, scenarioRun.sendMode);
   const scenarioContext: WhatsAppQaMessageScenarioContext = {
-    cfg,
     driver,
     driverPhoneE164: runtimeEnv.driverPhoneE164,
     gateway: params.environment.gateway as never,

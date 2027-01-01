@@ -1,22 +1,18 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
-  clampPositiveTimerTimeoutMs,
   resolveOptionalIntegerOption,
   resolvePositiveTimerTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
-import { withTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { withTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
-
-type WebTimeoutConfig = Pick<OpenClawConfig, "timeouts">;
 
 type QaWebSession = {
   browser?: Browser;
   context?: BrowserContext;
-  ready?: { page: Page; diagnostics: QaWebDiagnosticEntry[]; cfg?: WebTimeoutConfig };
+  ready?: { page: Page; diagnostics: QaWebDiagnosticEntry[] };
   acquisition: Promise<{ pageId: string; url: string; title: string }>;
   closing?: Promise<unknown[]>;
   owner: Set<string>;
@@ -29,7 +25,6 @@ type QaWebDiagnosticEntry = {
 };
 
 export type QaWebOpenPageParams = {
-  cfg?: WebTimeoutConfig;
   url: string;
   headless?: boolean;
   channel?: "chrome";
@@ -40,7 +35,7 @@ export type QaWebOpenPageParams = {
 
 const sessions = new Map<string, QaWebSession>();
 const closedSessionOwners = new WeakSet<Set<string>>();
-
+const DEFAULT_WEB_TIMEOUT_MS = 20_000;
 const MAX_DIAGNOSTIC_ENTRIES = 50;
 const MAX_DIAGNOSTIC_TEXT_CHARS = 2_000;
 const PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH_ENV = "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH";
@@ -62,11 +57,8 @@ function appendDiagnostic(diagnostics: QaWebDiagnosticEntry[], entry: QaWebDiagn
   }
 }
 
-function webTimeoutMs(timeoutMs: number | undefined, cfg?: WebTimeoutConfig) {
-  return resolvePositiveTimerTimeoutMs(
-    timeoutMs,
-    resolveTimeoutMs("plugin.qa-lab.web-action", 20_000, cfg),
-  );
+function resolveTimeoutMs(timeoutMs: number | undefined, fallbackMs = DEFAULT_WEB_TIMEOUT_MS) {
+  return resolvePositiveTimerTimeoutMs(timeoutMs, fallbackMs);
 }
 
 function resolveSession(pageId: string) {
@@ -110,11 +102,7 @@ function ensureChromiumAvailable(repoRoot: string) {
 }
 
 function buildChromiumLaunchOptions(params: QaWebOpenPageParams) {
-  const launchTimeoutMs =
-    clampPositiveTimerTimeoutMs(params.timeoutMs) ??
-    resolveTimeoutMs("plugin.qa-lab.web-browser-launch", 0, params.cfg);
   const baseOptions = {
-    ...(launchTimeoutMs ? { timeout: launchTimeoutMs } : {}),
     headless: params.headless ?? true,
   };
   if (params.channel) {
@@ -170,7 +158,7 @@ function closeSession(pageId: string, session: QaWebSession): Promise<unknown[]>
 
 async function acquirePage(pageId: string, session: QaWebSession, params: QaWebOpenPageParams) {
   assertSessionOpening(session);
-  const timeoutMs = webTimeoutMs(params.timeoutMs, params.cfg);
+  const timeoutMs = resolveTimeoutMs(params.timeoutMs);
   if (!params.channel) {
     ensureChromiumAvailable(params.repoRoot ?? process.cwd());
   }
@@ -212,7 +200,7 @@ async function acquirePage(pageId: string, session: QaWebSession, params: QaWebO
   assertSessionOpening(session);
   const title = await page.title().catch(() => "");
   assertSessionOpening(session);
-  session.ready = { page, diagnostics, cfg: params.cfg };
+  session.ready = { page, diagnostics };
   return { pageId, url: page.url(), title };
 }
 
@@ -262,7 +250,7 @@ export async function qaWebWait(params: {
   timeoutMs?: number;
 }) {
   const session = resolveSession(params.pageId);
-  const timeoutMs = webTimeoutMs(params.timeoutMs, session.cfg);
+  const timeoutMs = resolveTimeoutMs(params.timeoutMs);
   if (params.selector) {
     await session.page.waitForSelector(params.selector, { timeout: timeoutMs });
     return { ok: true };
@@ -286,7 +274,7 @@ export async function qaWebType(params: {
   timeoutMs?: number;
 }) {
   const session = resolveSession(params.pageId);
-  const timeoutMs = webTimeoutMs(params.timeoutMs, session.cfg);
+  const timeoutMs = resolveTimeoutMs(params.timeoutMs);
   const locator = session.page.locator(params.selector).first();
   await locator.waitFor({ timeout: timeoutMs });
   await locator.fill(params.text, { timeout: timeoutMs });
@@ -302,7 +290,7 @@ export async function qaWebSnapshot(params: {
   maxChars?: number;
 }) {
   const session = resolveSession(params.pageId);
-  const timeoutMs = webTimeoutMs(params.timeoutMs, session.cfg);
+  const timeoutMs = resolveTimeoutMs(params.timeoutMs);
   const body = session.page.locator("body");
   await body.waitFor({ timeout: timeoutMs });
   const text = (await body.textContent({ timeout: timeoutMs })) ?? "";
@@ -321,7 +309,7 @@ export async function qaWebEvaluate<T = unknown>(params: {
   timeoutMs?: number;
 }): Promise<T> {
   const session = resolveSession(params.pageId);
-  const timeoutMs = webTimeoutMs(params.timeoutMs, session.cfg);
+  const timeoutMs = resolveTimeoutMs(params.timeoutMs);
   return (await withTimeout(
     session.page.evaluate(({ expression }) => (0, eval)(expression) as unknown, {
       expression: params.expression,

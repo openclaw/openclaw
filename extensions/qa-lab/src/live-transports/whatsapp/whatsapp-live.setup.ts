@@ -1,34 +1,24 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { QaGatewayChild } from "../../gateway-child.js";
 import { waitForLiveQaChannelAccount } from "../shared/live-channel-status.js";
 
+const WHATSAPP_QA_READY_TIMEOUT_MS = 150_000;
 const WHATSAPP_QA_READY_STABILITY_MS = 20_000;
+const WHATSAPP_QA_AUTH_ARCHIVE_TIMEOUT_MS = 60_000;
 const WHATSAPP_QA_SIGNAL_SESSION_FILE_RE = /^session-[^/\\]+\.json$/u;
 
-export function resolveWhatsAppChannelReadyTimeoutMs(cfg?: Pick<OpenClawConfig, "timeouts">) {
-  return resolveTimeoutMs("plugin.qa-lab.whatsapp.channel-ready", 150_000, cfg);
-}
-
-export async function waitForWhatsAppChannelStable(
-  gateway: Pick<QaGatewayChild, "call"> & Partial<Pick<QaGatewayChild, "cfg">>,
-  accountId: string,
-  options?: { timeoutMs?: number; cfg?: Pick<OpenClawConfig, "timeouts"> },
-) {
-  const cfg = options?.cfg ?? gateway.cfg;
-  const deadlineMs = Date.now() + (options?.timeoutMs ?? resolveWhatsAppChannelReadyTimeoutMs(cfg));
-  while (Date.now() < deadlineMs) {
+export async function waitForWhatsAppChannelStable(gateway: QaGatewayChild, accountId: string) {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < WHATSAPP_QA_READY_TIMEOUT_MS) {
     const readyStatus = await waitForLiveQaChannelAccount({
       gateway,
       channel: "whatsapp",
       accountId,
-      cfg,
-      timeoutMs: Math.max(1, deadlineMs - Date.now()),
+      timeoutMs: WHATSAPP_QA_READY_TIMEOUT_MS,
       pollMs: 750,
       isReady: (status) =>
         status.running === true &&
@@ -60,12 +50,7 @@ export async function waitForWhatsAppChannelStable(
     if (connectedForMs >= WHATSAPP_QA_READY_STABILITY_MS) {
       return;
     }
-    await sleep(
-      Math.min(
-        Math.max(0, deadlineMs - Date.now()),
-        Math.max(750, WHATSAPP_QA_READY_STABILITY_MS - connectedForMs),
-      ),
-    );
+    await sleep(Math.max(750, WHATSAPP_QA_READY_STABILITY_MS - connectedForMs));
   }
   throw new Error(
     `whatsapp account "${accountId}" did not remain ready for ${WHATSAPP_QA_READY_STABILITY_MS}ms`,
@@ -75,7 +60,7 @@ export async function waitForWhatsAppChannelStable(
 async function listTarEntries(archivePath: string): Promise<string[]> {
   const { stdout } = await runExec("tar", ["-tzf", archivePath], {
     logOutput: false,
-    timeoutMs: resolveTimeoutMs("plugin.qa-lab.whatsapp.auth-archive", 60_000),
+    timeoutMs: WHATSAPP_QA_AUTH_ARCHIVE_TIMEOUT_MS,
   });
   return normalizeStringEntries(stdout.split("\n"));
 }
@@ -104,7 +89,7 @@ export async function unpackWhatsAppAuthArchive(params: {
   assertSafeArchiveEntries(entries);
   await runExec("tar", ["-xzf", archivePath, "-C", authDir], {
     logOutput: false,
-    timeoutMs: resolveTimeoutMs("plugin.qa-lab.whatsapp.auth-archive", 60_000),
+    timeoutMs: WHATSAPP_QA_AUTH_ARCHIVE_TIMEOUT_MS,
   });
   await fs.rm(archivePath, { force: true });
   await clearWhatsAppAuthSignalSessions(authDir);

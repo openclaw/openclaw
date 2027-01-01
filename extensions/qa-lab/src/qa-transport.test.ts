@@ -115,37 +115,6 @@ describe("createQaStateBackedTransportAdapter", () => {
       };
     });
 
-    it.each([
-      { configured: undefined, explicit: undefined, expected: 15_000 },
-      { configured: 70, explicit: undefined, expected: 70 },
-      { configured: 18_000, explicit: undefined, expected: 18_000 },
-      { configured: 70, explicit: 200, expected: 200 },
-      { configured: 70, explicit: 0, expected: 0 },
-    ])(
-      "uses the transport budget, not the bus default (configured $configured, explicit $explicit)",
-      async ({ configured, explicit, expected }) => {
-        vi.stubEnv(
-          "OPENCLAW_TIMEOUTS",
-          JSON.stringify({
-            "plugin.qa-lab.bus.wait": 30,
-            "plugin.qa-lab.transport-condition": configured,
-          }),
-        );
-        try {
-          const started = Date.now();
-          const pending = createAdapter(state).waitForOutbound({ ...match, timeoutMs: explicit });
-          const result = pending.catch((error: unknown) => error);
-          await vi.runAllTimersAsync();
-          expect(Date.now() - started).toBe(expected);
-          expect(await result).toMatchObject({
-            message: expect.stringContaining(`timed out after ${expected}ms`),
-          });
-        } finally {
-          vi.unstubAllEnvs();
-        }
-      },
-    );
-
     it("finds a repeat published during send before the wait starts", async () => {
       const adapter = createAdapter(state, {
         sendInbound: async (input) => {

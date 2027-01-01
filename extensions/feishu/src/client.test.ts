@@ -1,6 +1,5 @@
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { FEISHU_HTTP_TIMEOUT_MS } from "./client-timeout.js";
 import { FeishuConfigSchema } from "./config-schema.js";
 import type { ResolvedFeishuAccount } from "./types.js";
 
@@ -84,7 +83,7 @@ function expectProxyRequest(url: string) {
   expect(mockBaseHttpInstance.request).toHaveBeenCalledWith({
     url,
     headers: userAgentHeaders,
-    timeout: FEISHU_HTTP_TIMEOUT_MS,
+    timeout: 30_000,
     httpAgent: proxyAgentInstance,
     httpsAgent: proxyAgentInstance,
     proxy: false,
@@ -154,7 +153,7 @@ describe("Feishu custom HTTPS API domains", () => {
     const delegated = mockBaseHttpInstance.request.mock.lastCall![0];
     expect(delegated).toMatchObject({
       url: `${file ? customDomain.slice(0, -1) : sdkOrigin}${path}`,
-      timeout: FEISHU_HTTP_TIMEOUT_MS,
+      timeout: 30_000,
     });
     expect(delegated.headers).toEqual({ ...headers, ...userAgentHeaders });
     const form = delegated.data as FormData;
@@ -170,7 +169,7 @@ describe("Feishu custom HTTPS API domains", () => {
     const url = "https://open.feishu.cn.evil.test/open-apis/im/v1/messages";
     await createCustomDomainHttpInstance("custom-domain-external").get(url);
     expect(mockBaseHttpInstance.get).toHaveBeenCalledWith(url, {
-      timeout: FEISHU_HTTP_TIMEOUT_MS,
+      timeout: 30_000,
       headers: userAgentHeaders,
     });
   });
@@ -209,7 +208,7 @@ describe("Feishu custom HTTPS API domains", () => {
       url: "https://private.feishu.test:8443/reverse-proxy/callback/ws/endpoint",
       method: "post",
       headers: userAgentHeaders,
-      timeout: FEISHU_HTTP_TIMEOUT_MS,
+      timeout: 30_000,
       httpAgent: proxyAgentInstance,
       httpsAgent: proxyAgentInstance,
       proxy: false,
@@ -222,7 +221,7 @@ describe("Feishu custom HTTPS API domains", () => {
     expect(clientCtorMock.mock.lastCall![0].domain).toBe(1);
     await http.get(url);
     expect(mockBaseHttpInstance.get).toHaveBeenCalledWith(url, {
-      timeout: FEISHU_HTTP_TIMEOUT_MS,
+      timeout: 30_000,
       headers: userAgentHeaders,
     });
     expect(mockBaseHttpInstance.interceptors.request.use).not.toHaveBeenCalled();

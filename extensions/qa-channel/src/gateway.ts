@@ -54,7 +54,6 @@ export async function startQaGatewayAccount(
         return;
       }
       await pollQaBus({
-        cfg: ctx.cfg,
         baseUrl: account.baseUrl,
         accountId: account.accountId,
         cursor,
@@ -144,7 +143,6 @@ export async function startQaGatewayAccount(
         throw inboundError;
       }
       const result = await pollQaBus({
-        cfg: ctx.cfg,
         baseUrl: account.baseUrl,
         accountId: account.accountId,
         cursor,

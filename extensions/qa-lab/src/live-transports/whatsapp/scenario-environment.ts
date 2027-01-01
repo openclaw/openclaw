@@ -21,7 +21,6 @@ type FlowPreparationInput = Parameters<NonNullable<AdapterDefinition["prepareFlo
 
 export type WhatsAppQaScenarioEnvironment = {
   preparedScenario?: {
-    cfg?: Pick<OpenClawConfig, "timeouts">;
     implementation: WhatsAppQaScenarioImplementation;
     run: WhatsAppQaScenarioRun;
   };
@@ -91,7 +90,6 @@ export function createWhatsAppQaScenarioEnvironment(params: {
         sutAccountId: params.accountId,
       });
       await patchLiveQaGatewayConfig({
-        cfg,
         gateway: input.gateway,
         patch: cfg as Record<string, unknown>,
         replacePaths: [
@@ -107,8 +105,8 @@ export function createWhatsAppQaScenarioEnvironment(params: {
         timeoutMs: input.timeoutMs,
         waitForConfigRestartSettle: input.waitForConfigRestartSettle,
       });
-      await waitForWhatsAppChannelStable(input.gateway, params.accountId, { cfg });
-      preparedScenario = { cfg: { timeouts: cfg.timeouts }, implementation, run };
+      await waitForWhatsAppChannelStable(input.gateway as never, params.accountId);
+      preparedScenario = { implementation, run };
     }
     return {
       whatsappScenarioContext: {

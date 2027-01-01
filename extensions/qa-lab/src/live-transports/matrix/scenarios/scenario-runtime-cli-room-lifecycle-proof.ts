@@ -1,6 +1,5 @@
 import { listSessionEntriesAsync } from "openclaw/plugin-sdk/session-store-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { runMatrixQaOpenClawCli } from "./scenario-runtime-cli.js";
 import { readMatrixQaGatewayMatrixAccount } from "./scenario-runtime-config.js";
 import { parseMatrixQaCliJson } from "./scenario-runtime-e2ee-cli-shared.js";
@@ -75,13 +74,9 @@ export async function runMatrixQaCliRoomLifecycleProof(context: MatrixQaScenario
       },
     }),
   });
-  const phaseTimeoutMs = Math.min(
-    context.timeoutMs,
-    resolveTimeoutMs("plugin.qa-lab.matrix.cli.room-lifecycle-phase", 45_000, context),
-  );
-  await context.waitGatewayAccountReady(cliAccountId, { timeoutMs: phaseTimeoutMs });
+  await context.waitGatewayAccountReady(cliAccountId, { timeoutMs: 45_000 });
 
-  const beforeContext = { ...context, timeoutMs: phaseTimeoutMs };
+  const beforeContext = { ...context, timeoutMs: 45_000 };
   await runAssertedDriverTopLevelScenario({
     context: beforeContext,
     label: "warm primary account room",
@@ -108,7 +103,7 @@ export async function runMatrixQaCliRoomLifecycleProof(context: MatrixQaScenario
         message,
         "--json",
       ],
-      timeoutMs: phaseTimeoutMs,
+      timeoutMs: 45_000,
     });
     const result = parseMatrixQaCliJson(cli);
     if (
@@ -127,15 +122,11 @@ export async function runMatrixQaCliRoomLifecycleProof(context: MatrixQaScenario
     `MATRIX_LIFECYCLE_PROOF CLI accepted. Same room key: ${after.key === before.key}. Secondary account persisted: ${after.account === cliAccountId}\n`,
   );
 
-  const replyTimeoutMs = Math.min(
-    context.timeoutMs,
-    resolveTimeoutMs("plugin.qa-lab.matrix.cli.room-lifecycle-reply", 25_000, context),
-  );
   let delivered = 0;
   for (const attempt of [1, 2]) {
     try {
       await runAssertedDriverTopLevelScenario({
-        context: { ...context, timeoutMs: replyTimeoutMs },
+        context: { ...context, timeoutMs: 25_000 },
         label: `room reply after CLI route write, attempt ${attempt}`,
         tokenPrefix: `MATRIX_QA_ROOM_AFTER_${attempt}`,
       });

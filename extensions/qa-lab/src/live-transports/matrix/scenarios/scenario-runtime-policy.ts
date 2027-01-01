@@ -21,7 +21,7 @@ export async function runMxidPrefixedCommandBlockScenario(
     mentionUserIds: [context.sutUserId],
     roomId: context.roomId,
     sutUserId: context.sutUserId,
-    timeoutMs: resolveMatrixQaNoReplyWindowMs(context.timeoutMs, context),
+    timeoutMs: resolveMatrixQaNoReplyWindowMs(context.timeoutMs),
     token,
   });
 }
@@ -37,7 +37,7 @@ export async function runMentionMetadataSpoofBlockScenario(
     mentionUserIds: [context.sutUserId],
     roomId: context.roomId,
     sutUserId: context.sutUserId,
-    timeoutMs: resolveMatrixQaNoReplyWindowMs(context.timeoutMs, context),
+    timeoutMs: resolveMatrixQaNoReplyWindowMs(context.timeoutMs),
     token,
   });
 }

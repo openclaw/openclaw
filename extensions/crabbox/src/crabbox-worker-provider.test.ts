@@ -21,13 +21,7 @@ import {
   nodeEnrollmentFixture,
   OPENCLAW_ROOT,
 } from "./crabbox-worker-provider.test-support.js";
-import {
-  CRABBOX_WARMUP_TIMEOUT_MS,
-  CRABBOX_LIFECYCLE_TIMEOUT_MS,
-  CRABBOX_MACHINE_CATALOG_TIMEOUT_MS,
-  CRABBOX_STOP_TIMEOUT_MS,
-  resolveCrabboxProvisionBaseTimeoutMs,
-} from "./crabbox-worker-timeouts.js";
+import { resolveCrabboxProvisionBaseTimeoutMs } from "./crabbox-worker-timeouts.js";
 
 // mock-isolation: Exercise provider lifecycle without downloading or executing a managed binary.
 vi.mock("./crabbox-managed-binary.js", () => ({ ensureManagedCrabboxBinary: vi.fn() }));
@@ -263,8 +257,8 @@ it.each([
   const runCommand = vi
     .fn<CrabboxCommandRunner>()
     .mockImplementationOnce(async (_argv, options) => {
-      expect(options.timeoutMs).toBe(CRABBOX_MACHINE_CATALOG_TIMEOUT_MS);
-      expect(options.timeoutMs).toBeLessThan(CRABBOX_LIFECYCLE_TIMEOUT_MS);
+      expect(options.timeoutMs).toBe(5_000);
+      expect(options.timeoutMs).toBeLessThan(120_000);
       return failure;
     })
     .mockResolvedValue(
@@ -677,7 +671,7 @@ it.each([false, true])("preserves readiness budgets with wall clock rewind=%s", 
   }
   const provider = providerWithRunner(async (argv, options) => {
     if (argv[1] === "warmup") {
-      elapsedMs = rewind ? CRABBOX_WARMUP_TIMEOUT_MS + 60_000 : 50 * 60_000;
+      elapsedMs = rewind ? 51 * 60_000 : 50 * 60_000;
       return commandResult();
     }
     if (argv[1] === "inspect" || argv[1] === "status") {
@@ -700,7 +694,7 @@ it.each([false, true])("preserves readiness budgets with wall clock rewind=%s", 
   if (rewind) {
     expect(inspectTimeouts.length).toBeGreaterThan(0);
     for (const timeoutMs of inspectTimeouts) {
-      expect(timeoutMs).toBe(CRABBOX_LIFECYCLE_TIMEOUT_MS - 60_000);
+      expect(timeoutMs).toBe(60_000);
     }
   } else {
     expect(inspectTimeouts.slice(0, 2)).toEqual([5 * 60_000, 5 * 60_000]);
@@ -747,7 +741,7 @@ it("reserves the granted window, diagnostics, and full AWS cleanup after late en
       message: expect.stringContaining("stop did not exit normally (timeout)"),
     },
   });
-  expect(commandTimeouts).toEqual([15 * 60_000, 60_000, CRABBOX_STOP_TIMEOUT_MS]);
+  expect(commandTimeouts).toEqual([15 * 60_000, 60_000, 1_005_000]);
   expect(provider.resolveProvisionTimeoutMs?.(PROFILE, budget)).toBeGreaterThanOrEqual(elapsedMs);
 });
 
@@ -1096,7 +1090,7 @@ it("keeps inspection and teardown available for persisted setupEnv leases withou
     setupEnv: ["ARTIFACT_TOKEN"],
   };
 
-  expect(provider.resolveDestroyTimeoutMs?.(profile)).toBe(CRABBOX_STOP_TIMEOUT_MS + 20_000);
+  expect(provider.resolveDestroyTimeoutMs?.(profile)).toBe(1_025_000);
   await expect(provider.inspect(lifecycleLease(LEASE_ID, profile))).resolves.toEqual(active);
   await provider.destroy(lifecycleLease(LEASE_ID, profile));
   expectActions(calls, "inspect stop");

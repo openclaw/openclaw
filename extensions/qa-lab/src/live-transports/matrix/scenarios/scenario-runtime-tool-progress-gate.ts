@@ -1,12 +1,12 @@
 import { mkdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   MATRIX_QA_TOOL_PROGRESS_MENTION_GATE_DIRECTORY,
   type MatrixQaScenarioContext,
 } from "./scenario-runtime-shared.js";
 
+const MATRIX_QA_GATE_CONSUME_TIMEOUT_MS = 5_000;
 const MATRIX_QA_GATE_POLL_INTERVAL_MS = 50;
 
 async function waitForMatrixMentionProgressGateConsumption(gatePath: string, timeoutMs: number) {
@@ -28,7 +28,7 @@ async function waitForMatrixMentionProgressGateConsumption(gatePath: string, tim
 }
 
 export async function prepareMatrixMentionProgressGate(
-  context: Pick<MatrixQaScenarioContext, "gatewayWorkspaceDir" | "timeouts">,
+  context: Pick<MatrixQaScenarioContext, "gatewayWorkspaceDir">,
   opts: { consumeTimeoutMs?: number } = {},
 ) {
   if (!context.gatewayWorkspaceDir) {
@@ -45,8 +45,7 @@ export async function prepareMatrixMentionProgressGate(
     (consumptionPromise ??= mkdir(gatePath).then(() =>
       waitForMatrixMentionProgressGateConsumption(
         gatePath,
-        opts.consumeTimeoutMs ??
-          resolveTimeoutMs("plugin.qa-lab.matrix.tool-progress.gate-consume", 5_000, context),
+        opts.consumeTimeoutMs ?? MATRIX_QA_GATE_CONSUME_TIMEOUT_MS,
       ),
     ));
   const release = async () => {

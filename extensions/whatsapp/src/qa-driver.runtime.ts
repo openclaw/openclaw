@@ -5,7 +5,6 @@ import {
   isRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   describeReplyContext,
   extractContextInfo,
@@ -19,7 +18,7 @@ import type { ActiveWebSendOptions } from "./inbound/types.js";
 import { isWhatsAppGroupJid } from "./normalize-target.js";
 import { createWaSocket, formatError, getStatusCode, waitForWaConnection } from "./session.js";
 import {
-  resolveWhatsAppSocketTiming,
+  DEFAULT_WHATSAPP_SOCKET_TIMING,
   createWhatsAppSocketOperationTimeoutAdapter,
 } from "./socket-timing.js";
 import { jidToE164 } from "./targets-runtime.js";
@@ -273,14 +272,7 @@ export async function startWhatsAppQaDriverSession(params: {
   connectionTimeoutMs?: number;
   waitForPendingNotifications?: boolean;
 }): Promise<WhatsAppQaDriverSession> {
-  const socketTiming = resolveWhatsAppSocketTiming();
-  const connectionTimeoutMs =
-    params.connectionTimeoutMs ?? resolveTimeoutMs("plugin.whatsapp.socket.connect", 45_000);
-  const sock = await createWaSocket(false, false, {
-    authDir: params.authDir,
-    ...socketTiming,
-    connectTimeoutMs: params.connectionTimeoutMs ?? socketTiming.connectTimeoutMs,
-  });
+  const sock = await createWaSocket(false, false, { authDir: params.authDir });
   const observedMessages: WhatsAppQaDriverObservedMessage[] = [];
   const waiters = new Set<Waiter>();
   let pendingNotificationsWaiter: VoidWaiter | undefined;
@@ -358,7 +350,7 @@ export async function startWhatsAppQaDriverSession(params: {
   sock.ev.on("messages.upsert", onMessagesUpsert);
   sock.ev.on("connection.update", onConnectionUpdate);
   try {
-    await waitForWaConnection(sock, { timeoutMs: connectionTimeoutMs });
+    await waitForWaConnection(sock, { timeoutMs: params.connectionTimeoutMs ?? 45_000 });
     if (params.waitForPendingNotifications) {
       await new Promise<void>((resolve, reject) => {
         if (receivedPendingNotifications) {
@@ -369,7 +361,7 @@ export async function startWhatsAppQaDriverSession(params: {
           reject(closedError);
           return;
         }
-        const timeoutMs = connectionTimeoutMs;
+        const timeoutMs = params.connectionTimeoutMs ?? 45_000;
         const waiter: VoidWaiter = {
           resolve,
           reject,
@@ -393,7 +385,10 @@ export async function startWhatsAppQaDriverSession(params: {
   }
 
   const sendApi = createWebSendApi({
-    sock: createWhatsAppSocketOperationTimeoutAdapter(sock, socketTiming.defaultQueryTimeoutMs),
+    sock: createWhatsAppSocketOperationTimeoutAdapter(
+      sock,
+      DEFAULT_WHATSAPP_SOCKET_TIMING.defaultQueryTimeoutMs,
+    ),
     defaultAccountId: "qa-driver",
     authDir: params.authDir,
   });

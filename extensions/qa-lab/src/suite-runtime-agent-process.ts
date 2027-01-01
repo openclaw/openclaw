@@ -3,14 +3,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resolveIntegerOption, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { QaSuiteInfraError } from "./errors.js";
 import { extractGatewayMessageText } from "./gateway-log-sentinel.js";
 import { resolveQaLiveTurnTimeoutMs } from "./live-timeout.js";
 import { runQaCli } from "./qa-cli-process.js";
 import { readSessionTranscriptSummary } from "./suite-runtime-agent-session.js";
 import { waitForGatewayHealthy, waitForTransportReady } from "./suite-runtime-gateway.js";
-import type { QaSuiteRuntimeEnv, QaSuiteTimeoutEnv } from "./suite-runtime-types.js";
+import type { QaSuiteRuntimeEnv } from "./suite-runtime-types.js";
 import { resolveQaGatewayTimeoutWithGraceMs } from "./timer-timeouts.js";
 
 type QaMemorySearchResult = {
@@ -54,7 +53,7 @@ const QA_HISTORY_RETRY_MAX_MS = 5_000;
 const QA_TRANSCRIPT_EVIDENCE_POLL_MS = 50;
 
 async function startAgentRun(
-  env: Pick<QaSuiteRuntimeEnv, "gateway" | "transport"> & QaSuiteTimeoutEnv,
+  env: Pick<QaSuiteRuntimeEnv, "gateway" | "transport">,
   params: {
     sessionKey: string;
     message: string;
@@ -105,7 +104,7 @@ async function startAgentRun(
           }),
     },
     {
-      timeoutMs: params.timeoutMs ?? resolveTimeoutMs("plugin.qa-lab.agent-start", 30_000, env.cfg),
+      timeoutMs: params.timeoutMs ?? 30_000,
     },
   )) as { runId?: string; status?: string };
   if (!started.runId) {
@@ -117,14 +116,11 @@ async function startAgentRun(
 }
 
 async function waitForAgentRun(
-  env: Pick<QaSuiteRuntimeEnv, "gateway"> & QaSuiteTimeoutEnv,
+  env: Pick<QaSuiteRuntimeEnv, "gateway">,
   runId: string,
-  timeoutMs?: number,
+  timeoutMs = 30_000,
 ) {
-  const waitTimeoutMs = resolveTimerTimeoutMs(
-    timeoutMs,
-    resolveTimeoutMs("plugin.qa-lab.agent-wait", 30_000, env.cfg),
-  );
+  const waitTimeoutMs = resolveTimerTimeoutMs(timeoutMs, 30_000);
   try {
     return (await env.gateway.call(
       "agent.wait",
@@ -133,7 +129,7 @@ async function waitForAgentRun(
         timeoutMs: waitTimeoutMs,
       },
       {
-        timeoutMs: resolveQaGatewayTimeoutWithGraceMs(waitTimeoutMs, env.cfg),
+        timeoutMs: resolveQaGatewayTimeoutWithGraceMs(waitTimeoutMs),
       },
     )) as QaAgentWaitResult;
   } catch (error) {
@@ -187,15 +183,12 @@ function resolveRetryableHistoryDelayMs(error: unknown) {
 }
 
 async function waitForAgentHistory<T>(
-  env: Pick<QaSuiteRuntimeEnv, "gateway"> & QaSuiteTimeoutEnv,
+  env: Pick<QaSuiteRuntimeEnv, "gateway">,
   sessionKey: string,
   select: (history: QaChatHistoryResponse) => T | undefined | Promise<T | undefined>,
-  timeoutMs = resolveTimeoutMs("plugin.qa-lab.agent-history", 30_000, env.cfg),
+  timeoutMs = 30_000,
   intervalMs = 250,
-  options = {
-    limit: 100,
-    requestTimeoutMs: resolveTimeoutMs("plugin.qa-lab.agent-history-request", 30_000, env.cfg),
-  },
+  options = { limit: 100, requestTimeoutMs: 30_000 },
 ) {
   const startedAt = Date.now();
   let lastRetryableHistoryError: unknown;
@@ -206,7 +199,7 @@ async function waitForAgentHistory<T>(
       history = (await env.gateway.call(
         "chat.history",
         { sessionKey, limit: options.limit },
-        { timeoutMs: options.requestTimeoutMs, deadlineMs: startedAt + timeoutMs },
+        { timeoutMs: options.requestTimeoutMs },
       )) as QaChatHistoryResponse;
       lastRetryableHistoryError = undefined;
     } catch (error) {
@@ -236,10 +229,10 @@ async function waitForAgentHistory<T>(
 }
 
 async function waitForAgentHistoryReply(
-  env: Pick<QaSuiteRuntimeEnv, "gateway"> & QaSuiteTimeoutEnv,
+  env: Pick<QaSuiteRuntimeEnv, "gateway">,
   sessionKey: string,
   predicate: (text: string) => boolean | Promise<boolean>,
-  timeoutMs?: number,
+  timeoutMs = 30_000,
   intervalMs = 250,
 ) {
   return waitForAgentHistory(
@@ -251,18 +244,11 @@ async function waitForAgentHistoryReply(
     },
     timeoutMs,
     intervalMs,
-    {
-      limit: 12,
-      requestTimeoutMs: resolveTimeoutMs(
-        "plugin.qa-lab.agent-history-reply-request",
-        10_000,
-        env.cfg,
-      ),
-    },
+    { limit: 12, requestTimeoutMs: 10_000 },
   );
 }
 
-async function listCronJobs(env: Pick<QaSuiteRuntimeEnv, "gateway"> & QaSuiteTimeoutEnv) {
+async function listCronJobs(env: Pick<QaSuiteRuntimeEnv, "gateway">) {
   const payload = (await env.gateway.call(
     "cron.list",
     {
@@ -271,7 +257,7 @@ async function listCronJobs(env: Pick<QaSuiteRuntimeEnv, "gateway"> & QaSuiteTim
       sortBy: "name",
       sortDir: "asc",
     },
-    { timeoutMs: resolveTimeoutMs("plugin.qa-lab.cron-list", 30_000, env.cfg) },
+    { timeoutMs: 30_000 },
   )) as {
     jobs?: QaCronJob[];
   };
@@ -279,21 +265,18 @@ async function listCronJobs(env: Pick<QaSuiteRuntimeEnv, "gateway"> & QaSuiteTim
 }
 
 async function waitForMemorySearchMatch(params: {
-  search: (remainingMs: number) => Promise<QaMemorySearchResult>;
+  search: () => Promise<QaMemorySearchResult>;
   expectedNeedle: string;
   timeoutMs: number;
 }) {
   const startedAt = Date.now();
   while (Date.now() - startedAt < params.timeoutMs) {
-    const result = await params.search(Math.max(1, startedAt + params.timeoutMs - Date.now()));
+    const result = await params.search();
     const haystack = JSON.stringify(result.results ?? []);
     if (haystack.includes(params.expectedNeedle)) {
       return result;
     }
-    const remainingMs = startedAt + params.timeoutMs - Date.now();
-    if (remainingMs > 0) {
-      await sleep(Math.min(500, remainingMs));
-    }
+    await sleep(500);
   }
   throw new Error(`memory index missing expected fact after reindex: ${params.expectedNeedle}`);
 }
@@ -302,8 +285,7 @@ async function forceMemoryIndex(params: {
   env: Pick<
     QaSuiteRuntimeEnv,
     "gateway" | "transport" | "primaryModel" | "alternateModel" | "providerMode" | "repoRoot"
-  > &
-    QaSuiteTimeoutEnv;
+  >;
   query: string;
   expectedNeedle: string;
 }) {
@@ -312,38 +294,20 @@ async function forceMemoryIndex(params: {
   }
   await params.env.gateway.restartAfterStateMutation(async () => {
     await runQaCli(params.env, ["memory", "index", "--agent", "qa", "--force"], {
-      timeoutMs: resolveTimeoutMs(
-        "plugin.qa-lab.memory-index",
-        resolveQaLiveTurnTimeoutMs(params.env, 60_000),
-        params.env.cfg,
-      ),
+      timeoutMs: resolveQaLiveTurnTimeoutMs(params.env, 60_000),
     });
   });
-  await waitForGatewayHealthy(
-    params.env,
-    resolveTimeoutMs("plugin.qa-lab.gateway-ready", 60_000, params.env.cfg),
-  );
-  await waitForTransportReady(params.env, { defaultMs: 60_000 });
+  await waitForGatewayHealthy(params.env, 60_000);
+  await waitForTransportReady(params.env, 60_000);
   return await waitForMemorySearchMatch({
     expectedNeedle: params.expectedNeedle,
-    timeoutMs: resolveTimeoutMs(
-      "plugin.qa-lab.memory-search-match",
-      resolveQaLiveTurnTimeoutMs(params.env, 20_000),
-      params.env.cfg,
-    ),
-    search: async (remainingMs) =>
+    timeoutMs: resolveQaLiveTurnTimeoutMs(params.env, 20_000),
+    search: async () =>
       (await runQaCli(
         params.env,
         ["memory", "search", "--agent", "qa", "--json", "--query", params.query],
         {
-          timeoutMs: Math.min(
-            remainingMs,
-            resolveTimeoutMs(
-              "plugin.qa-lab.memory-search-cli",
-              resolveQaLiveTurnTimeoutMs(params.env, 60_000),
-              params.env.cfg,
-            ),
-          ),
+          timeoutMs: resolveQaLiveTurnTimeoutMs(params.env, 60_000),
           json: true,
         },
       )) as QaMemorySearchResult,
@@ -351,7 +315,7 @@ async function forceMemoryIndex(params: {
 }
 
 async function waitForPersistedTranscriptToolEvidence(
-  env: Pick<QaSuiteRuntimeEnv, "gateway"> & QaSuiteTimeoutEnv,
+  env: Pick<QaSuiteRuntimeEnv, "gateway">,
   params: {
     sessionKey: string;
     toolName: string;
@@ -388,14 +352,14 @@ async function waitForPersistedTranscriptToolEvidence(
 }
 
 async function runAgentPrompt(
-  env: Pick<QaSuiteRuntimeEnv, "gateway" | "transport"> & QaSuiteTimeoutEnv,
+  env: Pick<QaSuiteRuntimeEnv, "gateway" | "transport">,
   params: Parameters<typeof startAgentRun>[1] & {
     transcriptToolName?: string;
     requireSuccessfulTranscriptToolResult?: boolean;
   },
 ) {
   const started = await startAgentRun(env, params);
-  const waited = await waitForAgentRun(env, started.runId!, params.timeoutMs);
+  const waited = await waitForAgentRun(env, started.runId!, params.timeoutMs ?? 30_000);
   if (!isSuccessfulAgentWaitResult(waited)) {
     throw new Error(
       `agent.wait returned ${waited.status ?? "unknown"}: ${waited.error ?? "no error"}`,
@@ -406,10 +370,7 @@ async function runAgentPrompt(
       sessionKey: params.sessionKey,
       toolName: params.transcriptToolName,
       requireSuccessfulResult: params.requireSuccessfulTranscriptToolResult === true,
-      timeoutMs: resolveTimerTimeoutMs(
-        params.timeoutMs,
-        resolveTimeoutMs("plugin.qa-lab.transcript-tool-evidence", 30_000, env.cfg),
-      ),
+      timeoutMs: resolveTimerTimeoutMs(params.timeoutMs, 30_000),
     });
   }
   return {

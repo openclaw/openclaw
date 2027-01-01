@@ -4,7 +4,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { parseBooleanValue } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { QaGatewayChild, QaGatewayStopResult } from "./gateway-child.js";
 import type { QaLabServerHandle } from "./lab-server.types.js";
 import { sanitizeQaProgressValue as sanitizeQaSuiteProgressValue } from "./progress-format.js";
@@ -91,8 +90,6 @@ export function shouldLogQaSuiteProgress(env: NodeJS.ProcessEnv = process.env) {
 export function resolveQaSuiteTransportReadyTimeoutMs(
   explicitTimeoutMs?: number,
   env: NodeJS.ProcessEnv = process.env,
-  cfg?: QaGatewayChild["cfg"],
-  defaultMs = 120_000,
 ) {
   if (
     typeof explicitTimeoutMs === "number" &&
@@ -101,10 +98,7 @@ export function resolveQaSuiteTransportReadyTimeoutMs(
   ) {
     return Math.floor(explicitTimeoutMs);
   }
-  return (
-    parseStrictPositiveInteger(env.OPENCLAW_QA_TRANSPORT_READY_TIMEOUT_MS) ??
-    resolveTimeoutMs("plugin.qa-lab.transport-ready", defaultMs, cfg)
-  );
+  return parseStrictPositiveInteger(env.OPENCLAW_QA_TRANSPORT_READY_TIMEOUT_MS) ?? 120_000;
 }
 
 export function writeQaSuiteProgress(enabled: boolean, message: string) {
@@ -146,10 +140,7 @@ export function formatQaSuiteRunStartProgress(params: {
   return parts.join(" ");
 }
 
-async function waitForQaLabReady(
-  baseUrl: string,
-  timeoutMs = resolveTimeoutMs("plugin.qa-lab.lab-ready", 10_000),
-) {
+async function waitForQaLabReady(baseUrl: string, timeoutMs = 10_000) {
   const ready = await waitForQaHttpReady(
     `${baseUrl}/readyz`,
     timeoutMs,
@@ -397,16 +388,14 @@ async function listGatewayHeapSnapshotFiles(tempRoot: string) {
 }
 
 export async function captureGatewayHeapSnapshotCheckpoint(params: {
-  gateway: Pick<QaGatewayChild, "tempRoot" | "signalProcess" | "call"> &
-    Partial<Pick<QaGatewayChild, "cfg">>;
+  gateway: Pick<QaGatewayChild, "tempRoot" | "signalProcess" | "call">;
   outputDir: string;
   label: string;
 }): Promise<QaSuiteGatewayHeapSnapshot | undefined> {
   const before = new Set(
     (await listGatewayHeapSnapshotFiles(params.gateway.tempRoot)).map((file) => file.pathName),
   );
-  const deadlineMs =
-    Date.now() + resolveTimeoutMs("plugin.qa-lab.heap-snapshot", 20_000, params.gateway.cfg);
+  const deadlineMs = Date.now() + 20_000;
   await params.gateway.signalProcess("SIGQUIT");
   let snapshotPath: string | undefined;
   while (Date.now() < deadlineMs) {
@@ -423,11 +412,7 @@ export async function captureGatewayHeapSnapshotCheckpoint(params: {
     return undefined;
   }
 
-  await params.gateway.call(
-    "health",
-    {},
-    { deadlineMs, timeoutMs: Math.max(1, deadlineMs - Date.now()) },
-  );
+  await params.gateway.call("health", {}, { deadlineMs });
   const { size: bytes } = await fs.stat(snapshotPath);
   const snapshotsDir = path.join(params.outputDir, "artifacts", "gateway-heap-snapshots");
   await fs.mkdir(snapshotsDir, { recursive: true });

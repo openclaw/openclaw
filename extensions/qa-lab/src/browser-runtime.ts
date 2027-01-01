@@ -1,7 +1,5 @@
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolvePositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 type QaBrowserGateway = {
   call: (
@@ -12,7 +10,6 @@ type QaBrowserGateway = {
 };
 
 type QaBrowserEnv = {
-  cfg?: OpenClawConfig;
   gateway: QaBrowserGateway;
 };
 
@@ -48,10 +45,7 @@ export async function callQaBrowserRequest<T = unknown>(
   env: QaBrowserEnv,
   params: QaBrowserRequestParams,
 ): Promise<T> {
-  const timeoutMs = resolvePositiveTimerTimeoutMs(
-    params.timeoutMs,
-    resolveTimeoutMs("plugin.qa-lab.browser.request", 20_000, env.cfg),
-  );
+  const timeoutMs = resolvePositiveTimerTimeoutMs(params.timeoutMs, 20_000);
   const payload = await env.gateway.call(
     "browser.request",
     {
@@ -177,28 +171,21 @@ export async function waitForQaBrowserReady<T extends QaBrowserStatus = QaBrowse
     sleepImpl?: (ms: number) => Promise<unknown>;
   } = {},
 ): Promise<T> {
-  const timeoutMs = resolvePositiveTimerTimeoutMs(
-    params.timeoutMs,
-    resolveTimeoutMs("plugin.qa-lab.browser.ready", 20_000, env.cfg),
-  );
-  const probeTimeoutMs = resolveTimeoutMs("plugin.qa-lab.browser.ready-probe", 5_000, env.cfg);
+  const timeoutMs = resolvePositiveTimerTimeoutMs(params.timeoutMs, 20_000);
   const intervalMs = resolvePositiveTimerTimeoutMs(params.intervalMs, 250);
-  const deadline = Date.now() + timeoutMs;
+  const startedAt = Date.now();
   let lastStatus: QaBrowserStatus | null = null;
-  for (let remainingMs = timeoutMs; remainingMs > 0; remainingMs = deadline - Date.now()) {
+  while (Date.now() - startedAt < timeoutMs) {
     lastStatus = await callQaBrowserRequest<QaBrowserStatus>(env, {
       method: "GET",
       path: "/",
       query: params.profile ? { profile: params.profile } : undefined,
-      timeoutMs: Math.min(remainingMs, probeTimeoutMs),
+      timeoutMs: Math.min(timeoutMs, 5_000),
     });
     if (isQaBrowserReady(lastStatus)) {
       return lastStatus as T;
     }
-    const delayMs = Math.min(intervalMs, deadline - Date.now());
-    if (delayMs > 0) {
-      await (params.sleepImpl ?? sleep)(delayMs);
-    }
+    await (params.sleepImpl ?? sleep)(intervalMs);
   }
   throw new Error(
     `browser control not ready after ${timeoutMs}ms${

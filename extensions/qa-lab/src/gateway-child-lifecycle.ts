@@ -1,9 +1,8 @@
 import type { ChildProcess } from "node:child_process";
 import type { WriteStream } from "node:fs";
 import path from "node:path";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { withTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { withTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { QaSuiteInfraError } from "./errors.js";
 import {
   cleanupQaGatewayTempRoots,
@@ -20,6 +19,7 @@ import type { startQaGatewayRpcClient } from "./gateway-rpc-client.js";
 
 type BoundaryController = Awaited<ReturnType<typeof createQaGatewayProcessBoundaryController>>;
 type PreparedSpawn = Awaited<ReturnType<BoundaryController["prepare"]>>;
+const QA_GATEWAY_CHILD_DRAIN_TIMEOUT_MS = 1_000;
 
 export type QaGatewayStopResult = {
   process: "never-spawned" | "confirmed-stopped" | "unconfirmed";
@@ -62,7 +62,6 @@ export class QaGatewayChildLifecycle {
   private tempRootsCleaned = false;
   private readonly keepTemp = process.env.OPENCLAW_QA_KEEP_TEMP === "1";
 
-  cfg?: OpenClawConfig;
   repoRoot?: string;
   onProcessSpawn?: (process: { kind: "gateway" | "cli"; pid: number }) => void;
 
@@ -107,16 +106,12 @@ export class QaGatewayChildLifecycle {
   }
 
   async waitForClose(owned: OwnedProcess) {
-    await withTimeout(
-      owned.closed,
-      resolveTimeoutMs("plugin.qa-lab.gateway-child.stdio-drain", 1_000, this.cfg),
-      {
-        createError: () =>
-          new Error(
-            `qa gateway ${owned.kind === "cli" ? "CLI" : "child"} stdio did not close after process-tree shutdown`,
-          ),
-      },
-    );
+    await withTimeout(owned.closed, QA_GATEWAY_CHILD_DRAIN_TIMEOUT_MS, {
+      createError: () =>
+        new Error(
+          `qa gateway ${owned.kind === "cli" ? "CLI" : "child"} stdio did not close after process-tree shutdown`,
+        ),
+    });
   }
 
   completeCli(owned: OwnedProcess, operation: Promise<string>) {
@@ -188,18 +183,10 @@ export class QaGatewayChildLifecycle {
           current.child,
           !current.ready
             ? {
-                gracefulTimeoutMs: resolveTimeoutMs(
-                  "plugin.qa-lab.gateway-child.pre-ready-graceful-shutdown",
-                  1_500,
-                  this.cfg,
-                ),
-                forceTimeoutMs: resolveTimeoutMs(
-                  "plugin.qa-lab.gateway-child.pre-ready-force-shutdown",
-                  1_500,
-                  this.cfg,
-                ),
+                gracefulTimeoutMs: 1_500,
+                forceTimeoutMs: 1_500,
               }
-            : { cfg: this.cfg },
+            : undefined,
         );
         if (current.kind === "gateway") {
           await this.waitForClose(current);
@@ -280,7 +267,7 @@ export class QaGatewayChildLifecycle {
     await attempt(async () => this.rpcClient?.stop());
     if (stopped.process !== "unconfirmed") {
       for (const [label, stream] of this.logStreams) {
-        await attempt(() => closeQaGatewayLogStream(stream, label, undefined, this.cfg));
+        await attempt(() => closeQaGatewayLogStream(stream, label));
       }
     }
     await attempt(async () => this.current?.checkFailure());

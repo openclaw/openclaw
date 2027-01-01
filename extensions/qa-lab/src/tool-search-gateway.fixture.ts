@@ -4,7 +4,6 @@ import process from "node:process";
 import { pathToFileURL } from "node:url";
 import { asRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   fetchQaFixtureJson,
   outputText,
@@ -101,13 +100,11 @@ export function readToolSearchGatewayFetchLimits(
       1024 * 1024,
       env,
     ),
-    timeoutMs: readPositiveIntEnv(
-      "OPENCLAW_TOOL_SEARCH_GATEWAY_E2E_FETCH_TIMEOUT_MS",
-      resolveTimeoutMs("plugin.qa-lab.tool-search-fetch", 5_000),
-      env,
-    ),
+    timeoutMs: readPositiveIntEnv("OPENCLAW_TOOL_SEARCH_GATEWAY_E2E_FETCH_TIMEOUT_MS", 5_000, env),
   };
 }
+
+const DEFAULT_FETCH_LIMITS = readToolSearchGatewayFetchLimits();
 
 function buildFakeTools(count = 36) {
   return Array.from({ length: count }, (_, index) => {
@@ -141,11 +138,10 @@ export async function fetchJson(
   init: RequestInit = {},
   options: QaFixtureFetchJsonOptions = {},
 ): Promise<unknown> {
-  const defaults = readToolSearchGatewayFetchLimits();
   return fetchQaFixtureJson(url, init, {
     fetchImpl: options.fetchImpl,
-    maxBodyBytes: options.maxBodyBytes ?? defaults.bodyMaxBytes,
-    timeoutMs: options.timeoutMs ?? defaults.timeoutMs,
+    maxBodyBytes: options.maxBodyBytes ?? DEFAULT_FETCH_LIMITS.bodyMaxBytes,
+    timeoutMs: options.timeoutMs ?? DEFAULT_FETCH_LIMITS.timeoutMs,
   });
 }
 
@@ -327,13 +323,7 @@ async function readTargetToolIdentity(params: {
   const payload = (await params.env.gateway.call(
     "tools.effective",
     { sessionKey: params.sessionKey },
-    {
-      timeoutMs: resolveTimeoutMs(
-        "plugin.qa-lab.tool-search-effective-tools",
-        liveTurnTimeoutMs(params.env, 90_000),
-        params.env.cfg,
-      ),
-    },
+    { timeoutMs: liveTurnTimeoutMs(params.env, 90_000) },
   )) as {
     groups?: Array<{
       tools?: Array<{ id?: string; source?: string; pluginId?: string }>;
@@ -419,13 +409,7 @@ export async function runToolSearchGatewayLane(params: {
         stream: false,
       }),
     },
-    {
-      timeoutMs: resolveTimeoutMs(
-        "plugin.qa-lab.tool-search-response",
-        liveTurnTimeoutMs(env, 30_000),
-        env.cfg,
-      ),
-    },
+    { timeoutMs: liveTurnTimeoutMs(env, 30_000) },
   ).catch((cause: unknown) =>
     throwToolSearchGatewayRequestFailure({
       cause,
