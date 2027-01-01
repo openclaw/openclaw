@@ -210,8 +210,24 @@ export async function sharedSourcesOverlapWorkspace(
   workspaceDir: string,
   shared: boolean,
   namespace?: readonly InspectedSandboxMount[],
+  additionalRoots: readonly string[] = [],
 ): Promise<boolean> {
   const target = shared ? path.dirname(workspaceDir) : workspaceDir;
+  for (const root of new Set([target, ...additionalRoots])) {
+    if (await sourceCoversRoot(sources, root, shared, namespace, root === target)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function sourceCoversRoot(
+  sources: readonly string[],
+  target: string,
+  shared: boolean,
+  namespace: readonly InspectedSandboxMount[] | undefined,
+  primary: boolean,
+) {
   const resolved = await resolveIdentityPathViaExistingAncestor(target);
   const privateSubtree = (root: string, source: string) =>
     isPathInside(root, source) &&
@@ -231,13 +247,16 @@ export async function sharedSourcesOverlapWorkspace(
     return false;
   }
   const { mount, children } = sourceMounts(resolved, namespace);
-  if (mount?.type !== "bind") {
+  if (primary && mount?.type !== "bind") {
     throw new Error("Cannot identify the sandbox workspace on the Docker host.");
   }
-  const host = path.posix.join(mount.source, path.posix.relative(mount.destination, resolved));
+  const host =
+    mount?.type === "bind"
+      ? path.posix.join(mount.source, path.posix.relative(mount.destination, resolved))
+      : undefined;
   return sources.some(
     (source) =>
-      overlaps(host, source) ||
+      (host !== undefined && overlaps(host, source)) ||
       children.some(
         (child) =>
           child.type === "bind" &&

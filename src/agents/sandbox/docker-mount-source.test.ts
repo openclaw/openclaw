@@ -104,6 +104,27 @@ describe("Docker source namespace", () => {
     ).resolves.toBe(false);
   });
 
+  it("checks a nested private source under a different configured root", async () => {
+    const root = "/gateway/workspace";
+    const other = root + "/elsewhere";
+    const mounts = parseInspectedSandboxMounts([
+      wireMount,
+      {
+        ...wireMount,
+        Source: "/private-data",
+        Destination: other + "/workspace-" + "c".repeat(32) + "/assets",
+      },
+    ]);
+    await expect(
+      sharedSourcesOverlapWorkspace(["/private-data"], root + "/team/shared", true, mounts, [
+        other,
+      ]),
+    ).resolves.toBe(true);
+    await expect(
+      sharedSourcesOverlapWorkspace(["/reviewed"], root + "/team/shared", true, mounts, [other]),
+    ).resolves.toBe(false);
+  });
+
   it("proves a custom hostname on private cgroup v2 before accepting mounts, and shares the snapshot", async () => {
     const [first, second] = await Promise.all([resolveNamespace(), resolveNamespace()]);
     expect(first).toEqual(parseInspectedSandboxMounts([wireMount]));

@@ -38,6 +38,7 @@ const dockerMocks = vi.hoisted(() => ({
 }));
 
 const registryMocks = vi.hoisted(() => ({
+  readPrivateSandboxRoots: vi.fn(async (roots: readonly string[] = []) => roots),
   readBrowserRegistry: vi.fn(),
   updateBrowserRegistry: vi.fn(),
 }));

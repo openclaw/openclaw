@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { settleWithCleanup } from "../../infra/error-graph-internal.js";
 import { FILE_LOCK_TIMEOUT_ERROR_CODE } from "../../infra/file-lock.js";
+import { resolveUserPath } from "../../infra/home-dir.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
 import { enqueueKeyedTask } from "../../plugin-sdk/keyed-async-queue.js";
@@ -30,6 +32,7 @@ import type {
   SandboxRegistry,
   SandboxRegistryEntry,
 } from "./registry.types.js";
+import { isSandboxRuntimeWorkspaceSlug } from "./shared.js";
 
 export type { SandboxRegistryEntry, SandboxBrowserRegistryEntry } from "./registry.types.js";
 export { assertSandboxRegistryRetirementCurrent } from "./registry-currentness.js";
@@ -117,6 +120,23 @@ export async function readRegistryEntry(
   return reply.entry ? install("container", [reply.entry])[0]! : null;
 }
 
+export async function readPrivateSandboxRoots(
+  configured: readonly string[] = [],
+): Promise<string[]> {
+  const [containers, browsers] = await Promise.all([readRegistry(), readBrowserRegistry()]);
+  const roots = new Set(configured.map((root) => resolveUserPath(root)));
+  for (const entry of [...containers.entries, ...browsers.entries]) {
+    if (
+      entry.sessionKey !== "shared" &&
+      entry.workspaceDir &&
+      isSandboxRuntimeWorkspaceSlug(path.basename(entry.workspaceDir))
+    ) {
+      roots.add(path.dirname(entry.workspaceDir));
+    }
+  }
+  return [...roots];
+}
+
 export async function readSharedSandboxMounts() {
   const context = captureOpenClawStateReadWorkerContext();
   const install = captureSandboxRegistryFacts(context);
@@ -171,7 +191,7 @@ export async function removeRegistryEntry(
 }
 
 export async function reserveSandboxRegistryEntry(
-  candidate: SandboxRegistryEntry,
+  candidate: SandboxRegistryEntry & { requireKnownWorkspace?: boolean },
   guard?: WorkspaceStateGuard,
 ): Promise<SandboxRegistryEntry> {
   const context = captureOpenClawStateWorkerContext();

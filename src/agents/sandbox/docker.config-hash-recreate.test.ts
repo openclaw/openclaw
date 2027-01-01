@@ -341,6 +341,33 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     },
   );
 
+  it("preserves the missing primary binding until persistent workspace custody is settled", async () => {
+    const name = "oc-test-shared";
+    const entry = {
+      containerName: name,
+      backendId: "docker",
+      sessionKey: "shared",
+      workspaceDir: path.dirname(workspaceDir),
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+      image: cfg.docker.image,
+    };
+    registryMocks.readRegistryEntry.mockResolvedValue(entry);
+    spawnState.containerExists = false;
+    using custody = vi.spyOn(
+      await import("./persistent-exec.js"),
+      "hasSandboxPersistentExecCustody",
+    );
+    custody.mockResolvedValue(true);
+    await expect(ensure(containerParams(createSandboxConfig([], [], "none")))).rejects.toThrow(
+      /stream|custody/i,
+    );
+    expect(custody).toHaveBeenCalledWith({ containerName: name });
+    expectNoMutation();
+    expect(registryMocks.removeSandboxRegistryGeneration).not.toHaveBeenCalled();
+    expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])(
     "publishes the replacement binding only while the missing generation is current (changed: %s)",
     async (changed) => {

@@ -68,7 +68,20 @@ export const sandboxRegistryOperations = {
     writeRegistry(
       context,
       "sandboxRegistry.write",
-      (db) => writeSandboxRegistryInDatabase(db, input),
+      (db) => {
+        if (
+          input.operation === "removeGeneration" &&
+          input.kind === "container" &&
+          input.entry.sessionKey === "shared" &&
+          readSandboxPersistentExecsInDatabase(db, { containerName: input.entry.containerName })
+            .length
+        ) {
+          throw new Error(
+            "A sandbox stream still needs this workspace. Finish stream cleanup before replacing it.",
+          );
+        }
+        writeSandboxRegistryInDatabase(db, input);
+      },
       stateOwnerPath,
     ),
   "sandboxRegistry.reserve": (

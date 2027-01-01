@@ -336,6 +336,20 @@ export function resolveSandboxConfigForAgent(
   );
   const scopedAgentSandbox = scope === "shared" ? undefined : agentSandbox;
   const mounts = resolveSandboxWorkspaceMountConfig(agent, agentSandbox, agentId);
+  const roots = new Set<string>();
+  if (
+    scope === "shared" &&
+    mounts.workspaceAccess !== "rw" &&
+    (mounts.backend === "docker" || mounts.backend === "podman")
+  ) {
+    roots.add(agent?.workspaceRoot ?? DEFAULT_SANDBOX_WORKSPACE_ROOT);
+    for (const other of Object.values(cfg?.agents?.entries ?? {})) {
+      if (other?.sandbox?.workspaceRoot) {
+        roots.add(other.sandbox.workspaceRoot);
+      }
+    }
+    roots.delete(mounts.workspaceRoot);
+  }
 
   return {
     mode: mounts.mode,
@@ -345,6 +359,7 @@ export function resolveSandboxConfigForAgent(
     scope,
     workspaceAccess: mounts.workspaceAccess,
     workspaceRoot: mounts.workspaceRoot,
+    ...(roots.size ? { additionalWorkspaceRoots: [...roots] } : {}),
     dockerTmpfsSource:
       scopedAgentSandbox?.docker?.tmpfs === undefined && agent?.docker?.tmpfs === undefined
         ? "default"

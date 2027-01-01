@@ -24,6 +24,7 @@ import {
 import { resolveSandboxConfigForAgent } from "./config.js";
 import * as engine from "./container-engine.js";
 import * as sourceNamespace from "./docker-mount-source.js";
+import { assertSharedSandboxMountPlan, prepareSandboxMountPlan } from "./mount-plan.js";
 import { updateBrowserRegistry, updateRegistry } from "./registry.js";
 import { acquireSandboxGatewayOwner } from "./registry.test-support.js";
 import { resolvePreparedSandboxRuntimeStatus } from "./runtime-status.js";
@@ -101,6 +102,74 @@ describe("sandbox workspace preparation", () => {
 
   afterEach(() => vi.unstubAllEnvs());
 
+  it.each(["configured", "recorded"] as const)(
+    "protects a different %s private root at shared allocation",
+    async (source) => {
+      const { sandbox, dir } = await setup();
+      const team = path.join(path.dirname(sandbox), "team");
+      const priv = path.join(team, "private");
+      const child = path.join(sandbox, "shared");
+      await fs.mkdir(child, { recursive: true });
+      await fs.mkdir(team);
+      const cfg = resolveSandboxConfigForAgent(
+        {
+          agents: {
+            defaults: {
+              sandbox: {
+                mode: "all",
+                workspaceRoot: sandbox,
+                scope: "shared",
+                workspaceAccess: "ro",
+              },
+            },
+            entries:
+              source === "configured"
+                ? { other: { sandbox: { scope: "agent", workspaceRoot: priv } } }
+                : {},
+          },
+        },
+        "main",
+      );
+      if (source === "recorded") {
+        await updateRegistry({
+          sessionKey: "agent:other",
+          containerName: "separate",
+          image: "test",
+          createdAtMs: 1,
+          lastUsedAtMs: 1,
+          workspaceDir: path.join(priv, path.basename(dir)),
+        });
+      }
+      const docker = engine.DOCKER_SANDBOX_ENGINE;
+      const plan = await prepareSandboxMountPlan({
+        engine: docker,
+        workspaceDir: child,
+        agentWorkspaceDir: team,
+        workdir: "/workspace",
+        workspaceAccess: "ro",
+      });
+      const params = { scopeKey: "shared", workspaceDir: child, cfg };
+      await expect(assertSharedSandboxMountPlan(params, docker, plan)).rejects.toThrow(
+        /workspaceRoot/i,
+      );
+      const assets = path.join(team, "assets");
+      await fs.mkdir(assets);
+      const allowed = await prepareSandboxMountPlan({
+        engine: docker,
+        workspaceDir: child,
+        agentWorkspaceDir: assets,
+        workdir: "/workspace",
+        workspaceAccess: "ro",
+      });
+      await expect(assertSharedSandboxMountPlan(params, docker, allowed)).resolves.toBeUndefined();
+      await expect(
+        assertSharedSandboxMountPlan(params, docker, allowed, [
+          { type: "bind", source: team, destination: "/old", writable: false },
+        ]),
+      ).rejects.toThrow(/workspaceRoot/i);
+    },
+  );
+
   it.each(["container", "browser"])("waits for a shared %s to release the parent", async (kind) => {
     const { sandbox, dir, prepare } = await setup();
     await fs.mkdir(sandbox);
@@ -165,6 +234,13 @@ describe("sandbox workspace preparation", () => {
       stderr: "No such container: previous-shared",
       code: 1,
     });
+    if (kind === "container") {
+      using custody = vi
+        .spyOn(await import("./persistent-exec.js"), "hasSandboxPersistentExecCustody")
+        .mockResolvedValue(true);
+      await expect(prepare()).rejects.toThrow(/previous-shared.*recreate/i);
+      expect(custody).toHaveBeenCalledWith({ containerName: "previous-shared" });
+    }
     await expect(prepare()).resolves.toMatchObject({ workspaceDir: dir });
   });
 

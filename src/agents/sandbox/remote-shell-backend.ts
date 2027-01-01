@@ -73,7 +73,7 @@ export async function createRemoteShellSandboxBackend(
     handle.id === "ssh" &&
     !options.preprovisionedWorkdir &&
     params.scopeKey === "shared" &&
-    params.cfg.workspaceAccess !== "rw" &&
+    (params.cfg.workspaceAccess !== "rw" || params.bindSharedWorkspace) &&
     !params.registeredRuntimeIds?.includes(handle.runtimeId)
   ) {
     await backend.ensureRuntime(true);

@@ -130,6 +130,35 @@ describe("sandbox backend registry", () => {
     },
   );
 
+  it("does not dispatch a replaced factory after shared source verification", async () => {
+    const retired = vi.fn(async () => {
+      throw new Error("retired");
+    });
+    const restore = registerSandboxBackend("verified-selection", retired);
+    vi.spyOn(registry, "readRegistryEntry").mockImplementationOnce(async () => {
+      restore();
+      return {
+        containerName: "saved",
+        sessionKey: "shared",
+        backendId: "verified-selection",
+        image: "test",
+        createdAtMs: 1,
+        lastUsedAtMs: 1,
+        workspaceDir: "/workspace",
+      };
+    });
+    await expect(
+      backend.createSandboxBackend({
+        ...paramsFor(
+          { ...resolveTestSandboxConfig(), backend: "verified-selection", workspaceAccess: "none" },
+          "shared",
+        ),
+        registeredRuntimeIds: ["saved"],
+      }),
+    ).rejects.toThrow(/not registered|changed/i);
+    expect(retired).not.toHaveBeenCalled();
+  });
+
   it("rechecks runtime authority after custom backend selection", async () => {
     let current = true;
     vi.spyOn(registry, "readRegisteredSandboxRuntimeIds").mockImplementation(async () => {

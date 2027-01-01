@@ -15,6 +15,7 @@ import {
 import { getSandboxHostPathPolicyKey } from "./host-paths.js";
 import type { SandboxMountPlan, SandboxMountPlanInput } from "./mount-plan.prepare.js";
 import { isPathInsideContainerRoot } from "./path-utils.js";
+import { readPrivateSandboxRoots } from "./registry.js";
 import { normalizeMountContainerPath } from "./workspace-mounts.js";
 
 export type { SandboxMountPlan } from "./mount-plan.prepare.js";
@@ -39,7 +40,9 @@ export async function assertSharedSandboxMountPlan(
   params: {
     scopeKey: string;
     workspaceDir: string;
-    cfg: Pick<SandboxMountPlanInput, "workspaceAccess">;
+    cfg: Pick<SandboxMountPlanInput, "workspaceAccess"> & {
+      additionalWorkspaceRoots?: readonly string[];
+    };
   },
   engine: SandboxContainerEngine,
   plan: SandboxMountPlan,
@@ -60,6 +63,7 @@ export async function assertSharedSandboxMountPlan(
       params.workspaceDir,
       true,
       await resolveDockerSourceNamespace(engine),
+      await readPrivateSandboxRoots(params.cfg.additionalWorkspaceRoots),
     )
   ) {
     throw new Error(

@@ -26,6 +26,7 @@ export type CreateSandboxBackendParams = {
   sessionKey: string;
   scopeKey: string;
   registeredRuntimeIds?: readonly string[];
+  bindSharedWorkspace?: (runtimeId: string, identity: string) => boolean;
   runtimeId?: string;
   assertRuntimeCurrent?: () => void;
   workspaceDir: string;

@@ -58,6 +58,10 @@ async function sharedMountCoversWorkspace(
   signal.throwIfAborted();
   const state = await containerState(engine, containerName, { strict: true, signal });
   if (!state.exists) {
+    if (runtime.kind === "container" && engine.id === "docker") {
+      const { hasSandboxPersistentExecCustody } = await import("./persistent-exec.js");
+      return hasSandboxPersistentExecCustody({ containerName });
+    }
     return false;
   }
   return sharedSourcesOverlapWorkspace(

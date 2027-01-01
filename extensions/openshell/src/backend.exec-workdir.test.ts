@@ -159,6 +159,8 @@ async function createBackend(
     workspace?: string;
     publicationStore?: PublicationStore;
     registeredRuntimeIds?: readonly string[];
+    assertRuntimeCurrent?: () => void;
+    bindSharedWorkspace?: (runtimeId: string, identity: string) => boolean;
   } = {},
 ) {
   const {
@@ -167,6 +169,8 @@ async function createBackend(
     workspaceAccess = "rw",
     publicationStore,
     registeredRuntimeIds,
+    assertRuntimeCurrent,
+    bindSharedWorkspace,
     ...config
   } = params;
   const factory = createFactory({
@@ -181,6 +185,8 @@ async function createBackend(
     agentWorkspaceDir,
     skillsWorkspaceDir,
     ...(registeredRuntimeIds === undefined ? {} : { registeredRuntimeIds }),
+    assertRuntimeCurrent,
+    bindSharedWorkspace,
     cfg: { ...createOpenShellBackendSandboxConfig(), workspaceAccess },
   });
   createdBackends.push(backend);
@@ -276,7 +282,7 @@ async function createAdoptedRemoteBackend(
   const workspaceDir = await createWorkspace("remote-seed");
   await writeFiles(workspaceDir, { "seed.txt": "seed" });
   sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) =>
-    sshResult(String(remoteCommand).includes("ls -A") ? probeStdout : ""),
+    sshResult(String(remoteCommand).includes("os.scandir") ? probeStdout : ""),
   );
   return await createBackend("agent:main", workspaceDir, {
     skillsWorkspaceDir,
@@ -770,18 +776,91 @@ it("refreshes materialized skills once per handle, not between remote operations
   });
 });
 
+it("binds managed roots and destination before reusing a named shared sandbox", async () => {
+  const dir = await createWorkspace("shared-identity");
+  let saved: string | undefined;
+  const bindSharedWorkspace = (_id: string, identity: string) => {
+    if (saved && identity !== saved) {
+      throw new Error("changed destination");
+    }
+    const match = saved !== undefined;
+    saved = identity;
+    return match;
+  };
+  const opts = {
+    mode: "remote",
+    workspaceAccess: "none",
+    gateway: "primary",
+    bindSharedWorkspace,
+  } as const;
+  sdkMocks.runSshSandboxCommand.mockResolvedValue(sshResult("0\n"));
+  const first = await createBackend("shared", dir, opts);
+  const registered = { ...opts, registeredRuntimeIds: [first.runtimeId] };
+  await createBackend("shared", dir, registered);
+  for (const changed of [
+    { gateway: "other" },
+    { workspace: "team-b" },
+    { remoteWorkspaceDir: "/sandbox/b" },
+    { remoteAgentWorkspaceDir: "/agent/b" },
+  ]) {
+    await expect(createBackend("shared", dir, { ...registered, ...changed })).rejects.toThrow(
+      "changed destination",
+    );
+  }
+});
+
+it("checks the current shared owner again after inspecting a remote sandbox", async () => {
+  const dir = await createWorkspace("expired-owner");
+  await writeFiles(dir, { "seed.txt": "seed" });
+  let active = true;
+  sdkMocks.runSshSandboxCommand.mockImplementation(async () => {
+    active = false;
+    return sshResult("0\n");
+  });
+  await expect(
+    createBackend("shared", dir, {
+      mode: "remote",
+      workspaceAccess: "none",
+      assertRuntimeCurrent: () => {
+        if (!active) {
+          throw new Error("owner expired");
+        }
+      },
+    }),
+  ).rejects.toThrow("owner expired");
+  expect(sshCalls("rm -rf")).toHaveLength(0);
+  expect(seedUploadCalls()).toHaveLength(0);
+});
+
+it("stops shared initialization on a failed directory probe without clearing any root", async () => {
+  const dir = await createWorkspace("shared-probe");
+  await writeFiles(dir, { "seed.txt": "seed" });
+  sdkMocks.runSshSandboxCommand.mockResolvedValue({ ...sshResult("0\n"), code: 1 });
+  await expect(
+    createBackend("shared", dir, { mode: "remote", workspaceAccess: "none" }),
+  ).rejects.toThrow(/inspect|enumerat/i);
+  expect(sshCalls("rm -rf")).toHaveLength(0);
+  expect(seedUploadCalls()).toHaveLength(0);
+});
+
 it("keeps a nonempty unregistered shared remote workspace untouched", async () => {
   const dir = await createWorkspace("shared-remote");
+  await writeFiles(dir, { "seed.txt": "seed" });
   const create = (registeredRuntimeIds?: string[]) =>
     createBackend("shared", dir, { mode: "remote", workspaceAccess: "none", registeredRuntimeIds });
   sdkMocks.runSshSandboxCommand.mockResolvedValue(sshResult("1\n"));
   await expect(create()).rejects.toThrow(/shared.*backup|shared.*save/i);
   expect(seedUploadCalls()).toHaveLength(0);
+  expect(sshCalls("rm -rf")).toHaveLength(0);
   sdkMocks.runSshSandboxCommand.mockResolvedValue(sshResult("0\n"));
   const fresh = await create();
+  expect(seedUploadCalls()).toHaveLength(1);
+  const clears = sshCalls("rm -rf").length;
+  expect(clears).toBeGreaterThan(0);
   sdkMocks.runSshSandboxCommand.mockResolvedValue(sshResult("1\n"));
   await withExec(await create([fresh.runtimeId]), undefined, "keep");
-  expect(seedUploadCalls()).toHaveLength(0);
+  expect(seedUploadCalls()).toHaveLength(1);
+  expect(sshCalls("rm -rf")).toHaveLength(clears);
 });
 
 it("keeps publication metadata off the remote-mode initialization path", async () => {
@@ -803,7 +882,7 @@ it("serializes initial seed publication across handles without serializing later
   const releaseSeed = createDeferred<void>();
   let seeded = false;
   sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) =>
-    sshResult(String(remoteCommand).includes("ls -A") ? (seeded ? "1\n" : "0\n") : ""),
+    sshResult(String(remoteCommand).includes("os.scandir") ? (seeded ? "1\n" : "0\n") : ""),
   );
   cliMocks.runOpenShellCli.mockImplementation(async ({ args }: { args: string[] }) => {
     if (args[1] === "upload") {

@@ -36,6 +36,7 @@ function freshSpawnState() {
 const spawnState = freshSpawnState();
 
 const registryMocks = vi.hoisted(() => ({
+  readPrivateSandboxRoots: vi.fn(async (roots: readonly string[] = []) => roots),
   readRegistryEntry: vi.fn(),
   readRegisteredSandboxRuntimeIds: vi.fn(),
   removeSandboxRegistryGeneration: vi.fn(),

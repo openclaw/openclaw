@@ -51,9 +51,12 @@ until you [recreate that runtime](/cli/sandbox#openclaw-sandbox-recreate).
    if you see an unexpected runtime.
 4. Restart the Gateway and open the chat. Leave private folders in place.
 
-If SSH or OpenShell has files but no matching local record, back up the remote workspace and
-verify the backup. Have its owner move the SSH runtime directory aside or archive the
-OpenShell sandbox before retrying. Leave unrelated remote files and private folders in place.
+For SSH and OpenShell, restore the original destination, workspace paths and access mode
+before reusing a shared sandbox. With `ro`, use the same agent workspace. If the local
+record predates these checks, OpenClaw can start fresh when the remote runtime is absent.
+If the runtime still exists, back up its files and verify the backup. Have its owner move
+the SSH runtime directory aside or archive the OpenShell sandbox before retrying. Leave
+unrelated remote files and private folders in place.
 
 A saved Docker stream still refers to the workspace its creator approved. If it stops after
 the switch, open the original conversation. Ask the agent to disable the watcher, then

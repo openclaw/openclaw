@@ -29,6 +29,8 @@ import type {
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { resolveSandboxContext } from "./context.js";
 import { removeSandboxContainer } from "./manage.js";
+import { createSandboxPersistentExecStore } from "./persistent-exec-store.js";
+import { registryEntry, reservation } from "./persistent-exec.test-helpers.js";
 import { SandboxRuntimeRetiredError } from "./provisioning-error.js";
 import { maybePruneSandboxes } from "./prune.js";
 import * as registry from "./registry.js";
@@ -456,6 +458,38 @@ describe("durable sandbox runtime generations", () => {
     await expect(resolve()).rejects.toThrow(/unknown.*recreate/i);
     expect(factory).not.toHaveBeenCalled();
     expect((await readRegistryEntry("unknown"))?.workspaceDir).toBeUndefined();
+  });
+
+  it("preserves a shared generation when a stream claims it after the runtime check", async () => {
+    const entry = { ...registryEntry, sessionKey: "shared" };
+    await updateRegistry(entry);
+    const store = createSandboxPersistentExecStore();
+    expect((await store.reserve(reservation, () => {})).ok).toBe(true);
+    await expect(registry.removeSandboxRegistryGeneration("container", entry)).rejects.toThrow(
+      /stream cleanup/,
+    );
+    expect(await readRegistryEntry(entry.containerName)).toMatchObject(entry);
+  });
+
+  it("pins the first writable source of a legacy shared reservation", async () => {
+    config.agents!.defaults!.sandbox!.scope = "shared";
+    const original = workspaceDir;
+    const factory = vi.fn<ReservedSandboxBackendFactoryV1>(async (params) => handle(params));
+    install(factory);
+    await updateRegistry({
+      containerName: "unbound",
+      backendId: "reserved-test",
+      sessionKey: "shared",
+      image: "provider-image",
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+    });
+    using first = disposeContext(await resolve());
+    workspaceDir = path.join(path.dirname(original), "peer");
+    using second = disposeContext(await resolve("agent:another:peer"));
+    expect(first.context?.runtimeId).toBe(second.context?.runtimeId);
+    expect(factory.mock.calls.map(([params]) => params.workspaceDir)).toEqual([original, original]);
+    expect((await readRegistryEntry("unbound"))?.workspaceDir).toBe(original);
   });
 
   it("replays a shared reservation from its original provider workspace", async () => {

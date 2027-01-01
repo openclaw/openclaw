@@ -380,6 +380,14 @@ async function ensureSandboxContainerLifecycle<T>(
     }
   }
   phases.mark("attempt.setup.sandbox.backend.registry_prepare");
+  if (!hasContainer && sharedWorkspace && engine.id === "docker" && registryEntry) {
+    const { hasSandboxPersistentExecCustody } = await import("./persistent-exec.js");
+    if (await hasSandboxPersistentExecCustody({ containerName })) {
+      throw new Error(
+        `A sandbox stream still needs "${containerName}". Stop the watcher and finish cleanup before recreating this runtime.`,
+      );
+    }
+  }
   if (
     !hasContainer &&
     sharedWorkspace &&

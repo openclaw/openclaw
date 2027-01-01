@@ -24,7 +24,7 @@ export type SandboxRegistryOperations = {
   "sandboxRegistry.releaseLock": SandboxRegistryCleanupOperations["sandboxRegistry.releaseLock"];
   "sandboxRegistry.write": { input: SandboxRegistryWrite & SandboxStatePathGuard; output: void };
   "sandboxRegistry.reserve": {
-    input: SandboxRegistryEntry & SandboxStatePathGuard;
+    input: SandboxRegistryEntry & SandboxStatePathGuard & { requireKnownWorkspace?: boolean };
     output: SandboxRegistryEntry;
   };
   "sandboxRegistry.beginRemoval": {
@@ -59,7 +59,10 @@ function rowToUpdate(row: SandboxRegistryInsert): Updateable<DB["sandbox_registr
 
 export function reserveSandboxRegistryInDatabase(
   db: EngineConnection,
-  candidate: SandboxRegistryEntry,
+  {
+    requireKnownWorkspace,
+    ...candidate
+  }: SandboxRegistryEntry & { requireKnownWorkspace?: boolean },
 ): SandboxRegistryEntry {
   const rows = readRegistryRows(db, ["container"], {
     backendId: candidate.backendId ?? "docker",
@@ -68,7 +71,7 @@ export function reserveSandboxRegistryInDatabase(
   const existing = rows.map((row) => rowToContainerEntry(row)).find((entry) => entry !== null);
   if (existing) {
     assertSandboxRegistryReservationCurrent(existing, candidate);
-    if (existing.sessionKey === "shared" && !existing.workspaceDir) {
+    if (requireKnownWorkspace && !existing.workspaceDir) {
       return existing;
     }
     if (!existing.runtimeState || !existing.workspaceDir) {
