@@ -239,7 +239,7 @@ When the Gateway runs the requested version, run the installer again.
 | Variable                                          | Description                                                        |
 | ------------------------------------------------- | ------------------------------------------------------------------ |
 | `OPENCLAW_INSTALL_METHOD=git\|npm`                | Install method                                                     |
-| `OPENCLAW_VERSION=latest\|next\|<semver>\|<spec>` | npm version, dist-tag, or package spec                             |
+| `OPENCLAW_VERSION=latest\|beta\|<semver>\|<spec>` | npm version, dist-tag, or package spec                             |
 | `OPENCLAW_RUNTIME=node\|bun`                      | Runtime (default: `node`)                                          |
 | `OPENCLAW_BUN_PATH=<absolute path>`               | Existing OpenClaw Bun fork executable                              |
 | `OPENCLAW_BETA=0\|1`                              | Use beta if available                                              |

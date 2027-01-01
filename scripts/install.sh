@@ -1453,7 +1453,7 @@ Environment variables:
   OPENCLAW_INSTALL_METHOD=git|npm
   OPENCLAW_RUNTIME=node|bun
   OPENCLAW_BUN_PATH=/absolute/path/to/bun
-  OPENCLAW_VERSION=latest|next|<semver>|<spec>
+  OPENCLAW_VERSION=latest|beta|<semver>|<spec>
   OPENCLAW_BETA=0|1
   OPENCLAW_GIT_DIR=...
   OPENCLAW_GIT_UPDATE=0|1
