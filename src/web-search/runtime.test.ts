@@ -8,11 +8,13 @@ import {
 } from "../agents/auth-profiles/runtime-snapshots.js";
 import * as authSource from "../agents/auth-profiles/source-check.js";
 import { ToolAuthorizationError } from "../agents/tool-input-error.js";
+import { readWebSearchApiKey } from "../agents/tools/web-search-provider-common.js";
 import type { OpenClawConfig } from "../config/config.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { setLoggerOverride } from "../logging/logger.js";
 import type * as Registry from "../plugins/plugin-registry-contributions.js";
 import type { WebSearchProviderToolDefinition } from "../plugins/web-provider-types.js";
 import type * as Providers from "../plugins/web-search-providers.runtime.js";
@@ -591,7 +593,10 @@ describe("web search runtime", () => {
   });
   function executeSearch(
     providers: ReturnType<typeof candidate>[],
-    options: Pick<Parameters<typeof runWebSearch>[0], "signal" | "assertCurrent"> = {},
+    options: Pick<
+      Parameters<typeof runWebSearch>[0],
+      "signal" | "assertCurrent" | "config" | "providerId"
+    > = {},
   ) {
     providersMock.mockReturnValue(
       providers.map((provider, autoDetectOrder) => ({ ...provider, autoDetectOrder })),
@@ -611,6 +616,92 @@ describe("web search runtime", () => {
     });
   }
   describe("web search provider execution", () => {
+    it.each(["store", "inherited", "plain", "missing", "explicit", "primary-success"] as const)(
+      "resolves only an attempted automatic backup credential: %s",
+      async (mode) => {
+        const secrets = await import("../secrets/resolve.js");
+        using resolve = vi.spyOn(secrets, "resolveSecretRefString").mockResolvedValue("backup-key");
+        using warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+        setLoggerOverride({ level: "silent", consoleLevel: "warn", consoleStyle: "json" });
+        const ref = { source: "store", provider: "default", id: "PRIVATE_BACKUP_KEY" };
+        const key = mode === "plain" ? "backup-key" : ref;
+        const config: OpenClawConfig = {
+          plugins: {
+            entries: {
+              "custom-search": {
+                enabled: true,
+                config: mode === "inherited" ? { inheritedKey: key } : { apiKey: key },
+              },
+            },
+          },
+        };
+        const readKey = (cfg?: OpenClawConfig) =>
+          cfg?.plugins?.entries?.["custom-search"]?.config?.[
+            mode === "inherited" ? "inheritedKey" : "apiKey"
+          ];
+        const path = `plugins.entries.custom-search.config.${mode === "inherited" ? "inheritedKey" : "apiKey"}`;
+        const request = vi.fn(async (apiKey: string | undefined) => ({
+          authenticated: apiKey === "backup-key",
+        }));
+        const primaryFailure = new Error("primary quota exhausted");
+        if (mode === "missing") {
+          resolve.mockRejectedValue(new Error(`unavailable store reference ${ref.id}`));
+        }
+        try {
+          const pending = executeSearch(
+            [
+              candidate("first", async () => {
+                if (mode === "primary-success") {
+                  return { ok: true };
+                }
+                throw primaryFailure;
+              }),
+              customProvider({
+                credentialPath: "plugins.entries.custom-search.config.apiKey",
+                getConfiguredCredentialValue: mode === "inherited" ? () => undefined : readKey,
+                getConfiguredCredentialFallback:
+                  mode === "inherited" ? (cfg) => ({ path, value: readKey(cfg) }) : undefined,
+                createTool: ({ config: prepared }) =>
+                  tool(async () => request(readWebSearchApiKey(readKey(prepared), path, []))),
+              }),
+            ],
+            { config, ...(mode === "explicit" ? { providerId: "custom" } : {}) },
+          );
+          if (mode === "missing" || mode === "explicit") {
+            await expect(pending).rejects.toMatchObject(
+              mode === "missing"
+                ? { provider: "first", cause: primaryFailure }
+                : { provider: "custom" },
+            );
+            expect(request).not.toHaveBeenCalled();
+          } else {
+            await expect(pending).resolves.toEqual(
+              mode === "primary-success"
+                ? { provider: "first", result: { ok: true } }
+                : { provider: "custom", result: { authenticated: true } },
+            );
+          }
+          expect(resolve).toHaveBeenCalledTimes(
+            mode === "store" || mode === "inherited" || mode === "missing" ? 1 : 0,
+          );
+          expect(readKey(config)).toEqual(key);
+          expect(warning).toHaveBeenCalledTimes(mode === "missing" ? 1 : 0);
+          if (mode === "missing") {
+            const diagnostic: unknown = JSON.parse(String(warning.mock.calls[0]?.[0]));
+            expect(diagnostic).toMatchObject({
+              message: expect.stringContaining('provider "custom"'),
+            });
+            expect(diagnostic).toMatchObject({
+              message: expect.stringContaining("store-backed API key"),
+            });
+            expect(JSON.stringify(diagnostic)).not.toContain(ref.id);
+          }
+        } finally {
+          setLoggerOverride(null);
+        }
+      },
+    );
+
     it.each([
       new ToolAuthorizationError("Search is not authorized for this run"),
       new SecretSurfaceUnavailableError({
