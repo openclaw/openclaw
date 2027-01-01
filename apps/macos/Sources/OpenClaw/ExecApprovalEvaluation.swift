@@ -19,7 +19,7 @@ struct ExecApprovalEvaluation {
     let skillTrust: SkillBinsCache.Snapshot?
     let policySnapshot: ExecApprovalPolicySnapshot
     var unavailableReason: String?
-    var loginOperation: String?
+    var loginOperation: ExecLoginApproval.Operation?
     var requiresLoginReview = false
 
     var skillAllow: Bool {
@@ -346,8 +346,18 @@ enum ExecLoginApproval {
         return nil
     }
 
-    private enum Program {
+    struct Operation: Equatable, Sendable {
+        let identifier: String
+        let readsTerminal: Bool
+
+        var marker: String? {
+            self.readsTerminal ? nil : ExecLoginApproval.prefix + self.identifier
+        }
+    }
+
+    private enum Program: Equatable {
         case absent
+        case console
         case file(Int, String)
     }
 
@@ -455,7 +465,7 @@ enum ExecLoginApproval {
             } else if argv.indices.contains(index), argv[index].hasPrefix("-") {
                 return ["-v", "-h", "--version", "--help"].contains(argv[index]) ? .absent : nil
             }
-            return argv.indices.contains(index) ? .file(index, argv[index]) : .absent
+            return argv.indices.contains(index) ? .file(index, argv[index]) : .console
         }
         if let supplied, supplied > 0, argv.indices.contains(supplied) { return .file(supplied, argv[supplied]) }
         let python = name == "python" || name == "pypy"
@@ -482,7 +492,8 @@ enum ExecLoginApproval {
         env: [String: String]?,
         agentId: String?,
         nodeId: String?,
-        loginScripts: [ExecHostLoginScript]? = nil) -> String?
+        loginScripts: [ExecHostLoginScript]? = nil,
+        inputIsTerminal: Bool = isatty(STDIN_FILENO) == 1) -> Operation?
     {
         guard !launchers.isEmpty, let directory else { return nil }
         let cwd = directory.path
@@ -517,10 +528,12 @@ enum ExecLoginApproval {
         {
             supplied = nil
         }
+        var hasConsole = false
         var scripts: [(position: Int, launcher: Int, file: String)] = []
         for (index, launcher) in launchers.enumerated() {
             let hint = supplied?.first { $0.launcher == index }
             guard let program = self.program(launcher, supplied: hint?.argument) else { return nil }
+            hasConsole = hasConsole || program == .console
             guard case let .file(argument, file) = program else { continue }
             guard hint == nil || hint?.argument == argument,
                   !launcher.loginDirectoryChanged || file.hasPrefix("/") else { return nil }
@@ -554,8 +567,8 @@ enum ExecLoginApproval {
             .map { [$0.key, $0.value] }
         let location = [cwd, String(directory.device), String(directory.inode), String(directory.birthtimeNs)]
         let context: [Any] = ["node", nodeId as Any, agentId as Any, location, entries, identities]
-        guard let digest = self.digest(context) else { return nil }
-        return self.digest([digest, command])
+        guard let digest = self.digest(context), let identifier = self.digest([digest, command]) else { return nil }
+        return Operation(identifier: identifier, readsTerminal: hasConsole && inputIsTerminal)
     }
 
     private static func digest(_ value: [Any]) -> String? {
@@ -611,7 +624,7 @@ enum ExecApprovalEvaluator {
                 agentId: normalizedAgentId,
                 nodeId: nodeId,
                 loginScripts: loginScripts) : nil
-            let marker = (directory?.birthtimeNs ?? 0) > 0 ? operation.map { ExecLoginApproval.prefix + $0 } : nil
+            let marker = (directory?.birthtimeNs ?? 0) > 0 ? operation?.marker : nil
             let match = approvals.allowlist.first {
                 ($0.source == "allow-always" && $0.pattern == marker && $0.commandText == nil && $0.argPattern == nil)
                     || ($0.source == nil && $0.pattern == "*" && $0.argPattern == nil)

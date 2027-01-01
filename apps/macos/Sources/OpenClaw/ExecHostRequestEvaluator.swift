@@ -147,6 +147,12 @@ enum ExecHostRequestEvaluator {
         {
             return .deny(error)
         }
+        if approvalDecision == .allowAlways, context.loginOperation?.readsTerminal == true {
+            return .deny(ExecHostError(
+                code: "UNAVAILABLE",
+                message: "SYSTEM_RUN_DENIED: choose Allow once for a console that reads terminal input.",
+                reason: "allow-always-disabled"))
+        }
         let security = self.effectiveSecurity(policy: context.policySnapshot, approvalSource: approvalSource)
         if let wrapperRequest,
            context.boundCommand == nil || !wrapperRequest.matchesExecution(context.allowlistResolutions)

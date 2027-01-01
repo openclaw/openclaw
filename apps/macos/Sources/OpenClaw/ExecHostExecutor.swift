@@ -82,7 +82,7 @@ enum ExecHostExecutor {
         }
         let login = context.requiresLoginReview
         let forwarded = request.approvalDecision == .allowOnce || request.approvalDecision == .allowAlways
-        if (request.loginOperation != nil && request.loginOperation != context.loginOperation) ||
+        if (request.loginOperation != nil && request.loginOperation != context.loginOperation?.identifier) ||
             (login && !independent && (approvalSource == .autoReview || (forwarded && request.loginOperation == nil) ||
                     context.loginOperation == nil || executableSnapshots.isEmpty))
         {

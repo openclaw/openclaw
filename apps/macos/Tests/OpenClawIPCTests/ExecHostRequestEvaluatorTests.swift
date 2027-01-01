@@ -58,7 +58,7 @@ struct ExecHostRequestEvaluatorTests {
                     birthtimeNs: birthtimeNs),
                 env: ["Z": "2", "A": "1"],
                 agentId: "main",
-                nodeId: node)
+                nodeId: node)?.identifier
         }
         #expect(operation(command) == "48b261f4f8f6752081eb58be97864bc7ad82c641438031698ec3b92947a3ad5c")
         #expect(operation(["/bin/sh", "-lc", "/bin/bash -lc '/bin/echo ok'"]) ==
@@ -205,7 +205,7 @@ struct ExecHostRequestEvaluatorTests {
         default: ["/bin/bash", "-l", file.path]
         }
         let launchers = try #require(ExecLoginApproval.launchers(command: command, cwd: "/", env: [:]))
-        func operation(scripts: [ExecHostLoginScript]? = nil) -> String? {
+        func operation(scripts: [ExecHostLoginScript]? = nil) -> ExecLoginApproval.Operation? {
             ExecLoginApproval.operation(
                 command: command,
                 launchers: launchers,
@@ -236,7 +236,11 @@ struct ExecHostRequestEvaluatorTests {
     @Test func `local login approval checks each script in the reviewed directory`() throws {
         let dir = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: dir) }
-        func operation(_ payload: String, scripts: [ExecHostLoginScript]? = nil) -> String? {
+        func operation(
+            _ payload: String,
+            scripts: [ExecHostLoginScript]? = nil,
+            terminal: Bool = false) -> ExecLoginApproval.Operation?
+        {
             let command = ["/bin/sh", "-lc", payload]
             guard let chain = ExecLoginApproval.launchers(command: command, cwd: dir.path, env: [:]) else { return nil }
             return ExecLoginApproval.operation(
@@ -246,7 +250,8 @@ struct ExecHostRequestEvaluatorTests {
                 env: nil,
                 agentId: "main",
                 nodeId: "node-1",
-                loginScripts: scripts)
+                loginScripts: scripts,
+                inputIsTerminal: terminal)
         }
         let files = ["first.sh", "second.sh"].map { dir.appendingPathComponent($0) }
         let original = Data("echo original".utf8)
@@ -278,8 +283,24 @@ struct ExecHostRequestEvaluatorTests {
         for name in ["report", "env", "php", "gdb", "lldb", "irb"] {
             try FileManager.default.copyItem(atPath: "/bin/echo", toPath: dir.appendingPathComponent(name).path)
         }
+        for payload in ["./irb", "./irb -f"] {
+            let console = try #require(operation(payload, terminal: true))
+            #expect(console.marker == nil)
+            #expect(operation(payload)?.marker != nil)
+            #expect(operation(payload) != console)
+            var context = Self.makeContext(security: .allowlist, ask: .onMiss, allowlistSatisfied: false)
+            context.loginOperation = console
+            guard case let .deny(error) = ExecHostRequestEvaluator.evaluate(
+                context: context, approvalDecision: .allowAlways)
+            else {
+                Issue.record("unexpected permanent approval for an interactive console")
+                return
+            }
+            #expect(error.reason == "allow-always-disabled")
+        }
         for payload in ["exec -a worker /bin/sh first.sh", "./irb first.sh", "./irb -f first.sh"] {
             let before = try #require(operation(payload))
+            #expect(operation(payload, terminal: true) == before)
             try Data("echo changed".utf8).write(to: files[0])
             #expect(operation(payload) != before)
             try original.write(to: files[0])
@@ -329,7 +350,7 @@ struct ExecHostRequestEvaluatorTests {
         ] {
             let script = dir.appendingPathComponent(command.contains(" -x") ? " -x" : "-x")
             let launchers = try #require(ExecLoginApproval.launchers(command: command, cwd: dir.path, env: [:]))
-            func operation() -> String? {
+            func operation() -> ExecLoginApproval.Operation? {
                 ExecLoginApproval.operation(
                     command: command,
                     launchers: launchers,
@@ -410,7 +431,7 @@ struct ExecHostRequestEvaluatorTests {
             command: command, rawCommand: nil, cwd: cwd.path, env: nil)
         let snapshots = ExecCommandResolution.captureApprovalExecutables(positions)
         let login = ["/bin/bash", "-lc", "/usr/bin/nice /usr/bin/sandbox-exec -f job.sb /bin/echo ok"]
-        func operation() throws -> String {
+        func operation() throws -> ExecLoginApproval.Operation {
             let chain = try #require(ExecLoginApproval.launchers(command: login, cwd: cwd.path, env: [:]))
             #expect(chain.map(\.rawExecutable) == ["/bin/bash", "/usr/bin/nice", "/usr/bin/sandbox-exec", "/bin/echo"])
             return try #require(ExecLoginApproval.operation(
