@@ -92,8 +92,12 @@ function resolveProviderQuery(
 ): ProviderQuery | undefined {
   const { providerId, config, entry } = params;
   const query: ProviderQuery = {};
-  const layers = [config?.providerOptions?.[providerId], entry.providerOptions?.[providerId]];
-  for (const options of layers) {
+  for (const layer of [config, entry]) {
+    const language = layer?.language?.trim();
+    if (providerId === "deepgram" && language && language !== "auto") {
+      delete query.language;
+    }
+    const options = layer?.providerOptions?.[providerId];
     if (!options) {
       continue;
     }
@@ -484,11 +488,6 @@ export async function runProviderEntry(params: {
       `Video attachment ${params.attachmentIndex + 1} base64 payload ${estimatedBase64Bytes} exceeds ${maxBase64Bytes}`,
     );
   }
-  const auth = await resolveProviderExecutionAuth({
-    ...params,
-    providerId,
-    provider,
-  });
   const { baseUrl, headers, request } = resolveProviderRequestContext({
     ...params,
     config: await resolveSectionRequest(),
@@ -505,6 +504,12 @@ export async function runProviderEntry(params: {
       providerRegistry: params.providerRegistry,
     }) ||
     entry.model;
+  const auth = await resolveProviderExecutionAuth({
+    ...params,
+    providerId,
+    provider,
+    modelId: model,
+  });
   const result = await executeProviderRequest(
     providerId,
     auth,

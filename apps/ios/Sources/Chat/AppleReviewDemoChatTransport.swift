@@ -457,30 +457,7 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
                     status: .pending),
             ]
         }
-        guard arguments.contains("--openclaw-protected-question-fixture") else { return [] }
-        return [
-            QuestionRecord(
-                id: "screenshot-protected-question",
-                questions: [
-                    Question(
-                        questionid: "credential",
-                        header: "Authentication",
-                        question: "Enter a synthetic credential",
-                        options: [],
-                        isother: true,
-                        issecret: true,
-                        secretstore: QuestionSecretStoreBinding(
-                            name: "SYNTHETIC_CREDENTIAL",
-                            kind: AnyCodable("secret"),
-                            reason: "Verifies protected entry focus.")),
-                ],
-                agentid: self.fixture.defaultAgentID,
-                sessionkey: self.fixture.sessionKey,
-                runid: "screenshot-protected-question-run",
-                createdatms: now,
-                expiresatms: now + 600_000,
-                status: .pending),
-        ]
+        return []
     }
 
     func listChildSessions(parentKey: String) async throws -> OpenClawChatChildSessionsResult {

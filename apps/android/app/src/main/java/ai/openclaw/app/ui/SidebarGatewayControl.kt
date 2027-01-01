@@ -2,8 +2,17 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.R
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.ui.design.ClawEmptyState
+import ai.openclaw.app.ui.design.ClawFooter
+import ai.openclaw.app.ui.design.ClawRow
+import ai.openclaw.app.ui.design.ClawSearchField
+import ai.openclaw.app.ui.design.ClawSecondaryButton
+import ai.openclaw.app.ui.design.ClawSheetHandle
+import ai.openclaw.app.ui.design.ClawSheetHeader
+import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
@@ -12,10 +21,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -27,20 +37,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.UnfoldMore
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Storage
-import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTonalElevationEnabled
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -56,10 +58,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.dismiss
@@ -84,6 +88,7 @@ internal fun SidebarGatewayControl(
   val lifecycle = LocalLifecycleOwner.current.lifecycle
   // A native window opening never survives replacement of its Activity or sidebar host.
   var opening by remember(activity, host, lifecycle) { mutableStateOf<FoldAwareSheetState?>(null) }
+  var reviewedStableId by remember(activity, host, lifecycle) { mutableStateOf<String?>(null) }
   val features by rememberWindowDisplayFeatureState { opening?.publishFeatures(it) }
 
   fun dismiss(expected: FoldAwareSheetState? = opening) {
@@ -134,11 +139,11 @@ internal fun SidebarGatewayControl(
       Icon(Icons.Default.UnfoldMore, contentDescription = null, tint = palette.muted, modifier = Modifier.size(20.dp))
     }
   }
+  val discovered by viewModel.gateways.collectAsState()
   opening?.let { geometry ->
     key(geometry) {
       GatewayPickerSheet(
         geometry = geometry,
-        palette = palette,
         entries = entries,
         focusedStableId = handoff.focusedStableId,
         connection = connection,
@@ -147,7 +152,15 @@ internal fun SidebarGatewayControl(
         onSelect = { stableId ->
           if (geometry.refresh()) {
             dismiss()
-            viewModel.switchGatewayFromSidebar(stableId)
+            val entry = entries.firstOrNull { it.stableId == stableId }?.let { viewModel.gatewaySettingsEntry(it, discovered) }
+            when {
+              stableId == handoff.focusedStableId -> Unit
+
+              // Nothing to review until this network finds it; the switch explains that itself.
+              entry?.host == null -> viewModel.switchGatewayFromSidebar(stableId)
+
+              else -> reviewedStableId = stableId
+            }
           }
         },
         onAdd = { if (geometry.refresh()) viewModel.openGatewayAddition() },
@@ -160,15 +173,30 @@ internal fun SidebarGatewayControl(
       )
     }
   }
+  entries.firstOrNull { it.stableId == reviewedStableId }?.let { entry ->
+    GatewaySwitchReviewDialog(
+      gatewayName = entry.displayName,
+      address = savedGatewayAddress(viewModel.gatewaySettingsEntry(entry, discovered)),
+      currentName = focused?.displayName,
+      onCancel = { reviewedStableId = null },
+      onConnect = { address -> viewModel.switchToReviewedGateway(entry.stableId, address, fromSidebar = true).also { if (it) reviewedStableId = null } },
+    )
+  }
 }
 
 private fun savedGatewayCount(count: Int): String = if (count == 1) nativeString("1 gateway") else nativeString("\$count gateways", count)
+
+private fun pickerStatus(connection: GatewayConnectionDisplay): String =
+  when {
+    connection.isConnected && connection.statusText.equals("connected", ignoreCase = true) -> nativeString("Connected")
+    connection.statusText.contains("connecting", ignoreCase = true) -> nativeString("Reconnecting")
+    else -> gatewayStatusLabel(connection)
+  }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun GatewayPickerSheet(
   geometry: FoldAwareSheetState,
-  palette: SidebarPalette,
   entries: List<GatewayRegistryEntry>,
   focusedStableId: String?,
   connection: GatewayConnectionDisplay,
@@ -179,128 +207,101 @@ private fun GatewayPickerSheet(
   openSettings: () -> Unit,
 ) {
   var query by rememberSaveable { mutableStateOf("") }
-  val showSearch = entries.size > 4
-  val filter = if (showSearch) query.trim() else ""
+  val filter = query.trim()
   val visible = entries.filter { it.displayName.contains(filter, ignoreCase = true) || it.address.contains(filter, ignoreCase = true) }
+  val repeatedNames =
+    entries
+      .groupingBy { it.displayName }
+      .eachCount()
+      .filterValues { it > 1 }
+      .keys
   val density = LocalDensity.current
-  // Match the sidebar exactly, including themes whose canvas equals Material surface.
+  var fullHeight by remember { mutableStateOf(0.dp) }
+  val openedWith = remember { entries.size }
+  val keepHeight = filter.isNotEmpty() || entries.size != openedWith
   // Surface also adds inherited tonal elevation, so zero elevation alone is insufficient.
   CompositionLocalProvider(LocalTonalElevationEnabled provides false) {
-    ModalBottomSheet(
+    AppModalBottomSheet(
       modifier = Modifier.foldAwareSheet(geometry),
       onDismissRequest = onDismiss,
       sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
       sheetGesturesEnabled = false,
-      containerColor = palette.background,
-      tonalElevation = 0.dp,
-      contentColor = palette.text,
+      shape = RoundedCornerShape(topStart = ClawTheme.radii.sheet, topEnd = ClawTheme.radii.sheet),
+      containerColor = ClawTheme.colors.surfaceRaised,
+      contentColor = ClawTheme.colors.text,
       contentWindowInsets = { WindowInsets.safeDrawing },
       dragHandle = {
-        BottomSheetDefaults.DragHandle(
-          color = palette.muted,
-          modifier =
-            Modifier.semantics {
-              dismiss {
-                onDismiss()
-                true
-              }
-            },
+        ClawSheetHandle(
+          Modifier.semantics {
+            dismiss {
+              onDismiss()
+              true
+            }
+          },
         )
       },
     ) {
-      CompositionLocalProvider(LocalDensity provides density) {
-        // Keep one bounded viewport as search and registry updates change the rows.
-        // Resizing the content under the native fold host can leave its previous sheet offset.
-        BoxWithConstraints(
-          Modifier
-            .fillMaxWidth()
-            .heightIn(max = 620.dp)
-            .fillMaxHeight()
-            .testTag("gateway-picker-sheet"),
-        ) {
-          // The search field stays in the same lazy item when the keyboard changes pane height.
-          // Only management moves into the list in a short pane so results retain a viewport.
-          val scrollControls = maxHeight < 320.dp * density.fontScale
-          val manage: @Composable () -> Unit = {
-            Column {
-              HorizontalDivider(color = palette.hairline, thickness = 0.5.dp, modifier = Modifier.padding(top = 8.dp))
-              Row(
+      // Search and Gateways added meanwhile keep the height the sheet opened with. Resizing
+      // the content under the native fold host can leave its previous sheet offset.
+      BoxWithConstraints(
+        Modifier
+          .fillMaxWidth()
+          .heightIn(max = 620.dp)
+          .then(if (keepHeight) Modifier.height(fullHeight) else Modifier.onSizeChanged { fullHeight = with(density) { it.height.toDp() } })
+          .testTag("gateway-picker-sheet"),
+      ) {
+        // A short pane, such as one above the keyboard, scrolls the title and actions with the results.
+        val scrollControls = maxHeight < 320.dp * density.fontScale
+        val header: @Composable () -> Unit = { ClawSheetHeader(nativeString("Gateway"), onClose = onDismiss) }
+        val footer: @Composable () -> Unit = {
+          ClawFooter {
+            ClawTextButton(text = nativeString("Manage"), onClick = openSettings)
+            ClawSecondaryButton(text = nativeString("Add Gateway"), onClick = onAdd, icon = ImageVector.vectorResource(R.drawable.ic_symbol_add))
+          }
+        }
+        Column {
+          if (!scrollControls) header()
+          LazyColumn(
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = keepHeight).testTag("gateway-picker-list"),
+            contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 12.dp),
+          ) {
+            if (scrollControls) item(key = "header") { header() }
+            item(key = "search") {
+              ClawSearchField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = nativeString("Search gateways"),
+                modifier = Modifier.padding(8.dp).testTag("gateway-picker-search"),
+                containerColor = ClawTheme.colors.surfacePressed,
+              )
+            }
+            if (visible.isEmpty()) {
+              item(key = "empty") { ClawEmptyState(title = nativeString("No gateways found"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_search_off)) }
+            }
+            items(visible, key = GatewayRegistryEntry::stableId) { entry ->
+              val selected = entry.stableId == focusedStableId
+              val status = if (selected) pickerStatus(connection) else nativeString("Available")
+              ClawRow(
+                title = entry.displayName,
                 modifier =
                   Modifier
-                    .fillMaxWidth()
-                    .clickable(role = Role.Button, onClick = openSettings)
-                    .heightIn(min = 56.dp)
-                    .padding(horizontal = 24.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-              ) {
-                Icon(Icons.Outlined.Settings, contentDescription = null, tint = palette.muted, modifier = Modifier.size(20.dp))
-                Text(nativeString("Manage Gateways"), style = ClawTheme.type.body)
-              }
+                    .clip(RoundedCornerShape(ClawTheme.radii.card))
+                    .selectable(selected = selected, enabled = selectionEnabled, role = Role.RadioButton) { onSelect(entry.stableId) }
+                    .semantics { if (selected) stateDescription = status },
+                detail = if (entry.displayName in repeatedNames) "$status · ${entry.address}" else status,
+                icon = ImageVector.vectorResource(if (selected) R.drawable.ic_symbol_sensors else R.drawable.ic_symbol_computer),
+                horizontalPadding = 16.dp,
+                trailing =
+                  if (selected) {
+                    { Icon(ImageVector.vectorResource(R.drawable.ic_symbol_check), contentDescription = null, modifier = Modifier.size(20.dp), tint = ClawTheme.colors.textMuted) }
+                  } else {
+                    null
+                  },
+              )
             }
+            if (scrollControls) item(key = "footer") { footer() }
           }
-          Column(Modifier.fillMaxHeight()) {
-            LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("gateway-picker-list")) {
-              item(key = "header") {
-                Row(
-                  modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Column(Modifier.weight(1f)) {
-                    Text(nativeString("Gateways"), style = ClawTheme.type.title)
-                    Text(savedGatewayCount(entries.size), style = ClawTheme.type.caption, color = palette.muted)
-                  }
-                  TextButton(onClick = onAdd, colors = ButtonDefaults.textButtonColors(contentColor = palette.text)) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Text(nativeString("Add Gateway"), modifier = Modifier.padding(start = 4.dp))
-                  }
-                }
-                if (showSearch) {
-                  OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    label = { Text(nativeString("Search gateways")) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).testTag("gateway-picker-search"),
-                  )
-                }
-              }
-              if (visible.isEmpty()) {
-                item {
-                  Text(nativeString("No matching gateways"), color = palette.muted, modifier = Modifier.padding(20.dp))
-                }
-              }
-              items(visible, key = GatewayRegistryEntry::stableId) { entry ->
-                val selected = entry.stableId == focusedStableId
-                Row(
-                  modifier =
-                    Modifier
-                      .padding(horizontal = 12.dp, vertical = 2.dp)
-                      .fillMaxWidth()
-                      .clip(RoundedCornerShape(ClawTheme.radii.row))
-                      .background(if (selected) palette.selection else Color.Transparent)
-                      .selectable(selected = selected, enabled = selectionEnabled, role = Role.RadioButton) { onSelect(entry.stableId) }
-                      .semantics { if (selected) stateDescription = gatewayStatusLabel(connection) }
-                      .heightIn(min = 64.dp)
-                      .padding(horizontal = 12.dp, vertical = 10.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                  Icon(Icons.Outlined.Storage, contentDescription = null, tint = palette.muted, modifier = Modifier.size(20.dp))
-                  Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(entry.displayName, style = ClawTheme.type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(entry.address, style = ClawTheme.type.caption, color = palette.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (selected) {
-                      GatewayStatus(connection, palette)
-                    }
-                  }
-                  if (selected) Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(20.dp))
-                }
-              }
-              if (scrollControls) item(key = "manage") { manage() }
-            }
-            if (!scrollControls) manage()
-          }
+          if (!scrollControls) footer()
         }
       }
     }

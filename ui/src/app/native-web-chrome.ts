@@ -68,6 +68,13 @@ export function isNativeMobileHost(): boolean {
   );
 }
 
+export function isNativeAndroidHost(): boolean {
+  return (
+    isNativeMobileHost() &&
+    (nativeEmbedHost()?.platform === "android" || /Android/u.test(navigator.userAgent))
+  );
+}
+
 export function isNativeEmbedHost(): boolean {
   return nativeEmbedHost() !== null;
 }

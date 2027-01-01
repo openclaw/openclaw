@@ -89,7 +89,7 @@ data class ChatWorkspaceStart(
   val failedGeneration: Long,
 )
 
-enum class ChatPlacementNotice { Starting, Failed, FailedWithRetry, Unavailable, Ready }
+enum class ChatPlacementNotice { Starting, Failed, FailedWithRetry, Ready }
 
 internal fun chatPlacementNotice(
   placement: ChatPlacement?,
@@ -104,8 +104,7 @@ internal fun chatPlacementNotice(
       when {
         start?.failedGeneration == placement.generation -> ChatPlacementNotice.Starting
         placement.canRestart -> ChatPlacementNotice.FailedWithRetry
-        placement.recoversOnSend -> ChatPlacementNotice.Failed
-        else -> ChatPlacementNotice.Unavailable
+        else -> ChatPlacementNotice.Failed
       }
     }
 
@@ -124,7 +123,8 @@ internal fun chatPlacementBlocksSend(
   start: ChatWorkspaceStart?,
 ): Boolean =
   when (chatPlacementNotice(placement, start)) {
-    ChatPlacementNotice.FailedWithRetry, ChatPlacementNotice.Unavailable -> true
+    ChatPlacementNotice.FailedWithRetry -> true
+    ChatPlacementNotice.Failed -> placement?.recoversOnSend != true
     ChatPlacementNotice.Starting -> start != null
-    ChatPlacementNotice.Failed, ChatPlacementNotice.Ready, null -> false
+    ChatPlacementNotice.Ready, null -> false
   }

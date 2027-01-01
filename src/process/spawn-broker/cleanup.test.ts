@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { setImmediate } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { isPidDefinitelyDead } from "../../shared/pid-alive.js";
-import { isBrokerChildGroupAlive } from "./cleanup.js";
+import { isBrokerChildGroupAlive, terminateBrokerProcessGroup } from "./cleanup.js";
 import { createSpawnBrokerHost } from "./host.js";
 import { supportsSpawnBrokerCommandTransport } from "./pipe.js";
 
@@ -94,6 +94,8 @@ describe.runIf(process.platform === "linux")("retained broker group custody", ()
       process.kill(member, "SIGKILL");
       await vi.waitFor(() => expect(isPidDefinitelyDead(member)).toBe(true));
       expect(isBrokerChildGroupAlive(identity)).toBe(false);
+      await terminateBrokerProcessGroup(leader).settled;
+      expect(state(leader)).toBe("Z");
     } finally {
       parent.kill("SIGKILL");
     }

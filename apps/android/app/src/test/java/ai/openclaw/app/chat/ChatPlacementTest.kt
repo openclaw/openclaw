@@ -74,7 +74,7 @@ class ChatPlacementTest {
   @Test
   fun finalFailuresOfferNoRetryAndIncompleteReportsStayHidden() {
     val failed = placement(""""state":"failed","generation":1,"recoveryAction":"stop-first"""")
-    assertEquals(ChatPlacementNotice.Unavailable, chatPlacementNotice(failed, null))
+    assertEquals(ChatPlacementNotice.Failed, chatPlacementNotice(failed, null))
     assertTrue(chatPlacementBlocksSend(failed, null))
     val recovers = placement(""""state":"failed","generation":1,"retryOnSend":true""")
     assertFalse("The next message is the only way to recover this workspace", chatPlacementBlocksSend(recovers, null))
