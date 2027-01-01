@@ -17,7 +17,7 @@ import { recordCodexDynamicToolResult } from "./dynamic-tool-result-projection.j
 import { routeCodexAppServerElicitationRequest } from "./elicitation-bridge.js";
 import { shouldEmitTranscriptToolProgress } from "./event-projector-tool-progress.js";
 import { readCodexDynamicToolCallParams } from "./protocol-validators.js";
-import type { JsonValue } from "./protocol.js";
+import { isJsonObject, type JsonValue } from "./protocol.js";
 import { readAudioReply } from "./read-audio.js";
 import type { CodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
 import { emitCodexAppServerEvent } from "./run-attempt-lifecycle.js";
@@ -265,6 +265,23 @@ export function createCodexAttemptServerRequestController(
               });
             },
           });
+          if (
+            call.tool === "ask_user" &&
+            response.success &&
+            isJsonObject(response.transcriptDetails) &&
+            (response.transcriptDetails.status === "answered" ||
+              response.transcriptDetails.status === "ready_to_verify") &&
+            !signal.aborted
+          ) {
+            state.unconsumedUserInput.set(
+              call.callId,
+              JSON.stringify({
+                tool: call.tool,
+                arguments: call.arguments,
+                result: toCodexDynamicToolProtocolResponse(response),
+              }),
+            );
+          }
           if (
             call.tool !== "sessions_yield" &&
             call.tool !== "structured_output" &&

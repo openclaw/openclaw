@@ -179,7 +179,7 @@ download the recording before leaving the tab.
 - **Discard** removes only this browser's copy. It does not cancel work the
   Gateway already accepted.
 - Edit, reorder, or remove queued messages above the composer. Messages the
-  Gateway already holds can be removed but not edited.
+  Gateway already holds need a connection for that.
 - **Stop** can queue a stop for a specific run, but not for the whole session.
 - **Notifications → System** lists messages that failed or need recovery.
   **Review** opens the conversation.
