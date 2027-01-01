@@ -202,15 +202,24 @@ it.each(["anchor", "later"])(
       leaf: "anchor",
     });
     reloadChatDocumentStorage(attachments);
-    const history = idleChatHistory(prior.sessionKey);
+    const history = vi.fn(({ sessionKey }: { sessionKey: string }) => {
+      const reply = idleChatHistory(sessionKey);
+      const own = sessionKey === prior.sessionKey;
+      return {
+        ...reply,
+        sessionInfo: {
+          ...reply.sessionInfo,
+          sessionId: own ? "original" : "another",
+          activeLeafEntryId: own ? leaf : "elsewhere",
+          hasActiveRun: true,
+        },
+      };
+    });
     const host = makeChatHost({
       sessionKey: second,
       currentSessionId: "another",
       requestHandlers: {
-        "chat.history": {
-          ...history,
-          sessionInfo: { ...history.sessionInfo, sessionId: "original", activeLeafEntryId: leaf },
-        },
+        "chat.history": history,
         "chat.send": ack("ok"),
       },
     });
@@ -222,7 +231,15 @@ it.each(["anchor", "later"])(
         { savedRecording: "local", sendState: "failed" },
       ]);
     } else {
-      expect(sent).toMatchObject([{ idempotencyKey: runId, expectedLeafEntryId: "anchor" }]);
+      expect(sent).toMatchObject([
+        {
+          sessionKey: prior.sessionKey,
+          idempotencyKey: runId,
+          expectedSessionId: "original",
+          expectedLeafEntryId: "anchor",
+          queueMode: "followup",
+        },
+      ]);
     }
   },
 );
