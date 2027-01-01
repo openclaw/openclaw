@@ -992,6 +992,34 @@ function limitScheduledRequester(
   };
 }
 
+export function resolveScheduledAccess(
+  profileId: string,
+  config: OpenClawConfig,
+  startScope: "operator.cron" | "operator.write" | null,
+  grant?: import("../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef,
+) {
+  try {
+    return resolveGatewayOperatorAccessAuthority(profileId, config, {
+      grant,
+      requireLivePolicySet: grant !== undefined,
+    });
+  } catch (error) {
+    if (
+      error instanceof GatewayOperatorAccessDeniedError &&
+      (error.accessCause === "grant-revoked" || error.accessCause === "access-record-inactive")
+    ) {
+      throw new OperatorRefusalError("requester-access-ended", {
+        action: "run this automation",
+        cause: error,
+      });
+    }
+    if (startScope) {
+      throw error;
+    }
+    return null;
+  }
+}
+
 export async function admitScheduledRequesterGrant(
   config: OpenClawConfig,
   agentId: string,
@@ -1070,13 +1098,8 @@ export async function admitScheduledRequesterGrant(
         : captureResidentUserProfileAccess(profileId).readCurrentFacts();
       enforced = !unsavedOwner && isOperatorRoleEnforcedFor(config, operatorRoleSubject(current));
       if (!enforced) {
-        const access =
-          startScope &&
-          resolveGatewayOperatorAccessAuthority(current.profileId, config, {
-            grant: recoveryGrant,
-            requireLivePolicySet: recoveryGrant !== undefined,
-          });
-        const gatewayAccessGrant = access ? access.gatewayAccessGrant : null;
+        const access = resolveScheduledAccess(current.profileId, config, startScope, recoveryGrant);
+        const gatewayAccessGrant = startScope && access ? access.gatewayAccessGrant : null;
         return requester.scopeLimit
           ? limitScheduledRequester(current.profileId, requester.scopeLimit, gatewayAccessGrant)
           : {

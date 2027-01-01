@@ -14,7 +14,11 @@ import {
   isOperatorAuthorityUnavailable,
 } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
-import { admitScheduledHostRequester, assertProfileSignInRemains } from "./operator-admission.js";
+import {
+  admitScheduledHostRequester,
+  assertProfileSignInRemains,
+  resolveScheduledAccess,
+} from "./operator-admission.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
@@ -32,6 +36,15 @@ export async function admitCronHostRun(params: {
     params.assertCurrent?.();
   };
   if (params.watcher ? !job.accessSource : !checksCronOwnerAtStart(job)) {
+    const owner = resolveScheduledRequester(job);
+    if (context && owner.kind === "profile") {
+      const config = (context.getCommittedRuntimeConfig ?? context.getRuntimeConfig)();
+      try {
+        resolveScheduledAccess(owner.profileId, config, null);
+      } catch (error) {
+        throw new CronHostRefusalError(error, false);
+      }
+    }
     return undefined;
   }
   const sender = job.accessSource?.watcher;
