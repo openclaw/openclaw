@@ -25,7 +25,7 @@ it.each([
   expect(String(res.body).includes("origin_not_allowed")).toBe(status === 403);
 });
 
-it.each<[string, NodeJS.ProcessEnv, number | undefined, string]>([
+it.each<[string, NodeJS.ProcessEnv, number | undefined, string, (number | null)?]>([
   ["the default profile", {}, 18789, "openclaw pair ABCD-EFGH --port 18789"],
   [
     "a named profile",
@@ -44,8 +44,25 @@ it.each<[string, NodeJS.ProcessEnv, number | undefined, string]>([
     { OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: "demo" },
     19003,
     "openclaw --container demo pair work:ABCD-EFGH --port 19003",
+    19002,
   ],
   ["a socket without a TCP port", {}, undefined, "openclaw pair ABCD-EFGH"],
-])("targets the issuing Gateway on %s", (_name, env, port, command) => {
-  expect(buildBrowserPairCommand("ABCDEFGH", env, port)).toBe(command);
+  ["a remapped host port", {}, 18789, "openclaw pair ABCD-EFGH", 19002],
+  [
+    "a matching published dev port",
+    { OPENCLAW_PROFILE: "dev" },
+    19002,
+    "openclaw pair dev:ABCD-EFGH --port 19002",
+    19002,
+  ],
+  ["a non-loopback published address", {}, 18789, "openclaw pair ABCD-EFGH", null],
+  [
+    "a remapped host port with an invalid container hint",
+    { OPENCLAW_CONTAINER_HINT: "bad target" },
+    18789,
+    "openclaw pair ABCD-EFGH",
+    19002,
+  ],
+])("targets the issuing Gateway on %s", (_name, env, port, command, publishedPort) => {
+  expect(buildBrowserPairCommand("ABCDEFGH", env, port, publishedPort)).toBe(command);
 });

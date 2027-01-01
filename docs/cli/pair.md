@@ -18,7 +18,7 @@ openclaw pair dev:ABCD-EFGH --port 19002
 
 A code from a Gateway with a named profile starts with that profile, such as `work:`. The command then connects to that profile. If you also pass `--profile`, it must match.
 
-Copy the full command shown in the browser. It includes the running Gateway's port, which can differ from the saved port.
+Copy the full command shown in the browser, including any `--port` option. The running Gateway can use a different port from the saved one.
 
 The command shows the browser and asks before it approves:
 

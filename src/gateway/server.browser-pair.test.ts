@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { getRuntimeConfig, writeConfigFile } from "../config/io.js";
+import * as containerEnvironment from "../infra/container-environment.js";
 import { signDevicePayload } from "../infra/device-identity.js";
 import {
   collectBrowserPairRequest,
@@ -182,6 +183,33 @@ async function bindToSignIn(browser: Browser, authMethod: "trusted-proxy" | "tai
 const untouched = { request: { status: "pending" }, paired: { total: 0 }, pending: { total: 0 } };
 
 describe("browser device-code pairing", () => {
+  it("keeps host routing when a container publishes a different port", async () => {
+    const previousPort = process.env.OPENCLAW_CONTAINER_PUBLISHED_GATEWAY_PORT;
+    const previousHint = process.env.OPENCLAW_CONTAINER_HINT;
+    const publishedPort = harness.port === 19002 ? 19003 : 19002;
+    const container = vi
+      .spyOn(containerEnvironment, "isContainerEnvironment")
+      .mockReturnValue(true);
+    const published = vi
+      .spyOn(containerEnvironment, "resolveContainerPublishedGatewayPort")
+      .mockReturnValue(publishedPort);
+    vi.stubEnv("OPENCLAW_CONTAINER_PUBLISHED_GATEWAY_PORT", String(publishedPort));
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    try {
+      const browser = newBrowser();
+      const started = await start(browser);
+      expect((await post("cancel", signedBody(browser, "cancel", started.requestId))).status).toBe(
+        200,
+      );
+      expect(started.command.split(" ")).toEqual(["openclaw", "pair", expect.any(String)]);
+    } finally {
+      container.mockRestore();
+      published.mockRestore();
+      vi.stubEnv("OPENCLAW_CONTAINER_PUBLISHED_GATEWAY_PORT", previousPort);
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", previousHint);
+    }
+  });
+
   it("pairs a first-time browser as an ordinary admin device only for its own key", async () => {
     const browser = newBrowser();
     const stranger = newBrowser();

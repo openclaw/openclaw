@@ -1,8 +1,12 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, resolveCliContainerHint } from "../cli/command-format.js";
 import { normalizeProfileName } from "../cli/profile-utils.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  isContainerEnvironment,
+  resolveContainerPublishedGatewayPort,
+} from "../infra/container-environment.js";
 import {
   deriveDeviceIdFromPublicKey,
   normalizeDevicePublicKeyBase64Url,
@@ -77,9 +81,12 @@ export function buildBrowserPairCommand(
   code: string,
   env: NodeJS.ProcessEnv = process.env,
   port?: number,
+  publishedPort?: number | null,
 ): string {
   const displayCode = formatBrowserPairCode(code, normalizeProfileName(env.OPENCLAW_PROFILE));
-  const portFlag = port === undefined ? "" : ` --port ${port}`;
+  const preserveHostRoute =
+    publishedPort !== undefined && publishedPort !== port && !resolveCliContainerHint(env);
+  const portFlag = port === undefined || preserveHostRoute ? "" : ` --port ${port}`;
   return formatCliCommand(`openclaw pair ${displayCode}${portFlag}`, {
     ...env,
     OPENCLAW_PROFILE: undefined,
@@ -161,11 +168,15 @@ export async function handleBrowserPairHttpRequest(params: {
           return;
         }
         const { requestId, code, expiresAtMs } = started;
+        const publishedPort =
+          process.env.OPENCLAW_CONTAINER_PUBLISHED_GATEWAY_PORT?.trim() && isContainerEnvironment()
+            ? (resolveContainerPublishedGatewayPort() ?? null)
+            : undefined;
         sendJson(res, 200, {
           requestId,
           code,
           expiresAtMs,
-          command: buildBrowserPairCommand(code, process.env, req.socket.localPort),
+          command: buildBrowserPairCommand(code, process.env, req.socket.localPort, publishedPort),
         });
         return;
       }

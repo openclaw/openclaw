@@ -7,6 +7,13 @@ const DEV_FLAG_RE = /(?:^|\s)--dev(?:\s|$)/;
 const UPDATE_RE = /^(?:\s+--(?:dev|no-color|(?:profile|log-level)[=\s]+\S+))*\s+update(?:\s|$)/;
 const CONTAINER_HINT_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
 
+export function resolveCliContainerHint(
+  env: Record<string, string | undefined> = process.env,
+): string | undefined {
+  const container = env.OPENCLAW_CONTAINER_HINT?.trim();
+  return container && CONTAINER_HINT_RE.test(container) ? container : undefined;
+}
+
 export function formatCliCommand(
   command: string,
   env: Record<string, string | undefined> = process.env,
@@ -36,8 +43,7 @@ function formatCommand(
   env: Record<string, string | undefined>,
   profile: string | null,
 ): string {
-  const rawContainer = env.OPENCLAW_CONTAINER_HINT?.trim();
-  const container = rawContainer && CONTAINER_HINT_RE.test(rawContainer) ? rawContainer : undefined;
+  const container = resolveCliContainerHint(env);
   if (!container && !profile) {
     return command;
   }
