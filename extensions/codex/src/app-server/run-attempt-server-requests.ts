@@ -38,6 +38,8 @@ const DYNAMIC_TOOL_TERMINAL_DIAGNOSTIC_TYPES = [
   "tool.execution.blocked",
 ] as const;
 
+const PROCESS_TOOL_NAMES = new Set(["process", "gateway_process", "sandbox_process"]);
+
 export function createCodexAttemptServerRequestController(
   resources: StartedCodexAttemptResources,
   turnRuntime: CodexAttemptTurnState,
@@ -70,7 +72,7 @@ export function createCodexAttemptServerRequestController(
     scheduleTerminalDynamicToolReleaseCheck,
     settlePluginRuntimeRefresh,
   } = lifecycle;
-  const pauseCallIds = new Set<string>();
+  const unawaitedCallIds = new Set<string>();
   const handleServerRequest = async (
     request: CodexAppServerServerRequest,
     scope: CodexThreadRouteScope,
@@ -145,8 +147,10 @@ export function createCodexAttemptServerRequestController(
         return undefined;
       }
       const pauses = call.tool === "sessions_yield";
+      if (pauses || PROCESS_TOOL_NAMES.has(call.tool)) {
+        unawaitedCallIds.add(call.callId);
+      }
       if (pauses) {
-        pauseCallIds.add(call.callId);
         setExecutionTimeoutMs?.(null);
       }
       const replayedExecution = openClawDynamicToolExecutions.get(call);
@@ -249,7 +253,7 @@ export function createCodexAttemptServerRequestController(
           if (pauses) {
             await lifecycle.observeTerminalToolInput(call, signal);
             const others = [...pendingOpenClawDynamicToolCompletionIds]
-              .filter((callId) => !pauseCallIds.has(callId))
+              .filter((callId) => !unawaitedCallIds.has(callId))
               .flatMap((callId) => openClawDynamicToolExecutions.get({ ...call, callId }) ?? []);
             await waitForPromiseOrAbort(Promise.allSettled(others), signal);
           }

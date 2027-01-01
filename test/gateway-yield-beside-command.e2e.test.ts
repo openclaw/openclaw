@@ -4,6 +4,7 @@ import { setTimeout } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-responses-model.js";
+import { shellEscape } from "../src/shared/shell-quote.js";
 import { reserveTestPortListener } from "../src/test-utils/port-claims.js";
 import { restartResumeConfig } from "./gateway-restart-resume.test-support.js";
 import {
@@ -83,7 +84,7 @@ it.skipIf(process.platform === "win32").for([
           } else if (!hasOutput) {
             const args = {
               exec: {
-                command: `while [ ! -e '${finishPath}' ]; do sleep 0.1; done; printf 'COMMAND_RESULT_%s' READY`,
+                command: `while [ ! -e ${shellEscape(finishPath)} ]; do sleep 0.1; done; printf 'COMMAND_RESULT_%s' READY`,
                 background: true,
               },
               sessions_yield: {},

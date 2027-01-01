@@ -114,7 +114,7 @@ it("completes the turn when a script's final reply interrupts the script", async
   }
 });
 
-async function startCommandBesidePauses(name: string) {
+async function startCommandBesidePauses(name: string, commandTool = "save_note") {
   const harness = createStartedThreadHarness();
   if (!("waitForServerRequestHandler" in harness)) {
     throw new Error("Pause tests need the in-process app-server client");
@@ -129,7 +129,7 @@ async function startCommandBesidePauses(name: string) {
   const commandStarted = createDeferred<void>();
   const finishCommand = createDeferred<void>();
   const command = {
-    ...createRuntimeDynamicTool("save_note"),
+    ...createRuntimeDynamicTool(commandTool),
     getExecutionTimeoutMs: () => HOUR_MS,
     execute: vi.fn(async () => {
       commandStarted.resolve();
@@ -166,7 +166,7 @@ async function startCommandBesidePauses(name: string) {
         arguments: {},
       },
     });
-  const commandAnswer = call("command", "save_note");
+  const commandAnswer = call("command", commandTool);
   await commandStarted.promise;
   return {
     answers,
@@ -249,3 +249,21 @@ it("ends a pause and its repeated request when the turn is stopped", async () =>
     await turn.close();
   }
 });
+
+it.each(["gateway_process", "sandbox_process"])(
+  "pauses without waiting for a running %s call",
+  async (tool) => {
+    const turn = await startCommandBesidePauses(`pause-beside-${tool}`, tool);
+    try {
+      const pause = turn.call("pause", "sessions_yield");
+      await vi.waitFor(() => expect(turn.answers.get("pause")).toMatchObject({ success: true }));
+      expect(turn.order).toEqual(["pause"]);
+      turn.finishCommand.resolve();
+      await Promise.all([turn.commandAnswer, pause]);
+      await turn.harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      await turn.run;
+    } finally {
+      await turn.close();
+    }
+  },
+);
