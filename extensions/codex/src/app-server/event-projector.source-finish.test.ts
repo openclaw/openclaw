@@ -7,8 +7,10 @@ import {
   expect,
   forCurrentTurn,
   it,
+  pendingCommandStarted,
   registerCodexEventProjectorTestLifecycle,
   turnCompleted,
+  turnWithStatus,
   vi,
 } from "./event-projector.test-harness.js";
 
@@ -41,6 +43,23 @@ it("records a retained command when the source tool already delivered the final 
     __openclaw: { toolOutput: { outcome: "unknown" } },
   });
   expect(result.assistantTexts).toEqual([]);
+});
+
+it("keeps a missing command result fatal after final delivery on an interrupted turn", async () => {
+  const projector = await createProjector();
+  await projector.handleNotification(pendingCommandStarted("interrupted-command"));
+  await projector.handleNotification(turnWithStatus("interrupted"));
+
+  const result = projector.buildResult({
+    ...buildEmptyToolTelemetry(),
+    finalSourceReplyDelivered: true,
+  });
+
+  expect(result.terminal).toMatchObject({
+    kind: "failed",
+    source: "prompt",
+    error: expect.stringContaining("without a matching tool.result"),
+  });
 });
 
 it("keeps post-final assistant text out of streaming, async delivery, and final payloads", async () => {
