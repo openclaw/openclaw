@@ -363,7 +363,7 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   if (gate.status !== "completed" || gate.conclusion !== "success") {
     return no("ci-gate-not-passing");
   }
-  const required = requiredQuotaChecks(snapshot, gate, baseChangedAt);
+  const required = requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun);
   if (required) {
     return required;
   }
@@ -477,7 +477,7 @@ function currentActionsSuite(snapshot, check, gate, useMerge, baseChangedAt) {
   );
 }
 
-function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
+function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun) {
   const unknown = (reason) => ({ state: "unknown", reason });
   const pending = (reason) => ({ state: "not-ready", reason });
   if (!Array.isArray(snapshot.requiredChecks)) {
@@ -495,11 +495,11 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
   if (typeof defaultBranch !== "string" || !defaultBranch || !snapshot.pr.base?.ref) {
     return unknown("unverified-security-status-scope");
   }
-  const verifyGateStatus = (status) => {
+  const verifyGateStatus = (status, minimumTime = baseChangedAt) => {
     if (
       !status ||
       !time(status.created_at) ||
-      time(status.created_at) < baseChangedAt ||
+      time(status.created_at) < Math.max(baseChangedAt, minimumTime) ||
       status.creator?.id !== GITHUB_ACTIONS_BOT ||
       !status.description?.startsWith(`PR #${snapshot.pr.number}:`)
     ) {
@@ -511,7 +511,11 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
     return status.state === "success" ? null : pending("ci-security-not-passing");
   };
   if (snapshot.pr.base.ref === defaultBranch) {
-    const result = verifyGateStatus(latestStatus("openclaw/ci-gate"));
+    const completedAt = time(ciRun.updated_at);
+    if (!completedAt || completedAt < time(ciRun.created_at)) {
+      return unknown("unverified-ci-completion-time");
+    }
+    const result = verifyGateStatus(latestStatus("openclaw/ci-gate"), completedAt);
     if (result) {
       return result;
     }

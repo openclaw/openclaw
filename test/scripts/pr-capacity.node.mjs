@@ -1663,6 +1663,28 @@ describe("protected contributor capacity", () => {
       assert.ok(!target.pr.labels.some((item) => item.name === label));
     });
   }
+  it("reconciles an unlocked protected reopening without exempting a later episode", async () => {
+    const h = harness(inventory(21), 21, "reopened");
+    const target = h.state.get(21);
+    target.pr.locked = true;
+    target.pr.updated_at = at(25);
+    target.timeline.push(
+      { id: 900, event: "locked", created_at: at(24), actor: author },
+      { id: 901, event: "reopened", created_at: at(25), actor: author },
+    );
+    h.context.payload.pull_request = structuredClone(target.pr);
+    await h.run();
+    assert.equal(h.writes.length, 0);
+    target.pr.locked = false;
+    target.timeline.push({ id: 902, event: "unlocked", created_at: at(30), actor: author });
+    await h.run();
+    assert.equal(h.writes.length, 0);
+    target.pr.updated_at = at(40);
+    target.timeline.push({ id: 903, event: "reopened", created_at: at(40), actor: author });
+    h.context.payload.pull_request = structuredClone(target.pr);
+    await h.run();
+    assert.deepEqual(closed(h), [21]);
+  });
   it("preserves a reopened maintainer-assignment hold after unassignment without exempting a new episode", async () => {
     const h = harness(inventory(21), 21, "reopened");
     const target = h.state.get(21);
@@ -2194,30 +2216,50 @@ describe("protected contributor capacity", () => {
     assert.deepEqual(closed(h), []);
     assert.equal(h.writes.filter((write) => write.method === "comment").length, 1);
   });
-  it("does not replay an old admission after a manual hold is removed", async () => {
-    const h = harness(inventory(21));
-    const target = h.state.get(21);
-    target.pr.labels.push({ name: "hold" });
-    target.timeline.push({
-      id: 901,
-      event: "labeled",
-      label: { name: "hold" },
-      actor: author,
-      created_at: at(30),
-    });
-    await h.run();
-    assert.deepEqual(h.writes, []);
-    target.pr.labels = [];
-    target.timeline.push({
-      id: 902,
-      event: "unlabeled",
-      label: { name: "hold" },
-      actor: author,
-      created_at: at(31),
-    });
-    await h.run();
-    assert.deepEqual(closed(h), []);
-  });
+  for (const label of ["hold", "no-stale"]) {
+    for (const action of ["opened", "reopened"]) {
+      it(`does not turn removed ${label} protection into a permanent ${action} admission`, async () => {
+        const h = harness(inventory(21), 21, action);
+        const target = h.state.get(21);
+        if (action === "reopened") {
+          target.pr.updated_at = at(25);
+          target.timeline.push({ id: 900, event: "reopened", created_at: at(25), actor: author });
+          h.context.payload.pull_request = structuredClone(target.pr);
+        }
+        target.pr.labels.push({ name: label });
+        target.timeline.push({
+          id: 901,
+          event: "labeled",
+          label: { name: label },
+          actor: author,
+          created_at: at(30),
+        });
+        await h.run();
+        assert.deepEqual(h.writes, []);
+        target.pr.labels = [];
+        target.timeline.push({
+          id: 902,
+          event: "unlabeled",
+          label: { name: label },
+          actor: author,
+          created_at: at(31),
+        });
+        await h.run();
+        assert.deepEqual(closed(h), []);
+        assert.equal(target.comments.length, 0);
+        target.pr.labels.push({ name: "r: too-many-prs" });
+        h.context.payload = { action: "synchronize", pull_request: structuredClone(target.pr) };
+        await h.run();
+        assert.ok(target.pr.labels.some((item) => item.name === "r: too-many-prs"));
+        assert.equal(target.comments.length, 0);
+        target.pr.updated_at = at(40);
+        target.timeline.push({ id: 903, event: "reopened", created_at: at(40), actor: author });
+        h.context.payload = { action: "reopened", pull_request: structuredClone(target.pr) };
+        await h.run();
+        assert.deepEqual(closed(h), [21]);
+      });
+    }
+  }
   it("gives open and reopen workflow runs independent pending concurrency slots", () => {
     const workflow = readFileSync(
       new URL("../../.github/workflows/auto-response.yml", import.meta.url),
@@ -2556,6 +2598,8 @@ describe("protected contributor capacity", () => {
         newer.status = "completed";
         newer.conclusion = "success";
         s.runs[0].check_suite.id = newer.check_suite_id;
+        assert.equal((await h.read()).status, "reconcile");
+        s.statuses[0].created_at = newer.updated_at;
         assert.equal((await h.read()).status, "admit");
       }
     });
@@ -3206,6 +3250,20 @@ describe("protected contributor capacity", () => {
     assert.deepEqual(closed(h), []);
     assert.match(h.state.get(21).comments[0].body, /1\/10 protected/);
   });
+  it("requires combined security evidence after the selected CI attempt completes", async () => {
+    const h = harness(inventory(21, 1));
+    const s = h.state.get(1);
+    s.workflowRuns[0].run_attempt = 2;
+    s.workflowRuns[0].updated_at = "2026-12-21T00:00:00Z";
+    s.runs[0].id += 1000;
+    assert.equal((await h.read()).status, "reconcile");
+    s.statuses[0].created_at = s.workflowRuns[0].updated_at;
+    assert.equal((await h.read()).status, "admit");
+    s.workflowRuns[0].updated_at = "";
+    assert.equal((await h.read()).status, "reconcile");
+    s.workflowRuns[0].updated_at = "2026-12-19T00:00:00Z";
+    assert.equal((await h.read()).status, "reconcile");
+  });
   it("retains the combined CI/security status gate and binds it to the PR", async () => {
     const h = harness(inventory(21, 1));
     const status = h.state.get(1).statuses[0];
@@ -3306,6 +3364,7 @@ describe("protected contributor capacity", () => {
     s.comments[0].updated_at = "2026-12-23T00:00:00Z";
     s.comments[0].body = `<!-- clawsweeper-review-history v=1 total=1 -->\n- reviewed 2026-12-20T00:00:00Z sha ${head} :: passed. :: earlier review\n</details>\n${s.comments[0].body.replaceAll("2026-12-20", "2026-12-23")}`;
     s.workflowRuns[0].created_at = s.workflowRuns[0].updated_at = "2026-12-23T00:00:00Z";
+    s.statuses[0].created_at = "2026-12-23T00:00:00Z";
     assert.equal(quotaReadiness(s, NOW).since, Date.parse("2026-12-20T00:00:00Z"));
     s.timeline.push({
       id: 903,
@@ -3315,6 +3374,7 @@ describe("protected contributor capacity", () => {
     });
     s.baseChangedAt = Date.parse("2026-12-22T00:00:00Z");
     s.issueEvents = s.timeline.filter((event) => event.event === "base_ref_changed");
+    s.statuses[0].created_at = "2026-12-21T00:00:00Z";
     assert.equal(quotaReadiness(s, NOW).state, "unknown");
     s.statuses[0].created_at = "2026-12-23T00:00:00Z";
     assert.equal(quotaReadiness(s, NOW).since, Date.parse("2026-12-23T00:00:00Z"));

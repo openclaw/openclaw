@@ -84,8 +84,9 @@ export function admittedCapacity(snapshot) {
     episode &&
     capacityProtectionEvents(snapshot).some(
       (event) =>
-        time(event.created_at) > episode.at ||
-        (time(event.created_at) === episode.at && event.id > episode.eventId),
+        event.label?.name === CAPACITY_OVERRIDE &&
+        (time(event.created_at) > episode.at ||
+          (time(event.created_at) === episode.at && event.id > episode.eventId)),
     )
   ) {
     return true;
@@ -251,12 +252,16 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
       status = "reconcile";
     }
   }
-  const assignmentChanged =
+  const protectionChanged =
     status === "restrict" &&
-    candidate.timeline.some((event) => {
-      if (!["assigned", "unassigned"].includes(event.event)) {
-        return false;
-      }
+    [
+      ...capacityProtectionEvents(candidate).filter(
+        (event) => event.label?.name !== CAPACITY_OVERRIDE,
+      ),
+      ...candidate.timeline.filter((event) =>
+        ["assigned", "unassigned", "locked", "unlocked"].includes(event.event),
+      ),
+    ].some((event) => {
       const at = time(event.created_at);
       return (
         !at ||
@@ -264,15 +269,15 @@ function evaluateCapacity(snapshots, candidateNumber, now = Date.now()) {
         (at === episode.at && (!Number.isSafeInteger(event.id) || event.id >= episode.eventId))
       );
     });
-  if (assignmentChanged) {
+  if (protectionChanged) {
     status = "reconcile";
   }
   return {
     status,
     ...(status === "reconcile"
       ? {
-          reason: assignmentChanged
-            ? "Assignment history may have protected this opening; the PR stays open and counted for reconciliation."
+          reason: protectionChanged
+            ? "Assignment, lock or temporary-label history may have protected this opening; the PR stays open and counted for reconciliation."
             : "Original opening capacity could not be proven over the limit; the PR stays open and counted for reconciliation. No admission or exemption was granted.",
         }
       : {}),
