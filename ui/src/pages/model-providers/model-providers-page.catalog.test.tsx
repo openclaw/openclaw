@@ -1198,6 +1198,7 @@ it.each(["Settings", "first run", "configured setup assistant"])(
     search.dispatchEvent(new Event("input", { bubbles: true }));
     const retry = () => catalog.querySelector<HTMLButtonElement>('[role="alert"] button');
     await waitForSolid(() => expect(retry()?.disabled).toBe(false));
+    expect(retry()?.getAttribute("aria-label")).toBe("Retry: Local models");
     retry()!.click();
     await waitForSolid(() =>
       expect(catalog.querySelector('[data-prepare-choice="llama-app"]')).not.toBeNull(),

@@ -217,7 +217,7 @@ suite.define(() => {
           .waitFor();
         await capture("catalog-error");
         await gateway.deferNext(setup.setupRpc.detect);
-        await catalog.getByRole("button", { name: "Retry", exact: true }).click();
+        await catalog.getByRole("button", { name: "Retry: Local models", exact: true }).click();
         await gateway.waitForRequest(setup.setupRpc.detect, { after: 1 });
         const prerequisite = "stored credentials found; runtime installation required";
         await gateway.resolveDeferred(

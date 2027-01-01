@@ -135,6 +135,7 @@ suite.define(() => {
         await openModelSetup(page, suite.server.baseUrl);
         const catalog = page.locator("[data-models-catalog]");
         const accountRetry = catalog.getByRole("button", { name: "Retry: Providers", exact: true });
+        const scanRetry = catalog.getByRole("button", { name: "Retry: Local models", exact: true });
         await accountRetry.waitFor();
         await gateway.waitForRequest(rpc.detect);
         await settleCatalog(page);
@@ -169,9 +170,23 @@ suite.define(() => {
           }
         };
         const local = catalog.locator('[data-prepare-choice="llama-cpp"]');
+        await stable("both sources unavailable", async () => {
+          await gateway.rejectDeferred(rpc.detect, {
+            code: "UNAVAILABLE",
+            message: "Local scan failed",
+          });
+          await catalog.getByRole("alert").filter({ hasText: "Local scan failed" }).waitFor();
+          expect(await accountRetry.isEnabled()).toBe(true);
+          expect(await scanRetry.isVisible()).toBe(true);
+        });
         await stable("local results", async () => {
+          const reads = await gateway.deferNext(rpc.detect);
+          await scanRetry.click();
+          await gateway.waitForRequest(rpc.detect, { after: reads });
           await gateway.resolveDeferred(rpc.detect, detected);
           await local.waitFor();
+          expect(await accountRetry.isEnabled()).toBe(true);
+          expect(await gateway.getRequests("models.authStatus")).toHaveLength(1);
         });
         await stable("account retry fails", async () => {
           await gateway.deferNext("models.authStatus");
@@ -196,7 +211,7 @@ suite.define(() => {
         await stable("empty detection", async () => {
           await gateway.deferNext(rpc.detect);
           await check.click();
-          await gateway.waitForRequest(rpc.detect, { after: 1 });
+          await gateway.waitForRequest(rpc.detect, { after: 2 });
           await gateway.resolveDeferred(rpc.detect, setup.makeDetection({}));
           await local.waitFor({ state: "hidden" });
           await expect.poll(() => check.isEnabled()).toBe(true);
@@ -204,7 +219,7 @@ suite.define(() => {
         await stable("failed detection", async () => {
           await gateway.deferNext(rpc.detect);
           await check.click();
-          await gateway.waitForRequest(rpc.detect, { after: 2 });
+          await gateway.waitForRequest(rpc.detect, { after: 3 });
           await gateway.rejectDeferred(rpc.detect, {
             code: "UNAVAILABLE",
             message: "Could not scan local models",
@@ -212,12 +227,12 @@ suite.define(() => {
           await catalog.getByRole("alert").waitFor();
         });
         await stable("local retry", async () => {
-          await catalog.getByRole("button", { name: "Retry", exact: true }).click();
+          await scanRetry.click();
           await local.waitFor();
         });
         await stable("reconnect", async () => {
           await reconnectMockGateway(page, gateway);
-          await gateway.waitForRequest(rpc.detect, { after: 4 });
+          await gateway.waitForRequest(rpc.detect, { after: 5 });
           await local.waitFor();
           await expect.poll(() => check.isEnabled()).toBe(true);
         });
