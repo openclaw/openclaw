@@ -1,0 +1,192 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { rename, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { Duplex } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
+import { it } from "vitest";
+import { WebSocket, WebSocketServer } from "../../packages/gateway-client/src/websocket.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { activateTestChannelRegistry, createTestRegistry } from "../test-utils/channel-plugins.js";
+import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { channelReadyPatch } from "./channel-status-patches.js";
+import { readHttp } from "./control-ui-fixture.test-support.js";
+import { createTestPlugin } from "./server-channels.test-support.js";
+import { isChannelStartupSuppressedByEnvironment } from "./server-sidecar-startup-mode.js";
+import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
+
+const TITLE="serves core requests during a previously connected account reconnect and clears degraded readiness on recovery";
+const ch="folio-link", account="amber", rotation="scheduled rotation";
+const absent=["OPENCLAW_SKIP_CHANNELS","OPENCLAW_SKIP_PROVIDERS","OPENCLAW_SKIP_BROWSER_CONTROL_SERVER","OPENCLAW_SKIP_CANVAS_HOST","OPENCLAW_SKIP_CRON","OPENCLAW_SKIP_GMAIL_WATCHER","OPENCLAW_TEST_MINIMAL_GATEWAY"];
+const noSkip=()=>{assert.ok(absent.every(k=>process.env[k]===undefined));assert.equal(isChannelStartupSuppressedByEnvironment(),false)};
+type O=Record<string,unknown>;
+const obj=(x:unknown):O=>{assert.ok(x && typeof x==="object" && !Array.isArray(x));return x as O};
+const id=(x:unknown):string=>{assert.ok(typeof x==="string" && x.length>0);return x};
+const tag=(x:unknown)=>createHash("sha256").update(id(x)).digest("hex");
+const integer=(x:unknown):number=>{assert.ok(typeof x==="number" && Number.isSafeInteger(x) && x>=0);return x};
+it(TITLE,{retry:0,timeout:160000},async({signal})=>{
+  const bind={validation:process.env.CASE_HEAD,product:process.env.CASE_PRODUCT,tree:process.env.CASE_TREE,run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT};
+  const stop=AbortSignal.any([signal,AbortSignal.timeout(135000)]);
+  const bounded=<T,>(p:PromiseLike<T>)=>withinTest(p,stop);
+  let stage="startup",closing=false,broken=false,starts=0,upgrades=0,seq=0;
+  const order:Record<string,number>={};
+  const mark=(s:string)=>{assert.ok(!Object.hasOwn(order,s));order[s]=++seq};
+  const trigger=()=>{broken=true};
+  const now=()=>Math.floor(performance.now()*1000);
+  const state=await createOpenClawTestState({label:"folio-health",env:Object.fromEntries(absent.map(k=>[k,undefined]))});
+  const peer=createServer(), wsServer=new WebSocketServer({noServer:true}), streams=new Set<Duplex>();
+  const firstReady=createDeferred(),secondReady=createDeferred(),lost=createDeferred(),peerLost=createDeferred(),secondRequest=createDeferred();
+  let allowUpgrade:(()=>void)|undefined,channelUrl="",disconnectAt=0,clientCode=0,peerCode=0;
+  const peerIds:string[]=[],clientIds:string[]=[],accepted:WebSocket[]=[],clients:WebSocket[]=[],handshakes:string[]=[],connectedAt:number[]=[];
+  let gw:Awaited<ReturnType<typeof startGatewayWithClient>>|undefined,accountTask:Promise<void>|undefined;
+  const failIfLive=()=>{if(!closing)trigger()};
+  try{
+    noSkip();
+    peer.on("connection",s=>{streams.add(s);s.once("close",()=>streams.delete(s));s.on("error",failIfLive)});
+    peer.on("error",failIfLive);wsServer.on("error",failIfLive);
+    peer.on("upgrade",(req,sock,head)=>{
+      try{
+        const n=upgrades++;assert.ok(!closing && n<2 && req.url==="/link/"+account && req.socket.remoteAddress==="127.0.0.1");
+        const admit=()=>wsServer.handleUpgrade(req,sock,head,ws=>{
+          const ticket=randomUUID();accepted.push(ws);peerIds.push(ticket);
+          ws.on("error",failIfLive);ws.once("close",(code,reason)=>{
+            if(closing)return;
+            try{assert.equal(n,0);assert.equal(code,1000);assert.equal(reason.toString(),rotation);peerCode=code;peerLost.resolve()}catch{trigger()}
+          });
+          ws.once("message",(buf,isBinary)=>{
+            try{
+              assert.equal(isBinary,false);const hello=obj(JSON.parse(buf.toString()));
+              assert.deepEqual(Object.keys(hello).sort(),["account","nonce"]);assert.equal(hello.account,account);
+              handshakes.push(id(hello.nonce));ws.send(JSON.stringify({...hello,ticket}));
+            }catch{trigger()}
+          });
+        });
+        if(n===0){admit()}else{allowUpgrade=admit;mark("upgradeHeld");secondRequest.resolve()}
+      }catch{trigger();sock.destroy()}
+    });
+    const listening=once(peer,"listening");peer.listen(0,"127.0.0.1");await bounded(listening);
+    const address=peer.address();assert.ok(address && typeof address!=="string");channelUrl="ws://127.0.0.1:"+address.port+"/link/"+account;
+    const plugin=createTestPlugin({
+      id:ch,listAccountIds:()=>[account],includeDescribeAccount:false,
+      resolveAccount:(_cfg,a)=>{assert.equal(a??account,account);return {enabled:true,configured:true}},
+      isConfigured:()=>true,
+      startAccount:ctx=>{
+        accountTask=(async()=>{
+          assert.equal(++starts,1);assert.equal(ctx.accountId,account);
+          // Only the adapter sees or writes transport status. It remains one manager-owned task.
+          for(let n=0;!ctx.abortSignal.aborted && !closing;n++){
+            assert.ok(n<=1);const ws=new WebSocket(channelUrl),nonce=randomUUID();clients.push(ws);clientIds.push(nonce);
+            const teardown=()=>{if(ws.readyState!==WebSocket.CLOSED)ws.terminate()};
+            ctx.abortSignal.addEventListener("abort",teardown,{once:true});
+            try{
+              const closed=new Promise<void>((resolve,reject)=>{
+                ws.on("error",failIfLive);
+                ws.once("open",()=>{if(!closing)ws.send(JSON.stringify({account:ctx.accountId,nonce}))});
+                ws.once("message",(buf,binary)=>{
+                  try{
+                    assert.equal(binary,false);const received=obj(JSON.parse(buf.toString()));assert.equal(received.account,ctx.accountId);assert.equal(received.nonce,nonce);
+                    assert.equal(ws.readyState,WebSocket.OPEN);assert.equal(id(received.ticket),peerIds[n]);
+                    const at=Date.now();connectedAt.push(at);
+                    ctx.setStatus({accountId:ctx.accountId,...channelReadyPatch({lastConnectedAt:at,lastDisconnect:null})});
+                    mark(n===0?"connected":"reconnected");(n===0?firstReady:secondReady).resolve();
+                  }catch(e){trigger();reject(e)}
+                });
+                ws.once("close",(code,reason)=>{
+                  try{
+                    if(!closing && !ctx.abortSignal.aborted){
+                      assert.equal(n,0);assert.equal(code,1000);assert.equal(reason.toString(),rotation);assert.equal(ws.readyState,WebSocket.CLOSED);
+                      clientCode=code;disconnectAt=Date.now();
+                      ctx.setStatus({accountId:ctx.accountId,connected:false,lifecycle:"recovering",lastDisconnect:{at:disconnectAt,status:code}});
+                      mark("disconnected");lost.resolve();
+                    }
+                    resolve();
+                  }catch(e){trigger();reject(e)}
+                });
+              });
+              await closed;
+            }finally{ctx.abortSignal.removeEventListener("abort",teardown)}
+          }
+        })();
+        return accountTask;
+      },
+    });
+    const token=randomUUID();
+    gw=await startGatewayWithClient({cfg:{gateway:{mode:"local",auth:{mode:"token",token},controlUi:{enabled:false}},
+      plugins:{enabled:false,slots:{memory:"none"}},browser:{enabled:false},cron:{enabled:false},discovery:{mdns:{mode:"off"}},
+      agents:{defaults:{workspace:state.workspaceDir,skipBootstrap:true}}},
+      configPath:state.configPath,token,connectSignal:stop});
+    await bounded(gw.server.startupSettled);noSkip();const c=gw.client;
+    const dst=await bounded(c.request<O>("sessions.create",{agentId:"main",label:"Local readiness control"},{signal:stop}));
+    assert.equal(dst.ok,true);const key=id(dst.key),physical=id(dst.sessionId);
+    await activateTestChannelRegistry(createTestRegistry([{pluginId:ch,plugin,source:"test"}]));
+    stage="channel-start";
+    const start=await bounded(c.request<O>("channels.start",{channel:ch,accountId:account},{signal:stop}));
+    assert.equal(start.channel,ch);assert.equal(start.accountId,account);assert.equal(start.started,true);
+    const through=async(p:PromiseLike<unknown>)=>{assert.ok(accountTask);await bounded(Promise.race([p,accountTask.then(()=>{throw Error("Early account exit")})]));assert.ok(!broken && starts===1)};
+    await through(firstReady.promise);
+    const seen=new Set<string>();let coreSession="";
+    const rpc=async(method:string,params:O)=>{
+      let req="";const reply=await bounded(c.request<O>(method,params,{signal:stop,onSent:(rid:string)=>{id(rid);assert.ok(!req && !seen.has(rid));seen.add(rid);req=rid}}));
+      return {reply,request:tag(req)};
+    };
+    const status=async(up:boolean,n:number)=>{
+      const {reply,request}=await rpc("channels.status",{channel:ch,probe:false});
+      assert.ok(reply.partial!==true);const rows=obj(reply.channelAccounts)[ch];assert.ok(Array.isArray(rows) && rows.length===1);
+      const r=obj(rows[0]);assert.equal(r.accountId,account);assert.equal(r.running,true);assert.equal(r.connected,up);
+      assert.equal(r.enabled,true);assert.equal(r.configured,true);assert.equal(r.lifecycle,up?"ready":"recovering");
+      assert.ok(r.terminalDisconnect!==true && r.restartPending!==true && r.ingressUnavailable!==true);
+      assert.equal(r.lastConnectedAt,connectedAt[n]);assert.ok(integer(r.lastStartAt)<=integer(r.lastConnectedAt));
+      const health=r.healthState??null;
+      if(up){assert.ok(health===null || health==="healthy");assert.equal(r.lastDisconnect??null,null)}
+      else{assert.equal(health,"reconnect-grace");const d=obj(r.lastDisconnect);assert.equal(d.at,disconnectAt);assert.equal(d.status,1000)}
+      return {account:r.accountId,request,connected:r.connected,running:r.running,lifecycle:r.lifecycle,health,
+        start:integer(r.lastStartAt),connectedAt:integer(r.lastConnectedAt),disconnectedAt:up?null:integer(obj(r.lastDisconnect).at)};
+    };
+    const url="http://127.0.0.1:"+gw.port+"/readyz";
+    async function fresh(wantGrace:boolean){
+      // Wait beyond the pinned one-second channel cache after the observed transition.
+      // Do not reset it, inject time, retry probes, or use the coreOnly projection.
+      noSkip();const epoch=Date.now(),us=now();await delay(1150,undefined,{signal:stop});
+      const begin=Date.now(),beginUs=now();assert.ok(begin-epoch>=1000 && beginUs-us>=1_000_000);
+      const res=await bounded(readHttp(url,{signal:stop}));const b=obj(res.json());
+      assert.equal(res.status,200);assert.equal(res.headers["cache-control"],"no-store");assert.equal(b.ready,true);assert.equal(b.coreReady,true);
+      assert.deepEqual(b.failing,[]);assert.deepEqual(b.degraded??[],wantGrace?[ch]:[]);assert.deepEqual(b.suppressed??[],[]);
+      const end=Date.now();assert.ok(!broken);
+      if(wantGrace)assert.ok(begin>=disconnectAt && end>=begin && end-disconnectAt<120000);
+      return {status:res.status,ready:b.ready,coreReady:b.coreReady,failing:b.failing,degraded:b.degraded??[],cache:res.headers["cache-control"],
+        waitUs:beginUs-us,epoch,begin,end,uptime:integer(b.uptimeMs)};
+    }
+    stage="baseline";const initial=await status(true,0),base=await fresh(false);mark("baseline");
+    assert.equal(accepted[0]?.readyState,WebSocket.OPEN);assert.equal(clients[0]?.readyState,WebSocket.OPEN);
+    mark("rotate");accepted[0]!.close(1000,rotation);
+    stage="reconnect";await through(Promise.all([lost.promise,peerLost.promise,secondRequest.promise]));
+    function held(){assert.ok(!broken && allowUpgrade && starts===1 && peerCode===1000 && clientCode===1000);
+      assert.equal(upgrades,2);assert.equal(accepted.length,1);assert.equal(connectedAt.length,1);
+      assert.equal(clients[0]?.readyState,WebSocket.CLOSED);assert.equal(clients[1]?.readyState,WebSocket.CONNECTING)}
+    held();const during=await status(false,0);mark("graceStatus");const degraded=await fresh(true);held();mark("graceHttp");
+    stage="traffic";mark("coreBegin");const {reply:hist,request}=await rpc("chat.history",{sessionKey:key,agentId:"main",limit:4});
+    assert.equal(hist.sessionKey,key);assert.equal(hist.sessionId,physical);assert.ok(Array.isArray(hist.messages));assert.deepEqual(hist.messages,[]);coreSession=id(hist.sessionId);
+    mark("coreEnd");held();const still=await status(false,0);held();mark("stillGrace");
+    assert.ok(Date.now()-disconnectAt<120000);
+    stage="recovery";mark("release");assert.ok(allowUpgrade);allowUpgrade();allowUpgrade=undefined;await through(secondReady.promise);
+    const recovered=await status(true,1),healthy=await fresh(false);mark("final");
+    assert.equal(starts,1);assert.equal(upgrades,2);assert.equal(accepted.length,2);assert.equal(clients[1]?.readyState,WebSocket.OPEN);
+    assert.equal(accepted[1]?.readyState,WebSocket.OPEN);assert.equal(initial.start,recovered.start);
+    assert.deepEqual(clientIds,handshakes);assert.equal(new Set(handshakes).size,2);assert.equal(new Set(peerIds).size,2);
+    assert.ok(!broken && seen.size===5);
+    const data=JSON.stringify({...bind,order,channel:ch,account,starts,upgrades,clientCode,peerCode,disconnectAt,
+      peers:peerIds.map(tag),requests:clientIds.map(tag),received:handshakes.map(tag),initial,base,during,degraded,still,recovered,healthy,
+      core:{method:"chat.history",request,key:tag(key),returnedKey:tag(hist.sessionKey),session:tag(physical),returnedSession:tag(coreSession),rows:hist.messages.length}});
+    assert.ok(Buffer.byteLength(data)<=6000);await writeFile("/evidence/case.tmp",data,{flag:"wx"});await rename("/evidence/case.tmp","/evidence/case.json");stage="complete";
+  }finally{
+    closing=true;
+    try{await writeFile("/evidence/diagnostic.json",JSON.stringify({...bind,stage,starts:Math.min(starts,3),upgrades:Math.min(upgrades,3),broken}),{flag:"wx"})}
+    finally{
+      for(const ws of [...clients,...accepted])if(ws.readyState!==WebSocket.CLOSED)ws.terminate();
+      for(const s of streams)s.destroy();
+      try{if(gw){try{await disconnectGatewayClient(gw.client)}finally{await gw.server.close({reason:"Local health proof complete"})}}if(accountTask)await withinTest(accountTask,AbortSignal.timeout(10000))}
+      finally{wsServer.close();try{if(peer.listening)await new Promise<void>((ok,bad)=>peer.close(e=>e?bad(e):ok()))}finally{await state.cleanup()}}
+    }
+  }
+});
