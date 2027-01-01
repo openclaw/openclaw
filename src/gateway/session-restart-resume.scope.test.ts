@@ -1,5 +1,8 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
+import type { RequesterOrigin } from "../agents/requester-origin.js";
+import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
+import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
@@ -14,9 +17,11 @@ import { retainSessionColdNavigationInTransaction } from "../config/sessions/ses
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import * as entryReads from "../config/sessions/session-entry-read-runtime.js";
 import { readSessionPendingInput } from "../config/sessions/session-pending-input-history.js";
+import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
 import { createLiveRestartResumeMarker } from "../config/sessions/session-restart-resume-scope.js";
 import { resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
+import { captureSourcePolicy } from "../sessions/source-policy.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import {
@@ -27,7 +32,9 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as gatewayDispatch from "./server-in-process-dispatch.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
+import { hasInterruptedCommittedRequesterSettleInput } from "./session-restart-resume-custody.js";
 import { resumeMarkedSessions } from "./session-restart-resume.js";
+import { pendingYieldWake } from "./session-restart-resume.lifecycle.test-support.js";
 import * as systemTurnAuthority from "./session-sharing-authorization-async.js";
 
 const cfg = { agents: { entries: { main: {} } } };
@@ -254,17 +261,72 @@ it("settles unchanged rows when a run finishes after the replacement snapshot", 
   }));
 
 it("retains the interrupted source across shutdown only within the same pending continuation", () => {
-  const entry = { resumeAfterRestart: { scope: "first", sourceRunId: "original" } };
+  const previousTrace = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01";
+  const currentTrace = "00-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-2222222222222222-01";
+  const entry = {
+    resumeAfterRestart: { scope: "first", sourceRunId: "original", traceparent: previousTrace },
+  };
   try {
     setScope("first");
-    expect(createLiveRestartResumeMarker(entry, {}).sourceRunId).toBe("original");
+    expect(createLiveRestartResumeMarker(entry, {})).toMatchObject({
+      sourceRunId: "original",
+      traceparent: previousTrace,
+    });
+    expect(
+      createLiveRestartResumeMarker(entry, { sourceRunId: "original", traceparent: currentTrace })
+        .traceparent,
+    ).toBe(currentTrace);
+    expect(
+      createLiveRestartResumeMarker(entry, { sourceRunId: "unrelated", traceparent: currentTrace })
+        .traceparent,
+    ).toBe(previousTrace);
     const active = { ...entry, lifecycleRunId: "replacement" };
     expect(
       createLiveRestartResumeMarker(active, { sourceRunId: "original" }).sourceRunId,
     ).toBeUndefined();
+    expect(
+      createLiveRestartResumeMarker(active, {
+        sourceRunId: "original",
+        traceparent: previousTrace,
+      }),
+    ).not.toHaveProperty("traceparent");
+    expect(
+      createLiveRestartResumeMarker(active, {
+        sourceRunId: "replacement",
+        traceparent: currentTrace,
+      }),
+    ).toMatchObject({ sourceRunId: "replacement", traceparent: currentTrace });
     expect(createLiveRestartResumeMarker(active, { sourceRunId: "replacement" }).sourceRunId).toBe(
       "replacement",
     );
+    const from = (senderId: string) => ({
+      operatorSource: {
+        kind: "channel-owner" as const,
+        sender: { channelId: "telegram", accountId: "default", senderId },
+      },
+      sourcePolicy: { toolsAllow: [senderId], sender: { senderId } },
+    });
+    const ann = from("ann");
+    const ben = from("ben");
+    const waiting = { resumeAfterRestart: { ...entry.resumeAfterRestart, ...ann } };
+    expect(createLiveRestartResumeMarker(waiting, {})).toMatchObject(ann);
+    expect(createLiveRestartResumeMarker(waiting, ben)).toMatchObject(ben);
+    const { sourcePolicy } = waiting.resumeAfterRestart;
+    const nameless = { resumeAfterRestart: { ...entry.resumeAfterRestart, sourcePolicy } };
+    expect(createLiveRestartResumeMarker(nameless, {}).sourcePolicy).toEqual(sourcePolicy);
+    const unlimited = createLiveRestartResumeMarker(waiting, {
+      operatorSource: ben.operatorSource,
+    });
+    expect(unlimited).toMatchObject({ operatorSource: ben.operatorSource });
+    expect(unlimited.sourcePolicy).toBeUndefined();
+    for (const operatorSource of [
+      structuredClone(ann.operatorSource),
+      { kind: "unavailable" as const, reason: "no-source" as const },
+    ]) {
+      expect(createLiveRestartResumeMarker(waiting, { operatorSource }).sourcePolicy).toEqual(
+        ann.sourcePolicy,
+      );
+    }
     setScope("second");
     expect(createLiveRestartResumeMarker(entry, {}).sourceRunId).toBeUndefined();
   } finally {
@@ -426,13 +488,14 @@ it("keeps a recovered crash marker in scope across a second restart", () =>
     }
   }));
 
-it.for(["archived", "done", "killed", "failed", "unset"] as const)(
-  "settles a cold %s restart marker once without restoring its transcript",
+it.for(["archived", "done", "killed", "failed", "unset", "child-wake"] as const)(
+  "handles a cold %s restart twice without restoring the transcript",
   (kind) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       setRuntimeConfigSnapshot(cfg);
       const target = { agentId: "main", sessionKey: "agent:main:cold-restart" };
       const sessionId = "cold-restart";
+      const runId = "announce:requester-settle:old-child";
       replaceSessionEntrySync(target, {
         sessionId,
         updatedAt: 1,
@@ -440,8 +503,8 @@ it.for(["archived", "done", "killed", "failed", "unset"] as const)(
           ? { archivedAt: 2, status: "done" as const }
           : kind === "unset"
             ? {}
-            : { status: kind }),
-        lastRunId: "announce:requester-settle:old-child",
+            : { status: kind === "child-wake" ? "done" : kind }),
+        lastRunId: runId,
       });
       await appendTranscriptMessage(
         { ...target, sessionId },
@@ -450,21 +513,25 @@ it.for(["archived", "done", "killed", "failed", "unset"] as const)(
             role: "user",
             content: "Old child result",
             timestamp: 1,
-            idempotencyKey: "announce:requester-settle:old-child:user",
+            idempotencyKey: `${runId}:user`,
             provenance: { kind: "inter_session", sourceTool: "subagent_settle" },
           },
         },
       );
       const marker =
-        kind === "archived"
-          ? { resumeAfterRestart: {} }
-          : { mainRestartRecovery: { cycleId: "old-cycle" } };
+        kind === "child-wake"
+          ? undefined
+          : kind === "archived"
+            ? { resumeAfterRestart: {} }
+            : { mainRestartRecovery: { cycleId: "old-cycle" } };
       runOpenClawAgentWriteTransaction(
         (database) => {
           const { db } = database;
-          db.prepare(
-            "UPDATE session_nodes SET entry_json = json_patch(entry_json, ?) WHERE session_key = ?",
-          ).run(JSON.stringify(marker), target.sessionKey);
+          if (marker) {
+            db.prepare(
+              "UPDATE session_nodes SET entry_json = json_patch(entry_json, ?) WHERE session_key = ?",
+            ).run(JSON.stringify(marker), target.sessionKey);
+          }
           db.prepare(`INSERT INTO session_transcript_cold_archives
         (session_id, generation, archive_name, archive_sha256, event_count, raw_bytes,
          archive_bytes, last_seq, archived_at, storage, archive_blob)
@@ -478,8 +545,32 @@ it.for(["archived", "done", "killed", "failed", "unset"] as const)(
       );
       const warn = vi.fn();
       const resume = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
+      const childRunId = "cold-restart-child";
       try {
-        expect(await readSessionEntryReadOnlyInWorker(target)).toMatchObject(marker);
+        if (marker) {
+          expect(await readSessionEntryReadOnlyInWorker(target)).toMatchObject(marker);
+        } else {
+          subagentRuns.set(
+            childRunId,
+            createSubagentRunRecord({
+              runId: childRunId,
+              childSessionKey: "agent:main:subagent:cold-restart-child",
+              requesterAgentId: target.agentId,
+              requesterSessionKey: target.sessionKey,
+              requesterSettleWake: pendingYieldWake(runId, childRunId),
+            }),
+          );
+          const scope = { ...target, sessionId };
+          await expect(
+            hasInterruptedCommittedRequesterSettleInput(scope, {
+              status: "done",
+              lastRunId: runId,
+            }),
+          ).resolves.toBe(true);
+          await expect(readSessionSubmittedInput(scope, `${runId}:user`)).rejects.toMatchObject({
+            code: "TRANSCRIPT_COLD",
+          });
+        }
         for (let restart = 0; restart < 2; restart++) {
           await resumeMarkedSessions({
             context: createContext([], () => cfg),
@@ -506,7 +597,47 @@ it.for(["archived", "done", "killed", "failed", "unset"] as const)(
             .get(sessionId),
         ).toEqual({ archive_name: "unavailable.zst" });
       } finally {
+        if (!marker) {
+          subagentRuns.delete(childRunId);
+        }
         resume.mockRestore();
       }
     }),
 );
+
+it("saves only the listed facts about who a turn ran for", () => {
+  const known: Required<Omit<RequesterOrigin, "asker">> = {
+    sessionKey: "agent:main:main",
+    operatorProfileId: "profile",
+    delegatedCreatorProfileId: "creator",
+    messageThreadId: "thread",
+    messageProvider: "discord",
+    accountId: "default",
+    chatType: "group",
+    conversationId: "chat",
+    groupId: "group",
+    groupParentId: "parent",
+    groupChannel: "#ops",
+    groupSpace: "server",
+    senderId: "111",
+    senderAliases: ["alias"],
+    senderName: "Anna",
+    senderUsername: "anna",
+    senderE164: "+15551234567",
+  };
+  expect(Object.keys(captureSourcePolicy({}, known).sender ?? {}).toSorted()).toEqual([
+    "accountId",
+    "chatType",
+    "conversationId",
+    "groupChannel",
+    "groupId",
+    "groupParentId",
+    "groupSpace",
+    "messageProvider",
+    "senderAliases",
+    "senderE164",
+    "senderId",
+    "senderName",
+    "senderUsername",
+  ]);
+});

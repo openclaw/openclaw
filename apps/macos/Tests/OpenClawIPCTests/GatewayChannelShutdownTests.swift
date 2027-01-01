@@ -47,11 +47,7 @@ private actor GatewaySnapshotProbe {
 struct GatewayChannelShutdownTests {
     @Test func `shutdown prevents reconnect loop from receive failure`() async throws {
         let session = GatewayTestWebSocketSession()
-        let channel = try GatewayChannelActor(
-            url: #require(URL(string: "ws://example.invalid")),
-            token: nil,
-            session: WebSocketSessionBox(session: session),
-            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        let channel = try session.identityFreeOperatorChannel()
 
         // Establish a connection so `listen()` is active.
         try await channel.connect()

@@ -1,6 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isPathInside } from "../infra/path-guards.js";
-import { normalizeAgentId, normalizeAgentIdStrict } from "../routing/session-key.js";
+import { normalizeAgentId, normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
 import { isSameOpenClawAgentDatabasePath } from "../state/openclaw-agent-db.paths.js";
 import { listAgentEntries, resolveAgentWorkspaceDir } from "./agent-scope.js";
 import { resolveSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
@@ -10,9 +10,8 @@ import { resolveCanonicalWorkspacePath } from "./workspace-state-identity.js";
 
 export function resolveAgentIdForDeletion(input: string): string | undefined {
   // Deletion can ignore ASCII case and surrounding whitespace, but must never derive an ID from a name.
-  const id = input.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase());
-  const normalized = normalizeAgentIdStrict(id);
-  return normalized.ok && normalized.value === id ? id : undefined;
+  const selector = normalizeAgentIdSelectorStrict(input);
+  return selector.ok ? selector.value : undefined;
 }
 
 export function isSharedAuthStoreOwner(params: {

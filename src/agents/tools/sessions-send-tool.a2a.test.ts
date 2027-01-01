@@ -215,7 +215,7 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       };
       if (deny.length) {
         expect(sendParams.message).toBe(
-          "Here are the plans.\n⚠️ plans.txt: Delivery failed. Try sending this file again.",
+          "Here are the plans.\n⚠️ plans.txt: Delivery failed. Try again.",
         );
         expect(sendParams.mediaUrls).toBeUndefined();
       } else {

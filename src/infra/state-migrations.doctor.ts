@@ -196,6 +196,7 @@ import {
   resolvePendingLegacyStateDirMigrationPaths,
 } from "./state-migrations.state-dir.js";
 import { createStateSchemaMigrationStep } from "./state-migrations.state-schema.js";
+import { legacyStateMigrationStepLayout } from "./state-migrations.step-layout.js";
 import { runLegacyStateMigrationSteps } from "./state-migrations.steps.js";
 import {
   detectLegacyTuiLastSessions,
@@ -765,43 +766,6 @@ async function detectLegacyStateMigrationsInReadSnapshot(
   };
 }
 
-const unresolvedMigrationStepLayout = [
-  ["device-auth", "shared", "all"],
-  ["device-identity", "shared", "all"],
-  ["meeting-transcripts", "shared", "all"],
-  ["managed-worktrees", "shared", "all"],
-  ["shared-auth-store", "shared", "all"],
-  ["debug-proxy-capture", "shared", "all"],
-  ["config-health", "shared", "all"],
-  ["delivery-queues", "shared", "doctor"],
-  ["pairing-stores", "shared", "doctor"],
-  ["tui-last-session", "final", "doctor"],
-  ["commitments", "final", "doctor"],
-  ["audit-logs", "final", "doctor"],
-  ["managed-outgoing-images", "final", "doctor"],
-  ["apns-registrations", "final", "doctor"],
-  ["exec-approvals", "final", "doctor"],
-  ["mcp-oauth", "final", "doctor"],
-  ["workspace-state", "final", "all"],
-  ["web-push", "final", "doctor"],
-  ["node-host", "final", "doctor"],
-  ["rescue-pending", "final", "doctor"],
-  ["skill-workshop", "final", "doctor"],
-  ["channel-pairing", "final", "doctor"],
-  ["plugin-doctor-state", "final", "all"],
-  ["sessions", "final", "doctor-agent"],
-  ["legacy-main-session-keys", "final", "automatic"],
-  ["acp-session-metadata", "final", "doctor-agent"],
-  ["agent-dir", "final", "agent"],
-  ["plugin-doctor-post-session-state", "final", "doctor"],
-] as const satisfies ReadonlyArray<
-  readonly [
-    id: string,
-    phase: LegacyStateMigrationStep["phase"],
-    scope: "all" | "doctor" | "automatic" | "doctor-agent" | "agent",
-  ]
->;
-
 function buildUnresolvedBlockedMigrationSteps(params: {
   mode: LegacyStateMigrationMode;
   stateDir: string;
@@ -809,7 +773,7 @@ function buildUnresolvedBlockedMigrationSteps(params: {
   skipAgentScopedMigrations: boolean;
   pluginStateMigrationInventory?: PluginDoctorStateMigrationInventory;
 }): LegacyStateMigrationStep[] {
-  return unresolvedMigrationStepLayout.flatMap(([id, phase, scope]) => {
+  return legacyStateMigrationStepLayout.flatMap(([id, phase, scope]) => {
     const included =
       scope === "all" ||
       (id === "agent-dir" && Boolean(params.env.OPENCLAW_AGENT_DIR)) ||
@@ -1223,7 +1187,7 @@ function buildLegacyStateMigrationSteps(params: LegacyStateMigrationExecutionPla
     collectNotices,
   });
   const ownerStep = <TDetection extends { hasLegacy: boolean; sourcePath?: string }>(
-    id: (typeof unresolvedMigrationStepLayout)[number][0],
+    id: (typeof legacyStateMigrationStepLayout)[number][0],
     detection: TDetection,
     migrate: (options: {
       detected: TDetection;

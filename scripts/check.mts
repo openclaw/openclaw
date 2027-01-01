@@ -14,6 +14,7 @@ export const PREFLIGHT_CHECKS: CheckCommand[] = [
   { name: "environment variable count ratchet", args: ["check:env-var-count"], usesBase: true },
   { name: "blanket lint disables", args: ["check:lint-disables"] },
   { name: "assertion SAFETY comment ratchet", args: ["check:assertion-safety"], usesBase: true },
+  { name: "configurable timeouts", args: ["check:configurable-timeouts"], usesBase: true },
   { name: "test timeout race ratchet", args: ["check:test-timeout-race-ratchet"], usesBase: true },
   { name: "first-party mock export ratchet", args: ["check:test-mock-exports"], usesBase: true },
   { name: "changelog attributions", args: ["check:changelog-attributions"] },

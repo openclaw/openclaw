@@ -235,7 +235,11 @@ describe("provider-usage.load", () => {
       const summary = await summaryPromise;
 
       expect(settledAtDeadline).toBe(true);
-      expect(summary.providers).toEqual([{ ...claude, error: "Timeout" }, codex, balance]);
+      expect(summary.providers).toEqual([
+        { ...claude, error: "Timeout" },
+        { ...codex, updatedAt: expect.any(Number) },
+        { ...balance, updatedAt: expect.any(Number) },
+      ]);
       expect(fetch).not.toHaveBeenCalled();
       let drained = false;
       draining = scope.drain().then(() => {
@@ -283,6 +287,7 @@ describe("provider-usage.load", () => {
         provider: "openai",
         displayName: "OpenAI",
         windows: [{ label: "5h", usedPercent: 12 }],
+        updatedAt: expect.any(Number),
       },
     ]);
   });

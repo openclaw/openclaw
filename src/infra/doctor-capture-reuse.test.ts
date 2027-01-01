@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -8,26 +10,38 @@ import { parseUpdateRecoveryBackupManifest } from "../commands/backup-verify-man
 import type { DoctorMaintenanceParams } from "../commands/doctor-maintenance-types.js";
 import { beginDoctorMaintenance } from "../commands/doctor-maintenance.js";
 import { preserveDoctorOriginalState } from "../commands/doctor-original-capture.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import * as declarations from "../plugins/doctor-contract-preparation.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { retireIdleOpenClawStateReadWorkers } from "../state/openclaw-state-read-worker.js";
+import { trajectoryLogPath } from "../trajectory/runtime-log.js";
+import * as trajectoryRetention from "../trajectory/runtime-retention.js";
+import {
+  appendSqliteTrajectoryRuntimeEvents,
+  createTrajectoryEvent,
+} from "../trajectory/runtime-store.test-support.js";
+import { createTrajectoryRuntimeRecorder } from "../trajectory/runtime.js";
 import * as retention from "./doctor-capture-retention.js";
 import { findReusableDoctorCapture } from "./doctor-capture-reuse.js";
 import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
+import { resolveAggregateSqliteInspectionTimeoutMs } from "./sqlite-readonly-worker.js";
 import * as snapshots from "./sqlite-snapshot-source.js";
 import * as discoveryWorker from "./update-candidate-state.inspection.js";
 import { resolveUpdateCaptureRoot } from "./update-capture-paths.js";
 import { resolveManagedUpdateLeaseDatabasePath } from "./update-managed-service-handoff-lease.js";
 import * as backupReader from "./update-recovery-backup-reader.js";
+import { captureUpdateRecoveryBaseline } from "./update-recovery-baseline-capture.js";
 import { UPDATE_STATE_INSPECTION_PROGRESS_PREFIX } from "./update-state-inspection-protocol.js";
 import { captureRetainedNativeWorkerSource } from "./worker-native-lifecycle.js";
 
 const dirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
+    await closeOpenClawAgentDatabasesAsync();
     await closeOpenClawStateDatabaseAsync();
     const source = captureRetainedNativeWorkerSource({ runtimeGeneration: undefined });
     expect(await retireIdleOpenClawStateReadWorkers(source)).toBe(true);
@@ -156,6 +170,148 @@ it("reuses a sealed standalone baseline only while the complete source is unchan
   expect(full, "explicit full integrity verification does not reuse").toHaveLength(1);
   expect(full).not.toEqual(changed);
 });
+
+it("preserves file-backed trajectories and invalidates reuse for log and directory changes", async () => {
+  const f = await fixture();
+  const target = {
+    agentId: "main",
+    sessionId: "capture-trajectory",
+    sessionKey: "agent:main:capture-trajectory",
+    storePath: path.join(f.stateDir, "agents/main/sessions/sessions.json"),
+  };
+  await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
+  appendSqliteTrajectoryRuntimeEvents(target, [
+    createTrajectoryEvent({ sessionId: target.sessionId, type: "session.started" }),
+  ]);
+  const sweep = vi.spyOn(trajectoryRetention, "scheduleSqliteTrajectoryRuntimeRetention");
+  const recorder = await createTrajectoryRuntimeRecorder({
+    ...target,
+    sessionTarget: target,
+    env: { ...process.env, OPENCLAW_TRAJECTORY: "1" },
+    runId: "capture-run",
+  });
+  if (!recorder) {
+    throw new Error("Expected trajectory recorder");
+  }
+  recorder.recordEvent("context.compiled", { text: "before" });
+  await recorder.flush();
+  await sweep.mock.results.at(-1)?.value;
+  await closeOpenClawAgentDatabasesAsync();
+  await closeOpenClawStateDatabaseAsync();
+  const database = path.join(f.stateDir, "agents/main/agent/openclaw-agent.sqlite");
+  {
+    using db = new DatabaseSync(database, { readOnly: true });
+    expect(db.prepare("SELECT count(*) AS n FROM trajectory_runtime_events").get()?.n).toBe(0);
+  }
+  const log = trajectoryLogPath(database, target.sessionId);
+  const originalLog = await fs.readFile(log);
+  const originalDatabase = await fs.readFile(database);
+  const first = await f.capture();
+  const { ref, payloadPath } = await f.capturedFile(log);
+  await backupReader.withVerifiedUpdateRecoveryBackup(ref, async (manifest) => {
+    expect(manifest.protectedPaths).toContain(path.dirname(log));
+    expect(await fs.readFile(payloadPath)).toEqual(originalLog);
+  });
+  const capturedDatabase = await f.capturedFile(database, true);
+  {
+    using db = new DatabaseSync(capturedDatabase.payloadPath, { readOnly: true });
+    expect(db.prepare("SELECT count(*) AS n FROM trajectory_runtime_events").get()?.n).toBe(0);
+  }
+  expect(await fs.readFile(database), "capture leaves the source database unchanged").toEqual(
+    originalDatabase,
+  );
+  expect(await f.capture(), "unchanged trajectories reuse the sealed capture").toEqual(first);
+
+  const stat = await fs.stat(log);
+  const changedLog = Buffer.from(originalLog.toString().replace('"before"', '"after!"'));
+  expect(changedLog).not.toEqual(originalLog);
+  expect(changedLog.length).toBe(originalLog.length);
+  await fs.writeFile(log, changedLog);
+  await fs.utimes(log, stat.atime, stat.mtime);
+  expect(await fs.readFile(database), "only the trajectory log changed").toEqual(originalDatabase);
+  expect(await f.reuse(), "same-size trajectory change").toBeUndefined();
+  await fs.writeFile(log, originalLog);
+  expect(await f.reuse(), "restored exact log bytes").toBeDefined();
+
+  const directory = path.dirname(log);
+  const removed = path.join(f.root, "removed-trajectories");
+  await fs.rename(directory, removed);
+  expect(await f.reuse(), "removed trajectory directory").toBeUndefined();
+  const missing = await f.capture();
+  const missingRef = await f.reuse();
+  expect(missingRef).toBeDefined();
+  await backupReader.withVerifiedUpdateRecoveryBackup(missingRef!, async (manifest) => {
+    expect(manifest.entries).toContainEqual({
+      kind: "missing",
+      sourcePath: directory,
+      directory: true,
+      sqlite: false,
+    });
+  });
+  await fs.rename(removed, directory);
+  expect(await f.reuse(), "previously missing trajectory directory").toBeUndefined();
+  const fresh = await f.capture();
+  expect(fresh).not.toEqual(missing);
+  const retained = await f.capturedFile(log);
+  expect(await fs.readFile(retained.payloadPath)).toEqual(originalLog);
+});
+
+it("budgets original-state inspection for databases and retains protected payload bytes", async () => {
+  const f = await fixture();
+  const shared = path.join(f.stateDir, "state", "openclaw.sqlite");
+  const namedDatabase = path.join(f.plugin, "state.sqlite");
+  const headerOnlyDatabase = path.join(f.plugin, "store.bin");
+  await fs.mkdir(path.dirname(shared));
+  {
+    using db = new DatabaseSync(shared);
+    db.exec(
+      "PRAGMA user_version=17; CREATE TABLE sample (id INTEGER); INSERT INTO sample VALUES (42)",
+    );
+  }
+  await Promise.all([namedDatabase, headerOnlyDatabase].map((file) => fs.copyFile(shared, file)));
+  const payloads = new Map(
+    Array.from({ length: 24 }, (_, index) => [
+      path.join(f.plugin, `credential-${index}.json`),
+      JSON.stringify({ fixture: index }),
+    ]),
+  );
+  await Promise.all([...payloads].map(([file, bytes]) => fs.writeFile(file, bytes)));
+
+  const worker = vi.spyOn(discoveryWorker, "runUpdateStateInspectionWorker");
+  const { ref } = await captureUpdateRecoveryBaseline({
+    runId: "protected-payloads",
+    installRoot: f.root,
+    env: { ...process.env },
+    drivers: [],
+    assertCurrent() {},
+  });
+  const request = worker.mock.calls.find(([call]) => call.input.mode === "database-backup")?.[0];
+  assert(request);
+  expect(request.databases.map((file) => file.path).toSorted()).toEqual(
+    [shared, namedDatabase, headerOnlyDatabase].toSorted(),
+  );
+  expect(
+    resolveAggregateSqliteInspectionTimeoutMs("state schema inspection", request.databases),
+  ).toBe(903_000);
+
+  await backupReader.withVerifiedUpdateRecoveryBackup(ref, async (manifest) => {
+    const entries = new Map(manifest.entries.map((entry) => [entry.sourcePath, entry]));
+    const database = entries.get(headerOnlyDatabase);
+    assert(database?.kind === "file" && database.sqlite);
+    using snapshot = new DatabaseSync(path.join(ref.directory, database.archivePath), {
+      readOnly: true,
+    });
+    expect(snapshot.prepare("SELECT id FROM sample").all()).toEqual([{ id: 42 }]);
+    for (const [file, bytes] of payloads) {
+      expect(request.input.additionalFiles).not.toContain(file);
+      const entry = entries.get(file);
+      assert(entry?.kind === "file" && !entry.sqlite);
+      expect(await fs.readFile(path.join(ref.directory, entry.archivePath), "utf8")).toBe(bytes);
+      expect(entry.sha256).toBe(createHash("sha256").update(bytes).digest("hex"));
+    }
+  });
+  // Full baseline capture with real worker subprocesses; slow on loaded CI.
+}, 480_000);
 
 it("captures declared SQLite sidecar roots through their database image and reuses it", async () => {
   const f = await fixture();

@@ -43,6 +43,7 @@ export {
 
 export {
   type ContextHandoffRecord,
+  emitContextHandoff,
   selectNativeSwitchHistory,
   withContextHandoff,
 } from "../agents/harness/context-handoff.js";

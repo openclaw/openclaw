@@ -23,7 +23,6 @@ import { captureRequesterOrigin } from "./requester-origin.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import * as sessionsSendFollowup from "./tools/sessions-send-followup-custody.js";
-import type { createSessionsSendTool } from "./tools/sessions-send-tool.js";
 
 export function createSessionsSendTestCaller(sessionKey = "agent:re-portal:main") {
   const requesterOrigin = captureRequesterOrigin({
@@ -226,9 +225,6 @@ export type SessionsSendSteeringFixtures = {
 type SessionsSendActiveSteeringFixtures = SessionsSendSteeringFixtures & {
   mockAcceptedChildFollowup: () => void;
   runChildFollowup: <T>(run: () => Promise<T>) => Promise<T>;
-  createSessionsSendTool: (
-    options: Omit<NonNullable<Parameters<typeof createSessionsSendTool>[0]>, "callGateway">,
-  ) => AnyAgentTool;
 };
 
 export function registerSessionsSendActiveSteeringTests({

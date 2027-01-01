@@ -133,7 +133,9 @@ it("admits a recap when native discovery makes the retained utility catalog auth
       },
     ],
   });
-  installHarnesses({ id: "native-test", loadModelCatalog: async () => [] });
+  const listing = createDeferredCore<never[]>();
+  const loadModelCatalog = vi.fn(() => listing.promise);
+  installHarnesses({ id: "native-test", loadModelCatalog });
   mocks.runPreparedModelCatalogWorker.mockResolvedValue(snapshot([utility]));
   setRuntimeConfigSnapshot(config);
   setGatewayPluginMetadataSnapshot(metadata, { config });
@@ -157,8 +159,30 @@ it("admits a recap when native discovery makes the retained utility catalog auth
     const entry: SessionEntry = { sessionId: "catalog-recap", updatedAt: 1 };
     expect(service.beginCompletion(target, entry)).toBeUndefined();
 
+    await upsertSessionEntryCore({ agentId, sessionKey: target.key }, entry);
+    const cached: SessionEntry = {
+      ...entry,
+      activitySummary: {
+        version: 1,
+        sessionId: entry.sessionId,
+        text: "Saved recap",
+        updatedAt: 1,
+        generation: null,
+        maxSeq: 1,
+        leafEntryId: null,
+        coveredMessages: 1,
+        totalMessages: 1,
+        omittedContent: false,
+      },
+    };
+    const pending = { state: "updating", text: "Saved recap", updatedAt: 1 };
+    expect(await service.ensure(target, cached)).toEqual(pending);
+    expect(await service.ensure(target, cached)).toEqual(pending);
+    expect(catalog.authoritative).toBe(false);
+    listing.resolve([]);
+    await vi.waitFor(() => expect(catalog.authoritative).not.toBe(false));
+    expect(loadModelCatalog).toHaveBeenCalledOnce();
     expect(await owner.loadNativeModelCatalog!()).toBe(catalog);
-    expect(catalog.authoritative).not.toBe(false);
     expect(prepareSessionUtilityRoute(config, agentId, entry).ref).toBe("custom/vendor/small");
     const completion = service.beginCompletion(target, entry);
     expect(completion).toBeDefined();
@@ -167,6 +191,7 @@ it("admits a recap when native discovery makes the retained utility catalog auth
     setGatewayPluginMetadataSnapshot(createPluginMetadataSnapshotFixture(), { config });
     expect(service.beginCompletion(target, entry)).toBeUndefined();
   } finally {
+    listing.resolve([]);
     await service.dispose();
     await scheduler.stop();
     clearCurrentPluginMetadataSnapshot();

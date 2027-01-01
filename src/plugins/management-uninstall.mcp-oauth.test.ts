@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   operatorMcpOAuthIdentity,
   requesterMcpOAuthIdentity,
@@ -14,7 +14,7 @@ import {
 } from "../agents/mcp-oauth.test-support.js";
 import { registerManagedRuntimeConfigWriteOwner } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { resolvePluginInstallDir } from "./install-paths.js";
 import { writePersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
 import { loadInstalledPluginIndex } from "./installed-plugin-index.js";
@@ -24,7 +24,7 @@ import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.
 import { createColdPluginFixture } from "./test-helpers/cold-plugin-fixtures.js";
 import { mkdirSafeDir } from "./test-helpers/fs-fixtures.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = createTempDirTracker();
 const docsUrl = "https://docs.example.test/mcp";
 const signedIn = { tokens: { access_token: "fixture-access", token_type: "Bearer" } };
 
@@ -32,9 +32,10 @@ beforeEach(() => {
   clearPluginMetadataLifecycleCaches();
 });
 
-afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
+afterEach(async () => {
+  await closeStateDatabaseForTest();
   vi.unstubAllEnvs();
+  tempDirs.cleanup();
 });
 
 async function installMcpPlugin(params: { enabled: boolean; servers?: OpenClawConfig["mcp"] }) {

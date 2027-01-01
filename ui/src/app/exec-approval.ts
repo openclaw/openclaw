@@ -12,7 +12,6 @@ import type { ExecApprovalCommandSpan } from "../../../src/infra/exec-approvals-
 
 export type ExecApprovalRequestPayload = {
   command: string;
-  acceptsNote?: boolean;
   turnActor?: ApprovalTurnActor;
   warningText?: string | null;
   streamProposal?: StreamApprovalProposal;
@@ -69,7 +68,7 @@ export function canDecideApproval(approval: ExecApprovalRequest, canGrantApprova
 
 export type ExecApprovalPromptState = {
   client: {
-    request(method: string, params?: unknown): Promise<unknown>;
+    request(method: string, params?: unknown, options?: { timeoutMs: number }): Promise<unknown>;
   } | null;
   execApprovalQueue: ExecApprovalRequest[];
   execApprovalBusy: boolean;
@@ -78,9 +77,6 @@ export type ExecApprovalPromptState = {
   execApprovalExpiryTimers?: Map<string, ReturnType<typeof globalThis.setTimeout>>;
   execApprovalChanged?: () => void;
 };
-
-const APPROVAL_ALREADY_RESOLVED = "APPROVAL_ALREADY_RESOLVED";
-const APPROVAL_NOT_FOUND = "APPROVAL_NOT_FOUND";
 
 function parseCommandSpans(
   value: unknown,
@@ -212,7 +208,6 @@ function parseApprovalRequested(
           request: {
             ...source,
             command,
-            ...(request.acceptsNote === true ? { acceptsNote: true } : {}),
             warningText: readStringValue(request.warningText) ?? null,
             streamProposal: parseStreamProposal(request.streamProposal),
             cwd: readStringValue(request.cwd) ?? null,
@@ -295,20 +290,6 @@ export function parseApprovalRequestedEvent(
   return kind ? parseApprovalRequested(kind, payload) : null;
 }
 
-export async function resolveApprovalRequest(
-  client: NonNullable<ExecApprovalPromptState["client"]>,
-  approval: ExecApprovalRequest,
-  decision: ExecApprovalDecision,
-  note?: string,
-): Promise<void> {
-  await client.request("approval.resolve", {
-    id: approval.id,
-    kind: approval.kind,
-    decision,
-    ...(note ? { note } : {}),
-  });
-}
-
 export async function loadSystemAgentApprovalEvidence(
   client: NonNullable<ExecApprovalPromptState["client"]>,
   id: string,
@@ -336,22 +317,6 @@ export async function loadSystemAgentApprovalEvidence(
 function pruneExecApprovalQueue(queue: ExecApprovalRequest[]): ExecApprovalRequest[] {
   const now = Date.now();
   return queue.filter((entry) => entry.expiresAtMs > now);
-}
-
-export function isStaleApprovalResolutionError(err: unknown): boolean {
-  if (!(err instanceof Error)) {
-    return false;
-  }
-  const record = isRecord(err) ? err : null;
-  const reason = isRecord(record?.details)
-    ? normalizeOptionalString(record.details.reason)
-    : undefined;
-  return (
-    reason === APPROVAL_ALREADY_RESOLVED ||
-    reason === APPROVAL_NOT_FOUND ||
-    normalizeOptionalString(record?.gatewayCode) === APPROVAL_NOT_FOUND ||
-    /unknown or expired approval id/i.test(err.message)
-  );
 }
 
 function readRefreshedApprovals(

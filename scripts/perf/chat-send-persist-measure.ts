@@ -10,7 +10,7 @@ import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import type { SessionPendingInputAuthorityFacts } from "../../src/config/sessions/session-pending-input-authority.js";
 import type { SessionMutationAuthorization } from "../../src/gateway/server-methods/types.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -315,11 +315,7 @@ async function measure() {
     if (values.mode === "allocation") {
       inspector.connect();
       inspectorConnected = true;
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 32768,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startConnectedHeapSampling(inspector, 32768);
     }
     reservations.subscribe(recordReservation);
     const before = { load: loadavg(), memory: process.memoryUsage() };

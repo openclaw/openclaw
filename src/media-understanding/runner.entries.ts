@@ -75,7 +75,7 @@ import {
 import { isTranscriptArtifactText } from "./transcription-text.js";
 import type { AudioTranscriptionRequest } from "./types.js";
 
-function trimOutput(text: string, maxChars?: number): string {
+export function trimOutput(text: string, maxChars?: number): string {
   const trimmed = text.trim();
   if (!maxChars || trimmed.length <= maxChars) {
     return trimmed;
@@ -92,8 +92,12 @@ function resolveProviderQuery(
 ): ProviderQuery | undefined {
   const { providerId, config, entry } = params;
   const query: ProviderQuery = {};
-  const layers = [config?.providerOptions?.[providerId], entry.providerOptions?.[providerId]];
-  for (const options of layers) {
+  for (const layer of [config, entry]) {
+    const language = layer?.language?.trim();
+    if (providerId === "deepgram" && language && language !== "auto") {
+      delete query.language;
+    }
+    const options = layer?.providerOptions?.[providerId];
     if (!options) {
       continue;
     }
@@ -226,7 +230,7 @@ export async function runProviderEntry(params: {
   if (params.secretOwnerId) {
     assertSecretOwnerAvailable("capability", params.secretOwnerId);
   }
-  const { maxBytes, maxChars, timeoutMs, prompt, hasConfiguredPrompt } =
+  const { maxBytes, maxChars, timeoutMs, prompt, hasExplicitPrompt } =
     resolveEntryRunOptions(params);
 
   const sectionRequest = params.config?.request;
@@ -308,7 +312,7 @@ export async function runProviderEntry(params: {
       mime: optimizedMedia.mime,
       model: modelId,
       provider: requestProviderId,
-      prompt: params.request?.prompt ?? prompt,
+      prompt,
       timeoutMs,
       signal: params.execution?.signal,
       profile: entry.profile,
@@ -370,7 +374,7 @@ export async function runProviderEntry(params: {
     });
     assertMinAudioSize({ size: media.size, attachmentIndex: params.attachmentIndex });
     const audioLanguage = params.request?.language ?? entry.language ?? params.config?.language;
-    const audioPrompt = params.request?.prompt ?? (hasConfiguredPrompt ? prompt : undefined);
+    const audioPrompt = hasExplicitPrompt ? prompt : undefined;
     const { requestEntry, authEntry } = await resolveAudioModelBearerEntry(
       await resolveEntryRequest(),
       params.configuredModelIndex,
@@ -611,7 +615,7 @@ export async function runCliEntry(
       MediaDir: path.dirname(mediaPath),
       OutputDir: outputDir,
       OutputBase: outputBase,
-      Prompt: params.request?.prompt ?? prompt,
+      Prompt: prompt,
       ...(capability === "audio" && language ? { Language: language } : {}),
       MaxChars: maxChars,
     };

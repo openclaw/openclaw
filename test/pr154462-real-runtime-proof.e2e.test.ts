@@ -7,7 +7,7 @@ import {
   loadProviderScopedThinkingCatalog,
 } from "../src/agents/prepared-model-catalog.js";
 import { registerPreparedModelRuntimePublicationListener } from "../src/agents/prepared-model-runtime.publication-events.js";
-import { clearConfigCache, getRuntimeConfig } from "../src/config/config.js";
+import { getRuntimeConfig } from "../src/config/config.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../src/config/types.models.js";
 import {
   disconnectGatewayClient,
@@ -394,7 +394,6 @@ it(
         });
       }
       await fixture.close(undefined, undefined);
-      clearConfigCache();
     }
   },
 );

@@ -140,7 +140,25 @@ it("uses advertised deployment limits even for the static starter ID", async () 
             max_input_tokens: 16384,
             max_output_tokens: 4096,
           },
-          { id: "proxy-embed", mode: "embedding" },
+          { id: "proxy-embed", mode: "embedding", features: ["generate"] },
+          {
+            id: "mistralai/mistral-5-nano",
+            mode: "chat",
+            max_input_tokens: 8192,
+            max_output_tokens: 2048,
+          },
+          {
+            id: "mistralai/mistral-5-flash",
+            mode: "chat",
+            capabilities: { image_input: { supported: false }, thinking: { supported: false } },
+          },
+          {
+            id: "match",
+            mode: "video_generation",
+            supported_endpoints: ["/video/generate"],
+            parameterCount: 70_000_000_000,
+          },
+          { id: "match", mode: "chat", parameterCount: 4_000_000_000 },
         ],
       }),
     ),
@@ -160,6 +178,20 @@ it("uses advertised deployment limits even for the static starter ID", async () 
     parameterCount: 7_000_000_000,
   });
   expect(models.find(({ id }) => id === "proxy-embed")?.inference?.chat).toBe(false);
+  expect(models.find(({ id }) => id === "mistralai/mistral-5-nano")).toMatchObject({
+    contextWindow: 8192,
+    maxTokens: 2048,
+    input: ["text", "image"],
+    reasoning: true,
+    compat: { defaultThinkingLevel: "high" },
+  });
+  expect(models.find(({ id }) => id === "mistralai/mistral-5-flash")).toMatchObject({
+    input: ["text"],
+    reasoning: false,
+  });
+  expect(models.filter(({ id }) => id === "match")).toMatchObject([
+    { parameterCount: 4_000_000_000 },
+  ]);
 });
 
 it.each([

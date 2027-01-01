@@ -1,23 +1,9 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { UpdateCheckLifecycle } from "./update-check-lifecycle.js";
 import {
   closeUpdateFixtureDatabases,
   resetUpdateFixtureModules,
 } from "./update-fixture.test-support.js";
-
-let { createTestGatewayScheduler } = await import("../test-utils/gateway-scheduler-clock.js");
-let { createGatewayUpdateLifecycle } = await import("./update-check-lifecycle.js");
-let autoRun = await import("./update-startup-auto-run.js");
-let { runGatewayUpdateCheck } = await import("./update-startup.js");
-let { getUpdateAvailable, getUpdateSchedule } = await import("./update-status-state.js");
-
-async function importUpdateFixtureModules() {
-  ({ createTestGatewayScheduler } = await import("../test-utils/gateway-scheduler-clock.js"));
-  ({ createGatewayUpdateLifecycle } = await import("./update-check-lifecycle.js"));
-  autoRun = await import("./update-startup-auto-run.js");
-  ({ runGatewayUpdateCheck } = await import("./update-startup.js"));
-  ({ getUpdateAvailable, getUpdateSchedule } = await import("./update-status-state.js"));
-}
 
 const mocks = vi.hoisted(() => ({
   telemetry: vi.fn(async () => null),
@@ -32,14 +18,6 @@ vi.mock("../state/config-machine-state-async.js", () => ({
 }));
 
 let lifecycle: UpdateCheckLifecycle;
-beforeEach(async () => {
-  await resetUpdateFixtureModules();
-  await importUpdateFixtureModules();
-  vi.clearAllMocks();
-  vi.spyOn(autoRun, "runAutoUpdateCommand").mockImplementation(mocks.runAutoUpdate);
-  vi.stubEnv("OPENCLAW_NO_AUTO_UPDATE", "");
-  lifecycle = createGatewayUpdateLifecycle(createTestGatewayScheduler());
-});
 afterEach(async () => {
   await lifecycle.stop();
   await lifecycle.scheduler.stop();
@@ -51,6 +29,17 @@ afterEach(async () => {
 it.each(["stable", "dev"] as const)(
   "keeps immutable preparation outside automatic activation on %s",
   async (channel) => {
+    await resetUpdateFixtureModules();
+    const { createTestGatewayScheduler } = await import("../test-utils/gateway-scheduler-clock.js");
+    const { createGatewayUpdateLifecycle } = await import("./update-check-lifecycle.js");
+    const autoRun = await import("./update-startup-auto-run.js");
+    const { runGatewayUpdateCheck } = await import("./update-startup.js");
+    const { getUpdateAvailable, getUpdateSchedule } = await import("./update-status-state.js");
+    vi.clearAllMocks();
+    vi.spyOn(autoRun, "runAutoUpdateCommand").mockImplementation(mocks.runAutoUpdate);
+    vi.stubEnv("OPENCLAW_NO_AUTO_UPDATE", "");
+    lifecycle = createGatewayUpdateLifecycle(createTestGatewayScheduler());
+
     const immutable = {
       root: "/opt/openclaw",
       currentSha: "a".repeat(40),

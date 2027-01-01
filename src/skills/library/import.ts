@@ -9,6 +9,7 @@ import {
   type SkillsLibraryUploadResult,
   type SkillsLibraryImportParams,
 } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
+import { resolvePackedRootDir, resolveWrapperBesideMacOSMetadata } from "../../infra/archive.js";
 import { withExtractedArchiveRoot } from "../../infra/install-flow.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import type { OpenClawStateDatabaseOptions } from "../../state/openclaw-state-db.js";
@@ -117,7 +118,17 @@ export async function uploadSkillLibrary(
         archivePath,
         tempDirPrefix: "openclaw-library-extract-",
         timeoutMs: 120_000,
-        rootMarkers: ["SKILL.md"],
+        resolveRootDir: async (extractDir) => {
+          try {
+            return await resolvePackedRootDir(extractDir, { rootMarkers: ["SKILL.md"] });
+          } catch (err) {
+            const wrapper = await resolveWrapperBesideMacOSMetadata(extractDir);
+            if (wrapper) {
+              return wrapper;
+            }
+            throw err;
+          }
+        },
         limits: {
           maxArchiveBytes: SKILL_LIBRARY_MAX_BUNDLE_BYTES,
           maxExtractedBytes: SKILL_LIBRARY_MAX_BUNDLE_BYTES,

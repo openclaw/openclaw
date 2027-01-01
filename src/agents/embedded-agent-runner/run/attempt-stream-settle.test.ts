@@ -7,6 +7,7 @@ import { withPluginRuntimeGenerationScope } from "../../../plugins/runtime/gener
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { runOpenClawAgentWorkerWrite } from "../../../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -45,7 +46,6 @@ function createSettleFixture({
   ...overrides
 }: SettleOverrides = {}): SettleInput {
   const sessionId = "sess-settle-1";
-  const runAbortDeadlineAtMs = Date.now() + 600_000;
   return {
     attempt: {
       runId: "run-settle-1",
@@ -78,8 +78,6 @@ function createSettleFixture({
       timedOutDuringCompaction: false,
     }),
     markTimedOutDuringCompaction: vi.fn(),
-    getRunAbortDeadlineAtMs: () => runAbortDeadlineAtMs,
-    onRunAbortDeadlineChanged: () => () => {},
     runAbortSignal: new AbortController().signal,
     isProbeSession: true,
     abortable: async <T>(promise: Promise<T>) => await promise,
@@ -225,20 +223,16 @@ describe("settleEmbeddedAttemptStream liveness", () => {
                 .spyOn(sessionManager, "appendCustomEntryAsync")
                 .mockRejectedValue(new Error("synthetic storage failure"))
             : undefined;
-        const entered = createDeferredCore();
-        const release = createDeferredCore();
+        const gate = createEnteredGate();
         let heldWriter: Promise<void> | undefined;
         let settlement: ReturnType<typeof settleEmbeddedAttemptStream> | undefined;
         try {
           if (scenario === "aborted during admission") {
             heldWriter = runOpenClawAgentWorkerWrite(
               { agentId: target.agentId, path: target.storePath },
-              async () => {
-                entered.resolve();
-                await release.promise;
-              },
+              gate.wait,
             );
-            await entered.promise;
+            await gate.entered;
           }
           let settled = false;
           settlement = settleEmbeddedAttemptStream(input).then((result) => {
@@ -249,7 +243,7 @@ describe("settleEmbeddedAttemptStream liveness", () => {
             await setImmediate();
             expect(settled).toBe(false);
             controller.abort(new Error("synthetic cancellation"));
-            release.resolve();
+            gate.release();
             await heldWriter;
           }
           const result = await settlement;
@@ -279,7 +273,7 @@ describe("settleEmbeddedAttemptStream liveness", () => {
             expect(warn).not.toHaveBeenCalled();
           }
         } finally {
-          release.resolve();
+          gate.release();
           await Promise.allSettled([heldWriter, settlement]);
           await prepared.transcriptLifecycle.dispose();
           append?.mockRestore();

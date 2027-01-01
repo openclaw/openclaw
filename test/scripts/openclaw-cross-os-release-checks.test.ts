@@ -86,11 +86,7 @@ import * as candidateProcess from "../../scripts/lib/cross-os-release-checks/pro
 import { formatError } from "../../scripts/lib/cross-os-release-checks/shared.ts";
 import { resolveRuntimeWorkerUrl } from "../../src/infra/runtime-worker-url.js";
 import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { startProcessWatchdogFixture } from "../helpers/process-watchdog.js";
 import { withinTest } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -113,13 +109,7 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanupDirs) => {
     cleanupDirs();
   });
 });
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
 function isProcessAlive(pid: number): boolean {
   try {
@@ -132,7 +122,7 @@ function isProcessAlive(pid: number): boolean {
 
 function fixtureReadyBeforeSettlement(pidPath: string, operation: PromiseLike<unknown>) {
   return observeFixtureReadiness(
-    receipts,
+    getReceipts(),
     pidPath,
     operation,
     () => existsSync(pidPath) && Number(readFileSync(pidPath, "utf8")) > 1,
@@ -1332,7 +1322,7 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         const parentScript = [
           "import { spawn } from 'node:child_process';",
           "import fs from 'node:fs';",
-          fixtureReceiptClientSource(receipts.endpoint),
+          fixtureReceiptClientSource(getReceipts().endpoint),
           `const child = spawn(process.execPath, ['-e', ${JSON.stringify(childScript)}], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });`,
           "child.once('message', () => {",
           "process.stdout.write('discarded stdout ' + 'x'.repeat(600) + 'stdout sentinel 😀\\n', () => {",
@@ -1406,7 +1396,7 @@ describe("scripts/openclaw-cross-os-release-checks", () => {
         const parentScript = [
           "import { spawn } from 'node:child_process';",
           "import fs from 'node:fs';",
-          fixtureReceiptClientSource(receipts.endpoint),
+          fixtureReceiptClientSource(getReceipts().endpoint),
           `const child = spawn(process.execPath, ['-e', ${JSON.stringify(childScript)}], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });`,
           "child.once('message', () => {",
           "process.stdout.write('signal cleanup log sentinel\\n', () => {",

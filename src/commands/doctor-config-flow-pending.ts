@@ -165,7 +165,7 @@ function doctorConfigFlowPendingInputs(
     {
       id: "legacy-config",
       check: async () => {
-        const { hasDoctorConfigRecoveryWork, hasPendingLegacyDoctorConfigFile } =
+        const { findDoctorConfigRecoveryBackupPath, hasPendingLegacyDoctorConfigFile } =
           await import("./doctor-config-preflight-legacy-config.js");
         if (await hasPendingLegacyDoctorConfigFile(env)) {
           return "work";
@@ -186,7 +186,7 @@ function doctorConfigFlowPendingInputs(
           ) {
             return "work";
           }
-          return decided(await hasDoctorConfigRecoveryWork(snapshot));
+          return decided(Boolean(await findDoctorConfigRecoveryBackupPath(snapshot)));
         });
       },
     },
@@ -334,6 +334,14 @@ function doctorConfigFlowPendingInputs(
             }),
           ),
         );
+      },
+    },
+    {
+      id: "legacy-state-steps.worker-placement-execution-mode",
+      check: async () => {
+        const { hasWorkerPlacementExecutionModeWork } =
+          await import("./doctor-worker-placement-execution-mode.js");
+        return decideLive([], async () => decided(await hasWorkerPlacementExecutionModeWork(env)));
       },
     },
     {

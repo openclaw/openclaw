@@ -11,10 +11,15 @@ declare const WORKER_DEPLOY_BUILD: boolean;
 
 const cgroupMount = "/sys/fs/cgroup";
 
-type ExecCgroupPolicy = { directory: string; sessions: boolean };
+type ExecCgroupPolicy = {
+  directory: string;
+  controllers: readonly string[];
+  sessionControllers: readonly string[];
+};
+type ExecDelegation = { root: string; controllers: readonly string[] };
 let service: {
   resolved?: boolean;
-  root?: string;
+  delegation?: ExecDelegation;
   relative?: string;
   policy?: ExecCgroupPolicy | null;
   budget?: { bytes: number; applied: Promise<void> };
@@ -57,8 +62,19 @@ export function prepareAgentExecCgroupScope(directory: string, scopeKey?: string
   );
 }
 
-function prepareAgentExecCgroupDirectory(leaf: string): string {
+function readSessionControllers(directory: string): string[] {
+  const delegated = fs.readFileSync(path.join(directory, "cgroup.subtree_control"), "utf8").trim();
+  return delegated ? delegated.split(/\s+/u) : [];
+}
+
+function prepareAgentExecCgroupDirectory(
+  leaf: string,
+  controllers = service.policy?.sessionControllers ?? resolveGatewayServiceCgroup()?.controllers,
+): string {
   fs.mkdirSync(leaf, { recursive: true });
+  if (controllers?.includes("io") === false) {
+    return leaf;
+  }
   const aggregateLimits = fs.readFileSync(path.join(path.dirname(leaf), "io.max"), "utf8").trim();
   for (const line of aggregateLimits.split("\n")) {
     const [device, ...fields] = line.split(/\s+/u);
@@ -82,7 +98,8 @@ function joinAgentExecCgroup(directory: string): void {
     if (!hasErrnoCode(error, "ENOENT") || !path.basename(directory).startsWith("session-")) {
       throw error;
     }
-    prepareAgentExecCgroupDirectory(directory);
+    // A broker process may have no gateway policy cache. Read the parent's live delegation.
+    prepareAgentExecCgroupDirectory(directory, readSessionControllers(path.dirname(directory)));
     fs.writeFileSync(path.join(directory, "cgroup.procs"), "0");
   }
 }
@@ -90,7 +107,7 @@ function joinAgentExecCgroup(directory: string): void {
 let execCgroupCleanup = Promise.resolve();
 const sessionLeaf = /^session-[a-f0-9]{32}$/u;
 const sessionWatchers = new Map<string, fs.FSWatcher>();
-const watcherEvents = new Set<string>();
+let watcherEvents = new Map<string, fs.FSWatcher>();
 let watcherBatch: NodeJS.Immediate | undefined;
 let sweepAfter = "";
 let cleanupLifetime:
@@ -132,32 +149,82 @@ function watchSessionCgroup(directory: string): void {
     return;
   }
   const watcher = fs.watch(path.join(directory, "cgroup.events"), { persistent: false }, () => {
-    watcherEvents.add(directory);
+    if (sessionWatchers.get(directory) !== watcher) {
+      return;
+    }
+    watcherEvents.set(directory, watcher);
     watcherBatch ??= setImmediate(() => {
       watcherBatch = undefined;
-      const directories = [...watcherEvents];
-      watcherEvents.clear();
-      void enqueueCgroupCleanup(directories, "watcher");
+      const batch = watcherEvents;
+      watcherEvents = new Map();
+      if (batch.size > 0) {
+        void enqueueCgroupCleanup({ source: "watcher", watchers: batch });
+      }
     });
   });
   sessionWatchers.set(directory, watcher);
   watcher.on("error", (error) => {
-    unwatchSessionCgroup(directory);
+    if (sessionWatchers.get(directory) === watcher) {
+      unwatchSessionCgroup(directory);
+    }
     if (!hasErrnoCode(error, "ENOENT")) {
       process.emitWarning(`Agent exec cgroup watcher failed: ${String(error)}`);
     }
   });
 }
 
-function enqueueCgroupCleanup(
-  directories: string[],
-  source: "completion" | "watcher" | "sweep",
-): Promise<void> {
+type CgroupCleanupBatch =
+  | { source: "completion" | "sweep"; directories: string[] }
+  | { source: "watcher"; watchers: ReadonlyMap<string, fs.FSWatcher> };
+
+const pendingCleanups = new Map<string, Set<CgroupCleanupBatch>>();
+
+function takePendingCleanup(directory: string, batch: CgroupCleanupBatch): boolean {
+  const pending = pendingCleanups.get(directory);
+  if (!pending?.delete(batch)) {
+    return false;
+  }
+  if (pending.size === 0) {
+    pendingCleanups.delete(directory);
+  }
+  return true;
+}
+
+function enqueueCgroupCleanup(batch: CgroupCleanupBatch): Promise<void> {
+  if (batch.source !== "watcher") {
+    for (const directory of batch.directories) {
+      const pending = pendingCleanups.get(directory) ?? new Set<CgroupCleanupBatch>();
+      pending.add(batch);
+      pendingCleanups.set(directory, pending);
+    }
+  }
   execCgroupCleanup = execCgroupCleanup.then(async () => {
+    const { source } = batch;
+    const directories =
+      source === "watcher"
+        ? batch.watchers.keys()
+        : batch.directories.filter((directory) => takePendingCleanup(directory, batch));
+    const isCurrent = (directory: string) =>
+      source !== "watcher" || batch.watchers.get(directory) === sessionWatchers.get(directory);
+    let attempted = false;
     const counts = { reclaimed: 0, removed: 0, skippedPopulated: 0, errors: 0 };
     const buffer = Buffer.allocUnsafe(4096);
     const read = async (directory: string, file: string) =>
       (await readSmallKernelFile(path.join(directory, file), buffer)).toString("utf8");
+    const readSessionMemory = async (directory: string) => {
+      if (resolveAgentExecCgroupPolicy()?.sessionControllers.includes("memory") === false) {
+        return undefined;
+      }
+      try {
+        return (await read(directory, "memory.current")).trim();
+      } catch (error) {
+        // A stopped refresh can leave CPU-only sessions under a memory-enabled service.
+        if (!hasErrnoCode(error, "ENOENT")) {
+          throw error;
+        }
+        return undefined;
+      }
+    };
     const isIdle = async (directory: string) =>
       /^populated 0$/mu.test(await read(directory, "cgroup.events")) &&
       !(await read(directory, "cgroup.procs")).trim();
@@ -165,6 +232,12 @@ function enqueueCgroupCleanup(
       if (cleanupLifetime?.signal.aborted) {
         break;
       }
+      // An earlier cleanup can retire the watcher while this event waits. A new
+      // command may already be preparing a different leaf at the same path.
+      if (!isCurrent(directory)) {
+        continue;
+      }
+      attempted = true;
       try {
         try {
           watchSessionCgroup(directory);
@@ -174,12 +247,30 @@ function enqueueCgroupCleanup(
             process.emitWarning(`Agent exec cgroup watcher unavailable: ${String(error)}`);
           }
         }
-        let idle = await isIdle(directory);
+        let idle = false;
         const deadline = performance.now() + 250;
         let reclaimed = false;
-        while (idle && performance.now() < deadline && !cleanupLifetime?.signal.aborted) {
-          const current = (await read(directory, "memory.current")).trim();
-          if (cleanupLifetime?.signal.aborted || Number(current) <= 1024 ** 2) {
+        let backoffPending = false;
+        while (!cleanupLifetime?.signal.aborted) {
+          const current =
+            performance.now() < deadline ? await readSessionMemory(directory) : undefined;
+          if (cleanupLifetime?.signal.aborted) {
+            break;
+          }
+          const needsReclaim = current !== undefined && Number(current) > 1024 ** 2;
+          if (backoffPending && needsReclaim && performance.now() < deadline) {
+            backoffPending = false;
+            await sleep(50);
+            continue;
+          }
+          idle = await isIdle(directory);
+          if (
+            !idle ||
+            !needsReclaim ||
+            !isCurrent(directory) ||
+            cleanupLifetime?.signal.aborted ||
+            performance.now() >= deadline
+          ) {
             break;
           }
           try {
@@ -198,11 +289,7 @@ function enqueueCgroupCleanup(
               throw error;
             }
           }
-          await sleep(50);
-          if (cleanupLifetime?.signal.aborted) {
-            break;
-          }
-          idle = await isIdle(directory);
+          backoffPending = true;
         }
         if (reclaimed) {
           counts.reclaimed++;
@@ -210,11 +297,15 @@ function enqueueCgroupCleanup(
         if (cleanupLifetime?.signal.aborted) {
           break;
         }
+        if (!isCurrent(directory)) {
+          continue;
+        }
         if (!idle) {
           counts.skippedPopulated++;
           continue;
         }
         await fs.promises.rmdir(directory);
+        pendingCleanups.delete(directory);
         counts.removed++;
         unwatchSessionCgroup(directory);
       } catch (error) {
@@ -229,6 +320,9 @@ function enqueueCgroupCleanup(
         }
       }
     }
+    if (source === "watcher" && !attempted) {
+      return;
+    }
     cleanupLifetime?.log.info(
       `agent exec cgroup cleanup: source=${source} reclaimed=${counts.reclaimed} removed=${counts.removed} skippedPopulated=${counts.skippedPopulated} errors=${counts.errors} watching=${sessionWatchers.size}`,
     );
@@ -240,7 +334,7 @@ export function reclaimAgentExecCgroup(directory: string | undefined): Promise<v
   if (process.platform !== "linux" || !directory || !sessionLeaf.test(path.basename(directory))) {
     return Promise.resolve();
   }
-  return enqueueCgroupCleanup([directory], "completion");
+  return enqueueCgroupCleanup({ source: "completion", directories: [directory] });
 }
 
 export async function sweepAgentExecCgroups(): Promise<void> {
@@ -248,7 +342,7 @@ export async function sweepAgentExecCgroups(): Promise<void> {
     return;
   }
   try {
-    const root = resolveGatewayServiceCgroupDirectory();
+    const root = resolveGatewayServiceCgroup()?.root;
     if (!service.relative?.endsWith(".service/gateway")) {
       return;
     }
@@ -265,10 +359,10 @@ export async function sweepAgentExecCgroups(): Promise<void> {
     );
     const selected = names.slice(start, start + 256);
     sweepAfter = start + selected.length < names.length ? selected.at(-1)! : "";
-    await enqueueCgroupCleanup(
-      selected.map((name) => path.join(aggregate, name)),
-      "sweep",
-    );
+    await enqueueCgroupCleanup({
+      source: "sweep",
+      directories: selected.map((name) => path.join(aggregate, name)),
+    });
   } catch (error) {
     if (!hasErrnoCode(error, "ENOENT")) {
       process.emitWarning(`Agent exec cgroup sweep failed: ${String(error)}`);
@@ -285,7 +379,7 @@ export async function releaseAgentExecCgroupScope(scopeKey?: string): Promise<vo
     return;
   }
   try {
-    const root = resolveGatewayServiceCgroupDirectory();
+    const root = resolveGatewayServiceCgroup()?.root;
     if (root) {
       await reclaimAgentExecCgroup(sessionExecCgroup(path.join(root, "agent-exec"), scope));
     }
@@ -296,9 +390,18 @@ export async function releaseAgentExecCgroupScope(scopeKey?: string): Promise<vo
   }
 }
 
+// Rootless Podman uses this as the signal to require a systemd user scope.
+// Partial delegation only changes the placement of ordinary exec commands.
 export function resolveGatewayServiceCgroupDirectory(): string | undefined {
+  const delegation = resolveGatewayServiceCgroup();
+  return delegation?.controllers.length === EXEC_CGROUP_CONTROLLERS.length
+    ? delegation.root
+    : undefined;
+}
+
+export function resolveGatewayServiceCgroup(): ExecDelegation | undefined {
   if (service.resolved) {
-    return service.root;
+    return service.delegation;
   }
   service.resolved = true;
   const relative = (service.relative = /^0::(.+)$/mu.exec(
@@ -319,15 +422,18 @@ export function resolveGatewayServiceCgroupDirectory(): string | undefined {
   const available = new Set(
     fs.readFileSync(path.join(root, "cgroup.controllers"), "utf8").trim().split(/\s+/u),
   );
-  if (!EXEC_CGROUP_CONTROLLERS.every((controller) => available.has(controller))) {
-    throw new Error("the service has not delegated cpu, io, and memory controllers");
+  if (!available.has("cpu")) {
+    throw new Error("the service has not delegated the cpu controller");
   }
   if (fs.readFileSync(path.join(root, "cgroup.procs"), "utf8").trim()) {
     throw new Error(
       "the service root still contains processes; move its launcher into the gateway leaf",
     );
   }
-  return (service.root = root);
+  return (service.delegation = {
+    root,
+    controllers: EXEC_CGROUP_CONTROLLERS.filter((controller) => available.has(controller)),
+  });
 }
 
 export async function applyAgentExecMemoryBudget(): Promise<void> {
@@ -335,12 +441,15 @@ export async function applyAgentExecMemoryBudget(): Promise<void> {
     return;
   }
   try {
-    const root = resolveGatewayServiceCgroupDirectory();
-    if (!root || service.relative !== `${root.slice(cgroupMount.length)}/gateway`) {
+    const delegation = resolveGatewayServiceCgroup();
+    if (
+      !delegation?.controllers.includes("memory") ||
+      service.relative !== `${delegation.root.slice(cgroupMount.length)}/gateway`
+    ) {
       return;
     }
     const policy = resolveAgentExecCgroupPolicy();
-    if (!policy) {
+    if (!policy?.controllers.includes("memory")) {
       return;
     }
     const budget = getHostExecMemoryBudget();
@@ -348,16 +457,16 @@ export async function applyAgentExecMemoryBudget(): Promise<void> {
       return;
     }
     const state = service;
-    if (state.budget?.bytes !== budget.memoryBytes) {
+    if (state.budget?.bytes !== budget.throttleBytes) {
       const applied = fs.promises
-        .writeFile(path.join(policy.directory, "memory.high"), String(budget.memoryBytes), {
+        .writeFile(path.join(policy.directory, "memory.high"), String(budget.throttleBytes), {
           flag: fs.constants.O_WRONLY | fs.constants.O_NONBLOCK,
         })
         .catch((error: unknown) => {
           state.budget = undefined;
           throw error;
         });
-      state.budget = { bytes: budget.memoryBytes, applied };
+      state.budget = { bytes: budget.throttleBytes, applied };
     }
     await state.budget.applied;
   } catch (error) {
@@ -367,42 +476,45 @@ export async function applyAgentExecMemoryBudget(): Promise<void> {
   }
 }
 
-function resolveAgentExecCgroupPolicy(): ExecCgroupPolicy | null {
-  if (service.policy !== undefined) {
-    return service.policy;
-  }
-  service.policy = null;
+function readAgentExecCgroupPolicy(): ExecCgroupPolicy | null {
   try {
-    const root = resolveGatewayServiceCgroupDirectory();
-    if (!root) {
+    const delegation = resolveGatewayServiceCgroup();
+    if (!delegation) {
       return null;
     }
+    const { root, controllers } = delegation;
     const enabled = new Set(
       fs.readFileSync(path.join(root, "cgroup.subtree_control"), "utf8").trim().split(/\s+/u),
     );
     const directory = path.join(root, "agent-exec");
     fs.accessSync(directory, fs.constants.W_OK | fs.constants.X_OK);
     fs.accessSync(path.join(directory, "cgroup.procs"), fs.constants.W_OK);
-    const ioPolicy = fs.readFileSync(path.join(directory, "io.max"), "utf8").trim();
+    // Startup publishes cpu.weight=10 last; io.max stays empty without a state block device.
     const cpuWeight = fs.readFileSync(path.join(directory, "cpu.weight"), "utf8").trim();
-    if (
-      EXEC_CGROUP_CONTROLLERS.every((controller) => enabled.has(controller)) &&
-      ioPolicy &&
-      cpuWeight === "10"
-    ) {
-      const delegated = new Set(
-        fs
-          .readFileSync(path.join(directory, "cgroup.subtree_control"), "utf8")
-          .trim()
-          .split(/\s+/u),
-      );
-      service.policy = {
+    // A retained hierarchy may predate newly delegated optional controllers.
+    const active = controllers.filter((controller) => enabled.has(controller));
+    if (active.includes("cpu") && cpuWeight === "10") {
+      // A nonempty subtree control requires a child even if only some controllers reach it.
+      return {
         directory,
-        sessions: EXEC_CGROUP_CONTROLLERS.every((controller) => delegated.has(controller)),
+        controllers: active,
+        sessionControllers: readSessionControllers(directory),
       };
     }
   } catch {}
+  return null;
+}
+
+function resolveAgentExecCgroupPolicy(): ExecCgroupPolicy | null {
+  if (service.policy === undefined) {
+    service.policy = readAgentExecCgroupPolicy();
+  }
   return service.policy;
+}
+
+export function hasAgentExecCgroupPolicy(): boolean {
+  // Startup can still prepare a new hierarchy. Do not cache failed discovery before that write.
+  return readAgentExecCgroupPolicy() !== null;
 }
 
 export function getAgentExecCgroup(scopeKey?: string): string | undefined {
@@ -413,8 +525,8 @@ export function getAgentExecCgroup(scopeKey?: string): string | undefined {
   if (!policy) {
     return undefined;
   }
-  const { directory, sessions } = policy;
-  if (!sessions) {
+  const { directory, sessionControllers } = policy;
+  if (!sessionControllers.length) {
     return directory;
   }
   try {

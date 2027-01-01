@@ -21,6 +21,34 @@ function isPendingSteerFor(
   );
 }
 
+export function precedesSessionProjectionEntry(
+  incoming: SessionProjectionEntry,
+  entry: SessionProjectionEntry,
+  runs?: Readonly<Record<string, SessionProjectionRun>>,
+) {
+  const runId = incoming.identity?.runId;
+  if (!runId) {
+    return false;
+  }
+  const run = runs?.[runId];
+  if (incoming.identity?.role === "assistant") {
+    return !incoming.identity.isImported && isPendingSteerFor(entry, runId, run);
+  }
+  if (incoming.identity?.role !== "user") {
+    return false;
+  }
+  const target =
+    !incoming.pending && !incoming.identity.isImported && entry.pending
+      ? readRecord(readRecord(incoming.message)?.["__openclaw"])?.steerTargetRunId
+      : undefined;
+  return (
+    (entry.identity?.role === "assistant" &&
+      (entry.identity.runId === runId || entry.message === run?.message)) ||
+    isPendingSteerFor(entry, runId, run) ||
+    (typeof target === "string" && isPendingSteerFor(entry, target, runs?.[target]))
+  );
+}
+
 export function insertSessionProjectionEntry(
   entries: readonly SessionProjectionEntry[],
   incoming: SessionProjectionEntry,
@@ -43,7 +71,7 @@ export function insertSessionProjectionEntry(
       const previous = entries[nextIndex - 1];
       if (
         previous?.identity?.sequence !== null ||
-        !isPendingSteerFor(previous, runId, runs?.[runId])
+        !precedesSessionProjectionEntry(incoming, previous, runs)
       ) {
         break;
       }
@@ -51,16 +79,8 @@ export function insertSessionProjectionEntry(
     }
   }
   if (runId && incoming.identity?.role === "user") {
-    const run = runs?.[runId];
-    const target =
-      !incoming.pending && !incoming.identity.isImported
-        ? readRecord(readRecord(incoming.message)?.["__openclaw"])?.steerTargetRunId
-        : undefined;
     const belongsToRun = (entry: SessionProjectionEntry) =>
-      (entry.identity?.role === "assistant" &&
-        (entry.identity.runId === runId || entry.message === run?.message)) ||
-      isPendingSteerFor(entry, runId, run) ||
-      (typeof target === "string" && isPendingSteerFor(entry, target, runs?.[target]));
+      precedesSessionProjectionEntry(incoming, entry, runs);
     if (sequence !== undefined && sequence !== null) {
       const before: SessionProjectionEntry[] = [];
       const dependents: SessionProjectionEntry[] = [];

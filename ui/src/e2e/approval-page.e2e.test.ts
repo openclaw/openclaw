@@ -325,9 +325,7 @@ suite.define(() => {
 
       await Promise.all([
         mobile.page.getByRole("heading", { name: "Approved here", exact: true }).waitFor(),
-        desktop.page
-          .getByRole("heading", { name: "Decision already recorded", exact: true })
-          .waitFor(),
+        desktop.page.getByRole("heading", { name: "Approved", exact: true }).waitFor(),
       ]);
       await Promise.all(surfaces.map(({ page }) => expectNoDecisionButtons(page)));
       const terminalFocus = await mobile.page.evaluate(() => {
@@ -368,6 +366,29 @@ suite.define(() => {
     } finally {
       await closeRecordedSurface(mobile, "approval-page-mobile.webm");
     }
+  });
+
+  it("keeps the watcher name visible in the phone heading and warning", async () => {
+    const name = "warehouse_inventory_weekly_summary_distribution_center_west";
+    const surface = await createSurface({
+      pending: {
+        ...pendingApproval(""),
+        presentation: {
+          kind: "exec",
+          commandText: "Inventory report updates",
+          warningText: `Create persistent stream "${name}"?`,
+          streamProposal: { jobId: "inventory", operation: "add", name },
+          allowedDecisions: ["allow-once", "deny"],
+        },
+      },
+    });
+    await visitApproval(surface);
+    const { page } = surface;
+    await page.getByRole("heading", { name: `Watcher approval: ${name}` }).waitFor();
+    await page.getByRole("note").filter({ hasText: name }).waitFor();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const card = page.locator(".approval-page__card");
+    expect(await card.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
   });
 
   it("renders plugin identity as chips with severity in the status badge", async () => {

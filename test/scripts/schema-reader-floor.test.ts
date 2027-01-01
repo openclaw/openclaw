@@ -368,6 +368,8 @@ it("reads the base catalog from the base SQL, not the head's generated catalogs"
 it("fails any classifier edit", () => {
   const [message] = evaluate("agent", {}, ["src/infra/sqlite-schema-contract.ts"]);
   expect(message).toContain("cannot be decided cheaply");
+  expect(message).toContain("not about a raised floor");
+  expect(message).toContain("/allow-schema-floor-change");
 });
 
 it.each(["strict", "fresh"] as const)(
@@ -415,6 +417,7 @@ it("retains the stored PostgreSQL floor when the newest step declares a lower fl
 function simulate(policy?: { strict: number; fresh: number }): string[] {
   const root = fileURLToPath(new URL("../..", import.meta.url));
   const check = pathToFileURL(path.join(root, "scripts/check-schema-reader-floor.mts")).href;
+  const stateDatabase = pathToFileURL(path.join(root, "src/state/openclaw-state-db.ts")).href;
   const result = childProcess.spawnSync(
     process.execPath,
     [
@@ -427,6 +430,10 @@ function simulate(policy?: { strict: number; fresh: number }): string[] {
        const policy = ${JSON.stringify(policy ?? null)};
        const base = policy ? { ...agent, agentReaderFloors: policy } : agent;
        const { messages } = await check.simulateAgentReaderFloors(base, agent.version);
+       const { isOpenClawStateDatabaseOpen } = await import(${JSON.stringify(stateDatabase)});
+       if (isOpenClawStateDatabaseOpen()) {
+         throw new Error("The simulation removed its directory while its state database was open");
+       }
        console.log("FLOOR_RESULT=" + JSON.stringify(messages));`,
     ],
     { cwd: root, encoding: "utf8", timeout: 120_000, maxBuffer: 4 * 1024 * 1024 },

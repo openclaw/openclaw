@@ -62,10 +62,12 @@ import {
   resolveSessionListBoundary,
 } from "../session-sharing-read.js";
 import { createSessionListEntryFilter } from "../session-sharing.js";
+import { resolveConfiguredAgentIdOrRespondError } from "./agent-id-shared.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { loadUsageStatusStaleWhileRevalidate } from "./models-auth-status-usage-cache.js";
 import { respondError } from "./response.js";
 import type { GatewayRequestHandlers } from "./types.js";
+import { accountUsageHandler } from "./usage-account.js";
 import { formatDateLabel, resolveDayBucket } from "./usage-date-range.js";
 import {
   createUsageOverviewReporter,
@@ -109,7 +111,26 @@ let latencyReads: {
 } = { revision: "", reads: new Map() };
 
 export const usageHandlers: GatewayRequestHandlers = {
-  "usage.status": async ({ respond, context, client }) => {
+  "usage.account": accountUsageHandler,
+  "usage.status": async ({ respond, context, client, params }) => {
+    const config = context.getRuntimeConfig();
+    let agentId: string | undefined;
+    if (params.agentId !== undefined) {
+      if (typeof params.agentId !== "string") {
+        respondError(respond, ErrorCodes.INVALID_REQUEST, "Expected an agent ID.");
+        return;
+      }
+      const selected = resolveConfiguredAgentIdOrRespondError(
+        params.agentId,
+        config,
+        respond,
+        client,
+      );
+      if (!selected) {
+        return;
+      }
+      agentId = selected;
+    }
     const coldRead = hasGatewayClientCap(
       client?.connect?.caps,
       GATEWAY_CLIENT_CAPS.USAGE_REFRESHING,
@@ -117,7 +138,8 @@ export const usageHandlers: GatewayRequestHandlers = {
       ? ("refresh-marker" as const)
       : undefined;
     const summary = await loadUsageStatusStaleWhileRevalidate({
-      config: context.getRuntimeConfig(),
+      config,
+      agentId,
       coldRead,
     });
     respond(true, summary, undefined);

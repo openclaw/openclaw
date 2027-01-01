@@ -65,7 +65,7 @@ type DeletionHost = {
 
 export type SessionDeletionOperationsHost = Pick<
   DeletionHost,
-  "connection" | "patchNow" | "reconcileMutation" | "reconcilePreviousConnection"
+  "connection" | "snapshot" | "patchNow" | "reconcileMutation" | "reconcilePreviousConnection"
 > & {
   owns: (deletion: Deletion) => boolean;
   rollback: (deletion: Deletion) => void;
@@ -76,7 +76,8 @@ export type SessionDeletionOperationsHost = Pick<
 export function createSessionDeletions(host: DeletionHost) {
   let retainedOwner: { scope: SessionListScope } = { scope: {} };
   const deletions = new Map<string, DeletionOwner>();
-  let deletionCount = 0;
+  /** Every live record; deletionState() reads only these and their owners. */
+  const live = new Set<Deletion>();
   let rowIdentityScope: readonly unknown[] | undefined;
   let rowIdentities = new WeakMap<
     GatewaySessionRow,
@@ -190,7 +191,7 @@ export function createSessionDeletions(host: DeletionHost) {
       owner.revision = host.requestRevision();
     }
     owner.records.add(deletion);
-    deletionCount += 1;
+    live.add(deletion);
     return deletion;
   };
   const rollback = (deletion: Deletion) => {
@@ -200,7 +201,7 @@ export function createSessionDeletions(host: DeletionHost) {
     deletion.phase = "rollback";
     host.redecorateLists();
     deletion.owner.records.delete(deletion);
-    deletionCount -= 1;
+    live.delete(deletion);
     if (deletion.owner.active === deletion) {
       deletion.owner.active = undefined;
     }
@@ -223,6 +224,7 @@ export function createSessionDeletions(host: DeletionHost) {
   };
   const operationsHost: SessionDeletionOperationsHost = {
     connection: host.connection,
+    snapshot: host.snapshot,
     patchNow: host.patchNow,
     reconcileMutation: host.reconcileMutation,
     reconcilePreviousConnection: host.reconcilePreviousConnection,
@@ -333,7 +335,7 @@ export function createSessionDeletions(host: DeletionHost) {
     acceptsGeneration: (key: string, sessionId?: string, agentId?: string | null) =>
       acceptsGeneration(deletions.get(identity(key, agentId)), sessionId),
     deletionState: (key: string, agentId?: string | null, sessionId?: string) =>
-      deletionCount === 0
+      live.size === 0
         ? undefined
         : stateOf(find(deletions.get(identity(key, agentId)), sessionId), sessionId),
     deleteMany: removeMany,
@@ -471,7 +473,7 @@ export function createSessionDeletions(host: DeletionHost) {
               rollback(record);
             }
             if (owner.records.delete(record)) {
-              deletionCount -= 1;
+              live.delete(record);
             }
           }
         }
@@ -483,9 +485,15 @@ export function createSessionDeletions(host: DeletionHost) {
         }
       }
     },
+    /** Every fact deletionState() reads, by value. */
+    facts: () =>
+      [...live].map(
+        (record) =>
+          `deletion\0${record.target.key}\0${record.target.agentId ?? ""}\0${record.phase}\0${record.sessionId ?? ""}\0${record.owner.active === record}\0${record.owner.sessionId ?? ""}`,
+      ),
     clear: () => {
       deletions.clear();
-      deletionCount = 0;
+      live.clear();
       rowIdentities = new WeakMap();
       rowIdentityScope = undefined;
     },

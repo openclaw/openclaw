@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ContextEngineRuntimeContext } from "../../context-engine/types.js";
 import type { QueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.codec.js";
-import { captureQueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.js";
+import { captureOrdinaryOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
@@ -24,7 +24,7 @@ export function captureContextEngineTurnOperatorSource(
     readCompactionAccountingRecorder(runtimeContext)?.operatorAuthority ??
     readRunOperatorAuthority(admission);
   return authority?.participationCeiling
-    ? captureQueuedOperatorRecoverySource(authority)
+    ? captureOrdinaryOperatorRecoverySource(authority)
     : undefined;
 }
 

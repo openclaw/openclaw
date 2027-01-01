@@ -27,7 +27,6 @@ function createMessageData(authorId: string, channelId = "ch-1") {
 
 describe("createDiscordMessageHandler bot-self filter", () => {
   it("skips bot-own messages before the debounce queue", async () => {
-    preflightDiscordMessageMock.mockReset();
     processDiscordMessageMock.mockReset();
 
     const handler = createDiscordMessageHandler(createDiscordHandlerParams());

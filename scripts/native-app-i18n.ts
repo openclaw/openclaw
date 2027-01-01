@@ -7,14 +7,18 @@ import { isRecord } from "../packages/normalization-core/src/record-coerce.js";
 import { sliceUtf16Safe } from "../packages/normalization-core/src/utf16-slice.ts";
 import { decodeXml } from "../src/shared/xml.ts";
 import {
+  collectToolActivitySources,
   collectToolDisplaySources,
   findClosingDelimiter,
   lineNumber,
   selectDeterministicTranslation,
 } from "./android-app-i18n.ts";
+import { usesAppleTranslation } from "./apple-app-i18n.ts";
 import type { translateNativeEntries } from "./control-ui-i18n.ts";
 import { compareAscii as compareCodePoints } from "./lib/canonical-json.mjs";
 import {
+  expandNativeTranslations,
+  groupNativeTranslations,
   type NativeI18nInventoryEntry,
   type NativeI18nSite,
   type NativeI18nSurface,
@@ -52,7 +56,7 @@ type NativeTranslationArtifactV1 = {
 type NativeTranslationArtifact = {
   locale: string;
   translations: Record<string, string>;
-  version: 2;
+  version: 2 | 3;
 };
 export type NativeI18nQualityFinding = {
   code:
@@ -68,6 +72,7 @@ export type NativeI18nQualityFinding = {
   words?: string[];
 };
 type NativeLocaleSyncOptions = {
+  outputVersion?: NativeTranslationArtifact["version"];
   force?: boolean;
   refreshIds?: string[];
   translate?: typeof translateNativeEntries;
@@ -87,6 +92,8 @@ const OUTPUT_PATH = path.join(ROOT, "apps", ".i18n", "native-source.json");
 const TRANSLATIONS_DIR = path.join(ROOT, "apps", ".i18n", "native");
 const TOOL_DISPLAY_SOURCE =
   "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json";
+const TOOL_OPERATIONS_SOURCE =
+  "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-operations.json";
 const SOURCE_ROOTS: Record<NativeI18nSurface, string[]> = {
   android: [
     path.join(ROOT, "apps", "android", "app", "src", "main"),
@@ -1025,6 +1032,7 @@ export async function collectNativeI18nEntries(): Promise<NativeI18nEntry[]> {
         files.map((filePath) => ({ filePath, surface })),
       ),
       { filePath: path.join(ROOT, TOOL_DISPLAY_SOURCE), surface: "android" as const },
+      { filePath: path.join(ROOT, TOOL_OPERATIONS_SOURCE), surface: "android" as const },
     ],
     async ({ filePath, surface }) => ({
       repoPath: path.relative(ROOT, filePath).split(path.sep).join("/"),
@@ -1064,8 +1072,12 @@ export function collectNativeI18nEntriesFromSources(
     }
   }
   const entries = sources.flatMap(({ repoPath, source, surface }) =>
-    repoPath === TOOL_DISPLAY_SOURCE
-      ? [...collectToolDisplaySources(JSON.parse(source))].map((text) => ({
+    repoPath === TOOL_DISPLAY_SOURCE || repoPath === TOOL_OPERATIONS_SOURCE
+      ? [
+          ...(repoPath === TOOL_DISPLAY_SOURCE
+            ? collectToolDisplaySources
+            : collectToolActivitySources)(JSON.parse(source)),
+        ].map((text) => ({
           source: text,
           surface,
           path: repoPath,
@@ -1206,9 +1218,13 @@ function collectNativeI18nQualityFindings(
   );
 }
 
+function usesNativeTranslation(entry: NativeI18nEntry): boolean {
+  return entry.surface === "android" || usesAppleTranslation(entry);
+}
+
 export function validateNativeLocaleArtifact(
   locale: string,
-  inventory: readonly NativeI18nEntry[],
+  sourceInventory: readonly NativeI18nEntry[],
   artifactValue: unknown,
   reportObsolete?: (message: string) => void,
 ): NativeI18nQualityFinding[] {
@@ -1218,8 +1234,8 @@ export function validateNativeLocaleArtifact(
     throw new Error(`invalid native locale artifact ${locale}: expected an object`);
   }
   const artifact = artifactValue;
-  if (artifact.version !== 2) {
-    errors.push(`version must be 2, got ${JSON.stringify(artifact.version)}`);
+  if (artifact.version !== 2 && artifact.version !== 3) {
+    errors.push(`version must be 2 or 3, got ${JSON.stringify(artifact.version)}`);
   }
   if (artifact.locale !== locale) {
     errors.push(`locale must be ${JSON.stringify(locale)}, got ${JSON.stringify(artifact.locale)}`);
@@ -1228,7 +1244,10 @@ export function validateNativeLocaleArtifact(
     errors.push("translations must be a plain object");
   }
 
-  const translations = isRecord(artifact.translations) ? artifact.translations : {};
+  const translations = isRecord(artifact.translations)
+    ? expandNativeTranslations(locale, artifact.version, artifact.translations)
+    : {};
+  const inventory = sourceInventory.filter(usesNativeTranslation);
   const inventoryById = new Map(inventory.map((entry) => [entry.id, entry]));
   for (const id of Object.keys(translations)) {
     if (!inventoryById.has(id)) {
@@ -1314,13 +1333,18 @@ function normalizeNativeRefreshIds(ids: readonly string[], force = false): strin
 
 export async function syncNativeLocale(
   locale: string,
-  entries: NativeI18nEntry[],
+  sourceInventory: readonly NativeI18nEntry[],
   options: NativeLocaleSyncOptions = {},
 ) {
+  const entries = sourceInventory.filter(usesNativeTranslation);
+  const version = options.outputVersion ?? 3;
   const refreshIds = new Set(normalizeNativeRefreshIds(options.refreshIds ?? [], options.force));
   const inventoryIds = new Set(entries.map((entry) => entry.id));
   for (const id of refreshIds) {
     if (!inventoryIds.has(id)) {
+      if (sourceInventory.some((entry) => entry.id === id)) {
+        throw new Error(`native refresh ID is unused by app resources: ${id}`);
+      }
       throw new Error(`unknown native refresh ID: ${id}`);
     }
   }
@@ -1333,9 +1357,13 @@ export async function syncNativeLocale(
   } catch {}
   const migratingV1 = previous?.version === 1;
   const reusableById = new Map<string, string>();
-  if (previous?.version === 2 && isRecord(previous.translations)) {
+  const previousTranslations =
+    (previous?.version === 2 || previous?.version === 3) && isRecord(previous.translations)
+      ? expandNativeTranslations(locale, previous.version, previous.translations)
+      : undefined;
+  if (previousTranslations) {
     for (const entry of entries) {
-      const translated = previous.translations[entry.id];
+      const translated = previousTranslations[entry.id];
       if (typeof translated === "string" && translated.trim()) {
         reusableById.set(entry.id, translated);
       }
@@ -1368,6 +1396,17 @@ export async function syncNativeLocale(
       sourcePath: entry.sites[0]?.path ?? "apps/.i18n/native-source.json",
       sourceContext: entry.sourceContext,
     }));
+  if (
+    version === 2 &&
+    (previous?.locale !== locale ||
+      !previousTranslations ||
+      pending.length > 0 ||
+      Object.keys(previousTranslations).length !== reusableById.size)
+  ) {
+    throw new Error(
+      `cannot restore ${locale} to v2 without changing stored translations; resolve the inventory or refresh request under v3 first`,
+    );
+  }
   const translatePending = !migratingV1 || options.force || refreshIds.size > 0;
   const translated =
     pending.length && translatePending
@@ -1389,9 +1428,9 @@ export async function syncNativeLocale(
       .toSorted(([left], [right]) => compareCodePoints(left, right)),
   );
   const artifact: NativeTranslationArtifact = {
-    version: 2,
+    version,
     locale,
-    translations,
+    translations: version === 3 ? groupNativeTranslations(translations) : translations,
   };
   validateNativeLocaleArtifact(locale, entries, artifact);
   const rendered = `${JSON.stringify(artifact, null, 2)}\n`;
@@ -1508,6 +1547,7 @@ async function main() {
   });
   if (parsed.locale) {
     await syncNativeLocale(parsed.locale, entries, {
+      outputVersion: 3,
       force: parsed.force,
       refreshIds: parsed.refreshIds,
     });

@@ -167,7 +167,7 @@ describe("sessions_send directed policy at the tool boundary", () => {
     for (const { key, agentId, sessionId, ...entry } of sessions) {
       await replaceSessionEntry(
         { agentId, sessionKey: key },
-        { sessionId, updatedAt: 1, ...entry },
+        { sessionId, updatedAt: Date.now(), ...entry },
       );
       await appendTranscriptMessage(
         { agentId, sessionKey: key, sessionId },
@@ -190,7 +190,7 @@ describe("sessions_send directed policy at the tool boundary", () => {
         runtimeSessionName: "synthetic-acp-child",
         mode: "oneshot",
         state: "idle",
-        lastActivityAt: 1,
+        lastActivityAt: Date.now(),
       }),
     });
   });
@@ -521,7 +521,7 @@ describe("sessions_send directed policy at the tool boundary", () => {
     const target = { agentId: "worker", sessionKey: nativeChildKey };
     const entry = {
       sessionId: "native-child-session",
-      updatedAt: 1,
+      updatedAt: Date.now(),
       spawnedBy: requesterKey,
     };
     await replaceSessionEntry(target, { ...entry, status: "interrupted" });

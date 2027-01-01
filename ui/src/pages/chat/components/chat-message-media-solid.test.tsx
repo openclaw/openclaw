@@ -9,7 +9,7 @@ import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { stubManualIntersectionObserver } from "./chat-media-observer.test-support.ts";
 import { loadAssistantAttachmentAvailability } from "./chat-message-attachment-availability.ts";
-import { AssistantAttachments } from "./chat-message-attachments-solid.tsx";
+import { AssistantAttachments, MessageAttachment } from "./chat-message-attachments-solid.tsx";
 import { MessageImages } from "./chat-message-images-solid.tsx";
 import { stubObjectUrls } from "./chat-message-media.test-helpers.ts";
 import type { AttachmentItem, ImageBlock, ImageRenderOptions } from "./chat-message-media.ts";
@@ -307,6 +307,50 @@ it("cancels an offscreen poster request and releases a parked poster without rep
   await waitForSolid(() => expect(view.container.querySelector("img")).not.toBeNull());
   view.unmount();
   expect(revokeObjectURL).toHaveBeenCalledTimes(2);
+});
+
+it("keeps a local frame during the saved video check and releases it on denial", async () => {
+  const check = createDeferred<Response>();
+  const fetcher = fetchResponses([check.promise]);
+  const intersections: ((visible: boolean) => void)[] = [];
+  stubManualIntersectionObserver((_target, notify) => intersections.push(notify));
+  const revoke = stubObjectUrls(vi.fn(() => "blob:frame"));
+  vi.mocked(requestVideoPoster).mockResolvedValueOnce(new Blob(["frame"]));
+  const [source, setSource] = createSignal("blob:recording");
+  const label = "Screen Recording 2025-06-17 at 14.28.51.mov";
+  const view = mountSolid(() => (
+    <MessageAttachment
+      item={{
+        type: "attachment",
+        attachment: { kind: "video", url: source(), label, mimeType: "video/quicktime" },
+      }}
+      options={{
+        sessionKey: "agent:main:video",
+        messageSendId: "send",
+        localSubmission: !source().startsWith("media:"),
+      }}
+      presentation="preview"
+      onOpenSidebar={() => {}}
+      gallery
+    />
+  ));
+  intersections[0]!(true);
+  await waitForSolid(() => expect(view.container.querySelector("img")).not.toBeNull());
+  const frame = view.getByRole("img");
+  frame.dispatchEvent(new Event("load"));
+  setSource("data:video/quicktime;base64,YQ==");
+  flush();
+  expect(view.getByRole("img")).toBe(frame);
+  setSource(`media://inbound/${crypto.randomUUID()}.mov`);
+  await waitForSolid(() => expect(fetcher).toHaveBeenCalledOnce());
+  expect(view.getByRole("img")).toBe(frame);
+  expect(view.getByRole("button")).toHaveProperty("disabled", true);
+  expect(view.queryByRole("link")).toBeNull();
+  check.resolve(Response.json({ available: false, retryable: false, reason: "File unavailable" }));
+  await waitForSolid(() => expect(view.container.textContent).toContain("File unavailable"));
+  expect(view.container.textContent).toContain(label);
+  expect(frame.isConnected).toBe(false);
+  expect(revoke).toHaveBeenCalledWith("blob:frame");
 });
 
 it("keeps the focused Play target and original download when the poster fails", async () => {

@@ -12,8 +12,8 @@ if (!directory) {
   throw new Error("QA performance profiler requires an isolated output directory");
 }
 const args = new Set(process.argv.slice(1));
-const selected =
-  (args.has("gateway") && args.has("run")) || (args.has("agent") && args.has("--local"));
+const gateway = args.has("gateway") && args.has("run");
+const selected = gateway || (args.has("agent") && args.has("--local"));
 if (selected) {
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   const session = new inspector.Session();
@@ -53,9 +53,11 @@ if (selected) {
     })();
     return pending;
   }
-  process.once("beforeExit", () => {
-    void finish();
-  });
+  if (!gateway) {
+    process.once("beforeExit", () => {
+      void finish();
+    });
+  }
   process.on("SIGUSR1", () => {
     void finish();
   });

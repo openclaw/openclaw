@@ -17,7 +17,7 @@ export type ProfileSource = readonly [
         pluginOnly?: true;
       }
     | {
-        provider: string;
+        provider: string | readonly string[];
         canonicalModelId: string | readonly string[];
         defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
         fallback: "defaultThinkingLevel";
@@ -32,8 +32,16 @@ export type ProfileSource = readonly [
       }
     | {
         provider: string;
+        classId: string;
+        fallback: "defaultMaxOutputTokens";
+        pluginOnly: true;
+      }
+    | {
+        provider: string;
         task: "speech-synthesis";
         voice?: false;
+        wireModelId?: string;
+        prompt?: true;
         classId?: string;
         speed?: readonly [number, number];
         language?: true;

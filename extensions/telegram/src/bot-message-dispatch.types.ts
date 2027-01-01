@@ -106,6 +106,7 @@ export type TelegramQueuedAnswerBlockRotation = {
 type TelegramBufferedFinalSettlement = {
   visibleReplySent: boolean;
   onPlatformSendDispatch?: () => Promise<void>;
+  onPlatformSendRejected?: () => Promise<void>;
   assertPlatformSendAuthorized?: () => void;
   bindPendingFinalDelivery?: <T extends ReplyPayload>(payload: T) => T;
   resolve: (result: LivePreviewDeliveryResult) => void;
@@ -160,6 +161,8 @@ export type TelegramReplyStateSlice = {
   reasoningStepState: TelegramReasoningStepState;
   bufferedFinalSettlement: TelegramBufferedFinalSettlement | undefined;
   sentBlockMediaUrls: Set<string>;
+  failedMediaUrls: Set<string>;
+  sentBlockMediaCopies: Map<string, string[]>;
   splitReasoningOnNextStream: boolean;
 };
 
@@ -171,7 +174,9 @@ export type TelegramDispatchTurn = TelegramDispatchTurnConfig &
     onRestartResumeSaved: (signal?: AbortSignal) => Promise<void>;
     finalDispatchClaimed: boolean;
     finalDeliveryError?: unknown;
+    finalReplyLost?: boolean;
     agentRunFailed?: boolean;
+    deferredToActiveRun?: "steer" | "followup";
     sendPolicyDenied?: boolean;
     noVisibleReplyFallbackEligible: boolean;
     suppressSilentReplyFallback: boolean;

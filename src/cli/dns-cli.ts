@@ -20,6 +20,7 @@ import {
 import { defaultRuntime } from "../runtime.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp } from "./help-format.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
 type RunOpts = { allowFailure?: boolean; inherit?: boolean; timeoutMs?: number };
 
@@ -107,6 +108,7 @@ export function registerDnsCli(program: Command) {
     .command("dns")
     .description("DNS helpers for wide-area discovery (Tailscale + CoreDNS)")
     .addHelpText("after", () => formatDocsHelp("/cli/dns"));
+  applyParentDefaultHelpAction(dns.helpCommand(true));
 
   dns
     .command("setup")
@@ -172,7 +174,7 @@ export function registerDnsCli(program: Command) {
       defaultRuntime.log(theme.heading("Tailscale admin (DNS → Nameservers):"));
       defaultRuntime.log(
         theme.muted(
-          terminalText`- Add nameserver: ${tailnetIPv4 ?? "<this machine's tailnet IPv4>"}`,
+          terminalText`- Add nameserver: ${tailnetIPv4 ?? tailnetIPv6 ?? "<this machine's tailnet IP>"}`,
         ),
       );
       defaultRuntime.log(

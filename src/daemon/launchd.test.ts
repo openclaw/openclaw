@@ -15,6 +15,7 @@ import { loadGlobalRuntimeDotEnvFilesCore } from "../infra/dotenv-global-core.js
 import { withUserPathBaseDirectory } from "../infra/home-dir.js";
 import type { PortListener } from "../infra/ports-types.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
+import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { writeLauncher } from "../update/launcher.js";
 import {
   ENV,
@@ -45,6 +46,7 @@ import {
   stageLaunchAgent,
 } from "./launchd-install.js";
 import {
+  capturePassThroughOutput,
   captureOutput,
   createDefaultLaunchdEnv,
   createLaunchdEnvWithGatewayPort,
@@ -61,6 +63,8 @@ import {
 import * as launchdRuntime from "./launchd-runtime.js";
 import {
   captureLaunchAgentInstallFiles,
+  resolveLaunchAgentEnvFilePath,
+  resolveLaunchAgentEnvWrapperPath,
   resolveLaunchAgentPlistPath,
 } from "./launchd-service-files.js";
 import { launchdTestState as state } from "./launchd-state.test-support.js";
@@ -74,6 +78,7 @@ import {
   uninstallLaunchAgent,
 } from "./launchd.js";
 import { buildServiceEnvironment } from "./service-env.js";
+import { ServiceOwnershipRefusalError } from "./service-inspection-error.js";
 import { publishServiceFile } from "./service-stage.js";
 import { standaloneManifestFixture } from "./standalone-manifest.test-support.js";
 
@@ -172,7 +177,8 @@ function createSystemOwnershipError(status: "loaded" | "unverifiable" = "loaded"
     unverifiable: { operation: "launchctl", detail: "permission denied" },
     loaded: {},
   };
-  return Object.assign(new Error(`system ownership blocked: ${status}`), {
+  const message = `system ownership blocked: ${status}`;
+  return Object.assign(new ServiceOwnershipRefusalError("launchd-system-owned", message), {
     code: "SYSTEM_LAUNCH_DAEMON_OWNERSHIP",
     ownership: { status, serviceTarget: "system/ai.openclaw.gateway", ...details[status] },
   });
@@ -770,7 +776,9 @@ describe("launchd uninstall", () => {
           port: 18789,
         }),
       });
+      const replacement = "export CUSTOM='keep'\n";
       if (kind === "program override") {
+        state.files.set(ENV_FILE, replacement);
         const args = ["ignored-argv-zero", ENV_FILE, "/usr/bin/node", entry, "gateway"];
         const plist = setRemovalLaunchAgent(ENV, "ai.openclaw.gateway", args).replace(
           "<key>ProgramArguments</key>",
@@ -795,6 +803,9 @@ describe("launchd uninstall", () => {
         await uninstallLaunchAgent(control());
         expect(state.serviceLoaded).toBe(false);
         expect(state.files.has(PLIST)).toBe(false);
+        expect(state.files.has(WRAPPER)).toBe(false);
+        const expectedEnv = kind === "program override" ? replacement : undefined;
+        expect(state.files.get(ENV_FILE)).toBe(expectedEnv);
         expect(fsSync.existsSync(custom)).toBe(true);
       }
     },
@@ -859,6 +870,21 @@ describe("launchd uninstall", () => {
       "launchctl bootout failed: launchctl bootout permission denied",
     );
     expect(state.files.has(PLIST)).toBe(true);
+  });
+
+  it.each([
+    ["gateway", { OPENCLAW_PROFILE: "work" }, "gateway-work.log"],
+    ["node", { OPENCLAW_LOG_PREFIX: "node" }, "node.log"],
+  ] as const)("says where the %s service log stays", async (kind, extra, fileName) => {
+    let output = "";
+    const stdout = capturePassThroughOutput((text) => (output += text));
+    state.serviceLoaded = false;
+    state.files.clear();
+
+    await uninstallLaunchAgent({ env: { ...ENV, ...extra }, stdout }, kind);
+
+    expect(output).toContain("Service log is not removed");
+    expect(output).toContain(`/Users/test/Library/Logs/openclaw/${fileName}`);
   });
 
   it.each(["stopped symlink", "concurrently removed"])(
@@ -1853,4 +1879,183 @@ describe("retained LaunchAgent policy", () => {
       expect(commandsAfterUncertainCleanup).toEqual([]);
     },
   );
+});
+
+describe("mac profile, whose label the OpenClaw app uses for Launch at Login", () => {
+  beforeEach(() => mockProcessPlatform("darwin"));
+  afterEach(() => vi.restoreAllMocks());
+
+  const LABEL = "ai.openclaw.mac";
+  const MAC_ENV = { ...ENV, OPENCLAW_PROFILE: "mac" };
+  const MAC_PLIST = resolveLaunchAgentPlistPath(MAC_ENV);
+  const MAC_ENV_FILE = resolveLaunchAgentEnvFilePath(MAC_ENV, LABEL);
+  const MAC_WRAPPER = resolveLaunchAgentEnvWrapperPath(MAC_ENV, LABEL);
+  const WRAPPED = [LAUNCH_AGENT_ENV_WRAPPER_SHELL, MAC_WRAPPER, MAC_ENV_FILE];
+  const SERVICE_ENV = {
+    OPENCLAW_SERVICE_MARKER: "openclaw",
+    OPENCLAW_SERVICE_KIND: "gateway",
+    OPENCLAW_PROFILE: "mac",
+  };
+  const APP = "/Applications/OpenClaw.app/Contents/MacOS/OpenClaw";
+  const MOVED_APP = "/Users/test/My Apps/Claw & Co.app/Contents/MacOS/OpenClaw";
+  const APP_ENV = { PATH: "/usr/bin:/bin" };
+  const setMacPlist = (args: string[], environment?: Record<string, string>) =>
+    setLaunchAgentPlist(MAC_ENV, LABEL, args, environment);
+  const installMac = (env = MAC_ENV) =>
+    installNativeLaunchAgent(defaultLaunchAgentFixture(env, { environment: SERVICE_ENV }));
+  const setLoadedJob = (args: string[], environment: Record<string, string>) => {
+    state.serviceLoaded = true;
+    state.serviceRunning = true;
+    state.printOutput = [
+      "state = running",
+      "pid = 4242",
+      "runs = 1",
+      `program = ${args[0]}`,
+      "arguments = {",
+      ...args.map((arg) => `\t${arg}`),
+      "}",
+      "environment = {",
+      ...Object.entries(environment).map(([key, value]) => `\t${key} => ${value}`),
+      "}",
+    ].join("\n");
+  };
+  const setNotLoaded = () => {
+    state.serviceLoaded = false;
+    state.serviceRunning = false;
+  };
+  const mutations = () =>
+    state.launchctlCalls.filter(([name]) => name !== "print" && name !== "print-disabled");
+  const expectRecreated = async () =>
+    expect(await readLaunchAgentProgramArguments(MAC_ENV)).toMatchObject({
+      programArguments: defaultProgramArguments,
+    });
+
+  it.each<{ name: string; file?: string[]; job?: string[]; env?: object; envFile?: string }>([
+    { name: "file on disk, not loaded", file: [APP] },
+    { name: "file on disk, loaded", file: [APP], job: [APP] },
+    { name: "job still loaded after the app removed its file", job: [APP] },
+    { name: "loaded job from an earlier Gateway start, file gone", job: [...WRAPPED, APP] },
+    { name: "job loaded next to an old Gateway environment file", job: [APP], envFile: "" },
+    {
+      name: "file of a moved and renamed app with its own state folder",
+      file: [MOVED_APP],
+      env: { OPENCLAW_STATE_DIR: "/Users/test/s" },
+    },
+    {
+      name: "file that an earlier Gateway start rewrote",
+      file: [...WRAPPED, APP],
+      envFile: "export OPENCLAW_SERVICE_MARKER='openclaw'\n",
+    },
+  ])("leaves the app's login item alone: $name", async ({ file, job, env, envFile }) => {
+    setNotLoaded();
+    if (file) {
+      setMacPlist(file, { ...APP_ENV, ...env });
+    }
+    if (job) {
+      setLoadedJob(job, { ...APP_ENV, "my.setting": "value" });
+    }
+    if (envFile !== undefined) {
+      state.files.set(MAC_ENV_FILE, envFile);
+    }
+    const files = new Map(state.files);
+    const args = launchAgentControlFixture(MAC_ENV);
+    await expect(installMac()).rejects.toThrow("Launch at Login");
+    await expect(startLaunchAgent(args)).rejects.toThrow("Launch at Login");
+    await expect(restartLaunchAgent(args)).rejects.toThrow("Launch at Login");
+    await expect(stopLaunchAgent({ ...args, disable: true })).rejects.toThrow("Launch at Login");
+    await expect(stopLaunchAgent(args)).rejects.toThrow("Launch at Login");
+    await expect(repairLaunchAgentBootstrap({ env: MAC_ENV })).resolves.toMatchObject({
+      ok: false,
+      status: "system-launchdaemon-conflict",
+      detail: expect.stringContaining("Launch at Login"),
+    });
+    expect(state.files).toEqual(files);
+    expect(mutations()).toEqual([]);
+    expect(cleanStaleGatewayProcessesSync).not.toHaveBeenCalled();
+  });
+
+  it.each(["linux", "win32"] as const)("does not look for the app on %s", async (platform) => {
+    mockProcessPlatform(platform);
+    setLoadedJob([APP], APP_ENV);
+    const env = { ...MAC_ENV, OPENCLAW_LAUNCHD_LABEL: "not a label" };
+    await expect(launchdRuntime.assertNotMacAppLoginItem(MAC_ENV)).resolves.toBeUndefined();
+    await expect(launchdRuntime.assertNotMacAppLoginItem(env)).resolves.toBeUndefined();
+    expect(state.launchctlCalls).toEqual([]);
+  });
+
+  it("stops a running Gateway whose file the app replaced, but keeps the login item", async () => {
+    setMacPlist([APP], APP_ENV);
+    setLoadedJob([...WRAPPED, ...PREVIOUS_ARGS], {});
+    const files = new Map(state.files);
+    const args = launchAgentControlFixture(MAC_ENV);
+    await expect(stopLaunchAgent({ ...args, disable: true })).rejects.toThrow("Launch at Login");
+    expect(mutations()).toEqual([]);
+    await stopLaunchAgent(args);
+    expect(mutations()).toEqual([["bootout", `${DOMAIN}/${LABEL}`]]);
+    expect(state.files).toEqual(files);
+  });
+
+  it("keeps the app running when launchd first fails to describe its job", async () => {
+    setMacPlist([APP], APP_ENV);
+    setLoadedJob([APP], APP_ENV);
+    state.printError = "launchctl timed out";
+    state.printFailuresRemaining = 1;
+    await expect(stopLaunchAgent(launchAgentControlFixture(MAC_ENV))).rejects.toThrow(
+      "Launch at Login",
+    );
+    expect(mutations()).toEqual([]);
+  });
+
+  it("accepts a Gateway whose own launcher is named like the app", async () => {
+    setMacPlist(["/opt/tools/Contents/MacOS/OpenClaw", "gateway", "--port", "18789"], SERVICE_ENV);
+    await expect(launchdRuntime.assertNotMacAppLoginItem(MAC_ENV)).resolves.toBeUndefined();
+  });
+
+  it("recognizes the app's file for a differently cased profile name", async () => {
+    const env = { ...ENV, OPENCLAW_PROFILE: "Mac" };
+    setNotLoaded();
+    state.files.set(resolveLaunchAgentPlistPath(env), setMacPlist([APP], APP_ENV));
+    await expect(installMac(env)).rejects.toThrow("Launch at Login");
+    expect(mutations()).toEqual([]);
+  });
+
+  it.each<[string, string[], Record<string, string>]>([
+    ["with an environment file", [...WRAPPED, ...PREVIOUS_ARGS], {}],
+    ["with inline settings from an old install", PREVIOUS_ARGS, SERVICE_ENV],
+  ])("replaces a loaded Gateway whose file is gone, %s", async (_name, args, environment) => {
+    setLoadedJob(args, environment);
+    await installMac();
+    await expectRecreated();
+    expect(mutations().filter(([name]) => name === "bootout" || name === "bootstrap")).toEqual([
+      ["bootout", `${DOMAIN}/${LABEL}`],
+      ["bootstrap", DOMAIN, MAC_PLIST],
+    ]);
+    expect(state).toMatchObject({ serviceLoaded: true, serviceRunning: true });
+  });
+
+  it.each<[string, () => unknown]>([
+    ["nothing there", setNotLoaded],
+    ["an old install with inline settings", () => setMacPlist(PREVIOUS_ARGS, SERVICE_ENV)],
+    ["a Gateway without its environment file", () => setMacPlist([...WRAPPED, ...PREVIOUS_ARGS])],
+  ])("installs as before over %s", async (_name, arrange) => {
+    arrange();
+    await installMac();
+    await expectRecreated();
+  });
+
+  it.each([
+    ["start", startLaunchAgent, undefined],
+    ["restart", restartLaunchAgent, { outcome: "completed" }],
+    ["repair", repairLaunchAgentBootstrap, { ok: true, status: "repaired" }],
+  ] as const)("lets %s run a Gateway whose environment file is gone", async (_n, run, expected) => {
+    setMacPlist([...WRAPPED, ...defaultProgramArguments]);
+    await expect(run(launchAgentControlFixture(MAC_ENV))).resolves.toEqual(expected);
+  });
+
+  it("installs other profiles as before", async () => {
+    const env = { ...ENV, OPENCLAW_PROFILE: "work" };
+    setNotLoaded();
+    await installMac(env);
+    expect(state.files.has(resolveLaunchAgentPlistPath(env))).toBe(true);
+  });
 });

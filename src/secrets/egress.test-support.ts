@@ -18,6 +18,7 @@ export function useEgressProxyMock() {
   const proxy = {
     caCertPath: "",
     proxyOrigin: "http://127.0.0.1:12345",
+    restrictsTraffic: false,
     getCertificateStatus: async () => ({
       state: "ready" as const,
       caExpiresAt: "2030-01-01",

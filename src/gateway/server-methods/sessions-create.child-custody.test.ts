@@ -2,9 +2,10 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { prepareSystemAgentRunAdmission } from "../../agents/admitted-run-context.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { resolveGitCoauthorAttribution } from "../../agents/git-coauthor-attribution.js";
 import { SANDBOX_DEFAULT_TOOL_ALLOW } from "../../agents/sandbox/types.js";
 import { registerAgentSessionLoopTestLifecycle } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
@@ -159,7 +160,14 @@ async function createHostedChildFixture({
   };
   const signal = new AbortController();
   const beforeInputCommit = vi.fn(() => {});
+  const publishedHook = vi.fn();
   const registry = getTestPluginRegistry();
+  registry.typedHooks.push({
+    pluginId: "child-custody-fixture",
+    hookName: "public_session_published",
+    source: "test",
+    handler: publishedHook,
+  });
   registry.typedHooks.push({
     pluginId: "child-custody-fixture",
     hookName: "before_message_write",
@@ -352,6 +360,7 @@ async function createHostedChildFixture({
     parent.close();
   };
   return {
+    publishedHook,
     enablePublicIngress: () => {
       const ingressContext = {};
       bindChildSessionPublication(ingressContext, parentKey, () => {
@@ -445,21 +454,23 @@ describe("hosted creation transfers accepted child input", () => {
       await using fixture = await createHostedChildFixture({ system: true });
       fixture.enablePublicIngress();
       setRuntimeConfigSnapshot({ ...getRuntimeConfig(), gateway });
-      const reportEntered = createDeferred();
-      const releaseReport = createDeferred();
-      const report = vi.fn(async () => {
-        reportEntered.resolve();
-        await releaseReport.promise;
-      });
+      const reportEnteredGate = createEnteredGate();
+      const report = vi.fn(reportEnteredGate.wait);
       await withVisibleWorkSessionReporter(
         { requesterSessionKey: fixture.parentScope.sessionKey, report },
         async () => {
           const creating = fixture.send();
           try {
-            await awaitGateBeforeSettlement(
-              reportEntered.promise,
+            await reportEnteredGate.waitForEntry(
               fixture.dispatchEntered,
               "Child dispatched before visible-session initialization",
+            );
+            expect(fixture.publishedHook).toHaveBeenCalledExactlyOnceWith(
+              {
+                publicationId: expect.stringMatching(/^[a-f0-9]{64}$/u),
+                title: expect.any(String),
+              },
+              { agentId: "main" },
             );
             expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
             expect(report).toHaveBeenCalledExactlyOnceWith(
@@ -467,7 +478,7 @@ describe("hosted creation transfers accepted child input", () => {
               { createdSessionKey: childKey },
             );
           } finally {
-            releaseReport.resolve();
+            reportEnteredGate.release();
           }
           const child = await creating;
           await fixture.dispatchEntered;
@@ -493,6 +504,7 @@ describe("hosted creation transfers accepted child input", () => {
     await patchSessionEntryCore(fixture.parentScope, () => ({ visibility: "draft" }));
     fixture.enablePublicIngress();
     await expect(fixture.send()).rejects.toThrow(/non-private child/);
+    expect(fixture.publishedHook).not.toHaveBeenCalled();
     expect(fixture.provider).not.toHaveBeenCalled();
   });
 

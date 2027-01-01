@@ -6,6 +6,13 @@ import type { Duplex } from "node:stream";
 import { text } from "node:stream/consumers";
 import { expect, it, vi } from "vitest";
 import { createWebSocketStream, WebSocketServer, type WebSocket } from "ws";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { readWebhookBodyOrReject } from "../plugin-sdk/webhook-request-guards.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { MAX_PREAUTH_PAYLOAD_BYTES } from "./server-constants.js";
@@ -116,8 +123,54 @@ it("rejects websocket upgrade headers that Node routes as ordinary HTTP", async 
   expect(handleHooksRequest).not.toHaveBeenCalled();
 });
 
+function observeHttpSpans(fixture: Awaited<ReturnType<typeof startServer>>) {
+  const end = vi.fn();
+  const startGatewayHttpSpan = vi.fn(() => end);
+  fixture.cleanup(
+    registerDiagnosticTracePropagationBridge({
+      resolveTraceContext: () => undefined,
+      startGatewayHttpSpan,
+    }),
+  );
+  return { startGatewayHttpSpan, end };
+}
+
+it("ends the HTTP span at response finish even if the handler is still running", async () => {
+  const release = createDeferredCore();
+  await using fixture = await startServer({
+    handleHooksRequest: async (_req, res) => {
+      res.end("sent");
+      await release.promise;
+      return true;
+    },
+  });
+  fixture.cleanup(release.resolve);
+  const { end } = observeHttpSpans(fixture);
+  const response = await fetch(`http://127.0.0.1:${fixture.port}/hooks/test`);
+  expect(await response.text()).toBe("sent");
+  expect(end.mock.calls).toEqual([[200, false]]);
+});
+
+it("keeps the HTTP span open when a handler returns before a streamed response ends", async () => {
+  const stream = createDeferredCore<ServerResponse>();
+  await using fixture = await startServer({
+    handleHooksRequest: async (_req, res) => {
+      res.write("first");
+      stream.resolve(res);
+      return true;
+    },
+  });
+  const { end } = observeHttpSpans(fixture);
+  const response = await fetch(`http://127.0.0.1:${fixture.port}/hooks/test`);
+  expect(end).not.toHaveBeenCalled();
+  (await stream.promise).end("last");
+  expect(await response.text()).toBe("firstlast");
+  expect(end.mock.calls).toEqual([[200, false]]);
+});
+
 it("flushes HTTP 503 before closing when a WebSocket upgrade throws", async () => {
   await using fixture = await startServer({ handleHooksRequest: async () => false });
+  const { end } = observeHttpSpans(fixture);
   const wss = fixture.upgrade();
   const connected = vi.fn();
   wss.on("connection", connected);
@@ -128,6 +181,7 @@ it("flushes HTTP 503 before closing when a WebSocket upgrade throws", async () =
   capture.socket.write(websocketRequest);
   const wire = await capture.response;
   expect(connected).not.toHaveBeenCalled();
+  expect(end.mock.calls.map(([status]) => status)).toEqual([503]);
   expect(wire).toBe(
     "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nCache-Control: no-store\r\nRetry-After: 1\r\n\r\n",
   );
@@ -135,6 +189,7 @@ it("flushes HTTP 503 before closing when a WebSocket upgrade throws", async () =
 
 it("delivers an upgrade rejection after an ordinary response on a reused connection", async () => {
   await using fixture = await startServer({ handleHooksRequest: reply("ready") });
+  const { end } = observeHttpSpans(fixture);
   fixture.upgrade();
   const agent = new Agent({ keepAlive: true, maxSockets: 1 });
   fixture.cleanup(() => agent.destroy());
@@ -172,6 +227,120 @@ it("delivers an upgrade rejection after an ordinary response on a reused connect
     retryAfter: "1",
     cacheControl: "no-store",
   });
+  expect(end.mock.calls.map(([status]) => status)).toEqual([200, 503]);
+});
+
+it.each([
+  { proxy: "127.0.0.1", enrolled: "127.0.0.1", trusted: true },
+  { proxy: "127.0.0.1", enrolled: undefined, trusted: false },
+  { proxy: "127.0.0.1", enrolled: "192.0.2.10", trusted: false },
+  { proxy: "192.0.2.10", enrolled: "127.0.0.1", trusted: false },
+])(
+  "continues HTTP and upgrade traces only for an enrolled proxy ($proxy, $enrolled)",
+  async ({ proxy, enrolled, trusted }) => {
+    const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+    const parentSpanId = "00f067aa0ba902b7";
+    const traceparent = `00-${traceId}-${parentSpanId}-00`;
+    const observed: ReturnType<typeof getActiveDiagnosticTraceContext>[] = [];
+    await using fixture = await startServer({
+      handleHooksRequest: async (_req, res) => {
+        observed.push(getActiveDiagnosticTraceContext());
+        res.writeHead(202).end();
+        return true;
+      },
+    });
+    const { startGatewayHttpSpan, end } = observeHttpSpans(fixture);
+    const previous = getRuntimeConfigSnapshot();
+    fixture.cleanup(() =>
+      previous ? setRuntimeConfigSnapshot(previous) : clearRuntimeConfigSnapshot(),
+    );
+    setRuntimeConfigSnapshot({
+      gateway: { trustedProxies: [proxy] },
+      ...(enrolled ? { diagnostics: { otel: { httpTraceparentProxies: [enrolled] } } } : {}),
+    });
+    fixture.upgrade({
+      shouldEnforcePluginGatewayAuth: () => false,
+      handlePluginUpgrade: async (_req, socket) => {
+        observed.push(getActiveDiagnosticTraceContext());
+        socket.end();
+        return true;
+      },
+    });
+    const url = `http://127.0.0.1:${fixture.port}/hooks/test?private=1`;
+    for (const header of [traceparent, "bad"]) {
+      const response = await fetch(url, { method: "POST", headers: { traceparent: header } });
+      expect(response.status).toBe(202);
+      await response.text();
+    }
+    const { socket, response } = fixture.capture();
+    socket.write(`${upgradeRequest}traceparent: ${traceparent}\r\n\r\n`);
+    await response;
+    for (const trace of [observed[0], observed[2]]) {
+      if (trusted) {
+        expect(trace).toMatchObject({ traceId, parentSpanId, traceFlags: "00" });
+      } else {
+        expect(trace?.traceId).not.toBe(traceId);
+        expect(trace?.parentSpanId).toBeUndefined();
+        expect(trace?.traceFlags).toBe("01");
+      }
+      expect(trace?.spanId).not.toBe(parentSpanId);
+    }
+    expect(observed[0]?.spanId).not.toBe(observed[2]?.spanId);
+    expect(observed[1]?.traceId).not.toBe(traceId);
+    expect(observed[1]?.parentSpanId).toBeUndefined();
+    expect(startGatewayHttpSpan.mock.calls).toEqual([
+      [observed[0], "POST", "http"],
+      [observed[1], "POST", "http"],
+      [observed[2], "GET", "http"],
+    ]);
+    expect(end).toHaveBeenCalledTimes(3);
+    expect(end).toHaveBeenCalledWith(202, false);
+    expect(end).toHaveBeenLastCalledWith(undefined, true);
+    const refused = fixture.capture();
+    refused.socket.write(
+      `CONNECT example.test:443 HTTP/1.1\r\nHost: example.test\r\ntraceparent: ${traceparent}\r\n\r\n`,
+    );
+    expect(await refused.response).toBe("");
+    expect(startGatewayHttpSpan).toHaveBeenLastCalledWith(
+      expect.objectContaining({ traceId: trusted ? traceId : expect.not.stringMatching(traceId) }),
+      "CONNECT",
+      "http",
+    );
+    expect(end).toHaveBeenCalledTimes(4);
+    expect(end).toHaveBeenLastCalledWith(undefined, true);
+    if (!trusted) {
+      const forwarded = await fetch(url, {
+        headers: { traceparent, "x-forwarded-for": "192.0.2.10" },
+      });
+      await forwarded.text();
+      expect(startGatewayHttpSpan).toHaveBeenLastCalledWith(
+        expect.objectContaining({ traceId: expect.not.stringMatching(traceId), traceFlags: "01" }),
+        "GET",
+        "http",
+      );
+    }
+  },
+);
+
+it("does not count a previous response as an upgrade handshake", async () => {
+  await using fixture = await startServer({ handleHooksRequest: reply("first") });
+  const { end } = observeHttpSpans(fixture);
+  fixture.upgrade({
+    shouldEnforcePluginGatewayAuth: () => false,
+    handlePluginUpgrade: async (_req, socket) => {
+      socket.end();
+      return true;
+    },
+  });
+  const { socket, response } = fixture.capture();
+  socket.write("GET /first HTTP/1.1\r\nHost: localhost\r\n\r\n");
+  await once(socket, "data");
+  socket.write(websocketRequest);
+  expect(await response).toContain("first");
+  expect(end.mock.calls).toEqual([
+    [200, false],
+    [undefined, true],
+  ]);
 });
 
 it("contains browser socket errors while plugin upgrade routing is pending", async () => {
@@ -340,6 +509,7 @@ it.each([
     handlePluginUpgrade: upgrades,
     shouldEnforcePluginGatewayAuth: () => false,
   });
+  const { end } = observeHttpSpans(fixture);
   const { socket, response } = fixture.capture();
   const payload = "x".repeat(1024 * 1024 + 1);
   const requestLine = next === "connect" ? "CONNECT localhost:80 HTTP/1.1" : "GET /second HTTP/1.1";
@@ -350,6 +520,8 @@ it.each([
   expect(wire).toMatch(/^HTTP\/1\.1 413 /);
   expect(wire).toContain("X-Content-Type-Options: nosniff");
   expect(wire.split("\r\n\r\n")[1]).toBe("Payload too large");
+  await Promise.all(fixture.tasks);
+  expect(end).toHaveBeenCalledWith(413, false);
   expect(dispatched).toEqual(["/first"]);
   expect(upgrades).not.toHaveBeenCalled();
 });

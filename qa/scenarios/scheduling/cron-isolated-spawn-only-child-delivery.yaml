@@ -23,7 +23,7 @@ scenario:
     - Cron history records each successful delivery before its one-shot job is retired.
   docsRefs:
     - contributing/help/testing.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
     - docs/tools/subagents.md
   codeRefs:
     - src/cron/isolated-agent/run-finalize.ts

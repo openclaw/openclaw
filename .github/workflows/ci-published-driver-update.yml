@@ -20,6 +20,9 @@ on:
         description: Native service scope (system proves the 2026.11.12 manual hop then candidate root updater)
         default: user
         type: string
+      shell_installer_baseline:
+        description: Published predecessor resolved by cross-OS release checks
+        type: string
       shell_installer_ref:
         description: Run only the shell-installer lane against this selected source SHA
         type: string
@@ -292,6 +295,7 @@ jobs:
             scripts/prepublish-plugin-registry-artifact.mjs
             scripts/lib/bounded-response.mjs
             scripts/lib/standalone-installers.mjs
+            scripts/lib/release-version.mjs
           sparse-checkout-cone-mode: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -305,7 +309,7 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -327,6 +331,8 @@ jobs:
       - name: Exercise native shell installer
         env:
           INSTALLER_SCENARIO: ${{ matrix.scenario }}
+          TARGET_CONTEXT_REF: ${{ inputs.target_context_ref }}
+          BASELINE_SPEC: ${{ inputs.shell_installer_baseline }}
           CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
           CANDIDATE_FILE_NAME: ${{ inputs.candidate_file_name || 'openclaw-candidate.tgz' }}
           REGISTRY_IDENTITY_JSON: ${{ inputs.prepublish_plugin_registry_json }}
@@ -341,9 +347,22 @@ jobs:
             import { readStandaloneInstaller } from "./scripts/lib/standalone-installers.mjs";
             process.stdout.write(readStandaloneInstaller("installer-source", "install.sh"));
           ' > "$installer"
+          candidate_version="$(tar -xOf "$package" package/package.json | jq -er 'select(.name == "openclaw") | .version')"
+          if [[ "$INSTALLER_SCENARIO" == resident ]]; then
+            if [[ "$candidate_version" == 2026.11.34 && "${TARGET_CONTEXT_REF#refs/heads/}" == extended-stable/2026.11.33 && "$BASELINE_SPEC" == openclaw@2026.11.33 ]]; then
+              INSTALLER_SCENARIO=published-running
+            else
+              node --input-type=module -e '
+                import { compareReleaseVersions } from "./scripts/lib/release-version.mjs";
+                if (compareReleaseVersions(process.argv[1], "2026.12.12") !== 1) {
+                  throw new Error(`No supported native installer topology for ${process.argv[1]}`);
+                }
+              ' -- "$candidate_version"
+            fi
+          fi
+          echo "Native installer: $INSTALLER_SCENARIO -> $candidate_version"
           registry_env=()
           if [[ -n "$REGISTRY_IDENTITY_JSON" ]]; then
-            candidate_version="$(tar -xOf "$package" package/package.json | jq -er .version)"
             manifest_sha256="$(jq -er .prepublishPluginRegistryManifestSha256 <<< "$REGISTRY_IDENTITY_JSON")"
             registry_env=(
               OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR="$RUNNER_TEMP/shell-installer-registry"
