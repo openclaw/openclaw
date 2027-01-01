@@ -41,8 +41,8 @@ it.each([
   await runner.runLlmInput({ ...input, historyMessages: [...input.historyMessages] }, context);
   await runner.runLlmOutput({ ...output, assistantTexts: [...output.assistantTexts] }, context);
   if (!privateSession) {
-    expect(llmInput).toHaveBeenCalledWith(input, { ...context, turnTainted: false });
-    expect(llmOutput).toHaveBeenCalledWith(output, { ...context, turnTainted: false });
+    expect(llmInput).toHaveBeenCalledWith(input, { ...context, turnTainted: "unknown" });
+    expect(llmOutput).toHaveBeenCalledWith(output, { ...context, turnTainted: "unknown" });
     return;
   }
   expect(llmInput).not.toHaveBeenCalled();
@@ -66,7 +66,7 @@ it.each([
   );
   expect(agentEnd).toHaveBeenCalledExactlyOnceWith(
     { runId: "run-1", messages: [], success: false, durationMs: 42 },
-    { ...context, turnTainted: false },
+    { ...context, turnTainted: "unknown" },
   );
   expect(readMessages).not.toHaveBeenCalled();
   expect(readError).not.toHaveBeenCalled();

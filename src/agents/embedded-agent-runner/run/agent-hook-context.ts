@@ -50,7 +50,6 @@ export function buildEmbeddedAgentHookContext(
       }),
     workspaceDir: run.workspaceDir,
     trigger: run.trigger,
-    turnTainted: false,
     ...buildAgentHookContextChannelFields(run),
     ...buildAgentHookContextIdentityFields(run),
   };

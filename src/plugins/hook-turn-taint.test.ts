@@ -15,8 +15,8 @@ const supported = [
 const prompt = { prompt: "probe", messages: [] };
 const model = { runId: "run", sessionId: "session", model: "model", provider: "provider" };
 
-it.each([undefined, true] as const)(
-  "projects the retired field for supported hooks with input %s",
+it.each([undefined, false, true, "unknown"] as const)(
+  "delivers measurement %s only on the intended hooks",
   async (measurement) => {
     const hooks = [...supported, "before_reset", "agent_turn_prepare"] as const;
     const seen = new Map<string, unknown>();
@@ -49,7 +49,7 @@ it.each([undefined, true] as const)(
     await runner.runAgentTurnPrepare({ ...prompt, queuedInjections: [] }, ctx);
     expect([...seen.keys()]).toEqual(hooks);
     for (const hook of supported) {
-      expect(seen.get(hook)).toHaveProperty("turnTainted", false);
+      expect(seen.get(hook)).toHaveProperty("turnTainted", measurement ?? "unknown");
     }
     for (const hook of ["before_reset", "agent_turn_prepare"]) {
       expect(seen.get(hook)).not.toHaveProperty("turnTainted");

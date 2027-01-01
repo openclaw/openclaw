@@ -53,7 +53,7 @@ export type PluginHookAgentContext = PluginHookContextWindow & {
   completedTurn?: { sessionId: string; entryId: string };
   channelId?: string;
   inputProvenance?: InputProvenance;
-  /** @deprecated Turns are no longer tainted; always `false`. Removed after 2027-01-15. */
+  /** @deprecated Unmeasured turns report `"unknown"`. Removed after 2027-01-15. */
   readonly turnTainted?: boolean | "unknown";
   /** @deprecated Use `channelContext.sender` for channel-specific identities. */
   senderExternalId?: string;

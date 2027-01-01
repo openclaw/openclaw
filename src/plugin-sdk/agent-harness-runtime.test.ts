@@ -260,12 +260,16 @@ describe("agent harness runtime SDK facade", () => {
     >().toEqualTypeOf<() => void>();
   });
 
-  it("keeps the deprecated turn callback optional for V2 and V3 harnesses", () => {
-    type LegacyCallback = { isTurnTainted?: () => boolean };
-    expectTypeOf<Pick<AttemptV2, "isTurnTainted">>().toEqualTypeOf<LegacyCallback>();
-    expectTypeOf<Pick<AttemptV3, "isTurnTainted">>().toEqualTypeOf<LegacyCallback>();
-    expectTypeOf<Pick<EmbeddedAttemptV2, "isTurnTainted">>().toEqualTypeOf<LegacyCallback>();
-    expectTypeOf<Pick<EmbeddedAttemptV3, "isTurnTainted">>().toEqualTypeOf<LegacyCallback>();
+  it("keeps deprecated turn fields optional for V2 and V3 harnesses", () => {
+    type Published = AttemptV2 | AttemptV3 | EmbeddedAttemptV2 | EmbeddedAttemptV3;
+    type Outcome = Parameters<NonNullable<Published["onToolOutcome"]>>[0];
+    expectTypeOf<Pick<Published, "initialTurnTainted" | "isTurnTainted">>().toEqualTypeOf<{
+      initialTurnTainted?: boolean;
+      isTurnTainted?: () => boolean;
+    }>();
+    expectTypeOf<Pick<Outcome, "resultContentSource">>().toEqualTypeOf<{
+      resultContentSource?: "network";
+    }>();
   });
 
   it("exposes optional compaction progress without requiring it from legacy engines", () => {

@@ -12,10 +12,10 @@ const turnTaintHooks = new Set<PluginHookName>([
 
 export function projectHookTurnTaint<T extends object>(name: PluginHookName, ctx: T): T {
   if (turnTaintHooks.has(name)) {
-    if ("turnTainted" in ctx && ctx.turnTainted === false) {
+    if ("turnTainted" in ctx && typeof ctx.turnTainted === "boolean") {
       return ctx;
     }
-    return { ...ctx, turnTainted: false };
+    return { ...ctx, turnTainted: "unknown" };
   }
   if ("turnTainted" in ctx) {
     const { turnTainted: _omitted, ...rest } = ctx;
