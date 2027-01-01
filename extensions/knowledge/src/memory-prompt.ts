@@ -36,11 +36,7 @@ export const buildKnowledgeMemoryPrompt: Prompt = (params) => {
       );
     }
   }
-  if (record) {
-    lines.push(
-      "For a saved file claim in the Knowledge Index, use knowledge_record({ id }) to check the cited lines before answering.",
-    );
-  } else if (tools.has("memory_search")) {
+  if (!record && tools.has("memory_search")) {
     lines.push(
       "For a saved file claim in the Knowledge Index, use memory_search with the question and match the record ID. Check the file before treating the saved answer as current.",
     );

@@ -83,7 +83,7 @@ function claimLine(record: LoadedRecord, indent = "", limit = CLAIM_PREVIEW): st
   const attribution = record.metadata.attribution;
   if (attribution?.startsWith("Document: ")) {
     const file = promptLabel(attribution.slice("Document: ".length), HANDLE_MAX) ?? "a document";
-    return `${indent}- ${kind} saved from ${file} (id ${record.id}). Check the file before using the saved value.`;
+    return `${indent}- ${kind} saved from ${file} (id ${record.id}). Inspect this record by ID to check the cited lines before answering.`;
   }
   const text = promptLabel(record.title, limit) ?? `(id ${record.id})`;
   return `${indent}- ${kind}${when ? " (" + when + ")" : ""}: ${text}`;

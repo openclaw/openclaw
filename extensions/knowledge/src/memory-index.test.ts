@@ -230,7 +230,8 @@ it("lists a claim saved from a document without its value", () => {
   expect(limited).toContain(quoted.id);
   expect(limited).not.toContain("knowledge_record");
   expect(limited).toContain("memory_search");
-  expect(prompt(["knowledge_record"])).toContain("knowledge_record({ id })");
+  expect(prompt(["knowledge_record"])).toContain("knowledge_record");
+  expect(index).toContain("check the cited lines");
   expect(index).not.toContain("Room 12");
   expect(index).toContain("- fact: Budget is fixed");
 });
