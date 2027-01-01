@@ -32,7 +32,6 @@ it.each(["url", "buffer"])(
       kind === "url"
         ? resolveOutboundAttachmentFromUrl(source, maxBytes, { localRoots: [state.stateDir] })
         : resolveOutboundAttachmentFromBuffer(buffer, maxBytes, {
-            contentType: "application/pdf",
             filename: "report.pdf",
           });
 
@@ -57,7 +56,6 @@ it.each(["url", "buffer"] as const)(
       kind === "url"
         ? resolveOutboundAttachmentFromUrl(source, undefined, { localRoots: [state.stateDir] })
         : resolveOutboundAttachmentFromBuffer(buffer, undefined, {
-            contentType: "video/mp4",
             filename: "video.mp4",
           });
     const saved = await stage(bytes);

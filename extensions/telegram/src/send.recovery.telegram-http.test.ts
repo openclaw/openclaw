@@ -1318,19 +1318,15 @@ describe("Telegram send recovery conformance over HTTP", () => {
         ...photoOptions(),
         cfg: configWith({ mediaMaxMb: 1 / (1024 * 1024) }),
       }),
-    ).rejects.toMatchObject({
-      name: "ImageOptimizationLimitError",
-      maxBytes: 1,
-    });
+    ).rejects.toMatchObject({ name: "ImageOptimizationLimitError", maxBytes: 1 });
     expect(requests).toEqual([]);
   });
 
   it("keeps native reply text when remote media exceeds the read ceiling", async () => {
-    const bytes = Buffer.alloc(25 * 1024 * 1024);
     const fetchImpl = vi.fn(
       async () =>
-        new Response(new Uint8Array(bytes), {
-          headers: { "content-type": "video/mp4", "content-length": String(bytes.length) },
+        new Response(new Uint8Array([0]), {
+          headers: { "content-type": "video/mp4", "content-length": String(25 * 1024 * 1024) },
         }),
     );
     let mediaFailure: unknown;

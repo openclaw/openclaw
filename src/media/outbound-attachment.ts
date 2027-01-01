@@ -64,7 +64,10 @@ export async function resolveOutboundAttachmentFromBuffer(
   },
 ): Promise<{ path: string; contentType?: string }> {
   const contentType =
-    options?.contentType ?? (await detectMime({ buffer, filePath: options?.filename }));
+    options?.contentType ??
+    (maxBytes === undefined
+      ? await detectMime({ buffer, filePath: options?.filename })
+      : undefined);
   const saved = await saveMediaBuffer(
     buffer,
     contentType,
