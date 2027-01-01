@@ -696,13 +696,13 @@ export async function deliverAgentCommandResult(
       if (restartAbort.signal?.aborted && send.status === "failed") {
         throw restartAbort.signal.reason;
       }
-      deliveryStatus = deliveryStatusFromDurableSend(send);
+      deliveryStatus = deliveryStatusFromDurableSend(send, normalizedPayloads);
       queueWriteFailed = send.status === "failed" && send.stage === "queue";
       if (!bestEffortDeliver && (send.status === "failed" || send.status === "partial_failed")) {
         completeDelivery(deliveryStatus, false, true);
         throw send.error;
       }
-      deliverySucceeded = send.status === "sent" || send.status === "suppressed";
+      deliverySucceeded = deliveryStatus.succeeded === true;
     }
   }
   if (!deliveryStatus) {

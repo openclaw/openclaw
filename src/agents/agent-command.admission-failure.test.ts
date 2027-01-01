@@ -1,3 +1,5 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import {
@@ -166,6 +168,34 @@ it.each(["sent", "failed"] as const)(
     ]);
   },
 );
+
+it("settles a delivered warning without reporting a rejected attachment as sent", async () => {
+  const { target, opts } = await fixture();
+  assert.isDefined(state.workspaceDir);
+  const mediaUrl = path.join(state.workspaceDir, "report.xlsx");
+  await writeFile(mediaUrl, "not a workbook");
+  state.runAgentAttemptMock.mockResolvedValueOnce(
+    makeCompactionResult({ sessionId: opts.sessionId, text: "", payloads: [{ mediaUrl }] }),
+  );
+  platformSend.mockResolvedValueOnce([{ channel: "discord", messageId: "warning" }]);
+
+  const result = await agentCommandFromGatewayIngress(
+    { ...opts, sourceReplyDeliveryMode: "automatic" },
+    ...GATEWAY_INGRESS_ARGS,
+  );
+
+  expect(sendMock).toHaveBeenCalledOnce();
+  expect(sendMock.mock.calls[0]?.[0].payloads).toMatchObject([
+    { text: expect.stringContaining("report.xlsx"), mediaUrls: [] },
+  ]);
+  expect(result.deliveryStatus).toMatchObject({
+    status: "failed",
+    succeeded: false,
+    resultCount: 1,
+  });
+  expect(result.deliverySucceeded).toBe(false);
+  expect(compactionTestRuntime.loadSessionEntry(target)?.pendingFinalDelivery).toBeUndefined();
+});
 
 it("delivers an admitted continuation without a failure notice", async () => {
   const { opts } = await fixture();

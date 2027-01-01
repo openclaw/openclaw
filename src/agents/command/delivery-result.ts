@@ -1,5 +1,10 @@
 import type { SourceReplyDeliveryMode } from "../../auto-reply/get-reply-options.types.js";
-import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  stripReplyMediaFailureFallback,
+  stripReplyPayloadResponsePrefix,
+  type ReplyPayload,
+} from "../../auto-reply/reply-payload.js";
 import type { NormalizeReplySkipReason } from "../../auto-reply/reply/normalize-reply.js";
 import type {
   sendDurableMessageBatchCore,
@@ -8,6 +13,7 @@ import type {
 import { serializeDurableMessagePayloadOutcomes } from "../../channels/message/runtime.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { projectOutboundPayloadPlanForJson } from "../../infra/outbound/payloads.js";
+import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { hasAnyNonEmptyString as hasNonEmptyStringArray } from "../delivery-evidence-values.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner/types.js";
 
@@ -101,7 +107,10 @@ export function buildDeliveryResult(params: {
 
 type DurableSendResult = Awaited<ReturnType<typeof sendDurableMessageBatchCore>>;
 
-export function deliveryStatusFromDurableSend(send: DurableSendResult): AgentCommandDeliveryStatus {
+export function deliveryStatusFromDurableSend(
+  send: DurableSendResult,
+  payloads: AgentCommandDeliveryResult["payloads"],
+): AgentCommandDeliveryStatus {
   const payloadOutcomes = serializeDurableMessagePayloadOutcomes(send.payloadOutcomes, {
     includeHookEffect: true,
   });
@@ -109,7 +118,45 @@ export function deliveryStatusFromDurableSend(send: DurableSendResult): AgentCom
     requested: true,
     attempted: true,
     status: send.status,
+    ...(payloadOutcomes ? { payloadOutcomes } : {}),
   } as const;
+  if (
+    (send.status === "sent" || send.status === "partial_failed") &&
+    payloads.some((payload) => getReplyPayloadMetadata(payload)?.assistantMediaFailures?.length)
+  ) {
+    const replyByOutboundIndex = payloads
+      .filter((payload) => hasReplyPayloadContent(payload))
+      .map((payload) => {
+        const failures = getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? [];
+        const text = stripReplyPayloadResponsePrefix(payload, payload.text).trimStart();
+        return hasReplyPayloadContent({
+          ...payload,
+          text: stripReplyMediaFailureFallback(text, failures),
+        });
+      });
+    const confirmed = send.payloadOutcomes?.length
+      ? send.payloadOutcomes.some(
+          (outcome) =>
+            outcome.status !== "suppressed" &&
+            outcome.results?.length &&
+            replyByOutboundIndex[outcome.index],
+        )
+      : replyByOutboundIndex.length > 0 && replyByOutboundIndex.every(Boolean);
+    return {
+      ...status,
+      status: confirmed ? "partial_failed" : "failed",
+      succeeded: confirmed ? "partial" : false,
+      error: true,
+      ...(send.status === "sent"
+        ? {
+            reason: "attachment_rejected",
+            errorMessage: "One or more reply attachments were rejected before sending.",
+          }
+        : { errorMessage: formatErrorMessage(send.error) }),
+      resultCount: send.results.length,
+      ...(confirmed ? { sentBeforeError: true } : {}),
+    };
+  }
   switch (send.status) {
     case "sent":
     case "suppressed":
@@ -118,7 +165,6 @@ export function deliveryStatusFromDurableSend(send: DurableSendResult): AgentCom
         succeeded: true,
         ...(send.status === "suppressed" ? { reason: send.reason } : {}),
         resultCount: send.status === "sent" ? send.results.length : 0,
-        ...(payloadOutcomes ? { payloadOutcomes } : {}),
       };
     case "partial_failed":
     case "failed":
@@ -132,7 +178,6 @@ export function deliveryStatusFromDurableSend(send: DurableSendResult): AgentCom
           : send.stage
             ? { reason: send.stage }
             : {}),
-        ...(payloadOutcomes ? { payloadOutcomes } : {}),
       };
   }
   const exhaustive: never = send;

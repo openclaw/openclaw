@@ -2,7 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
-import type { createReplyMediaPathNormalizer } from "../../auto-reply/reply/reply-media-paths.js";
+import {
+  applyPreparedReplyMedia,
+  type createReplyMediaPathNormalizer,
+} from "../../auto-reply/reply/reply-media-paths.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { deliverOutboundPayloads } from "../../infra/outbound/deliver.js";
 import { getToolResult, runMessageAction } from "../../infra/outbound/message-action-runner.js";
@@ -514,6 +517,74 @@ describe("deliverAgentCommandResult payload normalization", () => {
         accountId: "workspace-1",
       });
     }
+  });
+
+  const report = { mediaUrl: "./report.xlsx" };
+  const answer = { text: "Monday total is 42." };
+  it.each([
+    { name: "warning alone", payloads: [report], partial: false },
+    { name: "caption", payloads: [{ ...answer, ...report }], partial: true },
+    { name: "separate answer", payloads: [answer, report], partial: true },
+    {
+      name: "suppressed answer",
+      payloads: [answer, report],
+      missed: {
+        index: 0,
+        status: "suppressed",
+        reason: "cancelled_by_message_sending_hook",
+      } as const,
+      partial: false,
+    },
+    {
+      name: "failed answer",
+      payloads: [report, answer],
+      missed: {
+        index: 1,
+        status: "failed",
+        error: new Error("answer failed"),
+        sentBeforeError: true,
+        stage: "platform_send",
+      } as const,
+      partial: false,
+    },
+  ])("reports a rejected attachment with $name", async ({ payloads, missed, partial }) => {
+    const failure = { code: "unsupported-format", label: "report.xlsx", kind: "document" } as const;
+    normalizerMock.mockImplementation(
+      () => async (payload) =>
+        applyPreparedReplyMedia(payload, [{ source: report.mediaUrl, outcome: { failure } }]),
+    );
+    outboundMock.mockImplementationOnce(async (params) =>
+      params.payloads.flatMap((_, index) => {
+        if (missed?.index === index) {
+          params.onPayloadDeliveryOutcome?.(missed);
+          return [];
+        }
+        params.onPayloadDeliveryOutcome?.({ index, status: "sent", results: sentMessage });
+        return sentMessage;
+      }),
+    );
+
+    const delivered = await deliverMediaReplyForTest({
+      outboundSession: mediaSession,
+      opts: { bestEffortDeliver: true },
+      payloads,
+    });
+
+    expect(outboundArgs().payloads.flatMap((payload) => payload.mediaUrls ?? [])).toEqual([]);
+    expect(outboundArgs().payloads.map((payload) => payload.text)).toContainEqual(
+      expect.stringContaining("report.xlsx"),
+    );
+    expectStatus(delivered, {
+      status: partial ? "partial_failed" : "failed",
+      succeeded: partial ? "partial" : false,
+      error: true,
+      resultCount: missed ? 1 : payloads.length,
+    });
+    if (missed?.status === "failed") {
+      expect(delivered.deliveryStatus?.errorMessage).toContain("answer failed");
+      expect(delivered.deliveryStatus?.reason).toBeUndefined();
+    }
+    expect(delivered.deliverySucceeded).toBe(false);
   });
 
   it.each([false, true])("reports best-effort delivery failure (partial=%s)", async (partial) => {

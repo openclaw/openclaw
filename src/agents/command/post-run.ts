@@ -578,8 +578,9 @@ export async function finalizeEmbeddedAgentCommand(params: {
         entry.pendingFinalDelivery?.kind === "transport-only" &&
         !entry.pendingFinalDelivery.deliveries?.length;
       const clearOwnedPendingFinal =
-        deliveryResult?.deliverySucceeded === true &&
-        pendingFinalDeliveryMarker.pendingFinalDeliveryIntentId !== undefined;
+        pendingFinalDeliveryMarker.pendingFinalDeliveryIntentId !== undefined &&
+        (deliveryResult?.deliverySucceeded === true ||
+          deliveryResult?.deliveryStatus?.reason === "attachment_rejected");
       if (clearOwnedPendingFinal || clearStaleTransportOnly) {
         const now = Date.now();
         sessionEntry = await persistAgentSession({
