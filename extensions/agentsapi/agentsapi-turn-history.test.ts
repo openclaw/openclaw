@@ -355,19 +355,32 @@ const harness = createTurnHistoryHarness<
         idempotencyKey: `agentsapi:${id}`,
       },
     ]);
+  const saveAnswer = async (id: string) =>
+    await createSessionTurnHistory(target).append([
+      {
+        ...createAgentHarnessToolCallMessage(
+          { api: "openai-agents", provider: "openai", modelId: params.model.id },
+          { id, name: "bash" },
+          1,
+        ),
+        content: [{ type: "text", text: "LATE ANSWER" }],
+        stopReason: "stop",
+        idempotencyKey: `agentsapi:${id}:answer`,
+      },
+    ]);
   if (options?.afterRestart) {
     await run.steerRecorder("EARLIER").persistApproved();
     await saveEarlier("tool:turn-1:gateway:call");
   }
   if (options?.unsent) {
-    await saveEarlier(
+    await saveAnswer(
       options.unsent === "after a late answer"
         ? "session-fixture:turn-0:late"
         : "session-fixture:turn-1:before",
     );
     await run.steerRecorder("NEXT").persistApproved();
     if (options.unsent === "answer saved later") {
-      await saveEarlier("session-fixture:turn-1:after");
+      await saveAnswer("session-fixture:turn-1:after");
     }
   }
   if (options?.afterRestart) {
