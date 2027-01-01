@@ -57,7 +57,7 @@ async function runMacNodeWorkerEntry(argv: string[] = process.argv): Promise<voi
   installProcessWarningFilter();
   normalizeEnv();
   if (parsed.profile) {
-    applyCliProfileEnv({ profile: parsed.profile });
+    applyCliProfileEnv({ profile: parsed.profile, deferPaths: true });
   }
   loadCliDotEnv();
   enableConsoleCapture();

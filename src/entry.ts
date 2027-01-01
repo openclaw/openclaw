@@ -146,7 +146,7 @@ async function runEntryMain(): Promise<void> {
   process.argv = normalizeWindowsArgv(process.argv);
   const earlyProfile = parseCliProfileArgs(process.argv);
   if (earlyProfile.ok && earlyProfile.profile) {
-    applyCliProfileEnv({ profile: earlyProfile.profile });
+    applyCliProfileEnv({ profile: earlyProfile.profile, deferPaths: true });
   }
   const startupEnv = { ...fsSafeEnvInput(process.env) };
   const { assertSupportedRuntime, isCurrentRuntimeSupported } =
@@ -237,7 +237,7 @@ async function runEntryMain(): Promise<void> {
       }
 
       if (parsed.profile) {
-        applyCliProfileEnv({ profile: parsed.profile });
+        applyCliProfileEnv({ profile: parsed.profile, deferPaths: true });
         process.argv = parsed.argv;
       }
       if (containerTargetName && parsed.profile) {

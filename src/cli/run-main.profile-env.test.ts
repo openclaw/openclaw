@@ -1,8 +1,9 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { prepareDoctorDatabasePreflight } from "../commands/doctor-database-preflight.js";
+import { resolveConfigPath } from "../config/paths.js";
 import {
   finalizeDebugProxyCaptureAsync,
   initializeDebugProxyCaptureAsync,
@@ -15,7 +16,6 @@ import { runCliWithExitFinalization } from "./one-shot-exit.js";
 
 const startup = vi.hoisted(() => ({
   readConfig: vi.fn(async () => ({ proxy: { selected: "synthetic" } })),
-  loadDotEnv: vi.fn(() => process.env.OPENCLAW_PROFILE),
   prepareDatabase: vi.fn(async () => {}),
   startProxy: vi.fn(async () => null),
   ensurePath: vi.fn(),
@@ -55,11 +55,6 @@ vi.mock("../infra/net/proxy-env.js", async (importOriginal) => ({
 
 vi.mock("../infra/net/undici-global-dispatcher.js", () => ({
   ensureGlobalUndiciEnvProxyDispatcher: startup.ensureDispatcher,
-}));
-
-vi.mock("./dotenv.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./dotenv.js")>()),
-  loadCliDotEnv: startup.loadDotEnv,
 }));
 
 vi.mock("../infra/env.js", async (importOriginal) => ({
@@ -237,19 +232,33 @@ describe("runCli environment and passive startup", () => {
     expect(startup.ensureDispatcher).toHaveBeenCalledOnce();
   });
 
-  it("applies --profile before dotenv loading", async () => {
-    const stateDir = tempDirs.make("cli-profile-env-");
-    const workDir = tempDirs.make("cli-profile-work-");
-    using _ = vi.spyOn(process, "cwd").mockReturnValue(workDir);
-    setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
-    writeFileSync(path.join(stateDir, ".env"), "");
-    await runCli(["node", "openclaw", "--profile", "rawdog", "status"]);
+  it.each([
+    ["OPENCLAW_PROFILE", "work", []],
+    ["--profile", undefined, ["--profile", "work"]],
+  ] as const)(
+    "loads the profile's .env before database setup with %s",
+    async (_source, profile, args) => {
+      const home = tempDirs.make("cli-profile-env-");
+      const profileDir = path.join(home, ".openclaw-work");
+      const stateDir = path.join(home, "custom-state");
+      mkdirSync(profileDir);
+      writeFileSync(path.join(profileDir, ".env"), `OPENCLAW_STATE_DIR=${stateDir}\n`);
+      vi.stubEnv("OPENCLAW_HOME", home);
+      vi.stubEnv("OPENCLAW_PROFILE", profile);
+      using _ = vi.spyOn(process, "cwd").mockReturnValue(home);
+      startup.prepareDatabase.mockImplementationOnce(async () => {
+        expect(process.env.OPENCLAW_PROFILE).toBe("work");
+        expect(resolveConfigPath()).toBe(path.join(stateDir, "openclaw.json"));
+        expect(resolveOpenClawStateSqlitePath()).toBe(
+          path.join(stateDir, "state", "openclaw.sqlite"),
+        );
+      });
 
-    expect(startup.loadDotEnv).toHaveBeenCalledOnce();
-    expect(startup.loadDotEnv).toHaveBeenCalledBefore(startup.prepareDatabase);
-    expect(startup.loadDotEnv).toHaveReturnedWith("rawdog");
-    expect(process.env.OPENCLAW_PROFILE).toBe("rawdog");
-  });
+      await runCli(["node", "openclaw", ...args, "status"]);
+
+      expect(startup.prepareDatabase).toHaveBeenCalledOnce();
+    },
+  );
 
   it("leaves a profile-prefixed pairing code to the container's own CLI", async () => {
     setTestEnvValue("OPENCLAW_CLI_CONTAINER_BYPASS", "1");

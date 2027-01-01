@@ -679,7 +679,7 @@ async function runCliWithPreparedOutputMode(
   const startupTrace = createGatewayDispatchStartupTrace(originalArgv, "cli.main");
   const earlyProfile = parseCliProfileArgs(originalArgv);
   if (earlyProfile.ok && earlyProfile.profile) {
-    applyCliProfileEnv({ profile: earlyProfile.profile });
+    applyCliProfileEnv({ profile: earlyProfile.profile, deferPaths: true });
   }
   const originalInvocation = resolveCliArgvInvocation(originalArgv);
   let consoleCaptureInstalled = false;
@@ -722,7 +722,7 @@ async function runCliWithPreparedOutputMode(
     throw new Error(parsedProfile.error);
   }
   if (parsedProfile.profile) {
-    applyCliProfileEnv({ profile: parsedProfile.profile });
+    applyCliProfileEnv({ profile: parsedProfile.profile, deferPaths: true });
   }
   if (containerTargetName && parsedProfile.profile) {
     await configureStartupTraces();

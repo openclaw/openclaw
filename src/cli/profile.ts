@@ -119,6 +119,7 @@ export function applyCliProfileEnv(params: {
   profile: string;
   env?: NodeJS.ProcessEnv;
   homedir?: () => string;
+  deferPaths?: boolean;
 }) {
   const env = params.env ?? process.env;
   const homedir = params.homedir ?? os.homedir;
@@ -167,17 +168,18 @@ export function applyCliProfileEnv(params: {
 
   env.OPENCLAW_PROFILE = profile;
 
-  const stateDir =
-    existingStateDir && !switchesInheritedProfileState ? existingStateDir : selectedProfileStateDir;
   if (!existingStateDir || switchesInheritedProfileState) {
-    env.OPENCLAW_STATE_DIR = stateDir;
+    delete env.OPENCLAW_STATE_DIR;
+  }
+  if (!existingConfigPath || replacesInheritedProfileConfig) {
+    delete env.OPENCLAW_CONFIG_PATH;
   }
 
-  if (
-    !inheritedManagedServiceSelectors &&
-    (!existingConfigPath || replacesInheritedProfileConfig)
-  ) {
-    env.OPENCLAW_CONFIG_PATH = path.join(stateDir, "openclaw.json");
+  if (!params.deferPaths) {
+    env.OPENCLAW_STATE_DIR ??= selectedProfileStateDir;
+    if (!inheritedManagedServiceSelectors) {
+      env.OPENCLAW_CONFIG_PATH ??= path.join(env.OPENCLAW_STATE_DIR.trim(), "openclaw.json");
+    }
   }
 
   if (switchesInheritedProfile && !inheritedManagedServiceSelectors) {
