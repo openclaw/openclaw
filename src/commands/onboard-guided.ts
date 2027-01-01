@@ -564,7 +564,6 @@ async function runGuidedOnboardingFlow(
         ),
       );
       applyProgress.stop();
-      // Only the duplicate service failure belongs to the redacted error path.
       const gateway = applied.gateway;
       const notes =
         opts.skipUi && gateway.status === "failed"
