@@ -4165,6 +4165,15 @@ jobs:
             sudo -n apt-get install -y --no-install-recommends strace
           fi
 
+      - name: Install 7-Zip for the Mantis evidence test
+        if: matrix.requires_7zip == true && runner.os == 'Linux'
+        run: |
+          if [[ ! -x /usr/lib/7zip/7z ]]; then
+            sudo -n apt-get update
+            sudo -n apt-get install -y --no-install-recommends 7zip
+          fi
+          test -x /usr/lib/7zip/7z
+
       - name: Prepare Docker sandbox image
         if: matrix.requires_sandbox_image == true && runner.os == 'Linux'
         shell: bash
