@@ -361,12 +361,11 @@ describe("session event target custody", () => {
         error: expect.stringContaining(cause.message),
       });
       if (mode === "queued") {
-        expect(deliver).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({
-            completion: { kind: "failed", error: cause.message },
-            payloads: [],
-          }),
-        );
+        expect(deliver).toHaveBeenCalledTimes(1);
+        expect(deliver.mock.calls[0]?.[0]).toMatchObject({
+          completion: { kind: "failed", error: cause.message },
+          payloads: [],
+        });
       }
     },
   );
