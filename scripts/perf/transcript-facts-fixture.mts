@@ -58,7 +58,7 @@ export function openFixture(filename: string, run: (db: DatabaseSync) => void) {
   }
 }
 
-export const timestamp = "2026-11-05T00:00:00.000Z";
+const timestamp = "2026-11-05T00:00:00.000Z";
 
 export function insertHeader(db: DatabaseSync) {
   const event = db.prepare(
