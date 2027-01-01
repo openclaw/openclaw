@@ -57,11 +57,13 @@ function runVideo(
   provider: MediaUnderstandingProvider,
   cfg: OpenClawConfig,
   activeModel?: RunParams["activeModel"],
+  request?: RunParams["request"],
 ) {
   return runMediaFixture("video", "openclaw-video", {
     cfg,
     providerRegistry: new Map([[provider.id, provider]]),
     activeModel,
+    request,
   });
 }
 
@@ -84,15 +86,19 @@ async function runNativeVideo(ctx: RunParams["ctx"]) {
 }
 
 describe("runCapability video", () => {
-  it.each([
+  it.each<
+    [string | undefined, "unrelated" | "matching" | "billing", "primary" | "backup", string?]
+  >([
     [undefined, "unrelated", "primary"],
     [" gemini-2.5-flash ", "unrelated", "primary"],
     [undefined, "matching", "backup"],
     [" gemini-2.5-flash ", "matching", "backup"],
     [undefined, "billing", "backup"],
-  ] as const)(
-    "selects the video account for model %s and %s limit",
-    async (model, limit, expected) => {
+    ["gemini-3-flash-preview", "matching", "backup", "gemini-3-flash"],
+    ["gemini-3-flash-preview", "unrelated", "primary", "gemini-3-flash"],
+  ])(
+    "video account: model=%s, limit=%s, key=%s, override=%s",
+    async (model, limit, expected, override) => {
       const realAuth =
         await vi.importActual<typeof import("../agents/model-auth.js")>("../agents/model-auth.js");
       const videoModel = model?.trim() ?? "gemini-3-flash-preview";
@@ -131,10 +137,15 @@ describe("runCapability video", () => {
                 media: { models: [{ provider: "google", model }], video: { enabled: true } },
               },
             },
+            undefined,
+            override ? { modelOverride: { provider: "google", model: override } } : undefined,
           );
           expect(result.outputs[0]?.text).toBe("A red video.");
           expect(describeVideo).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({ apiKey: expected, model: videoModel }),
+            expect.objectContaining({
+              apiKey: expected,
+              ...(override ? {} : { model: videoModel }),
+            }),
           );
         },
       );
