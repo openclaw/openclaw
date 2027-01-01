@@ -331,12 +331,13 @@ export function formatMSTeamsMarkdown(markdown: string, tableMode: MarkdownTable
     ...rewritten,
     styles: rewritten.styles.filter((span) => span.style !== "blockquote"),
   };
-  const encodeDelimiters = (value: string) => value.replace(/[\\`<>[\]]/gu, encodeURIComponent);
+  const encodeHrefValue = (value: string) =>
+    value.replace(/\\([!-/:-@[-`{-~])/gu, "$1").replace(/[\\`<>[\]]/gu, encodeURIComponent);
   const hrefValues = [
-    { prefix: `${tokenPrefix}e`, values: escapedMarkdown.map((value) => value.slice(1)) },
+    { prefix: `${tokenPrefix}e`, values: escapedMarkdown },
     { prefix: `${tokenPrefix}m`, values: mentions },
     { prefix: `${tokenPrefix}i`, values: images },
-  ].map(({ prefix, values }) => ({ prefix, values: values.map(encodeDelimiters) }));
+  ].map(({ prefix, values }) => ({ prefix, values: values.map(encodeHrefValue) }));
   const restoreHref = (href: string) =>
     hrefValues.reduce((text, { prefix, values }) => restoreTokens(text, prefix, values), href);
   const rendered = renderMarkdownWithMarkers(

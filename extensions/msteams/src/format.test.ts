@@ -39,6 +39,11 @@ describe("formatMSTeamsMarkdown", () => {
       "[x](<https://host/@%5BBob%5D(29:abc)>) [y](<https://host/@%5BBob%5D(29:abc)>)",
     ],
     [
+      "restores escapes inside mention and image syntax in link destinations",
+      String.raw`[x](https://host/@[a\_b\\c](29\:abc)) [y](https://host/![a\_b](c\/d))`,
+      "[x](<https://host/@%5Ba_b%5Cc%5D(29:abc)>) [y](<https://host/!%5Ba_b%5D(c/d)>)",
+    ],
+    [
       "keeps image syntax in link destinations inert",
       "[x](https://host/![@[Bob](29:abc)](url))",
       "[x](<https://host/!%5B@%5BBob%5D(29:abc)%5D(url)>)",
