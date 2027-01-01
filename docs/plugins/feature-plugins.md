@@ -177,10 +177,10 @@ plugin state changes a contribution's appearance.
 reconnects. Pause hidden views. Check `signal` after awaits: removal aborts it
 and retires host handles.
 
-**Files.** `host.ui.registerFilePreviewRenderer?.({id,extensions,mount})` previews
-workspace files (16 MiB maximum) by extension (`["stl"]`). Return a disposer from
-`mount(container,{name,bytes,signal,reportError})`. For asynchronous failures,
-call `reportError?.(error)` to restore source or download.
+**Files.** `host.ui.registerFilePreviewRenderer?.({id,extensions,mount})` matches
+workspace files and managed chat attachments by extension (16 MiB max).
+`mount(container,{name,bytes,signal,reportError})` returns a disposer. Treat bytes
+as untrusted. On async failure, call `reportError?.(error)`.
 
 **Session identity.** Use the view or action’s `sessionKey` and `agentId`, not
 the selected agent. Changing either retires view handles. Hiding the pane aborts pending header, composer, and message actions.

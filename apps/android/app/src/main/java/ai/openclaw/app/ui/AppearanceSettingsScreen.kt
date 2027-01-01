@@ -1,272 +1,361 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.AppLanguage
+import ai.openclaw.app.AppearanceSyncState
 import ai.openclaw.app.AppearanceTextScale
 import ai.openclaw.app.AppearanceThemeFamily
 import ai.openclaw.app.AppearanceThemeMode
 import ai.openclaw.app.MainViewModel
-import ai.openclaw.app.appLanguageRowSubtitle
+import ai.openclaw.app.R
 import ai.openclaw.app.appearanceAccentPalette
 import ai.openclaw.app.appearanceAccentPreferenceValue
-import ai.openclaw.app.currentAppLanguage
-import ai.openclaw.app.currentSystemLanguageTag
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.setAppLanguage
-import ai.openclaw.app.ui.design.ClawIconBadge
-import ai.openclaw.app.ui.design.ClawListItem
-import ai.openclaw.app.ui.design.ClawPanel
-import ai.openclaw.app.ui.design.ClawSegmentedControl
+import ai.openclaw.app.i18n.nativeText
+import ai.openclaw.app.i18n.resolveNativeTextResource
+import ai.openclaw.app.node.parseHexColorArgb
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.clawColorsForTheme
+import ai.openclaw.app.ui.design.clawFocusRing
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import java.text.NumberFormat
+
+private val themeModes = listOf(AppearanceThemeMode.System, AppearanceThemeMode.Light, AppearanceThemeMode.Dark)
 
 @Composable
 internal fun AppearanceSettingsScreen(
   viewModel: MainViewModel,
   onBack: () -> Unit,
+  onOpenRoute: (SettingsRoute) -> Unit,
 ) {
   val textScale by viewModel.appearanceTextScale.collectAsState()
   val themeMode by viewModel.appearanceThemeMode.collectAsState()
-  val themeFamily by viewModel.appearanceThemeFamily.collectAsState()
-  val accentArgb by viewModel.appearanceAccentArgb.collectAsState()
-  val context = LocalContext.current
-  var appLanguage by remember { mutableStateOf(currentAppLanguage()) }
-  val systemLanguageTag = currentSystemLanguageTag(context)
+  val family by viewModel.appearanceThemeFamily.collectAsState()
+  val accent by viewModel.appearanceAccentArgb.collectAsState()
+  val gatewayAccent by viewModel.gatewayAccentArgb.collectAsState()
+  val gatewayName = settingsGatewayName(viewModel)
+  val accentName =
+    if (accent == null && gatewayAccent != null) {
+      listOf(nativeString("Theme default"), nativeString("\$gatewayName Gateway", gatewayName)).joinToString(" · ")
+    } else {
+      appearanceAccentName(accent)
+    }
 
-  SettingsDetailFrame(subtitle = nativeString("Theme and translated Android text."), route = SettingsRoute.Appearance, onBack = onBack) {
-    ClawPanel(verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs)) {
-      Text(text = nativeString("Theme family"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
-      AppearanceThemeFamily.entries.chunked(2).forEach { rowFamilies ->
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs),
-        ) {
-          rowFamilies.forEach { family ->
-            AppearanceThemeFamilyCard(
-              family = family,
-              selected = family == themeFamily,
-              onClick = { viewModel.setAppearanceThemeFamily(family) },
-              modifier = Modifier.weight(1f),
-            )
-          }
-          if (rowFamilies.size == 1) Spacer(modifier = Modifier.weight(1f))
-        }
-      }
-      Text(
-        text = nativeString("Color mode"),
-        style = ClawTheme.type.section,
-        color = ClawTheme.colors.text,
-        modifier = Modifier.padding(top = ClawTheme.spacing.xxs),
-      )
-      ClawSegmentedControl(
-        options = AppearanceThemeMode.entries,
-        selected = themeMode,
-        onSelect = viewModel::setAppearanceThemeMode,
-        optionLabel = ::appearanceThemeSummary,
-      )
-      Text(
-        text = nativeString("Accent color"),
-        style = ClawTheme.type.section,
-        color = ClawTheme.colors.text,
-        modifier = Modifier.padding(top = ClawTheme.spacing.xxs),
-      )
-      FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs),
-        verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs),
-      ) {
-        (listOf<Long?>(null) + appearanceAccentPalette).forEach { candidate ->
-          AppearanceAccentSwatch(
-            argb = candidate,
-            previewArgb = candidate ?: themeFamily.previewAccentArgb,
-            selected = candidate == accentArgb,
-            onClick = { viewModel.setAppearanceAccentArgb(candidate) },
-          )
-        }
-      }
-    }
-    ClawPanel(verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs)) {
-      Text(text = nativeString("Text size"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
-      Text(text = nativeString("Default: 100%. Only on this device."), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-      ClawSegmentedControl(
-        options = AppearanceTextScale.entries,
-        selected = textScale,
-        onSelect = viewModel::setAppearanceTextScale,
-        maxOptionsPerRow = 3,
-        optionLabel = { "${it.percent}%" },
+  SettingsPage(title = SettingsRoute.Appearance.title.resolveNativeTextResource(), onBack = onBack) {
+    SettingsGroup {
+      SettingsRow(
+        title = SettingsRoute.ThemeFamily.title.resolveNativeTextResource(),
+        leading = { ThemeSamples(family, accent ?: gatewayAccent) },
+        value = family.displayLabel,
+        onClick = { onOpenRoute(SettingsRoute.ThemeFamily) },
       )
     }
-    ClawPanel(
-      modifier = Modifier.selectableGroup(),
-      verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-      Text(text = nativeString("App language"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
-      AppLanguage.entries.forEachIndexed { index, language ->
-        if (index > 0) HorizontalDivider(color = ClawTheme.colors.border)
-        AppLanguageRow(
-          language = language,
-          selected = language == appLanguage,
-          systemLanguageTag = systemLanguageTag,
-          onClick = {
-            appLanguage = language
-            setAppLanguage(language)
-          },
-        )
-      }
+    SettingsLabel(nativeString("Color mode"))
+    SettingsSegments(themeModes, themeMode, viewModel::setAppearanceThemeMode, ::appearanceThemeSummary)
+    SettingsLabel(nativeString("Accent color"))
+    AccentPicker(family, selected = accent, inherited = gatewayAccent, onSelect = viewModel::setAppearanceAccentArgb)
+    SettingsNote(accentName, live = true, leading = accent?.takeIf { it !in appearanceAccentPalette }?.let { custom -> { ColorSample(Color(custom), 16.dp) } })
+    SettingsGroup { ThemeSyncRow(viewModel) { onOpenRoute(SettingsRoute.ThemeSync) } }
+    SettingsGroup {
+      SettingsRow(
+        title = SettingsRoute.TextSize.title.resolveNativeTextResource(),
+        icon = ImageVector.vectorResource(R.drawable.ic_symbol_format_size),
+        value = textScale.label,
+        onClick = { onOpenRoute(SettingsRoute.TextSize) },
+      )
     }
   }
 }
 
+internal val AppearanceTextScale.label: String get() = NumberFormat.getPercentInstance().format(factor)
+
 @Composable
-private fun AppearanceThemeFamilyCard(
+internal fun ThemeFamilySettingsScreen(
+  viewModel: MainViewModel,
+  onBack: () -> Unit,
+  onOpenRoute: (SettingsRoute) -> Unit,
+) {
+  val selected by viewModel.appearanceThemeFamily.collectAsState()
+  val connected by viewModel.isConnected.collectAsState()
+  SettingsPage(title = SettingsRoute.ThemeFamily.title.resolveNativeTextResource(), onBack = onBack) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+      val minimum = maxOf(136.dp, 114.dp * LocalDensity.current.fontScale)
+      val columns = if (maxWidth >= 552.dp) 3 else ((maxWidth + 8.dp) / (minimum + 8.dp)).toInt().coerceAtLeast(1)
+      Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        AppearanceThemeFamily.entries.chunked(columns).forEach { families ->
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            families.forEach { family -> ThemeFamilyCard(family, family == selected, Modifier.weight(1f)) { viewModel.setAppearanceThemeFamily(family) } }
+            repeat(columns - families.size) { Spacer(Modifier.weight(1f)) }
+          }
+        }
+      }
+    }
+    if (!connected) SettingsGroup { ThemeSyncRow(viewModel) { onOpenRoute(SettingsRoute.ThemeSync) } }
+  }
+}
+
+@Composable
+private fun ThemeFamilyCard(
   family: AppearanceThemeFamily,
   selected: Boolean,
+  modifier: Modifier,
   onClick: () -> Unit,
-  modifier: Modifier = Modifier,
 ) {
-  val shape = RoundedCornerShape(ClawTheme.radii.control)
+  val colors = ClawTheme.colors
+  val interactionSource = remember { MutableInteractionSource() }
+  val shape = RoundedCornerShape(20.dp)
   Column(
-    modifier =
-      modifier
-        .heightIn(min = 72.dp)
-        .clip(shape)
-        .background(if (selected) ClawTheme.colors.surfacePressed else ClawTheme.colors.surface)
-        .border(1.dp, if (selected) ClawTheme.colors.primary else ClawTheme.colors.borderStrong, shape)
-        .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
-        .padding(ClawTheme.spacing.xs),
-    verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs),
+    modifier
+      .clip(shape)
+      .background(if (selected) colors.accentSoft else colors.surface)
+      .border(2.dp, if (selected) colors.selectedAccent else Color.Transparent, shape)
+      .clawFocusRing(interactionSource, shape)
+      .selectable(selected, interactionSource, LocalIndication.current, role = Role.RadioButton, onClick = onClick)
+      .padding(14.dp),
+    verticalArrangement = Arrangement.spacedBy(14.dp),
   ) {
-    Row(
-      modifier = Modifier.clearAndSetSemantics {},
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Row(
-        modifier = Modifier.weight(1f),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-      ) {
-        listOf(family.previewAccentArgb, family.previewSecondaryArgb, family.previewCanvasArgb).forEach { color ->
-          Box(
-            modifier =
-              Modifier
-                .size(13.dp)
-                .clip(CircleShape)
-                .background(Color(color))
-                .border(1.dp, ClawTheme.colors.borderStrong, CircleShape),
-          )
-        }
-      }
-      if (selected) {
-        SettingsSelectionCheck()
-      }
+    Row(Modifier.fillMaxWidth().heightIn(min = 24.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+      ThemeSamples(family, accentArgb = null, size = 20.dp)
+      if (selected) Icon(ImageVector.vectorResource(R.drawable.ic_symbol_check), contentDescription = null, modifier = Modifier.size(21.dp), tint = colors.selectedText)
     }
-    Text(text = family.displayLabel, style = ClawTheme.type.label, color = ClawTheme.colors.text)
+    Text(family.displayLabel, style = ClawTheme.type.body.copy(fontWeight = FontWeight.SemiBold), color = if (selected) colors.selectedText else colors.text)
   }
 }
 
-internal fun appearanceAccentSwatchDescription(argb: Long?): String =
-  listOf(
-    nativeString("Accent color"),
-    appearanceAccentPreferenceValue(argb)?.uppercase() ?: nativeString("Default"),
-  ).joinToString(", ")
-
 @Composable
-private fun AppearanceAccentSwatch(
-  argb: Long?,
-  previewArgb: Long,
-  selected: Boolean,
-  onClick: () -> Unit,
+internal fun ThemeSyncSettingsScreen(
+  viewModel: MainViewModel,
+  onBack: () -> Unit,
+  onOpenRoute: (SettingsRoute) -> Unit,
 ) {
-  IconButton(
+  val family by viewModel.appearanceThemeFamily.collectAsState()
+  val mode by viewModel.appearanceThemeMode.collectAsState()
+  val accent by viewModel.appearanceAccentArgb.collectAsState()
+  val gatewayAccent by viewModel.gatewayAccentArgb.collectAsState()
+  val sync by viewModel.appearanceSync.collectAsState()
+
+  @Composable
+  fun Theme(
+    title: String,
+    shownFamily: AppearanceThemeFamily,
+    shownMode: AppearanceThemeMode,
+    shownAccent: Long?,
+    onClick: (() -> Unit)? = null,
+  ) = SettingsRow(
+    title = title,
+    detail =
+      listOf(
+        shownFamily.displayLabel,
+        appearanceThemeSummary(shownMode),
+        if (shownAccent == null && gatewayAccent != null) nativeString("Gateway accent") else appearanceAccentName(shownAccent),
+      ).joinToString(" · "),
+    leading = { ThemeSamples(shownFamily, shownAccent ?: gatewayAccent, dark = shownMode.isDark(isSystemInDarkTheme())) },
     onClick = onClick,
-    modifier =
-      Modifier
-        .size(48.dp)
-        .semantics {
-          contentDescription = appearanceAccentSwatchDescription(argb)
-          this.selected = selected
-        },
-  ) {
-    Box(
-      modifier =
-        Modifier
-          .size(34.dp)
-          .clip(CircleShape)
-          .background(Color(previewArgb))
-          .border(if (selected) 3.dp else 1.dp, if (selected) ClawTheme.colors.text else ClawTheme.colors.borderStrong, CircleShape),
-      contentAlignment = Alignment.Center,
-    ) {
-      if (selected) {
-        Icon(
-          imageVector = Icons.Default.Check,
-          contentDescription = null,
-          tint = ClawTheme.colors.canvas,
-          modifier = Modifier.size(18.dp),
+    trailing = onClick?.let { { Icon(ImageVector.vectorResource(R.drawable.ic_symbol_chevron_right), contentDescription = null, modifier = Modifier.size(20.dp), tint = ClawTheme.colors.textMuted) } },
+  )
+
+  SettingsPage(title = SettingsRoute.ThemeSync.title.resolveNativeTextResource(), onBack = onBack) {
+    SettingsGroup(settingsGatewayName(viewModel)) {
+      Theme(nativeString("This phone"), family, mode, accent) { onOpenRoute(SettingsRoute.Appearance) }
+      sync.shared?.let { shared ->
+        Theme(
+          nativeString("Other devices"),
+          shared["ui.theme"]?.let { AppearanceThemeFamily.fromRawValue(it) } ?: family,
+          shared["ui.themeMode"]?.let { AppearanceThemeMode.fromRawValue(it) } ?: mode,
+          if ("ui.accent" in shared) shared["ui.accent"]?.let(::parseHexColorArgb) else accent,
         )
       }
     }
+    SettingsNote(themeSyncStatus(viewModel, sync), live = true)
   }
 }
 
 @Composable
-private fun AppLanguageRow(
-  language: AppLanguage,
-  selected: Boolean,
-  systemLanguageTag: String,
+private fun ThemeSyncRow(
+  viewModel: MainViewModel,
   onClick: () -> Unit,
 ) {
-  ClawListItem(
-    title = appLanguageTitle(language),
-    modifier = Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
-    subtitle = appLanguageRowSubtitle(language = language, systemLanguageTag = systemLanguageTag),
-    leading = { ClawIconBadge(Icons.Default.Language) },
-    trailing =
-      if (selected) {
-        { Box(Modifier.clearAndSetSemantics {}) { SettingsSelectionCheck() } }
-      } else {
-        null
-      },
+  val sync by viewModel.appearanceSync.collectAsState()
+  SettingsRow(
+    title = SettingsRoute.ThemeSync.title.resolveNativeTextResource(),
+    detail = themeSyncStatus(viewModel, sync),
+    icon = ImageVector.vectorResource(if (sync.connected) R.drawable.ic_symbol_sync else R.drawable.ic_symbol_cloud_off),
+    onClick = onClick,
   )
 }
 
-private fun appLanguageTitle(language: AppLanguage): String = if (language == AppLanguage.System) nativeString("System") else language.displayName
+private val themeChoiceTitles =
+  mapOf(
+    "ui.theme" to nativeText("Theme family"),
+    "ui.themeMode" to nativeText("Color mode"),
+    "ui.accent" to nativeText("Accent color"),
+  )
+
+@Composable
+private fun themeSyncStatus(
+  viewModel: MainViewModel,
+  sync: AppearanceSyncState,
+): String {
+  val gatewayName = settingsGatewayName(viewModel)
+  val localTitles = themeChoiceTitles.filterKeys { it in sync.localOnly }.values
+  val localChoices = localTitles.map { it.resolveNativeTextResource() }.joinToString()
+  return when {
+    sync.pending -> nativeString("Saved on this phone · Sync pending")
+    sync.localOnly.size == themeChoiceTitles.size -> nativeString("Saved on this phone")
+    sync.localOnly.isNotEmpty() -> nativeString("Only on this phone: \$choices", localChoices)
+    !sync.connected -> nativeString("\$gatewayName is offline", gatewayName)
+    sync.fromGateway -> nativeString("Theme and accent from \$gatewayName", gatewayName)
+    else -> nativeString("Synced across devices")
+  }
+}
+
+@Composable
+private fun AccentPicker(
+  family: AppearanceThemeFamily,
+  selected: Long?,
+  inherited: Long?,
+  onSelect: (Long?) -> Unit,
+) {
+  val dark = LocalResolvedAppearanceIsDark.current
+  val themeAccent = inherited?.let(::Color) ?: remember(dark, family) { familyAccent(dark, family) }
+  Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+    BoxWithConstraints(Modifier.widthIn(max = 450.dp).selectableGroup()) {
+      val columns = ((maxWidth + 4.dp) / 52.dp).toInt().coerceIn(1, 5)
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        (listOf<Long?>(null) + appearanceAccentPalette).chunked(columns).forEach { row ->
+          Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            row.forEach { argb -> AccentSwatch(argb, themeAccent, argb == selected, Modifier.weight(1f)) { onSelect(argb) } }
+            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun AccentSwatch(
+  argb: Long?,
+  themeAccent: Color,
+  selected: Boolean,
+  modifier: Modifier,
+  onClick: () -> Unit,
+) {
+  val colors = ClawTheme.colors
+  val interactionSource = remember { MutableInteractionSource() }
+  val name = appearanceAccentName(argb)
+  val color = argb?.let(::Color) ?: themeAccent
+  val shape = if (argb == null) RoundedCornerShape(10.dp) else CircleShape
+  val outline = if (argb == null) RoundedCornerShape(15.dp) else CircleShape
+  Box(
+    modifier
+      .heightIn(min = 52.dp)
+      .clip(RoundedCornerShape(24.dp))
+      .clawFocusRing(interactionSource, RoundedCornerShape(24.dp))
+      .selectable(selected, interactionSource, LocalIndication.current, role = Role.RadioButton, onClick = onClick)
+      .semantics { contentDescription = name },
+    contentAlignment = Alignment.Center,
+  ) {
+    Box(Modifier.size(44.dp).border(2.dp, if (selected) colors.text else Color.Transparent, outline), contentAlignment = Alignment.Center) {
+      Box(
+        Modifier
+          .size(34.dp)
+          .background(if (argb == null) colors.surface else color, shape)
+          .border(if (argb == null) 4.dp else 1.dp, if (argb == null) color else lerp(color, colors.text, 0.58f), shape),
+        contentAlignment = Alignment.Center,
+      ) {
+        if (argb == null) {
+          Icon(ImageVector.vectorResource(R.drawable.ic_symbol_palette), contentDescription = null, modifier = Modifier.size(20.dp), tint = colors.text)
+        } else if (selected) {
+          Icon(ImageVector.vectorResource(R.drawable.ic_symbol_check), contentDescription = null, modifier = Modifier.size(20.dp), tint = if (color.luminance() > 0.179f) Color.Black else Color.White)
+        }
+      }
+    }
+  }
+}
+
+/** The family's own accent. [clawColorsForTheme] adjusts `accent` for reading; the soft tint keeps the original hue. */
+private fun familyAccent(
+  dark: Boolean,
+  family: AppearanceThemeFamily,
+): Color = clawColorsForTheme(dark, family, accentArgb = null).accentSoft.copy(alpha = 1f)
+
+@Composable
+private fun ThemeSamples(
+  family: AppearanceThemeFamily,
+  accentArgb: Long?,
+  size: Dp = 16.dp,
+  dark: Boolean = LocalResolvedAppearanceIsDark.current,
+) {
+  val palette = remember(dark, family, accentArgb) { clawColorsForTheme(dark, family, accentArgb) }
+  Row(Modifier.clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    listOf(accentArgb?.let(::Color) ?: familyAccent(dark, family), palette.secondary, palette.canvas).forEach { ColorSample(it, size) }
+  }
+}
+
+@Composable
+private fun ColorSample(
+  color: Color,
+  size: Dp,
+) {
+  val line = ClawTheme.colors.border
+  Box(Modifier.size(size).drawBehind { drawCircle(line, radius = this.size.minDimension / 2 + 1.dp.toPx()) }.background(color, CircleShape))
+}
+
+internal fun appearanceAccentName(argb: Long?): String =
+  when (argb?.let(appearanceAccentPalette::indexOf)) {
+    null -> nativeString("Theme default")
+    0 -> nativeString("Yellow")
+    1 -> nativeString("Red")
+    2 -> nativeString("Coral")
+    3 -> nativeString("Amber")
+    4 -> nativeString("Mint")
+    5 -> nativeString("Teal")
+    6 -> nativeString("Blue")
+    7 -> nativeString("Violet")
+    8 -> nativeString("Pink")
+    else -> checkNotNull(appearanceAccentPreferenceValue(argb)).uppercase()
+  }
 
 // Literal lookups keep every mode visible to the phone localization extractor.
 internal fun appearanceThemeSummary(mode: AppearanceThemeMode): String =

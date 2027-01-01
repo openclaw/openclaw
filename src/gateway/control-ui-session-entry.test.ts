@@ -313,9 +313,17 @@ describe("protected canonical session handoff", () => {
     expect(opened.serveApp).toHaveBeenCalledWith(canonical);
     expect(opened.setHeader).not.toHaveBeenCalledWith("X-OpenClaw-Session-Entry", "1");
     const probe = await request(`${entry}&probe=1`, "password");
-    expect(probe.res.statusCode).toBe(401);
+    expect(probe.res.statusCode).toBe(200);
+    expect(probe.setHeader).toHaveBeenCalledWith("X-OpenClaw-Session-Entry-Auth", "client");
+    expect(probe.setHeader).not.toHaveBeenCalledWith("X-OpenClaw-Session-Entry", "1");
     expect(probe.serveApp).not.toHaveBeenCalled();
     expect(resolveSession).not.toHaveBeenCalled();
+    const proxyProbe = await request(`${entry}&probe=1`, "trusted-proxy");
+    expect(proxyProbe.res.statusCode).toBe(401);
+    expect(proxyProbe.setHeader).not.toHaveBeenCalledWith(
+      "X-OpenClaw-Session-Entry-Auth",
+      expect.anything(),
+    );
   });
   it.each([
     "https://evil.test/chat/main",

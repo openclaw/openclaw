@@ -145,6 +145,53 @@ it("forwards CLI MCP progressCardVisibleInChat=false into the loopback progress_
   expect(JSON.stringify(receipt.content)).toContain("not visible in this chat surface");
 });
 
+it("keeps CLI side-chat history reads within the source session", async () => {
+  const source = "agent:main:source";
+  const other = "agent:main:other";
+  const transport = vi
+    .spyOn(inProcessGateway, "callAgentToolGatewayRequest")
+    .mockResolvedValueOnce({ key: source, agentId: "main" })
+    .mockResolvedValueOnce({ messages: [{ role: "user", content: "source marker" }] })
+    .mockResolvedValueOnce({ key: other, agentId: "main" })
+    .mockResolvedValueOnce({ messages: [{ role: "user", content: "other marker" }] });
+  onTestFinished(() => transport.mockRestore());
+  const run = {
+    sessionKey: "agent:main:side-chat",
+    runId: "side-chat-read-scope",
+    sessionReadScopeKey: source,
+    workspaceDir: "/workspace",
+    senderIsOwner: true,
+    provider: "claude-cli",
+    prompt: "Read the source",
+    timeoutMs: 1000,
+    sessionId: "side-chat-session",
+    sessionFile: "in-memory:side-chat-session",
+  };
+  const grant = buildCliMcpGrantContext({
+    run,
+    config: {},
+    requireExplicitMessageTarget: true,
+    agentId: "main",
+    modelProvider: "anthropic",
+    modelId: "claude-opus-4-6",
+  });
+  const result = await resolveMcpLoopbackScopedTools({
+    cfg: { plugins: { enabled: false }, tools: { allow: ["sessions_history"], toolSearch: false } },
+    context: grant,
+  });
+  const history = result.tools.find((tool) => tool.name === "sessions_history");
+  assert(history);
+  expect(JSON.stringify(await history.execute("source", { sessionKey: source }))).toContain(
+    "source marker",
+  );
+  expect((await history.execute("other", { sessionKey: other })).details).toMatchObject({
+    status: "forbidden",
+  });
+  expect(
+    transport.mock.calls.filter(([request]) => request.method === "chat.history"),
+  ).toHaveLength(1);
+});
+
 it("retains a computer execution across MCP catalog rebuilds and releases it with its run", async () => {
   const cfg = { plugins: { enabled: false }, tools: { allow: ["computer"] } };
   const admissions = ["computer-first", "computer-next"].map((runId) =>

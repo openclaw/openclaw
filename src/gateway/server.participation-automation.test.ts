@@ -286,6 +286,46 @@ it("lets a guest change their own automation through the agent", async () => {
   );
 }, 120_000);
 
+it("refuses a new chat from a guest's automation that runs in a chat", async () => {
+  const signal = AbortSignal.timeout(110_000);
+  const invitedScopes: OperatorScope[] = [
+    "operator.sessions.read",
+    "operator.cron",
+    "operator.write",
+  ];
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const { carol, providerReplies } = fixture;
+      const { parent } = await inviteToGarden(fixture.sender, carol.id, signal);
+      const id = await fixture.saveGuestAutomation(parent.key, {
+        sessionTarget: `session:${parent.key}`,
+      });
+      const answered = createDeferred<string>();
+      let sequence = 0;
+      providerReplies.reply = (body, response) => {
+        const last = providerRequest(body).input.at(-1);
+        if (body.includes("WATER_THE_GARDEN_RUN")) {
+          if (last?.type !== "function_call_output") {
+            writeToolCall(response, "sessions_create", { agentId: "main", message: "Dig" });
+            return;
+          }
+          answered.resolve(JSON.stringify(last.output));
+        }
+        writeDone(response, `guest-chat-${++sequence}`);
+      };
+      await fixture.sender.request("cron.run", { id, mode: "force" }, { signal });
+      const output = await withinTest(answered.promise, signal);
+      expect(output).toContain("forbidden");
+      expect(output).not.toContain("agent:main:dashboard:");
+    },
+    {
+      ...gardenOptions(["automations", "read", "sessions_create"], invitedScopes),
+      invitedTools: ["automations", "read", "sessions_create"],
+    },
+  );
+}, 120_000);
+
 it("keeps a guest's repair turn within the invitation", async () => {
   const signal = AbortSignal.timeout(110_000);
   await withInvitedGuestGateway(

@@ -42,6 +42,7 @@ import {
   parseTranscriptRecord,
 } from "./session-transcript-record-parser.js";
 import {
+  EXACT_READ_GROUP_SIZE,
   SOURCE_PAGE_MAX_BYTES,
   SOURCE_PAGE_MAX_MESSAGES,
 } from "./session-transcript-source-pages.js";
@@ -295,55 +296,100 @@ export class ArchivedTranscriptReader {
     messageId: string,
     historyVisibility?: { sessionStartedAt?: number },
   ): Promise<ReadSessionMessageByIdResult> {
+    return (
+      (await this.readByIds([messageId], historyVisibility)).get(messageId) ?? {
+        oversized: false,
+        found: false,
+      }
+    );
+  }
+
+  async readByIds(
+    messageIds: readonly string[],
+    historyVisibility?: { sessionStartedAt?: number },
+    project?: (
+      result: ReadSessionMessageByIdResult,
+      id: string,
+    ) => Promise<ReadSessionMessageByIdResult>,
+  ) {
+    const matches = new Map<string, ReadSessionMessageByIdResult>();
     const resolved = await this.resolveIndexedPath();
     if (!resolved) {
-      return { oversized: false, found: false };
+      return matches;
     }
     const { filePath, index } = resolved;
-    const selected = index.byId.get(messageId);
-    if (!selected) {
-      return { oversized: false, found: false };
+    const selected: IndexedTranscriptEntry[] = [];
+    for (const id of messageIds) {
+      const entry = index.byId.get(id);
+      if (entry) {
+        selected.push(entry);
+      }
     }
-    const [entry] = await readIndexedTranscriptEntries(
+    for (let start = 0; start < selected.length; start += EXACT_READ_GROUP_SIZE) {
+      const group = await this.readExactGroup(
+        filePath,
+        index,
+        selected.slice(start, start + EXACT_READ_GROUP_SIZE),
+        historyVisibility,
+      );
+      for (const [id, result] of group) {
+        matches.set(id, project ? await project(result, id) : result);
+      }
+    }
+    return matches;
+  }
+
+  private async readExactGroup(
+    filePath: string,
+    index: SessionTranscriptIndex,
+    selected: IndexedTranscriptEntry[],
+    historyVisibility?: { sessionStartedAt?: number },
+  ) {
+    const matches = new Map<string, ReadSessionMessageByIdResult>();
+    const entries = await readIndexedTranscriptEntries(
       filePath,
       index,
-      [selected],
+      selected,
       this.scope.sessionId,
     );
-    if (!entry) {
-      return { oversized: false, found: false };
+    const preceding: IndexedTranscriptEntry[] = [];
+    const contexts: NonNullable<ReadSessionMessageByIdResult["historyContext"]>[] = [];
+    for (const [offset, entry] of entries.entries()) {
+      const id = selected[offset]!.id!;
+      const oversized =
+        entry.byteLength > MAX_TRANSCRIPT_PARSE_LINE_BYTES &&
+        (entry.recoveredImageData !== true ||
+          jsonUtf8Bytes(entry.record) > MAX_TRANSCRIPT_PARSE_LINE_BYTES);
+      const result: ReadSessionMessageByIdResult = { found: true, oversized, seq: entry.seq };
+      matches.set(id, result);
+      if (oversized && !historyVisibility) {
+        continue;
+      }
+      result.message = indexedTranscriptEntryToMessage(entry);
+      if (historyVisibility) {
+        result.historyContext = { transcriptPath: filePath, displaySource: index.displaySource };
+        const previous = index.entries[entry.seq - 2];
+        if (
+          previous &&
+          isPreSessionStartAssistantMessage(result.message, historyVisibility.sessionStartedAt)
+        ) {
+          preceding.push(previous);
+          contexts.push(result.historyContext);
+        }
+      }
     }
-    const oversized =
-      entry.byteLength > MAX_TRANSCRIPT_PARSE_LINE_BYTES &&
-      (entry.recoveredImageData !== true ||
-        jsonUtf8Bytes(entry.record) > MAX_TRANSCRIPT_PARSE_LINE_BYTES);
-    if (oversized && !historyVisibility) {
-      return { oversized: true, found: true, seq: entry.seq };
+    if (preceding.length) {
+      const previous = await readIndexedTranscriptEntries(
+        filePath,
+        index,
+        preceding,
+        this.scope.sessionId,
+      );
+      for (const [offset, entry] of previous.entries()) {
+        contexts[offset]!.precedingMessage = indexedTranscriptEntryToMessage(entry);
+      }
     }
-    const message = indexedTranscriptEntryToMessage(entry);
-    const preceding =
-      historyVisibility &&
-      isPreSessionStartAssistantMessage(message, historyVisibility.sessionStartedAt)
-        ? index.entries[entry.seq - 2]
-        : undefined;
-    const previous = preceding
-      ? (await readIndexedTranscriptEntries(filePath, index, [preceding], this.scope.sessionId))[0]
-      : undefined;
-    return {
-      message,
-      seq: entry.seq,
-      oversized,
-      found: true,
-      ...(historyVisibility
-        ? {
-            historyContext: {
-              transcriptPath: filePath,
-              displaySource: index.displaySource,
-              ...(previous ? { precedingMessage: indexedTranscriptEntryToMessage(previous) } : {}),
-            },
-          }
-        : {}),
-    };
+    return matches;
   }
 
   async readMessageCandidatesById(messageId: string): Promise<unknown[]> {

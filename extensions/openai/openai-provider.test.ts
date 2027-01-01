@@ -658,7 +658,7 @@ describe("buildOpenAIProvider", () => {
         model,
         config: authoredResponsesConfig,
       } as never),
-    ).toEqual(model);
+    ).toEqual({ ...model, textTokenProfile: "openai" });
     expect(
       provider.normalizeTransport?.({
         provider: "openai",
