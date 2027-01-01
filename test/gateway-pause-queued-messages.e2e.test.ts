@@ -117,10 +117,25 @@ ${gateway.logs()}`,
           await send(message);
         }
 
+        const last = runIds.get("QUEUED_THREE");
+        await call("sessions.patch", { key: sessionKey, queueOrder: ["not-waiting", last] });
+        const savedOrder = (order: unknown) =>
+          expect
+            .poll(
+              async () => {
+                const { sessions } = (await call("sessions.list", {})) as {
+                  sessions: { key: string; queueOrder?: string[] }[];
+                };
+                return sessions.find(({ key }) => key === sessionKey)?.queueOrder;
+              },
+              { timeout: 20_000 },
+            )
+            .toEqual(order);
         await call("sessions.abort", { key: sessionKey, pauseQueued: true });
         release.resolve();
         await send("AFTER_STOP");
         await answers(["AFTER_STOP"]);
+        await savedOrder([last]);
 
         await client.stopAndWait({ timeoutMs: 1000 });
         client = undefined;
@@ -129,6 +144,7 @@ ${gateway.logs()}`,
         client = await connectRestartClient(gateway, {}, signal);
         await send("AFTER_RESTART");
         await answers(["AFTER_STOP", "AFTER_RESTART"]);
+        await savedOrder([last]);
 
         const reordered = waiting.toReversed();
         await call("sessions.patch", {
@@ -138,6 +154,7 @@ ${gateway.logs()}`,
         });
         await answers(["AFTER_STOP", "AFTER_RESTART", ...reordered]);
         expect(asked).toEqual(["KEEP_OPEN", "AFTER_STOP", "AFTER_RESTART", ...reordered]);
+        await savedOrder(undefined);
       },
       () => release.resolve(),
       () => client?.stopAndWait({ timeoutMs: 1000 }),
