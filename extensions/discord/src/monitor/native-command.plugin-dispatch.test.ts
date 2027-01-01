@@ -458,7 +458,7 @@ describe("Discord native plugin command dispatch", () => {
 
   it("gives a plugin command the global chat with its own session", async () => {
     vi.spyOn(nativeCommandRoute, "resolveDiscordNativeInteractionRouteState").mockImplementation(
-      () => createRouteState({ sessionKey: "agent:main:main", agentId: "main" }),
+      async () => createRouteState({ sessionKey: "agent:main:main", agentId: "main" }),
     );
     sessionEntry.mockReturnValue({ sessionId: "current-global", updatedAt: 1 });
     registerPairPlugin();
