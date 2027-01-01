@@ -169,7 +169,7 @@ export async function dispatchSessionsSendFollowup(
     };
   }
   try {
-    if (start.ok && start.steeredRunId && options.ownChild && sameRequester) {
+    if (start.ok && start.steeredRunId && ownChild) {
       const { announceSteeredSubagentRun } =
         await import("../subagents/registry/subagent-registry-requester-yield.js");
       await announceSteeredSubagentRun({

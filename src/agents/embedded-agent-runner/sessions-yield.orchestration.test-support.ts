@@ -315,10 +315,7 @@ describe("sessions_yield orchestration", () => {
             delivery: { status: "pending" },
           });
         await registry.resetSubagentRegistryForTests({ persist: false });
-        await registry.addSubagentRunForTests({
-          ...child("earlier-child"),
-          requesterSettleWake: { status: "pending", attemptCount: 0 },
-        });
+        await registry.addSubagentRunForTests(child("earlier-child"));
         mockedRunEmbeddedAttempt.mockImplementationOnce(async () => {
           let yielded = false;
           const accepted = {
@@ -414,15 +411,12 @@ describe("sessions_yield orchestration", () => {
           expect(result.meta.yielded).toBe(true);
           expect(result.requesterContinuationSettled).toBe(true);
           expect(registry.getSubagentRunByRunId("new-child")).toMatchObject({
-            requesterTurnRunId: undefined,
-            requesterTurnYielded: undefined,
-            requesterSettleWake: {
-              status: "pending",
-              requesterYieldBatch: true,
-              requesterRunId: params.runId,
-              batchRunIds: ["new-child"],
-            },
+            requesterTurnRunId: params.runId,
+            requesterTurnYielded: true,
           });
+          expect(
+            registry.getSubagentRunByRunId("earlier-child")?.requesterTurnYielded,
+          ).toBeUndefined();
         } finally {
           await registry.resetSubagentRegistryForTests({ persist: false });
         }

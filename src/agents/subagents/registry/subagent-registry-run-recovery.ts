@@ -26,6 +26,7 @@ import {
   clearDeliveryState,
   isRequesterAnnouncementWithheld,
   normalizeSubagentRunState,
+  pendingLateExecRunId,
   resultsBeingRead,
 } from "./subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_ERROR } from "./subagent-lifecycle-events.js";
