@@ -833,26 +833,72 @@ describe("openrouter video generation provider", () => {
     },
   );
 
-  it("stops when the status address is blocked", async () => {
+  it.each([
+    ["a blocked address", new SsrFBlockedError("Blocked hostname")],
+    [
+      "an expired certificate",
+      new TypeError("fetch failed", {
+        cause: Object.assign(new Error("certificate has expired"), { code: "CERT_HAS_EXPIRED" }),
+      }),
+    ],
+  ])("stops when a status read ends in %s", async (_name, failure) => {
     postMock.mockResolvedValue(releasedJson(pendingVideoJob()));
-    fetchMock.mockRejectedValueOnce(new SsrFBlockedError("Blocked hostname"));
+    fetchMock.mockRejectedValueOnce(failure);
 
-    await expect(generateVideo()).rejects.toThrow("Blocked hostname");
+    await expect(generateVideo()).rejects.toBe(failure);
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(waitMock).not.toHaveBeenCalled();
   });
 
-  it.each<[string, () => Promise<ReturnType<typeof released>>]>([
-    ["HTTP 502", async () => released(new Response("", { status: 502 }))],
+  it("stops when a status response is oversized", async () => {
+    postMock.mockResolvedValue(releasedJson(pendingVideoJob()));
+    const oversized = releasedOversizedJsonStream();
+    fetchMock.mockResolvedValueOnce(oversized);
+
+    await expect(generateVideo()).rejects.toThrow(
+      "OpenRouter video generation: JSON response exceeds 16777216 bytes",
+    );
+    expect(oversized.wasCanceled()).toBe(true);
+    expect(oversized.release).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(waitMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["30", 30_000],
+    ["1", 5_000],
+  ])("waits for Retry-After: %s once, and never less than the interval", async (after, waitMs) => {
+    postMock.mockResolvedValue(releasedJson(pendingVideoJob()));
+    fetchMock
+      .mockResolvedValueOnce(
+        released(new Response("", { status: 429, headers: { "retry-after": after } })),
+      )
+      .mockResolvedValueOnce(releasedJson(pendingVideoJob()))
+      .mockResolvedValueOnce(releasedJson(completedVideoJob()))
+      .mockResolvedValueOnce(releasedVideo());
+
+    await generateVideo();
+
+    expect(waitMock.mock.calls.map(([params]) => params.pollIntervalMs)).toEqual([waitMs, 5_000]);
+  });
+
+  it.each<[string, number, () => Promise<ReturnType<typeof released>>]>([
+    ["HTTP 502", 3, async () => released(new Response("", { status: 502 }))],
     [
       "a timeout",
+      3,
       async () => {
         throw new DOMException("request timed out", "TimeoutError");
       },
     ],
+    [
+      "HTTP 503 with a Retry-After past the deadline",
+      1,
+      async () => released(new Response("", { status: 503, headers: { "retry-after": "3600" } })),
+    ],
   ])(
     "names the job and stops at the deadline when every status read ends in %s",
-    async (_name, read) => {
+    async (_name, reads, read) => {
       vi.useFakeTimers();
       waitMock.mockImplementation(waitProviderOperationPollInterval);
       postMock.mockResolvedValue(releasedJson(pendingVideoJob()));
@@ -867,7 +913,7 @@ describe("openrouter video generation provider", () => {
         vi.useRealTimers();
         waitMock.mockResolvedValue(undefined);
       }
-      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(fetchMock).toHaveBeenCalledTimes(reads);
       expect(postMock).toHaveBeenCalledOnce();
     },
   );

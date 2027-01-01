@@ -7,6 +7,7 @@ import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-au
 import {
   assertOkOrThrowHttpError,
   createProviderOperationDeadline,
+  inspectTlsCertificateError,
   pollProviderOperation,
   postJsonResponse,
   ProviderHttpError,
@@ -122,10 +123,13 @@ function isOpenRouterVideoJobComplete(
   throw new Error(OPENROUTER_VIDEO_MALFORMED_RESPONSE);
 }
 
+class OversizedOpenRouterVideoStatusError extends Error {}
+
 function isTransientOpenRouterVideoStatusError(error: unknown): boolean {
-  return error instanceof ProviderHttpError
-    ? error.status === 408 || error.status === 429 || error.status >= 500
-    : isTransientNetworkError(error);
+  if (error instanceof ProviderHttpError) {
+    return error.status === 408 || error.status === 429 || error.status >= 500;
+  }
+  return !inspectTlsCertificateError(error) && isTransientNetworkError(error);
 }
 
 export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvider {
@@ -302,6 +306,7 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
           }),
           label: deadline.label,
         });
+        let retryAfterMs = 0;
         completed = await pollProviderOperation({
           deadline: pollDeadline,
           maxAttempts: MAX_POLL_ATTEMPTS,
@@ -309,9 +314,10 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
           wait: () =>
             waitProviderOperationPollInterval({
               deadline: pollDeadline,
-              pollIntervalMs: POLL_INTERVAL_MS,
+              pollIntervalMs: Math.max(POLL_INTERVAL_MS, retryAfterMs),
             }),
           read: async () => {
+            retryAfterMs = 0;
             let payload: Record<string, unknown> | undefined;
             try {
               const { response: pollResponse, release: releasePoll } =
@@ -335,13 +341,27 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
                 payload = await readProviderJsonObjectResponse(
                   pollResponse,
                   "OpenRouter video generation",
-                ).catch(() => undefined);
+                  {
+                    onOverflow: ({ maxBytes }) =>
+                      new OversizedOpenRouterVideoStatusError(
+                        `OpenRouter video generation: JSON response exceeds ${maxBytes} bytes`,
+                      ),
+                  },
+                ).catch((error: unknown) => {
+                  if (error instanceof OversizedOpenRouterVideoStatusError) {
+                    throw error;
+                  }
+                  return undefined;
+                });
               } finally {
                 await releasePoll();
               }
             } catch (error) {
               if (!isTransientOpenRouterVideoStatusError(error)) {
                 throw error;
+              }
+              if (error instanceof ProviderHttpError) {
+                retryAfterMs = error.retryAfterMs ?? 0;
               }
             }
             return payload
