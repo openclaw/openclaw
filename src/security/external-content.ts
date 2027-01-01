@@ -136,7 +136,13 @@ const LEGACY_SEARCH_FRAME =
   /^<<<EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>\r?\nSource: Web Search\r?\n---\r?\n([\s\S]*?)\r?\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>$/u;
 
 export function unwrapSearchProse(value: string): string {
-  return LEGACY_SEARCH_FRAME.exec(value.trim())?.[2] ?? value;
+  if (!value.includes("<<<EXTERNAL_UNTRUSTED_CONTENT ")) {
+    return value;
+  }
+  return value
+    .split(/\r?\n\r?\n(?=(?:\r?\n)?<<<EXTERNAL_UNTRUSTED_CONTENT )/u)
+    .map((part) => LEGACY_SEARCH_FRAME.exec(part.trim())?.[2] ?? part)
+    .join("\n\n");
 }
 
 type WrapExternalContentOptions = {
