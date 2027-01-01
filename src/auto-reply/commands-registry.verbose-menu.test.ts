@@ -71,6 +71,21 @@ describe("native verbose menu status", () => {
       }),
   );
 
+  it("reads the agent's global chat with global scope", () =>
+    withOpenClawTestState({ label: "verbose-menu-global" }, async (state) => {
+      const cfg: OpenClawConfig = {
+        session: { scope: "global" },
+        agents: { ownership: "explicit", entries: { target: {} } },
+      };
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg);
+      const own = { agentId: "target", sessionKey: "agent:target:main" };
+      await store(own, "on", 1, "old-session");
+      await store({ ...own, sessionKey: "global" }, "full");
+      const menu = expectDefined(await resolveMenu({ command, cfg, session: own }), "verbose menu");
+      expect(menuTitle({ command, menu })).toBe(title("full"));
+    }));
+
   it("leaves explicit arguments to directive dispatch, including invalid levels", async () => {
     expect(await resolveMenu({ command, args: parseCommandArgs(command, "invalid") })).toBeNull();
   });

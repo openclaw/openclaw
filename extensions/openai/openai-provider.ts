@@ -302,6 +302,13 @@ export function buildOpenAIProvider(): ProviderPlugin {
           ? { ...ctx.model, api: "openai-responses" }
           : ctx.model;
       }
+      if (
+        normalized?.api === "openai-responses" &&
+        isOpenAIApiBaseUrl(normalized.baseUrl) &&
+        !normalized.textTokenProfile
+      ) {
+        normalized = { ...normalized, textTokenProfile: "openai" };
+      }
       const model = normalized ?? ctx.model;
       if (
         model.id === OPENAI_GPT_6_ASTRA_MODEL_ID &&
@@ -370,9 +377,16 @@ export function buildOpenAIProvider(): ProviderPlugin {
         ? "format"
         : classifyOpenAiFailoverCode(code),
     resolveReasoningOutputMode: () => "native",
-    resolveThinkingProfile: ({ provider, modelId, agentRuntime, api, compat, thinkingLevelMap }) =>
-      normalizeProviderId(provider) === PROVIDER_ID
-        ? resolveUnifiedOpenAIThinkingProfile(modelId, agentRuntime, compat, api, thinkingLevelMap)
+    resolveThinkingProfile: (ctx) =>
+      normalizeProviderId(ctx.provider) === PROVIDER_ID
+        ? resolveUnifiedOpenAIThinkingProfile(
+            ctx.modelId,
+            ctx.agentRuntime,
+            ctx.compat,
+            ctx.api,
+            ctx.thinkingLevelMap,
+            ctx.modelProfileDefaultThinkingLevel,
+          )
         : null,
     isModernModelRef: ({ modelId }) =>
       matchesExactOrPrefix(modelId, OPENAI_PROVIDER_MODERN_MODEL_IDS),

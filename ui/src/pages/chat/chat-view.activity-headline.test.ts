@@ -87,6 +87,25 @@ function draw(messages: unknown[], overrides: Partial<Parameters<typeof renderCh
   });
 }
 
+it("inserts tool activity without detaching the working indicator", async () => {
+  const intro = nativeMessage("assistant", "Checking files.", 2, { id: "intro", runId });
+  draw([user, intro]);
+  await waitForSolid(() =>
+    expect(container.querySelector(".chat-working-indicator")).not.toBeNull(),
+  );
+  const indicator = container.querySelector(".chat-working-indicator")!;
+  const observer = new MutationObserver(() => {});
+  observer.observe(indicator.parentElement!, { childList: true });
+  draw([user, intro, tool("next", "Inspect file", "running", runId, 3)]);
+  const changes = observer.takeRecords();
+  observer.disconnect();
+  expect(indicator.previousElementSibling?.classList.contains("chat-activity-group")).toBe(true);
+  expect(container.querySelector(".chat-working-indicator")).toBe(indicator);
+  for (const change of changes) {
+    expect(change.removedNodes).not.toContain(indicator);
+  }
+});
+
 it("limits live copy to the newest activity group in the active run, not history or another run", async () => {
   transcript = createTestTranscript("activity-headline-history");
   saveChatSessionScrollPosition("activity-headline-history", "main", {
@@ -226,7 +245,6 @@ it.each(["server", "session", "second session"])(
           queueMode: "steer",
           sendRunId: target,
           sendAttempts: 1,
-          displayTargetRunId: null,
           waitingForInjection: true,
         }),
       ];
@@ -249,23 +267,22 @@ it.each(["server", "session", "second session"])(
           bubble.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     };
-    expectProgressAfterCorrection();
-    expect(container.querySelector('.chat-bubble[aria-busy="true"]')?.textContent).toContain(
-      "Focus on search.",
-    );
+    const expectInListOnly = () => {
+      expect(container.querySelector(".chat-queue__item")?.textContent).toContain(
+        correction.content,
+      );
+      expect(texts(".chat-group.user .chat-bubble").join("\n")).not.toContain(correction.content);
+    };
+    await waitForSolid(expectInListOnly);
     if (source !== "server") {
       const acknowledged = nativeMessage("user", correction.content, 3, {
         kind: "pending-send",
         state: "sending",
-        awaitingInjection: true,
         idempotencyKey: `${target}:user`,
       });
       draw([...prior, completed, acknowledged]);
-      expectProgressAfterCorrection();
+      expectInListOnly();
       expect(headline()).toBe(before);
-      expect(container.querySelector('.chat-bubble[aria-busy="true"]')?.textContent).toContain(
-        correction.content,
-      );
     }
     const received = nativeMessage("user", "Focus on search.", 3, {
       id: "received",
@@ -276,11 +293,7 @@ it.each(["server", "session", "second session"])(
     await waitForSolid(() =>
       expect(container.querySelector('[data-entry-id="received"]')).not.toBeNull(),
     );
-    expectProgressAfterCorrection();
     expect(headline()).toBe(before);
-    expect(container.querySelector('[data-entry-id="received"]')?.hasAttribute("aria-busy")).toBe(
-      false,
-    );
     const saved = {
       ...received,
       __openclaw: { ...received["__openclaw"], steerTargetRunId: runId },

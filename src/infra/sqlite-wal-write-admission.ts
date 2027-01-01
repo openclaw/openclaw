@@ -7,8 +7,19 @@ import type {
   SqliteWalCheckpointMode,
   SqliteWalCheckpointSnapshot,
 } from "./sqlite-wal-checkpoint.js";
+import type { DatabasePathIdentity } from "./sqlite-worker-identity.js";
 
 export type SqliteWalScan = "short" | "full" | "deferred";
+
+export type SqliteWalTickRequest = {
+  identity: DatabasePathIdentity;
+  checkpoint?: SqliteWalCheckpointSnapshot;
+};
+
+export type SqliteWalTickResult = {
+  checkpoint: SqliteWalCheckpointSnapshot;
+  elapsedMs: number;
+};
 
 export type SqliteWalPeriodicRequest = {
   maxPages: number;
@@ -25,10 +36,13 @@ export type SqliteWalPeriodicResult = {
   deferred?: boolean;
 };
 
-type DeferredMaintenance = () => "wait" | "done";
+export type DeferredMaintenance = () => "wait" | "done";
+
+export type SqliteWalWriteAdmission = (operation: DeferredMaintenance) => Promise<void>;
 
 type MaintenanceAdmission = {
-  admit?: (operation: DeferredMaintenance) => Promise<void>;
+  identity?: DatabasePathIdentity;
+  admit?: SqliteWalWriteAdmission;
   execute?: (request: SqliteWalPeriodicRequest) => Promise<SqliteWalPeriodicResult | undefined>;
   flush?: (assertCurrent: () => void) => void;
   cancel?: () => void | Promise<void>;
@@ -75,7 +89,8 @@ export function createSqliteWalMaintenanceScheduler(
   operation: (
     request: SqliteWalPeriodicRequest,
     inspected: boolean,
-  ) => SqliteWalPeriodicResult | "wait",
+    admission?: Pick<MaintenanceAdmission, "identity" | "admit">,
+  ) => SqliteWalPeriodicResult | "wait" | Promise<void>,
   prepare: (maxPages: number) => SqliteWalPeriodicRequest | undefined,
   observe: (snapshot: SqliteWalCheckpointSnapshot) => void,
   onError: (error: unknown) => void,
@@ -116,13 +131,18 @@ export function createSqliteWalMaintenanceScheduler(
       }
       request.continuation = continuation;
       let result: SqliteWalPeriodicResult | undefined;
+      let copy: Promise<void> | undefined;
       const admitted: DeferredMaintenance = () => {
         if (prepare(remaining)) {
-          const attempt = operation(request, inspected && !admission?.admit);
+          const attempt = operation(request, inspected && !admission?.admit, admission);
           if (attempt === "wait") {
             return "wait";
           }
-          result = attempt;
+          if (attempt instanceof Promise) {
+            copy = attempt;
+          } else {
+            result = attempt;
+          }
         }
         return "done";
       };
@@ -135,6 +155,10 @@ export function createSqliteWalMaintenanceScheduler(
         await admission.admit(admitted);
       } else {
         admitted();
+      }
+      if (copy) {
+        await copy;
+        break;
       }
       const reclaimed = result?.reclaimedPages ?? 0;
       remaining -= reclaimed;
@@ -183,6 +207,7 @@ export function createSqliteWalMaintenanceScheduler(
 
 export function registerDeferredSqliteWalWriteAdmission(
   database: DatabaseSync,
+  getIdentity?: () => DatabasePathIdentity,
 ): (assertCurrent: () => void) => void {
   const existing = admissions.get(database)?.flush;
   if (existing) {
@@ -213,6 +238,7 @@ export function registerDeferredSqliteWalWriteAdmission(
   };
   admissions.set(database, {
     stopCheckpointTick: admissions.get(database)?.stopCheckpointTick,
+    identity: getIdentity?.(),
     admit: (operation) =>
       new Promise<void>((resolve, reject) => {
         pending = { operation, resolve, reject };

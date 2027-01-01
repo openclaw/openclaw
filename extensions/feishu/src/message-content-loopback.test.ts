@@ -262,6 +262,20 @@ it("authenticates Feishu reads and sticker sends over the real SDK without expos
         { ...stickerRequest, path: messagePath, receiveId: chatId },
         { ...stickerRequest, path: stickerReplyPath, replyInThread: true },
       ]);
+      const syntheticReply = {
+        ...sticker,
+        to: `chat:${chatId}`,
+        replyTo: "855a9b56-ced7-4627-b9ca-454c30a91f9d",
+      };
+      const beforeSyntheticReply = requests.length;
+      await expect(action("sticker", syntheticReply)).rejects.toThrow(
+        "Feishu replies require a native om_ message ID or topic root.",
+      );
+      expect(requests).toHaveLength(beforeSyntheticReply);
+      await action("sticker", { ...syntheticReply, threadId: "om_received_sticker" });
+      expect(requests.slice(beforeSyntheticReply)).toEqual([
+        { ...stickerRequest, path: stickerReplyPath, replyInThread: true },
+      ]);
       const creates = () => requests.filter((request) => request.path === messagePath);
       const createsBeforeWithdrawnReply = creates().length;
       await expect(

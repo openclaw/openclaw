@@ -49,9 +49,6 @@ export function projectConfigOntoRuntimeSourceSnapshot(config: OpenClawConfig): 
   if (!runtimeConfigSnapshot || !runtimeConfigSourceSnapshot) {
     return config;
   }
-  if (config === runtimeConfigSnapshot) {
-    return runtimeConfigSourceSnapshot;
-  }
   const runtime = runtimeConfigSnapshot as Record<string, unknown>;
   const candidate = config as Record<string, unknown>;
   for (const key of Object.keys(runtime)) {

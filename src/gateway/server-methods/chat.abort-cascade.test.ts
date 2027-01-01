@@ -254,6 +254,38 @@ describe("descendant cascade ownership", () => {
     },
   );
 
+  it("stops a selected helper before reporting a failed queued agent Stop", async () => {
+    const childKey = "agent:main:subagent:queued-stop";
+    await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
+    await writeSession(childKey, "queued-stop");
+    await registerDescendant("queued-stop", childKey, { requesterTurnRunId: "parent-turn" });
+    const waiting = createActiveRun(mainIdentity.sessionKey, {
+      ...mainIdentity,
+      runId: "waiting",
+      queued: true,
+    });
+    waiting.adapter.kind = "agent";
+    waiting.adapter.stopQueuedInput = async () => {
+      throw new Error("Stop write failed");
+    };
+    await expect(
+      stop({
+        handler: cascade,
+        context: createChatAbortContext({
+          sources: [
+            ["parent-turn", mainRun()],
+            ["waiting", waiting],
+          ],
+        }),
+        request: { sessionKey: mainIdentity.sessionKey, userInitiated: true },
+        client: requestOwner,
+      }),
+    ).rejects.toThrow("Stop write failed");
+    expect(await getSubagentRunByChildSessionKey(childKey)).toMatchObject({
+      endedReason: "subagent-killed",
+    });
+  });
+
   it("cancels the native children of every turn a run-less Stop stops", async () => {
     await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
     const turns = ["first-turn", "second-turn"].map((runId) => {
@@ -968,6 +1000,7 @@ describe("descendant cascade ownership", () => {
     const registerChild = () =>
       registerDescendant("cascade-queued", childKey, {
         requesterSessionKey: late ? orchestratorKey : sessionKey,
+        requesterTurnRunId: late ? "orchestrator" : undefined,
         requesterDisplayKey: sessionKey,
         queued: true,
       });
@@ -984,7 +1017,9 @@ describe("descendant cascade ownership", () => {
     const start = vi.fn(async () => {
       dispatched.resolve();
     });
-    queueChild("cascade-ownership", "cascade-queued", "capacity", start);
+    if (!late) {
+      queueChild("cascade-ownership", "cascade-queued", "capacity", start);
+    }
     const entered = createDeferred();
     const proceed = createDeferred();
     const admission = late
@@ -1039,7 +1074,7 @@ describe("descendant cascade ownership", () => {
           expect(
             (await getSubagentRunByChildSessionKey(orchestratorKey))?.execution.endedAt,
           ).toBeUndefined();
-          await registerChild();
+          await expect(registerChild()).rejects.toThrow("its chat is being stopped");
         }
         if (canCascade) {
           expect(
@@ -1072,7 +1107,9 @@ describe("descendant cascade ownership", () => {
         expect(rpcSourceTesting.get("run-foreign")).toBe(foreign);
       }
       const child = await getSubagentRunByChildSessionKey(childKey);
-      if (canCascade) {
+      if (late) {
+        expect(child).toBeFalsy();
+      } else if (canCascade) {
         expect(child).toMatchObject({
           endedReason: "subagent-killed",
           execution: { status: "terminal" },

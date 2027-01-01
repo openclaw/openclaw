@@ -332,10 +332,11 @@ class SidebarCatalogGroupingTest {
             activeDestination = null,
             connection = GatewayConnectionDisplay(false, "Offline", null),
             visible = true,
-            showCloseButton = false,
+            modal = false,
             onClose = {},
             onDragActiveChange = { dragStates += it },
             onNewSession = {},
+            onOpenSearch = {},
             onSelectAgent = {},
             onSelectSession = {},
             onSelectCatalogSession = {},
@@ -369,7 +370,6 @@ class SidebarCatalogGroupingTest {
 
       composeRule.onNodeWithTag("sidebar-pages-menu").performClick()
       composeRule.onNodeWithText("Edit pinned items").performScrollTo().performClick()
-      composeRule.onNodeWithText("EDIT PINNED ITEMS").performScrollTo().assertIsDisplayed()
       composeRule
         .onNodeWithText("Overview")
         .performScrollTo()
@@ -428,10 +428,11 @@ class SidebarCatalogGroupingTest {
             activeDestination = null,
             connection = GatewayConnectionDisplay(false, "Offline", null),
             visible = true,
-            showCloseButton = false,
+            modal = false,
             onClose = {},
             onDragActiveChange = {},
             onNewSession = {},
+            onOpenSearch = {},
             onSelectAgent = {},
             onSelectSession = { selectedSessionKey = it.key },
             onSelectCatalogSession = {},
@@ -440,10 +441,8 @@ class SidebarCatalogGroupingTest {
           )
         }
       }
-      composeRule.onNodeWithText("Pinned").performScrollTo().performClick()
       composeRule.onNodeWithText("Pinned catalog session").performScrollTo().assertIsDisplayed()
       composeRule.onNodeWithText("No sessions").assertDoesNotExist()
-      composeRule.onNodeWithText("Recent").performScrollTo().performClick()
       composeRule.onNodeWithText("Catalog recent session").performScrollTo().assertIsDisplayed()
 
       composeRule.runOnIdle {
@@ -517,10 +516,11 @@ class SidebarCatalogGroupingTest {
             activeDestination = null,
             connection = GatewayConnectionDisplay(false, "Offline", null),
             visible = true,
-            showCloseButton = false,
+            modal = false,
             onClose = {},
             onDragActiveChange = {},
             onNewSession = {},
+            onOpenSearch = {},
             onSelectAgent = {},
             onSelectSession = {},
             onSelectCatalogSession = {},

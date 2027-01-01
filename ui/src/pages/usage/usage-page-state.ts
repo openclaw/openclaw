@@ -13,6 +13,7 @@ import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-erro
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import type { SessionUsageQuery } from "../../lib/sessions/usage.ts";
 import { isUsageCacheIncomplete, resolveUsagePublication } from "./cache-status.ts";
+import { createCreatorModelScope, type CreatorModel } from "./creator-model.ts";
 import { createUsageExportRequest } from "./export.ts";
 import {
   createDefaultUsageDateRange,
@@ -34,9 +35,15 @@ import type {
 
 export function createUsagePage(context: ApplicationContext) {
   let publish = () => {};
-  const notify = () => publish();
+  const notify = () => {
+    creatorModels.reconcile();
+    publish();
+  };
+  let rankingFreshness = 0;
+  let pendingRefresh = false;
 
   let usageSnapshot: {
+    connectionEpoch: object;
     query: SessionUsageQuery;
     result: SessionsUsageResult | null;
   } | null = null;
@@ -134,6 +141,20 @@ export function createUsagePage(context: ApplicationContext) {
     notify();
   });
 
+  const creatorModels = createCreatorModelScope(notify, {
+    client: () => (gateway.connected && canReadUsage() ? gateway.client : null),
+    currentQuery,
+    isCurrent: (query) => isCurrentQuery(query, "ranking"),
+    freshness: () => rankingFreshness,
+    gateOpen: () =>
+      Boolean(
+        usageSnapshot?.result &&
+        isCurrentQuery(usageSnapshot.query, "ranking") &&
+        (usageSnapshot.connectionEpoch === connectionEpoch || !usageRequest.pending),
+      ),
+    primaryLoading: usageLoading,
+  });
+
   const usageRequest = createPageRequest(notify, {
     task: async (
       {
@@ -161,10 +182,15 @@ export function createUsagePage(context: ApplicationContext) {
         const result = snapshot.value;
         const refreshSummary = usageSnapshot?.result?.updatedAt !== result.updatedAt;
         usageSnapshot = {
+          connectionEpoch,
           query: value.query,
           result,
         };
         usageError = null;
+        if (pendingRefresh) {
+          rankingFreshness++;
+          pendingRefresh = false;
+        }
         const sessionKey =
           usageSelectedSessions.length === 1 ? usageSelectedSessions[0] : undefined;
         if (sessionKey) {
@@ -245,6 +271,7 @@ export function createUsagePage(context: ApplicationContext) {
     setFilters({ startDate, endDate, scope, timeZone, creatorKey: creatorKey ?? null });
     usageAgentId = data.query.agentId;
     usageSnapshot = {
+      connectionEpoch,
       query: currentQuery(),
       result: data.result,
     };
@@ -262,6 +289,7 @@ export function createUsagePage(context: ApplicationContext) {
   }
 
   function resetForClientChange() {
+    pendingRefresh = false;
     clearDebounce("dateDebounceTimer");
     manualRefreshQuery = null;
     usageRequest.reset();
@@ -269,6 +297,7 @@ export function createUsagePage(context: ApplicationContext) {
       routeDataEnabled = false;
     }
     usageSnapshot = null;
+    creatorModels.select(undefined);
     providerUsage.cancel();
     resetProviderUsage();
     usageError = null;
@@ -324,7 +353,7 @@ export function createUsagePage(context: ApplicationContext) {
 
   function isCurrentQuery(
     query: SessionUsageQuery,
-    projection: "all" | "roster" | "calendar" | "filterOptions" = "all",
+    projection: "all" | "roster" | "calendar" | "filterOptions" | "ranking" = "all",
     current = currentQuery(),
   ): boolean {
     return (
@@ -341,6 +370,7 @@ export function createUsagePage(context: ApplicationContext) {
         JSON.stringify(query.selectedSessions) === JSON.stringify(current.selectedSessions)) &&
       (projection === "calendar" ||
         projection === "filterOptions" ||
+        projection === "ranking" ||
         (query.offset === current.offset &&
           query.sort === current.sort &&
           query.sortDirection === current.sortDirection))
@@ -374,6 +404,7 @@ export function createUsagePage(context: ApplicationContext) {
       : formatUiError(error, "request failed");
     if (missingScope) {
       usageSnapshot = null;
+      creatorModels.select(undefined);
     }
   }
 
@@ -421,6 +452,11 @@ export function createUsagePage(context: ApplicationContext) {
       return Promise.resolve();
     }
     const query = currentQuery();
+    pendingRefresh =
+      Boolean(refresh) ||
+      (pendingRefresh &&
+        latestUsageRead !== null &&
+        isCurrentQuery(latestUsageRead.query, "ranking", query));
     const pending = usageRequest.pending ? usageRequest.read : null;
     if (
       pending &&
@@ -595,6 +631,7 @@ export function createUsagePage(context: ApplicationContext) {
         sessions: usageRosterResult()?.sessions ?? [],
         sessionPage: usageRosterResult()?.overview,
         creatorOptions: usageCreatorOptions(),
+        creatorModelScope: creatorModels.read(),
         filterOptions:
           usageSnapshot && isCurrentQuery(usageSnapshot.query, "filterOptions")
             ? usageSnapshot.result?.overview?.filterOptions
@@ -686,6 +723,7 @@ export function createUsagePage(context: ApplicationContext) {
           },
         },
         display: {
+          onCreatorModelChange: (model: CreatorModel | undefined) => creatorModels.select(model),
           onExportJson: () => void usageExportRequest.run("json"),
           onExportCsv: (format: "sessions-csv" | "daily-csv") =>
             void usageExportRequest.run(format),
@@ -755,6 +793,7 @@ export function createUsagePage(context: ApplicationContext) {
     clearDebounce("dateDebounceTimer");
     clearDebounce("queryDebounceTimer");
     refreshPolicy.dispose();
+    creatorModels.dispose();
     usageRequest.reset();
     providerUsage.cancel();
     details.cancel();

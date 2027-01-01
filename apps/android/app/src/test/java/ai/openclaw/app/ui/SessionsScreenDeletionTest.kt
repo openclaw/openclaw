@@ -22,6 +22,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -94,10 +95,11 @@ class SessionsScreenDeletionTest {
       composeRule.setContent {
         if (mounted.value) {
           ClawDesignTheme(dark = false) {
-            SessionsScreen(model, showSidebarButton = false, onOpenSidebar = {}, onOpenChat = {})
+            SessionsScreenHost(model)
           }
         }
       }
+      composeRule.onNodeWithContentDescription("Filter sessions").performClick()
       composeRule.onNodeWithText("Archived").performClick()
       composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText("Research notes").fetchSemanticsNodes().isNotEmpty() }
 
@@ -127,7 +129,7 @@ class SessionsScreenDeletionTest {
       composeRule.onNodeWithText("Research notes").assertIsDisplayed()
       openConfirmation()
       composeRule.onNodeWithText("Delete").performClick()
-      composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText("No archived threads").fetchSemanticsNodes().isNotEmpty() }
+      composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText("No archived sessions").fetchSemanticsNodes().isNotEmpty() }
       assertTrue(model.chatSessions.value.any { it.key == AndroidScreenshotFixture.mainSessionKey })
       composeRule.onNodeWithText("Research notes").assertDoesNotExist()
       assertEquals(

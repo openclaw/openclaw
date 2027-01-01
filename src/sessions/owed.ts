@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import type { ExecExitDelivery } from "../auto-reply/reply/session-event-contract.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { SessionPendingInputCustodyError } from "../config/sessions/session-pending-input-custody-error.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
@@ -7,17 +9,24 @@ import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input
 import { preparePendingInputStore } from "../config/sessions/session-pending-input-store.js";
 import {
   isFinalInputCompletion,
+  isMissingOwedExecRequester,
+  isRetryableSessionPendingInputEndCause,
   readOwedKind,
+  restagePendingInputMessageJson,
   type OwedKind,
 } from "../config/sessions/session-pending-input-value.js";
-import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import { parseDiagnosticTraceparent } from "../infra/diagnostic-trace-context.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import type { ChatRef } from "./chat-ref.js";
+import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
 type OwedOriginFacts = Readonly<{
-  operatorSource?: QueuedOperatorRecoverySource;
+  operatorSource?: unknown;
+  sourcePolicy?: unknown;
   sourceRunId?: string;
   mcpTask?: true;
+  execDelivery?: ExecExitDelivery;
 }>;
 
 export type Owed = {
@@ -25,6 +34,7 @@ export type Owed = {
   to: ChatRef;
   kind: OwedKind;
   text: string;
+  restartTraceparent?: string;
   originFacts?: OwedOriginFacts;
 };
 
@@ -68,6 +78,20 @@ const owedMessage = (item: Owed) => ({
   ...(item.originFacts ? { originFacts: item.originFacts } : {}),
 });
 
+function execWakeOrigin(restartTraceparent: string | undefined) {
+  return restartTraceparent ? JSON.stringify({ kind: "exec-wake", restartTraceparent }) : undefined;
+}
+
+function readExecWakeTraceparent(json: string | null) {
+  const origin = json && safeParseJsonRecord(json);
+  if (!origin || origin.kind !== "exec-wake" || typeof origin.restartTraceparent !== "string") {
+    return undefined;
+  }
+  return parseDiagnosticTraceparent(origin.restartTraceparent)
+    ? origin.restartTraceparent
+    : undefined;
+}
+
 export async function owe(item: Owed): Promise<void> {
   const opened = await openOwed(item);
   if (!opened) {
@@ -90,6 +114,9 @@ export async function owe(item: Owed): Promise<void> {
         lifecycleGeneration: getAgentEventLifecycleGeneration(),
         inputId: randomUUID(),
         messageJson: JSON.stringify(message),
+        originSourceJson: isMissingOwedExecRequester(item.originFacts?.operatorSource)
+          ? undefined
+          : execWakeOrigin(item.restartTraceparent),
       },
       () => {},
     );
@@ -99,6 +126,7 @@ export async function owe(item: Owed): Promise<void> {
 }
 
 export async function fold(first: Owed, others: readonly Owed[]): Promise<void> {
+  const messageJson = JSON.stringify(owedMessage(first));
   const opened = await openOwed(first);
   if (!opened?.pending) {
     await opened?.store.release();
@@ -106,31 +134,64 @@ export async function fold(first: Owed, others: readonly Owed[]): Promise<void> 
   }
   const { store, identity, snapshot, pending } = opened;
   try {
-    await store.mutate(
-      {
-        ...identity,
-        kind: "stage",
-        expected: snapshot,
-        trackCompletion: false,
-        runId: pending.run_id,
-        requestHash: pending.request_hash,
-        lifecycleGeneration: pending.lifecycle_generation,
-        inputId: pending.input_id,
-        messageJson: JSON.stringify(owedMessage(first)),
-        absorbedIdempotencyKeys: others.map((other) => other.id),
-      },
-      () => {},
+    try {
+      await store.mutate(
+        {
+          ...identity,
+          kind: "stage",
+          expected: snapshot,
+          trackCompletion: false,
+          runId: pending.run_id,
+          requestHash: pending.request_hash,
+          lifecycleGeneration: pending.lifecycle_generation,
+          inputId: pending.input_id,
+          messageJson,
+          originSourceJson: execWakeOrigin(first.restartTraceparent),
+          absorbedIdempotencyKeys: others.map((other) => other.id),
+        },
+        () => {},
+      );
+    } finally {
+      await store.release();
+    }
+  } catch (error) {
+    if (!hasSqliteWorkerOutcomeUnknown(error)) {
+      throw error;
+    }
+    const { rows } = await readSessionQueuedInputPage(
+      { ...first.to, sessionId: identity.sessionId },
+      { id: pending.input_id },
     );
-  } finally {
-    await store.release();
+    const saved = rows[0];
+    if (
+      !saved ||
+      saved.idempotency_key !== identity.idempotencyKey ||
+      saved.run_id !== pending.run_id ||
+      saved.request_hash !== pending.request_hash ||
+      saved.lifecycle_generation !== pending.lifecycle_generation ||
+      saved.message_json === pending.message_json ||
+      saved.message_json !== restagePendingInputMessageJson(pending.message_json, messageJson)
+    ) {
+      throw error;
+    }
   }
 }
 
 export async function readPendingOwed(item: Owed): Promise<Owed | undefined> {
   const opened = await openOwed(item);
   await opened?.store.release();
-  const content = opened?.pending && JSON.parse(opened.pending.message_json).content;
-  return typeof content === "string" ? { ...item, text: content } : undefined;
+  const row = opened?.pending;
+  if (!row) {
+    return undefined;
+  }
+  const content = JSON.parse(row.message_json).content;
+  return typeof content === "string"
+    ? {
+        ...item,
+        text: content,
+        restartTraceparent: readExecWakeTraceparent(row.origin_source_json),
+      }
+    : undefined;
 }
 
 export async function retireOwedOutput(
@@ -184,6 +245,10 @@ export async function withhold(
   } finally {
     await opened.store.release();
   }
+  if (opened.pending) {
+    const { agentId, sessionKey } = item.to;
+    emitSessionLifecycleEvent({ agentId, sessionKey, reason: "agent.input.settled" });
+  }
 }
 
 async function withUnusedInput(
@@ -209,6 +274,15 @@ async function withUnusedInput(
   } finally {
     await opened.store.release();
   }
+}
+
+export async function mayOweAgain(item: OwedTarget): Promise<boolean> {
+  const opened = await openOwed(item);
+  await opened?.store.release();
+  return (
+    opened !== undefined &&
+    isRetryableSessionPendingInputEndCause(opened.snapshot.existing?.end_cause ?? null)
+  );
 }
 
 export const isUnusedInput = (item: OwedTarget) => withUnusedInput(item);

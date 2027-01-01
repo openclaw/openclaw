@@ -99,39 +99,31 @@ export default defineConfig({
   return run;
 });
 
-it("closes cached SQLite handles before removing the shared extension home", (context) => {
-  const run = withRunnerFixture("extension-sqlite-home-cleanup", async ({ root, args, env }) => {
+it.for([
+  { owner: "extension", setup: "test/setup.extensions.ts", pool: "threads", isolate: false },
+  { owner: "isolated core", setup: "test/setup.ts", pool: "forks", isolate: true },
+  { owner: "isolated environment", setup: "test/setup.env.ts", pool: "forks", isolate: true },
+])("closes cached SQLite handles before removing the $owner home", (options, context) => {
+  const run = withRunnerFixture("sqlite-home-cleanup", async ({ root, args, env }) => {
     const evidencePath = path.join(root, "cleanup.json");
     const setupPath = path.join(root, "observe-setup.ts");
     await fs.writeFile(
       setupPath,
-      `import { vi } from "vitest";
-vi.mock(${JSON.stringify(import.meta.resolve("./setup.shared.ts"))}, async (importOriginal) => {
-  const actual = await importOriginal<typeof import(${JSON.stringify(import.meta.resolve("./setup.shared.ts"))})>();
-  const fs = await import("node:fs");
-  return {
-    ...actual,
-    async installSharedTestSetup(...options: Parameters<typeof actual.installSharedTestSetup>) {
-      const setup = await actual.installSharedTestSetup(...options);
-      return {
-        ...setup,
-        cleanup() {
-          const handles = Reflect.get(globalThis, Symbol.for("fixture.extensionSqliteHandles")) as {
-            state: { db: { isOpen: boolean } };
-            agent: { db: { isOpen: boolean } };
-          };
-          fs.writeFileSync(${JSON.stringify(evidencePath)}, JSON.stringify({
-            tempHome: setup.tempHome,
-            homeExists: fs.existsSync(setup.tempHome),
-            stateOpen: handles.state.db.isOpen,
-            agentOpen: handles.agent.db.isOpen,
-          }));
-          setup.cleanup();
-        },
-      };
-    },
-  };
-});
+      `import fs from "node:fs";
+import path from "node:path";
+const remove = fs.rmSync;
+fs.rmSync = (target, ...options) => {
+  if (path.basename(String(target)).startsWith("openclaw-test-home-")) {
+    const handles = Reflect.get(globalThis, Symbol.for("fixture.sqliteHandles"));
+    fs.writeFileSync(${JSON.stringify(evidencePath)}, JSON.stringify({
+      tempHome: target,
+      homeExists: fs.existsSync(target),
+      stateOpen: handles.state.db.isOpen,
+      agentOpen: handles.agent.db.isOpen,
+    }));
+  }
+  return remove(target, ...options);
+};
 `,
     );
     await fs.writeFile(
@@ -139,12 +131,12 @@ vi.mock(${JSON.stringify(import.meta.resolve("./setup.shared.ts"))}, async (impo
       `import { expect, it } from "vitest";
 import { openOpenClawStateDatabase } from ${JSON.stringify(import.meta.resolve("../src/state/openclaw-state-db.ts"))};
 import { openOpenClawAgentDatabase } from ${JSON.stringify(import.meta.resolve("../src/state/openclaw-agent-db.ts"))};
-it("leaves real cached handles for shared extension teardown", () => {
+it("leaves real cached handles for shared teardown", () => {
   const state = openOpenClawStateDatabase();
   const agent = openOpenClawAgentDatabase({ agentId: "fixture" });
   expect(state.db.isOpen).toBe(true);
   expect(agent.db.isOpen).toBe(true);
-  Reflect.set(globalThis, Symbol.for("fixture.extensionSqliteHandles"), { state, agent });
+  Reflect.set(globalThis, Symbol.for("fixture.sqliteHandles"), { state, agent });
 });
 `,
     );
@@ -156,12 +148,12 @@ export default defineConfig({
   cacheDir: ${JSON.stringify(path.join(root, ".vite"))},
   resolve: sharedVitestConfig.resolve,
   test: {
-    name: "extension-sqlite-home-cleanup", pool: "threads", isolate: false,
+    name: "sqlite-home-cleanup", pool: ${JSON.stringify(options.pool)}, isolate: ${options.isolate},
     maxWorkers: 1, fileParallelism: false,
-    runner: ${JSON.stringify(path.join(repoRoot, "test/non-isolated-runner.ts"))},
+    ${options.isolate ? "" : `runner: ${JSON.stringify(path.join(repoRoot, "test/non-isolated-runner.ts"))},`}
     setupFiles: [
       ${JSON.stringify(setupPath)},
-      ${JSON.stringify(path.join(repoRoot, "test/setup.extensions.ts"))},
+      ${JSON.stringify(path.join(repoRoot, options.setup))},
     ],
   },
 });

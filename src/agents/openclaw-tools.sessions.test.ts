@@ -375,11 +375,7 @@ describe("sessions tools", () => {
         };
       }
       return request.method === "chat.history"
-        ? {
-            sessionId: sessions.find((entry) => entry.key === request.params?.sessionKey)
-              ?.sessionId,
-            messages: [{ role: "toolResult", content: [] }, textAssistant("hi")],
-          }
+        ? { messages: [{ role: "toolResult", content: [] }, textAssistant("hi")] }
         : {};
     });
     const result = await getSessionTool("sessions_list", {
@@ -691,8 +687,6 @@ describe("sessions tools", () => {
     mockGatewayResponses,
     settleContinuations: () => continuations.settle(),
     cloneTestConfig,
-    createSessionsSendTool: (options) =>
-      createSessionsSendTool({ ...options, callGateway: callGatewayMock }),
   });
 
   registerSessionsSendRejectedSteeringTests({

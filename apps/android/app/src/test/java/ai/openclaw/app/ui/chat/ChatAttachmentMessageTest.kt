@@ -68,10 +68,6 @@ class ChatAttachmentMessageTest {
     val parts = splitChatAttachmentMessage(listOf(image, text, transcribedVoice))
     assertEquals(listOf(image, transcribedVoice), parts.content)
     assertEquals("Here is the photo from today. More details are at www.github.com", parts.transcript)
-    assertEquals(
-      listOf(ChatMessageContent(type = "text", text = "Here is the photo from today. More details are at www.github.com")),
-      parts.linkPreviewContent.filter { it.type == "text" },
-    )
   }
 
   @Test

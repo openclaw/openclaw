@@ -1,4 +1,5 @@
 import { parseBoolean } from "@openclaw/normalization-core/boolean-coercion";
+import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import pMap from "p-map";
 import { Type } from "typebox";
@@ -150,7 +151,7 @@ export function createSessionsListTool(opts?: {
   gatewayBacked?: boolean;
   requireSessionReadOwner?: boolean;
 }): AnyAgentTool {
-  return {
+  const tool: AnyAgentTool = {
     label: "Sessions",
     name: "sessions_list",
     displaySummary: SESSIONS_LIST_TOOL_DISPLAY_SUMMARY,
@@ -207,6 +208,7 @@ export function createSessionsListTool(opts?: {
       const search = readToolStringParam(params, "search");
       const archived = params.archived === "all" ? "all" : parseBoolean(params.archived) === true;
       const profileParams = opts?.sessionReadAgentOnly ? {} : params;
+      const activeOnly = !opts?.sessionReadAgentOnly && params.activeOnly === true;
       const relationship = readToolStringParam(profileParams, "relationship", {
         required: profileParams.relationship !== undefined,
       });
@@ -284,7 +286,7 @@ export function createSessionsListTool(opts?: {
         params.excludeSubagents === true &&
         !allowedKinds &&
         !activeMinutes &&
-        params.activeOnly !== true &&
+        !activeOnly &&
         !search &&
         !label &&
         !relationship &&
@@ -319,7 +321,7 @@ export function createSessionsListTool(opts?: {
           agentId,
           search,
           archived,
-          activeOnly: params.activeOnly === true,
+          activeOnly,
           excludeSubagents: params.excludeSubagents === true,
           ownerId,
           creatorId,
@@ -652,7 +654,7 @@ export function createSessionsListTool(opts?: {
         await pMap(
           historyTargets.filter((target) => !unavailableRows.has(target.row)),
           async (target) => {
-            const history = await gatewayCall<{ sessionId?: string; messages: Array<unknown> }>({
+            const history = await gatewayCall<{ messages: Array<unknown> }>({
               method: "chat.history",
               ...(signal ? { signal } : {}),
               params: {
@@ -661,10 +663,6 @@ export function createSessionsListTool(opts?: {
                 limit: messageLimit,
               },
             });
-            if (target.row.sessionId && history.sessionId !== target.row.sessionId) {
-              unavailableRows.add(target.row);
-              return;
-            }
             const rawMessages = Array.isArray(history?.messages) ? history.messages : [];
             const filtered = stripToolMessages(rawMessages);
             target.row.messages =
@@ -804,4 +802,24 @@ export function createSessionsListTool(opts?: {
       );
     }),
   };
+  if (opts?.compact) {
+    const readPage = tool.execute;
+    tool.execute = async (id, args, signal, ...rest) => {
+      let result = await readPage(id, args, signal, ...rest);
+      for (;;) {
+        const page = asNonArrayRecord(result.details);
+        if (page?.batchInventory !== true || typeof page.nextOffset !== "number") {
+          return result;
+        }
+        signal?.throwIfAborted();
+        result = await readPage(
+          id,
+          { ...asNonArrayRecord(args), offset: page.nextOffset },
+          signal,
+          ...rest,
+        );
+      }
+    };
+  }
+  return tool;
 }

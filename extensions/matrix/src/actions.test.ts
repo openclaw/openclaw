@@ -45,7 +45,6 @@ describe("matrixMessageActions", () => {
     lookupStoredCredentials.mockReturnValue(credentials.promise);
     const discovery = matrixMessageActions.describeMessageToolAsync!({
       cfg: matrixConfig({ enabled: undefined, accessToken: undefined, encryption: true }),
-      senderIsOwner: true,
     });
     credentials.resolve({
       accountId: "default",

@@ -10,6 +10,8 @@ import { ExitError } from "../../runtime.js";
 import { UpdateSchemaRefusalError } from "../../state/openclaw-update-schema-refusal.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { restoreMocksAndGlobals } from "../../test-utils/mock-cleanup.js";
+import { expectedCliError } from "../expected-cli-error.js";
+import * as installation from "../install-completeness.js";
 import { withCliTty } from "../run-main.bare-root.test-support.js";
 import { expectNoCalls } from "./program.test-helpers.js";
 import { registerMaintenanceCommands } from "./register.maintenance.js";
@@ -204,6 +206,23 @@ describe("registered maintenance commands", () => {
     },
   );
 
+  it.each(["--client-credentials", "--client-credentials macos-identity"])(
+    "refuses incomplete npx credential repair before dispatch (%s)",
+    async (source) => {
+      const hint = "npm cache npx rm 3f9c1a2b4d5e6789\nThen rerun your original npx command.";
+      vi.spyOn(installation, "assertNpxSetupReady").mockRejectedValue(expectedCliError(hint));
+      await runCli(`doctor ${source} --fix --non-interactive --json`);
+      expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith(jsonFailure(hint));
+      expectNoCalls(runtime.error);
+      expect(runtime.exit).toHaveBeenCalledWith(2);
+      expectNoCalls(
+        mocks.prepareStartupClientCredentials,
+        mocks.prepareLegacyMacIdentityCredentials,
+        doctorCommand,
+      );
+    },
+  );
+
   it("dispatches the separate macOS identity source without Gateway runtime preparation", async () => {
     await runCli("doctor --client-credentials macos-identity --repair --non-interactive --json");
     expect(mocks.prepareLegacyMacIdentityCredentials).toHaveBeenCalledExactlyOnceWith(
@@ -314,6 +333,16 @@ describe("registered maintenance commands", () => {
     ["--lint --client-credentials --fix --non-interactive", "can only be combined", true],
     [`--lint --replace-model ${mapping}`, "--replace-model requires", true],
     ["--session-sqlite-agent main", "session SQLite options require --session-sqlite", false],
+    [
+      "--session-sqlite inspect --session-sqlite-agent main --session-sqlite-all-agents --json",
+      "--session-sqlite-all-agents cannot be combined with --session-sqlite-agent",
+      true,
+    ],
+    [
+      "--session-sqlite dry-run --session-sqlite-all-agents --session-sqlite-store /tmp/sessions.json",
+      "--session-sqlite-all-agents cannot be combined with --session-sqlite-store",
+      false,
+    ],
     ["--lint --post-upgrade --json", "operations are mutually exclusive", true],
     ["--session-sqlite inspect --github-issue --json", "--github-issue requires", true],
     ["--only b --json", "lint options require --lint", true],

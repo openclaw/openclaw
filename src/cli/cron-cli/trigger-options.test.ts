@@ -270,6 +270,19 @@ it.each`
 
 const command = "printf %s hello\\ ";
 
+it.each([
+  ["--command-input", "report", "--system-event", "tick"],
+  ["--command-env", "MODE=demo", "--message", "run"],
+  ["--command-cwd", "/repo", "--script", "missing.js"],
+  ["--no-output-timeout-seconds", "3", "--message", "run"],
+  ["--output-max-bytes", "4096", "--message", "run"],
+])("rejects %s without a command payload", async (flag, value, payload, text) => {
+  await reject(
+    [...addArgs, "--every", "1h", payload, text, flag, value],
+    `${flag} requires --command or --command-argv`,
+  );
+});
+
 const streamArgs = ["--stream-command", '["node","events.mjs"]', "--message", "run"];
 it.each([
   ["--command-cwd", ["--every", "1m", "--command", "pwd"], "payload", " /repo "],
@@ -341,7 +354,7 @@ it.each`
   ${"webhook destination replaced by owner"}                  | ${{ sessionTarget: "isolated", delivery: { mode: "webhook", to: "previous-target", threadId: 42, channel: "telegram" } }}  | ${{ "delivery-target": "owner" }}                                                                                      | ${{ delivery: { target: "owner", to: null, threadId: null, mode: "announce" } }}
   ${"explicit recipient replaces owner"}                      | ${{ delivery: { mode: "announce", target: "owner" }, sessionTarget: "isolated" }}                                          | ${{ to: "group-123" }}                                                                                                 | ${{ delivery: { target: null, to: "group-123" } }}
   ${"escaped command whitespace"}                             | ${{}}                                                                                                                      | ${{ command }}                                                                                                         | ${{ payload: { kind: "command", argv: ["sh", "-lc", command] } }}
-  ${"escaped on-exit whitespace"}                             | ${{}}                                                                                                                      | ${{ "on-exit": ` ${command}` }}                                                                                        | ${{ schedule: { kind: "on-exit", command: ` ${command}` } }}
+  ${"escaped on-exit whitespace"}                             | ${{ schedule: { kind: "on-exit", command: "pwd" } }}                                                                       | ${{ "on-exit": ` ${command}` }}                                                                                        | ${{ schedule: { kind: "on-exit", command: ` ${command}` } }}
   ${"command cwd whitespace"}                                 | ${{}}                                                                                                                      | ${{ "command-cwd": " /repo " }}                                                                                        | ${{ payload: { kind: "command", cwd: " /repo " } }}
   ${"stream line mode clears match, preserves cwd and batch"} | ${{ schedule: stream(), payload: turn({ message: "run" }) }}                                                               | ${{ "stream-mode": "line" }}                                                                                           | ${{ schedule: { ...stream(), mode: "line", match: undefined, maxBatchBytes: undefined } }}
   ${"stream cwd cleared"}                                     | ${{ schedule: stream(), payload: turn({ message: "run" }) }}                                                               | ${{ "stream-mode": "line", "stream-cwd": "" }}                                                                         | ${{ schedule: { ...stream(), cwd: undefined, mode: "line", match: undefined, maxBatchBytes: undefined } }}
@@ -375,6 +388,25 @@ async function rejectAdd(options: Record<string, string | true>, message: string
 }
 
 describe("cron trigger CLI options", () => {
+  it.each([
+    { args: [...addArgs, "--every", "1h"], condition: ["--trigger-script", "-"] },
+    { args: ["edit", "job-1"], condition: ["--trigger-script", "-"] },
+    { args: ["edit", "job-1"], condition: ["--trigger-once"] },
+  ] as const)(
+    "rejects --script with $condition on $args before reading stdin",
+    async ({ args, condition }) => {
+      const stdin = vi
+        .spyOn(process.stdin, Symbol.asyncIterator)
+        .mockImplementation(() => Readable.from([])[Symbol.asyncIterator]());
+      await expect(run([...args, "--script", "-", ...condition])).rejects.toMatchObject({
+        code: "commander.conflictingOption",
+        message: expect.stringContaining(condition[0]),
+      });
+      expect(stdin).not.toHaveBeenCalled();
+      expect(callGatewayFromCli).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     ["Trigger script", readCronTriggerScript],
     ["Script payload", readCronPayloadScript],

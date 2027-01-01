@@ -396,7 +396,11 @@ describe("DashScope operation deadlines", () => {
         fetchFn.mock.calls.length === 1 ? { task_id: "pending" } : { task_status: "PENDING" };
       return Response.json({ output });
     });
-    await timesOut(runTask(fetchFn, { defaultTimeoutMs: 100 }), 100, /timed out after 100ms/);
+    await timesOut(
+      runTask(fetchFn, { defaultTimeoutMs: 100 }),
+      100,
+      /task pending timed out after 100ms/,
+    );
     expect(fetchFn).toHaveBeenCalledTimes(2);
     expect(vi.getTimerCount()).toBe(0);
   });

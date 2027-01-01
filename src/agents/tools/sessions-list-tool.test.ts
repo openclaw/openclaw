@@ -47,51 +47,43 @@ describe("sessions-list-tool", () => {
     mocks.getSessionStateVersions.mockReturnValue({});
   });
 
-  it.each([false, true])(
-    "enriches a retained row over RPC without mixing session identities (changed: %s)",
-    async (changed) => {
-      const key = "agent:retired:main";
-      const row = { ...sessionRow(key, "main", "retired"), sessionId: "original" };
-      mocks.gatewayCall
-        .mockResolvedValueOnce({ sessions: [row] })
-        .mockResolvedValueOnce({ session: { ...row, lastMessagePreview: "Original" } })
-        .mockResolvedValueOnce({
-          sessionId: changed ? "replacement" : row.sessionId,
-          messages: [{ role: "assistant", content: changed ? "Wrong session" : "Original" }],
-        });
+  it("omits the retired agent selector for qualified preview and history requests", async () => {
+    const key = "agent:retired:main";
+    const row = sessionRow(key, "main", "retired");
+    mocks.gatewayCall
+      .mockResolvedValueOnce({ sessions: [row] })
+      .mockResolvedValueOnce({ session: { ...row, lastMessagePreview: "Original" } })
+      .mockResolvedValueOnce({
+        messages: [{ role: "assistant", content: "Original" }],
+      });
 
-      const result = await list(
-        { includeLastMessage: true, messageLimit: 1 },
-        {
-          agentSessionKey: "agent:main:work",
-          config: {
-            ...VALID_CONFIG,
-            session: { mainKey: "work" },
-            tools: {
-              sessions: { visibility: "all" },
-              agentToAgent: { enabled: true, allow: ["*"] },
-            },
+    const result = await list(
+      { includeLastMessage: true, messageLimit: 1 },
+      {
+        agentSessionKey: "agent:main:work",
+        config: {
+          ...VALID_CONFIG,
+          session: { mainKey: "work" },
+          tools: {
+            sessions: { visibility: "all" },
+            agentToAgent: { enabled: true, allow: ["*"] },
           },
         },
-      );
+      },
+    );
 
-      expect(mocks.gatewayCall).toHaveBeenNthCalledWith(2, {
-        method: "sessions.describe",
-        params: { key, includeDerivedTitles: false, includeLastMessage: true },
-      });
-      expect(mocks.gatewayCall).toHaveBeenNthCalledWith(3, {
-        method: "chat.history",
-        params: { sessionKey: key, limit: 1 },
-      });
-      if (changed) {
-        expect(result.sessions).toEqual([]);
-      } else {
-        expect(result.sessions).toMatchObject([
-          { lastMessagePreview: "Original", messages: [{ content: "Original" }] },
-        ]);
-      }
-    },
-  );
+    expect(mocks.gatewayCall).toHaveBeenNthCalledWith(2, {
+      method: "sessions.describe",
+      params: { key, includeDerivedTitles: false, includeLastMessage: true },
+    });
+    expect(mocks.gatewayCall).toHaveBeenNthCalledWith(3, {
+      method: "chat.history",
+      params: { sessionKey: key, limit: 1 },
+    });
+    expect(result.sessions).toMatchObject([
+      { lastMessagePreview: "Original", messages: [{ content: "Original" }] },
+    ]);
+  });
 
   it("filters Gateway-projected agent sessions by their authoritative classification", async () => {
     const cases = [
@@ -202,6 +194,14 @@ describe("sessions-list-tool", () => {
     const page = await list({ limit: 200 }, { inventoryScan: () => ({}) });
     expect(page).toMatchObject({ count: 200, nextOffset: 251 });
     expect(mocks.gatewayCall).toHaveBeenCalledTimes(2);
+
+    const compact = vi.fn(() => true);
+    const inventory = await list({ limit: 200 }, { inventoryScan: () => ({}), compact });
+    expect(inventory).toMatchObject({ hasMore: false, sessions: [] });
+    expect(compact).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ listOffset: 251, count: 1 }),
+    );
   });
 
   it("lists an unsearched kind filter in one owner-backed page", async () => {

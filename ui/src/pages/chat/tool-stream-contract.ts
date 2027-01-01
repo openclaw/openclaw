@@ -12,6 +12,7 @@ import type { DiffStat } from "../../lib/chat/tool-call-diff.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import type { UiSessionDefaultsHost } from "../../lib/sessions/session-key.ts";
 import type { ChatRunStartupState } from "./chat-run-startup.ts";
+import type { ProjectedContinuationSource } from "./chat-turn-boundary.ts";
 
 export type ChatReasoning = {
   runId: string;
@@ -98,6 +99,12 @@ export type FallbackStatus = {
   occurredAt: number;
 };
 
+export type ChatRunContinuation = {
+  runId: string;
+  source: ProjectedContinuationSource;
+  startedAt: number;
+};
+
 export type WaitingApprovalStatus = {
   runId: string;
   observedInSnapshot?: true;
@@ -131,6 +138,7 @@ export type ToolStreamHost = {
   fallbackStatus?: FallbackStatus | null;
   fallbackClearTimer?: number | null;
   chatContextHandoff?: ChatContextHandoff | null;
+  chatRunContinuation?: ChatRunContinuation | null;
   toolStreamSyncTimer?: number | null;
   toolStreamPublishedAt?: number;
   toolStreamStructureChanged?: boolean;

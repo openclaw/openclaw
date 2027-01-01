@@ -62,10 +62,27 @@ type TerminalFailureContext = {
   prepared: { payloadsForVisibleCompletion: EmbeddedAgentRunResult["payloads"] };
 };
 
-export const OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT =
+const OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT =
   "⚠️ The model reached its output token limit before generating an answer. Please try again.";
 
-export function resolveIncompleteTurnPayloadText(params: {
+export type IncompleteTurnNotice = {
+  text: string;
+  missingAnswer?: "missing" | "missing-after-side-effects" | "output-limit";
+};
+
+export function resolveMissingReplyNotice(hadPotentialSideEffects: boolean): IncompleteTurnNotice {
+  return hadPotentialSideEffects
+    ? { text: MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT, missingAnswer: "missing-after-side-effects" }
+    : { text: MISSING_REPLY_NOTICE_TEXT, missingAnswer: "missing" };
+}
+
+export function resolveIncompleteTurnPayloadText(
+  params: Parameters<typeof resolveIncompleteTurnNotice>[0],
+): string | null {
+  return resolveIncompleteTurnNotice(params)?.text ?? null;
+}
+
+export function resolveIncompleteTurnNotice(params: {
   payloadCount: number;
   rawPayloadCount?: number;
   aborted: boolean;
@@ -80,7 +97,7 @@ export function resolveIncompleteTurnPayloadText(params: {
    */
   withoutToolFailureWarning?: true;
   attempt: IncompleteTurnAttempt;
-}): string | null {
+}): IncompleteTurnNotice | null {
   const payloads = params.terminalFailure?.prepared.payloadsForVisibleCompletion;
   const toolFailurePayload =
     params.attempt.terminal.kind === "ok" && params.attempt.lastToolError
@@ -172,14 +189,14 @@ export function resolveIncompleteTurnPayloadText(params: {
   }
 
   if (toolFailurePayload?.text) {
-    return toolFailurePayload.text;
+    return { text: toolFailurePayload.text };
   }
 
   const { promptError } = projectAgentRunAttemptTerminal(params.attempt.terminal);
   if (!promptError && assistant?.stopReason === "error") {
     const cyberPolicy = formatProviderCyberPolicyText(assistant.errorCode);
     if (cyberPolicy) {
-      return cyberPolicy;
+      return { text: cyberPolicy };
     }
   }
   if (
@@ -187,7 +204,7 @@ export function resolveIncompleteTurnPayloadText(params: {
     assistant?.stopReason === "error" &&
     assistant.errorCode === "incomplete_tool_call"
   ) {
-    return formatUserFacingAssistantErrorText(assistant);
+    return { text: formatUserFacingAssistantErrorText(assistant) };
   }
   const preflightFailureText = renderAgentHarnessPreflightUserMessage(promptError);
   const failureFacts =
@@ -233,22 +250,24 @@ export function resolveIncompleteTurnPayloadText(params: {
       promptFailureText ??
       suppressedReasoningText;
     return failureText
-      ? withToolSideEffectsNotice(failureText)
-      : MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT;
+      ? { text: withToolSideEffectsNotice(failureText) }
+      : resolveMissingReplyNotice(true);
   }
   if (textToolCallFailureText) {
-    return `${textToolCallFailureText} Please try again or use a model with native tool calling.`;
+    return {
+      text: `${textToolCallFailureText} Please try again or use a model with native tool calling.`,
+    };
   }
   if (preflightFailureText !== undefined) {
-    return preflightFailureText;
+    return { text: preflightFailureText };
   }
   if (assistantFailureText !== undefined) {
-    return assistantFailureText;
+    return { text: assistantFailureText };
   }
   const authFailure = params.terminalFailure;
   const reason = authFailure?.assistantProfileFailureReason;
   if (authFailure && (reason === "auth" || reason === "auth_permanent")) {
-    return renderAuthProfileFailoverCopy({
+    const authFailureText = renderAuthProfileFailoverCopy({
       reason,
       provider: authFailure.provider,
       allInCooldown: false,
@@ -259,15 +278,18 @@ export function resolveIncompleteTurnPayloadText(params: {
         env: process.env,
       }),
     });
+    return { text: authFailureText };
   }
   if (promptError && !assistant && !promptFailureText) {
-    return GENERIC_EXTERNAL_RUN_FAILURE_TEXT;
+    return { text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT };
   }
-  return (
-    promptFailureText ??
-    suppressedReasoningText ??
-    (stopReason === "length" ? OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT : MISSING_REPLY_NOTICE_TEXT)
-  );
+  const text = promptFailureText ?? suppressedReasoningText;
+  if (text !== undefined) {
+    return { text };
+  }
+  return stopReason === "length"
+    ? { text: OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT, missingAnswer: "output-limit" }
+    : resolveMissingReplyNotice(false);
 }
 
 export function shouldRetryMissingAssistantTurn(params: {

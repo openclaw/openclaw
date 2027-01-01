@@ -9,8 +9,10 @@ import {
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
+import { matchesDeletedSessionStateKey } from "./session-deleted-state-key.js";
 import type { TranscriptIndexScanPage } from "./session-transcript-index-maintenance.js";
 import { selectSessionTranscriptIndexStatus } from "./session-transcript-index.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export const TRANSCRIPT_INDEX_PAGE_SESSIONS = 128;
 const SCAN_PAGES_PER_READ = 8;
@@ -116,7 +118,7 @@ export function classifyTranscriptIndexSessions(
   if (sessionIds.length === 0) {
     return [];
   }
-  const kysely = getNodeSqliteKysely<StatusDatabase>(db);
+  const kysely = getTranscriptKysely<StatusDatabase>(db);
   return executeSqliteQuerySync(
     db,
     kysely
@@ -131,6 +133,17 @@ export function classifyTranscriptIndexSessions(
           )
           .select("needs_reconcile")
           .as("needs_reconcile"),
+      )
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            kysely
+              .selectFrom("session_windows")
+              .select("session_id")
+              .where("session_id", "=", eb.ref("candidate.value").$notNull())
+              .where((window) => matchesDeletedSessionStateKey(window.ref("session_key"))),
+          ),
+        ),
       )
       .orderBy("candidate.value"),
   ).rows;

@@ -14,6 +14,7 @@ import { listExplicitOptionFlagsExcept } from "../command-options.js";
 import { isDoctorMachineOutput } from "../doctor-output-mode.js";
 import { formatCliJsonFailure } from "../failure-output.js";
 import { formatDocsHelp } from "../help-format.js";
+import { assertNpxSetupReady } from "../install-completeness.js";
 import { exitCliAfterOutput, requestOneShotSettledExitWatchdog } from "../one-shot-exit.js";
 import { hasCliProcessScope } from "../runtime-cleanup-scope.js";
 import { installCliDoctorSignalExitHandlers } from "../signal-exit-barrier.js";
@@ -184,6 +185,19 @@ export function registerMaintenanceCommands(
           jsonOptionErrors,
         );
       }
+      if (
+        opts.sessionSqliteAllAgents === true &&
+        (typeof opts.sessionSqliteAgent === "string" || typeof opts.sessionSqliteStore === "string")
+      ) {
+        const selector =
+          typeof opts.sessionSqliteAgent === "string"
+            ? "--session-sqlite-agent"
+            : "--session-sqlite-store";
+        return exitDoctorError(
+          `--session-sqlite-all-agents cannot be combined with ${selector}. Choose one scope.`,
+          jsonOptionErrors,
+        );
+      }
       const jsonImpliesLint =
         opts.json === true &&
         opts.lint !== true &&
@@ -260,15 +274,16 @@ export function registerMaintenanceCommands(
               await import("../../commands/doctor/shared/model-replacement.js")
             ).parseDoctorModelReplacements(opts.replaceModel)
           : [];
-        if (
-          (opts.fix || opts.repair) &&
-          isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)
-        ) {
+        const updating = isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS);
+        if ((opts.fix || opts.repair) && updating) {
           const { waitForServiceRepairState } =
             await import("../daemon-cli/service-start-maintenance.js");
           await waitForServiceRepairState();
         }
         if (opts.clientCredentials) {
+          if (!updating) {
+            await assertNpxSetupReady(import.meta.url);
+          }
           const { prepareStartupClientCredentials, prepareLegacyMacIdentityCredentials } =
             await import("../../commands/startup-client-credentials.js");
           if (opts.clientCredentials === "macos-identity") {

@@ -40,6 +40,7 @@ import { resolveRuntimeModelAttempt } from "./backend.js";
 import { normalizeAssistantUsageForContext, resolveLatestCallUsage } from "./helpers.js";
 import {
   isSettledTurnCutOffByLengthLimit,
+  resolveEmptyFinalization,
   resolveSettledTurnFinalizationRequest,
   shouldTreatEmptyAssistantReplyAsSilent,
 } from "./incomplete-turn-recovery.js";
@@ -241,7 +242,6 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
   let finalizationOutcome: "answered" | "empty" | "failed" = "failed";
   let finalizerAnswered = false;
   try {
-    let finalization: Awaited<ReturnType<typeof runPreparedSettledTurnFinalization>>;
     let finalizationAttempt = 0;
     for (;;) {
       finalizationAttempt += 1;
@@ -255,7 +255,7 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
           createAttemptControls: input.finalization.createAttemptControls,
           abortSignal: input.finalization.abortSignal,
         });
-      finalization = finalizationParams.sessionManager
+      const finalization = finalizationParams.sessionManager
         ? await withSessionManagerWriteAssertion(
             finalizationParams.sessionManager,
             assertFinalizationActive,
@@ -275,33 +275,30 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
         carriedUsage: lastRunPromptUsage,
         transcriptFallback: undefined,
       }).latest;
-      if (
-        finalization.outcome === "empty" &&
-        shouldTreatEmptyAssistantReplyAsSilent({
+      if (finalizerAnswered) {
+        finalizationOutcome = "answered";
+        break;
+      }
+      const decision = resolveEmptyFinalization({
+        acceptableSilence: shouldTreatEmptyAssistantReplyAsSilent({
           terminalReplyExpectation: resolveReplyExpectation(runParams),
           payloadCount: 0,
           aborted: input.finalization.abortSignal.aborted,
           timedOut: isEmbeddedRunTerminalTimeout(initial.terminalState.outcome),
           attempt,
-        })
-      ) {
-        if (!preserveOriginalTerminal) {
-          finalization.outcome = "answered";
-        }
-        break;
-      }
-      if (
-        finalization.outcome !== "empty" ||
-        finalizationAttempt >= MAX_EMPTY_SETTLED_FINALIZATION_ATTEMPTS
-      ) {
+        }),
+        preserveOriginalTerminal,
+        canRetry: finalizationAttempt < MAX_EMPTY_SETTLED_FINALIZATION_ATTEMPTS,
+      });
+      if (decision !== "retry") {
+        finalizationOutcome = decision === "silent" ? "answered" : "empty";
         break;
       }
       log.warn(
         `settled-turn finalization completed without a visible answer: ${describeRun()} — retrying ${finalizationAttempt}/${MAX_EMPTY_SETTLED_FINALIZATION_ATTEMPTS - 1} with tools disabled`,
       );
     }
-    finalizationOutcome = finalization.outcome;
-    if (finalization.outcome === "empty") {
+    if (finalizationOutcome === "empty") {
       log.warn(
         `settled-turn finalization completed without a visible answer: ${describeRun()} attempts=${finalizationAttempt}/${MAX_EMPTY_SETTLED_FINALIZATION_ATTEMPTS} — preserving failed recovery`,
       );
