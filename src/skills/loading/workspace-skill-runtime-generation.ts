@@ -144,7 +144,7 @@ export function skillRetirementCandidates(runtime: SyncedSkillRuntime) {
 /**
  * Keep one reference to the released helper for guests that have yet to select it.
  * A departed guest cannot qualify anyone else's replacement. A fresh match can cover an
- * ownerless row only when there is no idle peer.
+ * ownerless row only when there is no idle peer. A saved qualification still needs intact files.
  */
 export async function planSkillRetirement(
   directory: string,
@@ -157,27 +157,33 @@ export async function planSkillRetirement(
   const selected = new Map(
     runtime.selections?.map((row) => [generationSlot(row), row.destination]),
   );
-  const verified = skillRetirementCandidates(runtime);
+  const candidates = skillRetirementCandidates(runtime);
   const interpreters = new Map<LinuxNodeRuntimeArch, boolean>();
-  for (const [key, replacement] of verified) {
-    if (
-      (selected.has(key) && selected.get(key) !== replacement.destination) ||
-      !isDeepStrictEqual(live.get(key), replacement) ||
-      !(await isIntactGeneration(directory, replacement))
-    ) {
-      verified.delete(key);
-      continue;
+  const intact = async (replacement: SyncedSkillGeneration) => {
+    if (!(await isIntactGeneration(directory, replacement))) {
+      return false;
     }
-    if (replacement.runtime.kind === "bundled") {
-      const arch = (["x64", "arm64"] as const).find((candidate) =>
-        replacement.runtime.executable.endsWith(`/${sandboxNodeExecutable(candidate)}`),
-      );
-      if (arch && !interpreters.has(arch)) {
-        interpreters.set(arch, await verifyNode(arch));
-      }
-      if (!arch || !interpreters.get(arch)) {
-        verified.delete(key);
-      }
+    if (replacement.runtime.kind !== "bundled") {
+      return true;
+    }
+    const arch = (["x64", "arm64"] as const).find((candidate) =>
+      replacement.runtime.executable.endsWith(`/${sandboxNodeExecutable(candidate)}`),
+    );
+    if (arch && !interpreters.has(arch)) {
+      interpreters.set(arch, await verifyNode(arch));
+    }
+    return Boolean(arch && interpreters.get(arch));
+  };
+  const verified = new Map<string, SyncedSkillGeneration>();
+  for (const [key, generation] of live) {
+    const replacement = candidates.get(key);
+    if (
+      replacement &&
+      (!selected.has(key) || selected.get(key) === replacement.destination) &&
+      isDeepStrictEqual(generation, replacement) &&
+      (await intact(replacement))
+    ) {
+      verified.set(key, replacement);
     }
   }
   if (!verified.size) {
@@ -215,9 +221,13 @@ export async function planSkillRetirement(
     }
     const ready = confirmedByDestination.get(row.destination) ?? new Set<string>();
     confirmedByDestination.set(row.destination, ready);
+    const previousMatch = row.qualified && !live.has(key) && candidates.get(key);
     if (
       verifiedNow ||
-      (row.qualified && row.replacement && selected.get(key) === row.replacement)
+      (previousMatch &&
+        previousMatch.destination === row.replacement &&
+        selected.get(key) === row.replacement &&
+        (await intact(previousMatch)))
     ) {
       row.qualified = true;
       ready.add(row.consumer);

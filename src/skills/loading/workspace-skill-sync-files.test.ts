@@ -140,6 +140,44 @@ it.for(["permission", "mismatch", "authority"])(
   },
 );
 
+it.each(["hardlink", "symlink", "not-file"] as const)(
+  "rejects a retained license with a %s refusal on warm and cold verification",
+  async (problem) => {
+    const { directory, license, target, arch } = await retirementFixture();
+    await fs.writeFile(license, "notice");
+    using digest = vi.spyOn(nodeFiles, "verifySandboxNodePayload").mockImplementation(() => {});
+    const verify = (cachedStamp?: string) =>
+      runSkillsSyncFilesystem(
+        { operation: "verify-node", target, arch, cachedStamp },
+        () => {},
+        () => {},
+      );
+    const ready = await verify();
+    if (!ready || !("executable" in ready)) {
+      throw new Error("Expected the initial runtime to verify");
+    }
+    const saved = path.join(directory, "saved-license");
+    await fs.rename(license, saved);
+    if (problem === "not-file") {
+      await fs.mkdir(license);
+    } else if (problem === "hardlink") {
+      await fs.link(saved, license);
+    } else {
+      const folder = path.join(directory, "other");
+      await fs.mkdir(folder);
+      await fs.symlink(folder, license, process.platform === "win32" ? "junction" : "dir");
+    }
+    for (const stamp of [ready.stamp, undefined]) {
+      await expect(verify(stamp)).rejects.toMatchObject({
+        code: "SANDBOX_NODE_REPAIR_REQUIRED",
+        cause: { code: problem },
+      });
+    }
+    expect(digest).toHaveBeenCalledOnce();
+    expect(await fs.readFile(saved, "utf8")).toBe("notice");
+  },
+);
+
 it.skipIf(process.platform === "win32")(
   "rejects a retained Node without execute bits before reuse or staging",
   async () => {
@@ -203,7 +241,7 @@ async function retirementFixture() {
     () => {},
     () => {},
   );
-  const arch = "x64";
+  const arch = "x64" as const;
   const executable = sandboxNodeExecutable(arch);
   const binary = path.join(directory, executable);
   const license = path.join(path.dirname(binary), "..", "LICENSE");
@@ -258,6 +296,69 @@ async function retirementFixture() {
     );
   return { arch, current, directory, document, license, manifest, old, retire, saved, target };
 }
+
+it.each(["license", "instructions"] as const)(
+  "rechecks an idle guest's %s before deleting a shared helper",
+  async (changed) => {
+    const { current, directory, license, manifest, target } = await retirementFixture();
+    await fs.writeFile(license, "notice");
+    using digest = vi.spyOn(nodeFiles, "verifySandboxNodePayload").mockImplementation(() => {});
+    const runtime = { kind: "installed", family: "bun", executable: "/usr/bin/bun" } as const;
+    const files = projectSandboxSkillFiles(
+      [{ path: "SKILL.md", content: "guest B", encoding: "utf8" }],
+      runtime,
+    );
+    const peer = {
+      ...current,
+      contextKey: "b".repeat(64),
+      destination: "peer",
+      revision: prepareSkillBundle(files).revision,
+      runtime,
+    };
+    await fs.mkdir(path.join(directory, peer.destination));
+    await fs.writeFile(path.join(directory, peer.destination, "SKILL.md"), files[0]!.content);
+    const selections = [current, peer].map(({ contextKey, destination, identity, skillName }) => ({
+      contextKey,
+      destination,
+      identity,
+      skillName,
+    }));
+    const registeredConsumers = ["c".repeat(64), "d".repeat(64)];
+    const legacyRetirements = selections.map((row, index) => ({
+      ...row,
+      consumer: registeredConsumers[index],
+      destination: "legacy",
+      replacement: row.destination,
+    }));
+    await fs.writeFile(
+      manifest,
+      JSON.stringify({
+        destinations: { demo: peer.destination },
+        runtime: { generations: [current, peer], selections, legacyRetirements },
+      }),
+    );
+    const retire = (generation: typeof current | typeof peer) =>
+      runSkillsSyncFilesystem(
+        { operation: "retire-generations", target, qualified: [generation], registeredConsumers },
+        () => {},
+        () => {},
+      );
+    const legacy = path.join(directory, "legacy", "SKILL.md");
+    await retire(current);
+    await fs.access(legacy);
+    expect(digest).toHaveBeenCalledOnce();
+    const file =
+      changed === "license" ? license : path.join(directory, current.destination, "SKILL.md");
+    await fs.rename(file, file + ".saved");
+    await retire(peer);
+    await fs.access(legacy);
+    await fs.rename(file + ".saved", file);
+    await retire(peer);
+    await fs.access(legacy);
+    await retire(current);
+    await expect(fs.access(legacy)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
 
 it("requires a fresh replacement when an unowned row has one registered guest left", async () => {
   const { current, directory, license, manifest, target } = await retirementFixture();
