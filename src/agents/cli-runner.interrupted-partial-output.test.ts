@@ -2,14 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CliSessionBinding } from "../config/sessions.js";
 import * as transcript from "../config/sessions/transcript.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
-import {
-  createClaudeParser,
-  claudeBlockStart,
-  claudeBlockStop,
-  claudeMessageStart,
-  claudeTextDelta,
-  finishCliFrames,
-} from "./cli-output.test-helpers.js";
+import * as stream from "./cli-output.test-helpers.js";
 import { runCliAgent, runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext } from "./cli-runner.test-helpers.js";
 import { createCliStreamRefusalError } from "./cli-runner/exit-error.js";
@@ -49,96 +42,76 @@ beforeEach(() => {
   getGlobalHookRunnerMock.mockReset();
 });
 
-function restartContext() {
+const modes = ["restart", "stop", "signal only", "short delta"] as const;
+async function interrupt(mode: (typeof modes)[number] | "pending", ...frames: unknown[]) {
   const sessionKey = "agent:main:restart";
   const target = { agentId: "main", sessionKey, sessionId: "restart", storePath: "store" };
   const context = buildPreparedCliRunContext({ sessionTarget: target });
   const controller = new AbortController();
+  const { signal } = controller;
   context.params.persistAssistantTranscript = true;
-  context.params.abortSignal = controller.signal;
-  context.params.assertCurrent = () => controller.signal.throwIfAborted();
-  const observer = vi
+  context.params.abortSignal = signal;
+  context.params.assertCurrent = mode === "signal only" ? undefined : () => signal.throwIfAborted();
+  using append = vi
     .spyOn(transcript, "appendExactAssistantMessageToSessionTranscript")
     .mockResolvedValue({ ok: true, target, messageId: "saved" });
-  return { context, controller, observer };
+  const reason =
+    mode === "stop" ? createAgentRunDirectAbortError("rpc") : createAgentRunRestartAbortError();
+  const note = vi.fn();
+  executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
+    const hooks =
+      mode === "pending"
+        ? { onNativeReply: options?.onNativeReply }
+        : { ...options, onCommentaryText: note };
+    const parser = stream.createClaudeParser(hooks);
+    stream.finishCliFrames(parser, ...frames);
+    if (mode !== "pending") {
+      expect(note.mock.calls).toEqual([["Checking."]]);
+    }
+    controller.abort(reason);
+    return { ...parser.getOutput(), terminalInterruption: { reason: "aborted" } };
+  });
+  await expect(runPreparedCliAgent(context)).rejects.toBe(reason);
+  return append.mock.calls.map(([row]) => row.message);
 }
 
 describe("runPreparedCliAgent interrupted partial output", () => {
-  it.each(["restart", "stop", "signal only", "short delta"] as const)(
-    "settles one pre-tool note and one answer on %s",
-    async (mode) => {
-      const { context, controller, observer } = restartContext();
-      const reason =
-        mode !== "stop" ? createAgentRunRestartAbortError() : createAgentRunDirectAbortError("rpc");
-      if (mode === "signal only") {
-        context.params.assertCurrent = undefined;
-      }
-      using append = observer;
-      executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
-        const note = vi.fn();
-        const parser = createClaudeParser({ ...options, onCommentaryText: note });
-        const call = { type: "tool_use", id: "call", name: "Read", input: {} };
-        finishCliFrames(
-          parser,
-          { type: "init", session_id: sessionId },
-          claudeMessageStart("message"),
-          claudeTextDelta("Checking.", 0),
-          claudeBlockStart(call, 1),
-          claudeBlockStop(1),
-          claudeTextDelta(mode === "short delta" ? "Re" : "Ready.", 2),
-          String.raw`{"type":"assistant","uuid":"native","message":{"id":"message","role":"assistant","stop_reason":null,"content":[{"type":"text","text":"Checking."},{"type":"tool_use","id":"call","name":"Read","input":{}},{"type":"text","text":"Ready."}]}}`,
-        );
-        expect(note.mock.calls).toEqual([["Checking."]]);
-        controller.abort(reason);
-        return { ...parser.getOutput(), terminalInterruption: { reason: "aborted" } };
-      });
-      await expect(runPreparedCliAgent(context)).rejects.toBe(reason);
-      const rows = append.mock.calls.map(([row]) => row.message);
-      if (mode === "stop") {
-        expect(rows).toEqual([]);
-        return;
-      }
-      const base = { role: "assistant", stopReason: "aborted" };
-      const signature = expect.stringContaining('"phase":"commentary"');
-      expect(rows).toMatchObject([
-        {
-          ...base,
-          endTurn: false,
-          excludeFromContext: true,
-          __openclaw: { externalId: "native", cliBlockIndex: 0, cliToolUseIds: ["call"] },
-          content: [{ text: "Checking.", textSignature: signature }],
-        },
-        {
-          ...base,
-          __openclaw: { externalId: "native", cliBlockIndex: 2 },
-          content: [{ text: "Ready." }],
-        },
-      ]);
-      expect(rows[1]).not.toHaveProperty("excludeFromContext", true);
-    },
-  );
-
+  it.each(modes)("settles one pre-tool note and one answer on %s", async (mode) => {
+    const tool = { type: "tool_use", id: "call", name: "Read", input: {} };
+    const rows = await interrupt(
+      mode,
+      { type: "init", session_id: sessionId },
+      stream.claudeMessageStart("message"),
+      stream.claudeTextDelta("Checking.", 0),
+      stream.claudeBlockStart(tool, 1),
+      stream.claudeBlockStop(1),
+      stream.claudeTextDelta(mode === "short delta" ? "Re" : "Ready.", 2),
+      String.raw`{"type":"assistant","uuid":"native","message":{"id":"message","role":"assistant","stop_reason":null,"content":[{"type":"text","text":"Checking."},{"type":"tool_use","id":"call","name":"Read","input":{}},{"type":"text","text":"Ready."}]}}`,
+    );
+    if (mode === "stop") {
+      expect(rows).toEqual([]);
+      return;
+    }
+    const base = { role: "assistant", stopReason: "aborted" };
+    const textSignature = expect.stringContaining('"phase":"commentary"');
+    const note = { text: "Checking.", textSignature };
+    const before = { externalId: "native", cliBlockIndex: 0, cliToolUseIds: ["call"] };
+    const after = { externalId: "native", cliBlockIndex: 2 };
+    const commentary = { ...base, endTurn: false, excludeFromContext: true };
+    expect(rows).toMatchObject([
+      { ...commentary, __openclaw: before, content: [note] },
+      { ...base, __openclaw: after, content: [{ text: "Ready." }] },
+    ]);
+    expect(rows[1]).not.toHaveProperty("excludeFromContext", true);
+  });
   it.each(["", '\n<invoke name="Read">'])(
     "retains only accepted unfinished text on restart: %s",
     async (suffix) => {
-      const { context, controller, observer } = restartContext();
-      const reason = createAgentRunRestartAbortError();
-      using append = observer;
-      executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
-        const parser = createClaudeParser({ onNativeReply: options?.onNativeReply });
-        finishCliFrames(
-          parser,
-          claudeMessageStart("pending"),
-          claudeTextDelta("First.", 0),
-          claudeTextDelta(" More." + suffix, 0),
-        );
-        controller.abort(reason);
-        return { ...parser.getOutput(), terminalInterruption: { reason: "aborted" } };
-      });
-      await expect(runPreparedCliAgent(context)).rejects.toBe(reason);
-      expect(append.mock.calls.map(([row]) => row.message)).toMatchObject([
-        { stopReason: "aborted", content: [{ text: "First. More." }] },
-      ]);
+      const start = stream.claudeMessageStart("pending");
+      const first = stream.claudeTextDelta("First.", 0);
+      const last = stream.claudeTextDelta(" More." + suffix, 0);
+      const rows = await interrupt("pending", start, first, last);
+      expect(rows).toMatchObject([{ stopReason: "aborted", content: [{ text: "First. More." }] }]);
     },
   );
 

@@ -7,12 +7,7 @@ import {
   formatCliImageTurnContext,
   hashCliImageTurnEntryId,
 } from "../agents/cli-image-turn-correlation.js";
-import {
-  createClaudeParser,
-  finishCliFrames,
-  claudeMessageStart,
-  claudeTextDelta,
-} from "../agents/cli-output.test-helpers.js";
+import * as stream from "../agents/cli-output.test-helpers.js";
 import { resolveCliRestartRows } from "../agents/cli-runner/assistant-rows.js";
 import {
   collectCliNativeReplies,
@@ -169,83 +164,16 @@ function readPreparedPage(
   });
 }
 
-async function verifyMainWrittenLegacy() {
-  await withPagingHistory("cli-legacy", async (fixture) => {
-    const raw = String.raw`{"role":"assistant","openclawDelivery":{"mediaUrls":[]},"content":[{"type":"text","text":"Status.\n\n**Ready.**"}],"api":"openclaw-transcript","provider":"openclaw","model":"delivery-mirror","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":1798753735019,"idempotencyKey":"delivered","__openclaw":{"runId":"legacy-run","importedFrom":"claude-cli","cliSessionId":"${fixture.nativeId}","externalId":"ready"}}`;
-    const message = expectDefined(asOptionalRecord(JSON.parse(raw)), "main-written mirror");
-    const mirror = { type: "message", id: "mirror", parentId: null, message };
-    const read = () =>
-      fixture.owner.run(fixture.target.database, () =>
-        readNativePage(historyParams(fixture, fixture.homeDir), fixture.readers),
-      );
-    await fixture.setEvents([mirror]);
-    await fs.writeFile(
-      fixture.filePath,
-      [native("status", "Status.", 1000), native("ready", "Ready.", 2000)].join("\n"),
-    );
-    for (let i = 0; i < 2; i++) {
-      const page = await read();
-      expect(page.messages.map(readChatHistoryMessageId)).toEqual(["status", "ready", "mirror"]);
-      const originalText = ["Status.", "Ready.", "Status.\n\n**Ready.**"];
-      expect(page.messages.map(extractAssistantTranscriptSourceText)).toEqual(originalText);
-    }
-    await fs.appendFile(fixture.filePath, "\n" + native("separate", "Separate.", 2001));
-    const receiptMeta = cliMeta("new-receipt", fixture.nativeId);
-    const meta = {
-      ...receiptMeta,
-      runId: "new-run",
-      cliToolUseId: "new-send",
-      cliAssistantId: "new-call",
-    };
-    const second = local("new-mirror", "mirror", "Ready.", 2001);
-    const delivery = { ...message, ...second.message, idempotencyKey: second.id, __openclaw: meta };
-    await fixture.setEvents([mirror, { ...second, message: delivery }]);
-    const page = await read();
-    const expected = ["Status.", "Ready.", "Separate.", "Status.\n\n**Ready.**", "Ready."];
-    expect(page.messages.map(extractAssistantTranscriptSourceText)).toEqual(expected);
-    expect(await loadTranscriptEvents(fixture.scope)).toContainEqual(
-      expect.objectContaining({ message }),
-    );
-  });
-}
-
-function restartParams(fixture: HistoryFixture & NativeFixture, missing: boolean) {
-  const binding = { sessionId: fixture.sessionId, resumeCheckpointId: "prior" };
-  return {
-    ...fixture.scope,
-    provider: "claude-cli",
-    runId: "captured",
-    cliSessionBinding: missing ? binding : undefined,
-    sessionFile: fixture.target.transcript.sessionFile,
-    config: {},
-    workspaceDir: fixture.homeDir,
-    prompt: "hi",
-    timeoutMs: 1000,
-    persistAssistantTranscript: true,
-  };
-}
-
-const note = "msg_a94706678b5c4f3897b418b3fcf1676a";
 const textBlock = (text: string) => ({ type: "text", text });
 function captured(uuid: string, id: string, ...content: Record<string, unknown>[]) {
   return { type: "assistant", uuid, message: { role: "assistant", id, content } };
 }
-const mixed = captured(
-  "record",
-  "response",
-  textBlock("Checking."),
-  { type: "tool_use", id: "read-1", name: "Read", input: {} },
-  textBlock("Ready."),
-);
 function capturedFrames(lines: string) {
-  return lines
-    .trim()
-    .split("\n")
-    .map((line): ReturnType<typeof captured> => JSON.parse(line));
+  const parse = (line: string): ReturnType<typeof captured> => JSON.parse(line);
+  return lines.trim().split("\n").map(parse);
 }
-const haikuRead = "toolu_01EuHvyRPA6HeBXorjGAeXdx";
 const numbered = "1. The note contains ...\n2. Two\n3. Three\n4. Four\n5. Five";
-const capturedInterleavings = {
+const captures = {
   twoTools: capturedFrames(String.raw`
 {"type":"user","uuid":"78d8b4db","message":{"role":"user","content":"Inspect note.txt"}}
 {"type":"assistant","uuid":"5ef96e56","parentUuid":"78d8b4db","message":{"role":"assistant","id":"check","content":[{"type":"thinking","thinking":""}]}}
@@ -286,6 +214,81 @@ const capturedInterleavings = {
 {"type":"assistant","uuid":"e57f7319-f21d-4dad-ac36-ef916f5be910","message":{"role":"assistant","id":"msg_a31d57d609be4286b23e5beb91a70e61","content":[{"type":"text","text":"Working."}]}}
 `),
 };
+const call = { type: "tool_use", id: "read-1", name: "Read", input: {} };
+const mixed = captured("record", "response", textBlock("Checking."), call, textBlock("Ready."));
+const { twoTools, loopback } = captures;
+const report = { ...loopback[5]!, parentUuid: twoTools[6]!.uuid };
+const parallel = [...twoTools.slice(0, 5), loopback[4]!, twoTools[6]!, report, twoTools[7]!];
+const variants = {
+  ...captures,
+  parallel,
+  mixed: [mixed],
+  only: loopback.slice(-3, -1),
+  missing: loopback.slice(-3),
+};
+const scenarios = [
+  ["live Haiku", "haiku", "page"],
+  ["ToolSearch then Read before a delta-only reply on forced restart", "twoTools", "partial"],
+  ["hidden thinking parent after Read", "twoTools", "hidden"],
+  ["progress then Read then hidden thinking parent", "progressRun", "hidden"],
+  [
+    "progress pairs the Read result; progress attaches one activity per tool",
+    "parallel",
+    "partial",
+  ],
+  ["native Read between text blocks", "mixed", "page"],
+  ["later repeated progress receipt", "loopback", "page"],
+  ["progress then new CLI session", "loopback", "new"],
+  ["reopen before resume writes anything", "loopback", "first"],
+  ["delivery only", "only", "first"],
+  ["missing native file", "loopback", "noFile"],
+  ["small page after restart", "loopback", "small"],
+  ["progress then same CLI session", "loopback", "resume"],
+  ["unflushed restart turn", "missing", "page"],
+] as const;
+
+function tokens(messages: unknown[]) {
+  return messages.map(asOptionalRecord).flatMap((row) => {
+    if (row?.role !== "assistant") {
+      return [];
+    }
+    const blocks = Array.isArray(row.content) ? row.content : [{ type: "text", text: row.content }];
+    return blocks
+      .map(asOptionalRecord)
+      .flatMap((b) => (b?.type === "toolcall" ? [b.id] : b?.type === "text" ? [b.text] : []));
+  });
+}
+const texts = (messages: unknown[]) =>
+  messages.map(extractAssistantTranscriptSourceText).filter(Boolean);
+
+it("preserves the captured interleaving: main-written legacy", () =>
+  withPagingHistory("cli-legacy", async (fixture) => {
+    const { owner, target, readers, homeDir, filePath, setEvents, scope, nativeId } = fixture;
+    const raw = String.raw`{"role":"assistant","openclawDelivery":{"mediaUrls":[]},"content":[{"type":"text","text":"Status.\n\n**Ready.**"}],"api":"openclaw-transcript","provider":"openclaw","model":"delivery-mirror","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":1798753735019,"idempotencyKey":"delivered","__openclaw":{"runId":"legacy-run","importedFrom":"claude-cli","cliSessionId":"${nativeId}","externalId":"ready"}}`;
+    const message = expectDefined(asOptionalRecord(JSON.parse(raw)), "main-written mirror");
+    const mirror = { type: "message", id: "mirror", parentId: null, message };
+
+    const read = () =>
+      owner.run(target.database, () => readNativePage(historyParams(fixture, homeDir), readers));
+    await setEvents([mirror]);
+    const replies = [native("status", "Status.", 1000), native("ready", "Ready.", 2000)];
+    await fs.writeFile(filePath, replies.join("\n"));
+    const original = ["Status.", "Ready.", "Status.\n\n**Ready.**"];
+    for (let i = 0; i < 2; i++) {
+      const { messages } = await read();
+      expect(messages.map(readChatHistoryMessageId)).toEqual(["status", "ready", "mirror"]);
+      expect(messages.map(extractAssistantTranscriptSourceText)).toEqual(original);
+    }
+    await fs.appendFile(filePath, "\n" + native("separate", "Separate.", 2001));
+    const ids = { runId: "new-run", cliToolUseId: "new-send", cliAssistantId: "new-call" };
+    const meta = { ...cliMeta("new-receipt", nativeId), ...ids };
+    const second = local("new-mirror", "mirror", "Ready.", 2001);
+    const delivery = { ...message, ...second.message, idempotencyKey: second.id, __openclaw: meta };
+    await setEvents([mirror, { ...second, message: delivery }]);
+    const expected = ["Status.", "Ready.", "Separate.", "Status.\n\n**Ready.**", "Ready."];
+    expect((await read()).messages.map(extractAssistantTranscriptSourceText)).toEqual(expected);
+    expect(await loadTranscriptEvents(scope)).toContainEqual(expect.objectContaining({ message }));
+  }));
 
 it("reuses missing native history until a source appears", async () => {
   await withPagingHistory("no-log", async (fixture) => {
@@ -304,301 +307,239 @@ it("reuses missing native history until a source appears", async () => {
   });
 });
 
-it.each([
-  "live Haiku",
-  "ToolSearch then Read before a delta-only reply on forced restart",
-  "hidden thinking parent after Read",
-  "progress then Read then hidden thinking parent",
-  "progress pairs the Read result",
-  "progress attaches one activity per tool",
-  "native Read between text blocks",
-  "later repeated progress receipt",
-  "progress then new CLI session",
-  "reopen before resume writes anything",
-  "delivery only",
-  "missing native file",
-  "small page after restart",
-  "progress then same CLI session",
-  "main-written legacy",
-  "unflushed restart turn",
-] as const)("preserves the captured interleaving: %s", async (mode) => {
-  if (mode === "main-written legacy") {
-    await verifyMainWrittenLegacy();
-    return;
+type Scenario = (typeof scenarios)[number];
+async function replay(
+  fixture: HistoryFixture & NativeFixture,
+  capture: Scenario[1],
+  mode: Scenario[2],
+) {
+  const { scope, target, sessionId: session_id, homeDir: workspaceDir, filePath } = fixture;
+  const sent = capture === "progressRun";
+  const hidden = mode === "hidden";
+  const missing = capture === "missing";
+  const delivery = sent ? "Progress: starting the file check." : "Ready.";
+  const sendId = sent ? "toolu_01EaffMXs1u82Y3RnrkkH7N7" : "toolu_send_fixture";
+  const binding = { sessionId: session_id, resumeCheckpointId: "prior" };
+  const runParams = {
+    ...target.transcript,
+    workspaceDir,
+    cliSessionBinding: missing ? binding : undefined,
+    provider: "claude-cli",
+    runId: "captured",
+    prompt: "hi",
+    config: {},
+    timeoutMs: 1000,
+    persistAssistantTranscript: true,
+  };
+  const frames = variants[capture].map((frame, i) =>
+    Object.assign({ session_id, timestamp: new Date(1000 + i).toISOString() }, frame),
+  );
+  const msg = sent ? "msg_011CiaxKqwsyf8NeQH8Pa1j1" : "msg_011CiawjJfVrJw2dMYWtubk7";
+  if (hidden) {
+    const thinking = { type: "thinking", thinking: "" };
+    const record = captured(sent ? "13139d5a" : "099ce72b", msg, thinking);
+    const parent = { ...record, parentUuid: "read-result", isMeta: true, session_id };
+    frames.push({ ...parent, timestamp: new Date(1009).toISOString() });
   }
+  const flushed = frames.filter((f) => f.uuid !== "e57f7319-f21d-4dad-ac36-ef916f5be910");
+  const log = missing
+    ? native("prior", "Earlier.", 1)
+    : flushed.map((f) => JSON.stringify(f)).join("\n");
+  await fs.writeFile(filePath, log);
+  const mirror = !["haiku", "mixed", "twoTools"].includes(capture);
+  const idempotencyKey = "captured-delivery";
+  if (mirror) {
+    const entry = { ...scope, expectedSessionId: scope.sessionId, runId: runParams.runId };
+    const send = { ...entry, idempotencyKey, text: delivery };
+    expect((await appendAssistantMessageToSessionTranscript(send)).ok).toBe(true);
+  }
+  const { callbacks, replies } = collectCliNativeReplies(runParams, "fixture");
+  const parser = stream.createClaudeParser(callbacks);
+  const note = stream.claudeMessageStart("msg_a94706678b5c4f3897b418b3fcf1676a");
+  const prefix = missing
+    ? [{ type: "init", session_id }, note, stream.claudeTextDelta("Checking.", 0)]
+    : [];
+  const start = stream.claudeMessageStart(hidden ? msg : "partial");
+  const delta = stream.claudeTextDelta(numbered, hidden ? 1 : 0);
+  const suffix = hidden || mode === "partial" ? [start, delta] : [];
+  stream.finishCliFrames(parser, ...prefix, ...frames, ...suffix);
+  const tail = mode === "resume" ? ["Second.", "Third.", "Fourth."] : [];
+  if (tail.length) {
+    const next = captured("next-record", "tail-response", ...tail.slice(0, 2).map(textBlock));
+    const last = captured("last-record", "end-response", textBlock("Fourth."));
+    stream.finishCliFrames(parser, next, last);
+  }
+  const output = expectDefined(parser.getOutput(), "captured interruption");
+  if (mirror) {
+    const externalId = sent ? "sent" : "90ff4d01-d521-46ad-a9d6-1c3f1695d9a2";
+    if (mode === "page") {
+      output.sourceReplyCheckpoint = { mirrorKey: idempotencyKey, resultId: externalId };
+      for (const block of output.restartBlocks ?? []) {
+        if (block.kind === "tool" && block.toolUseId === "toolu_read_fixture") {
+          block.resultId = externalId;
+        }
+      }
+    }
+    const cliAssistantId = sent ? "send" : "fb238318-5bcb-48c7-a8f4-750f1e90b621";
+    const callIds = { cliToolUseId: sendId, cliAssistantId };
+    const nativeIdentity = { cliSessionId: session_id, externalId, ...callIds };
+    output.deliveryCheckpoints = [{ sourceReplyCheckpointKey: idempotencyKey, nativeIdentity }];
+  }
+  const rows = resolveCliRestartRows(output, replies);
+  if (hidden) {
+    const text = rows.filter((r) => r.text);
+    const parents = sent ? ["a9a170ae", "13139d5a"] : ["5ef96e56", "099ce72b"];
+    expect(text.map((r) => r.restartPreviousId)).toEqual(parents);
+    expect(text.map((r) => r.restartPosition)).toEqual(sent ? [0, 4] : [0, 3]);
+  }
+  const sends = rows.filter((r) => r.sourceReplyCheckpointKey);
+  expect(sends.map((r) => r.nativeIdentity?.cliToolUseId)).toEqual(mirror ? [sendId] : []);
+  for (const row of rows) {
+    const write = { runParams, modelId: "fixture", ...row };
+    if (capture === "only") {
+      await persistCliAssistantTranscript({ ...write, stopReason: "toolUse" });
+    }
+    await persistCliAssistantTranscript({ ...write, stopReason: "aborted" });
+  }
+  return { sent, hidden, sendId, delivery, tail, missing, log };
+}
+
+it.each(scenarios)("preserves the captured interleaving: %s", async (_name, capture, mode) => {
   await withPagingHistory("captured-restart", async (fixture) => {
-    const missing = mode === "unflushed restart turn";
-    const combined = mode === "native Read between text blocks";
-    const sent = mode === "progress then Read then hidden thinking parent";
-    const hidden = sent || mode === "hidden thinking parent after Read";
-    const sendId = sent ? "toolu_01EaffMXs1u82Y3RnrkkH7N7" : "toolu_send_fixture";
-    const delivery = sent ? "Progress: starting the file check." : "Ready.";
-    const twoTools =
-      hidden || mode === "ToolSearch then Read before a delta-only reply on forced restart";
-    const paired = mode === "progress pairs the Read result";
-    const parallel = paired || mode === "progress attaches one activity per tool";
-    const loopback = !twoTools && !combined && mode !== "live Haiku";
-    const resumed = mode === "progress then same CLI session";
-    const only = mode === "delivery only";
-    const noFile = mode === "missing native file";
-    const small = mode === "small page after restart";
-    const beforeResume =
-      parallel || only || noFile || small || mode === "reopen before resume writes anything";
-    const recovered = mode === "progress then new CLI session" || resumed;
-    const { haiku, loopback: progress, twoTools: tools } = capturedInterleavings;
-    const plain = twoTools ? tools : combined ? [mixed] : loopback ? progress : haiku;
-    const report = { ...progress[5]!, parentUuid: tools[6]!.uuid };
-    const calls = [progress[4]!, tools[6]!, report, tools[7]!];
-    const source = sent
-      ? capturedInterleavings.progressRun
-      : parallel
-        ? [...tools.slice(0, 5), ...calls]
-        : plain;
-    const input = only ? source.slice(-3, -1) : missing ? source.slice(-3) : source;
-    const session_id = fixture.nativeId;
-    const frames = input.map((frame, i) =>
-      Object.assign({ session_id, timestamp: new Date(i + 1000).toISOString() }, frame),
-    );
-    const messageId = sent ? "msg_011CiaxKqwsyf8NeQH8Pa1j1" : "msg_011CiawjJfVrJw2dMYWtubk7";
-    const thought = captured(sent ? "13139d5a" : "099ce72b", messageId, {
-      type: "thinking",
-      thinking: "",
-    });
-    const parent = { ...thought, parentUuid: "read-result", isMeta: true, session_id };
-    if (hidden) {
-      frames.push({ ...parent, timestamp: new Date(1009).toISOString() });
-    }
-    const flushed = frames.filter((frame) => frame.uuid !== "e57f7319-f21d-4dad-ac36-ef916f5be910");
-    const log = missing
-      ? native("prior", "Earlier.", 1)
-      : flushed.map((frame) => JSON.stringify(frame)).join("\n");
-    await fs.writeFile(fixture.filePath, log);
-    const runParams = restartParams(fixture, missing);
-    const idempotencyKey = "captured-delivery";
-    if (sent || loopback) {
-      const { scope } = fixture;
-      const target = { ...scope, expectedSessionId: scope.sessionId, runId: runParams.runId };
-      const send = { ...target, idempotencyKey, text: delivery };
-      const saved = await appendAssistantMessageToSessionTranscript(send);
-      expect(saved.ok).toBe(true);
-    }
-    const replies = collectCliNativeReplies(runParams, "fixture");
-    const parser = createClaudeParser(replies.callbacks);
-    const prefix = missing
-      ? [{ type: "init", session_id }, claudeMessageStart(note), claudeTextDelta("Checking.", 0)]
-      : [];
-    const start = claudeMessageStart(hidden ? messageId : "partial");
-    const suffix = twoTools || parallel ? [start, claudeTextDelta(numbered, hidden ? 1 : 0)] : [];
-    finishCliFrames(parser, ...prefix, ...frames, ...suffix);
-    const tail = resumed ? ["Second.", "Third.", "Fourth."] : [];
-    if (resumed) {
-      const next = captured("next-record", "tail-response", ...tail.slice(0, 2).map(textBlock));
-      finishCliFrames(parser, next, captured("last-record", "end-response", textBlock("Fourth.")));
-    }
-    const output = expectDefined(parser.getOutput(), "captured interruption");
-    if (sent || loopback) {
-      const receipt = sent ? "sent" : "90ff4d01-d521-46ad-a9d6-1c3f1695d9a2";
-      if (!sent && !recovered && !beforeResume) {
-        output.sourceReplyCheckpoint = { mirrorKey: "captured-delivery", resultId: receipt };
-        const read = output.restartBlocks?.find(
-          (block) => block.kind === "tool" && block.toolUseId === "toolu_read_fixture",
-        );
-        if (read?.kind === "tool") {
-          read.resultId = receipt;
-        }
-      }
-      const nativeIdentity = {
-        cliSessionId: fixture.nativeId,
-        cliToolUseId: sendId,
-        cliAssistantId: sent ? "send" : "fb238318-5bcb-48c7-a8f4-750f1e90b621",
-        externalId: receipt,
-      };
-      output.deliveryCheckpoints = [{ sourceReplyCheckpointKey: idempotencyKey, nativeIdentity }];
-    }
-    const rows = resolveCliRestartRows(output, replies.replies);
-    if (hidden) {
-      const parents = rows
-        .filter((r) => r.text)
-        .map((r) => [r.restartPosition, r.restartPreviousId]);
-      expect(parents).toEqual(
-        sent
-          ? [
-              [0, "a9a170ae"],
-              [4, "13139d5a"],
-            ]
-          : [
-              [0, "5ef96e56"],
-              [3, "099ce72b"],
-            ],
-      );
-    }
-    const sends = rows
-      .filter((r) => r.sourceReplyCheckpointKey)
-      .map((r) => r.nativeIdentity?.cliToolUseId);
-    expect(sends).toEqual(sent || loopback ? [sendId] : []);
-    for (const row of rows) {
-      const write = { runParams, modelId: "fixture", ...row };
-      if (only) {
-        await persistCliAssistantTranscript({ ...write, stopReason: "toolUse" });
-      }
-      await persistCliAssistantTranscript({ ...write, stopReason: "aborted" });
-    }
-    const tokens = (messages: unknown[]) =>
-      messages.map(asOptionalRecord).flatMap((row) => {
-        if (row?.role !== "assistant") {
-          return [];
-        }
-        if (!Array.isArray(row.content)) {
-          return [row.content];
-        }
-        return row.content
-          .map(asOptionalRecord)
-          .flatMap((b) => (b?.type === "toolcall" ? [b.id] : b?.type === "text" ? [b.text] : []));
-      });
+    const { filePath, scope, entry, owner, target, readers } = fixture;
+    const replayed = await replay(fixture, capture, mode);
+    const { sent, hidden, sendId, delivery, tail, missing, log } = replayed;
+    const pageParams = historyParams(fixture, fixture.homeDir, 30);
+    const resumed = mode === "resume";
     if (resumed || missing) {
       const user = native("later-user", "Continue", 1500, "user");
       const reply = native("later-reply", "Resume complete.", 2000);
-      await fs.appendFile(fixture.filePath, ["", user, reply].join("\n"));
-    } else if (beforeResume || twoTools) {
-      setRuntimeConfigSnapshot({});
-      if (noFile) {
-        await fs.unlink(fixture.filePath);
-      }
-      if (small) {
-        await appendTranscriptMessage(fixture.scope, {
-          message: { role: "user", content: "Continue", timestamp: Date.now() },
-        });
-      }
-      await waitForSessionTranscriptProjection(fixture.scope);
-      const { sessionId, storePath } = fixture.scope;
-      const pageParams = historyParams(fixture, fixture.homeDir);
-      const params = { ...pageParams, sessionId, storePath, entry: { sessionId, updatedAt: 1 } };
-      const read = (max: number) =>
-        readSessionHistoryPageInWorker({ kind: "rpc", params: { ...params, max } });
-      const first = await read(small ? 1 : 20);
-      if (parallel || twoTools) {
-        const readId = sent ? "toolu_01KCSYLZFxqSnrQ4t9WZt6Hz" : "toolu_011DvF8GpUgqGd47qbHRgTVo";
-        const search = sent ? "toolu_01EdWiQeakig7ezwgGTi2wdS" : "toolu_015V4sVobghh8xLQp7BvHuNU";
-        const ids = [search, ...(sent || parallel ? [sendId] : []), readId];
-        const users = first.messages.filter((row) => asOptionalRecord(row)?.role === "user");
-        expect(users.map(readChatHistoryMessageId)).toEqual(["78d8b4db"]);
-        const readUuid = sent ? "d1d4cddc" : "b7f09d0a";
-        const readRow = first.messages.find((row) => readChatHistoryMessageId(row) === readUuid);
-        const result = { type: "tool_result", tool_use_id: readId };
-        expect(readRow).toMatchObject({ content: [{ id: readId }, result] });
-        const activity = first.activity?.flatMap((a) => a.items.map((item) => item.toolCallId));
-        expect(activity).toEqual(ids);
-        const middle = sent
-          ? [search, sendId, delivery, readId]
-          : [...ids, ...(parallel ? [delivery] : [])];
-        const expected = ["Checking the file.", ...middle, numbered];
-        expect(tokens(first.messages)).toEqual(expected);
-        if (hidden) {
-          const rowIds = first.messages.map(
-            (row) =>
-              asOptionalRecord(asOptionalRecord(row)?.["__openclaw"])?.cliStreamPosition ??
-              readChatHistoryMessageId(row),
-          );
-          const progressIds = ["78d8b4db", "a9a170ae", 0, "search", "plan", "send", 2, readUuid, 4];
-          const plainIds = ["78d8b4db", "5ef96e56", 0, "14516918", "f5bbb00e", readUuid, 3];
-          expect(rowIds).toEqual(sent ? progressIds : plainIds);
-          const resume = native("next", "Resumed.", 2000);
-          await fs.appendFile(fixture.filePath, "\n" + resume);
-          expect(tokens((await read(20)).messages)).toEqual([...expected, "Resumed."]);
-          using debug = vi.spyOn(sessionLog, "debug");
-          await fs.writeFile(fixture.filePath, log.slice(0, log.lastIndexOf("\n") + 1) + resume);
-          const fallback = ["Checking the file.", ...middle, "Resumed.", numbered];
-          expect(tokens((await read(20)).messages)).toEqual(fallback);
-          const localRead = () => readNativePage(pageParams, fixture.readers);
-          await fixture.owner.run(fixture.target.database, localRead);
-          const label = "CLI restart history: unresolved parents";
-          expect(debug).toHaveBeenCalledWith(label, { unresolvedParents: 1 });
-        }
-        return;
-      }
-      if (small) {
-        expect(first.pagination?.totalMessages).toBe((await read(20)).pagination?.totalMessages);
-        return;
-      }
-      if (noFile) {
-        expect(
-          first.messages.map((row) => extractAssistantTranscriptSourceText(row)).filter(Boolean),
-        ).toEqual(["Checking.", "Ready.", "Ready.", "Working."]);
-        return;
-      }
-      expect(
-        first.activity?.flatMap((a) => a.items).map((item) => item.toolCallId) ?? [],
-      ).toContain(only ? "toolu_send_fixture" : "toolu_read_fixture");
-      expect(first.messages.map(readChatHistoryMessageId)).toContain(
-        only ? "fb238318-5bcb-48c7-a8f4-750f1e90b621" : "df52f975-a7a5-4c8d-b2af-65b46f38c648",
-      );
-      return;
-    } else if (recovered) {
-      fixture.entry.cliSessionBindings["claude-cli"].sessionId = "recovered-cli";
-      await replaceSessionEntry(fixture.scope, fixture.entry);
-      const recoveredFile = path.join(path.dirname(fixture.filePath), "recovered-cli.jsonl");
+      await fs.appendFile(filePath, ["", user, reply].join("\n"));
+    } else if (mode === "new") {
+      entry.cliSessionBindings["claude-cli"].sessionId = "recovered-cli";
+      await replaceSessionEntry(scope, entry);
       const last = native("5a683893-e2c3-4b47-8747-bb35e8ccd279", "Resume complete.", 2000);
-      await fs.writeFile(recoveredFile, last);
+      await fs.writeFile(path.join(path.dirname(filePath), "recovered-cli.jsonl"), last);
+    } else if (mode !== "page") {
+      setRuntimeConfigSnapshot({});
+      if (mode === "noFile") {
+        await fs.unlink(filePath);
+      }
+      const small = mode === "small";
+      if (small) {
+        const message = { role: "user", content: "Continue", timestamp: Date.now() };
+        await appendTranscriptMessage(scope, { message });
+      }
+      await waitForSessionTranscriptProjection(scope);
+      const { sessionId, storePath } = scope;
+      const params = { ...pageParams, sessionId, storePath, entry: { sessionId, updatedAt: 1 } };
+      const read = (max = 20) =>
+        readSessionHistoryPageInWorker({ kind: "rpc", params: { ...params, max } });
+      const { messages, activity, pagination } = await read(small ? 1 : 20);
+      const tools = activity?.flatMap((a) => a.items.map((item) => item.toolCallId));
+      if (small) {
+        expect(pagination?.totalMessages).toBe((await read()).pagination?.totalMessages);
+        return;
+      }
+      if (mode === "noFile") {
+        expect(texts(messages)).toEqual(["Checking.", "Ready.", "Ready.", "Working."]);
+        return;
+      }
+      if (mode === "first") {
+        const only = capture === "only";
+        const tool = only
+          ? "fb238318-5bcb-48c7-a8f4-750f1e90b621"
+          : "df52f975-a7a5-4c8d-b2af-65b46f38c648";
+        expect(tools ?? []).toContain(only ? "toolu_send_fixture" : "toolu_read_fixture");
+        expect(messages.map(readChatHistoryMessageId)).toContain(tool);
+        return;
+      }
+      const readId = sent ? "toolu_01KCSYLZFxqSnrQ4t9WZt6Hz" : "toolu_011DvF8GpUgqGd47qbHRgTVo";
+      const search = sent ? "toolu_01EdWiQeakig7ezwgGTi2wdS" : "toolu_015V4sVobghh8xLQp7BvHuNU";
+      const overlap = capture === "parallel";
+      const ids = [search, ...(sent || overlap ? [sendId] : []), readId];
+      expect(tools).toEqual(ids);
+      const users = messages.filter((row) => asOptionalRecord(row)?.role === "user");
+      expect(users.map(readChatHistoryMessageId)).toEqual(["78d8b4db"]);
+      const readUuid = sent ? "d1d4cddc" : "b7f09d0a";
+      const readRow = messages.find((row) => readChatHistoryMessageId(row) === readUuid);
+      const result = { type: "tool_result", tool_use_id: readId };
+      expect(readRow).toMatchObject({ content: [{ id: readId }, result] });
+      const calls = sent ? [search, sendId, delivery, readId] : ids;
+      const middle = overlap ? [...calls, delivery] : calls;
+      const expected = ["Checking the file.", ...middle, numbered];
+      expect(tokens(messages)).toEqual(expected);
+      const resume = native("next", "Resumed.", 2000);
+      await fs.appendFile(filePath, "\n" + resume);
+      expect(tokens((await read()).messages)).toEqual([...expected, "Resumed."]);
+      if (!hidden) {
+        return;
+      }
+      const rowIds = messages.map((row) => {
+        const meta = asOptionalRecord(asOptionalRecord(row)?.["__openclaw"]);
+        return meta?.cliStreamPosition ?? readChatHistoryMessageId(row);
+      });
+      const progressIds = ["78d8b4db", "a9a170ae", 0, "search", "plan", "send", 2, readUuid, 4];
+      const plainIds = ["78d8b4db", "5ef96e56", 0, "14516918", "f5bbb00e", readUuid, 3];
+      expect(rowIds).toEqual(sent ? progressIds : plainIds);
+      using debug = vi.spyOn(sessionLog, "debug");
+      await fs.writeFile(filePath, log.slice(0, log.lastIndexOf("\n") + 1) + resume);
+      const fallback = ["Checking the file.", ...middle, "Resumed.", numbered];
+      expect(tokens((await read()).messages)).toEqual(fallback);
+      await owner.run(target.database, () => readNativePage(pageParams, readers));
+      const label = "CLI restart history: unresolved parents";
+      expect(debug).toHaveBeenCalledWith(label, { unresolvedParents: 1 });
+      return;
     }
-    await waitForSessionTranscriptProjection(fixture.scope);
-    const readId = combined ? "read-1" : loopback ? "toolu_read_fixture" : haikuRead;
-    const expected = combined
+    await waitForSessionTranscriptProjection(scope);
+    const combined = capture === "mixed";
+    const haikuRead = "toolu_01EuHvyRPA6HeBXorjGAeXdx";
+    const readId = combined ? "read-1" : capture === "haiku" ? haikuRead : "toolu_read_fixture";
+    const progress = ["Checking.", readId, "Ready.", sendId, "Ready.", "Working.", ...tail];
+    const unflushed = ["Earlier.", "Checking.", "Ready.", "Working.", "Resume complete."];
+    const live = ["Checking the file.", readId, "It has two lines."];
+    const reply = combined
       ? ["Checking.", readId, "Ready."]
-      : missing
-        ? ["Earlier.", "Checking.", "Ready.", "Working.", "Resume complete."]
-        : loopback
-          ? ["Checking.", readId, "Ready.", "toolu_send_fixture", "Ready.", "Working.", ...tail]
-          : ["Checking the file.", readId, "It has two lines."];
-    if (recovered) {
+      : capture === "haiku"
+        ? live
+        : progress;
+    const expected = missing ? unflushed : reply;
+    if (resumed || mode === "new") {
       expected.push("Resume complete.");
     }
-    for (let read = 0; read < 2; read++) {
-      await fixture.owner.run(fixture.target.database, () =>
-        withCliReader(historyParams(fixture, fixture.homeDir, 30), fixture.readers, async (cli) => {
-          const getPage = (offset: number) =>
-            cli.readers.readSessionMessagesPageWithStatsAsync(fixture.scope, {
-              offset,
-              maxMessages: 30,
-              maxBytes: 65536,
-            });
-          const raw = await getPage(0);
-          expect(tokens(raw.messages)).toEqual(expected);
-          const cut = raw.messages.length - 2;
-          const head = await getPage(2);
-          expect(head.messages.map(cli.sequence)).toEqual(
-            Array.from({ length: cut }, (_, i) => i + 1),
-          );
-          const page = await readPreparedPage(historyParams(fixture, fixture.homeDir, 30), cli);
-          const shown = expected.filter((item) => item !== readId && item !== "toolu_send_fixture");
-          if (resumed || missing) {
-            shown.splice(-1, 0, "Continue");
-          }
-          expect(
-            page.messages.map((row) => extractAssistantTranscriptSourceText(row)).filter(Boolean),
-          ).toEqual(shown);
-          if (missing) {
-            expect(page.activity ?? []).toEqual([]);
-            return;
-          }
-          if (combined) {
-            expect(raw.messages).toMatchObject([
-              { content: [{ text: "Checking." }, { id: readId, name: "Read" }] },
-              { content: [{ text: "Ready." }] },
-            ]);
-            expect(page.messages[1]).toMatchObject({ content: [{ id: readId, name: "Read" }] });
-          }
-          const activity =
-            page.activity
-              ?.flatMap((entry) => entry.items)
-              .filter((item) => item.toolCallId === readId) ?? [];
-          expect(activity).toMatchObject([
-            combined
-              ? { toolCallId: readId, name: "Read", unpairedCall: true }
-              : { toolCallId: readId, phase: "end", status: "completed" },
-          ]);
-        }),
-      );
-    }
+    const verify = () =>
+      withCliReader(pageParams, readers, async (cli) => {
+        const limits = { maxMessages: 30, maxBytes: 65536 };
+        const get = (offset: number) =>
+          cli.readers.readSessionMessagesPageWithStatsAsync(scope, { offset, ...limits });
+        const raw = await get(0);
+        expect(tokens(raw.messages)).toEqual(expected);
+        const sequence = Array.from({ length: raw.messages.length - 2 }, (_, i) => i + 1);
+        expect((await get(2)).messages.map(cli.sequence)).toEqual(sequence);
+        const page = await readPreparedPage(pageParams, cli);
+        const shown = expected.filter((item) => item !== readId && item !== sendId);
+        if (resumed || missing) {
+          shown.splice(-1, 0, "Continue");
+        }
+        expect(texts(page.messages)).toEqual(shown);
+        if (missing) {
+          expect(page.activity ?? []).toEqual([]);
+          return;
+        }
+        if (combined) {
+          const tool = { id: readId, name: "Read" };
+          const first = { content: [{ text: "Checking." }, tool] };
+          expect(raw.messages).toMatchObject([first, { content: [{ text: "Ready." }] }]);
+          expect(page.messages[1]).toMatchObject({ content: [tool] });
+        }
+        const items =
+          page.activity?.flatMap((a) => a.items).filter((item) => item.toolCallId === readId) ?? [];
+        const callOnly = { toolCallId: readId, name: "Read", unpairedCall: true };
+        const complete = { toolCallId: readId, phase: "end", status: "completed" };
+        expect(items).toMatchObject([combined ? callOnly : complete]);
+      });
+    await owner.run(target.database, verify);
+    await owner.run(target.database, verify);
   });
 });
 
