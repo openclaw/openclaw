@@ -747,7 +747,12 @@ describe("hardenApprovedExecutionPaths", () => {
       requireSuccess(direct);
       expect(direct.plan.argv).toEqual(command);
       expect(direct.plan.loginOperation).toBeDefined();
-      expect(await revalidateApprovedExecutionPaths(direct.plan)).toBeUndefined();
+      const failure = await revalidateApprovedExecutionPaths({
+        ...direct.plan,
+        cwd: direct.plan.cwd ?? undefined,
+        env: direct.env,
+      });
+      expect(failure).toBeUndefined();
       const hidden = await buildSystemRunApprovalPlan({
         command: [...prefix, shell, "-lc", "! /bin/sh ./run.sh"],
         cwd: tmp,
