@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { escapeRegExp } from "../shared/regexp.js";
 export {
@@ -23,7 +23,9 @@ type ExternalContentSource =
   | "web_fetch"
   | "unknown";
 
-const EXTERNAL_SOURCE_LABELS: Record<ExternalContentSource, string> = {
+type StoredExternalContentSource = ExternalContentSource | "automation";
+
+const EXTERNAL_SOURCE_LABELS: Record<StoredExternalContentSource, string> = {
   email: "Email",
   webhook: "Webhook",
   api: "API",
@@ -32,6 +34,7 @@ const EXTERNAL_SOURCE_LABELS: Record<ExternalContentSource, string> = {
   device_notification: "Device notification",
   web_search: "Web Search",
   web_fetch: "Web Fetch",
+  automation: "Automation run",
   unknown: "External",
 };
 
@@ -301,7 +304,31 @@ type WrapExternalContentOptions = {
   includeWarning?: boolean;
 };
 
+type StoredExternalContentOptions = Omit<WrapExternalContentOptions, "source"> & {
+  source: StoredExternalContentSource;
+};
+
 export function wrapExternalContent(content: string, options: WrapExternalContentOptions): string {
+  return formatExternalContent(content, options, randomBytes(8).toString("hex"));
+}
+
+export function wrapStoredExternalContent(
+  content: string,
+  options: StoredExternalContentOptions,
+): string {
+  const { source, sender = "", subject = "", taskName = "", includeWarning = true } = options;
+  const markerId = createHash("sha256")
+    .update(JSON.stringify([source, sender, subject, taskName, includeWarning, content]))
+    .digest("hex")
+    .slice(0, 16);
+  return formatExternalContent(content, options, markerId);
+}
+
+function formatExternalContent(
+  content: string,
+  options: StoredExternalContentOptions,
+  markerId: string,
+): string {
   const { source, sender, subject, taskName, includeWarning = true } = options;
 
   const sanitized = sanitizeExternalContentText(content);
@@ -322,8 +349,6 @@ export function wrapExternalContent(content: string, options: WrapExternalConten
 
   const metadata = metadataLines.join("\n");
   const warningBlock = includeWarning ? `${EXTERNAL_CONTENT_WARNING}\n\n` : "";
-  const markerId = randomBytes(8).toString("hex");
-
   return [
     warningBlock,
     `<<<${EXTERNAL_CONTENT_START_NAME} id="${markerId}">>>`,

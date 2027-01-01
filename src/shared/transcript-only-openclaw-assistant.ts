@@ -8,6 +8,7 @@ export const OPENCLAW_TRANSCRIPT_ARTIFACT_API = "openclaw-transcript" as const;
 export const OPENCLAW_DELIVERY_MIRROR_MODEL = "delivery-mirror" as const;
 export const SUBAGENT_COMPLETION_DIRECT_DELIVERY_KIND = "subagent-completion-direct" as const;
 export const AUTOMATION_RESULT_MODEL = "automation-result" as const;
+export const AUTOMATION_RESULT_OUTPUT_FIELD = "openclawAutomationOutput" as const;
 export const SUBAGENT_COMPLETION_RESULT_KIND = "subagent-completion" as const;
 export const CRON_DIRECT_DELIVERY_CONTEXT_KIND = "cron-direct-delivery-context" as const;
 export const PLUGIN_NOTICE_KIND = "plugin-notice" as const;

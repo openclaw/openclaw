@@ -20,6 +20,7 @@ import { resolveAgentOutboundIdentity } from "../infra/outbound/identity.js";
 import type { OutboundSessionRoute } from "../infra/outbound/outbound-session.js";
 import { buildOutboundSessionContext } from "../infra/outbound/session-context.js";
 import { hasReplyPayloadContent } from "../interactive/payload.js";
+import type { CronResultOutput } from "../sessions/background-session-result.js";
 import type { ChatRef } from "../sessions/chat-ref.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import {
@@ -56,6 +57,12 @@ type CronAnnounceTarget = {
 type CronAnnounceResult =
   | { status: "sent"; payloads: ReplyPayload[]; diagnostics?: CronRunDiagnostics }
   | { status: "suppressed"; reason: string; skipReason?: NormalizeReplySkipReason };
+
+export function cronResultOutput(job: Pick<CronJob, "payload">): CronResultOutput | undefined {
+  return job.payload.kind === "command" || job.payload.kind === "script"
+    ? job.payload.kind
+    : undefined;
+}
 
 export async function sendCronAnnouncePayloadStrict(params: {
   deps: CliDeps;
@@ -235,6 +242,9 @@ export async function sendCronAnnouncePayloadStrict(params: {
                   kind: "cron" as const,
                   jobId: params.jobId,
                   runId: createCronExecutionId(params.jobId, params.completion.runStartedAt),
+                  ...(cronResultOutput(params.completion.job)
+                    ? { output: cronResultOutput(params.completion.job) }
+                    : {}),
                 },
               }
             : {}),

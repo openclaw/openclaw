@@ -79,7 +79,9 @@ type CliReplayTurn = { entry: SessionMessageEntry; message: { role: string } };
  */
 function pairNoticesWithReplies<T extends CliReplayTurn>(turns: T[]) {
   const isNotice = (turn: T) =>
-    turn.entry.message.role === "assistant" && turn.message.role === "user";
+    turn.entry.message.role === "assistant" &&
+    turn.message.role === "user" &&
+    !isOpenClawAutomationResultMessage(turn.entry.message);
   const noticeFor = new Map<T, T>();
   turns.forEach((turn, index) => {
     const next = turns[index + 1];
