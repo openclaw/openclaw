@@ -78,10 +78,11 @@ See [Delegated setup and repair](/gateway/permission-modes#delegated-setup-and-r
 
 OpenClaw stops an agent that repeats the same tool call. The third identical call
 gets a warning. The twentieth is blocked. By default the turn ends with
-`tool_repeat_limit` if every call in the batch is blocked. For Gateway-hosted
-embedded turns, set `recoveryAttempts` to `1` or `2` for extra model requests per
-user message (default: `0`). Worker-hosted turns ignore `recoveryAttempts` and
-still stop when the guard blocks the whole batch.
+`tool_repeat_limit` if every call in the batch is blocked. For in-process embedded
+turns, including the Gateway and `openclaw agent --local`, set `recoveryAttempts`
+to `1` or `2` for extra model requests per user message (default: `0`).
+Worker-hosted turns ignore `recoveryAttempts` and still stop when the guard
+blocks the whole batch.
 Override individual fields with `agents.entries.*.tools.loopDetection`. See
 [Tool-loop detection](/tools/loop-detection).
 

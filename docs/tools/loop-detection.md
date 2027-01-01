@@ -44,9 +44,10 @@ only calls whose `action` argument is listed.
 
 ## Configuration
 
-Only Gateway-hosted embedded turns support `recoveryAttempts`. Worker-hosted turns
-honor `enabled` but ignore `recoveryAttempts`. With the guard on, a worker ends the
-turn with `tool_repeat_limit` when every call in a batch is blocked.
+`recoveryAttempts` applies to in-process embedded turns, including those run by
+the Gateway and `openclaw agent --local`. Worker-hosted turns honor `enabled` but
+ignore `recoveryAttempts`. With the guard on, a worker ends the turn with
+`tool_repeat_limit` when every call in a batch is blocked.
 
 Global setting:
 
@@ -81,10 +82,10 @@ Per-agent override (optional, at `agents.entries.*.tools.loopDetection`):
 
 Each per-agent field overrides the matching global field.
 
-| Field              | Type             | Default | Effect                                                                        |
-| ------------------ | ---------------- | ------- | ----------------------------------------------------------------------------- |
-| `enabled`          | boolean          | `true`  | Set `false` to turn the tool repeat guard off.                                |
-| `recoveryAttempts` | integer (0 to 2) | `0`     | Extra model requests per user message for Gateway-hosted embedded turns only. |
+| Field              | Type             | Default | Effect                                                               |
+| ------------------ | ---------------- | ------- | -------------------------------------------------------------------- |
+| `enabled`          | boolean          | `true`  | Set `false` to turn the tool repeat guard off.                       |
+| `recoveryAttempts` | integer (0 to 2) | `0`     | Extra model requests per user message for in-process embedded turns. |
 
 Set `recoveryAttempts: 1` to give the model a chance to answer from earlier results
 when the guard blocks every call in a batch.
