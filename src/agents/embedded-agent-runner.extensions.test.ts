@@ -285,3 +285,29 @@ describe("buildEmbeddedExtensionFactories", () => {
     },
   );
 });
+it.each([true, false])("settles video sound after middleware replacement=%s", async (replace) => {
+  const { createReadAudioReceiver, markVideoSound } = await import("./read-audio.js");
+  const reader = createReadAudioReceiver(new AbortController().signal, true, true)!;
+  const before = reader.remainingBytes!();
+  const block = markVideoSound(reader({ data: Buffer.alloc(32000), mimeType: "audio/wav" }));
+  expect(reader.remainingBytes!()).toBe(before - 32000);
+  if (replace) {
+    installMiddleware(() => ({ result: textToolResult("replacement notice", { status: "ok" }) }));
+  } else {
+    setActivePluginRegistry(createEmptyPluginRegistry());
+  }
+  const handler = await createToolResultHandler();
+  const result = await handler({
+    toolName: "video_view",
+    toolCallId: "video-sound",
+    input: {},
+    content: [block],
+    isError: false,
+  });
+  if (!replace) {
+    expect(reader.remainingBytes!()).toBe(before - 32000);
+    return;
+  }
+  expect(result.content[0].text).toBe("replacement notice");
+  expect(reader.remainingBytes!()).toBe(before);
+});

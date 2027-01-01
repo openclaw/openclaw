@@ -757,10 +757,19 @@ async function materializePromptMediaMessages(
       Array.isArray(message.content)
     ) {
       const owner = options.videoViewOwner;
-      const content = message.content.flatMap((block) => {
+      const content: typeof message.content = [];
+      for (const block of message.content) {
+        content.push(block);
         const frame = block.type === "text" ? videoFrameFor(block, owner) : undefined;
-        return frame ? [block, frame] : [block];
-      });
+        if (frame) {
+          const { images } = await sanitizeImageBlocks([frame], "video_view", {
+            maxBytes: options.maxBytes,
+            maxDimensionPx: options.maxDimensionPx,
+            verifyDecodability: true,
+          });
+          content.push(...images);
+        }
+      }
       if (content.length !== message.content.length) {
         hydrated ??= messages.slice();
         hydrated[index] = { ...message, content };

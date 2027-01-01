@@ -726,3 +726,51 @@ it.skipIf(!ffmpeg || !ffprobe)(
   },
   60000,
 );
+it.skipIf(!ffmpeg || !ffprobe)(
+  "limits video frames to the configured image dimension",
+  async () => {
+    const { materializeProviderContext } =
+      await import("../../agents/embedded-agent-runner/run/images.js");
+    const owner = new AbortController().signal;
+    const tool = createVideoViewTool({ owner });
+    const ref = prepareVideoView(owner)!("synthetic", shortAudioVideo).text.match(
+      /source_ref=([0-9a-f]+)/,
+    )![1];
+    const result = await tool.execute("view", {
+      source_ref: ref,
+      show: "frames",
+      start: 1,
+      end: 2,
+    });
+    const receipt = {
+      role: "toolResult" as const,
+      toolName: "video_view",
+      toolCallId: "view",
+      timestamp: 1,
+      isError: false,
+      content: result.content,
+    };
+    const { messages } = await materializeProviderContext({
+      context: {
+        messages: [{ role: "user", content: "inspect", timestamp: 0 }, receipt],
+        tools: [tool],
+      },
+      workspaceDir: process.cwd(),
+      videoViewOwner: owner,
+      maxDimensionPx: 128,
+    });
+    const content = messages[1]?.content;
+    const frame = Array.isArray(content) ? content.find((b) => b.type === "image") : undefined;
+    if (frame?.type !== "image") {
+      throw new Error("missing frame");
+    }
+    const { readImageMetadataFromHeader } = await import("../../media/image-header-metadata.js");
+    const meta = readImageMetadataFromHeader(Buffer.from(frame.data, "base64"));
+    if (!meta) {
+      throw new Error("missing dimensions");
+    }
+    const { width, height } = meta;
+    expect(Math.max(width, height)).toBeLessThanOrEqual(128);
+  },
+  60000,
+);

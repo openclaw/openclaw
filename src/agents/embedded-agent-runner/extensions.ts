@@ -7,6 +7,7 @@ import {
   peekAdjustedParamsForToolCall,
 } from "../agent-tools.before-tool-call.js";
 import { createAgentToolResultMiddlewareApplier } from "../harness/tool-result-middleware.js";
+import { settleReadAudioMarker } from "../read-audio.js";
 import type { AgentToolResult } from "../runtime/index.js";
 import type { ToolResultEvent } from "../sessions/extensions/types.js";
 import type { ExtensionFactory, SessionManager } from "../sessions/index.js";
@@ -88,6 +89,7 @@ export function buildEmbeddedExtensionFactories(params: {
           event.toolName === "message",
         );
       }
+      const sound = event.toolName === "video_view" ? current.content.at(-1) : undefined;
       const inputHadErrorStatus = isToolResultError(current);
       const adjustedInput = eventToolCallId
         ? peekAdjustedParamsForToolCall(eventToolCallId, runId)
@@ -109,6 +111,12 @@ export function buildEmbeddedExtensionFactories(params: {
         event.toolName === "sessions_spawn" && normalizeAcceptedSessionSpawnResult(result) !== null;
       const hasError = event.isError === true || inputHadErrorStatus || isToolResultError(result);
       const isError = !isAcceptedSessionSpawn && hasError;
+      if (sound?.type === "text") {
+        settleReadAudioMarker(
+          sound,
+          !isError && result.content.includes(sound) ? sound : undefined,
+        );
+      }
       if (eventToolCallId) {
         finalizeToolTerminalPresentation({
           toolCallId: eventToolCallId,
