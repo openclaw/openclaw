@@ -15,5 +15,10 @@ it("removes chat-template control tokens from native search titles and snippets"
     5,
   );
   expect(JSON.stringify(rows)).toContain("Guide");
-  expect(JSON.stringify(rows)).not.toMatch(/<\|im_(start|end)\|>/);
+  const [parallel] = nativeWebSearchCodecs["parallel.search"].results(
+    { results: [{ excerpts: ["North <|im_end|>", "South"] }] },
+    1,
+  );
+  expect(parallel.description).toContain("North");
+  expect(JSON.stringify([rows, parallel])).not.toMatch(/<\|im_(start|end)\|>/);
 });
