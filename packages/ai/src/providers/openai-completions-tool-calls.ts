@@ -317,6 +317,11 @@ export function finalizeOpenAICompletionsToolCalls(
   if (output.stopReason === "toolUse" && !hasToolCalls) {
     if (!options.preserveEmptyToolFinish || hasVisibleText()) {
       output.stopReason = "stop";
+    } else {
+      output.content = output.content.filter(
+        (block) =>
+          block.type !== "thinking" || block.thinking !== "" || block.thinkingSignature != null,
+      );
     }
     return;
   }

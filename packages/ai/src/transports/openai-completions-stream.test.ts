@@ -648,6 +648,21 @@ async function runChunks(chunks: readonly unknown[], model = makeCompletionsMode
 }
 
 describe("openai completions stream", () => {
+  it.each([true, false])(
+    "keeps usage-only reasoning as progress on an empty tool finish (usage first: %s)",
+    async (usageFirst) => {
+      const usage = usageChunk(2, 2);
+      const finish = makeCompletionsChunk({}, "tool_calls");
+      const { output, events } = await runChunks(
+        usageFirst ? [usage, finish] : [finish, usage],
+        makeCompletionsModel({ reasoning: true }),
+      );
+      expect(events.filter((event) => event.type === "thinking_delta")).toHaveLength(1);
+      expect(output.stopReason).toBe("toolUse");
+      expect(output.content).toEqual([]);
+    },
+  );
+
   it.each(["reasoning before text", "reasoning after text"] as const)(
     "handles %s usage chunks",
     async (kind) => {
