@@ -2,8 +2,6 @@ package ai.openclaw.app
 
 import ai.openclaw.app.gateway.browserSessionOrigin
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.ui.design.ClawPlainIconButton
-import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawTheme
 import android.view.View
 import androidx.compose.foundation.layout.Box
@@ -19,6 +17,9 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -64,18 +65,19 @@ internal fun BrowserSignInScreen(
         Row(Modifier.fillMaxWidth().heightIn(max = 64.dp), verticalAlignment = Alignment.CenterVertically) {
           Text(
             origin,
-            style = ClawTheme.type.body,
             maxLines = 1,
             overflow = TextOverflow.MiddleEllipsis,
             modifier = Modifier.weight(1f).testTag("browser-security-origin").semantics { contentDescription = origin },
           )
-          ClawPlainIconButton(Icons.Default.Close, nativeString("Cancel"), onClick = onCancel, enabled = !busy)
+          IconButton(onClick = onCancel, enabled = !busy) { Icon(Icons.Default.Close, contentDescription = nativeString("Cancel")) }
           if (compact) {
-            ClawPlainIconButton(Icons.AutoMirrored.Filled.ArrowForward, nativeString("Continue in OpenClaw"), onClick = onContinue, enabled = canContinue)
+            IconButton(onClick = onContinue, enabled = canContinue) {
+              Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = nativeString("Continue in OpenClaw"))
+            }
           }
         }
         if (error != null && !compact) {
-          Text(error, color = ClawTheme.colors.warning, style = ClawTheme.type.body, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.heightIn(max = 64.dp))
+          Text(error, color = ClawTheme.colors.warning, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.heightIn(max = 64.dp))
         }
         Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
           browser?.let { view ->
@@ -89,7 +91,9 @@ internal fun BrowserSignInScreen(
         }
         if (!compact) {
           Row(Modifier.fillMaxWidth().heightIn(max = 64.dp), verticalAlignment = Alignment.CenterVertically) {
-            ClawPrimaryButton(nativeString("Continue in OpenClaw"), onClick = onContinue, enabled = canContinue, modifier = Modifier.weight(1f))
+            Button(onClick = onContinue, enabled = canContinue, modifier = Modifier.weight(1f)) {
+              Text(nativeString("Continue in OpenClaw"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
           }
         }
       }

@@ -24,6 +24,7 @@ import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
 } from "../infra/shell-inline-command.js";
+import { isLiteralWindowsDispatch } from "../infra/windows-shell-command.js";
 import type { RunResult } from "./invoke-types.js";
 
 type SystemRunAllowlistAnalysis = ExecAllowlistAnalysis & {
@@ -115,22 +116,7 @@ export function resolvePlannedAllowlistArgv(params: {
   const plannedAllowlistArgv = resolvePlannedSegmentArgv(segment, {
     safeBin: params.segmentSatisfiedBy[0] === "safeBins",
   });
-  if (!plannedAllowlistArgv?.length) {
-    return null;
-  }
-  const launch = segment.resolution?.shellLaunch;
-  if (!launch?.retainPrefix) {
-    return plannedAllowlistArgv;
-  }
-  const prefix = segment.argv.slice(0, segment.argv.length - plannedAllowlistArgv.length);
-  for (const launcher of launch.launchers) {
-    const position = segment.argv.length - launcher.argv.length;
-    if (!launcher.resolvedRealPath || prefix[position] !== launcher.rawExecutable) {
-      return null;
-    }
-    prefix[position] = launcher.resolvedRealPath;
-  }
-  return [...prefix, ...plannedAllowlistArgv];
+  return plannedAllowlistArgv?.length ? plannedAllowlistArgv : null;
 }
 
 export async function resolveSystemRunExecArgv(params: {
@@ -149,6 +135,17 @@ export async function resolveSystemRunExecArgv(params: {
   authorizationPlan: ExecAuthorizationPlan | undefined;
 }): Promise<string[] | null> {
   const execArgv = params.plannedAllowlistArgv ?? params.argv;
+  const segment = params.segments[0];
+  if (
+    params.isWindows &&
+    (params.security === "allowlist" || params.policy.approvedByAsk) &&
+    params.shellCommand &&
+    segment &&
+    params.segments.length === 1 &&
+    isLiteralWindowsDispatch(params.shellCommand, segment, params.argv)
+  ) {
+    return resolvePlannedSegmentArgv(segment);
+  }
   if (
     params.security !== "allowlist" ||
     params.policy.approvedByAsk ||

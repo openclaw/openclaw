@@ -12,6 +12,7 @@ import {
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { MockWebSocket, wsInstances } from "../api/gateway-socket.test-support.ts";
 import type { GatewayBrowserClientOptions } from "../api/gateway.ts";
+import { storeDeviceAuthToken } from "../lib/nodes/index.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { bootstrapApplication, type ApplicationRuntime } from "./bootstrap.ts";
 import { fetchControlUiResource } from "./browser-http.ts";
@@ -210,6 +211,49 @@ describe("startup config requests", () => {
       expect(fetchMock.mock.calls[1]![0]).toBe(CONTROL_UI_BOOTSTRAP_CONFIG_PATH);
     },
   );
+
+  it("waits for hello before fetching config when a stored device token is present", async () => {
+    window.history.replaceState({}, "", "/focus/terminal");
+    localStorage.setItem(
+      "openclaw-device-identity-v1",
+      JSON.stringify({
+        version: 1,
+        deviceId: "stored-device",
+        publicKey: "AA",
+        privateKey: "AA",
+        createdAtMs: 1,
+      }),
+    );
+    storeDeviceAuthToken({
+      deviceId: "stored-device",
+      gatewayUrl: "wss://gateway.example",
+      role: "operator",
+      token: "stored-token",
+      scopes: ["operator.read"],
+    });
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      Response.json({ basePath: "", serverVersion: "connected" }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const connections: GatewayBrowserClientOptions[] = [];
+    captureGatewayClients((client, options) => {
+      vi.spyOn(client, "start").mockImplementation(() => {});
+      vi.spyOn(client, "request").mockRejectedValue(new Error("unexpected gateway request"));
+      connections.push(options);
+    });
+    await startDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
+    connections[0]!.onHello?.({
+      ...GATEWAY_STORE_TEST_HELLO,
+      auth: { role: "operator", scopes: ["operator.read"], deviceToken: "stored-token" },
+    });
+    await expect.poll(() => runtime!.context.config.current.serverVersion).toBe("connected");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0]![0]).toBe(CONTROL_UI_BOOTSTRAP_CONFIG_PATH);
+    expect(new Headers(fetchMock.mock.calls[0]![1]?.headers).get("Authorization")).toBe(
+      "Bearer stored-token",
+    );
+  });
 
   it.each([
     ["ordinary", "", null],

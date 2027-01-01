@@ -52,6 +52,7 @@ export function installCompletionChannel(
   channel: ChannelPlugin["id"],
   outbound: ChannelPlugin["outbound"],
   messaging?: ChannelPlugin["messaging"],
+  config?: Partial<ChannelPlugin["config"]>,
 ) {
   setActivePluginRegistry(
     createTestRegistry([
@@ -59,7 +60,7 @@ export function installCompletionChannel(
         pluginId: channel,
         source: "test",
         plugin: {
-          ...createChannelTestPluginBase({ id: channel }),
+          ...createChannelTestPluginBase({ id: channel, config }),
           outbound,
           ...(messaging ? { messaging } : {}),
         },

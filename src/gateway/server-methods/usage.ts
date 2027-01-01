@@ -150,6 +150,14 @@ export const usageHandlers: GatewayRequestHandlers = {
       return;
     }
 
+    if (params.creatorModel !== undefined && params.projection !== "overview") {
+      respondError(
+        respond,
+        ErrorCodes.INVALID_REQUEST,
+        "creatorModel requires the overview projection",
+      );
+      return;
+    }
     const activity = params.projection === "activity";
     const creatorKey = normalizeOptionalString(params.creatorKey);
     if (activity && !creatorKey) {
@@ -237,6 +245,7 @@ export const usageHandlers: GatewayRequestHandlers = {
           query: p.query,
           selectedDays: p.selectedDays,
           selectedHours: p.selectedHours,
+          creatorModel: p.creatorModel,
           selectedSessions: p.selectedSessions,
           recentKeys: p.recentKeys,
           sort: p.sort,
@@ -289,6 +298,9 @@ export const usageHandlers: GatewayRequestHandlers = {
       p.recentKeys === undefined
         ? {
             ...(activity ? { creatorsOnly: true } : {}),
+            ...(p.creatorModel && !p.selectedSessions?.length
+              ? { creatorModel: p.creatorModel }
+              : {}),
             size: Math.max(0, p.offset ?? 0) + limit,
             ...(effectiveAgentId ? { hydrate: { offset: Math.max(0, p.offset ?? 0), limit } } : {}),
             sort: p.sort ?? "recent",
@@ -911,6 +923,12 @@ export const usageHandlers: GatewayRequestHandlers = {
       }
       if ("overview" in slice) {
         slice.overview.selectedRows = slice.overview.selectedRows.map(withUsageRowAttribution);
+        if (
+          p.creatorModel &&
+          (partial || (result.cacheStatus && result.cacheStatus.status !== "fresh"))
+        ) {
+          slice.overview.creatorModelUsage = { ...p.creatorModel, unavailable: true };
+        }
       }
       getAsyncWorkSignal()?.throwIfAborted();
       const report = {

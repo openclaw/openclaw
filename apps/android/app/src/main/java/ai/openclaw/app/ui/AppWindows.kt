@@ -3,9 +3,7 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.i18n.nativeString
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.AlertDialogDefaults
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetState
@@ -16,7 +14,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
@@ -123,8 +120,6 @@ internal fun AppModalBottomSheet(
   containerColor: Color,
   contentColor: Color,
   modifier: Modifier = Modifier,
-  shape: Shape = BottomSheetDefaults.ExpandedShape,
-  dragHandle: (@Composable () -> Unit)? = { BottomSheetDefaults.DragHandle() },
   properties: ModalBottomSheetProperties = ModalBottomSheetProperties(),
   content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -135,9 +130,6 @@ internal fun AppModalBottomSheet(
     containerColor = containerColor,
     contentColor = contentColor,
     modifier = modifier,
-    shape = shape,
-    dragHandle = dragHandle,
-    scrimColor = MaterialTheme.colorScheme.scrim,
     properties = properties,
   ) {
     CompositionLocalProvider(LocalDensity provides density) { content() }

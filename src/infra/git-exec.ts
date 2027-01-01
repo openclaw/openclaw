@@ -28,7 +28,7 @@ import type {
 import { idleIoPriorityArgv } from "../process/idle-io-priority.js";
 import { withGitProcessOperation, type GitProcessOperation } from "../process/spawn-diagnostics.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { resolveGlobalMap, resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   gitCommandName,
   retryableGitNetworkOperation,
@@ -71,6 +71,9 @@ const gitRefMutations = resolveGlobalSingleton(
   Symbol.for("openclaw.gitRefMutations"),
   () => new KeyedAsyncQueue(),
 );
+const gitRefWaitTimers = resolveGlobalMap<string, Set<NodeJS.Timeout>>(
+  Symbol.for("openclaw.gitRefWaitTimers"),
+);
 const refMutationLog = createSubsystemLogger("git/ref-mutation");
 
 export async function enqueueGitRefMutation<T>(
@@ -78,11 +81,13 @@ export async function enqueueGitRefMutation<T>(
   commonDirectory: string,
   run: () => Promise<T>,
   signal?: AbortSignal,
+  waitTimer?: NodeJS.Timeout,
 ): Promise<T> {
   const timing = startGitOperationTiming("ref-mutation", refMutationLog);
   let outcome: "returned" | "threw" = "threw";
   const admitted = { run, signal, timing, completion: createDeferredCore<T>() };
   let waiting: typeof admitted | undefined = admitted;
+  let stopWatching: (() => void) | undefined;
   const abort = () => {
     const cancelled = waiting;
     waiting = undefined;
@@ -95,6 +100,16 @@ export async function enqueueGitRefMutation<T>(
     signal?.throwIfAborted();
     const key = process.platform === "win32" ? commonDir.toLowerCase() : commonDir;
     timing?.markPhase();
+    if (waitTimer) {
+      const timers = gitRefWaitTimers.get(key) ?? new Set<NodeJS.Timeout>();
+      gitRefWaitTimers.set(key, timers);
+      timers.add(waitTimer);
+      stopWatching = () => {
+        if (timers.delete(waitTimer) && timers.size === 0) {
+          gitRefWaitTimers.delete(key);
+        }
+      };
+    }
     signal?.addEventListener("abort", abort, { once: true });
     const queued = gitRefMutations.enqueue(key, async () => {
       const active = waiting;
@@ -102,12 +117,17 @@ export async function enqueueGitRefMutation<T>(
       if (!active) {
         return;
       }
+      stopWatching?.();
       try {
         active.signal?.removeEventListener("abort", abort);
         active.timing?.markPhase();
         active.completion.resolve(await active.run());
       } catch (error) {
         active.completion.reject(error);
+      } finally {
+        for (const timer of gitRefWaitTimers.get(key) ?? []) {
+          timer.refresh();
+        }
       }
     });
     void queued.catch((error: unknown) => waiting?.completion.reject(error));
@@ -115,6 +135,7 @@ export async function enqueueGitRefMutation<T>(
     outcome = "returned";
     return result;
   } finally {
+    stopWatching?.();
     signal?.removeEventListener("abort", abort);
     timing?.finish(outcome);
   }

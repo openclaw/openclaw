@@ -200,7 +200,7 @@ class SetupQrSelectionTest {
     // requiring camera hardware. Native image conversion and ML Kit are external boundaries.
     val analyze =
       Class
-        .forName("ai.openclaw.app.ui.SetupScanScreenKt")
+        .forName("ai.openclaw.app.ui.OnboardingFlowKt")
         .getDeclaredMethod(
           "analyzeSetupQrFrame",
           ImageProxy::class.java,

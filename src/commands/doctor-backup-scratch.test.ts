@@ -13,7 +13,10 @@ vi.mock("../state/backup-run-records.js", () => ({
   readBackupArchiveDirectories: mocks.directories,
 }));
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 it("reports without mutation and fixes abandoned scratch at recorded archive locations", async () => {
   const root = dirs.make("doctor-backup-scratch-");
@@ -86,3 +89,35 @@ it("keeps the selected profile in the repair hint", async () => {
     await finishBackupScratch(scratch);
   }
 });
+
+it.runIf(process.platform === "darwin")(
+  "checks only temporary scratch during updates and skips a stalled backup folder in Doctor",
+  async () => {
+    const root = dirs.make("doctor-backup-stall-");
+    vi.spyOn(os, "tmpdir").mockReturnValue(root);
+    const blocked = path.join(root, "Downloads");
+    const readable = path.join(root, "archives");
+    const scratch = "openclaw-backup-retired-Abc123";
+    for (const folder of [root, blocked, readable]) {
+      await fs.mkdir(path.join(folder, scratch), { recursive: true });
+    }
+    mocks.directories.mockResolvedValue([blocked, readable]);
+    await noteBackupScratchHealth({ OPENCLAW_UPDATE_IN_PROGRESS: "1" }, true);
+    await expect(fs.stat(path.join(root, scratch))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(path.join(readable, scratch))).resolves.toBeDefined();
+
+    const preload = path.join(root, "stall.cjs");
+    await fs.writeFile(
+      preload,
+      `if (process.argv.at(-1) === ${JSON.stringify(blocked)}) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);`,
+    );
+    vi.stubEnv("NODE_OPTIONS", `--require=${JSON.stringify(preload)}`);
+    await noteBackupScratchHealth({ OPENCLAW_TIMEOUTS: '{"doctor.backup-folder":1500}' }, true);
+    expect(mocks.note).toHaveBeenCalledWith(
+      expect.stringContaining(`${blocked}: The folder took too long`),
+      "Backup scratch",
+    );
+    await expect(fs.stat(path.join(blocked, scratch))).resolves.toBeDefined();
+    await expect(fs.stat(path.join(readable, scratch))).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);

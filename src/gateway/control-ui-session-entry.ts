@@ -45,15 +45,21 @@ export async function serveControlUiSessionEntry(
     res.end("Not found");
     return true;
   }
-  const canShowLogin = !probe && (params.auth.mode === "token" || params.auth.mode === "password");
+  const allowsClientAuth = params.auth.mode === "token" || params.auth.mode === "password";
   const requestAuth = await authorizeControlUiReadRequestOrReply({
     ...params,
     requiredOperatorMethod: "chat.history",
-    replyOnFailure: !canShowLogin,
+    replyOnFailure: !allowsClientAuth,
   });
   if (!requestAuth) {
-    if (canShowLogin) {
-      await params.serveApp(path);
+    if (allowsClientAuth) {
+      if (probe) {
+        res.statusCode = 200;
+        res.setHeader("X-OpenClaw-Session-Entry-Auth", "client");
+        res.end();
+      } else {
+        await params.serveApp(path);
+      }
     }
     return true;
   }
