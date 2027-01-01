@@ -203,6 +203,7 @@ async function openStaleCachedChat(page: Page) {
       }),
     ],
     historyMessages: [{ role: "assistant", content: "Home thread is ready." }],
+    methodDelays: { "chat.history": "forever" },
     methodResponses: {
       "chat.startup": {
         cases: [
@@ -246,7 +247,6 @@ async function openStaleCachedChat(page: Page) {
   });
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, home));
   await page.getByText("Home thread is ready.", { exact: true }).waitFor();
-  await gateway.setMethodDelay("chat.history", "forever");
   // The opening read rides on the subscription, so both carry the history latency.
   await gateway.setMethodDelay("chat.startup", HISTORY_LATENCY_MS);
   await gateway.setMethodDelay("sessions.messages.subscribe", HISTORY_LATENCY_MS);

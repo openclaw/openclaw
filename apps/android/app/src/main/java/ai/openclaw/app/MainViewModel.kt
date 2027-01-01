@@ -82,7 +82,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
@@ -481,7 +480,7 @@ class MainViewModel internal constructor(
     prefs.setAppearanceThemeMode(AppearanceThemeMode.Dark)
     prefs.setAppearanceThemeFamily(AppearanceThemeFamily.Claw)
     prefs.setAppearanceAccentArgb(null)
-    prefs.setGatewayAccentArgb(null)
+    prefs.clearGatewayAccent()
     prefs.setDisplayName("Pixel")
     prefs.setSpeakerEnabled(true)
     prefs.setVoiceWakeEnabled(scene == AndroidScreenshotScene.VoiceWake)
@@ -633,7 +632,7 @@ class MainViewModel internal constructor(
   internal val channelsState = runtimeState(initial = GatewaySummaryState<GatewayChannelsSummary>()) { it.channelsState }
   internal val healthLogsState = runtimeState(initial = GatewaySummaryState<GatewayHealthLogsSummary>()) { it.healthLogsState }
   val pendingGatewayTrust: StateFlow<NodeRuntime.GatewayTrustPrompt?> = runtimeState(initial = null) { it.pendingGatewayTrust }
-  val gatewaySourcePreviewConfig: StateFlow<ai.openclaw.app.gateway.GatewaySourcePreviewConfig?> = runtimeState(initial = null) { it.gatewaySourcePreviewConfig }
+  val gatewayMediaBasePath: StateFlow<String?> = runtimeState(initial = null) { it.gatewayMediaBasePath }
   val mainSessionKey: StateFlow<String> = runtimeState(initial = "main") { it.mainSessionKey }
 
   val instanceId: StateFlow<String> = prefs.instanceId
@@ -686,9 +685,6 @@ class MainViewModel internal constructor(
   val appearanceThemeFamily: StateFlow<AppearanceThemeFamily> = prefs.appearanceThemeFamily
   val appearanceAccentArgb: StateFlow<Long?> = prefs.appearanceAccentArgb
   val gatewayAccentArgb: StateFlow<Long?> = prefs.gatewayAccentArgb
-  internal val appearanceSync: StateFlow<AppearanceSyncState> =
-    combine(prefs.appearanceSyncRecord, prefs.gatewayRegistry.activeStableId, isConnected, ::appearanceSyncState)
-      .stateIn(viewModelScope, SharingStarted.Eagerly, AppearanceSyncState())
   val voiceCaptureMode: StateFlow<VoiceCaptureMode> = runtimeState(initial = VoiceCaptureMode.Off) { it.voiceCaptureMode }
   val activeAudioInputDevicePreference: StateFlow<String?> =
     runtimeState(initial = null) { it.activeAudioInputDevicePreference }
@@ -1662,11 +1658,6 @@ class MainViewModel internal constructor(
     path: String,
     failedResource: ChatWidgetResource?,
   ) = ensureRuntime().resolveInlineWidgetResource(path, failedResource)
-
-  internal suspend fun loadChatSourceFavicon(
-    config: ai.openclaw.app.gateway.GatewaySourcePreviewConfig,
-    hostname: String,
-  ) = ensureRuntime().loadChatSourceFavicon(config, hostname)
 
   internal suspend fun loadChatImageArtifact(artifactId: String) = ensureRuntime().chat.loadImageArtifact(artifactId)
 

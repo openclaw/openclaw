@@ -8,16 +8,28 @@ import { createProcessTool } from "./bash-tools.process.js";
 
 afterEach(() => resetProcessRegistryForTests());
 
+const mixedInput = {
+  literal: "\ré",
+  hex: ["0d", "c3", "a9", "zz"],
+  keys: ["C-c", "C-m", "^M", "Enter", " Return "],
+};
+
 test.each([
   { name: "Ctrl+/ and plain slash", input: { keys: ["C-/", "/"] }, expected: "1f2f" },
   { name: "raw hex", input: { hex: ["80", "ff", "00", "0x0a"] }, expected: "80ff000a" },
   {
-    name: "mixed input with unknown cursor mode",
-    input: { literal: "é", hex: ["c3", "a9", "zz"], keys: ["C-c", "Enter"] },
-    expected: "c3a9c3a9030d",
+    name: "mixed pipe input with unknown cursor mode",
+    input: mixedInput,
+    expected: "0dc3a90dc3a9030d0d0a0a",
+  },
+  {
+    name: "mixed terminal input with unknown cursor mode",
+    terminalName: "xterm-256color",
+    input: mixedInput,
+    expected: "0dc3a90dc3a9030d0d0d0d",
   },
   { name: "invalid hex only", input: { hex: ["zz"] }, expected: "" },
-])("send-keys preserves $name bytes", async ({ input, expected }) => {
+])("send-keys preserves $name bytes", async ({ input, expected, terminalName }) => {
   const received: Buffer[] = [];
   const stream = new Writable({
     write(chunk, _encoding, callback) {
@@ -33,7 +45,7 @@ test.each([
       cursorKeyMode: "unknown",
       backgrounded: true,
     });
-    session.stdin = stdin;
+    session.stdin = { ...stdin, terminalName };
     addSession(session);
     const result = await createProcessTool().execute("input-bytes", {
       action: "send-keys",

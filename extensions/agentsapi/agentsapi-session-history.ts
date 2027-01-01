@@ -16,7 +16,7 @@ export function createAgentsApiSessionHistory(options: {
   rememberItemTurn: (itemId: string, turnId: string) => void;
   observeInputItems: (items: Set<string>) => void;
   callbacks: {
-    onReconcile?: (turn: Turn, items: AgentsApiItem[]) => Promise<void | boolean>;
+    onReconcile?: (turn: Turn, items: AgentsApiItem[]) => Promise<void>;
     onReconcileHistory?: (entries: Array<{ turn: Turn; items: AgentsApiItem[] }>) => Promise<void>;
     onUsageError?: (error: unknown) => void;
   };
@@ -47,10 +47,9 @@ export function createAgentsApiSessionHistory(options: {
     const turns = await readAdmittedTurns(readClient, readSignal);
     const entries: Array<{ turn: Turn; items: AgentsApiItem[] }> = [];
     const inputItems = new Set<string>();
-    const itemsByTurn =
-      turns.length || options.getBaselineTurnId()
-        ? await readItemsByTurn(readClient, readSignal)
-        : new Map<string, AgentsApiItem[]>();
+    const itemsByTurn = turns.length
+      ? await readItemsByTurn(readClient, readSignal)
+      : new Map<string, AgentsApiItem[]>();
     for (const turn of turns) {
       const items = itemsByTurn.get(turn.id) ?? [];
       for (const item of items) {
@@ -62,26 +61,19 @@ export function createAgentsApiSessionHistory(options: {
       entries.push({ turn, items });
     }
     options.observeInputItems(inputItems);
-    return { turns, entries, itemsByTurn };
+    return { turns, entries };
   };
   const projectSavedState = async (
     entries: Array<{ turn: Turn; items: AgentsApiItem[] }>,
     readSignal: AbortSignal,
   ) => {
-    let transcriptReady = true;
     for (const { turn, items } of entries) {
       readSignal.throwIfAborted();
-      const ready = await options.callbacks.onReconcile?.(turn, items);
-      transcriptReady = ready !== false && transcriptReady;
+      await options.callbacks.onReconcile?.(turn, items);
       readSignal.throwIfAborted();
     }
-    return transcriptReady;
   };
-  const reconcilePriorHistory = async (
-    readClient: AgentsApiClient,
-    readSignal: AbortSignal,
-    itemsByTurn: Map<string, AgentsApiItem[]>,
-  ) => {
+  const reconcilePriorHistory = async (readClient: AgentsApiClient, readSignal: AbortSignal) => {
     if (!options.getBaselineTurnId() || !options.callbacks.onReconcileHistory) {
       return;
     }
@@ -97,6 +89,7 @@ export function createAgentsApiSessionHistory(options: {
     if (!priorTurns.length) {
       return;
     }
+    const itemsByTurn = await readItemsByTurn(readClient, readSignal);
     await options.callbacks.onReconcileHistory(
       priorTurns.map((turn) => ({
         turn,
@@ -130,7 +123,6 @@ export function createAgentsApiSessionHistory(options: {
   };
 
   return {
-    readItemsByTurn,
     readSavedState,
     projectSavedState,
     reconcilePriorHistory,

@@ -12,6 +12,7 @@ import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime
 import {
   appendTranscriptMessage,
   deleteSessionEntryLifecycle,
+  forkSessionFromParentTranscript,
   loadSessionEntry,
   loadTranscriptEvents,
   persistSessionTranscriptTurn,
@@ -149,6 +150,21 @@ it("keeps built-in imports and guarded turns off the main thread for V2 chats", 
     await expect(importHistory("refused import")).rejects.toThrow("Access revoked");
     await expect(persistTurn("refused turn")).rejects.toThrow("Access revoked");
     expect(await history()).toBe(saved);
+  }));
+
+it("refuses an older chat once a fork shares its history", () =>
+  withChats(async ({ v1 }) => {
+    expect(loadTranscriptEventsSync(v1)).toHaveLength(2);
+    const fork = await forkSessionFromParentTranscript({
+      agentId: "main",
+      parentEntry: { sessionId: v1.sessionId, updatedAt: Date.now() },
+      parentSessionKey: v1.sessionKey,
+      sessionKey: "agent:main:fork",
+      storePath: v1.storePath,
+    });
+    expect(fork.status).toBe("created");
+    expect(() => loadTranscriptEventsSync(v1)).toThrow("V2 transcript storage");
+    expect(await loadTranscriptEvents(v1)).toHaveLength(2);
   }));
 
 it("notices when V2 is turned on, or a chat is recreated in another format, while the Gateway runs", () =>

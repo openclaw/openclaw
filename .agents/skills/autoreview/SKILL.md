@@ -22,8 +22,8 @@ local launcher.
 Apply this repository's review requirements to each route.
 
 To install the Python skill if it is missing, use a current `openclaw/agent-skills`
-checkout. If `scripts/install-skills.cjs` is missing, update the checkout or use
-a fresh checkout. Run `node scripts/install-skills.cjs autoreview` from that
+checkout. If that checkout's `scripts/install-skills.cjs` is missing, update the
+checkout or use a fresh one. Run `node scripts/install-skills.cjs autoreview` from that
 checkout. Use `--mode copy` when symlinks are unavailable. For a pinned release, see the
 [pinned-source installation guide](https://github.com/openclaw/agent-skills/blob/main/docs/RELEASING.md#installing-a-pinned-source).
 

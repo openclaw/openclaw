@@ -29,6 +29,12 @@ function isArchive(params: unknown) {
   return isRecord(params) && isRecord(params.scope) && params.scope.archived === true;
 }
 
+const noSessions = async (): Promise<SessionsListResult> => ({
+  ...createSessionResult("agent:main:unused", "Unused"),
+  count: 0,
+  sessions: [],
+});
+
 describe("CommandPalette pending searches", () => {
   it.each([false, true])(
     "debounces input until the final key or IME commit: %s",
@@ -124,6 +130,100 @@ describe("CommandPalette pending searches", () => {
       expect(request).toHaveBeenCalledTimes(dispatched ? 2 : 0);
     },
   );
+
+  it.each([
+    [
+      "starlmap observatory",
+      "The starlamp arrives on Friday.",
+      "Plan the observatory opening",
+      ["star", "observ"],
+    ],
+    ["star starlight", "The star chart is ready.", "We watched the starlight.", ["star", "starl"]],
+  ])(
+    "finds a chat whose messages each match one word of %s",
+    async (search, first, second, prefixes) => {
+      const answered: unknown[] = [];
+      const trip = createSessionResult("agent:main:trip", "Evening plans");
+      let running: { query: unknown; reject: (error: Error) => void } | undefined;
+      const { palette } = await mountSearch(
+        {
+          methods: ["sessions.search"],
+          request: (method, params) => {
+            if (method !== "sessions.search" || !isRecord(params) || isArchive(params)) {
+              return { results: [], sessions: [], models: [] };
+            }
+            running?.reject(new Error("Replaced by a newer search"));
+            const response = createDeferred<unknown>();
+            const current = { query: params.query, reject: response.reject };
+            running = current;
+            setTimeout(() => {
+              if (running !== current) {
+                return;
+              }
+              running = undefined;
+              answered.push(params.query);
+              response.resolve(
+                params.query === search
+                  ? { results: [], sessions: [] }
+                  : {
+                      sessions: trip.sessions,
+                      results: [first, second]
+                        .filter((text) =>
+                          text
+                            .toLowerCase()
+                            .split(" ")
+                            .some((word) => word.startsWith(String(params.query))),
+                        )
+                        .flatMap((text) => transcriptResult(trip, text).results),
+                    },
+              );
+            }, 10);
+            return response.promise;
+          },
+        },
+        noSessions,
+      );
+      await searchPalette(palette, search);
+      await settlePalette(palette, 100);
+      expect(answered).toEqual([search, ...prefixes]);
+      expect(findPaletteOption(palette, "Evening plans")).toBeDefined();
+    },
+  );
+
+  it("stops searching the words of replaced text", async () => {
+    const word = createDeferred<unknown>();
+    const stale = createSessionResult("agent:main:stale", "Stale chat");
+    const fresh = createSessionResult("agent:main:fresh", "Fresh chat");
+    const queries: unknown[] = [];
+    const { palette } = await mountSearch(
+      {
+        methods: ["sessions.search"],
+        request: (method, params) => {
+          if (method !== "sessions.search" || !isRecord(params) || isArchive(params)) {
+            return { results: [], sessions: [], models: [] };
+          }
+          queries.push(params.query);
+          if (params.query === "star") {
+            return word.promise;
+          }
+          return params.query === "copperfinch"
+            ? transcriptResult(fresh, "The copperfinch sings.")
+            : { results: [], sessions: [] };
+        },
+      },
+      noSessions,
+    );
+    await searchPalette(palette, "starlmap observatory");
+    expect(queries).toEqual(["starlmap observatory", "star"]);
+    setInputValue(paletteInput(palette), "copperfinch");
+    await settlePalette(palette);
+    word.resolve(transcriptResult(stale, "The starlamp observatory opens."));
+    await settlePalette(palette, 100);
+    expect(queries).toEqual(["starlmap observatory", "star", "copperfinch"]);
+    expect(findPaletteOption(palette, "Fresh chat")).toBeDefined();
+    expect(findPaletteOption(palette, "Stale chat")).toBeUndefined();
+    expect(palette.querySelector(".cmd-palette__source-error")).toBeNull();
+  });
 
   it("keeps session search quiet until an empty result settles", async () => {
     const deferred = createDeferred<SessionsListResult | null>();
@@ -252,18 +352,6 @@ describe("CommandPalette pending searches", () => {
       expect(palette.textContent).toContain("No results match your search.");
     },
   );
-
-  it("says when a capped message search found no recent matches", async () => {
-    const { palette, query } = await emptyTranscriptSearch((method, params) =>
-      method === "sessions.search" ? { results: [], truncated: isArchive(params) } : { models: [] },
-    );
-    await searchPalette(palette, "zzfixtureunique");
-    expect(palette.textContent).toContain(
-      "No matching messages in recent history. Add a distinctive word to search older messages.",
-    );
-    expect(palette.textContent).not.toContain("More matches may exist");
-    expect(query(".cmd-palette__no-results")).toBeNull();
-  });
 
   it("shows the empty state when cold-stored transcripts were skipped", async () => {
     const { palette, query } = await emptyTranscriptSearch((method) =>

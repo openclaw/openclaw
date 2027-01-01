@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { runNodeScript } from "../../../test/helpers/run-node-script.js";
 import { canonicalizeBase64, estimateBase64DecodedBytes, isValidBase64 } from "./base64.js";
 import { measureBase64Memory } from "./base64.memory.test-support.js";
@@ -80,6 +80,23 @@ it("validates padded and unpadded terminal bits", () => {
     expect(canonicalizeBase64(`AA${glyph}=`)).toBe(pair);
     expect(canonicalizeBase64(`AA${glyph}`)).toBe(pair);
   }
+});
+
+it.each([
+  ["SGVsbG8=", true],
+  ["AAAA", true],
+  ["SGVsbG8", false],
+  ["QQ==QQ==", false],
+  ["Q!Q=", false],
+] as const)("checks %s without Buffer, as in a browser", (value, valid) => {
+  vi.stubGlobal("Buffer", undefined);
+  let result: boolean;
+  try {
+    result = isValidBase64(value);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(result).toBe(valid);
 });
 
 it("estimates canonical bytes exactly and bounds permissive decoding", () => {

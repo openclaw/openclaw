@@ -12,7 +12,8 @@ import {
   resolveChatSnapshotKey,
   type ChatMessageCache,
 } from "../session-message-cache.ts";
-import { createSnapshotRecord, parseSnapshotRecord } from "../session-snapshot-record.ts";
+import { createSnapshotRecord } from "../session-snapshot-projection.ts";
+import { parseSnapshotRecord } from "../session-snapshot-record.ts";
 import { renderChatThread, TranscriptTestHost } from "../test-helpers/chat-transcript-native.tsx";
 import type { SidebarFullMessageLoader } from "./chat-sidebar-content-types.ts";
 import { toggleTranscriptSearch, type ChatThreadProps } from "./chat-thread-interactions.ts";

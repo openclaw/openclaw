@@ -387,7 +387,7 @@ export function applyTemplate(str: string | undefined, ctx: TemplateContext) {
     if (key === "ConversationAvatar") {
       return "";
     }
-    const value = ctx[key as keyof TemplateContext];
+    const value = Object.hasOwn(ctx, key) ? ctx[key as keyof TemplateContext] : undefined;
     return formatTemplateValue(value);
   });
 }

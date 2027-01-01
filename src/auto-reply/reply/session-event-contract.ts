@@ -122,6 +122,7 @@ export type ExecExitDelivery = Readonly<{
 }>;
 
 export type SessionEventOptions = {
+  visibleGatewayOwners?: readonly ReadonlySet<object>[];
   agentId: string;
   sessionKey: string;
   source:
@@ -153,6 +154,7 @@ export type SessionEventOptions = {
   groupParentId?: string;
   groupChannel?: string;
   restartReplyToId?: string;
+  restartTraceparent?: string;
   restartProgress?: {
     startTyping?: (
       params: RestartProgressTarget & { agentId: string; runId: string },
@@ -185,6 +187,7 @@ export type SessionEventOptions = {
   };
   recoverQueuedInput?: SessionPendingInputRow;
   recoveredInputProvenance?: InputProvenance;
+  isInputPaused?: () => boolean;
 };
 
 export type SessionEventSourcePolicy = Readonly<
@@ -241,6 +244,7 @@ export type ScheduledSessionAutomation = {
 };
 
 export type SessionEventExecution = {
+  isInputPaused?: () => boolean;
   handoffLane?: ReplyRunLane;
   execCompletion?: true;
   privateParentCompletion?: true;
@@ -262,6 +266,7 @@ export type SessionEventExecution = {
   execRequestOwners?: readonly ExecRequestOwner[];
   deliver?: false;
   restartRequester?: { replyToId?: string };
+  restartTraceparent?: string;
   assertCurrent?: () => void;
   bindSessionCreation?: (operation: SessionEntryCreationOperation) => () => void;
   beforeStart?: () => Promise<void>;

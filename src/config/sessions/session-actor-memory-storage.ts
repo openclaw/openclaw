@@ -20,6 +20,7 @@ import {
   selectSessionActorMemoryConversations,
   syncSessionActorMemoryConversations,
 } from "./session-actor-memory-conversation.js";
+import { MemoryHistoryBatch } from "./session-actor-memory-history-batch.js";
 import { publishSessionActorMemoryChanges } from "./session-actor-memory-publication.js";
 import { validateSessionActorMemorySources } from "./session-actor-memory-sources.js";
 import {
@@ -209,7 +210,7 @@ export function createSessionActorMemoryStorage(options: {
     // SAFETY: The dispatcher returns this discriminator's declared output.
     const value = result as SessionActorStorageReads[typeof query.type]["output"];
     authority.assertCurrent();
-    return structuredClone(value);
+    return value instanceof MemoryHistoryBatch ? value : structuredClone(value);
   };
   return {
     acquire: options.acquire,

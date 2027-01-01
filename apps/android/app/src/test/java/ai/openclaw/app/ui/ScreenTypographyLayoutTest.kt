@@ -128,7 +128,8 @@ class ScreenTypographyLayoutTest {
 
   @Test
   fun appearanceOffersWebTextSizeChoices() {
-    show { SettingsDetailScreen(model, SettingsRoute.TextSize, onBack = {}) }
+    show { SettingsDetailScreen(model, SettingsRoute.Appearance, onBack = {}) }
+    composeRule.onNodeWithText("Text size").performScrollTo()
     capture("appearance-text-size")
     composeRule.onNodeWithText("Text size").assertIsDisplayed()
     for (percent in listOf(90, 100, 110, 125, 140)) {
@@ -142,7 +143,6 @@ class ScreenTypographyLayoutTest {
     model.requestHomeDestination(HomeDestination.Settings)
     showApp { RootScreen(model) }
     composeRule.onNodeWithText("Appearance").performScrollTo().performClick()
-    composeRule.onNodeWithText("Text size").performScrollTo().performClick()
     for (percent in listOf(90, 110, 125, 140, 100)) {
       composeRule
         .onNodeWithText("$percent%")
@@ -157,7 +157,6 @@ class ScreenTypographyLayoutTest {
     composeRule.onNodeWithText("140%").assertIsDisplayed().assertIsSelected()
     capture("appearance-140")
     composeRule.onNodeWithContentDescription("Back").performClick()
-    composeRule.onNodeWithContentDescription("Back").performClick()
     val heading = assertTextStyle("Settings", type.display)
     assertEquals(1.4f, heading.layoutInput.density.fontScale, 0.001f)
     capture("settings-140")
@@ -170,8 +169,8 @@ class ScreenTypographyLayoutTest {
   @Config(qualifiers = "w320dp-h800dp-mdpi")
   fun textSizeCombinesWithNonlinearSystemScalingOnNarrowScreens() {
     model.setAppearanceTextScale(AppearanceTextScale.Largest)
-    showApp(fontScale = 2f) { SettingsDetailScreen(model, SettingsRoute.TextSize, onBack = {}) }
-    val heading = assertTextStyle("Text size", type.display)
+    showApp(fontScale = 2f) { SettingsDetailScreen(model, SettingsRoute.Appearance, onBack = {}) }
+    val heading = assertTextStyle("Appearance", type.display)
     assertFalse("Large text must not clip the page title", heading.hasVisualOverflow)
     val density = heading.layoutInput.density
     assertEquals(2.8f, density.fontScale, 0.001f)
@@ -197,7 +196,7 @@ class ScreenTypographyLayoutTest {
     }
     capture("appearance-system-200-app-140")
     composeRule.onNodeWithText("100%").performScrollTo().performClick()
-    val restoredDensity = assertTextStyle("Text size", type.display).layoutInput.density
+    val restoredDensity = assertTextStyle("Appearance", type.display).layoutInput.density
     assertEquals(2f, restoredDensity.fontScale, 0.001f)
     assertTrue("Restoring 100% retains Android nonlinear scaling", with(restoredDensity) { 12.sp.toDp().value / 12 > 32.sp.toDp().value / 32 })
   }
