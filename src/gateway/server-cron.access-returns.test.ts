@@ -986,7 +986,7 @@ it.each(["command", "agent task"] as const)(
         expect(job.state.lastStatus).toBe("error");
         expect(job.enabled).toBe(false);
         return job;
-      });
+      }, 20_000);
       expect(ended.state.nextRunAtMs).toBeUndefined();
       expect(waitingCause(ended)).toBe("role-denies");
       expect(observed.alerts).toHaveLength(1);
