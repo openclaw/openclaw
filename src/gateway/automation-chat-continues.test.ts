@@ -218,29 +218,48 @@ it.each<Case>([
   });
 });
 
-it("shows a command result from before a restart without starting a turn", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-    const { fixture, target } = await startedChat(stateDir, {});
-    await owe({
-      id: "exec:finished",
-      to: chatRef(target),
-      kind: "exec",
-      text: "Exec completed (finished, code 0)",
-      originFacts: { operatorSource: { kind: "unavailable", reason: "no-source" } },
+const noSource = { kind: "unavailable", reason: "no-source" } as const;
+
+it.each<{
+  startedBy: string;
+  creator?: string;
+  source?: typeof noSource;
+  hidden: boolean;
+}>([
+  { startedBy: "an automation", source: noSource, hidden: false },
+  { startedBy: "an automation before the requester was recorded", hidden: true },
+  {
+    startedBy: "another chat",
+    creator: "agent:main:dashboard:other",
+    source: noSource,
+    hidden: true,
+  },
+])(
+  "shows a command result from before a restart without a turn in a chat started by $startedBy",
+  async ({ creator, source, hidden }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const { fixture, target } = await startedChat(stateDir, { creator });
+      await owe({
+        id: "exec:finished",
+        to: chatRef(target),
+        kind: "exec",
+        text: "Exec completed (finished, code 0)",
+        originFacts: { operatorSource: source },
+      });
+      using turns = vi.spyOn(handoff, "enqueueSessionEventForHost");
+      await continueSessionQueuedInputs(fixture.context, target, {
+        signal: new AbortController().signal,
+        assertCurrent() {},
+      });
+      expect(await loadTranscriptEvents(target)).toContainEqual(
+        expect.objectContaining({
+          type: "custom_message",
+          content: expect.stringContaining("Exec completed (finished, code 0)"),
+          display: true,
+          excludeFromContext: hidden,
+        }),
+      );
+      expect(turns).not.toHaveBeenCalled();
     });
-    using turns = vi.spyOn(handoff, "enqueueSessionEventForHost");
-    await continueSessionQueuedInputs(fixture.context, target, {
-      signal: new AbortController().signal,
-      assertCurrent() {},
-    });
-    expect(await loadTranscriptEvents(target)).toContainEqual(
-      expect.objectContaining({
-        type: "custom_message",
-        content: expect.stringContaining("Exec completed (finished, code 0)"),
-        display: true,
-        excludeFromContext: true,
-      }),
-    );
-    expect(turns).not.toHaveBeenCalled();
-  });
-});
+  },
+);
