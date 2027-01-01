@@ -75,7 +75,7 @@ import { authorizeSlackDirectMessage } from "../dm-auth.js";
 import type { SlackEventScope } from "../event-scope.js";
 import { slackInboundLog } from "../inbound-log.js";
 import { getOrCreateWeakOwnerMap } from "../lru-map-cache.js";
-import type { SlackMediaResult } from "../media-types.js";
+import type { SlackMediaPreparation, SlackMediaResult } from "../media-types.js";
 import { escapeSlackMrkdwn } from "../mrkdwn.js";
 import { resolveSlackRoomContextHints } from "../room-context.js";
 import { resolveSlackThreadStarter, type SlackThreadStarter } from "../thread.js";
@@ -214,6 +214,7 @@ export async function prepareSlackMessage(params: {
   message: SlackMessageEvent;
   opts: SlackMessageSourceOptions & {
     onVisibleDrop?: () => void;
+    preparedMedia?: SlackMediaPreparation;
     sourceMessageIds?: readonly string[];
     abortSignal?: AbortSignal;
     isRuntimePolicyCurrent?: () => boolean;
@@ -617,6 +618,7 @@ export async function prepareSlackMessage(params: {
       mediaLimit: ctx.mediaLimit,
       resolveUserName,
       preloadedMedia,
+      preparedMedia: opts.preparedMedia,
     });
   let preloadedDirectMedia: ReadonlyMap<SlackFile, SlackMediaResult> | undefined;
 
