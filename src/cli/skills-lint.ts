@@ -4,11 +4,12 @@ import { readBestEffortConfig } from "../config/config.js";
 import { findMissingSkillFiles } from "../skills/discovery/missing-files.js";
 import { loadVisibleSkills } from "../skills/loading/workspace-skill-loader.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import { resolveSkillsWorkspace } from "./skills-cli-gateway.js";
 
 export async function lintAgentSkills(agentId?: string, directory?: string) {
   if (directory === "") {
-    throw new Error(
+    throwExpectedCliError(
       "Project directory must not be empty. Pass a directory or omit it to check the agent workspace.",
     );
   }
