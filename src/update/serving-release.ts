@@ -58,15 +58,13 @@ export async function captureServingRelease(params: {
   const slot = path.join(params.prefix, "openclaw");
   const selected = readPackageReleaseSlotSync(slot);
   const finished = trial?.phase === "committed" || trial?.phase === "rolled-back";
-  const rollbackRoot =
-    trial?.phase === "pending" || (trial?.phase === "rolled-back" && !selected)
-      ? await fs.realpath(path.resolve(params.prefix, trial.previous)).catch(ignoreMissingPath)
-      : undefined;
+  const revertible = trial?.phase === "pending" || (trial?.phase === "rolled-back" && !selected);
+  const rollbackRoot = revertible
+    ? await fs.realpath(path.resolve(params.prefix, trial.previous)).catch(ignoreMissingPath)
+    : undefined;
   if (!selected && !rollbackRoot) {
-    if (trial !== null) {
-      throw new Error(
-        "The release trial has no valid selected release. Repair its selection before updating.",
-      );
+    if (trial && !revertible) {
+      throw new Error("The release trial has no valid selected release.");
     }
     return {
       root: await fs.realpath(params.runningRoot),

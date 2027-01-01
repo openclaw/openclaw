@@ -353,14 +353,18 @@ it.each(["unbuildable", "older-schema"] as const)(
   },
 );
 
-it("replaces an unstarted first dev switch when the package switches to dev again", async () => {
+it.each([
+  ["an unstarted first dev switch", "pending", false],
+  ["an unstarted first dev switch whose package folder is gone", "pending", true],
+  ["a rolled-back first dev switch whose package folder is gone", "rolled-back", true],
+] as const)("replaces %s when the package switches to dev again", async (_name, phase, moved) => {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   const service = createMockGatewayService({ hasInstalledDefinition: async () => false });
   vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(service);
   vi.spyOn(nodeService, "resolveNodeService").mockReturnValue(service);
   const { checkout, sha } = await repository(false, ">=1", true);
   vi.stubEnv("OPENCLAW_GIT_DIR", checkout);
-  const serving = path.join(root, "npm-package");
+  let serving = path.join(await fs.realpath(root), "npm-package");
   await fs.mkdir(serving);
   await writeFixtureFiles(serving, {
     "package.json": JSON.stringify({ name: "openclaw", version: servingVersion }),
@@ -372,6 +376,7 @@ it("replaces an unstarted first dev switch when the package switches to dev agai
     return { ok: true, releaseRoot, version: targetVersion };
   });
   const runs = [];
+  const slot = path.join(root, "state", "git-install", "openclaw");
   for (let attempt = 0; attempt < 2; attempt++) {
     const { runId } = await createUpdateRunAsync({ trigger: "cli" });
     runs.push(runId);
@@ -385,11 +390,23 @@ it("replaces an unstarted first dev switch when the package switches to dev agai
         node,
       }),
     ).toMatchObject({ status: "pending" });
+    if (attempt === 0 && moved) {
+      const trial = (await readTrial())!;
+      expect(await fs.realpath(slot)).toBe(serving);
+      const next = path.join(path.dirname(serving), "other-npm-package");
+      await fs.rename(serving, next);
+      serving = next;
+      await expect(fs.realpath(slot)).rejects.toMatchObject({ code: "ENOENT" });
+      if (phase === "rolled-back") {
+        await writeTrial({ ...trial, phase, outcome: { status: phase, at: Date.now() } });
+      }
+    }
   }
+  expect(await fs.realpath(slot)).toBe(serving);
   expect(await readTrial()).toMatchObject({ runId: runs[1], phase: "pending" });
   expect(await getUpdateRunAsync(runs[0]!)).toMatchObject({
-    status: "failed",
-    reason: "interrupted",
+    status: phase === "pending" ? "failed" : phase,
+    ...(phase === "pending" ? { reason: "interrupted" } : {}),
   });
 });
 
