@@ -1,0 +1,388 @@
+// src/agents/model-fallback.model-fallback-004.test.ts
+//
+// Stock boundaries at cb938a46:
+// - model-fallback-cooldown.ts:25–42,85–119,155–181,196–216
+// - model-fallback-runner.ts:349–395,426–448
+// - model-fallback-attempt.ts:264–273,698–732
+// - extensions/ollama/src/stream.runtime.ts:523–555,591–609,1002–1010
+//
+// The two directories are disposable profile-store partitions, not running
+// agents. Only the loopback receiver supplies synthetic model output.
+
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, realpath, writeFile } from "node:fs/promises";
+import { createServer, type ServerResponse } from "node:http";
+import { isMainThread } from "node:worker_threads";
+import { it, vi } from "vitest";
+import { OLLAMA_DEFAULT_API_KEY as LOCAL_MARKER } from "../../extensions/ollama/src/defaults.js";
+import { createOllamaStreamFn } from "../../extensions/ollama/src/stream.runtime.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { loadPersistedAuthProfileStoreAtDatabasePath } from "./auth-profiles/persisted.js";
+import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { isFallbackSummaryError, type ModelFallbackRunOptions } from "./model-fallback-attempt.js";
+import * as cooldown from "./model-fallback-cooldown.js";
+import { runWithModelFallback } from "./model-fallback-runner.js";
+import { MODEL_FALLBACK_SKIPPED_CODE } from "./model-fallback.types.js";
+
+const PRODUCT = "cb938a4632f9c1d48490d3cc782e02b658cc2fed";
+const TREE = "f8fc69d3807b289eaf4f14c895ec33df06872366";
+const P = "ollama", M = "folio-probe", ID = "ollama:folio";
+const prompts = {
+  A: "Read the amber folio.",
+  B: "Read the blue folio.",
+  C: "Read the copper folio.",
+} as const;
+type Role = keyof typeof prompts;
+const roles = Object.keys(prompts) as Role[];
+const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+const mono = () => Number(process.hrtime.bigint() / 1000n);
+
+function bindings() {
+  const {
+    CASE_HEAD: validation, CASE_PRODUCT: product, CASE_TREE: tree,
+    CASE_RUN: run, CASE_ATTEMPT: attempt,
+  } = process.env;
+  assert.ok(validation && /^[a-f0-9]{40}$/u.test(validation));
+  assert.equal(product, PRODUCT);
+  assert.equal(tree, TREE);
+  assert.ok(run && /^[1-9]\d{0,18}$/u.test(run));
+  assert.equal(attempt, "1");
+  return { validation, product, tree, run, attempt };
+}
+
+function gate() {
+  let open!: () => void;
+  const promise = new Promise<void>(resolve => { open = resolve; });
+  return { promise, open };
+}
+
+function checkStore(store: AuthProfileStore | null, expiry: number) {
+  assert.ok(store);
+  const profile = store.profiles[ID];
+  // The imported value is Ollama's stock non-secret marker, not a generated
+  // credential. Never resolve it, serialize it into evidence, or send it.
+  assert.ok(profile?.type === "api_key" && profile.provider === P &&
+    profile.key === LOCAL_MARKER && profile.keyRef === undefined, "local marker unavailable");
+  const stats = store.usageStats?.[ID];
+  assert.ok(stats);
+  assert.equal(stats.cooldownReason, "rate_limit");
+  assert.equal(stats.cooldownModel, M);
+  assert.equal(stats.cooldownUntil, expiry);
+  const at = Date.now();
+  assert.ok(at < expiry, "cooldown already expired");
+  return {
+    profile: ID, provider: profile.provider, model: stats.cooldownModel,
+    reason: stats.cooldownReason, expiry: stats.cooldownUntil, at, markerMatched: true,
+  };
+}
+
+it("reserves one cooldown probe per agent directory while the first response is pending",
+  { timeout: 115_000, retry: 0 }, async ({ signal }) => {
+    const bind = bindings();
+    let stage = "setup";
+    try {
+      assert.ok(isMainThread && !vi.isFakeTimers());
+      const observation = await withOpenClawTestState(
+        { label: "folio-model-probe", applyEnv: true },
+        async box => {
+          stage = "seed";
+          const expiry = Date.now() + 300_000;
+          async function seed(name: string) {
+            const dir = box.agentDir(name);
+            await mkdir(dir, { recursive: true });
+            const file = await box.writeAuthProfiles({
+              version: 1,
+              profiles: { [ID]: { type: "api_key", provider: P, key: LOCAL_MARKER } },
+              usageStats: {
+                [ID]: { cooldownUntil: expiry, cooldownReason: "rate_limit", cooldownModel: M },
+              },
+            }, name);
+            const read = () => checkStore(loadPersistedAuthProfileStoreAtDatabasePath(file, "agent"), expiry);
+            return { dir, file: await realpath(file), read, seed: read() };
+          }
+          const pair = await seed("folio-pair");
+          const control = await seed("folio-control");
+          assert.notEqual(await realpath(pair.dir), await realpath(control.dir));
+          assert.notEqual(pair.file, control.file);
+
+          const receivedA = gate(), releaseA = gate();
+          const abort = new AbortController();
+          const deadline = AbortSignal.any([signal, abort.signal, AbortSignal.timeout(90_000)]);
+          const callbacks: Record<Role, ModelFallbackRunOptions[]> = { A: [], B: [], C: [] };
+          const inputs: Role[] = [], replies: Role[] = [], order: string[] = [];
+          const transactions: { role: Role; input: string; answer: string }[] = [];
+          let arrivals = 0, invalid = false, released = false;
+          let held: ServerResponse | undefined;
+          const liveHold = () => !!held && !released && !held.destroyed && !held.writableEnded;
+          const server = createServer((req, res) => {
+            ++arrivals; // Before parsing, identifying the prompt, or issuing a response.
+            void (async () => {
+              assert.equal(req.method, "POST");
+              assert.equal(req.url, "/api/chat");
+              assert.equal(req.socket.remoteAddress, "127.0.0.1");
+              assert.ok(req.headers.authorization === undefined &&
+                req.headers["proxy-authorization"] === undefined && req.headers.cookie === undefined);
+              let size = 0;
+              const chunks: Buffer[] = [];
+              for await (const chunk of req) {
+                const b = Buffer.from(chunk);
+                size += b.length;
+                assert.ok(size <= 16_384);
+                chunks.push(b);
+              }
+              const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+              assert.equal(body.model, M);
+              assert.equal(body.stream, true);
+              assert.ok(Array.isArray(body.messages) && body.messages.length === 1);
+              const message = body.messages[0];
+              const role = roles.find(k => prompts[k] === message?.content);
+              assert.ok(role);
+              assert.deepEqual(message, { role: "user", content: prompts[role] });
+              assert.ok(!inputs.includes(role));
+              inputs.push(role);
+              order.push(`http-${role}`);
+              if (role === "A") {
+                held = res;
+                receivedA.open();
+                await releaseA.promise;
+              }
+              const answer = `Folio ${randomUUID()}`;
+              transactions.push({ role, input: sha(message.content), answer: sha(answer) });
+              res.writeHead(200, { "content-type": "application/x-ndjson" });
+              res.end(JSON.stringify({
+                model: M, created_at: new Date().toISOString(),
+                message: { role: "assistant", content: answer },
+                done: true, done_reason: "stop", prompt_eval_count: 4, eval_count: 3,
+              }) + "\n");
+              replies.push(role);
+              order.push(`reply-${role}`);
+            })().catch(() => {
+              invalid = true;
+              res.destroy();
+            });
+          });
+
+          // A bare spy calls through and retains the original returned promise.
+          // No cooldown decision, clock, auth runtime, or release function is replaced.
+          const prep = vi.spyOn(cooldown, "prepareCooldownProbeAttempt");
+          const tasks: Promise<unknown>[] = [];
+          try {
+            await new Promise<void>((yes, no) => {
+              server.once("error", no);
+              server.listen(0, "127.0.0.1", yes);
+            });
+            const addr = server.address();
+            assert.ok(addr && typeof addr === "object" && addr.address === "127.0.0.1");
+            const baseUrl = `http://127.0.0.1:${addr.port}`;
+            const cfg: OpenClawConfig = {
+              auth: { order: { [P]: [ID] } },
+              agents: { defaults: { model: { primary: `${P}/${M}`, fallbacks: [] } } },
+            };
+            const stream = createOllamaStreamFn(baseUrl);
+            const chainCounts: Record<Role, number> = { A: 0, B: 0, C: 0 };
+
+            function invoke(role: Role, dir: string) {
+              const task = runWithModelFallback<string>({
+                cfg, agentDir: dir, provider: P, model: M, fallbacksOverride: [],
+                manifestPlugins: [], abortSignal: deadline,
+                prepareCandidateChain: candidates => {
+                  assert.deepEqual(candidates.map(c => [c.provider, c.model]), [[P, M]]);
+                  chainCounts[role]++;
+                },
+                run: async (provider, model, opts) => {
+                  // B is not special-cased. If the runner calls it, it can make
+                  // the same healthy request as A and C; that disqualifies the case.
+                  assert.equal(provider, P);
+                  assert.equal(model, M);
+                  assert.ok(opts);
+                  callbacks[role].push(opts);
+                  order.push(`call-${role}`);
+                  const reply = await (await stream({
+                    provider, id: model, name: model, api: "ollama", baseUrl,
+                    reasoning: false, input: ["text"], contextWindow: 8192, maxTokens: 64,
+                    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  }, {
+                    messages: [{ role: "user", content: prompts[role], timestamp: Date.now() }],
+                  }, { signal: deadline })).result(); // No apiKey, header, fetch override or retry.
+                  assert.equal(reply.stopReason, "stop");
+                  assert.equal(reply.content.length, 1);
+                  const part = reply.content[0];
+                  assert.ok(part.type === "text");
+                  return part.text;
+                },
+              });
+              tasks.push(task);
+              void task.catch(() => {});
+              return task;
+            }
+
+            async function observed(index: number, dir: string) {
+              assert.equal(prep.mock.calls.length, index + 1);
+              const p = prep.mock.calls[index][0];
+              assert.equal(p.agentDir, dir);
+              assert.equal(p.candidate.provider, P);
+              assert.equal(p.candidate.model, M);
+              assert.ok(p.isPrimary && p.requestedModel && !p.hasFallbackCandidates &&
+                !p.hasRemainingCandidate && !p.transientProbeAlreadyUsed);
+              assert.deepEqual(p.candidateAuthProfileIds, [ID]);
+              const profile = checkStore(p.authStore, expiry);
+              const returnRecord = prep.mock.results[index];
+              assert.equal(returnRecord.type, "return");
+              const result = await returnRecord.value;
+              return { result, profile, expectedKey: `${p.agentDir}::${p.candidate.provider}` };
+            }
+
+            const symbolIds = new Map<symbol, number>();
+            function reserved(role: "A" | "C", view: Awaited<ReturnType<typeof observed>>) {
+              const r = view.result;
+              assert.ok(r.attemptedDuringCooldown && !r.skipCandidate);
+              assert.equal(r.transientProbeProviderForAttempt, P);
+              assert.equal(r.runOptions?.allowTransientCooldownProbe, true);
+              const reservation = r.probeReservation;
+              assert.ok(reservation && typeof reservation.token === "symbol");
+              assert.equal(reservation.throttleKey, view.expectedKey);
+              assert.equal(callbacks[role].length, 1);
+              const release = r.runOptions?.releaseUnstartedProbe;
+              assert.ok(typeof release === "function");
+              const joined = callbacks[role][0].releaseUnstartedProbe === release;
+              assert.ok(joined, "provider callback did not receive this reservation's release function");
+              assert.equal(callbacks[role][0].allowTransientCooldownProbe, true);
+              const token = reservation.token;
+              if (!symbolIds.has(token)) symbolIds.set(token, symbolIds.size + 1);
+              return {
+                token, release, key: reservation.throttleKey,
+                record: {
+                  profile: view.profile, expectedKey: sha(view.expectedKey),
+                  key: sha(reservation.throttleKey), symbol: symbolIds.get(token)!,
+                  callbackJoined: joined, probe: true,
+                },
+              };
+            }
+
+            function completed(role: "A" | "C", r: Awaited<ReturnType<typeof invoke>>) {
+              assert.equal(r.outcome, "completed");
+              assert.equal(r.provider, P);
+              assert.equal(r.model, M);
+              assert.equal(r.attempts.length, 0);
+              const tx = transactions.filter(t => t.role === role);
+              assert.equal(tx.length, 1);
+              assert.equal(sha(r.result), tx[0].answer);
+              order.push(`done-${role}`);
+              return { ...tx[0], result: sha(r.result), outcome: r.outcome, attempts: r.attempts.length };
+            }
+
+            stage = "first";
+            // Conservative lower bound on A's charge time: it cannot be charged
+            // before this invocation. Check both wall time (stock) and monotonic time.
+            const wall = Date.now(), tick = mono();
+            const a = invoke("A", pair.dir);
+            await Promise.race([
+              receivedA.promise,
+              a.then(() => { throw Error("A settled without a held HTTP request"); }),
+            ]);
+            assert.ok(liveHold() && !invalid);
+            const av = reserved("A", await observed(0, pair.dir));
+            assert.deepEqual([arrivals, replies.length], [1, 0]);
+
+            stage = "second";
+            const beforeB = pair.read();
+            const before = { arrivals, replies: replies.length, held: liveHold() };
+            let failure: unknown;
+            try { await invoke("B", pair.dir); } catch (error) { failure = error; }
+            assert.ok(isFallbackSummaryError(failure), "B did not produce a stock fallback summary");
+            assert.equal(failure.code, MODEL_FALLBACK_SKIPPED_CODE);
+            assert.equal(failure.reason, "rate_limit");
+            assert.equal(failure.soonestCooldownExpiry, expiry);
+            assert.equal(failure.attempts.length, 1);
+            const skip = failure.attempts[0];
+            assert.equal(skip.provider, P);
+            assert.equal(skip.model, M);
+            assert.equal(skip.reason, "rate_limit");
+            assert.equal(skip.code, MODEL_FALLBACK_SKIPPED_CODE);
+            assert.equal(skip.error, `Provider ${P} is in cooldown`);
+
+            const bv = await observed(1, pair.dir);
+            assert.equal(bv.expectedKey, av.key);
+            assert.equal(bv.result.skipCandidate, true);
+            assert.equal(bv.result.attemptedDuringCooldown, false);
+            assert.ok(!Object.hasOwn(bv.result, "probeReservation") &&
+              !Object.hasOwn(bv.result, "runOptions"));
+            assert.equal(callbacks.B.length, 0);
+            const after = { arrivals, replies: replies.length, held: liveHold() };
+            assert.deepEqual(before, { arrivals: 1, replies: 0, held: true });
+            assert.deepEqual(after, before);
+            const wallMs = Date.now() - wall, elapsedUs = mono() - tick;
+            assert.ok(wallMs >= 0 && wallMs < 30_000 && elapsedUs >= 0 && elapsedUs < 30_000_000);
+            order.push("B-skipped");
+            released = true;
+            order.push("release-A");
+            releaseA.open();
+            const aCompletion = completed("A", await a);
+
+            stage = "control";
+            const fresh = control.read();
+            const c = invoke("C", control.dir);
+            const cResult = await c;
+            const cv = reserved("C", await observed(2, control.dir));
+            const differentKey = av.key !== cv.key;
+            const differentToken = av.token !== cv.token;
+            const differentRelease = av.release !== cv.release;
+            assert.ok(differentKey && differentToken && differentRelease);
+            const cCompletion = completed("C", cResult);
+
+            stage = "readback";
+            assert.equal(prep.mock.calls.length, 3);
+            assert.deepEqual(chainCounts, { A: 1, B: 1, C: 1 });
+            assert.deepEqual(inputs, ["A", "C"]);
+            assert.deepEqual(replies, ["A", "C"]);
+            assert.equal(arrivals, 2);
+            assert.equal(invalid, false);
+            assert.notEqual(aCompletion.answer, cCompletion.answer);
+            const pairEnd = pair.read(), controlEnd = control.read();
+            return {
+              provider: P, model: M, selected: ID, expiry, wallMs, elapsedUs,
+              pairSeed: pair.seed, beforeB, pairEnd, before, after,
+              first: av.record, aCompletion,
+              second: {
+                profile: bv.profile, expectedKey: sha(bv.expectedKey),
+                skipped: bv.result.skipCandidate, attempted: bv.result.attemptedDuringCooldown,
+                reservationPresent: Object.hasOwn(bv.result, "probeReservation"),
+                optionsPresent: Object.hasOwn(bv.result, "runOptions"),
+                callbacks: callbacks.B.length, code: skip.code, reason: skip.reason,
+                attempts: failure.attempts.length, expiry: failure.soonestCooldownExpiry,
+              },
+              control: {
+                seed: control.seed, fresh, end: controlEnd, probe: cv.record,
+                completion: cCompletion, differentKey, differentToken, differentRelease,
+              },
+              decisions: prep.mock.calls.length, chainCounts, arrivals, inputs, replies, order,
+            };
+          } finally {
+            releaseA.open();
+            abort.abort();
+            try {
+              await Promise.allSettled(tasks);
+            } finally {
+              prep.mockRestore();
+              if (server.listening) {
+                const closed = new Promise<void>((resolve, reject) =>
+                  server.close(e => e ? reject(e) : resolve()));
+                server.closeAllConnections();
+                await closed;
+              }
+            }
+          }
+        },
+      );
+      const data = JSON.stringify({ ...bind, observation });
+      assert.ok(Buffer.byteLength(data, "utf8") <= 5500);
+      await writeFile("/evidence/observation.json", data, { flag: "wx" });
+      stage = "complete";
+    } finally {
+      const data = JSON.stringify({ ...bind, stage });
+      assert.ok(Buffer.byteLength(data, "utf8") <= 1024);
+      await writeFile("/evidence/diagnostic.json", data, { flag: "wx" });
+    }
+  });
