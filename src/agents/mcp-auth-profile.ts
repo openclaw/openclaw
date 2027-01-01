@@ -58,7 +58,8 @@ export async function captureMcpOAuthMigration(
       const grant = await captureMcpOAuthAuthorization({
         identity: operatorMcpOAuthIdentity(name, config.url),
         assertCurrent: () => signal.throwIfAborted(),
-        migration: { signal, observe: (identity) => observed.set(name, identity) },
+        preparationSignal: signal,
+        onMigrationIdentity: (identity) => observed.set(name, identity),
       });
       grant.dispose();
     } catch {

@@ -654,6 +654,7 @@ export async function bindCodexMcpOAuth(
   }
   const grant = await captureMcpOAuthAuthorization({
     identity,
+    preparationSignal: signal ? AbortSignal.any([signal, client]) : client,
     assertCurrent: () => client.throwIfAborted(),
   });
   let retained = false;

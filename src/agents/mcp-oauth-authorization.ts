@@ -18,10 +18,8 @@ import {
 export async function captureMcpOAuthAuthorization(params: {
   identity: McpOAuthIdentity;
   assertCurrent: () => void;
-  migration?: {
-    signal: AbortSignal;
-    observe: (identity: { authorizationId: string; headerDigest: string }) => void;
-  };
+  preparationSignal?: AbortSignal;
+  onMigrationIdentity?: (identity: { authorizationId: string; headerDigest: string }) => void;
 }): Promise<
   McpConnectionAuthority & { retirementSignal: AbortSignal; revalidateStream: () => Promise<void> }
 > {
@@ -53,8 +51,8 @@ export async function captureMcpOAuthAuthorization(params: {
     return store;
   };
   try {
-    if (params.migration) {
-      await owner.waitForMigrationRead(params.migration.signal);
+    if (params.preparationSignal) {
+      await owner.waitForSettledRead(params.preparationSignal);
     }
     let store = await readCanonical();
     if (
@@ -103,8 +101,8 @@ export async function captureMcpOAuthAuthorization(params: {
       assertObservation();
     };
     assertCurrent();
-    if (params.migration && store.tokens?.access_token) {
-      params.migration.observe({
+    if (params.onMigrationIdentity && store.tokens?.access_token) {
+      params.onMigrationIdentity({
         authorizationId,
         headerDigest: sha256Hex("Bearer " + store.tokens.access_token),
       });

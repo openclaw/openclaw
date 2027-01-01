@@ -127,7 +127,7 @@ describe("MCP OAuth provider", () => {
       );
       const settle = writer.fence();
       try {
-        const waitForCapture = async (signal: AbortSignal) => {
+        const waitForCapture = async <T>(signal: AbortSignal, start: () => Promise<T>) => {
           const waiting = createDeferred();
           const subscribe = signal.addEventListener.bind(signal);
           using listener = vi.spyOn(signal, "addEventListener").mockImplementation((...args) => {
@@ -136,22 +136,41 @@ describe("MCP OAuth provider", () => {
               waiting.resolve();
             }
           });
-          const capture = captureMcpOAuthMigration(servers, signal);
+          const capture = start();
           await awaitGateBeforeSettlement(
             waiting.promise,
             capture,
-            "migration did not wait for the write",
+            "projection did not wait for the write",
           );
           expect(listener).toHaveBeenCalledWith("abort", expect.any(Function), { once: true });
           return { capture };
         };
         const aborted = new AbortController();
-        const { capture: cancelled } = await waitForCapture(aborted.signal);
+        const { capture: cancelled } = await waitForCapture(aborted.signal, () =>
+          captureMcpOAuthMigration(servers, aborted.signal),
+        );
         aborted.abort(new Error("cancel migration"));
         await expect(cancelled).rejects.toThrow("cancel migration");
-        const { capture: pending } = await waitForCapture(client.signal);
+        const { capture: pending } = await waitForCapture(client.signal, () =>
+          captureMcpOAuthMigration(servers, client.signal),
+        );
         settle(true);
         expect([...(await pending).keys()]).toEqual(["docs", "other"]);
+        const project = () =>
+          buildCodexUserMcpServersThreadConfigPatchForRuntime(
+            { mcp: { servers } },
+            { localCodex: { signal: client.signal, bindingKey: "migration" } },
+          );
+        const original = await project();
+        expect(original?.mcp_servers.docs).toBeDefined();
+        const finish = writer.fence();
+        try {
+          const { capture: next } = await waitForCapture(client.signal, project);
+          finish(true);
+          await expect(next).resolves.toEqual(original);
+        } finally {
+          finish(true);
+        }
         writer.fence()(false);
         const migration = await captureMcpOAuthMigration(servers, client.signal);
         expect([...migration.keys()]).toEqual(["other"]);
