@@ -247,10 +247,12 @@ export function ModelProvidersContent(props: {
           onCancel={close}
           onBack={pane.account ? close : undefined}
         >
-          <div class="oc-dialog model-setup-wizard">
+          <div
+            class="oc-dialog model-setup-wizard"
+            style={{ "grid-template-rows": "minmax(0, 1fr) auto" }}
+          >
             <div
               class="oc-dialog__body model-setup-wizard__body"
-              style={{ "grid-row": "2" }}
               role={state.retry ? "alert" : "status"}
             >
               {t(state.retry ? "modelProviders.requestFailed" : "common.loading")}

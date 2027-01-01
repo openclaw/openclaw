@@ -377,6 +377,8 @@ suite.define(() => {
           const retry = footer.getByRole("button", { name: "Retry: Add an account", exact: true });
           await setup.expectFocused(retry);
           expect(await close.boundingBox()).toEqual(before);
+          const message = await alert.boundingBox();
+          expect(message!.y + message!.height).toBeLessThanOrEqual(before!.y);
           await capture("account-load-failure");
           if (mode === "retry") {
             await page.unroute(login);
