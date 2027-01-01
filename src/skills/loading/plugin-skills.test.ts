@@ -474,7 +474,7 @@ describe("resolvePluginSkillRoots", () => {
           await fs.writeFile(path.join(agents, "z-reviewer.md"), body);
           bumpSkillsSnapshotVersion({ workspaceDir: f.w, reason: "watch" });
         }
-        const secondaryWins = root || (flat && directoryRoot === "agents");
+        const secondaryWins = root || flat;
         const expected = secondaryWins ? "Secondary" : "Primary";
         for (const maxSkillsLoadedPerSource of [1, 2]) {
           const entries = loadWorkspaceSkills(f.w, {
