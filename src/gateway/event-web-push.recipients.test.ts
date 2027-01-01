@@ -220,6 +220,8 @@ it("distinguishes Gateway state identities when VAPID keys are shared", async ()
   vi.stubEnv("OPENCLAW_VAPID_PRIVATE_KEY", "shared-test-private-key");
   onTestFinished(() => vi.unstubAllEnvs());
   const gatewayIds: unknown[] = [];
+  const tags: unknown[] = [];
+  const topics: unknown[] = [];
   const questionId = ` ${"q".repeat(81)} `;
   for (let index = 0; index < 2; index++) {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -241,9 +243,24 @@ it("distinguishes Gateway state identities when VAPID keys are shared", async ()
         `ask/${encodeURIComponent(questionId)}`,
       );
       gatewayIds.push(gatewayId);
+      const delivered = mocks.send.mock.calls[0]![0];
+      tags.push(delivered.payload.tag);
+      topics.push(delivered.deliveryOptions.topic);
+      askQuestion(
+        createNotificationDelivery([createWebPushNotificationDestination(() => ({}))]),
+        true,
+        questionId,
+      );
+      await vi.waitFor(() => expect(mocks.publicationFinished).toHaveBeenCalledTimes(2));
+      expect(mocks.send.mock.calls[1]![0].payload.tag).toBe(delivered.payload.tag);
+      expect(mocks.send.mock.calls[1]![0].deliveryOptions.topic).toBe(
+        delivered.deliveryOptions.topic,
+      );
     });
   }
   expect(gatewayIds[0]).not.toBe(gatewayIds[1]);
+  expect(tags[0]).not.toBe(tags[1]);
+  expect(topics[0]).not.toBe(topics[1]);
 });
 
 it("keeps incognito questions limited to a browser currently approved as admin", async () => {
