@@ -1,0 +1,414 @@
+// ui/src/e2e/chat-state-004.e2e.test.ts
+// Ancestor suite: Control UI reviewed outbox retry
+// The extra browser module is seed-only: it bundles the pinned stock persistence
+// functions in memory. The application itself is the stock bundled preview.
+// Reload discards the seed module before the draft, refresh, or Retry is exercised.
+
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { expect as browserExpect } from "playwright/test";
+import { expect, it } from "vitest";
+import { resolveSourcePackageAliasesForVite } from "../../vite.config.ts";
+import type { ChatPageHost } from "../pages/chat/chat-state-host.ts";
+import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { expectRequestCountStable } from "./chat-flow.test-support.ts";
+import { chatControls } from "./chat-lifecycle.test-support.ts";
+import { readOutboxQueue } from "./chat-outbox-payloads.test-support.ts";
+import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+
+const suite = createControlUiE2eSuite({
+  name: "Control UI reviewed outbox retry",
+  trackBrowserContexts: true,
+  unavailableMessage: () => "HOLD: required Chromium unavailable",
+});
+const PRODUCT = "5a1d086c787a3477b745db93dfd378306649767e";
+const TREE = "2f8d83a6b43a120796f3685826cd4092f43d66fc";
+const KEY = "agent:main:folio-review";
+const ROW = "folio-failed-row";
+const OLD = "00000000-0000-4000-8000-000000000004";
+const TEXT = "Send the saved amber note.";
+const DRAFT = "Keep the separate violet draft.";
+const WARNING = "The conversation changed. Check the current branch and try again.";
+const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+type Mode = "replacement" | "leaf";
+type Stage = "setup" | "seed" | "refresh" | "first" | "second" | "control" | "readback" | "complete";
+
+function bindings() {
+  const {
+    CASE_HEAD: validation, CASE_PRODUCT: product, CASE_TREE: tree,
+    CASE_RUN: run, CASE_ATTEMPT: attempt,
+  } = process.env;
+  assert.ok(validation && /^[a-f0-9]{40}$/u.test(validation));
+  assert.equal(product, PRODUCT);
+  assert.equal(tree, TREE);
+  assert.ok(run && /^[1-9]\d{0,18}$/u.test(run));
+  assert.equal(attempt, "1");
+  return { validation, product, tree, run, attempt };
+}
+
+async function seedModule() {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const aliases = new Map(resolveSourcePackageAliasesForVite().flatMap(a =>
+    typeof a.find === "string" ? [[a.find, a.replacement] as const] : []));
+  const result = await build({
+    absWorkingDir: root,
+    stdin: {
+      resolveDir: root, loader: "ts",
+      contents: `
+        export { captureChatOutboxAdmission, storageTargetForComposer }
+          from "./src/lib/chat/outbox-store.ts";
+        export { admitStoredChatComposerQueueItemResult }
+          from "./src/pages/chat/composer-queue-persistence.ts";
+      `,
+    },
+    plugins: [{
+      name: "pinned-control-ui-source-aliases",
+      setup(b) {
+        b.onResolve({ filter: /^@openclaw\// }, arg => {
+          const path = aliases.get(arg.path);
+          return path ? { path } : undefined;
+        });
+      },
+    }],
+    bundle: true, platform: "browser", format: "esm", target: "es2022",
+    define: { "import.meta.env": "{}", "process.env.NODE_ENV": '"production"' },
+    write: false, sourcemap: false, logLevel: "silent",
+  });
+  assert.equal(result.outputFiles.length, 1);
+  return result.outputFiles[0].text;
+}
+
+function history(sessionId: string, revision: string, leaf: string, marker: string, seq: number) {
+  const sessionInfo = {
+    key: KEY, kind: "direct", sessionId, lifecycleRevision: revision,
+    activeLeafEntryId: leaf, updatedAt: seq * 1000, status: "done",
+    hasActiveRun: false, activeRunIds: [],
+  };
+  return {
+    sessionId, sessionInfo,
+    // Carries sessionInfo into the pane's committed ChatSessionSnapshot.
+    stateRevision: { sessionInfo: `metadata-${seq}` },
+    messages: [{
+      role: "assistant", content: [{ type: "text", text: marker }],
+      timestamp: seq * 1000, __openclaw: { id: leaf, seq },
+    }],
+    hasMore: false, totalMessages: 1, thinkingLevel: null,
+  };
+}
+
+type SeedModule = Pick<typeof import("../lib/chat/outbox-store.ts"),
+  "captureChatOutboxAdmission" | "storageTargetForComposer"> &
+  Pick<typeof import("../pages/chat/composer-queue-persistence.ts"),
+    "admitStoredChatComposerQueueItemResult">;
+type Pane = HTMLElement & { state: ChatPageHost };
+type Review = {
+  id: string; rev: string; leaf: string; loading: boolean;
+};
+type Click = { row: string; review: Review | null; settled: boolean; rejected: boolean };
+type Audit = {
+  clicks: Click[]; trusted: string[]; wireClicks: number[];
+  refresh: "idle" | "pending" | "ok" | "error";
+  draftChanges: number; invalid: boolean;
+};
+type ObservedPane = Pane & {
+  folioAudit: Audit;
+  folioTarget: () => Review | null;
+  folioRefresh: () => void;
+};
+
+async function exercise(mode: Mode, seedJs: string, setStage: (s: Stage) => void) {
+  const context = await suite.newBrowserContext({
+    viewport: { width: 1280, height: 900 }, locale: "en-US", serviceWorkers: "block",
+  });
+  try {
+    const page = await context.newPage();
+    const opening = history("folio-original", "revision-one", "leaf-one", "Amber opening row", 1);
+    const replacement = mode === "replacement";
+    const next = history(
+      replacement ? "folio-replacement" : opening.sessionId,
+      replacement ? "revision-two" : opening.sessionInfo.lifecycleRevision,
+      "leaf-two", replacement ? "Copper replacement row" : "Copper refreshed row", 2,
+    );
+    const gateway = await installMockGateway(page, {
+      sessionKey: KEY, mainSessionKey: "agent:main:main",
+      authMethod: "trusted-proxy", authMode: "trusted-proxy",
+      presenceUsers: [{ id: "folio-owner", name: "Folio owner", self: true }],
+      sessions: [opening.sessionInfo],
+      methodResponses: { "chat.startup": opening, "chat.history": opening },
+    });
+    const { pane, composer } = chatControls(page);
+    const thread = pane.locator(".chat-thread");
+    const row = pane.locator(`[data-chat-queue-item="${ROW}"]`);
+    const retry = row.getByRole("button", { name: "Retry queued message", exact: true });
+    const warning = page.getByText(WARNING, { exact: true });
+    const warningVisible = async () => {
+      for (const loc of await warning.all()) if (await loc.isVisible()) return true;
+      return false;
+    };
+    const sends = async () => (await gateway.getRequests("chat.send")).length;
+
+    setStage("seed");
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, KEY));
+    await browserExpect(thread.getByText("Amber opening row", { exact: true })).toBeVisible();
+    assert.match(await page.locator('script[type="module"][src]').first().getAttribute("src") ?? "",
+      /^\/assets\/.+\.js$/u);
+    await expect.poll(() => pane.evaluate(el => {
+      const s = (el as Pane).state;
+      return s.connected && s.client?.recoveryScopeReady && Boolean(s.client.recoveryScope);
+    })).toBe(true);
+
+    const moduleUrl = new URL("/folio-fixture/seed-004.mjs", suite.server.baseUrl).href;
+    await page.route(moduleUrl, route => route.fulfill({
+      status: 200, contentType: "text/javascript", body: seedJs,
+    }));
+    const mod = await page.evaluateHandle<SeedModule>(`import(${JSON.stringify(moduleUrl)})`);
+    try {
+      const receipt = await pane.evaluate((el, x) => {
+        const state = (el as Pane).state;
+        if (state.sessionKey !== x.key || state.currentSessionId !== x.id ||
+            state.selectedChatSessionIncognito || !state.client?.recoveryScopeReady ||
+            !state.client.recoveryScope) throw Error("Seed owner mismatch");
+        const capture = x.mod.captureChatOutboxAdmission(state, x.key, "main");
+        const target = x.mod.storageTargetForComposer(state);
+        if (!capture.owner || capture.owner !== target.recoveryScope ||
+            capture.scope.sessionKey !== x.key) throw Error("Seed scope mismatch");
+        return x.mod.admitStoredChatComposerQueueItemResult(state, capture, {
+          id: x.row, text: x.text, createdAt: Date.now(), sessionKey: x.key,
+          agentId: "main", routingSessionKey: x.key, offlineTarget: "captured",
+          sessionId: x.id, expectedLeafEntryId: x.leaf, retryLifecycleRevision: x.rev,
+          sendAttempts: 1, sendState: "failed", sendRunId: x.run,
+          sendError: "Earlier delivery did not complete.",
+        });
+      }, {
+        mod, row: ROW, text: TEXT, run: OLD, key: KEY, id: opening.sessionId,
+        rev: opening.sessionInfo.lifecycleRevision, leaf: opening.sessionInfo.activeLeafEntryId,
+      });
+      assert.equal(receipt, "admitted");
+    } finally {
+      await mod.dispose();
+      await page.unroute(moduleUrl);
+    }
+
+    // Independent reader of Chromium sessionStorage, not the seed helper's result.
+    async function stored() {
+      const rows = await readOutboxQueue(page);
+      assert.equal(rows.length, 1);
+      const [r] = rows;
+      assert.equal(r.id, ROW);
+      assert.equal(r.sendState, "failed");
+      assert.equal(r.sendRunId, OLD);
+      assert.equal(r.text, TEXT);
+      assert.equal(r.sessionId, opening.sessionId);
+      assert.equal(r.retryLifecycleRevision, opening.sessionInfo.lifecycleRevision);
+      assert.equal(r.expectedLeafEntryId, opening.sessionInfo.activeLeafEntryId);
+      assert.equal(r.routingSessionKey, KEY);
+      assert.equal(r.offlineTarget, "captured");
+      return {
+        row: r.id, run: sha(r.sendRunId), text: sha(r.text), state: r.sendState,
+        id: r.sessionId, rev: r.retryLifecycleRevision, leaf: r.expectedLeafEntryId,
+      };
+    }
+    const seeded = await stored();
+    assert.equal(await sends(), 0);
+    await page.reload();
+    await browserExpect(thread.getByText("Amber opening row", { exact: true })).toBeVisible();
+    await browserExpect(row).toContainText(TEXT);
+    await browserExpect(retry).toBeVisible();
+    assert.deepEqual(await stored(), seeded);
+    assert.equal(await warningVisible(), false);
+    await composer.fill(DRAFT);
+    await browserExpect(composer).toHaveValue(DRAFT);
+
+    // Pass-through observers on the live bundled pane. Do not call Retry here.
+    // chat-state-page.ts:377 returns its real promise; chat-pane-render.ts:714
+    // discards the return value only at the DOM handler boundary.
+    await pane.evaluate((el, x) => {
+      const p = el as ObservedPane, s = p.state;
+      const a: Audit = p.folioAudit = {
+        trusted: [], clicks: [], wireClicks: [], refresh: "idle", draftChanges: 0, invalid: false,
+      };
+      p.folioTarget = () => {
+        const snapshots = [...(s.chatMessagesBySession?.values() ?? [])]
+          .map(e => e.snapshot)
+          .filter(v => v.sessionId === s.currentSessionId &&
+            v.historyState?.sessionInfo?.key === x.key &&
+            v.historyState.sessionInfo.sessionId === s.currentSessionId &&
+            v.displayedLeafEntryId === s.chatDisplayedLeafEntryId);
+        if (snapshots.length !== 1) return null;
+        const info = snapshots[0].historyState!.sessionInfo!;
+        if (!info.sessionId || !info.lifecycleRevision || !s.chatDisplayedLeafEntryId) return null;
+        return { id: info.sessionId, rev: info.lifecycleRevision,
+          leaf: s.chatDisplayedLeafEntryId, loading: s.chatLoading };
+      };
+      el.addEventListener("click", event => {
+        const btn = event.target instanceof Element ? event.target.closest("button") : null;
+        if (!btn?.matches(".chat-queue__retry")) return;
+        const id = btn.closest("[data-chat-queue-item]")?.getAttribute("data-chat-queue-item");
+        if (!event.isTrusted || id !== x.row) a.invalid = true;
+        a.trusted.push(id ?? "");
+      }, true);
+      const original = s.retryQueuedChatMessage;
+      s.retryQueuedChatMessage = function (id) {
+        const c: Click = { row: id, review: null, settled: false, rejected: false };
+        try { c.review = p.folioTarget(); } catch { a.invalid = true; }
+        a.clicks.push(c);
+        if (id !== x.row || a.trusted.length !== a.clicks.length) a.invalid = true;
+        const task = original.call(this, id);
+        void task.then(() => { c.settled = true; }, () => { c.rejected = true; });
+        return task;
+      };
+      // Observe dispatch timing separately from the mock Gateway's received payload.
+      const send = WebSocket.prototype.send;
+      WebSocket.prototype.send = function (data) {
+        if (typeof data === "string") {
+          try {
+            const f = JSON.parse(data);
+            if (f.type === "req" && f.method === "chat.send") a.wireClicks.push(a.trusted.length);
+          } catch { /* not a request frame */ }
+        }
+        return send.call(this, data);
+      };
+      // Detect a transient clear even if later code restores the draft.
+      const proto = HTMLTextAreaElement.prototype;
+      const desc = Object.getOwnPropertyDescriptor(proto, "value")!;
+      Object.defineProperty(proto, "value", {
+        ...desc, set(this: HTMLTextAreaElement, value: string) {
+          desc.set!.call(this, value);
+          if (el.contains(this) && this.matches(".agent-chat__composer-combobox textarea") &&
+              desc.get!.call(this) !== x.draft) a.draftChanges++;
+        },
+      });
+      p.folioRefresh = () => {
+        if (!s.refreshCurrentChat || a.refresh !== "idle") throw Error("Refresh unavailable");
+        a.refresh = "pending";
+        void s.refreshCurrentChat().then(() => { a.refresh = "ok"; }, () => { a.refresh = "error"; });
+      };
+    }, { key: KEY, row: ROW, draft: DRAFT });
+
+    const audit = () => pane.evaluate(el => structuredClone((el as ObservedPane).folioAudit));
+    const target = () => pane.evaluate(el => (el as ObservedPane).folioTarget());
+    const expected = (h: typeof opening, loading: boolean) => ({
+      id: h.sessionId, rev: h.sessionInfo.lifecycleRevision, leaf: h.sessionInfo.activeLeafEntryId,
+      loading,
+    });
+    await expect.poll(target).toEqual(expected(opening, false));
+
+    setStage(mode === "leaf" ? "control" : "refresh");
+    const afterHistory = await gateway.deferNext("chat.history", { sessionKey: KEY });
+    await pane.evaluate(el => (el as ObservedPane).folioRefresh());
+    await gateway.waitForRequest("chat.history", { after: afterHistory, match: { sessionKey: KEY } });
+    await expect.poll(target).toEqual(expected(opening, true));
+    await browserExpect(composer).toHaveValue(DRAFT);
+    assert.equal(await warningVisible(), false);
+
+    setStage("first");
+    await retry.click();
+    const held = await audit();
+    assert.deepEqual(held.trusted, [ROW]);
+    assert.equal(held.refresh, "pending");
+    assert.deepEqual(held.clicks, [{
+      row: ROW, review: expected(opening, true), settled: false, rejected: false,
+    }]);
+    const preSends = await sends();
+    assert.equal(preSends, 0);
+    assert.deepEqual(held.wireClicks, []);
+    await browserExpect(composer).toHaveValue(DRAFT);
+
+    // Keep subsequent metadata reads coherent with the successful refresh.
+    // Defer a successful send ACK so the receiver's request can be inspected first.
+    await gateway.deferNext("chat.send");
+    await gateway.setSessionsListResponse({ sessions: [next.sessionInfo] });
+    await gateway.setMethodResponse("chat.startup", next);
+    await gateway.setMethodResponse("chat.history", next);
+    await gateway.resolveDeferred("chat.history", next);
+    await browserExpect(thread.getByText(next.messages[0].content[0].text, { exact: true }))
+      .toBeVisible();
+    const displayed = expected(next, false);
+    await expect.poll(target).toEqual(displayed);
+    await browserExpect(composer).toHaveValue(DRAFT);
+
+    let rejected: null | { stored: typeof seeded; sends: number; warning: string; draft: string } = null;
+    if (replacement) {
+      await expect.poll(async () => (await audit()).clicks[0]?.settled).toBe(true);
+      await expect.poll(warningVisible).toBe(true);
+      await browserExpect(row).toContainText(TEXT);
+      await browserExpect(retry).toBeVisible();
+      await browserExpect(composer).toHaveValue(DRAFT);
+      const same = await stored();
+      assert.deepEqual(same, seeded);
+      const n = await sends();
+      assert.equal(n, 0);
+      assert.deepEqual((await audit()).wireClicks, []);
+      rejected = { stored: same, sends: n, warning: sha(WARNING), draft: sha(await composer.inputValue()) };
+      setStage("second");
+      await retry.click();
+    }
+
+    const req = await gateway.waitForRequest("chat.send");
+    const w = req.params as Record<string, unknown>;
+    assert.equal(w.sessionKey, KEY);
+    assert.equal(w.sessionId, next.sessionId);
+    assert.equal(w.expectedSessionId, next.sessionId);
+    assert.equal(w.expectedLeafEntryId, next.sessionInfo.activeLeafEntryId);
+    assert.equal(w.message, TEXT);
+    assert.ok(typeof w.idempotencyKey === "string" && w.idempotencyKey !== OLD &&
+      /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu.test(w.idempotencyKey));
+    await gateway.resolveDeferred("chat.send", { status: "started", runId: w.idempotencyKey });
+    setStage("readback");
+    const count = replacement ? 2 : 1;
+    await expect.poll(async () => {
+      const a = await audit();
+      return a.refresh === "ok" && a.clicks.length === count &&
+        a.clicks.every(c => c.settled && !c.rejected);
+    }).toBe(true);
+    await expectRequestCountStable(gateway, "chat.send", 1);
+    await browserExpect(composer).toHaveValue(DRAFT);
+    const a = await audit();
+    assert.deepEqual(a.trusted, Array(count).fill(ROW));
+    assert.deepEqual(a.wireClicks, [count]);
+    assert.ok(!a.invalid && a.draftChanges === 0);
+    if (replacement) assert.deepEqual(a.clicks[1].review, displayed);
+    else assert.equal(await warningVisible(), false);
+
+    return {
+      mode, seeded, preSends, held: held.clicks[0], displayed, rejected,
+      trusted: a.trusted, clicks: a.clicks, wireClicks: a.wireClicks,
+      refresh: a.refresh, draftChanges: a.draftChanges, draft: sha(await composer.inputValue()),
+      sends: await sends(), wire: {
+        key: sha(String(w.sessionKey)), id: w.sessionId, expectedSessionId: w.expectedSessionId, leaf: w.expectedLeafEntryId,
+        body: sha(String(w.message)), run: sha(w.idempotencyKey),
+      },
+    };
+  } finally {
+    await suite.closeBrowserContext(context);
+  }
+}
+
+suite.define(() => {
+  it("requires a second retry only when the displayed conversation changes",
+    { timeout: 145_000, retry: 0 }, async () => {
+      const bind = bindings();
+      let stage: Stage = "setup";
+      try {
+        assert.equal(suite.browser.browserType().name(), "chromium");
+        assert.ok(!process.env.OPENCLAW_CAPTURE_UI_PROOF ||
+          process.env.OPENCLAW_CAPTURE_UI_PROOF !== "1");
+        const seedJs = await seedModule();
+        const cases = [];
+        for (const mode of ["replacement", "leaf"] as const) {
+          cases.push(await exercise(mode, seedJs, s => { stage = s; }));
+        }
+        const json = JSON.stringify({ ...bind, observation: { version: 1, cases } });
+        assert.ok(Buffer.byteLength(json, "utf8") <= 5500);
+        await writeFile("/trial/observation.json", json, { flag: "wx" });
+        stage = "complete";
+      } finally {
+        const json = JSON.stringify({ ...bind, stage });
+        assert.ok(Buffer.byteLength(json, "utf8") <= 1024);
+        await writeFile("/trial/diagnostic.json", json, { flag: "wx" });
+      }
+    });
+});
