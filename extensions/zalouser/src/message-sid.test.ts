@@ -30,6 +30,20 @@ describe("zalouser message sid helpers", () => {
     });
   });
 
+  it.each([
+    [{ messageId: "m-1" }, null],
+    [{ cliMsgId: "c-1" }, null],
+    [{ messageId: "m-2" }, { msgId: "m-2", cliMsgId: "c-2" }],
+    [{ cliMsgId: "c-2" }, { msgId: "m-2", cliMsgId: "c-2" }],
+  ] as const)(
+    "only completes an explicit reaction identity from the same message: %j",
+    (explicit, expected) => {
+      expect(
+        resolveZalouserReactionMessageIds({ ...explicit, currentMessageId: "m-2:c-2" }),
+      ).toEqual(expected);
+    },
+  );
+
   it("falls back to duplicated current id when no pair is available", () => {
     expect(
       resolveZalouserReactionMessageIds({
