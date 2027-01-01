@@ -38,10 +38,10 @@ async function readSavedAgent(
   client: GatewayBrowserClient,
   attempt: AgentCreationAttempt,
 ): Promise<AgentCreationResult | undefined> {
-  const snapshot = await client.request<ConfigSnapshot>("config.get", {}).catch(() => undefined);
+  const snapshot = await client.request<ConfigSnapshot>("config.get", {});
   const config = snapshot?.sourceConfig;
   if (!snapshot?.valid || !snapshot.exists || snapshot.writeError || !isRecord(config)) {
-    return undefined;
+    throw new Error(t("agentChip.rosterUnavailable"));
   }
   const entries = isRecord(config.agents) ? config.agents.entries : undefined;
   const entry = isRecord(entries) ? entries[attempt.agentId] : undefined;
@@ -84,7 +84,9 @@ async function executeAgentCreation(
       });
       attempt.receipt = created;
     } catch (error) {
-      created = isCurrent() ? await readSavedAgent(client, attempt) : undefined;
+      created = isCurrent()
+        ? await readSavedAgent(client, attempt).catch(() => undefined)
+        : undefined;
       if (!created && isCurrent()) {
         throw error;
       }

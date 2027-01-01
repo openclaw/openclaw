@@ -45,7 +45,11 @@ export async function createApplicationAgent(
         : isGatewayMethodAdvertised(snapshot, "agents.create") !== true
           ? "agentChip.creationUnsupported"
           : "agentChip.creationUnavailable";
-    showToast({ severity: "error", message: t(reason), durationMs: 12_000 });
+    if (onFailed) {
+      onFailed(t(reason));
+    } else {
+      showToast({ severity: "error", message: t(reason), durationMs: 12_000 });
+    }
     return;
   }
   const client = context.gateway.snapshot.client;
