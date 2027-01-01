@@ -489,6 +489,7 @@ it.each([
   "off",
   "none",
   "replaced",
+  "callbacks",
   "archived",
   "missing",
   "notify",
@@ -508,6 +509,7 @@ it.each([
     return authorization;
   });
   await service.start(createServiceContext());
+  runtimeStub.config.callbacks.enabled = scenario === "callbacks";
   Object.assign(runtimeStub.config.realtime, {
     enabled: true,
     allowRequesterConsult: scenario !== "off",

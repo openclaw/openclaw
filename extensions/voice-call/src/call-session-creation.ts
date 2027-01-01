@@ -25,6 +25,11 @@ export async function requireRequesterConsult(
   },
 ): Promise<NonNullable<OutboundCallOptions["requesterConsult"]>> {
   const { config, cfg, agentId, sessionKey, sessionId, agentRuntime } = params;
+  if (config.callbacks.enabled) {
+    throw new VoiceCallCommandInputError(
+      "Requester consults require callbacks.enabled to be false.",
+    );
+  }
   const { realtime, outbound } = config;
   if (
     !realtime.allowRequesterConsult ||
