@@ -3,6 +3,7 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.BuildConfig
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.ui.design.ClawListItem
 import ai.openclaw.app.ui.design.ClawListPanel
 import ai.openclaw.app.ui.design.ClawPanel
@@ -38,6 +39,7 @@ import androidx.compose.ui.unit.dp
 internal fun AboutSettingsScreen(
   viewModel: MainViewModel,
   onBack: () -> Unit,
+  onOpenLicenses: () -> Unit = {},
 ) {
   val isConnected by viewModel.isConnected.collectAsState()
   val serverName by viewModel.serverName.collectAsState()
@@ -78,6 +80,7 @@ internal fun AboutSettingsScreen(
     }
     SettingsMessagePanel(text = aboutUpdateText(latestVersion = latestVersion))
     AboutLinksPanel()
+    ClawListPanel(items = listOf(SettingsRoute.Licenses)) { route -> ClawListItem(title = route.title.resolveNativeTextResource(), onClick = onOpenLicenses) }
     Text(
       text = nativeString("© 2026 OpenClaw Foundation — MIT License."),
       style = ClawTheme.type.caption,

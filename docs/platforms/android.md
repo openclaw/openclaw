@@ -204,8 +204,8 @@ Camera commands (foreground only; permission-gated): `camera.snap` (jpg), `camer
 ## Voice and device commands
 
 - With an empty draft and no active run, the last composer button starts **Talk**. For Talk modes, camera sharing, and audio behavior, see [Talk client UI](/nodes/talk/client-ui#android-ui).
-- **Settings → Voice → Status chimes** controls individual sounds.
-- **Settings → Voice → Listen for wake words** enables on-device Voice Wake, including in the background. Say a wake word and your request together. OpenClaw shows **Voice command heard** and opens the reply chat after sending. If the app is in the background, the chat opens when you return.
+- **Settings → Voice & Talk → Status chimes** controls individual sounds.
+- **Settings → Voice & Talk → Listen for wake words** enables on-device Voice Wake, including in the background. Say a wake word and your request together. OpenClaw shows **Voice command heard** and opens the reply chat after sending. If the app is in the background, the chat opens when you return.
 - Additional Android command families (availability depends on device, permissions, and user settings):
   - `device.status`, `device.info`, `device.permissions`, `device.health`
   - `device.apps` only when **Settings → Phone Capabilities → Installed Apps** is enabled; it lists launcher-visible apps by default (pass `includeNonLaunchable` for the full list).
@@ -225,14 +225,14 @@ Open **Overview** from the sidebar's **Pages** menu to find the **Files** card. 
 
 ## Settings
 
-- **Settings → Providers & Models** shows the selected agent's credential status. Use **Refresh** to recheck model availability.
-- **Settings → OpenClaw** opens a Gateway settings assistant when the operator connection has `operator.admin` and the Gateway supports `openclaw.chat`. Secret replies use masked input and are redacted locally.
+- **Settings → Providers & models** shows the selected agent's credential status. Use **Refresh** to recheck model availability.
+- **Settings → Setup assistant** opens a Gateway settings assistant when the operator connection has `operator.admin` and the Gateway supports `openclaw.chat`. Secret replies use masked input and are redacted locally.
 - **Settings → Gateway** shows connection details. Tap **Instance ID** to copy this phone's identifier.
-- On **Health**, **Chat: Not ready** means chat health is unconfirmed; the Gateway can still be **Online**.
+- On **Health & logs**, **Chat: Not ready** means chat health is unconfirmed; the Gateway can still be **Online**.
 
 ## Review command approvals
 
-Choose **Deny** or **Allow once** in chat. Tap the command for details and **Always allow** when available. **Settings → Approvals** lists requests. You need `operator.admin` or a paired `operator.approvals` connection targeted by the Gateway. The first decision wins.
+Choose **Deny** or **Allow once** in chat. Tap the command for details and **Always allow** when available. **Settings → Security → Command approvals** lists requests. You need `operator.admin` or a paired `operator.approvals` connection targeted by the Gateway. The first decision wins.
 
 ## Answer agent questions
 

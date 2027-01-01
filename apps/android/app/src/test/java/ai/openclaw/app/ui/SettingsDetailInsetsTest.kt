@@ -123,9 +123,6 @@ class SettingsDetailInsetsTest {
   @get:Rule
   val composeRule = createComposeRule()
 
-  // Mirrors the bottom inset SettingsDetailFrame reserves below its scroll viewport.
-  private val settingsFrameBottomPadding = 4.dp
-
   @Test
   @Config(qualifiers = "w360dp-h800dp-420dpi")
   fun gatewayCredentialsAreMaskedWhileGatewayUrlRemainsOrdinary() {
@@ -771,7 +768,7 @@ class SettingsDetailInsetsTest {
         val touchBounds = swatch.fetchSemanticsNode().touchBoundsInRoot
         assertTrue("Accent target must remain at least 48dp wide: $touchBounds", touchBounds.width >= 48 * density - 1)
         assertTrue("Accent target must remain at least 48dp high: $touchBounds", touchBounds.height >= 48 * density - 1)
-        assertTrue("Accent target must fit the window: $touchBounds", viewport.contains(touchBounds.topLeft) && viewport.contains(touchBounds.bottomRight))
+        assertTrue("Accent target must fit the window: $touchBounds", touchBounds.left >= viewport.left && touchBounds.top >= viewport.top && touchBounds.right <= viewport.right && touchBounds.bottom <= viewport.bottom)
         swatch.performTouchInput { click() }
         swatch.assertIsSelected()
         composeRule.runOnIdle { assertEquals(accent, prefs.appearanceAccentArgb.value) }
@@ -1275,7 +1272,7 @@ class SettingsDetailInsetsTest {
         val safeBottom = minOf(pane.bottom.value, host.bottom.value - maxOf(navigationBottom, imeBottom) / density)
         assertEquals(
           "Sidebar settings must consume the bottom inset once (IME=$imeBottom)",
-          safeBottom - settingsFrameBottomPadding.value,
+          safeBottom,
           viewport.bottom.value,
           1f / density,
         )

@@ -6,13 +6,10 @@ import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.i18n.resolveNativeTextResource
-import ai.openclaw.app.ui.design.ClawIconBadge
 import ai.openclaw.app.ui.design.ClawListItem
 import ai.openclaw.app.ui.design.ClawListPanel
 import ai.openclaw.app.ui.design.ClawPanel
-import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawPrimaryButton
-import ai.openclaw.app.ui.design.ClawScaffold
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTextField
 import ai.openclaw.app.ui.design.ClawTheme
@@ -22,15 +19,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.Icon
@@ -52,6 +46,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -65,6 +60,10 @@ internal fun SettingsDetailScreen(
   viewModel: MainViewModel,
   route: SettingsRoute,
   onBack: () -> Unit,
+  onOpenRoute: (SettingsRoute) -> Unit = {},
+  onOpenTab: (Tab) -> Unit = {},
+  onOpenChat: () -> Unit = {},
+  onOpenSidebar: (() -> Unit)? = null,
 ) {
   when (route) {
     SettingsRoute.Home -> Unit
@@ -84,9 +83,11 @@ internal fun SettingsDetailScreen(
     SettingsRoute.Notifications -> NotificationSettingsScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.PhoneCapabilities -> PhoneCapabilitiesScreen(viewModel = viewModel, onBack = onBack)
     SettingsRoute.Gateway -> GatewaySettingsScreen(viewModel = viewModel, onBack = onBack)
+    SettingsRoute.Security -> SecuritySettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.Appearance -> AppearanceSettingsScreen(viewModel = viewModel, onBack = onBack)
+    SettingsRoute.Advanced -> AdvancedSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute, onOpenTab = onOpenTab)
     SettingsRoute.Health -> HealthLogsSettingsScreen(viewModel = viewModel, onBack = onBack)
-    SettingsRoute.About -> AboutSettingsScreen(viewModel = viewModel, onBack = onBack)
+    SettingsRoute.About -> AboutSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenLicenses = { onOpenRoute(SettingsRoute.Licenses) })
     SettingsRoute.Licenses -> LicensesSettingsScreen(onBack = onBack)
   }
 }
@@ -212,44 +213,18 @@ internal fun SettingsDetailFrame(
   trailingAction: (@Composable () -> Unit)? = null,
   content: @Composable () -> Unit,
 ) {
-  ClawScaffold(
-    contentPadding =
-      PaddingValues(
-        start = ClawTheme.spacing.sm,
-        top = ClawTheme.spacing.xxs,
-        end = ClawTheme.spacing.sm,
-        bottom = ClawTheme.spacing.xxxs,
-      ),
-  ) {
-    LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xs), contentPadding = PaddingValues(bottom = ClawTheme.spacing.xxxs)) {
-      item {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs)) {
-          ClawPlainIconButton(
-            icon = Icons.AutoMirrored.Filled.ArrowBack,
-            contentDescription = nativeString("Back"),
-            onClick = onBack,
-          )
-          Text(text = title, style = ClawTheme.type.display, color = ClawTheme.colors.text, modifier = Modifier.weight(1f))
-          trailingAction?.invoke()
-          ClawIconBadge(route.icon, size = 30.dp, iconSize = 15.dp, color = ClawTheme.colors.surfaceRaised)
-        }
-      }
+  SettingsPage(title = title, onBack = onBack, actions = { trailingAction?.invoke() }) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xs)) {
       if (subtitle.isNotBlank()) {
-        item {
-          Text(
-            text = subtitle,
-            style = ClawTheme.type.body,
-            color = ClawTheme.colors.textMuted,
-            modifier = Modifier.fillMaxWidth(),
-            textAlign = subtitleTextAlign,
-          )
-        }
+        Text(
+          text = subtitle,
+          style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium),
+          color = ClawTheme.colors.textMuted,
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+          textAlign = subtitleTextAlign,
+        )
       }
-      item {
-        Column(verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xs)) {
-          content()
-        }
-      }
+      content()
     }
   }
 }
