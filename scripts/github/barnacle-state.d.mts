@@ -54,6 +54,7 @@ export function snapshotOf(
   kind?: "issue" | "pull-request",
   inspectChecks?: boolean,
   reviewScope?: "current-head" | "all-heads",
+  changeKey?: typeof admissionKey,
 ): Promise<Record<string, unknown>>;
 export function snapshotAfterComment(
   comment: unknown,

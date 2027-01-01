@@ -644,13 +644,15 @@ describe("protected contributor capacity", () => {
       "quota-label",
       "notice",
       "post-notice-snapshot",
+      "post-notice-retry",
     ]) {
-      for (const count of phase === "post-notice-snapshot" ? [21] : [20, 21]) {
+      for (const count of phase.startsWith("post-notice-") ? [21] : [20, 21]) {
         it(`settles ${count}-PR admission when Labeler changes ${previousLabel} to ${nextLabel} at ${phase}`, async () => {
           const h = harness(inventory(count));
           const target = h.state.get(count);
           target.pr.labels.push({ name: previousLabel });
           let relabeled = false;
+          let postNoticeReads = 0;
           const relabel = () => {
             relabeled = true;
             target.pr.labels = target.pr.labels.filter((label) => label.name !== previousLabel);
@@ -687,19 +689,35 @@ describe("protected contributor capacity", () => {
               }
               return read(query, variables);
             };
-          } else if (phase === "post-notice-snapshot") {
+          } else if (phase.startsWith("post-notice-")) {
             let notified = false;
             h.onComment = () => {
               notified = true;
             };
-            const read = h.github.graphql;
-            h.github.graphql = async (query, variables) => {
-              if (notified && variables.number === count && !relabeled) {
-                relabel();
-                target.pr.updated_at = new Date(Date.now() + 2000).toISOString();
-              }
-              return read(query, variables);
-            };
+            if (phase === "post-notice-retry") {
+              const read = h.github.rest.pulls.get;
+              h.github.rest.pulls.get = async (params) => {
+                const result = await read(params);
+                if (notified && params.pull_number === count) {
+                  postNoticeReads++;
+                  if (postNoticeReads === 1) {
+                    target.pr.updated_at = new Date(NOW).toISOString();
+                  } else if (postNoticeReads === 2) {
+                    relabel();
+                  }
+                }
+                return result;
+              };
+            } else {
+              const read = h.github.graphql;
+              h.github.graphql = async (query, variables) => {
+                if (notified && variables.number === count && !relabeled) {
+                  relabel();
+                  target.pr.updated_at = new Date(Date.now() + 2000).toISOString();
+                }
+                return read(query, variables);
+              };
+            }
           } else if (phase === "notice") {
             h.onComment = relabel;
           } else {
@@ -714,6 +732,9 @@ describe("protected contributor capacity", () => {
           await h.run();
           assert.deepEqual(closed(h), count === 21 ? [21] : []);
           assert.ok(relabeled);
+          if (phase === "post-notice-retry") {
+            assert.ok(postNoticeReads >= 4);
+          }
           assert.ok(h.writes.some((write) => write.method === "comment"));
           if (count === 20) {
             assert.ok(target.comments.some((comment) => comment.body.includes(" admitted -->")));
@@ -816,7 +837,7 @@ describe("protected contributor capacity", () => {
     "security",
     "p1",
   ]) {
-    for (const phase of ["quota-label", "post-notice-snapshot"]) {
+    for (const phase of ["quota-label", "post-notice-snapshot", "post-notice-retry"]) {
       it(`does not ignore a concurrent ${label} change as cosmetic at ${phase}`, async () => {
         const h = harness(inventory(21));
         let changed = false;
@@ -831,6 +852,25 @@ describe("protected contributor capacity", () => {
               relabel();
             }
             return read(params);
+          };
+        } else if (phase === "post-notice-retry") {
+          let notified = false;
+          let reads = 0;
+          h.onComment = () => {
+            notified = true;
+          };
+          const read = h.github.rest.pulls.get;
+          h.github.rest.pulls.get = async (params) => {
+            const result = await read(params);
+            if (notified && params.pull_number === 21) {
+              reads++;
+              if (reads === 1) {
+                h.state.get(21).pr.updated_at = new Date(NOW).toISOString();
+              } else if (reads === 2) {
+                relabel();
+              }
+            }
+            return result;
           };
         } else {
           let notified = false;
@@ -941,6 +981,33 @@ describe("protected contributor capacity", () => {
       assert.ok(!target.pr.labels.some((label) => label.name === "r: too-many-prs"));
     });
   }
+  for (const change of ["deleted", "edited"]) {
+    it(`withholds closure when the notice is ${change} during the final inventory scan`, async () => {
+      const h = harness(inventory(21));
+      const target = h.state.get(21);
+      const read = h.github.graphql;
+      let changed = false;
+      h.github.graphql = async (query, vars) => {
+        if (vars.login && !changed && h.writes.some((write) => write.method === "comment")) {
+          changed = true;
+          if (change === "deleted") {
+            target.comments = [];
+          } else {
+            target.comments.at(-1).body = "Quota notice withdrawn.";
+          }
+        }
+        return read(query, vars);
+      };
+      await assert.rejects(h.run(), /notice|capacity changed/i);
+      assert.ok(changed);
+      assert.deepEqual(closed(h), []);
+      h.github.graphql = read;
+      await h.run();
+      assert.deepEqual(closed(h), [21]);
+      assert.equal(h.writes.filter((write) => write.method === "comment").length, 2);
+    });
+  }
+
   for (const kind of ["human-reply", "security-marker"]) {
     it(`preserves ${kind} observed during the final post-notice inventory scan`, async () => {
       const h = harness(inventory(21));
@@ -1787,39 +1854,68 @@ describe("protected contributor capacity", () => {
     });
   }
 
-  for (const removedAfterReopen of [true, false]) {
-    it(`preserves a carried manual hold only when it covered the reopened episode: ${removedAfterReopen}`, async () => {
+  for (const label of ["hold", "r: too-many-prs-override"]) {
+    for (const sameSecond of [true, false]) {
+      for (const removedAfterReopen of [true, false]) {
+        it(`preserves ${label} only when it covered the reopened episode: after=${removedAfterReopen}, same-second=${sameSecond}`, async () => {
+          const h = harness(inventory(21), 21, "reopened");
+          const target = h.state.get(21);
+          const reopened = "2026-12-25T00:00:00Z";
+          target.pr.updated_at = reopened;
+          h.context.payload.pull_request.updated_at = reopened;
+          target.timeline.push(
+            {
+              id: 801,
+              event: "labeled",
+              label: { name: label },
+              actor: author,
+              created_at: "2026-12-02T00:00:00Z",
+            },
+            { id: 802, event: "closed", actor: author, created_at: "2026-12-03T00:00:00Z" },
+            { id: 804, event: "reopened", actor: author, created_at: reopened },
+          );
+          if (removedAfterReopen && label === "hold") {
+            target.pr.labels.push({ name: label });
+            await h.run();
+            assert.deepEqual(h.writes, []);
+            target.pr.labels = [];
+          }
+          target.timeline.push({
+            id: removedAfterReopen ? 805 : 803,
+            event: "unlabeled",
+            label: { name: label },
+            actor: author,
+            created_at: sameSecond
+              ? reopened
+              : removedAfterReopen
+                ? "2026-12-26T00:00:00Z"
+                : "2026-12-24T00:00:00Z",
+          });
+          await h.run();
+          assert.deepEqual(closed(h), removedAfterReopen ? [] : [21]);
+        });
+      }
+    }
+  }
+
+  for (const id of [undefined, 0, 804]) {
+    it(`reconciles an unordered hold removal at the reopening boundary: ${id}`, async () => {
       const h = harness(inventory(21), 21, "reopened");
       const target = h.state.get(21);
       const reopened = "2026-12-25T00:00:00Z";
       target.pr.updated_at = reopened;
       h.context.payload.pull_request.updated_at = reopened;
       target.timeline.push(
-        {
-          id: 801,
-          event: "labeled",
-          label: { name: "hold" },
-          actor: author,
-          created_at: "2026-12-02T00:00:00Z",
-        },
-        { id: 802, event: "closed", actor: author, created_at: "2026-12-03T00:00:00Z" },
-        { id: 803, event: "reopened", actor: author, created_at: reopened },
+        { id: 804, event: "reopened", actor: author, created_at: reopened },
+        { id, event: "unlabeled", label: { name: "hold" }, actor: author, created_at: reopened },
       );
-      if (removedAfterReopen) {
-        target.pr.labels.push({ name: "hold" });
-        await h.run();
-        assert.deepEqual(h.writes, []);
-        target.pr.labels = [];
-      }
-      target.timeline.push({
-        id: 804,
-        event: "unlabeled",
-        label: { name: "hold" },
-        actor: author,
-        created_at: removedAfterReopen ? "2026-12-26T00:00:00Z" : "2026-12-24T00:00:00Z",
-      });
+      assert.equal((await h.read()).status, "reconcile");
       await h.run();
-      assert.deepEqual(closed(h), removedAfterReopen ? [] : [21]);
+      assert.deepEqual(closed(h), []);
+      assert.ok(h.messages.some((message) => message.includes("reconciliation")));
+      target.timeline.at(-1).id = 803;
+      await h.run();
+      assert.deepEqual(closed(h), [21]);
     });
   }
 

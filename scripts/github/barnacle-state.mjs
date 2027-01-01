@@ -1129,6 +1129,7 @@ export async function snapshotOf(
 }
 
 export async function snapshotAfterComment(comment, ...args) {
+  const changeKey = args[7] ?? admissionKey;
   const first = await snapshotOf(...args);
   if (!first.unstable) {
     return first;
@@ -1138,7 +1139,7 @@ export async function snapshotAfterComment(comment, ...args) {
     ...settled,
     unstable:
       settled.unstable ||
-      admissionKey(first.pr) !== admissionKey(settled.pr) ||
+      changeKey(first.pr) !== changeKey(settled.pr) ||
       time(settled.pr.updated_at) > time(comment.created_at) + 1000,
   };
 }

@@ -32,10 +32,30 @@ export function capacityAdmissionKey(pr) {
   ]);
 }
 
+function capacityProtectionEvents(snapshot) {
+  return snapshot.timeline.filter(
+    (event) =>
+      ["labeled", "unlabeled"].includes(event.event) &&
+      (event.label?.name === CAPACITY_OVERRIDE ||
+        cheapProtection(
+          {
+            ...snapshot.pr,
+            state: "open",
+            merged: false,
+            locked: false,
+            author_association: "NONE",
+            labels: [event.label?.name ?? ""],
+          },
+          "capacity",
+        ) === "protected-label"),
+  );
+}
+
 export function capacityEpisode(snapshot) {
   const events = snapshot.timeline.filter((event) => event.event === "reopened");
+  const protections = capacityProtectionEvents(snapshot);
   if (
-    events.some(
+    [...events, ...protections].some(
       (event) => !Number.isSafeInteger(event.id) || event.id <= 0 || !time(event.created_at),
     )
   ) {
@@ -44,30 +64,23 @@ export function capacityEpisode(snapshot) {
   const latest = events
     .toSorted((a, b) => time(a.created_at) - time(b.created_at) || a.id - b.id)
     .at(-1);
+  if (latest && protections.some((event) => event.id === latest.id)) {
+    return null;
+  }
   const at = time(latest?.created_at ?? snapshot.pr.created_at);
-  return at ? { key: latest ? `reopen-${latest.id}` : "initial", at } : null;
+  return at
+    ? { key: latest ? `reopen-${latest.id}` : "initial", at, eventId: latest?.id ?? 0 }
+    : null;
 }
 
 export function admittedCapacity(snapshot) {
   const episode = capacityEpisode(snapshot);
   if (
     episode &&
-    snapshot.timeline.some(
+    capacityProtectionEvents(snapshot).some(
       (event) =>
-        ["labeled", "unlabeled"].includes(event.event) &&
-        time(event.created_at) >= episode.at &&
-        (event.label?.name === CAPACITY_OVERRIDE ||
-          cheapProtection(
-            {
-              ...snapshot.pr,
-              state: "open",
-              merged: false,
-              locked: false,
-              author_association: "NONE",
-              labels: [event.label?.name ?? ""],
-            },
-            "capacity",
-          ) === "protected-label"),
+        time(event.created_at) > episode.at ||
+        (time(event.created_at) === episode.at && event.id > episode.eventId),
     )
   ) {
     return true;

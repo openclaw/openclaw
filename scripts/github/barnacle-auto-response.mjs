@@ -853,16 +853,18 @@ async function applyResponseRule(
     throw new Error("Barnacle response readback mismatch; closure withheld");
   }
   const final = await snapshotAfterComment(stored, ...observation);
+  const receiptVerified = (snapshot) =>
+    verifiedResponseReceipt(snapshot, stored.id, body, context.barnacleAppId, Boolean(existing));
   if (
     protection(final) ||
     responseEpisode(final) !== responseEpisode(before) ||
-    !verifiedResponseReceipt(final, stored.id, body, context.barnacleAppId, Boolean(existing)) ||
+    !receiptVerified(final) ||
     key(before.pr) !== key(final.pr) ||
     humanActivityAt(before) !== humanActivityAt(final)
   ) {
     throw new Error("Barnacle target changed after notice; closure withheld");
   }
-  if (beforeClose && (await beforeClose(final)) === false) {
+  if (beforeClose && (await beforeClose(final, receiptVerified)) === false) {
     return;
   }
   await github.rest.issues.update({
@@ -1403,7 +1405,7 @@ async function applyCapacityAdmission({
     context,
     pullRequest.number,
     { message: capacityNotice(decision) },
-    async (postNotice) => {
+    async (postNotice, receiptVerified) => {
       const candidate = await freshTarget(github, context, pullRequest.number);
       const final = await readContributorCapacity({ github, checksGithub, context, candidate });
       if (
@@ -1417,6 +1419,7 @@ async function applyCapacityAdmission({
       }
       if (
         final.status !== "restrict" ||
+        !receiptVerified(final.candidate) ||
         final.episode !== decision.episode ||
         final.open !== decision.open ||
         final.active !== decision.active ||
