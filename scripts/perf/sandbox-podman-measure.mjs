@@ -3,14 +3,18 @@ import { writeFile } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
 
 function failureDetail(text) {
-  const plain = stripVTControlCharacters(text).trim();
+  const plain = stripVTControlCharacters(text)
+    .replace(/\b[a-z][\w+.-]*:\/\/\S+/giu, "[redacted]")
+    .trim();
   if (!plain) {
     return "";
   }
   const lines = plain
     .split(/[\r\n]+/u)
     .map((line) =>
-      /auth|bearer|cookie|password|secret|token|private key|api[-_]?key|:\/\//iu.test(line)
+      /authorization|bearer|cookie|password|secret|token|private key|api[-_]?key|_auth\b/iu.test(
+        line,
+      )
         ? "[redacted]"
         : line,
     );
