@@ -138,6 +138,8 @@ async function isAbsentEntry(filePath: string): Promise<boolean> {
   }
 }
 
+export type ReleasedSkill = Pick<SyncedSkillGeneration, "identity" | "destination" | "skillName">;
+
 export async function prepareBundledSandboxSkillSources(
   entries: readonly SkillEntry[],
   retained?: {
@@ -146,7 +148,8 @@ export async function prepareBundledSandboxSkillSources(
     bundledRoot?: string;
     custodianAllowed: boolean;
     claimedNames: readonly string[];
-    onUnavailable?: (generation: SyncedSkillGeneration) => void;
+    released?: ReleasedSkill[];
+    onUnavailable?: (generation: ReleasedSkill) => void;
   },
 ) {
   const declared = entries.filter(
@@ -155,7 +158,9 @@ export async function prepareBundledSandboxSkillSources(
       ["openclaw-bundled", "openclaw-custodian"].includes(resolveSkillSource(entry.skill)),
   );
   const prepared = new Map<SkillEntry, BundledSandboxSkillSource>();
-  if (!declared.length && !retained?.generations.length) {
+  const claimed = new Set(retained?.claimedNames);
+  const released = retained?.released?.filter((row) => !claimed.has(row.skillName)) ?? [];
+  if (!declared.length && !retained?.generations.length && !released.length) {
     return prepared;
   }
   const located =
@@ -179,15 +184,24 @@ export async function prepareBundledSandboxSkillSources(
   const currentBundledRoot =
     retained?.bundledRoot && (await fs.realpath(retained.bundledRoot).catch(() => undefined));
   if (retained && manifest && currentBundledRoot === path.join(packageRoot, "skills")) {
-    const claimed = new Set(retained.claimedNames);
-    const unavailable = new Map<string, SyncedSkillGeneration>();
-    const candidates = retained.generations
-      .toReversed()
-      .toSorted(
-        (a, b) =>
-          Number(manifest.skills[b.origin]?.revision === b.sourceRevision) -
-          Number(manifest.skills[a.origin]?.revision === a.sourceRevision),
-      );
+    const unavailable = new Map<string, ReleasedSkill>();
+    const candidates: (SyncedSkillGeneration | (ReleasedSkill & { origin: string }))[] =
+      retained.generations
+        .toReversed()
+        .toSorted(
+          (a, b) =>
+            Number(manifest.skills[b.origin]?.revision === b.sourceRevision) -
+            Number(manifest.skills[a.origin]?.revision === a.sourceRevision),
+        );
+    for (const [origin, record] of Object.entries(manifest.skills)) {
+      if (record.predecessors?.length) {
+        for (const row of released) {
+          if (row.skillName === record.name) {
+            candidates.push({ ...row, origin });
+          }
+        }
+      }
+    }
     for (const bundle of candidates) {
       const record = manifest.skills[bundle.origin];
       if (
@@ -210,11 +224,20 @@ export async function prepareBundledSandboxSkillSources(
         ) {
           continue;
         }
-        if (record.revision === bundle.sourceRevision) {
+        const projection = "sourceRevision" in bundle ? bundle : undefined;
+        const exact = projection?.sourceRevision === record.revision ? projection : undefined;
+        if (!projection || exact) {
           unavailable.set(bundle.skillName, bundle);
         }
-        const files = await readSkillBundleTree(path.join(retained.directory, bundle.destination));
-        if (prepareSkillBundle(files).revision !== bundle.revision) {
+        const folder = path.join(retained.directory, bundle.destination);
+        if (!(await fs.lstat(folder)).isDirectory()) {
+          continue;
+        }
+        const files = await readSkillBundleTree(folder);
+        const revision = prepareSkillBundle(files).revision;
+        if (
+          projection ? revision !== projection.revision : !record.predecessors?.includes(revision)
+        ) {
           continue;
         }
         const file = files.find((item) => item.path === "SKILL.md");
@@ -226,7 +249,7 @@ export async function prepareBundledSandboxSkillSources(
         if (
           frontmatter.name !== bundle.skillName ||
           !frontmatter.description ||
-          resolveSkillManifestMetadata(frontmatter)?.sandboxRuntime !== "node"
+          (projection && resolveSkillManifestMetadata(frontmatter)?.sandboxRuntime !== "node")
         ) {
           continue;
         }
@@ -253,10 +276,7 @@ export async function prepareBundledSandboxSkillSources(
           continue;
         }
         declared.push(retainedEntry);
-        coldGenerations.set(
-          retainedEntry,
-          record.revision === bundle.sourceRevision ? bundle : null,
-        );
+        coldGenerations.set(retainedEntry, exact ?? null);
         claimed.add(bundle.skillName);
       } catch {}
     }
@@ -350,7 +370,7 @@ export async function prepareBundledSandboxSkillSources(
       kind: "pending",
       packageRoot,
       relativePath,
-      predecessors: missing ? undefined : recorded?.predecessors,
+      predecessors: recorded?.predecessors,
       ...(exact === null ? { retentionUnavailable: true } : { retained: exact }),
       reason:
         "Packaged skill runtime identity is unavailable. Repair this OpenClaw installation before upgrading its sandbox skills.",

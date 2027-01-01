@@ -37,6 +37,7 @@ import { shouldSyncSkillPath } from "./skill-paths.js";
 import {
   parseSyncedSkillRuntime,
   planSkillRetirement,
+  skillRuntimeDestinations,
   type SyncedSkillGeneration,
 } from "./workspace-skill-runtime-generation.js";
 
@@ -223,26 +224,12 @@ export async function runSkillsSyncFilesystem(
       if (!retirement) {
         break;
       }
-      const { generations, replacedLegacy } = retirement;
       const kept = new Set([
-        ...generations.map((generation) => generation.destination),
+        ...skillRuntimeDestinations(retirement),
         ...(isRecord(manifest.destinations) ? Object.values(manifest.destinations) : []),
       ]);
-      const legacyRetirements = runtime.legacyRetirements?.filter(
-        ({ destination }) => !replacedLegacy.has(destination),
-      );
-      const next = {
-        ...manifest,
-        runtime: {
-          generations,
-          ...(runtime.selections?.length ? { selections: runtime.selections } : {}),
-          ...(legacyRetirements?.length ? { legacyRetirements } : {}),
-        },
-      };
-      const obsolete = new Set([
-        ...runtime.generations.map((row) => row.destination),
-        ...replacedLegacy,
-      ]);
+      const next = { ...manifest, runtime: retirement };
+      const obsolete = skillRuntimeDestinations(runtime);
       try {
         for (const destination of obsolete) {
           if (!kept.has(destination)) {

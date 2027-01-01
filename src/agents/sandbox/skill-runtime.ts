@@ -284,6 +284,7 @@ export async function admitSandboxSkillRuntime(params: {
     admittedRuntimes.delete(admissionKey);
   }
   const cached = admittedRuntimes.get(admissionKey);
+  let failedLaunch: Extract<SandboxSkillRuntimeAdmission, { kind: "pending" }> | undefined;
   if (
     cached &&
     params.verifyExisting &&
@@ -306,11 +307,16 @@ export async function admitSandboxSkillRuntime(params: {
       verified?.stamp === cached.stamp &&
       path.posix.join(params.guestSkillsDir, verified.executable) === cached.runtime.executable
     ) {
-      return await probePackagedNode(owner, signal, cached.runtime, false);
-    }
-    admittedRuntimes.delete(admissionKey);
-    if (!verified && params.requiredRuntime) {
-      return { kind: "pending", reason: RUNTIME_PENDING };
+      const launched = await probePackagedNode(owner, signal, cached.runtime, false);
+      if (launched.kind !== "pending" || params.requiredRuntime) {
+        return launched;
+      }
+      failedLaunch = launched;
+    } else {
+      admittedRuntimes.delete(admissionKey);
+      if (!verified && params.requiredRuntime) {
+        return { kind: "pending", reason: RUNTIME_PENDING };
+      }
     }
   }
   const image = await inspectRuntimeImage(owner, signal);
@@ -323,6 +329,9 @@ export async function admitSandboxSkillRuntime(params: {
       }
       return { kind: "installed", image, container: owner.containerId, ...installed };
     }
+  }
+  if (failedLaunch) {
+    return failedLaunch;
   }
   if (params.requiredRuntime?.kind === "installed" || (!params.requiredRuntime && !params.stage)) {
     return { kind: "pending", reason: RUNTIME_PENDING };

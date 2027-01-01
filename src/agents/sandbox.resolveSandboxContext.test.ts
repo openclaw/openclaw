@@ -272,7 +272,7 @@ describe("resolveSandboxContext", () => {
         ssh: { target },
       });
       syncSkillsToWorkspaceMock.mockClear().mockImplementationOnce(async ({ sandboxRuntime }) => {
-        sandboxRuntime?.onSelection();
+        sandboxRuntime?.onSelection("qualify");
         return [];
       });
       const context = await resolveSandboxContext({

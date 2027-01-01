@@ -489,6 +489,168 @@ async function seedReleased(f: Awaited<ReturnType<typeof createFixture>>) {
   return { readPath, helper, revision, manifest, manifestPath };
 }
 
+it.each(["cold", "document", "directory"] as const)(
+  "recovers a released helper on the first upgrade without its incoming manifest (%s)",
+  async (timing) => {
+    const f = await createFixture();
+    const { readPath, helper, revision } = await seedReleased(f);
+    const document = await fs.readFile(path.join(f.skill, "SKILL.md"));
+    const script = await fs.readFile(path.join(f.skill, "helper.mjs"));
+    await removePackagedSource(f, timing);
+    const probe = vi
+      .fn<SandboxBackendHandle["runShellCommand"]>()
+      .mockResolvedValueOnce({ code: 3, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) })
+      .mockResolvedValue({ code: 0, stdout: Buffer.from("ready"), stderr: Buffer.alloc(0) });
+    f.selection.backend = guest();
+    runtimeAdmission.bindSandboxSkillRuntimeOwner(f.selection.backend, { runRuntimeProbe: probe });
+    if (timing === "cold") {
+      expect(await f.sync([])).toEqual([]);
+      expect(f.pending).not.toHaveBeenCalled();
+      expect(f.bound).not.toHaveBeenCalledWith("qualify");
+      await fs.access(helper);
+    }
+    expect(await f.sync()).toEqual([]);
+    expect(f.bound).toHaveBeenCalledWith("qualify");
+    expect(f.pending).toHaveBeenCalledWith(expect.stringContaining("Packaged"), "demo");
+    await fs.access(helper);
+    f.pending.mockClear();
+    expect(await f.sync()).toMatchObject([{ readPath, sourceRevision: revision }]);
+    expect(f.pending).not.toHaveBeenCalled();
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(f.admission).not.toHaveBeenCalled();
+    await fs.mkdir(f.skill, { recursive: true });
+    await fs.writeFile(path.join(f.skill, "SKILL.md"), document);
+    await fs.writeFile(path.join(f.skill, "helper.mjs"), script);
+    await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      container: "guest",
+      family: "node",
+      executable: "/bin/node",
+    });
+    expect(await f.sync()).toMatchObject([{ sourceRevision: f.revision }]);
+    expect(probe).toHaveBeenCalledTimes(2);
+  },
+);
+
+it.each(["digest", "skill-key", "claimant", "bundled-root"] as const)(
+  "rejects a released helper without a matching packaged slot (%s)",
+  async (mismatch) => {
+    const f = await createFixture();
+    const { helper, readPath } = await seedReleased(f);
+    if (mismatch === "digest") {
+      await fs.writeFile(helper, "changed");
+    } else if (mismatch === "skill-key") {
+      const record = path.join(f.target, "skills", ".openclaw-sync.json");
+      const manifest = JSON.parse(await fs.readFile(record, "utf8"));
+      manifest.destinations = { '["other","demo"]': "demo" };
+      await fs.writeFile(record, JSON.stringify(manifest));
+    } else if (mismatch === "claimant") {
+      const other = path.join(f.workspace, "skills", "demo");
+      await fs.mkdir(other, { recursive: true });
+      await fs.writeFile(
+        path.join(other, "SKILL.md"),
+        "---\nname: demo\ndescription: Workspace skill\n---\n",
+      );
+    }
+    await removePackagedSource(f, "cold");
+    const probe = vi
+      .fn<SandboxBackendHandle["runShellCommand"]>()
+      .mockResolvedValue({ code: 0, stdout: Buffer.from("ready"), stderr: Buffer.alloc(0) });
+    f.selection.backend = guest();
+    runtimeAdmission.bindSandboxSkillRuntimeOwner(f.selection.backend, { runRuntimeProbe: probe });
+    const paths = await syncWorkspaceSkills({
+      ...f.syncOptions(),
+      ...(mismatch === "bundled-root" ? { bundledSkillsDir: f.workspace } : {}),
+    });
+    if (mismatch === "claimant") {
+      expect(paths).toMatchObject([{ skillName: "demo" }]);
+      expect(await fs.readFile(paths[0]!.readPath, "utf8")).toContain("Workspace skill");
+    } else {
+      expect(paths).toEqual([]);
+    }
+    expect(paths.some((row) => row.readPath === readPath && row.sourceRevision)).toBe(false);
+    expect(probe).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["upgrade", "revoke", "both-first"] as const)(
+  "keeps one released copy until the last context qualifies its replacement or loses access (%s)",
+  async (mode) => {
+    const f = await createFixture();
+    const { readPath, helper, revision } = await seedReleased(f);
+    const probe = vi
+      .fn<SandboxBackendHandle["runShellCommand"]>()
+      .mockResolvedValue({ code: 0, stdout: Buffer.from("ready"), stderr: Buffer.alloc(0) });
+    const backend = guest();
+    runtimeAdmission.bindSandboxSkillRuntimeOwner(backend, { runRuntimeProbe: probe });
+    const installed = {
+      kind: "installed",
+      container: "guest",
+      family: "node",
+      executable: "/bin/node",
+    } as const;
+    const stopped = { kind: "pending", reason: "Cannot start Node." } as const;
+    const a = "a".repeat(64),
+      b = "b".repeat(64);
+    f.selection.backend = backend;
+    for (const contextKey of [a, b]) {
+      f.selection.contextKey = contextKey;
+      expect(await f.sync()).toMatchObject([{ readPath, sourceRevision: revision }]);
+    }
+    const retire = async (contextKey: string) => {
+      f.selection.contextKey = contextKey;
+      const qualified = await f.qualify();
+      expect(qualified).toMatchObject([{ contextKey, sourceRevision: f.revision }]);
+      await retireWorkspaceSkillGenerations({
+        targetWorkspaceDir: f.target,
+        qualified,
+        assertCurrent: () => {},
+        retire: async (run) => run(() => {}),
+      });
+    };
+    f.selection.contextKey = a;
+    f.admission.mockResolvedValue(installed);
+    const [active] = await f.sync();
+    expect(active?.sourceRevision).toBe(f.revision);
+    if (mode === "both-first") {
+      f.selection.contextKey = b;
+      expect(await f.sync()).toMatchObject([{ sourceRevision: f.revision }]);
+    }
+    await retire(a);
+    await fs.access(helper);
+    f.selection.contextKey = b;
+    if (mode !== "both-first") {
+      f.admission.mockResolvedValue(stopped);
+      f.selection.backend = undefined;
+      f.bound.mockClear();
+      expect(await f.sync([])).toEqual([]);
+      expect(f.bound).toHaveBeenCalledExactlyOnceWith("bind");
+      expect(await f.sync()).toMatchObject([{ readPath, sourceRevision: revision }]);
+      expect(probe).toHaveBeenCalledTimes(2);
+      f.selection.backend = backend;
+      probe.mockResolvedValueOnce({ code: 3, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
+      expect(await f.sync()).toEqual([]);
+      await fs.access(helper);
+      expect(await f.sync()).toMatchObject([{ readPath, sourceRevision: revision }]);
+      if (mode === "revoke") {
+        f.config.skills!.allowBundled = [];
+        expect(await f.sync()).toEqual([]);
+        await expect(fs.access(active!.readPath)).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(fs.access(helper)).rejects.toMatchObject({ code: "ENOENT" });
+        return;
+      }
+      f.admission.mockResolvedValue(installed);
+      expect(await f.sync()).toMatchObject([{ sourceRevision: f.revision }]);
+      await fs.access(helper);
+    }
+    await retire(b);
+    await expect(fs.access(helper)).rejects.toMatchObject({ code: "ENOENT" });
+    await fs.access(active!.readPath);
+    expect(await f.qualify()).toEqual([]);
+  },
+);
+
 it("qualifies a verified predecessor independently of the incoming JavaScript bundle", async () => {
   const f = await createFixture();
   const { readPath, helper, revision, manifest, manifestPath } = await seedReleased(f);
@@ -1040,7 +1202,7 @@ it("keeps a committed delivery bound when its package lookup fails", async () =>
   const failure = new Error("Package disappeared");
   vi.mocked(packageRoots.resolveOpenClawPackageRoot).mockRejectedValueOnce(failure);
   await expect(f.sync()).rejects.toBe(failure);
-  expect(f.bound).toHaveBeenCalledExactlyOnceWith();
+  expect(f.bound).toHaveBeenCalledExactlyOnceWith("bind");
 });
 
 it.each(["document", "directory"] as const)(
