@@ -726,6 +726,24 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     expect(migrate(config).changes).toEqual([]);
   });
 
+  it("doesn't open an account's direct messages when its allowFrom has only a bare prefix", () => {
+    const { qqbot } = migrate({
+      commands: { allowFrom: { qqbot: [] } },
+      channels: {
+        qqbot: {
+          appId: "1",
+          accounts: {
+            work: { allowFrom: ["qqbot:"], execApprovals: {}, directSenderAllowFrom: ["M2"] },
+          },
+        },
+      },
+    });
+    expect(qqbot).toMatchObject({
+      dmPolicy: "open",
+      accounts: { work: { dmPolicy: "allowlist", allowFrom: locked } },
+    });
+  });
+
   it("selects the lowercase named default without closing wildcard DMs", () => {
     const { qqbot } = migrateChannel({
       defaultAccount: "Ops",

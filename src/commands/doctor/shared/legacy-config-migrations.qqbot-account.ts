@@ -19,12 +19,10 @@ export function shouldCreateEnvironmentOnlyQQBotConfig(raw: Record<string, unkno
 }
 
 export function listQQBotConfigEntries(qqbot: Record<string, unknown>) {
-  const rootSnapshot = structuredClone(qqbot);
   const entries: Array<{
     entry: Record<string, unknown>;
     path: string;
     aliasSuffix?: string;
-    inheritedEntry?: Record<string, unknown>;
   }> = [{ entry: qqbot, path: "channels.qqbot" }];
   const accounts = getRecord(qqbot.accounts);
   if (!accounts) {
@@ -37,7 +35,6 @@ export function listQQBotConfigEntries(qqbot: Record<string, unknown>) {
         entry: account,
         path: `channels.qqbot.accounts.${accountId}`,
         aliasSuffix: accountId,
-        inheritedEntry: accountId === "default" ? rootSnapshot : undefined,
       });
     }
   }
