@@ -380,6 +380,7 @@ export async function prepareSandboxRecoveryGeneration(
           runtime,
           id: row.id,
           database,
+          initialRows: rows,
           assertCurrent: () => {
             context.admission.assertCurrent();
             assertCurrent();
@@ -400,6 +401,7 @@ export async function retirePreviousSharedStreams(params: {
   target?: SandboxContainerEngineTarget;
   id: string | null;
   database: { path: string; env: NodeJS.ProcessEnv };
+  initialRows?: Awaited<ReturnType<typeof listSandboxScope>>;
   assertCurrent: () => void;
   signal: AbortSignal;
 }): Promise<void> {
@@ -415,11 +417,11 @@ export async function retirePreviousSharedStreams(params: {
   const selected = { engine, target };
   const inventory = async () => {
     await validateEngine(selected, signal);
-    const rows = await listSandboxScope(selected, signal);
-    assertCurrent();
-    return rows;
+    return await listSandboxScope(selected, signal);
   };
-  let rows = await inventory();
+  let rows = params.initialRows ?? (await inventory());
+  assertCurrent();
+  signal.throwIfAborted();
   const linked = (row: (typeof rows)[number]) =>
     runtime.kind === "container" && id !== null && row.streamParent === id;
   if (!rows.some((row) => !row.current && (linked(row) || row.streamStore))) {
@@ -457,6 +459,7 @@ export async function retirePreviousSharedStreams(params: {
     }
     try {
       rows = await inventory();
+      assertCurrent();
     } catch (error) {
       assertCurrent();
       signal.throwIfAborted();
@@ -802,27 +805,6 @@ export async function retireLegacySharedSandboxes(
     const isDocker = selected.engine.id === "docker";
     const knownOwner = (name: string) =>
       selected.owners.get(name) ?? (isDocker ? unpinnedCurrent.get(name) : undefined);
-    for (const { id, name, current, configHash } of listed) {
-      const owner = knownOwner(name);
-      if (current || !owner) {
-        continue;
-      }
-      try {
-        if (
-          !selected.owners.has(name) ||
-          !owner.entry.configHash ||
-          owner.entry.configHash !== configHash
-        ) {
-          throw new Error("The runtime does not match its registered owner.");
-        }
-        await stopLegacy(selected, owner, id, assertCurrent, signal);
-      } catch (error) {
-        if (error instanceof DockerPersistentTargetChangedError) {
-          throw recovery(owner, error);
-        }
-        retainFailure(recovery(owner, error));
-      }
-    }
     const sharedNames = new Set<string>();
     const additionalNames = new Set<string>();
     for (const prefixes of config.published ? [config, config.published] : [config]) {
@@ -863,6 +845,29 @@ export async function retireLegacySharedSandboxes(
       !knownOwner(row.name) &&
       !(isDocker && unpinned.some(({ entry }) => entry.containerName === row.name)) &&
       (sharedNames.has(row.name) || additionalNames.has(row.name) || ownedStream(row));
+    const recheckObserved = () =>
+      listed.filter(unregistered).map((row) => missingRegistryOwner(row, true));
+    for (const { id, name, current, configHash } of listed) {
+      const owner = knownOwner(name);
+      if (current || !owner) {
+        continue;
+      }
+      try {
+        if (
+          !selected.owners.has(name) ||
+          !owner.entry.configHash ||
+          owner.entry.configHash !== configHash
+        ) {
+          throw new Error("The runtime does not match its registered owner.");
+        }
+        await stopLegacy(selected, owner, id, assertCurrent, signal);
+      } catch (error) {
+        if (error instanceof DockerPersistentTargetChangedError) {
+          throw recoveryNotice([recovery(owner, error), ...recheckObserved()]);
+        }
+        retainFailure(recovery(owner, error));
+      }
+    }
     const streams = listed.filter((row) => unregistered(row) && matchesStreamStore(row));
     if (
       streams.length &&
@@ -880,10 +885,7 @@ export async function retireLegacySharedSandboxes(
         });
       } catch (error) {
         if (error instanceof DockerPersistentTargetChangedError) {
-          throw recoveryNotice([
-            streamCleanupError(error),
-            ...listed.filter(unregistered).map((row) => missingRegistryOwner(row, true)),
-          ]);
+          throw recoveryNotice([streamCleanupError(error), ...recheckObserved()]);
         }
         retainFailure(streamCleanupError(error));
       }
@@ -892,7 +894,7 @@ export async function retireLegacySharedSandboxes(
       } catch (error) {
         retainFailure(error);
         for (const unknown of listed.filter(unregistered)) {
-          retainFailure(missingRegistryOwner(unknown, matchesStreamStore(unknown)));
+          retainFailure(missingRegistryOwner(unknown, ownedStream(unknown)));
         }
         return;
       }

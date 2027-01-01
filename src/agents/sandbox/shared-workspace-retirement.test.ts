@@ -1281,6 +1281,8 @@ it.each([
     let failRefresh = false;
     let foreignChild = scenario === "foreign child";
     let changeDaemon = daemonChange;
+    let failAfterInventory = false;
+    let inventorySeen = false;
     listed = scenario !== "missing";
     const removed: string[] = [];
     const original = vi.mocked(execContainer).getMockImplementation()!;
@@ -1288,6 +1290,9 @@ it.each([
       options?.assertCurrent?.();
       const originalEngine = engine.globalArgs?.[1] === target.globalArgs[1];
       if (args[0] === "info") {
+        if (originalEngine && failAfterInventory && inventorySeen) {
+          return result("replacement-daemon");
+        }
         if (originalEngine && changeDaemon && removed.length) {
           changeDaemon = false;
           return result("replacement-daemon");
@@ -1298,6 +1303,7 @@ it.each([
         if (!originalEngine) {
           return result();
         }
+        inventorySeen = true;
         if (failRefresh && removed.length) {
           throw new Error("Docker inventory refresh unavailable");
         }
@@ -1393,6 +1399,30 @@ it.each([
       return failed.error.mock.calls.flat().join("\n");
     };
     if (foreignChild) {
+      failAfterInventory = true;
+      const changed = await failedNotice();
+      expect(removed).toEqual([]);
+      expect(changed).toMatch(/daemon changed/u);
+      expect
+        .soft(changed)
+        .toContain(`${childName} (${childId}) was found without a matching registry owner`);
+      expect
+        .soft(changed)
+        .toContain(
+          `foreign-stream (${"e".repeat(64)}) was found without a matching registry owner`,
+        );
+      failAfterInventory = false;
+      failRefresh = true;
+      const failure = await expectSandboxWorkspaceRecovery(
+        prepare(),
+        /Docker inventory refresh unavailable/u,
+      );
+      expect(removed).toEqual([childId]);
+      expect
+        .soft(administratorMessage(failure))
+        .toContain(
+          `foreign-stream (${"e".repeat(64)}) was found without a matching registry owner`,
+        );
       for (const unavailable of [false, true]) {
         childRunning = true;
         failRefresh = unavailable;
@@ -2201,8 +2231,11 @@ it.each(["labels", "daemon"] as const)("checks %s before continuing retirement",
   vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
     if (args[0] === "ps" && args.includes("label=openclaw.sessionKey=shared")) {
       changeOnNextInfo = daemonChanged;
+      const stream = daemonChanged
+        ? `${"c".repeat(64)}\tobserved-stream\tlegacy\t${"f".repeat(64)}\t${conflict}\n`
+        : "";
       return result(
-        `${conflict}\tconflicting-shared\t${daemonChanged ? hash : "other"}\n${id}\t${name}\t${hash}\n`,
+        `${conflict}\tconflicting-shared\t${daemonChanged ? hash : "other"}\n${id}\t${name}\t${hash}\n${stream}`,
       );
     }
     if (args[0] === "info" && changeOnNextInfo) {
@@ -2221,7 +2254,7 @@ it.each(["labels", "daemon"] as const)("checks %s before continuing retirement",
     }
     return original(engine, args, options);
   });
-  await expectSandboxWorkspaceRecovery(
+  const failure = await expectSandboxWorkspaceRecovery(
     prepare(),
     daemonChanged ? /conflicting-shared.*daemon changed/su : /conflicting-shared.*does not match/su,
   );
@@ -2229,6 +2262,11 @@ it.each(["labels", "daemon"] as const)("checks %s before continuing retirement",
     daemonChanged ? { running: true, restart: "always" } : { running: false, restart: "no" },
   );
   expect(await readRegistryEntry("conflicting-shared")).not.toBeNull();
+  if (daemonChanged) {
+    expect(administratorMessage(failure)).toContain(
+      `observed-stream (${"c".repeat(64)}) was found without a matching registry owner`,
+    );
+  }
 });
 
 it.each(["unregistered", "different configuration", "automatic removal"] as const)(
