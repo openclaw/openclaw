@@ -332,16 +332,15 @@ async function recoverRequesterCompletionCustody(params: {
   if (entry.archivedAt !== undefined) {
     return { recovered: [], settledWithoutNotice: 0 };
   }
-  const pending = [...getSubagentRunsForRequesterSession(sessionKey)].filter(
-    (child) =>
-      child.requesterAgentId === agentId &&
-      subagentRuns.isCompletionAuthorityRetired(child) &&
-      ((isYieldedSubagentRun(child) && owesRequesterCompletion(child)) ||
-        child.requesterSettleWake !== undefined ||
-        child.delivery?.status === "pending" ||
-        child.delivery?.status === "in_progress" ||
-        child.delivery?.status === "failed"),
-  );
+  const needsRecovery = (child: SubagentRunRecord) =>
+    child.requesterAgentId === agentId &&
+    subagentRuns.isCompletionAuthorityRetired(child) &&
+    ((isYieldedSubagentRun(child) && owesRequesterCompletion(child)) ||
+      child.requesterSettleWake !== undefined ||
+      child.delivery?.status === "pending" ||
+      child.delivery?.status === "in_progress" ||
+      child.delivery?.status === "failed");
+  const pending = [...getSubagentRunsForRequesterSession(sessionKey)].filter(needsRecovery);
   if (!pending.length) {
     return { recovered: [], settledWithoutNotice: 0 };
   }
@@ -481,10 +480,21 @@ async function recoverRequesterCompletionCustody(params: {
                 throw new Error("Restart completion has no current Gateway authority");
               }
               try {
-                assertCurrent();
-                requester.assertCurrent();
-                bindGatewayContextResolver(child, context.resolveGatewayContext);
-                subagentRuns.bindCompletionAuthority(child, custody);
+                assertRequesterCurrent();
+                // Draining cleanup can publish a new row while admission is pending.
+                // Bind both halves of the handoff to the same resident owner.
+                const current = getCurrentSubagentRunOwner(subagentRuns, child);
+                if (
+                  !current ||
+                  !needsRecovery(current) ||
+                  !isDeepStrictEqual(current.requesterOperatorSource, child.requesterOperatorSource)
+                ) {
+                  custody.release();
+                  return;
+                }
+                bindGatewayContextResolver(current, context.resolveGatewayContext);
+                subagentRuns.bindCompletionAuthority(current, custody);
+                recovered.push(copySubagentRunRuntimeOwner(current, { ...current }));
               } catch (error) {
                 custody.release();
                 throw error;
@@ -492,7 +502,6 @@ async function recoverRequesterCompletionCustody(params: {
             },
           ),
         );
-        recovered.push(copySubagentRunRuntimeOwner(child, { ...child }));
       } catch (error) {
         assertRequesterCurrent();
         const refusedRecovery = isDefiniteRecoveryRefusal(error);

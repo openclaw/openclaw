@@ -268,12 +268,12 @@ it.for([
     }),
 );
 
-it.for([true, false])(
-  "stops interrupted chat work before restart admission without stopping other sessions (clearQueued=%s)",
+it.for(["clear", "preserve", "clear-after-preserve"])(
+  "stops interrupted chat work before restart admission without stopping other sessions (%s)",
   { timeout: 240_000 },
-  async (clearQueued, { signal }) =>
+  async (scenario, { signal }) =>
     withOpenClawTestState(kernelGatewayTestStateOptions("restart-stop-admission"), async () => {
-      const scenario = clearQueued ? "clear" : "preserve";
+      const clearQueued = scenario === "clear";
       const stopped = {
         agentId: "main",
         sessionKey: `agent:main:dashboard:stop-pending-${scenario}`,
@@ -390,6 +390,20 @@ it.for([true, false])(
               expect(restartRequests.some((body) => body.includes(FOLLOW_UP))).toBe(false);
             }
             expect.soft(await pendingState()).toBe(clearQueued ? "cancelled" : "queued");
+            if (scenario === "clear-after-preserve") {
+              const abort = (clear: boolean) =>
+                fixture.client.request("sessions.abort", {
+                  key: stopped.sessionKey,
+                  agentId: stopped.agentId,
+                  clearQueued: clear,
+                });
+              expect(await abort(false)).toMatchObject({ status: "no-active-run" });
+              expect
+                .soft(await abort(true))
+                .toMatchObject({ status: "aborted", abortedRunId: null });
+              expect.soft(await pendingState()).toBe("cancelled");
+              expect(await abort(true)).toMatchObject({ status: "no-active-run" });
+            }
             release.resolve();
             await withinTest(completed.promise, signal);
             await vi.waitFor(
@@ -399,10 +413,10 @@ it.for([true, false])(
               { timeout: 30_000 },
             );
             const replayed = () => restartRequests.some((body) => body.includes(FOLLOW_UP));
-            if (!clearQueued) {
+            if (scenario === "preserve") {
               await vi.waitFor(() => expect(replayed()).toBe(true), { timeout: 30_000 });
             }
-            expect(replayed()).toBe(!clearQueued);
+            expect(replayed()).toBe(scenario === "preserve");
             const keys = handoff.mock.calls.map(([, options]) => options.sessionKey);
             expect(keys).toContain(unaffected.sessionKey);
             expect(keys).not.toContain(stopped.sessionKey);

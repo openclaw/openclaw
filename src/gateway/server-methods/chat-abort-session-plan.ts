@@ -110,10 +110,15 @@ export function prepareChatSessionAbort(
       acceptsRequest(identity),
   );
   const isCommandStop = isExplicitRunStopSource(params.stopSource);
+  const isLifecycleAbort = Boolean(params.cascadeDescendants);
+  const keepQueued = params.keepQueued === true;
+  const clearWaitingQueue =
+    params.stopSource !== "client-run" && isCommandStop && isLifecycleAbort && !keepQueued;
   const waitingTurns = captureWaitingRestartTurns(
     {
       sessionKeys: isCommandStop || selectedRunId !== undefined ? sessionKeys : [],
       runId: isCommandStop ? undefined : selectedRunId,
+      clearQueued: clearWaitingQueue,
       agentId: params.agentId,
       storePath: session?.readSource?.path ?? params.controllerTargets?.[0]?.physicalStorePath,
       sessionId: params.requiredSessionId ?? params.sessionId,
@@ -157,7 +162,6 @@ export function prepareChatSessionAbort(
     preserveSideRuns: params.preserveSideRuns,
     includeProtectedRuns: params.includeProtectedRuns,
   };
-  const keepQueued = params.keepQueued === true;
   const queuedSources = chatSources.filter(
     ({ entry }) => isRpcSourceQueued(entry) && !isPreparingAgentInput(entry.input),
   );
@@ -179,7 +183,6 @@ export function prepareChatSessionAbort(
   );
   const hasAuthorizedGatewayRuns =
     authorizedRuns.length > 0 || queuedPlan.authorizedRuns.length > 0;
-  const isLifecycleAbort = Boolean(params.cascadeDescendants);
   const hasWorkerRun = Boolean(
     (!hasAuthorizedGatewayRuns || isLifecycleAbort) && workerCancellation?.runIds.length,
   );
@@ -479,9 +482,7 @@ export function prepareChatSessionAbort(
         if (
           !hasUnauthorizedOwner &&
           waitingTurns.stop(
-            params.stopSource !== "client-run" && isCommandStop && isLifecycleAbort && !keepQueued
-              ? "clear"
-              : "preserve",
+            clearWaitingQueue ? "clear" : "preserve",
             params.stopSource === "client-run" && !isOtherRun(params.runId)
               ? selectedRunId
               : undefined,

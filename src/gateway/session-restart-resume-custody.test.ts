@@ -37,7 +37,10 @@ import { loadSessionTranscriptEvents } from "../config/sessions/session-transcri
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
-import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import {
+  getGatewayContextResolver,
+  getPluginRuntimeGatewayRequestScope,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { captureWaitingRestartTurns } from "../sessions/session-restart-waiting-turns.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -54,6 +57,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { gatewayWithRole } from "./operator-role.test-support.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
+import * as operatorRecovery from "./operator-run-recovery.js";
 import {
   createOperatorRecoveryFixture,
   pairedOperator,
@@ -158,6 +162,7 @@ it.each([
   { requester: "replaced before selection", ended: false, correction: false },
   { requester: "replaced before commit", ended: false, correction: false },
   { requester: "preserved with failed peer", ended: false, correction: false },
+  { requester: "joined clear after preserve", ended: false, correction: false },
   { requester: "historical", ended: false, correction: false },
   { requester: "current", ended: false, correction: false },
   { requester: "current", ended: true, correction: false },
@@ -240,8 +245,9 @@ it.each([
           requester === "replaced before selection" ||
           requester === "replaced before commit" ||
           replacedTerminal;
+        const lateClear = requester === "joined clear after preserve";
         const failedPeer =
-          requester === "preserved with failed peer"
+          lateClear || requester === "preserved with failed peer"
             ? { ...target, sessionKey: "agent:main:dashboard:peer", sessionId: "peer-session" }
             : undefined;
         if (failedPeer) {
@@ -253,6 +259,9 @@ it.each([
           replaceSessionEntrySync(failedPeer, peerEntry);
           replaceSessionEntrySync(failedPeer, {
             ...peerEntry,
+            ...(lateClear
+              ? { lifecycleRunId: "peer-interrupted", activeWriterRunId: "peer-interrupted" }
+              : {}),
             resumeAfterRestart: {
               sourceRunId: "peer-interrupted",
               operatorSource: requesterOperatorSource,
@@ -666,11 +675,39 @@ it.each([
                 expect((await readSessionQueuedInputPage(failedPeer)).rows).toMatchObject([
                   { input_id: "failed-input", state: "queued" },
                 ]);
+                const captureQueue = () =>
+                  captureWaitingRestartTurns(
+                    {
+                      agentId: failedPeer.agentId,
+                      sessionKeys: [failedPeer.sessionKey],
+                      sessionId: failedPeer.sessionId,
+                      clearQueued: true,
+                    },
+                    context.resolveGatewayContext,
+                  );
+                if (lateClear) {
+                  expect(peer.stop("preserve", "peer-interrupted")).toBe(true);
+                  await peer.settle();
+                  expect(await readSessionEntryReadOnlyInWorker(failedPeer)).toMatchObject({
+                    namedRestartStopRunId: "peer-interrupted",
+                  });
+                }
                 using write = vi
                   .spyOn(pendingStore, "preparePendingInputStore")
                   .mockRejectedValueOnce(new Error("Queue storage unavailable"));
-                expect(peer.stop("clear")).toBe(true);
-                await expect(peer.settle()).rejects.toThrow("Queue storage unavailable");
+                const attempts = lateClear ? [captureQueue(), captureQueue()] : [peer];
+                for (const attempt of attempts) {
+                  expect(attempt.stop("clear")).toBe(true);
+                }
+                for (const attempt of attempts) {
+                  await expect(attempt.settle()).rejects.toThrow("Queue storage unavailable");
+                }
+                if (lateClear) {
+                  expect(captureQueue().turns).toHaveLength(0);
+                  expect(
+                    (await readSessionEntryReadOnlyInWorker(failedPeer))?.namedRestartStopRunId,
+                  ).toBeUndefined();
+                }
                 expect(write).toHaveBeenCalledExactlyOnceWith(
                   expect.objectContaining({
                     sessionKey: failedPeer.sessionKey,
@@ -1261,9 +1298,28 @@ it("recovers a sibling child when another child's saved requester is refused", (
       const context = spawned.context;
       const restart = { context, signal: new AbortController().signal, log: { warn: vi.fn() } };
       const stores = await prepareRestartStores(restart, [target]);
+      context.resolveGatewayContext ??= () => context;
+      const restore = operatorRecovery.restoreGatewayQueuedOperatorRecovery;
+      using _ = vi
+        .spyOn(operatorRecovery, "restoreGatewayQueuedOperatorRecovery")
+        .mockImplementation(async (params) => {
+          const admitted = await restore(params);
+          // The draining Gateway can publish its cleanup while the requester is being restored.
+          subagentRuns.set(
+            current!.runId,
+            runGeneration.copySubagentRunRuntimeOwner(current!, {
+              ...current!,
+              cleanupHandled: false,
+            }),
+          );
+          return admitted;
+        });
       await prepareRestartCompletionCustody(restart, stores![0]!);
+      const resident = subagentRuns.get(current!.runId)!;
+      expect(resident).not.toBe(current);
+      expect(getGatewayContextResolver(resident)?.()).toBe(context);
       expect(subagentRuns.isCompletionAuthorityRetired(refused!)).toBe(true);
-      expect(subagentRuns.isCompletionAuthorityRetired(current!)).toBe(false);
+      expect(subagentRuns.isCompletionAuthorityRetired(resident)).toBe(false);
       expect(restart.log.warn).toHaveBeenCalledWith(
         expect.stringContaining("Restart completion recovery failed for refused-child"),
       );

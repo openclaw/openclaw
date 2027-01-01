@@ -359,6 +359,7 @@ class DeferredRestartInputs extends Map<string, () => Promise<void>> {
 type PendingRestartTurn = RestartStopSelection & {
   stop: AbortController;
   clearQueued: boolean;
+  takeQueue?: () => Promise<boolean> | undefined;
   retryStop?: () => Promise<void>;
   finish: (error?: unknown) => void;
 };
@@ -1324,15 +1325,50 @@ async function resumeRestartStore(
       sessionKey: string,
       turn: PendingRestartTurn | undefined,
       result: Awaited<ReturnType<typeof resumeEntry>>,
+      waitingForReplay = false,
     ) => {
       let cleared = false;
       if (turn?.revokeNamedStop && !turn.namedStopRunId) {
         await turn.revokeNamedStop();
       }
-      if (turn?.clearQueued && result && "queueSessionId" in result) {
-        cleared =
-          (await clearSavedInputs(sessionKey, result.queueSessionId)) ||
-          !queuedByKey.has(sessionKey);
+      if (turn && result && "queueSessionId" in result) {
+        const sessionId = result.queueSessionId;
+        const queued = queuedByKey.get(sessionKey);
+        if (turn.clearQueued) {
+          cleared = (await clearSavedInputs(sessionKey, sessionId)) || !queued;
+        } else if (
+          waitingForReplay &&
+          turn.stop.signal.aborted &&
+          queued &&
+          matchesSessionTranscriptRef(queued, sessionKey, sessionId)
+        ) {
+          // Stop may finish before replay gets a slot. Only a session clear can still
+          // claim this saved queue. It must not report the interrupted run a second time.
+          let clearing: Promise<boolean> | undefined;
+          const clear = async () => {
+            if (turn.namedStopRunId) {
+              await turn.revokeNamedStop?.();
+            }
+            return clearSavedInputs(sessionKey, sessionId);
+          };
+          const unregister = registerWaitingRestartTurn(
+            {
+              sessionKey,
+              sessionId,
+              agentId: parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId,
+              storePath: target.storePath,
+              queueOnly: true,
+              stop: async () => {
+                await (clearing ??= clear().finally(unregister));
+              },
+            },
+            context.resolveGatewayContext,
+          );
+          turn.takeQueue = () => {
+            unregister();
+            return clearing;
+          };
+        }
       }
       turn?.finish();
       return cleared;
@@ -1552,12 +1588,20 @@ async function resumeRestartStore(
               retryWhenAccessReturns(planned, selection, result.accessUnavailable);
               return;
             }
-            if (await settleWaitingTurn(sessionKey, pendingTurn, result)) {
+            if (await settleWaitingTurn(sessionKey, pendingTurn, result, !admitted)) {
               return;
             }
             const queued = queuedByKey.get(sessionKey);
             if (queued || pendingTurn?.stop.signal.aborted) {
-              admitted ??= await admit(signal);
+              let clearing: Promise<boolean> | undefined;
+              try {
+                admitted ??= await admit(signal);
+              } finally {
+                clearing = pendingTurn?.takeQueue?.();
+              }
+              if (clearing && (await clearing)) {
+                return;
+              }
               if (queued) {
                 await replayQueuedInputs(queued, admitted.custody, isHuman);
               }

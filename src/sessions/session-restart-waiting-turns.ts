@@ -14,6 +14,7 @@ export type WaitingRestartTurn = Readonly<{
   sessionKey: string;
   sessionId: string;
   runId?: string;
+  queueOnly?: boolean;
   stop: (policy: RestartStopPolicy, namedRunId?: string) => Promise<void>;
 }>;
 
@@ -40,12 +41,14 @@ export function captureWaitingRestartTurns(
     storePath?: string;
     sessionId?: string;
     runId?: string;
+    clearQueued?: boolean;
   },
   resolveGatewayContext: GatewayContextResolver | undefined,
 ) {
   const matchesGateway = captureGatewayScopeMatcher(resolveGatewayContext);
   const turns = [...waitingTurns].filter(
     (turn) =>
+      (!turn.queueOnly || target.clearQueued === true) &&
       matchesGateway(turn) &&
       target.sessionKeys.includes(turn.sessionKey) &&
       matchesRestartTurnFilter(turn, target) &&
