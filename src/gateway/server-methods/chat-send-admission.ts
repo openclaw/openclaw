@@ -523,7 +523,7 @@ export async function admitChatSend(
             sessionId: admittedSessionId,
             sessionKeys: [sessionKey],
           }) === undefined &&
-          !isRestoredInputPaused(clientRunId, latestEntry?.queuePausedAt) &&
+          !isRestoredInputPaused(clientRunId, latestEntry) &&
           !isChatSendSessionAwaitingResult(session, latestEntry);
         if (p.requireIdle && !idleForInput) {
           throw new Error(CHAT_SESSION_BUSY);
