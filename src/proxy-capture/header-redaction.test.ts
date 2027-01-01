@@ -45,22 +45,26 @@ describe("redactedCaptureHeaders", () => {
     const { headers, contentType, redactHeaderValues } = prepareCaptureRequestHeaders({
       "cf-aig-authorization": "Bearer synthetic-cloudflare-token",
       "Ocp-Apim-Subscription-Key": "synthetic-subscription-key",
+      "X-Proxy-Auth": "Key generic-credential",
+      "X-Token-Budget": "soft 1",
       "content-type": "application/json",
       "x-request-id": "synthetic-request-id",
     });
     expect(headers).toEqual({
       "cf-aig-authorization": "[REDACTED]",
       "Ocp-Apim-Subscription-Key": "[REDACTED]",
+      "X-Proxy-Auth": "***",
+      "X-Token-Budget": "[REDACTED]",
       "content-type": "application/json",
       "x-request-id": "synthetic-request-id",
     });
     expect(contentType).toBe("application/json");
     expect(
       redactCaptureText(
-        "echo Bearer synthetic-cloudflare-token synthetic-subscription-key",
+        'echo Bearer synthetic-cloudflare-token synthetic-subscription-key generic-credential {"used":1}',
         redactHeaderValues,
       ),
-    ).toBe("echo *** ***");
+    ).toBe('echo *** *** *** {"used":1}');
   });
 
   it("redacts caller-declared sensitive header names regardless of case", () => {
