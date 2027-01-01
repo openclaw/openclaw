@@ -10,6 +10,11 @@ it("only admits skills synchronously when they remain outside the loaded URL spa
   ];
   const separate = [
     "(https://example.org)",
+    "'https://example.org'",
+    "'http://example.org:8080'",
+    "'https://[::1]'",
+    "https://example.org,",
+    "https://example.org’",
     "(https://example.org/a(b))",
     "[https://example.org/a]",
     "{https://example.org/a}",
@@ -30,6 +35,10 @@ it("only admits skills synchronously when they remain outside the loaded URL spa
   separate.push("[docs](guide-$cla) https://example.org");
   const literal = [
     "https://example.org/a(b)$cla",
+    "'https://example.org/path'$cla",
+    "https://example.org/?q='$cla'",
+    "https://example.org/#'$cla'",
+    "[docs](https://example.org'$cla)",
     "https://example.org/a[b]$cla",
     "https://example.org/a{b}$cla",
     "https://example.org/a[b)]$cla",

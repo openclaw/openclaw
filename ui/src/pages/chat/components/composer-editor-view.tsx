@@ -578,13 +578,15 @@ export function mountComposerEditor(
         }
         replay(step);
       }
-      view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: input.value },
-        selection: snapshotSelection(initialSelection),
-        userEvent: "input.paste",
-        effects: options.sync?.(view, view.state.doc.toString()),
-      });
       const future = initialHistory.redo ?? [];
+      if (steps.length || !future.length || initialHistory.value !== input.value) {
+        view.dispatch({
+          changes: { from: 0, to: view.state.doc.length, insert: input.value },
+          selection: snapshotSelection(initialSelection),
+          userEvent: "input.paste",
+          effects: options.sync?.(view, view.state.doc.toString()),
+        });
+      }
       let current = input.value;
       for (const { before, after } of future) {
         replay(after, before.value === current ? before : undefined);

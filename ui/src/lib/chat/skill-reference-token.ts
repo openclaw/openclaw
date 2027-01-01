@@ -18,6 +18,11 @@ function bareAddressEnd(value: string, bodyStart: number) {
   if (github !== undefined) {
     return slashes + github;
   }
+  const authority = /(?:\[[\da-f:.]+\]|(?:[^\p{P}\s<>｜]|[._-])+)(?::\d+)?/iuy;
+  authority.lastIndex = bodyStart;
+  if (authority.test(value) && !/[/?#]/u.test(value[authority.lastIndex] ?? "")) {
+    return authority.lastIndex;
+  }
   let open = "";
   let close = "";
   let depth = 0;

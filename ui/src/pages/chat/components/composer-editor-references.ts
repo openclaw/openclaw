@@ -33,7 +33,10 @@ function pastedLinkHistory(
 ) {
   const origin = paste.applied[0];
   if (!origin) {
-    return undefined;
+    const restored = paste.redo.at(-1)?.before;
+    return links?.ranges.size && restored?.value === value
+      ? { ...restored, redo: paste.redo.toReversed() }
+      : undefined;
   }
   const pastedLink = paste.applied.some(({ inputType, before, after }) => {
     if (inputType !== "insertFromPaste") {
