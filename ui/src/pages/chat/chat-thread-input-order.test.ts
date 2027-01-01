@@ -571,6 +571,47 @@ describe("transcript input order", () => {
     expect(messageReads).toBe(0);
   });
 
+  it.each(["steer", "followup"] as const)(
+    "keeps session-row progress ahead of a %s command without a local run ID",
+    (queueMode) => {
+      const live = createInput({
+        runId: null,
+        runWorking: true,
+        runActive: true,
+        soleActiveRunId: "live-run",
+        messages: [
+          nativeMessage("user", "Question", 10, {
+            id: "question",
+            seq: 1,
+            idempotencyKey: "live-run:user",
+          }),
+        ],
+        streamStartedAt: 15,
+      });
+      const indicator = buildChatItems(live).find((item) => item.kind === "reading-indicator");
+      expect(indicator).toBeDefined();
+      for (const sendState of ["submitting", "sending"] as const) {
+        const command = { ...queuedInput("/restart", 20, sendState), queueMode };
+        const items = buildChatItems({ ...live, queue: [command] });
+        expect(items.map((item) => item.kind)).toEqual(["group", "reading-indicator", "group"]);
+        expect(items[1]).toEqual(indicator);
+      }
+      const acknowledged = buildChatItems({
+        ...live,
+        messages: [
+          ...live.messages,
+          nativeMessage("user", "/restart", 20, { idempotencyKey: "cmd-run:user" }),
+        ],
+      });
+      expect(acknowledged.map((item) => item.kind)).toEqual([
+        "group",
+        "reading-indicator",
+        "group",
+      ]);
+      expect(acknowledged[1]).toEqual(indicator);
+    },
+  );
+
   it.each([
     { text: "/status", sendState: "submitting", restored: false },
     { text: "/restart", sendState: "waiting-reconnect", restored: true },

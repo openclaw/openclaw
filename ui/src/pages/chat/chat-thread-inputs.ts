@@ -8,7 +8,7 @@ import {
   type PendingInputDisplayOptions,
 } from "./chat-pending-input-display.ts";
 import { buildPendingInputItems } from "./chat-pending-input-presentation.ts";
-import { isQueuedSendInlineState, shouldRenderQueuedSendInThread } from "./chat-progress.ts";
+import { canAnchorQueuedSend, shouldRenderQueuedSendInThread } from "./chat-progress.ts";
 import {
   buildMessageItems,
   insertChatItemsByTimestamp,
@@ -110,7 +110,7 @@ export function placeChatInputs(
       ? buildMessageItems([message])[0]!.key
       : `pending-send:${queued.id}`;
     hideSearchMiss(message, key);
-    if (!activeInputKey && !isQueuedSendInlineState(queued)) {
+    if (!activeInputKey && canAnchorQueuedSend(queued)) {
       activeInputKey = key;
     }
     const nextAccepted = orderedQueue

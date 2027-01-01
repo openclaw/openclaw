@@ -115,6 +115,7 @@ it("focuses the atomic editor during a mobile tap and consumes a retargeted tool
     mentions: [{ profileId: "alex-one", start: 0, end: 5 }],
   });
   document.body.append(container);
+  await vi.dynamicImportSettled();
   await expect
     .poll(() => container.querySelector<HTMLElement>('[data-composer-editor="true"]'))
     .not.toBeNull();
@@ -148,6 +149,7 @@ it("rests a retained empty editor in the same one-line capsule as the textarea",
   });
   document.body.append(container);
   container.style.cssText = "position:fixed;bottom:0;left:16px;width:358px";
+  await vi.dynamicImportSettled();
   await expect.poll(() => container.querySelector(".cm-editor")).not.toBeNull();
   renderComposerInto(container, { ...props, draft: "", mentions: [] });
   await expect

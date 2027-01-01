@@ -45,6 +45,13 @@ describe("unread steers", () => {
       "run",
     );
     expect(later?.steering).toBeUndefined();
+    const [accepted] = collectUnreadSteers(
+      new Map([["later", sending("later", { followUp: true })]]),
+      [input("later")],
+      "run",
+    );
+    expect(accepted).toMatchObject({ runId: "later", queued: true });
+    expect(accepted?.steering).toBeUndefined();
     expect(steer?.steering).toBe(true);
     expect([later, steer].every((item) => item?.unconfirmed)).toBe(true);
     const shown = (unconfirmed?: true) => ({

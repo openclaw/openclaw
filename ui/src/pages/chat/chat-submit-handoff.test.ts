@@ -442,13 +442,11 @@ describe("chat submission handoff", () => {
       requestHandlers: { "chat.send": { status: "started" } },
     });
     await handleSendChat(host, "After the turn", { followUpMode: "queue" });
-    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
     await handleSendChat(host, "Read this now");
-    expect(findChatSendPayload(host)).toMatchObject({
-      message: "Read this now",
-      queueMode: "steer",
-    });
-    expect(host.chatQueue.map((item) => item.text)).toContain("After the turn");
+    expect(requestCalls(host.request, "chat.send").map((call) => call[1])).toMatchObject([
+      { message: "After the turn", queueMode: "followup" },
+      { message: "Read this now", queueMode: "steer" },
+    ]);
   });
 
   it.each(["server", "reconnect", "startup"] as const)(
@@ -496,13 +494,9 @@ describe("chat submission handoff", () => {
     },
   );
 
-  it.each([
-    { policy: "default", submitting: true },
-    { policy: "steer", submitting: true },
-    { policy: "queue", submitting: false },
-  ] as const)(
+  it.each([{ policy: "default" }, { policy: "steer" }, { policy: "queue" }] as const)(
     "preserves $policy input handoff but only Steer can pass an older offline message",
-    async ({ policy, submitting }) => {
+    async ({ policy }) => {
       const host = makeChatHost({
         chatMessage: "follow up on the active run",
         connected: false,
@@ -526,7 +520,9 @@ describe("chat submission handoff", () => {
       let handoffState: ChatQueueItem["sendState"];
       const accepted = await submitAcrossBrowserInput(host, (queued) => {
         expect(queued).toMatchObject({ sendState: "waiting-idle", sendAttempts: 0 });
-        expect(queued.queueMode).toBe(policy === "steer" ? "steer" : undefined);
+        expect(queued.queueMode).toBe(
+          { default: undefined, steer: "steer", queue: "followup" }[policy],
+        );
         handoffState = host.chatQueue.find((item) => item.id === queued.id)?.sendState;
         expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
       });
@@ -545,7 +541,7 @@ describe("chat submission handoff", () => {
         queueMode: "steer",
       });
       expect(host.chatQueue).toMatchObject([{ id: predecessor.id, sendAttempts: 0 }]);
-      expect(handoffState).toBe(submitting ? "submitting" : "waiting-idle");
+      expect(handoffState).toBe("submitting");
       expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
     },
   );
@@ -876,6 +872,32 @@ describe("chat submission handoff", () => {
     await interruptSending;
   });
 
+  it.each(["steer", "followup"] as const)(
+    "keeps the session-row reply after a %s /restart starts",
+    async (mode) => {
+      const host = makeChatHost({
+        sessionKey: "main",
+        currentSessionId: "physical-session",
+        chatRunId: null,
+        chatFollowUpMode: "followup",
+        sessionsResult: {
+          ...sessionsResult(
+            [row("main", { hasActiveRun: true, status: "running", activeRunIds: ["live-run"] })],
+            0,
+          ),
+          path: "",
+        },
+        requestHandlers: {
+          "chat.send": () => ({ status: "started", runId: "command-run" }),
+        },
+      });
+      await handleSendChat(host, "/restart", mode === "steer" ? { followUpMode: "steer" } : {});
+      expect(findChatSendPayload(host)).toMatchObject({ message: "/restart", queueMode: mode });
+      expect(host.chatRunId).toBeNull();
+      expect(splitUnreadSteers(host.chatMessages, { runId: "live-run" }).unread.size).toBe(0);
+    },
+  );
+
   it("keeps session-row active run ownership and clears steering metadata on retry for explicit Steer /restart", async () => {
     let attempts = 0;
     const retryDispatched = createDeferred();
@@ -907,8 +929,16 @@ describe("chat submission handoff", () => {
     expect(failed.sendState).toBe("failed");
     expect(failed.waitingForInjection).toBeUndefined();
 
-    // Record every persisted outbox transition during retry so we verify resetRetryState's
-    // saved state before sendPreparedChatQueueItem overwrites it.
+    const restored = { ...failed, waitingForInjection: true as const };
+    expect(
+      updateStoredChatComposerQueueItems(
+        host,
+        host.sessionKey,
+        [{ expected: failed, next: restored }],
+        failed.agentId,
+      ),
+    ).toBe("committed");
+    expect(listStoredChatOutboxes(host)[0]?.queue[0]?.waitingForInjection).toBe(true);
     const transitions: Array<{
       sendState: string | undefined;
       waitingForInjection: boolean | undefined;
@@ -935,11 +965,7 @@ describe("chat submission handoff", () => {
     expect(host.chatMessages).toEqual([]);
     retryAck.resolve({ runId: retried.sendRunId, status: "started" });
     await retrying;
-    // Pane knew the live run only from the session row (chatRunId === null); explicit Steer
-    // /restart must NOT adopt its own runId as the foreground run.
     expect(host.chatRunId).toBeNull();
-    // After chat.send ACKs "started" (before queued history arrives), the retired local
-    // user message must not carry pending-send or steering metadata.
     const ackedMessage = expectDefined(
       host.chatMessages[0] as { ["__openclaw"]?: Record<string, unknown> } | undefined,
       "acked local /restart message",

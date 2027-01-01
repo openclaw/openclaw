@@ -1267,6 +1267,45 @@ describe("mcp loopback server", () => {
     });
   });
 
+  it("allows discovery while a candidate native session cannot execute tools", async () => {
+    getRuntimeConfigMock.mockReturnValue({ session: { mainKey: "main" } });
+    const execute = vi.fn(async () => ({ content: [{ type: "text", text: "delivered" }] }));
+    resolveGatewayScopedToolsMock.mockResolvedValue({
+      agentId: "main",
+      tools: [makeMessageTool({ execute })],
+    });
+    await startLoopbackServerForTest();
+    const grant = await createCliGrant("run-native-setup");
+    let ready = false;
+    expect(
+      activateMcpLoopbackClientGrantCapture({
+        ...grant.captureParams,
+        toolCallsAllowed: () => ready,
+      }),
+    ).toBeTruthy();
+    expectMcpToolNames(await readOkMcpPayload(await sendLoopbackToolsList(grant.scope)), [
+      "message",
+    ]);
+    const blocked = await sendLoopbackToolCall({ ...grant.scope, name: "message" });
+    expect(await blocked.json()).toMatchObject({
+      error: { code: -32000, message: "Native session setup is still in progress." },
+    });
+    expect(execute).not.toHaveBeenCalled();
+    ready = true;
+    expectMcpResultText(
+      await readOkMcpPayload(await sendLoopbackToolCall({ ...grant.scope, name: "message" })),
+      "delivered",
+    );
+    expect(execute).toHaveBeenCalledOnce();
+    ready = false;
+    expect(activateMcpLoopbackClientGrantCapture(grant.captureParams)).toBeTruthy();
+    expectMcpResultText(
+      await readOkMcpPayload(await sendLoopbackToolCall({ ...grant.scope, name: "message" })),
+      "delivered",
+    );
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
   it("allows native discovery but denies calls until the current turn observes its tools", async () => {
     getRuntimeConfigMock.mockReturnValue({ session: { mainKey: "main" } });
     const execute = vi.fn(async (nativeTools: readonly string[] | null | undefined) => ({

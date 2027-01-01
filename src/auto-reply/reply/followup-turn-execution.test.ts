@@ -2,6 +2,7 @@ import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { observeCandidateGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
 import { buildEmbeddedAttemptToolRunContext } from "../../agents/embedded-agent-runner/run/attempt-tool-run-context.js";
+import { deliverAgentHarnessQuestionPrompt } from "../../agents/harness/user-input-bridge.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../../infra/system-events.js";
@@ -388,7 +389,7 @@ describe("executeFollowupTurn", () => {
   });
 
   it.each(["optional", "required", "result-required"] as const)(
-    "uses queued %s requiredness for previews but preserves media",
+    "uses queued %s requiredness for previews but preserves media and tool questions",
     async (expectation) => {
       const turn = createTurn();
       turn.queued.run.terminalReplyExpectation = expectation;
@@ -399,6 +400,16 @@ describe("executeFollowupTurn", () => {
       mockExecution(async (params) => {
         await params.opts?.onItemEvent?.({ kind: "tool", name: "read", status: "running" });
         await params.opts?.onToolResult?.(media);
+        await deliverAgentHarnessQuestionPrompt(
+          {
+            onBlockReply: params.opts?.onBlockReply,
+            onToolResult: async (payload) => {
+              await params.opts?.onToolResult?.(payload);
+            },
+          },
+          "ask_1",
+          [{ id: "day", header: "Day", question: "Which day?" }],
+        );
       });
       const result = await executeTestTurn({
         turn,
@@ -411,7 +422,10 @@ describe("executeFollowupTurn", () => {
       });
       await result.progress.drain();
       expect(onItemEvent).toHaveBeenCalledTimes(expectation !== "optional" ? 1 : 0);
-      expect(onDurableToolResult).toHaveBeenCalledExactlyOnceWith(media);
+      expect(onDurableToolResult.mock.calls).toEqual([
+        [media],
+        [expect.objectContaining({ channelData: { askUser: { questionId: "ask_1" } } })],
+      ]);
     },
   );
 

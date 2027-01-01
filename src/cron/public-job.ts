@@ -3,11 +3,13 @@ import type { CronJob, CronStoredJob } from "./types.js";
 
 export function toPublicCronJob(job: CronStoredJob): CronJob {
   const {
+    failureDeliveryIntent: _failureDeliveryIntent,
     openClawIdSuspension: _openClawIdSuspension,
     pluginCommand: _pluginCommand,
     inferenceBinding: _inferenceBinding,
     systemEventAccount: _systemEventAccount,
     ownerTransferPending: _ownerTransferPending,
+    useTransferredOwnerAccount: _useTransferredOwnerAccount,
     scopeLimit: _scopeLimit,
     accessSource: _accessSource,
     guestLimit: _guestLimit,

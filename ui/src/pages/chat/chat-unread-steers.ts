@@ -48,6 +48,9 @@ export function localQueueRows(
   ];
 }
 
+const isFollowUpMessage = (message: unknown) =>
+  asNullableRecord(asNullableRecord(message)?.["__openclaw"])?.followUp === true;
+
 export function collectUnreadSteers(
   unread: ReadonlyMap<string, unknown>,
   inputs: readonly PendingInput[],
@@ -62,15 +65,18 @@ export function collectUnreadSteers(
       isRealUserInput(input.message),
   );
   const opener = activeRunId ?? waiting.find((input) => !input.steerNow)?.runId;
-  const steers: UnreadSteer[] = waiting.filter(
-    (input) => input.runId !== opener || unread.has(input.runId ?? ""),
-  );
+  const steers: UnreadSteer[] = waiting
+    .filter((input) => input.runId !== opener || unread.has(input.runId ?? ""))
+    .map((input) =>
+      isFollowUpMessage(unread.get(input.runId ?? ""))
+        ? Object.assign({}, input, { queued: true as const })
+        : input,
+    );
   const accepted = new Set(inputs.map((input) => input.runId));
   let latestAcceptedAt = Math.max(0, ...inputs.map((input) => input.acceptedAt));
   for (const [runId, message] of unread) {
     if (!accepted.has(runId)) {
       const record = asNullableRecord(message);
-      const followUp = asNullableRecord(record?.["__openclaw"])?.followUp === true;
       if (typeof record?.timestamp === "number") {
         latestAcceptedAt = Math.max(latestAcceptedAt, record.timestamp);
       }
@@ -81,7 +87,7 @@ export function collectUnreadSteers(
         state: "queued",
         unconfirmed: true,
         message,
-        ...(followUp ? { queued: true as const } : {}),
+        ...(isFollowUpMessage(message) ? { queued: true as const } : {}),
       });
     }
   }

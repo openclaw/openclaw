@@ -22,6 +22,7 @@ import {
   composeSessionSourceAssertion,
   createDynamicSessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import { isTemporaryStorageFailure } from "../config/sessions/storage-wait.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { cancelSelfSnooze, isOriginalVisibleUserInput } from "./session-self-snooze.js";
@@ -582,7 +583,10 @@ export function createUserTurnTranscriptRecorder(
       }
       return result;
     } catch (error) {
-      if ((committedInput || pendingInput) && selfPersistencePromise === persistencePromise) {
+      if (
+        (committedInput || pendingInput || isTemporaryStorageFailure(error)) &&
+        selfPersistencePromise === persistencePromise
+      ) {
         selfPersistencePromise = undefined;
       }
       handlePersistenceError(error);
@@ -746,7 +750,8 @@ export function createUserTurnTranscriptRecorder(
         const { appended, committed } = persistence;
         admissionWrite = runInDetachedAsyncContext(() =>
           resolveRuntimeAdmission(persistedMessage, appended, committed),
-        ).catch(handlePersistenceError);
+        );
+        void admissionWrite.catch(handlePersistenceError);
       }
       if (persistedMessage && persistedResult) {
         persistedResult = {

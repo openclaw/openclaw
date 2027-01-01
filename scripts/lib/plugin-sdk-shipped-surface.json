@@ -1,5 +1,5 @@
 {
-  "commit": "f21b3e01ff2dac6ced8f08fdf6cff23bbc95c108",
+  "commit": "2272609b4932dfc1bf4c15f21f461d0b8bd059e0",
   "entrypoints": {
     "account-core": [
       "DEFAULT_ACCOUNT_ID",
@@ -876,6 +876,8 @@
       "ChannelAgentTool",
       "ChannelApprovalAdapter",
       "ChannelApprovalCapability",
+      "ChannelBotSettingChange",
+      "ChannelBotSettingsAdapter",
       "ChannelCapabilities",
       "ChannelCommandConversationContext",
       "ChannelDirectoryAdapter",
@@ -4244,6 +4246,6 @@
       "isCompleteHtmlDocument"
     ]
   },
-  "release": "v2026.12.23",
+  "release": "v2026.12.26",
   "schema": "openclaw.plugin-sdk-shipped-surface/v1"
 }

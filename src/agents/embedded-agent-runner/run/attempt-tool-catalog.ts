@@ -69,7 +69,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
   preparedToolBase: PreparedToolBase;
   bundleTools: Pick<
     PreparedBundleTools,
-    "clientTools" | "uncompactedEffectiveTools" | "absentMobileUiRoute"
+    "clientTools" | "uncompactedEffectiveTools" | "absentMobileUiRoute" | "absentPluginNodeOffers"
   >;
   abortSignal: AbortSignal;
   executeCodeModeTool: ToolSearchCatalogToolExecutor;
@@ -405,12 +405,17 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       const sources = toolsIntentionallyDisabled
         ? explicitToolAllowlistSources.filter((source) => source.enforceWhenToolsDisabled === true)
         : explicitToolAllowlistSources;
-      const onlyMobileUiRouteMissing =
+      const canExecute = attempt.toolExecutionAllow
+        ? createToolExecutionMatcher(attempt.toolExecutionAllow)
+        : () => true;
+      const onlyNodeRouteMissing =
         !toolsIntentionallyDisabled &&
-        input.bundleTools.absentMobileUiRoute?.otherwiseCallable &&
-        (!attempt.toolExecutionAllow ||
-          createToolExecutionMatcher(attempt.toolExecutionAllow)(MOBILE_UI_TOOL_NAME));
-      if (sources.length === 0 || hasCallableTools || onlyMobileUiRouteMissing) {
+        ((input.bundleTools.absentMobileUiRoute?.otherwiseCallable &&
+          canExecute(MOBILE_UI_TOOL_NAME)) ||
+          [...(input.bundleTools.absentPluginNodeOffers ?? [])].some(
+            ([name, otherwiseCallable]) => otherwiseCallable && canExecute(name),
+          ));
+      if (sources.length === 0 || hasCallableTools || onlyNodeRouteMissing) {
         return null;
       }
       const requested = sources

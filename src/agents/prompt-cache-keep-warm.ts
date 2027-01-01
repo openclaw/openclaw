@@ -10,6 +10,7 @@ import type { CompactionSettings } from "../../packages/agent-core/src/harness/c
 import { compactionSummaryMaxTokens } from "../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import { filterHeartbeatTranscriptArtifacts } from "../auto-reply/heartbeat-filter.js";
+import { savesMemoryNotes } from "../auto-reply/reply/memory-flush-plan.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveCurrentSessionPrimaryConversation } from "../config/sessions/conversation-registry.js";
@@ -98,7 +99,11 @@ import {
   resolveCompactionTrigger,
   resolveEarlySummaryLead,
 } from "./prompt-cache-idle-compaction.js";
-import { persistIdleSummary, restoreHeldIdleSummary } from "./prompt-cache-idle-summary-store.js";
+import {
+  persistIdleSummary,
+  readOwedNotesSource,
+  restoreHeldIdleSummary,
+} from "./prompt-cache-idle-summary-store.js";
 import {
   cancelSummaries,
   clearPromptCacheKeepWarmState,
@@ -114,6 +119,7 @@ import {
   type BackgroundSummary,
   type ServedAccount,
   type ServedRoute,
+  type SummaryCut,
 } from "./prompt-cache-keep-warm-candidates.js";
 import type { CompactionResult } from "./runtime/index.js";
 import type { SessionForkRequester } from "./session-fork-requester.js";
@@ -139,6 +145,7 @@ import {
 import { prepareAgentCompactionWork } from "./sessions/compaction/preparation.js";
 import { createCompactionRequestBudget } from "./sessions/compaction/request-budget.js";
 import { estimateVariableRequestTokens } from "./sessions/context-token-pressure.js";
+import { findUnseenImageMessages } from "./sessions/image-omission.js";
 import { generateSessionEntryId } from "./sessions/session-manager-id.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { resolveAgentTimeoutMs } from "./timeout.js";
@@ -319,6 +326,7 @@ async function readPlan(
   /** Window of the reply that just settled, when planning the summary ahead of the trigger. */
   settledWindow?: number,
   previous?: ServedRoute,
+  betweenTools = false,
 ): Promise<Plan | string> {
   if (entry.archivedAt !== undefined || entry.pendingFinalDelivery) {
     return "archived or delivering";
@@ -357,7 +365,7 @@ async function readPlan(
   const idleEnabled =
     !isIdleSummaryDisabled(cfg) &&
     (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine")) &&
-    (ahead || !(entry.chatType === "direct" && getMemoryProviderRuntime()));
+    (ahead || readOwedNotesSource(entry) === undefined);
   const lastMessageIndex = branch.findLastIndex((item) => item.type === "message");
   const last = branch[lastMessageIndex];
   if (held) {
@@ -381,7 +389,7 @@ async function readPlan(
       return "idle summary held";
     }
   }
-  const settled = readSettledReply(branch, entry.status === "done");
+  const settled = readSettledReply(branch, entry.status === "done", betweenTools);
   if (
     !last ||
     !settled ||
@@ -405,15 +413,17 @@ async function readPlan(
   if (model?.provider !== route.provider || model.model !== route.model) {
     return "route changed";
   }
-  const fastMode = resolveFastModeState({
-    cfg,
-    provider: route.provider,
-    model: route.model,
-    agentId: candidate.agentId,
-    sessionEntry: entry,
-    sessionModel: resolveSessionSpeedModelRef(cfg, entry, candidate.agentId),
-  });
-  if (fastMode.requestMode === "auto") {
+  const requestMode = previous
+    ? previous.fastMode
+    : resolveFastModeState({
+        cfg,
+        provider: route.provider,
+        model: route.model,
+        agentId: candidate.agentId,
+        sessionEntry: entry,
+        sessionModel: resolveSessionSpeedModelRef(cfg, entry, candidate.agentId),
+      }).requestMode;
+  if (requestMode === "auto") {
     return "fast mode auto";
   }
   const { resolveModelAsync } = await import("./embedded-agent-runner/model.js");
@@ -454,9 +464,8 @@ async function readPlan(
   });
   const { retention, promptCacheTtl } = resolvePromptCacheInputs(extraParams);
   const refusal = resolvePromptCachePrewarmRefusal(resolved.model, {
-    ...extraParams,
+    ...(ahead ? {} : { ...extraParams, fastMode: requestMode }),
     cacheRetention: retention,
-    fastMode: fastMode.requestMode,
   });
   if (refusal) {
     return refusal;
@@ -712,6 +721,7 @@ async function readHandoffOrigin(
 function readSettledReply(
   branch: ReturnType<SessionManager["getBranch"]>,
   runDone: boolean,
+  betweenTools: boolean,
 ): { reply: AssistantHistoryMessage; index: number; handoff: boolean } | undefined {
   const batch = readTrailingToolBatch(branch);
   if (!batch) {
@@ -734,8 +744,10 @@ function readSettledReply(
             details: readToolResultPayload(result),
           }))),
   );
-  return reply.stopReason === "toolUse" && yielded && batch.outstanding.length === 0
-    ? { reply, index, handoff: true }
+  return reply.stopReason === "toolUse" &&
+    (yielded || betweenTools) &&
+    batch.outstanding.length === 0
+    ? { reply, index, handoff: yielded }
     : undefined;
 }
 
@@ -862,6 +874,7 @@ async function readSummarySource(
   compaction: NonNullable<Series["compaction"]>,
   series: Pick<Series, "nextView" | "windowCovers">,
   signal: AbortSignal,
+  nearHistoryGuard = false,
 ) {
   const manager = await SessionManager.openModelContextAsync(source, {
     through: source,
@@ -871,7 +884,7 @@ async function readSummarySource(
   const limits = resolveEmbeddedSessionContextLimits({
     contextTokenBudget: compaction.contextWindow,
   });
-  if (manager.getHistoryGuardPressure(limits).shouldCompact) {
+  if (!nearHistoryGuard && manager.getHistoryGuardPressure(limits).shouldCompact) {
     const error = "history guard requires compaction";
     return { manager, refusal: { ok: false as const, error, cancelled: true } };
   }
@@ -885,7 +898,7 @@ async function readSummarySource(
     const refusal = { ok: false as const, error, cancelled: true, refusedOnSource: true as const };
     return { manager, refusal };
   }
-  return { manager, view };
+  return { manager, view, limits };
 }
 
 async function summarizeIdleSession(params: {
@@ -895,6 +908,7 @@ async function summarizeIdleSession(params: {
   target: SessionTranscriptTargetBinding;
   model: { provider: string; model: string; authProfileId?: string };
   onlyAccount?: ServedAccount;
+  fastMode?: ServedRoute["fastMode"];
   requester: SessionForkRequester;
   workspaceDir: string;
   compaction: NonNullable<Series["compaction"]>;
@@ -902,17 +916,20 @@ async function summarizeIdleSession(params: {
   series: Pick<Series, "promptTokens" | "ttlMs" | "nextView" | "windowCovers">;
   signal: AbortSignal;
   owner?: string;
+  nearHistoryGuard?: boolean;
+  lastingFacts?: boolean;
   /** Runs when an attempt is queued, and again with its history size once its model call starts. */
-  onAttempt?: (tokensBefore?: number) => void;
+  onAttempt?: (cut?: SummaryCut) => void;
   onProgress?: () => void;
   onUsage?: (usage: HistoryUsage) => void;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
-  const read = await readSummarySource(source, compaction, params.series, signal);
+  const { nearHistoryGuard } = params;
+  const read = await readSummarySource(source, compaction, params.series, signal, nearHistoryGuard);
   if (read.refusal) {
     return read.refusal;
   }
-  const { manager, view } = read;
+  const { manager, view, limits } = read;
   const pin = await readSessionForkPin(manager, source, model, signal);
   const pathEntries = manager.getBranch();
   const entryByMessage = new Map<AgentMessage, { id: string }>();
@@ -937,6 +954,9 @@ async function summarizeIdleSession(params: {
     return { ok: false, error: "nothing to summarize", cancelled: true };
   }
   const { preparation } = work;
+  if (nearHistoryGuard && !manager.fitsHistoryGuardFrom(preparation.firstKeptEntryId, limits)) {
+    return { ok: false, error: "recent history is too large to keep", cancelled: true };
+  }
   // Inside its own idle view the summary request reads only the view, which may hold an earlier
   // request without its outcome; quoted, that request would read as pending. The view holds the
   // idle run's turns whole, so the checkpoint quotes only requests from the run's start on. Earlier
@@ -960,6 +980,7 @@ async function summarizeIdleSession(params: {
       historyDropped:
         manager.startsAfterOmittedHistory() &&
         !pathEntries.some((entry) => entry.type === "compaction"),
+      unseenImageMessages: findUnseenImageMessages(pathEntries, preparation.firstKeptEntryId),
     },
     // Pinned schemas preserve the cache prefix. Only the turn that uses this
     // checkpoint knows which tools are callable, including deferred tools.
@@ -968,6 +989,7 @@ async function summarizeIdleSession(params: {
       undefined,
       preparation.latestUnresolvedUserRequest,
     ),
+    lastingFacts: params.lastingFacts,
     warm: async (instruction, requestSignal): Promise<CheckpointReply> => {
       if (estimateVariableRequestTokens([], instruction) > compaction.instructionTokens) {
         const error = "the history, instruction and summary exceed the context window";
@@ -991,7 +1013,7 @@ async function summarizeIdleSession(params: {
       const guard = guardWarmRequest(model.provider, expiresAt, "idle summary", () => {
         sentAt = Date.now();
         noteProgress();
-        params.onAttempt?.(preparation.tokensBefore);
+        params.onAttempt?.(preparation);
       });
       const outcome = await runSessionFork(
         {
@@ -1007,6 +1029,7 @@ async function summarizeIdleSession(params: {
           timeoutMs: compactionDeadlineAt(resolveCompactionTimeoutMs(cfg)) - Date.now(),
           cachedReply: true,
           onlyAccount: params.onlyAccount,
+          fastMode: params.fastMode,
           sourceTarget: params.target,
           abortSignal: AbortSignal.any([requestSignal, stall.signal]),
           assertCallerCurrent: guard.assertCallerCurrent,
@@ -1362,6 +1385,7 @@ async function processCandidate(
   if (summarize) {
     onSummary();
   }
+  const notesNeedOwner = entry.chatType === "direct" && Boolean(getMemoryProviderRuntime());
   let outcome: SlotOutcome = summarize
     ? await summarizeIdleSession({
         cfg,
@@ -1371,10 +1395,18 @@ async function processCandidate(
         requester,
         workspaceDir,
         compaction: summarize,
+        lastingFacts:
+          notesNeedOwner &&
+          savesMemoryNotes({
+            cfg,
+            contextWindowTokens: summarize.contextWindow,
+            sessionKey: candidate.sessionKey,
+            writable: true,
+          }),
         series,
         expiresAt,
         signal: writing?.signal ?? signal,
-        onAttempt: (tokensBefore) => writing?.onAttempt(source.entryId, tokensBefore),
+        onAttempt: (cut) => writing?.onAttempt(source.entryId, cut),
         onProgress: writing?.onProgress,
       })
     : await ping();
@@ -1437,7 +1469,7 @@ async function processCandidate(
       ...preparation.prefix,
       route: model,
       ...summary,
-      notesDue: true,
+      notesDue: summarize && notesNeedOwner ? "return" : true,
       row: {
         agentId: candidate.agentId,
         sessionKey: candidate.sessionKey,
@@ -1446,7 +1478,9 @@ async function processCandidate(
     };
     if (current === candidate) {
       preparation.hold(idle);
-      if (summarize && state.held.get(key, target) === idle) {
+      if (idle.notesDue === "return") {
+        await persistIdleSummary(idle);
+      } else if (summarize && state.held.get(key, target) === idle) {
         await scheduleIdleMemoryFlush(cfg, candidate, entry, {
           model,
           requester,
@@ -1574,11 +1608,15 @@ function trackSummary(
     route,
     idle: idle?.promise,
     signal: work,
-    onAttempt: (entryId, tokensBefore) => {
+    onAttempt: (entryId, cut) => {
       throughEntryId = entryId;
       trackSummaryRequest(
         summary,
-        tokensBefore === undefined ? undefined : { throughEntryId: entryId, tokensBefore },
+        cut && {
+          throughEntryId: entryId,
+          firstKeptEntryId: cut.firstKeptEntryId,
+          tokensBefore: cut.tokensBefore,
+        },
       );
     },
     onProgress: () => {
@@ -1628,13 +1666,17 @@ function trackSummary(
   return summary;
 }
 
+type RunningTurn = { promptTokens: number; contextWindow: number; onStarted: () => void };
+
 async function writeEarlySummary(
   cfg: OpenClawConfig,
   candidate: Candidate,
   session: NonNullable<Awaited<ReturnType<typeof readCandidateSession>>>,
   signal: AbortSignal,
   tracked: BackgroundSummary,
+  nearHistoryGuard: boolean,
   compacting?: CompactingRequest,
+  turn?: RunningTurn,
 ): Promise<boolean> {
   const { key, entry, target } = session;
   const held = restoreCandidateSummary(cfg, candidate, session);
@@ -1650,8 +1692,9 @@ async function writeEarlySummary(
     held,
     signal,
     observed,
-    previous ? undefined : entry.contextTokens,
+    previous ? undefined : (turn?.contextWindow ?? entry.contextTokens),
     previous,
+    turn !== undefined,
   );
   if (typeof plan === "string" || !plan.source || !plan.series.compaction) {
     log.info("Early compaction summary not started", {
@@ -1671,7 +1714,11 @@ async function writeEarlySummary(
   if (held) {
     const own =
       held.route.provider === series.route.provider && held.route.model === series.route.model;
-    if (own && observed.heldCurrent && held.result.tokensBefore >= trigger - 2 * lead) {
+    const { tokensBefore } = held.result;
+    const covers =
+      tokensBefore >= trigger - 2 * lead ||
+      (nearHistoryGuard && coversCompactionTrigger(tokensBefore, series.promptTokens));
+    if (own && observed.heldCurrent && covers) {
       return held.notesDue !== undefined;
     }
   }
@@ -1689,6 +1736,7 @@ async function writeEarlySummary(
     target,
     model,
     onlyAccount: previous,
+    fastMode: previous?.fastMode,
     requester,
     workspaceDir,
     compaction: compaction!,
@@ -1696,7 +1744,8 @@ async function writeEarlySummary(
     expiresAt: touchAt + series.ttlMs,
     signal,
     owner: EARLY_SUMMARY_OWNER,
-    onAttempt: (tokensBefore) => tracked.onAttempt(source.entryId, tokensBefore),
+    nearHistoryGuard,
+    onAttempt: (cut) => tracked.onAttempt(source.entryId, cut),
     onProgress: tracked.onProgress,
     onUsage: compacting?.onUsage,
   });
@@ -1772,6 +1821,7 @@ export async function startEarlySummary(
   signal: AbortSignal,
   /** The compaction that is about to run, which wants a summary at any fill level. */
   compacting?: CompactingRequest,
+  turn?: RunningTurn,
 ): Promise<number | undefined> {
   const cfg = getRuntimeConfig();
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
@@ -1787,9 +1837,17 @@ export async function startEarlySummary(
   if (!session) {
     return undefined;
   }
+  const unclaimed = turn || compacting ? undefined : state.summaries.get(key);
+  if (unclaimed?.notesUnclaimed) {
+    delete unclaimed.notesUnclaimed;
+    await racePromiseWithAbortSignal(unclaimed.done, signal);
+    return startEarlySummary(candidate, signal);
+  }
+  let nearHistoryGuard =
+    !compacting && (turn ? state.nearHistoryGuard.has(key) : state.nearHistoryGuard.delete(key));
   if (!compacting?.previous) {
-    const promptTokens = resolveFreshSessionTotalTokens(session.entry);
-    const contextWindow = session.entry.contextTokens;
+    const promptTokens = turn?.promptTokens ?? resolveFreshSessionTotalTokens(session.entry);
+    const contextWindow = turn?.contextWindow ?? session.entry.contextTokens;
     if (!contextWindow || !promptTokens || promptTokens < MIN_PROMPT_TOKENS) {
       return undefined;
     }
@@ -1799,14 +1857,14 @@ export async function startEarlySummary(
       session.entry.sessionId,
       contextWindow,
     );
-    if (
-      !compacting &&
-      promptTokens <
-        resolveCompactionTrigger(contextWindow, reserveTokens) -
-          resolveEarlySummaryLead(contextWindow)
-    ) {
+    const nearTokenLimit =
+      promptTokens >=
+      resolveCompactionTrigger(contextWindow, reserveTokens) -
+        resolveEarlySummaryLead(contextWindow);
+    if (!compacting && !nearHistoryGuard && !nearTokenLimit) {
       return undefined;
     }
+    nearHistoryGuard &&= !nearTokenLimit;
   }
   const compactionCount = session.entry.compactionCount ?? 0;
   const model =
@@ -1832,6 +1890,10 @@ export async function startEarlySummary(
   const idle = running?.idle;
   const summary = running ?? trackSummary(source, model, signal);
   summary.early = true;
+  if (turn) {
+    summary.notesUnclaimed = true;
+    turn.onStarted();
+  }
   const work = AbortSignal.any([signal, summary.signal]);
   const ready = await runWithGatewayIndependentRootWorkAdmission(
     async () => {
@@ -1845,7 +1907,16 @@ export async function startEarlySummary(
           : await readCandidateSession(source, work);
       }
       return latest
-        ? await writeEarlySummary(cfg, source, latest, work, summary, compacting)
+        ? await writeEarlySummary(
+            cfg,
+            source,
+            latest,
+            work,
+            summary,
+            nearHistoryGuard,
+            compacting,
+            turn,
+          )
         : false;
     },
     "early-compaction-summary",

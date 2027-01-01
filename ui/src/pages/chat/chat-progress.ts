@@ -138,6 +138,11 @@ export function isQueuedSendInlineState(item: ChatQueueItem): boolean {
   );
 }
 
+export function canAnchorQueuedSend(item: ChatQueueItem): boolean {
+  const joinsRun = item.waitingForInjection || (item.queueMode && item.queueMode !== "interrupt");
+  return !isQueuedSendInlineState(item) && !(joinsRun && isNonSteerableTextSlashCommand(item));
+}
+
 export function shouldRenderQueuedSendInThread(item: ChatQueueItem): boolean {
   return (
     (!item.waitingForInjection || isNonSteerableTextSlashCommand(item)) &&
@@ -161,7 +166,9 @@ export function resolveWorkingProgress(
 ): WorkingProgress {
   const visibleSends = queue.filter(shouldRenderQueuedSendInThread);
   const queuedProgress = visibleSends.find(
-    (item) => item.sendState === "submitting" || item.sendState === "sending",
+    (item) =>
+      (item.sendState === "submitting" || item.sendState === "sending") &&
+      canAnchorQueuedSend(item),
   );
   const queuedRunId = queuedProgress?.sendRunId ?? queuedProgress?.pendingRunId;
   const idleObservedAt = runId

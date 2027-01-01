@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { registerDiagnosticTracePropagationBridge } from "../../infra/diagnostic-trace-propagation.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import type { CronJob } from "../types.js";
 import { recomputeNextRunsForMaintenance } from "./jobs-scheduling.test-support.js";
@@ -57,8 +58,23 @@ it("recovers valid jobs around a malformed schedule", () => {
   });
 });
 
-it("auto-disables job after 3 consecutive schedule errors", async () => {
-  const badJob = createJob("garbage", { state: { scheduleErrorCount: 2 } });
+it("auto-disables job after 3 consecutive schedule errors", async ({ onTestFinished }) => {
+  const recordCronFailure = vi.fn();
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({
+      prepareEvent: () => {},
+      recordCronFailure,
+      resolveTraceContext: () => undefined,
+    }),
+  );
+  const badJob = createJob("garbage", {
+    state: {
+      scheduleErrorCount: 2,
+      lastRunStatus: "ok",
+      lastRunAtMs: Date.now() - 60_000,
+      lastDurationMs: 42,
+    },
+  });
   const state = createMockState([badJob]);
 
   const deferredNotifications: DeferredCronNotifications = [];
@@ -70,6 +86,7 @@ it("auto-disables job after 3 consecutive schedule errors", async () => {
     enabled: false,
     state: { scheduleErrorCount: 3 },
   });
+  expect(recordCronFailure).not.toHaveBeenCalled();
   expect(badJob.state.autoDisabled).toEqual({
     reason: "schedule-errors",
     atMs: Date.now(),
