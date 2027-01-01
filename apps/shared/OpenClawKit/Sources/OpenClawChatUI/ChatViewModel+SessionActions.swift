@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawKit
 import OSLog
 
 private let chatSessionActionsLogger = Logger(
@@ -38,6 +39,34 @@ extension OpenClawChatViewModel {
             : String(localized: "Couldn’t load this chat.")
         self.errorText = text
         self.chatLoadFailure = ChatLoadFailure(errorText: text, error: error, catchingUp: catchingUp)
+        self.recoverChatLoad(after: error)
+    }
+
+    private func recoverChatLoad(after error: any Error) {
+        let session = self.currentSessionSnapshot()
+        guard Self.canRecoverChatLoad(after: error), self.chatLoadRecovery?.session != session else { return }
+        let id = UUID()
+        self.chatLoadRecovery = (id, session)
+        Task { [weak self, firstDelay = self.chatLoadRecoveryDelay] in
+            var delay = firstDelay
+            while true {
+                try? await Task.sleep(for: delay)
+                guard let self, self.chatLoadRecovery?.id == id else { return }
+                guard !self.isTransportDetached, self.isCurrentSession(session),
+                      self.chatLoadFailure != nil else { break }
+                guard self.outboxRestoreEvidence.isComposerPresentationActive, !self.isLoading,
+                      self.pendingTransportRecoveryID == nil else { continue }
+                if let error = await self.catchUp(session: session), !Self.canRecoverChatLoad(after: error) { break }
+                if self.chatLoadFailure == nil { await self.markCurrentSessionReadIfPresented(session) }
+                delay = min(delay * 2, firstDelay * 6)
+            }
+            if self?.chatLoadRecovery?.id == id { self?.chatLoadRecovery = nil }
+        }
+    }
+
+    private static func canRecoverChatLoad(after error: any Error) -> Bool {
+        guard let code = (error as? GatewayResponseError)?.code else { return true }
+        return !["FORBIDDEN", "NOT_FOUND", "INVALID_REQUEST"].contains(code)
     }
 
     var hasTranscriptContent: Bool {
@@ -54,17 +83,19 @@ extension OpenClawChatViewModel {
         }
     }
 
-    private func retryCatchUp(session: SessionSnapshot) async {
-        var failure: (any Error)?
+    private func catchUp(session: SessionSnapshot) async -> (any Error)? {
         do {
             _ = try await self.attachActiveSession(startingWith: session.key, requestingOpeningPage: false)
-            guard self.isCurrentSession(session) else { return }
+            guard self.isCurrentSession(session) else { return nil }
             let history = await self.refreshRunStateAfterForeground()
-            failure = history.cancelled ? nil : history.error
+            return history.cancelled ? nil : history.error
         } catch {
-            failure = error is CancellationError ? nil : error
+            return error is CancellationError ? nil : error
         }
-        guard let failure, await self.transport.hasLiveConnection() != false,
+    }
+
+    private func retryCatchUp(session: SessionSnapshot) async {
+        guard let failure = await self.catchUp(session: session), await self.transport.hasLiveConnection() != false,
               self.isCurrentSession(session) else { return }
         self.reportChatLoadFailure(failure, catchingUp: self.hasTranscriptContent)
     }
@@ -89,6 +120,7 @@ extension OpenClawChatViewModel {
     private func dismissChatLoadFailure() {
         guard let failure = self.chatLoadFailure else { return }
         self.chatLoadFailure = nil
+        self.chatLoadRecovery = nil
         if self.errorText == failure.errorText { self.errorText = nil }
     }
 

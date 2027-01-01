@@ -176,6 +176,8 @@ public final class OpenClawChatViewModel {
     public var errorText: String?
     /// The last failed history read, while `errorText` still shows its text.
     var chatLoadFailure: ChatLoadFailure?
+    @ObservationIgnored var chatLoadRecovery: (id: UUID, session: SessionSnapshot)?
+    @ObservationIgnored var chatLoadRecoveryDelay: Duration = .seconds(10)
     public var hasChatLoadFailure: Bool {
         self.errorText != nil && self.chatLoadFailure?.errorText == self.errorText
     }

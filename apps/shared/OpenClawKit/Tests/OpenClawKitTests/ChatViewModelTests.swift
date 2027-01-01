@@ -4157,6 +4157,54 @@ struct ChatViewModelTests {
         #expect(vm.errorText == nil)
     }
 
+    @Test(arguments: [true, false])
+    @MainActor func `an open chat catches up by itself after a failed load`(hasMessages: Bool) async {
+        let reads = AsyncCounter()
+        let (_, vm) = await makeViewModel(
+            historyResponses: [
+                hasMessages ? textHistory(assistantText("Saved reply", at: 1)) : historyPayload(),
+                textHistory(assistantText("Newer reply", at: 2)),
+            ],
+            requestHistoryHook: { _ in
+                if await (2...3).contains(reads.increment()) { throw URLError(.timedOut) }
+            })
+        vm.chatLoadRecoveryDelay = .milliseconds(20)
+        vm.load()
+        await vm.bootstrapTask?.value
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.chatLoadFailure != nil)
+        vm.errorText = nil
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(await reads.current() == 2)
+
+        vm.setComposerPresentationActive(true)
+        for _ in 0..<200 where vm.chatLoadFailure != nil {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(vm.chatLoadFailure == nil)
+        #expect(await reads.current() == 4)
+        #expect(vm.errorText == nil)
+        #expect(vm.messages.last?.content.first?.text == "Newer reply")
+    }
+
+    @Test @MainActor func `a refused chat is not asked for again`() async {
+        let reads = AsyncCounter()
+        let (_, vm) = await makeViewModel(
+            historyResponses: [textHistory(assistantText("Saved reply", at: 1))],
+            requestHistoryHook: { _ in
+                guard await reads.increment() > 1 else { return }
+                throw GatewayResponseError(method: "chat.history", code: "FORBIDDEN", message: "No", details: [:])
+            })
+        vm.chatLoadRecoveryDelay = .milliseconds(20)
+        vm.setComposerPresentationActive(true)
+        vm.load()
+        await vm.bootstrapTask?.value
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.chatLoadFailure != nil)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(await reads.current() == 2)
+    }
+
     @Test @MainActor func `trying again keeps a reply that started after the failure`() async throws {
         let reads = AsyncCounter()
         let (transport, vm) = await makeViewModel(
