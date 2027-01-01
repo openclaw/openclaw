@@ -358,6 +358,30 @@ describe("OpenClawChannelBridge", () => {
     expect(writeSpy).toHaveBeenCalledTimes(1);
   });
 
+  test("re-arms the limit warning when expiry frees exactly one slot", async () => {
+    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    await subject.handleClaudePermissionRequest({ ...permissionRequest, requestId: "first" });
+    vi.setSystemTime(30 * ONE_MINUTE_MS);
+    for (let index = 1; index < 1_000; index += 1) {
+      await subject.handleClaudePermissionRequest({
+        ...permissionRequest,
+        requestId: `req-${index}`,
+      });
+    }
+    await subject.handleClaudePermissionRequest({ ...permissionRequest, requestId: "zzzzz" });
+    expect(writeSpy).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(ONE_HOUR_MS + ONE_MINUTE_MS);
+    await subject.handleClaudePermissionRequest({ ...permissionRequest, requestId: "yyyyy" });
+    expect(subject.pendingClaudePermissions.has("first")).toBe(false);
+    expect(subject.pendingClaudePermissions.has("yyyyy")).toBe(true);
+    expect(subject.pendingClaudePermissions.size).toBe(1_000);
+
+    await subject.handleClaudePermissionRequest({ ...permissionRequest, requestId: "xxxxx" });
+    expect(subject.pendingClaudePermissions.has("xxxxx")).toBe(false);
+    expect(writeSpy).toHaveBeenCalledTimes(2);
+  });
+
   test("expired pending permissions do not block admission at the limit", async () => {
     const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     for (let index = 0; index < 1_000; index += 1) {

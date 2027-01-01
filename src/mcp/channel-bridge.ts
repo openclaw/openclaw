@@ -370,6 +370,9 @@ export class OpenClawChannelBridge {
       if (this.pendingClaudePermissions.size >= PENDING_CLAUDE_PERMISSION_LIMIT) {
         this.sweepExpiredClaudePermissions();
       }
+      if (this.pendingClaudePermissions.size < PENDING_CLAUDE_PERMISSION_LIMIT) {
+        this.pendingPermissionLimitWarned = false;
+      }
       if (this.pendingClaudePermissions.size >= PENDING_CLAUDE_PERMISSION_LIMIT) {
         if (!this.pendingPermissionLimitWarned && !process.stderr.writableNeedDrain) {
           this.pendingPermissionLimitWarned = true;
