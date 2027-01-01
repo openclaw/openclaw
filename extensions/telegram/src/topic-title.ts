@@ -7,6 +7,7 @@ export async function recordTelegramTopicTitle(params: {
   storePath: string;
   sessionKey: string;
   scope: "dm" | "forum";
+  threadOwnerId?: string | null;
   accountId: string;
   chatId: number | string;
   threadId: number;
@@ -21,6 +22,7 @@ export async function recordTelegramTopicTitle(params: {
       Provider: "telegram",
       AccountId: params.accountId,
       MessageThreadId: params.threadId,
+      ConversationRouteThreadOwnerId: params.threadOwnerId,
       ...(params.scope === "forum"
         ? {
             ChatType: "group" as const,

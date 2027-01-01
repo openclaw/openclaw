@@ -1,7 +1,10 @@
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { assertConversationAuthority } from "./conversation-authority.js";
 import type { SessionEntryPatchOptions } from "./session-accessor.sqlite-contract.js";
-import { resolveConversationInDatabase } from "./session-accessor.sqlite-conversation-read.js";
+import {
+  resolveConversationInDatabase,
+  selectConversationRowsFromDatabase,
+} from "./session-accessor.sqlite-conversation-read.js";
 import {
   assertLifecycleTargetSnapshotUnchanged,
   type SqliteLifecycleTargetSnapshot,
@@ -44,6 +47,18 @@ export function replaceSessionEntryInDatabase(
   return { previous, current };
 }
 
+export function readTitlePrimaryInDatabase(
+  database: OpenClawAgentDatabase,
+  row: SqliteLifecycleTargetSnapshot[number] | undefined,
+) {
+  if (!row) {
+    return undefined;
+  }
+  return selectConversationRowsFromDatabase(database, {
+    primarySession: { sessionId: row.entry.sessionId, sessionKey: row.sessionKey },
+  })[0];
+}
+
 export function applySessionEntryPatchInDatabase(
   database: OpenClawAgentDatabase,
   params: SessionEntryPatchWriteIntent & {
@@ -84,7 +99,12 @@ export function writeSessionEntryPatchInDatabase(
       conversation,
     );
   }
-  if (!params.next) {
+  // A topic edit confirms a remote address, not the session that currently owns it.
+  if (
+    !params.next ||
+    (params.expectedForumRef &&
+      fresh[0]?.window?.row?.primary_conversation_id !== params.expectedForumRef)
+  ) {
     return { applied: false, entry: structuredClone(params.writeBase) };
   }
   const previous = new Map(fresh.map((row) => [row.sessionKey, row.entry]));

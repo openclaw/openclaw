@@ -20,6 +20,7 @@ import { sendTextMediaPayload } from "openclaw/plugin-sdk/reply-payload";
 import {
   getSessionEntryAsync,
   recordSessionMetaFromInbound,
+  updateLastRoute,
   resolveStorePath,
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
@@ -753,22 +754,32 @@ describe("Telegram physical send acceptance over HTTP", () => {
               ]
             : [],
         };
-        const before =
-          mode === "missing"
-            ? undefined
-            : await recordSessionMetaFromInbound({
-                ...scope,
-                ctx: {
-                  Provider: "telegram",
-                  ChatType: "group",
-                  From: shared ? "telegram:group:-1002:topic:12" : "telegram:group:-1001:topic:77",
-                  To: shared ? "telegram:-1002" : "telegram:-1001",
-                  AccountId: accountId,
-                  MessageThreadId: shared ? 12 : 77,
-                  TopicName: "Budget",
-                  GroupSubject: "Engineering",
-                },
-              });
+        const ctx = {
+          Provider: "telegram",
+          ChatType: "group",
+          From: shared ? "telegram:group:-1002:topic:12" : "telegram:group:-1001:topic:77",
+          To: shared ? "telegram:-1002" : "telegram:-1001",
+          AccountId: accountId,
+          MessageThreadId: shared ? 12 : 77,
+          TopicName: "Budget",
+          GroupSubject: "Engineering",
+        } as const;
+        const seedSession = () => {
+          if (mode === "renamed" || mode === "already named" || mode === "binding isolates") {
+            return updateLastRoute({
+              ...scope,
+              channel: "telegram",
+              accountId,
+              to: "telegram:-1001:topic:77",
+              threadId: 77,
+              threadOwnerId: resolveTelegramTopicNameCacheScope({ cfg: settings, accountId })
+                .topicEndpoint,
+              ctx,
+            });
+          }
+          return recordSessionMetaFromInbound({ ...scope, ctx });
+        };
+        const before = mode === "missing" ? undefined : await seedSession();
         if (mode !== "missing") {
           expect(before).toMatchObject({ topicName: "Budget" });
         }
@@ -829,6 +840,51 @@ describe("Telegram physical send acceptance over HTTP", () => {
       });
     },
   );
+
+  it("only applies a confirmed forum edit to its original endpoint before new inbound activity", async () => {
+    await withTopicStore(async () => {
+      const scope = {
+        storePath: resolveStorePath(undefined, { agentId: "main" }),
+        sessionKey: "agent:main:telegram:group:-1001:topic:77",
+      };
+      const accountId = "default";
+      const root = cfg.channels.telegram.apiRoot;
+      const original = resolveTelegramTopicNameCacheScope({ cfg, accountId });
+      const before = await updateLastRoute({
+        ...scope,
+        channel: "telegram",
+        accountId,
+        to: "telegram:-1001:topic:77",
+        threadId: 77,
+        threadOwnerId: original.topicEndpoint,
+        ctx: {
+          Provider: "telegram",
+          ChatType: "group",
+          From: "telegram:group:-1001:topic:77",
+          To: "telegram:-1001:topic:77",
+          AccountId: accountId,
+          MessageThreadId: 77,
+          TopicName: "Budget",
+          GroupSubject: "Engineering",
+        },
+      });
+      expect(before?.topicName).toBe("Budget");
+      const edit = (apiRoot: string, name: string) =>
+        renameForumTopicTelegram("-1001", 77, name, {
+          cfg: { ...cfg, channels: { telegram: { ...cfg.channels.telegram, apiRoot } } },
+          accountId,
+          api: bot.api,
+        });
+      await edit(`${root}/test`, "Other endpoint");
+      expect(await getSessionEntryAsync(scope)).toEqual(before);
+      await edit(root, "Confirmed");
+      expect(await getSessionEntryAsync(scope)).toMatchObject({
+        topicName: "Confirmed",
+        delivery: before?.delivery,
+      });
+      expect(requests.map(({ method }) => method)).toEqual(["editForumTopic", "editForumTopic"]);
+    });
+  });
 
   it("matches private topic titles before editing a shared account session", async () => {
     await withTopicStore(async () => {

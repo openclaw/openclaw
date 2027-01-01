@@ -377,12 +377,22 @@ export async function buildTelegramInboundContextPayload(
   });
   const envelopeOptions = resolveEnvelopeFormatOptions(cfg);
   const scope = { storePath, sessionKey: route.sessionKey };
+  const hasTopicAddress = params.dmTopicId != null || (isForum && threadSpec.id != null);
+  const threadOwnerId =
+    hasTopicAddress && params.botApiEndpointId !== undefined
+      ? telegramTopicOwnerId(threadSpec.scope, params.botApiEndpointId, params.botUserId)
+      : undefined;
   const useSavedTitle = dmThreadHasOwnSession && !msg.forum_topic_edited?.name?.trim();
   const prior = useSavedTitle
     ? await sessionRuntime.getSessionEntryAsync({
         ...scope,
         readConsistency: "latest",
-        threadTitleFor: telegramPrivateTopicRoute(route.accountId, chatId, threadSpec),
+        threadTitleFor: telegramPrivateTopicRoute(
+          route.accountId,
+          chatId,
+          threadSpec,
+          threadOwnerId,
+        ),
       })
     : undefined;
   // An accepted rename may have reached only the account's topic cache.
@@ -655,11 +665,7 @@ export async function buildTelegramInboundContextPayload(
       CommandInterpretationSuppressed: commandInterpretationSuppressed || undefined,
       GroupThread: groupThread,
       BotUsername: primaryCtx.me?.username ?? undefined,
-      ConversationRouteThreadOwnerId:
-        params.botApiEndpointId !== undefined &&
-        (params.dmTopicId != null || (isForum && threadSpec.id != null))
-          ? telegramTopicOwnerId(threadSpec.scope, params.botApiEndpointId, params.botUserId)
-          : undefined,
+      ConversationRouteThreadOwnerId: threadOwnerId,
       AmbientTranscriptWatermarkKey: ambientTranscriptWatermarkKey,
       AmbientTranscriptBody: options?.ambientTranscriptBody,
       AmbientTranscriptMessageId: ambientTranscriptWatermarkKey

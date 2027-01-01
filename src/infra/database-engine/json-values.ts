@@ -351,7 +351,7 @@ export function jsonObjectFieldsForScan(
 
 export function jsonFirstStringValue(
   db: DatabaseSync | PostgresSqlConnection,
-  value: Expression<string>,
+  value: Expression<string | null>,
   keys: readonly string[],
 ): RawBuilder<string | null> {
   if (!isPostgresSqlConnection(db)) {

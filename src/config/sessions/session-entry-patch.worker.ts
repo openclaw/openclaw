@@ -18,9 +18,11 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import type { AgentDatabaseAdmissionRestriction } from "../../state/openclaw-agent-execution-domain.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
+import { selectConversationRowsFromDatabase } from "./session-accessor.sqlite-conversation-read.js";
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
 import {
   applySessionEntryPatchInDatabase,
+  readTitlePrimaryInDatabase,
   writeSessionEntryPatchInDatabase,
 } from "./session-accessor.sqlite-entry-mutation.js";
 import {
@@ -252,6 +254,8 @@ export function commitSessionEntryPatch(
         const writeIntent: SessionEntryPatchWriteIntent = {};
         const next = projectSessionEntryPatch({
           ...input,
+          readTitlePrimary: () => readTitlePrimaryInDatabase(database, fresh[0]),
+          readPrivateTitleOwners: (query) => selectConversationRowsFromDatabase(database, query),
           writeIntent,
           existing,
           writeBase,

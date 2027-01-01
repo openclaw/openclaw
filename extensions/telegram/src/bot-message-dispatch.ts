@@ -164,6 +164,7 @@ export const dispatchTelegramMessage = async (
       dispatchContext.route.accountId,
       dispatchContext.chatId,
       dispatchContext.threadSpec,
+      dispatchContext.ctxPayload.ConversationRouteThreadOwnerId,
     ),
   });
   const isRoomEvent = dispatchContext.ctxPayload.InboundEventKind === "room_event";
@@ -659,6 +660,7 @@ export const dispatchTelegramMessage = async (
         }
         await recordTelegramTopicTitle({
           scope: "dm",
+          threadOwnerId: dispatchContext.ctxPayload.ConversationRouteThreadOwnerId,
           storePath: context.turn.storePath,
           sessionKey,
           accountId: dispatchContext.route.accountId,
