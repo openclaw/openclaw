@@ -251,9 +251,9 @@ async function settleAnsweredMessageWait(params: {
 export function restartInterruption(entry: SubagentRunRecord) {
   const next =
     restartResumeSkipReason(entry.childSessionKey) === "external-owner"
-      ? "It worked outside the Gateway, and that work may have gone on. Check what it changed before you repeat it."
+      ? "It worked outside the Gateway, and that work may have gone on. Before you repeat it, check what it changed."
       : entry.collect || entry.cleanup === "delete"
-        ? "Check what it already changed before you repeat the work."
+        ? "Before you repeat the work, check what it already changed."
         : "Its chat is saved. Send it a message to continue the work.";
   return {
     reason: SUBAGENT_ENDED_REASON_GATEWAY_RESTART,

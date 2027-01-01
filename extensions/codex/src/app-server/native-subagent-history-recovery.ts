@@ -102,7 +102,7 @@ export class CodexNativeSubagentHistoryRecovery {
           status: "failed",
           statusLabel: "interrupted",
           result:
-            "A Gateway restart interrupted this subagent before it finished. It worked outside the Gateway, and that work may have gone on. Check what it changed before you repeat it.",
+            "A Gateway restart interrupted this subagent before it finished. It worked outside the Gateway, and that work may have gone on. Before you repeat it, check what it changed.",
         };
   }
 
