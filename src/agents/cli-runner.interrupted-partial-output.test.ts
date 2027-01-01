@@ -57,7 +57,7 @@ async function interrupt(mode: Mode, ...frames: unknown[]) {
   const controller = new AbortController();
   const { signal } = controller;
   if (mode === "filtered") {
-    context.backendResolved.textTransforms = { output: [{ from: "private-marker", to: "" }] };
+    context.backendResolved.textTransforms = { output: [{ from: "[internal]", to: "" }] };
   }
   context.params.persistAssistantTranscript = true;
   context.params.abortSignal = signal;
@@ -134,6 +134,11 @@ describe("runPreparedCliAgent interrupted partial output", () => {
       [delta('Accepted.\n<invoke name="Read">', 0), delta("path: x\n</invoke>\nleaked tail", 1)],
       ["Accepted."],
     ],
+    [
+      "F1 split protocol tail",
+      [delta('<invoke name="Read">\n', 0), delta("path: x\n</invoke>\nleaked tail", 1)],
+      [],
+    ],
     ["fenced invoke across blocks", [delta(fence + "\n", 0), delta(example, 1)], [fence, example]],
   ] as const)("retains %s on restart", async (_, frames, expected) => {
     const rows = await interrupt("pending", ...frames);
@@ -141,7 +146,7 @@ describe("runPreparedCliAgent interrupted partial output", () => {
       expected.map((text) => ({ stopReason: "aborted", content: [{ text }] })),
     );
   });
-  const readCall = { type: "tool_use", id: "read-1", name: "Read", input: {} };
+  const readCall = { type: "tool_use", id: "call", name: "Read", input: {} };
   const block = (text: string) => ({ type: "text", text });
   const record = (...content: unknown[]) => ({
     type: "assistant",
@@ -155,7 +160,8 @@ describe("runPreparedCliAgent interrupted partial output", () => {
     ["whitespace", [space, readCall, ready], 2],
     ["leading call", [readCall, space, ready], 2],
     ["hidden thinking", [block("<think>hidden</think>"), readCall, ready], 2],
-    ["transformed carrier", [block("private-marker"), readCall, ready], 2],
+    ["F5a protocol carrier", [block('<invoke name="Read">'), readCall, ready], 2],
+    ["F5b transformed carrier", [block("[internal]"), readCall, ready], 2],
     ["discarded middle", [ready, space, readCall], 0],
   ] as const)(
     "keeps the native tool with the surviving text: %s",
@@ -165,23 +171,30 @@ describe("runPreparedCliAgent interrupted partial output", () => {
       expect(rows).toMatchObject([{ content: [ready], __openclaw: ids }]);
     },
   );
-  it("keeps a single Checking block across an unrecorded stream tool", async () => {
-    const frames = [
-      start("response"),
-      stream.claudeBlockStart(readCall, 0),
-      stream.claudeBlockStop(0),
-      delta("Checking.", 1),
-      stream.claudeBlockStop(1),
-    ];
-    const checking = block("Checking.");
-    const rows = await interrupt("pending", ...frames, record(checking));
-    expect(rows).toMatchObject([
-      {
-        content: [checking],
-        __openclaw: { externalId: "record", cliStreamPosition: 1, cliBlockIndex: 0 },
-      },
-    ]);
-  });
+  it.each([
+    ["tool", readCall, 1],
+    ["thinking", { type: "thinking", thinking: "" }, 0],
+    ["empty text", block(""), 0],
+  ] as const)(
+    "F6 saves Checking. once after a stream-only %s",
+    async (_kind, orphan, cliStreamPosition) => {
+      const frames = [
+        start("response"),
+        stream.claudeBlockStart(orphan, 0),
+        stream.claudeBlockStop(0),
+        delta("Checking.", 1),
+        stream.claudeBlockStop(1),
+      ];
+      const checking = block("Checking.");
+      const rows = await interrupt("pending", ...frames, record(checking));
+      expect(rows).toMatchObject([
+        {
+          content: [checking],
+          __openclaw: { externalId: "record", cliStreamPosition, cliBlockIndex: 0 },
+        },
+      ]);
+    },
+  );
   it("settles the completed native reply if restart wins after the result", async () => {
     const content = [{ type: "text", text: "Done." }];
     const message = { id: "complete", role: "assistant", content };
