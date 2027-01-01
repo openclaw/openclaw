@@ -481,7 +481,9 @@ private struct ChatModelSignInStepSection: View {
             {
                 let attempt = self.model.attempt
                 await self.model.cancel()
-                if let attempt { await self.model.start(attempt) }
+                if let attempt, let outcome = self.model.outcome, outcome != .unconfirmed {
+                    await self.model.start(attempt)
+                }
             }
         case .cancelUnconfirmed:
             { await self.model.cancel() }

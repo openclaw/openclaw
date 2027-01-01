@@ -207,7 +207,12 @@ struct ChatModelSignInTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1))) func `Cancel ends an account lookup that gets no answer`() async throws {
+    enum LookupStop: CaseIterable {
+        case cancel, cancelAgain, closeAfterCancel
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: LookupStop.allCases)
+    func `Cancel ends an account lookup that gets no answer`(_ kind: LookupStop) async throws {
         var statusReads = 0
         var stopsWaiting = false
         let (lookups, lookupStarted) = AsyncStream<Void>.makeStream()
@@ -215,7 +220,10 @@ struct ChatModelSignInTests {
             if method == "models.authLogin" {
                 return try JSONEncoder().encode(WizardStartResult(
                     sessionid: #require(params["sessionId"]?.stringValue), done: false,
-                    step: WizardStep(id: "code", type: AnyCodable("progress"), executor: AnyCodable("gateway"))))
+                    step: WizardStep(
+                        id: "code",
+                        type: AnyCodable("progress"),
+                        executor: AnyCodable(kind == .cancel ? "gateway" : "client"))))
             }
             guard method == "models.authStatus" else {
                 throw GatewayResponseError(
@@ -238,18 +246,23 @@ struct ChatModelSignInTests {
         let model = ChatModelSignInModel(context: context, retryDelay: .zero, onAuthChanged: {})
         await model.refresh()
         let option = try #require(model.authStatus?.loginOptions.first)
-        let signIn = Task { await model.start(option) }
+        let signIn = Task {
+            await model.start(option)
+            if kind != .cancel { await model.cancel() }
+        }
         for await _ in lookups {}
-        await model.cancel()
+        #expect(model.busy && !model.cancelling)
+        if kind == .closeAfterCancel { await model.close() } else { await model.cancel() }
         await signIn.value
 
         #expect(stopsWaiting)
-        #expect(model.outcome == .unconfirmed)
+        #expect(model.outcome == (kind == .closeAfterCancel ? nil : .unconfirmed))
         #expect(model.sessionID == nil)
         #expect(!model.busy)
     }
 
-    @Test func `Cancel starts no account lookup for a forgotten sign-in`() async throws {
+    @Test(arguments: [false, true])
+    func `Cancel checks the accounts of a forgotten sign-in`(wasSaved: Bool) async throws {
         var statusReads = 0
         let context = OpenClawChatModelSignInContext(agentID: "fixture-agent", request: { method, params in
             switch method {
@@ -259,8 +272,10 @@ struct ChatModelSignInTests {
                     step: WizardStep(id: "code", type: AnyCodable("text"), executor: AnyCodable("client"))))
             case "models.authStatus":
                 statusReads += 1
+                if statusReads == 2 { return Data(#"{"providers":[],"unavailable":{"reason":"starting"}}"#.utf8) }
+                let profiles = wasSaved && statusReads > 1 ? #"{"profileId":"fixture:new","status":"ok"}"# : ""
                 return Data(#"""
-                {"providers":[],
+                {"providers":[{"provider":"fixture","displayName":"Fixture","status":"ok","profiles":[\#(profiles)]}],
                 "providerCapabilities":[{"provider":"fixture","loginOptions":[{"id":"fixture/device","label":"Sign in"}]}]}
                 """#.utf8)
             default:
@@ -275,8 +290,8 @@ struct ChatModelSignInTests {
         #expect(model.step?.id == "code")
         await model.cancel()
 
-        #expect(statusReads == 1)
-        #expect(model.outcome == .unconfirmed)
+        #expect(statusReads == 3)
+        #expect(model.outcome == (wasSaved ? nil : .ended(status: "cancelled", error: nil)))
         #expect(model.sessionID == nil)
         #expect(!model.cancelling)
     }
@@ -458,8 +473,8 @@ struct ChatModelSignInTests {
         } } else { await start.value }
         connection = 2
         let before = reconnects
-        online = kind == .cancelForgotten
         let leave = Task {
+            online = kind == .cancelForgotten
             if kind == .close {
                 await model.close()
             } else {
@@ -478,9 +493,7 @@ struct ChatModelSignInTests {
         #expect(!asked.contains("2 wizard.next"))
         #expect(model.sessionID == nil)
         if kind != .close {
-            #expect(model.outcome == (kind == .cancelForgotten ? .unconfirmed : .ended(
-                status: "cancelled",
-                error: nil)))
+            #expect(model.outcome == .ended(status: "cancelled", error: nil))
         }
     }
 

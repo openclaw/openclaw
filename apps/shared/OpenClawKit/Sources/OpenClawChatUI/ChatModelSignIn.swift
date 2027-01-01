@@ -336,6 +336,9 @@ final class ChatModelSignInModel {
             try await self.closeSession(id)
         } catch where Self.isUnknownSession(error) && (!self.busy || self.step != nil) {
             if await self.retireIfContextLost(id) { return }
+            self.cancelling = false
+            self.busy = true
+            defer { self.busy = false }
             await self.finish(id, .unconfirmed)
         } catch {
             if await !self.canCancelLater(), await self.retireIfContextLost(id) { return }
@@ -505,7 +508,7 @@ final class ChatModelSignInModel {
             } catch {
                 if await self.context.isCurrent() { return false }
             }
-            if self.cancelRequested { return false }
+            if Task.isCancelled { return false }
             try? await Task.sleep(for: self.retryDelay)
         }
         return false
@@ -662,9 +665,11 @@ final class ChatModelSignInModel {
         guard self.sessionID == id, self.accountLookup == nil else { return }
         self.step = nil
         var showsNewAccount = false
-        if outcome == .unconfirmed, !self.cancelRequested {
+        var isCancelled = false
+        if outcome == .unconfirmed {
+            let leaving = self.cancelRequested
             self.outcome = nil
-            let lookup = Task { await self.readSavedAccounts { await self.reconnect(id) } }
+            let lookup = Task { await self.readSavedAccounts { await self.reconnect(id, leaving: leaving) } }
             self.accountLookup = lookup
             let hasRead = await lookup.value
             self.accountLookup = nil
@@ -672,10 +677,11 @@ final class ChatModelSignInModel {
             showsNewAccount = hasRead && self.attempt.map {
                 !self.usableAccounts(of: $0).isSubset(of: self.accountsBeforeSignIn)
             } == true
+            isCancelled = hasRead && leaving
         }
         self.sessionID = nil
         guard await self.context.isCurrent(), !self.closed else { return }
-        self.outcome = showsNewAccount ? nil : outcome
+        self.outcome = showsNewAccount ? nil : isCancelled ? .ended(status: "cancelled", error: nil) : outcome
         // Native login publishes credentials before settling, including writes followed by errors.
         if outcome != .unconfirmed {
             do { try await self.readStatus() } catch { self.outcome = .endedStatusUnknown }
