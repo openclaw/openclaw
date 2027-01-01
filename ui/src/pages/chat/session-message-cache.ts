@@ -389,8 +389,6 @@ export function readChatSnapshotCursor(snapshot: ChatSessionSnapshot | null): st
   if (snapshot?.deltaCursor === undefined) {
     return undefined;
   }
-  // A restored snapshot has no live run projection to match an anonymous
-  // answer to its persisted row. Only a full history page can reconcile them.
   const hasAnonymousAnswer = snapshot.messages.some((message) => {
     const identity = readSessionMessageIdentity(message);
     return (
