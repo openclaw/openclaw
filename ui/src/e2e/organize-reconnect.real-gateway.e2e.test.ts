@@ -104,6 +104,18 @@ async function settled(page: Page, state: { connections: number }, lost: Lost) {
   }
 }
 
+function watchUncertain(page: Page) {
+  return page
+    .getByText(/Couldn’t confirm/u)
+    .filter({ visible: true })
+    .first()
+    .waitFor({ timeout: 15_000 })
+    .then(
+      () => true,
+      () => false,
+    );
+}
+
 const contextOptions = () => ({
   ...createControlUiE2eContextOptions(),
   serviceWorkers: "allow" as const,
@@ -126,11 +138,18 @@ suite.define(() => {
         const header = page.locator(".chat-pane-cache__pane--visible .chat-pane__header");
         await header.getByRole("button", { name: `Actions for ${label}` }).click();
         await openSessionMenuSubmenu(page, "Move to group");
+        const uncertain = watchUncertain(page);
         await header
           .locator("openclaw-chat-header-session-menu")
           .getByRole("menuitemradio", { name: "Later", exact: true })
           .click();
         await expect.poll(() => state.writes, { timeout: 30_000 }).toBeGreaterThan(0);
+        if (await Promise.race([uncertain, settled(page, state, lost)])) {
+          await page.screenshot({
+            path: path.join(suite.artifactDir, `uncertain-${lost}-${Date.now()}.png`),
+            animations: "disabled",
+          });
+        }
         await settled(page, state, lost);
         const moved = page.locator(
           `[data-session-section="category:Later"] [data-session-key="${key}"]`,
@@ -140,12 +159,7 @@ suite.define(() => {
           await (lost === "request" ? failed : moved).first().waitFor({ timeout: 30_000 });
           expect(await moved.count()).toBe(lost === "request" ? 0 : 1);
           expect(await failed.count()).toBe(lost === "request" ? 1 : 0);
-          expect(
-            await page
-              .getByText(/Couldn’t confirm/u)
-              .filter({ visible: true })
-              .count(),
-          ).toBe(0);
+          expect(await uncertain).toBe(false);
         } finally {
           await page.screenshot({
             path: path.join(suite.artifactDir, `move-${lost}.png`),
@@ -161,12 +175,33 @@ suite.define(() => {
     "says what became of a project rename after losing the %s",
     async (lost) => {
       await suite.withPage(contextOptions(), async ({ page }) => {
-        const checkout = path.join(suite.artifactDir, `checkout-${lost}`);
+        const checkout = path.join(instance.homeDir, `checkout-${lost}`);
         mkdirSync(checkout, { recursive: true });
         execFileSync("git", ["init", "-q", checkout]);
+        execFileSync("git", [
+          "-C",
+          checkout,
+          "-c",
+          "user.name=Fixture",
+          "-c",
+          "user.email=fixture@example.invalid",
+          "commit",
+          "-q",
+          "--allow-empty",
+          "-m",
+          "initial",
+        ]);
         const before = `Garden ${lost}`;
         const after = `Orchard ${lost}`;
-        await callGateway(instance, "projects.register", { path: checkout, name: before });
+        const registered = await instance.cli([
+          "gateway",
+          "call",
+          "projects.register",
+          "--json",
+          "--params",
+          JSON.stringify({ path: checkout, name: before }),
+        ]);
+        expect(registered.code, registered.stdout + registered.stderr).toBe(0);
         const state = await loseOnce(page, "projects.rename", lost);
         await pairFixture(page, instance);
         await page.goto(`${suite.server.baseUrl}projects`);
@@ -175,8 +210,15 @@ suite.define(() => {
         await page.getByRole("menuitem", { name: "Rename" }).click();
         const field = page.locator(".input-dialog").getByRole("textbox");
         await field.fill(after);
+        const uncertain = watchUncertain(page);
         await field.press("Enter");
         await expect.poll(() => state.writes, { timeout: 30_000 }).toBeGreaterThan(0);
+        if (await Promise.race([uncertain, settled(page, state, lost)])) {
+          await page.screenshot({
+            path: path.join(suite.artifactDir, `uncertain-${lost}-${Date.now()}.png`),
+            animations: "disabled",
+          });
+        }
         await settled(page, state, lost);
         const expected = lost === "request" ? before : after;
         const failed = page.getByText(/Couldn’t rename/u).filter({ visible: true });
@@ -188,12 +230,7 @@ suite.define(() => {
             await failed.first().waitFor({ timeout: 30_000 });
           }
           expect(await failed.count()).toBe(lost === "request" ? 1 : 0);
-          expect(
-            await page
-              .getByText(/Couldn’t confirm/u)
-              .filter({ visible: true })
-              .count(),
-          ).toBe(0);
+          expect(await uncertain).toBe(false);
         } finally {
           await page.screenshot({
             path: path.join(suite.artifactDir, `rename-${lost}.png`),
