@@ -20,7 +20,6 @@ export function resolveSideQuestionNativeModelSelection(
       : undefined;
 }
 
-/** Keep prepared metadata only when it belongs to the native binding's model. */
 export function applySideQuestionModelSelection(
   params: AgentHarnessSideQuestionParamsV2,
   selection: { model: string; modelProvider: string } | undefined,

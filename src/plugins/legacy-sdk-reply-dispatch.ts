@@ -14,7 +14,6 @@ import {
   type LegacyPluginSdkReplyDispatch,
 } from "./legacy-sdk-resource-host.js";
 
-/** Capture the creating host's module graph; native SDK caches must not choose state owners. */
 export function createLegacyPluginSdkReplyDispatch(): LegacyPluginSdkReplyDispatch {
   const bindProvider = createLazyRuntimeMethodBinder(
     createLazyPromise(() => import("../auto-reply/reply/provider-dispatcher.runtime.js"), {
@@ -33,7 +32,6 @@ export function createLegacyPluginSdkReplyDispatch(): LegacyPluginSdkReplyDispat
   });
 }
 
-// Only genuinely unbound, shipped standalone calls use the process-native runtime.
 const bindStandaloneProvider = createLazyRuntimeMethodBinder(
   createLazyPromise(() => import("../auto-reply/reply/provider-dispatcher.runtime.js"), {
     cacheRejections: true,
@@ -44,7 +42,6 @@ const dispatchBuffered = bindStandaloneProvider(
 );
 const dispatch = bindStandaloneProvider((runtime) => runtime.dispatchReplyWithDispatcherCore);
 
-/** Select and admit the exact host before processing public options or loading stateful code. */
 export async function dispatchReplyWithBufferedBlockDispatcher(
   params: PublicReplyParams<Parameters<CoreBufferedDispatcher>[0]>,
 ): ReturnType<CoreBufferedDispatcher> {

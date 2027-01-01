@@ -1,24 +1,3 @@
-/**
- * Real SQLite worker receipt census; synthetic state only, no Gateway or Team access.
- * node --import ./scripts/tsx.mjs scripts/perf/plugin-state-authority-receipts.ts \
- *   --output .local/authority/base-1 --rounds 10 [--allocations]
- * Repeat on candidate, counterbalancing AB/BA in separate processes. Sampling is a
- * separate pass; sampled CPU is not a timing verdict. Setup and readback are excluded.
- * --plugin-only isolates the keyed-store owner (same 44 stores and 10,000 idle sessions).
- *
- * Fixture: 10,000 mostly finished sessions, eight warm actors with 32-KiB skill
- * metadata, 44 synthetic plugin identities. Per round: one write per plugin,
- * eight adoptRun/completeTurn pairs, eight entry patches. Value strata are 24 x
- * 1 KiB, 12 x 4 KiB, 6 x 16 KiB and 2 x 64 KiB JSON body-size strata (plus JSON
- * and revision overhead). Small metadata,
- * checkpoints and retained delivery snapshots motivate this range; this is an
- * explicit sensitivity workload, NOT a measured Team size/frequency distribution.
- * One round represents one synthetic minute, so MB/min is bytes/round/1e6,
- * independently of execution speed. Metrics are actual from_worker authority
- * counters, including all request classes and unmeasured messages, not estimates
- * from serialized host publication facts. Acceptance: identical readback, lower
- * plugin_state receipt bytes and allocation; report CPU, GC and host-load spread.
- */
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -27,6 +6,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { GCProfiler } from "node:v8";
 import type { SessionActor } from "../../src/config/sessions/session-actor-contract.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -181,12 +161,7 @@ await withOpenClawTestState({ scenario: "minimal", label: "authority-census" }, 
     const memoryBefore = process.memoryUsage();
     const loadBefore = loadavg();
     if (inspector) {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 4096,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 4096);
     }
     const gc = new GCProfiler();
     gc.start();

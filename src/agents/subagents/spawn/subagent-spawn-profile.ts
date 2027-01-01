@@ -1,12 +1,12 @@
 import type { SpawnSubagentContext, SpawnSubagentParams } from "./subagent-spawn-contract.js";
 
-/** The profile can add denies, never replace the inherited ceiling or delegation floor. */
 export function applySubagentProfile(input: SpawnSubagentParams, context: SpawnSubagentContext) {
   const profile = context.subagentProfile;
   const ctx = profile
     ? {
         ...context,
         inheritedToolDenylist: [...(context.inheritedToolDenylist ?? []), ...profile.deny],
+        ...(profile.deny.length > 0 ? { readInheritedToolPolicyScope: undefined } : {}),
         ...(context.delegatedToolDenyFloor
           ? {
               delegatedToolDenyFloor: {

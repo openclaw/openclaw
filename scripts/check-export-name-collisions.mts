@@ -2,10 +2,11 @@
 
 import path from "node:path";
 import * as ts from "typescript/ast";
+import { API } from "typescript/sync";
 import { runWithFailedTrailer } from "./lib/failed-trailer.mts";
-import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
+import { resolveInstalledNativeTypeScriptCompiler } from "./lib/native-typescript.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
-import { collectSourceFileContents } from "./lib/source-file-scan-cache.mts";
+import { mapSourceFileContents } from "./lib/source-file-scan-cache.mts";
 import {
   isTestLikeTypeScriptFile,
   runAsScript,
@@ -197,8 +198,6 @@ function isAwaitedModuleLoad(expression: ts.Expression) {
   if (!ts.isCallExpression(awaited)) {
     return false;
   }
-  // Literal imports and zero-argument loaders acquire the same lazy boundary;
-  // forwarding its unchanged arguments does not define a second behavior.
   const [specifier] = awaited.arguments;
   return (
     awaited.arguments.length === 0 ||
@@ -337,7 +336,6 @@ function isForwardingOnlyConst(
   );
 }
 
-/** Collects value exports and locally defined exported functions/consts from one module. */
 export function collectModuleExportNames(
   fileName: string,
   sourceFile: ts.SourceFile,
@@ -498,8 +496,6 @@ export function collectModuleExportNames(
     }
   }
 
-  // Only the shared helpers guarantee transparent argument forwarding; a same-named
-  // factory from another module or a selector that adds behavior remains a definition.
   const lazyRuntimeMethods = new Map<string, number>();
   for (const reference of importedSymbolsByLocalName.values()) {
     const source = reference.moduleSpecifier.startsWith(".")
@@ -562,8 +558,6 @@ export function collectModuleExportNames(
           );
           if (aliasSource) {
             if (ts.isIdentifier(constDeclaration.name) && aliasSource.importedName === name) {
-              // Const aliases keep runtime identity even when their declared type narrows.
-              // Retain the edge so real wrappers still resolve through this facade.
               namedReExports.push({
                 exportedName: name,
                 importedName: aliasSource.importedName,
@@ -613,8 +607,6 @@ export function collectModuleExportNames(
         name,
       });
     }
-    // Lazy runtime facades are mandated by AGENTS.md. Exempt only exact same-name
-    // argument forwarding so those boundaries do not become duplicate behavior.
     if (
       implementation &&
       isForwardingOnlyFunction(implementation, name, importedSymbolsByLocalName)
@@ -668,7 +660,6 @@ function collectSdkExportNames(modulesByPath: ReadonlyMap<string, ModuleExports>
   const reachablePaths = new Set(
     [...modulesByPath.keys()].filter((modulePath) => modulePath.startsWith("src/plugin-sdk/")),
   );
-  // Set iteration visits newly added targets once, including shared and cyclic barrels.
   for (const modulePath of reachablePaths) {
     const moduleExports = modulesByPath.get(modulePath);
     if (!moduleExports) {
@@ -687,20 +678,21 @@ function collectSdkExportNames(modulesByPath: ReadonlyMap<string, ModuleExports>
   return names;
 }
 
-// Per-module test-hook namespaces are an intentional same-name family: each module
-// exports its own `testing`/`testApi` object and tests import it qualified from that
-// exact module. Flagging them would push burn-down work to "fix" a deliberate idiom.
 const intentionalSameNameFamilies = new Set(["testing", "testApi"]);
-// Sealed recovery builds substitute these exact loaders for the shared one, so
-// all must implement the same export. Any other implementation is a collision.
 const sealedRecoveryNativeLoaderModules = [
   "src/infra/package-update-activation-native-loader.ts",
   "src/infra/update-managed-service-handoff-native-loader.ts",
   "src/shared/freebsd-process-identity-native.ts",
 ];
-// These module owners implement fixed names required by the worker loaders.
-// Other modules remain collisions, including while these consumers land separately.
-const sqliteWorkerProtocolModules = new Map<string, ReadonlySet<string>>([
+const workerProtocolModules = new Map<string, ReadonlySet<string>>([
+  [
+    "createNativeWorkerResource",
+    new Set([
+      "src/infra/container-env-file.resource.ts",
+      "src/infra/sqlite-readonly-native-resource.ts",
+      "src/plugins/plugin-capture-native-resource.ts",
+    ]),
+  ],
   [
     "createSqliteWorkerBackend",
     new Set(["src/state/openclaw-state.worker.ts", "src/state/openclaw-agent-execution.worker.ts"]),
@@ -729,10 +721,23 @@ const sqliteWorkerProtocolModules = new Map<string, ReadonlySet<string>>([
       "src/session-cards/progress-card-store.worker.ts",
     ]),
   ],
+  [
+    "startHostedWorker",
+    new Set([
+      "src/agents/plugin-model-catalog-read.worker.ts",
+      "src/config/sessions/session-transcript.worker.ts",
+      "src/infra/sqlite-store.worker.ts",
+      "src/state/openclaw-state-read.worker.ts",
+    ]),
+  ],
 ]);
 
 function analyzeExportNames(modules: SourceModule[]) {
-  using parser = createNativeTypeScriptParser();
+  using parser: { api?: API; [Symbol.dispose](): void } = {
+    [Symbol.dispose]() {
+      this.api?.close();
+    },
+  };
   const aliasingReExports: AliasingReExport[] = [];
   const filesByName = new Map<string, Set<string>>();
   const modulesByPath = new Map<string, ModuleExports>();
@@ -740,10 +745,11 @@ function analyzeExportNames(modules: SourceModule[]) {
     left.path.localeCompare(right.path),
   )) {
     const relativePath = normalizeRelativePath(sourceModule.path);
-    const moduleExports = collectModuleExportNames(
-      relativePath,
-      parser.parseSourceFile(relativePath, sourceModule.content),
-    );
+    using source = (parser.api ??= new API({
+      cwd: process.cwd(),
+      tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
+    })).createSourceFile(relativePath, sourceModule.content);
+    const moduleExports = collectModuleExportNames(relativePath, source.sourceFile);
     modulesByPath.set(relativePath, moduleExports);
     if (sourceModule.includeDefinitions !== false && !relativePath.startsWith("src/plugin-sdk/")) {
       aliasingReExports.push(
@@ -765,7 +771,7 @@ function analyzeExportNames(modules: SourceModule[]) {
 
   const collisions: ExportNameCollision[] = [];
   for (const [name, fileSet] of filesByName) {
-    const protocolModules = sqliteWorkerProtocolModules.get(name);
+    const protocolModules = workerProtocolModules.get(name);
     if (
       fileSet.size < 2 ||
       intentionalSameNameFamilies.has(name) ||
@@ -796,12 +802,10 @@ function analyzeExportNames(modules: SourceModule[]) {
   };
 }
 
-/** Finds direct renamed re-exports outside the Plugin SDK boundary. */
 export function findAliasingReExports(modules: SourceModule[]) {
   return analyzeExportNames(modules).aliasingReExports;
 }
 
-/** Finds duplicate exported function/const definitions across source modules. */
 export function findExportNameCollisions(modules: SourceModule[]): ExportNameCollision[] {
   return analyzeExportNames(modules).collisions;
 }
@@ -814,8 +818,6 @@ async function collectRepositoryModules(repoRoot: string) {
       scanExtensions: new Set([".ts", ".mts", ".js", ".mjs"]),
       includeDefinitions: true,
     },
-    // Package modules are resolution-only: Plugin SDK barrels can export their
-    // names, but the collision rule itself remains scoped to src/ definitions.
     {
       scanRoots: ["packages"],
       scanExtensions: new Set([".ts", ".mts"]),
@@ -824,14 +826,20 @@ async function collectRepositoryModules(repoRoot: string) {
   ];
   return (
     await Promise.all(
-      scans.map(async ({ includeDefinitions, ...scan }) =>
-        (await collectSourceFileContents({ repoRoot, ignoredDirNames, ...scan }))
-          .filter(({ relativeFile }) => !isExcludedExportCollisionSource(relativeFile))
-          .map(({ content, relativeFile }) => ({
+      scans.map(({ includeDefinitions, ...scan }) =>
+        mapSourceFileContents(
+          {
+            repoRoot,
+            ignoredDirNames,
+            ...scan,
+          },
+          ({ content, relativeFile }) => ({
             content,
             includeDefinitions,
             path: relativeFile,
-          })),
+          }),
+          (relativeFile) => !isExcludedExportCollisionSource(relativeFile),
+        ),
       ),
     )
   ).flat();

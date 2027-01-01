@@ -396,8 +396,8 @@ it.each([false, true])(
 );
 
 const capacityFailure = { capacity: { reason: "snapshot-capacity-insufficient" } };
-async function capacityFixture(mebibytes: number | null, worker = false) {
-  const f = await fixture(8, ["main", "second"], worker);
+async function capacityFixture(mebibytes: number | null) {
+  const f = await fixture(8, ["main", "second"]);
   capacity(() => (mebibytes === null ? null : mebibytes * 1024 ** 2));
   const hashes = async () =>
     (await readFiles(f.files)).map((bytes) => createHash("sha256").update(bytes).digest("hex"));
@@ -410,33 +410,35 @@ async function capacityFixture(mebibytes: number | null, worker = false) {
   };
 }
 
-it("preflights activation database backup space before the update changes anything", async () => {
+it("preflights the pre-migration image without refusing or changing anything", async () => {
   const f = await fixture(0, ["main", "second"], false);
-  // Admission measures family lengths; sparse tails avoid writing payloads this check never reads.
   for (const file of f.files) {
     await fs.truncate(file, 8 * 1024 ** 2);
   }
   const backupDirectory = path.join(f.root, "backup");
-  let freeMiB: number | null = 100;
+  let freeMiB: number | null = 80;
   capacity((target) =>
     target === backupDirectory ? (freeMiB === null ? null : freeMiB * 1024 ** 2) : 140 * 1024 ** 2,
   );
   const before = await readFiles(f.files);
-  for (freeMiB of [100, 140, null]) {
-    const result = await assessInitialUpdateSnapshotCapacity({
+  for (freeMiB of [80, 140, null]) {
+    const { step, shortfall } = await assessInitialUpdateSnapshotCapacity({
       config: {},
       stateDir: f.stateDir,
       env: {},
       backupDirectory,
     });
-    expect(result.exitCode, result.stderrTail ?? undefined).toBe(freeMiB === 100 ? 1 : 0);
-    if (freeMiB === 100) {
-      expect(result.stderrTail).toContain("Update database backup");
-      expect(result.stderrTail).toContain("125829120 bytes");
-      expect(result.stderrTail).toContain("104857600 bytes");
-      for (const file of f.files) {
-        expect(result.stderrTail).toContain(file);
-      }
+    expect(step.exitCode, step.stderrTail ?? undefined).toBe(0);
+    expect(shortfall).toBe(freeMiB === 80);
+    expect(step.warnings).toEqual(
+      freeMiB === 80
+        ? [expect.stringMatching(/^No pre-migration database image: it needs 88 MiB near /u)]
+        : freeMiB === null
+          ? [expect.stringContaining("could not be measured")]
+          : undefined,
+    );
+    for (const file of f.files) {
+      expect(step.diagnostics?.join("\n")).toContain(file);
     }
   }
   await expect(fs.stat(backupDirectory)).rejects.toMatchObject({ code: "ENOENT" });
@@ -446,7 +448,7 @@ it("preflights activation database backup space before the update changes anythi
 });
 
 it("copies and verifies both databases within capacity despite a sub-floor caller timeout", async () => {
-  const f = await capacityFixture(100, true);
+  const f = await capacityFixture(100);
   let copiedState = "";
   await withRehearsal(f.prepare({ timeoutMs: 1 }), async (rehearsal) => {
     copiedState = rehearsal.stateDir;
@@ -464,16 +466,14 @@ it("copies and verifies both databases within capacity despite a sub-floor calle
 });
 
 it("keeps the larger allowance when the candidate omits the copy capability", async () => {
-  const f = await capacityFixture(100, true);
+  const f = await capacityFixture(100);
   const worker = path.join(f.root, "dist", "infra", "update-candidate-state.worker.js");
-  // Exercise the real worker, but present the inventory contract of an older candidate.
   const run = exec.runUtf8CommandWithTimeout;
   vi.spyOn(exec, "runUtf8CommandWithTimeout").mockImplementation((argv, options) => {
     if (typeof options === "number" || typeof options.input !== "string") {
       return run(argv, options);
     }
     const input = JSON.parse(options.input);
-    // Older workers also ignore the opt-in result transport and reply on stdout.
     delete input.resultPath;
     return run(argv, { ...options, input: JSON.stringify(input) });
   });
@@ -495,7 +495,7 @@ it("keeps the larger allowance when the candidate omits the copy capability", as
 it.each(["global", "mixed-workboard", "global with SQLite built-in overrides"] as const)(
   "keeps the larger allowance for %s PostgreSQL portable exports",
   async (selection) => {
-    const f = await capacityFixture(100, true);
+    const f = await capacityFixture(100);
     const database: OpenClawConfig["database"] =
       selection === "mixed-workboard"
         ? { families: { workboard: { engine: "postgres" } } }
@@ -667,13 +667,11 @@ it("keeps workspace-confined avatars as valid as the serving config", async () =
       entries: {
         main: avatar("main", `${workspace("main")}/a.png`),
         relative: avatar("relative", "avatars/a.png"),
-        // Explicit local syntax must not be rewritten into a home or URI-like value.
         tilde: avatar("tilde", "./~a.png"),
         colon: avatar("colon", "./custom:a.png"),
         absoluteTilde: avatar("absoluteTilde", `${workspace("absoluteTilde")}/~a.png`),
         remote: { identity: { avatar: "https://example.invalid/a.png" } },
         escaped: avatar("escaped", `${root}/a.png`),
-        // The candidate names workspaces by id, so ../<id> would land back inside it.
         renamed: avatar("other", `${workspace("renamed")}/a.png`),
         aliased: avatar("main", "../main/a.png"),
         climbed: avatar("climbed", "../../workspaces/climbed/a.png"),

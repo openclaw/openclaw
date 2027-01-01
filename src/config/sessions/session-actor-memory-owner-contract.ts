@@ -15,12 +15,12 @@ import type {
   SessionActorStorageAuthority,
   SessionActorStorageReads,
 } from "./session-actor-storage-contract.js";
+import type { SessionEntryKeySelection } from "./session-entry-key-selection.js";
 import type { SessionEntryProjection } from "./session-entry-snapshot-values.js";
 import type { InternalSessionEntry } from "./types.js";
 
 export type MemoryOwnerOptions = { agentId: string; path: string };
 
-/** Registry readers avoid the factory; lexical callbacks stay safe to pass unbound. */
 export type MemorySessionActorOwner = MemoryOwnerOptions &
   SessionActorFactory & {
     identity: Readonly<Extract<SessionActorTarget["database"], { kind: "memory" }>>;
@@ -29,7 +29,10 @@ export type MemorySessionActorOwner = MemoryOwnerOptions &
       sessionKey: string,
       authority: SessionActorAuthority,
     ) => SessionActorHotState | undefined;
-    captureSessionReadGuard(sessionKey: string): () => void;
+    captureSessionReadGuard(
+      sessionKey: string,
+      expected?: Pick<InternalSessionEntry, "sessionId" | "lifecycleRevision">,
+    ): () => void;
     readStorage<Key extends keyof SessionActorStorageReads>(
       sessionKey: string,
       query: { type: Key; input: SessionActorStorageReads[Key]["input"] },
@@ -48,6 +51,7 @@ export type MemorySessionActorOwner = MemoryOwnerOptions &
     listSessionEntries(
       authority: SessionActorAuthority,
       projection?: SessionEntryProjection,
+      keySelection?: SessionEntryKeySelection,
     ): { sessionKey: string; entry: InternalSessionEntry }[];
     acquireExisting(
       sessionKey: string,

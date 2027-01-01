@@ -10,6 +10,8 @@ import {
   NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
 } from "../infra/node-commands.js";
 import { NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE } from "../infra/node-runner-inventory.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { startNodeHostMcpManager } from "./mcp.js";
 import { NodeWorkerMcpPolicy } from "./node-worker-mcp.js";
 import {
@@ -53,7 +55,6 @@ it("enforces turn and connection authority before tools/call reaches the MCP ser
       platform: "linux",
       commands: [command],
     });
-    // Deliver the real registry event to its own physical supervisor. Only the socket is in memory.
     client.socket.send = (data) => {
       const frame = JSON.parse(String(data));
       if (frame.event === "node.worker.localMcpPolicy") {
@@ -70,6 +71,7 @@ it("enforces turn and connection authority before tools/call reaches the MCP ser
         workerHost: { enabled: true, localMcp: true, capacity: { total: 1, available: 1 } },
       },
     });
+    registry.updateNodePluginTools(nodeId, connId, manager.descriptors);
     expect(policy.signal.aborted, connId).toBe(false);
     return () => {
       const session = policy.sessionForCommand(NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND, manager);
@@ -133,12 +135,11 @@ it("enforces turn and connection authority before tools/call reaches the MCP ser
     await owner.complete(first.launchId, "idle");
     const second = turn("second-turn", "second-handle");
     await original.supervisor.launch(second, TEST_WORKER_ENDPOINT, undefined, oldSession());
-    // The stale frame is silently discarded. Send a valid request afterwards as an I/O barrier.
     const beforeStale = server.toolRequests.length;
     await owner.emit(receipt("previous-turn-frame", first.launchId, "first-handle"));
     await attempt(owner, "previous-handle-on-current-turn", second.launchId, "first-handle", false);
     await attempt(owner, "allowed-current-turn", second.launchId, "second-handle", true);
-    const staleCalls = server.toolRequests.length - beforeStale - 1; // Exclude the admitted current-turn call.
+    const staleCalls = server.toolRequests.length - beforeStale - 1;
     expect(staleCalls).toBe(0);
     expect(mocks.send).not.toHaveBeenCalledWith(
       owner.adapter,
@@ -148,6 +149,30 @@ it("enforces turn and connection authority before tools/call reaches the MCP ser
     await annotate(
       `previous-turn-frame: no reply; server received ${staleCalls} tools/call before the current-turn control`,
     );
+
+    function publishPolicy(local: boolean) {
+      const pluginRegistry = createEmptyPluginRegistry();
+      pluginRegistry.nodeInvokePolicies.push({
+        pluginId: "managed-mcp",
+        source: "test",
+        policy: {
+          commands: [command],
+          allowLocalMcpTool: () => local,
+          handle: (ctx) => ctx.invokeNode(),
+        },
+      });
+      setActivePluginRegistry(pluginRegistry);
+      registry.refreshRuntimePolicy();
+    }
+    onTestFinished(() => resetPluginRuntimeStateForTest());
+    const secondSignal = oldSession().signal;
+    publishPolicy(true);
+    expect(secondSignal.aborted).toBe(false);
+    publishPolicy(false);
+    expect(secondSignal.aborted).toBe(true);
+    await attempt(owner, "policy-replaced", second.launchId, "second-handle", false);
+    resetPluginRuntimeStateForTest();
+    registry.refreshRuntimePolicy();
 
     newSession = connect("replacement");
     await attempt(owner, "replaced-connection", second.launchId, "second-handle", false);

@@ -1,20 +1,30 @@
 import { lstat, realpath } from "node:fs/promises";
 import { relative, resolve } from "node:path";
 import { assertNoSymlinkParents } from "@openclaw/fs-safe/advanced";
+import { scanEnvTemplateTokens } from "../config/env-substitution.js";
 import { resolveStateDir } from "../config/paths.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { FsSafeError, root as fsSafeRoot } from "../infra/fs-safe.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { parseRequestedClawHubSkillRef } from "../skills/lifecycle/clawhub-store.js";
+import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
 import { resolveUserPath } from "../utils.js";
 import { templateAgentCopyNumber, selectNextTemplateAgentId } from "./add-agent-id.js";
 import { templateOwnedAgentConfig } from "./agent-config-ownership.js";
-import { templateAddCapabilityChange, templateAgentCapabilityChange } from "./application-plan.js";
+import {
+  planTemplateCronJobs,
+  templateAddCapabilityChange,
+  templateAgentCapabilityChange,
+} from "./application-plan.js";
 import { planBundledTemplateDependency } from "./bundled-dependency-plan.js";
 import { templateDependencyInventory } from "./dependency-inventory.js";
 import { digestTemplateBytes, digestTemplateValue } from "./digest.js";
-import { digestTemplateMcpServer } from "./mcp.js";
+import {
+  digestTemplateMcpServer,
+  templateMcpHeaders,
+  templateMcpServerConfig,
+  templateMcpServerCollisionMessage,
+} from "./mcp.js";
 import { planTemplatePortableAutomation } from "./portable-automation.js";
 import { templateManifestWorkspaceConflictsWithPath } from "./schema.js";
 import { templateWorkspaceSourceFailure } from "./source-diagnostics.js";
@@ -25,12 +35,12 @@ import {
   TEMPLATE_BOOTSTRAP_FILE_NAMES,
   TEMPLATE_OUTPUT_STABILITY,
   type TemplateAddPlan,
+  type TemplateAddPlanContext,
   type TemplateAddPlanAction,
   type TemplateAddCapabilityChange,
   type TemplateDiagnostic,
   type TemplateManifest,
   type TemplateLocalPrerequisite,
-  type TemplatePackagePreflight,
   type TemplatePackagePreflightResult,
   type TemplateSourceIdentity,
   type TemplateWorkspaceSourceSnapshot,
@@ -38,20 +48,6 @@ import {
 } from "./types.js";
 
 const AGENT_ID_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
-
-export type TemplateAddPlanContext = {
-  config?: OpenClawConfig;
-  agentId?: string;
-  workspace?: string;
-  existingAgentIds?: Iterable<string>;
-  existingWorkspacePaths?: Iterable<string>;
-  /** Workspace owned by the caller's exact pending ordinary creation receipt. */
-  admittedWorkspace?: string;
-  existingMcpServerNames?: Iterable<string>;
-  existingMcpServers?: Record<string, Record<string, unknown>>;
-  packagePreflight?: TemplatePackagePreflight;
-  sourceReferenceRoot?: string;
-};
 
 function sourceReferencePath(root: string, path: string): string {
   return `${root.replace(/\/+$/u, "")}/${path.replaceAll("\\", "/")}`;
@@ -88,7 +84,6 @@ export async function buildTemplateAddPlan(params: {
     selectNextTemplateAgentId(params.manifest.agent.id, context.existingAgentIds ?? []);
   const copyNumber = templateAgentCopyNumber(params.manifest.agent.id, finalId);
   const copyNameBase = params.manifest.agent.name ?? params.manifest.agent.identity?.name;
-  // Default beside the other agents' workspaces, so --profile and OPENCLAW_STATE_DIR are honored.
   const workspace = canonicalWorkspacePath(
     context.workspace ?? resolve(resolveStateDir(), `workspace-${finalId}`),
   );
@@ -115,27 +110,52 @@ export async function buildTemplateAddPlan(params: {
   const capabilityChanges: TemplateAddCapabilityChange[] = [];
   const readinessRequirements: TemplateLocalPrerequisite[] = [];
 
-  if (!AGENT_ID_PATTERN.test(finalId)) {
-    blockers.push(
-      blocker(
+  const agentIdBlocker = !AGENT_ID_PATTERN.test(finalId)
+    ? blocker(
         "invalid_agent_id",
         "$.agent.id",
         `Final agent id ${JSON.stringify(finalId)} is not a valid portable agent id.`,
-      ),
-    );
+      )
+    : isReservedSystemAgentId(finalId)
+      ? blocker(
+          "reserved_agent_id",
+          "$.agent.id",
+          `Agent id ${JSON.stringify(finalId)} is reserved for a system agent; choose another agent id.`,
+        )
+      : undefined;
+  if (agentIdBlocker) {
+    blockers.push(agentIdBlocker);
   }
   const existingAgentIds = new Set(context.existingAgentIds ?? []);
   const agentBlocked = existingAgentIds.has(finalId);
   const openClawAgentSettings = params.manifest.agent;
-  const { heartbeat: _heartbeat, ...agentSettings } = openClawAgentSettings;
+  const { heartbeat: _heartbeat, model: preferredModel, ...agentSettings } = openClawAgentSettings;
   const persistedOpenClawAgentSettings = materializeTemplateToolProfile(agentSettings);
-  const agentConfig: TemplateAddPlan["agent"]["config"] = templateOwnedAgentConfig({
-    ...agentSettings,
-    ...persistedOpenClawAgentSettings,
-    ...(copyNumber > 1 && copyNameBase ? { name: `${copyNameBase} ${copyNumber}` } : {}),
-    id: finalId,
-    workspace,
-  });
+  const appliedModel = preferredModel
+    ? await context.resolvePreferredModel?.(preferredModel, finalId)
+    : undefined;
+  const modelDiagnostics: TemplateDiagnostic[] =
+    preferredModel && !appliedModel
+      ? [
+          {
+            level: "warning",
+            code: "preferred_model_unavailable",
+            phase: "plan",
+            path: "$.agent.model",
+            message: `Preferred model ${JSON.stringify(preferredModel)} is not available on this host; the agent uses the default model.`,
+          },
+        ]
+      : [];
+  const agentConfig: TemplateAddPlan["agent"]["config"] = {
+    ...templateOwnedAgentConfig({
+      ...agentSettings,
+      ...persistedOpenClawAgentSettings,
+      ...(copyNumber > 1 && copyNameBase ? { name: `${copyNameBase} ${copyNumber}` } : {}),
+      id: finalId,
+      workspace,
+    }),
+    ...(appliedModel ? { model: appliedModel } : {}),
+  };
   if (agentBlocked) {
     blockers.push(
       blocker(
@@ -151,7 +171,7 @@ export async function buildTemplateAddPlan(params: {
     action: "create",
     target: `agents.entries[${JSON.stringify(finalId)}]`,
     details: { ...agentConfig, expectedState: "absent" },
-    blocked: agentBlocked || !AGENT_ID_PATTERN.test(finalId),
+    blocked: agentBlocked || agentIdBlocker !== undefined,
   });
   const agentCapability = templateAgentCapabilityChange(finalId, openClawAgentSettings);
   if (agentCapability) {
@@ -577,25 +597,38 @@ export async function buildTemplateAddPlan(params: {
     const existingServer = context.existingMcpServers?.[name];
     const exactExisting =
       existingServer !== undefined &&
-      digestTemplateMcpServer(existingServer) === digestTemplateMcpServer(server);
+      digestTemplateMcpServer(existingServer) ===
+        digestTemplateValue(templateMcpServerConfig(server, existingServer));
     const blocked =
       !exactExisting && (existingMcpServerNames.has(name) || existingServer !== undefined);
     if (blocked) {
-      blockers.push(
-        blocker(
+      blockers.push({
+        ...blocker(
           "mcp_server_collision",
           `$.mcpServers.${name}`,
-          `MCP server ${JSON.stringify(name)} already exists with different or unresolved configuration and will not be overwritten.`,
+          templateMcpServerCollisionMessage(name),
         ),
-      );
+        mcpServerName: name,
+      });
     }
-    if ("env" in server) {
-      for (const value of Object.values(server.env ?? {})) {
-        readinessRequirements.push({
-          kind: "environment",
-          mcpServer: name,
-          name: value.slice(2, -1),
-        });
+    const inputs =
+      "command" in server ? [...Object.values(server.env ?? {}), ...(server.args ?? [])] : [];
+    const requiredNames = new Set(
+      inputs.flatMap((input) =>
+        scanEnvTemplateTokens(input)
+          .filter((token) => token.kind === "substitution" && token.defaultValue === undefined)
+          .map((token) => token.name),
+      ),
+    );
+    for (const requiredName of requiredNames) {
+      readinessRequirements.push({ kind: "environment", mcpServer: name, name: requiredName });
+    }
+    if ("headerInputs" in server) {
+      const local = templateMcpHeaders(context.config?.mcp?.servers?.[name]?.headers);
+      for (const header of server.headerInputs ?? []) {
+        if (!exactExisting || !String(local.get(header.toLowerCase())?.[1] ?? "").trim()) {
+          readinessRequirements.push({ kind: "mcp-header", mcpServer: name, name: header });
+        }
       }
     }
     if ("auth" in server && server.auth === "oauth") {
@@ -638,33 +671,13 @@ export async function buildTemplateAddPlan(params: {
     agentId: finalId,
   });
 
-  // Keep the declared execution session independent from delivery. Templates can only
-  // announce to the last channel, which the scheduler rejects on multi-channel hosts,
-  // so channel delivery remains an owner choice after Add.
-  for (const { delivery: _ignoredDelivery, ...job } of params.manifest.automations) {
-    actions.push({
-      kind: "cronJob",
-      id: job.id,
-      action: "schedule",
-      target: `cron:${job.id}:agent=${finalId}`,
-      details: {
-        ...job,
-        agentId: finalId,
-        expectedState: "absent",
-      },
-      blocked: false,
-    });
-    capabilityChanges.push(
-      templateAddCapabilityChange({
-        kind: "cronJob",
-        id: job.id,
-        path: `automations.${job.id}`,
-        action: "schedule",
-        reason: "The Template declares recurring scheduled work.",
-        effect: { ...job, agentId: finalId },
-      }),
-    );
-  }
+  planTemplateCronJobs({
+    automations: params.manifest.automations,
+    agentId: finalId,
+    deviceTimeZone: context.deviceTimeZone,
+    actions,
+    capabilityChanges,
+  });
 
   capabilityChanges.sort((left, right) =>
     `${left.kind}:${left.id}:${left.path}`.localeCompare(`${right.kind}:${right.id}:${right.path}`),
@@ -716,6 +729,6 @@ export async function buildTemplateAddPlan(params: {
       requirements: readinessRequirements,
     },
     blockers,
-    diagnostics: params.diagnostics ?? [],
+    diagnostics: [...(params.diagnostics ?? []), ...modelDiagnostics],
   };
 }

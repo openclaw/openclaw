@@ -38,13 +38,6 @@ async function main() {
       ignoredDirNames,
     },
     ({ relativeFile, content }) => {
-      if (
-        allowedFiles.has(relativeFile) ||
-        relativeFile.includes(".test.") ||
-        relativeFile.includes("test-support")
-      ) {
-        return [];
-      }
       const violations = [];
       const lines = content.split(/\r?\n/);
       for (const [index, line] of lines.entries()) {
@@ -62,6 +55,10 @@ async function main() {
       }
       return violations;
     },
+    (relativeFile) =>
+      !allowedFiles.has(relativeFile) &&
+      !relativeFile.includes(".test.") &&
+      !relativeFile.includes("test-support"),
   );
   const violations = perFileViolations.flat();
   for (const violation of violations.toSorted(

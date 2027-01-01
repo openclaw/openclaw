@@ -1,17 +1,20 @@
 import type { SessionTreeEntry } from "@openclaw/agent-core";
 import {
-  isPendingBackgroundResultMessage,
   projectPlacedBackgroundResultMessage,
-  readBackgroundResultPlacement,
+  selectUnplacedBackgroundResults,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { omitMessageImages } from "../../../packages/agent-core/src/harness/session/image-omission.js";
 import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
-import { isCompactionReplayCheckpoint } from "../../../packages/ai/src/transports/provider-compaction-checkpoint.js";
+import { retireRuntimeContextPromptUpdate } from "../../../packages/agent-core/src/operator-messages.js";
+import { readCacheTtlCheckpoint } from "../../agents/embedded-agent-runner/cache-ttl-checkpoint.js";
 import type { TranscriptEvent } from "./session-accessor.types.js";
+import { MAX_LOADED_HISTORY_RATIO } from "./session-bounded-context-selection.js";
 import type {
   SessionModelContextLimits,
   SessionTranscriptModelContext,
 } from "./session-history-read.types.js";
+import { isRetiredCompactionReplay } from "./session-model-context-entry.js";
 import {
   selectBoundedModelRequests,
   type ContextEntry,
@@ -20,40 +23,44 @@ import {
 } from "./session-model-context-window.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 
-/** Canonical request membership is shared by cold reads and committed append deltas. */
+export const isModelContextSource = (entry: ContextEntry): boolean =>
+  (entry.type === "model_change" && !isTranscriptArtifactProvider(entry.provider)) ||
+  (entry.type === "message" &&
+    entry.message.role === "assistant" &&
+    !isTranscriptArtifactProvider(entry.message.provider));
+
 export function collectSessionModelContextRequests(entries: ContextEntry[]): ModelContextRequest[] {
   const requests: ModelContextRequest[] = [];
-  for (const { entry, placement, context } of iterateSessionContextEntries(entries)) {
+  for (const {
+    entry,
+    placement,
+    beforePromptBoundary,
+    imageOmission,
+  } of iterateSessionContextEntries(entries)) {
     const omitCheckpoint =
-      context !== "current" &&
       entry.type === "message" &&
       entry.message.role === "assistant" &&
-      isCompactionReplayCheckpoint(entry.message.providerReplay);
-    requests.push({ entry, ...(placement ? { placement } : {}), omitCheckpoint });
+      isRetiredCompactionReplay(entry.message.providerReplay);
+    requests.push({
+      entry,
+      ...(placement ? { placement } : {}),
+      omitCheckpoint,
+      ...(beforePromptBoundary ? { beforePromptBoundary } : {}),
+      ...(imageOmission ? { imageOmission } : {}),
+    });
   }
   return requests;
 }
 
-/** Accepted artifacts remain recoverable until placed or retired by a history reset. */
 export function collectSessionPendingBackgroundResultRequests(
   entries: ContextEntry[],
 ): ModelContextRequest[] {
-  const pending = new Map<string, ModelContextRequest>();
-  for (const entry of entries) {
-    if (entry.type === "reset" || entry.type === "branch_summary") {
-      pending.clear();
-    }
-    if (entry.type === "message" && isPendingBackgroundResultMessage(entry.message)) {
-      pending.set(entry.id, { entry, omitCheckpoint: false });
-    }
-    for (const id of readBackgroundResultPlacement(entry)?.resultEntryIds ?? []) {
-      pending.delete(id);
-    }
-  }
-  return [...pending.values()];
+  return selectUnplacedBackgroundResults(entries).map((entry) => ({
+    entry,
+    omitCheckpoint: false,
+  }));
 }
 
-/** Select before reading payloads; durable and memory backends share context projection. */
 export function projectSessionModelContext(
   {
     header,
@@ -76,6 +83,25 @@ export function projectSessionModelContext(
 ): SessionTranscriptModelContext {
   const requests = prepared?.requests ?? collectSessionModelContextRequests(entries);
   const pending = collectSessionPendingBackgroundResultRequests(entries);
+  const omittedImageBytes = new Map<ContextEntry, number>();
+  let omittedBytesLeft = limits ? limits.maxBytes * (MAX_LOADED_HISTORY_RATIO - 1) : 0;
+  for (const { entry, imageOmission } of limits ? requests.toReversed() : []) {
+    omittedBytesLeft -= imageOmission?.savedBytes ?? 0;
+    if (omittedBytesLeft < 0) {
+      break;
+    }
+    omittedImageBytes.set(entry, imageOmission?.savedBytes ?? 0);
+  }
+  const readSizes = (sized: readonly ModelContextRequest[]) => {
+    const sizes = readModelEntrySizes(sized);
+    for (const { entry, toolResultOmission } of sized) {
+      const savedBytes = omittedImageBytes.get(entry);
+      if (savedBytes && toolResultOmission === undefined) {
+        sizes.set(entry, Math.max(0, sizes.get(entry)! - savedBytes));
+      }
+    }
+    return sizes;
+  };
   const pendingBytes =
     limits && pending.length
       ? [...readModelEntrySizes(pending).values()].reduce((total, bytes) => total + bytes, 0)
@@ -86,12 +112,52 @@ export function projectSessionModelContext(
   const selected = limits
     ? selectBoundedModelRequests(
         requests,
-        readModelEntrySizes,
+        readSizes,
         { ...limits, maxBytes: limits.maxBytes - pendingBytes },
         prepared?.prefix,
       )
     : requests;
   const payloads = readModelEntries(pending.length ? [...selected, ...pending] : selected);
+  for (const { entry, imageOmission } of selected) {
+    const payload = payloads.get(entry);
+    if (imageOmission && payload?.type === "message") {
+      payloads.set(entry, {
+        ...payload,
+        message: omitMessageImages(payload.message, imageOmission),
+      });
+    }
+  }
+  const retired = new Set<ContextEntry>();
+  for (const { entry, beforePromptBoundary } of selected) {
+    const payload = beforePromptBoundary ? payloads.get(entry) : undefined;
+    if (payload?.type !== "custom_message") {
+      continue;
+    }
+    const kept = retireRuntimeContextPromptUpdate(payload);
+    if (kept) {
+      payloads.set(entry, kept);
+    } else {
+      payloads.delete(entry);
+      retired.add(entry);
+    }
+  }
+  if (!limits) {
+    for (const entry of entries.toReversed()) {
+      if (entry.type === "reset") {
+        break;
+      }
+      if (entry.type !== "custom" || entry.customType !== "openclaw.cache-ttl") {
+        continue;
+      }
+      const checkpoint = readModelEntries([{ entry, omitCheckpoint: false }]).get(entry);
+      if (checkpoint) {
+        payloads.set(entry, checkpoint);
+        if (readCacheTtlCheckpoint([checkpoint])) {
+          break;
+        }
+      }
+    }
+  }
   const placedSources = new Set<ContextEntry>();
   const placements = new Map<ContextEntry, SessionTreeEntry[]>();
   for (const { entry, placement } of selected) {
@@ -118,13 +184,7 @@ export function projectSessionModelContext(
     placements.get(entry) ?? (placedSources.has(entry) ? [] : undefined);
   let contextEntries: SessionTreeEntry[];
   if (limits) {
-    const model = entries.findLast(
-      (entry) =>
-        (entry.type === "model_change" && !isTranscriptArtifactProvider(entry.provider)) ||
-        (entry.type === "message" &&
-          entry.message.role === "assistant" &&
-          !isTranscriptArtifactProvider(entry.message.provider)),
-    );
+    const model = entries.findLast(isModelContextSource);
     const thinking = entries.findLast((entry) => entry.type === "thinking_level_change");
     const detached = entries.flatMap((entry) => {
       const placed = placedPayload(entry);
@@ -172,10 +232,9 @@ export function projectSessionModelContext(
       return entry;
     });
   } else {
-    contextEntries = entries.flatMap(
-      (entry) => placedPayload(entry) ?? [payloads.get(entry) ?? { ...entry }],
+    contextEntries = entries.flatMap((entry) =>
+      retired.has(entry) ? [] : (placedPayload(entry) ?? [payloads.get(entry) ?? { ...entry }]),
     );
-    // A retained cut can name the placement marker rather than its referenced artifact.
     for (const entry of contextEntries) {
       if (entry.type === "compaction" || entry.type === "reset") {
         const placement = entries.find((candidate) => candidate.id === entry.firstKeptEntryId);

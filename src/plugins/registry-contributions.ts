@@ -1,3 +1,4 @@
+import { readChannelRegistrationLookup } from "./channel-registration-lookup.js";
 import { projectPluginHttpRoutes } from "./http-route-owner.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { invalidateProviderRegistryIndex } from "./provider-registry-index.js";
@@ -35,7 +36,6 @@ function projectMap<K, V>(
   }
 }
 
-/** Copy exact owned contributions into a candidate, or remove them during failed registration. */
 export function projectPluginContributions(
   source: PluginRegistry,
   record: PluginRecord,
@@ -53,15 +53,19 @@ export function projectPluginContributions(
         if (!instance || !isCurrent) {
           throw new Error(`Plugin ${pluginId} channel runtime cannot be borrowed`);
         }
-        // A loan shares the live instance, not its lifetime. Fence the whole registration,
-        // including registrar-created callbacks and the read grants they return.
         const wrap = instance.createRegistryView(target, (run) => {
           if (!isCurrent()) {
             throw new Error("Channel runtime borrower is no longer active");
           }
           return run();
         });
-        target.channels.push(...channels.map((entry) => wrap(entry)));
+        for (const entry of channels) {
+          const projected = {
+            ...wrap(entry),
+            channelAliases: readChannelRegistrationLookup(entry).channelAliases,
+          };
+          target.channels.push(projected);
+        }
       }
     } else {
       projectArray<{ pluginId?: string }>(source[key], target?.[key], owns);
@@ -71,16 +75,10 @@ export function projectPluginContributions(
   for (const key of pluginMaps) {
     projectMap<string, { pluginId: string }>(source[key], target?.[key], owns);
   }
-  projectArray(
-    source.compactionProviders,
-    target?.compactionProviders,
-    (entry) => entry.ownerPluginId === pluginId,
-  );
   projectMap(source.contextEngines, target?.contextEngines, (entry, id) => {
     if (entry.owner !== `plugin:${pluginId}`) {
       return false;
     }
-    // Retained closures must obey the target generation's prepared owner selection too.
     const selectedOwner = target ? getSelectedContextEngineOwner(target, id) : undefined;
     return selectedOwner === undefined || selectedOwner === entry.owner;
   });

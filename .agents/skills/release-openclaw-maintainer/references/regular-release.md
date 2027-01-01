@@ -41,18 +41,14 @@ ClawHub detached from the core path, approves the parent's `npm-release` gate, a
 completes when `openclaw@YYYY.M.PATCH` is visible on npm; it never approves or
 cancels a child run (the API cannot prove which parent dispatched one), so
 when those capabilities are absent it prints the exact child-approval and
-stale-child sweep commands for the operator instead; `flip-github` un-drafts the release and marks it latest; `sync-beta` advances the
-beta dist-tag to the already-published stable version;
+stale-child sweep commands for the operator instead; `flip-github` un-drafts the release and marks it latest; `sync-beta` records a manual follow-up without changing tags;
 `closeout` waits for the publish parent, applies the
 [stable main closeout](stable-main-closeout.md) version and changelog contract,
 and dispatches the closeout run unless the release already carries its manifest
 and checksum assets; `macos` then completes the independent preflight, publication,
 and appcast checks without blocking that main closeout.
 
-The orchestrator probes three capabilities and otherwise falls back to today's
-manual commands: a publish parent at the tooling SHA that runs the dist-tag
-sync itself (`sync-beta` verifies for 20 minutes before dispatching the sync),
-a parent that sweeps its predecessors' stale children (`sweep_superseded_children`;
+The orchestrator checks for a parent that sweeps its predecessors' stale children (`sweep_superseded_children`;
 otherwise the sweep commands are printed before dispatch), and npm children
 that publish in `npm-publish` behind the parent approval receipt
 (`environment: npm-publish` in `openclaw-npm-release.yml` at the tooling SHA;
@@ -88,7 +84,7 @@ merged `main` PRs cherry-picked before dispatch (pure-data model/catalog
 additions and bundled-runtime bumps require the approved selection scope);
 after dispatch admit only a fix for a required-lane defect unless the operator
 explicitly reopens intake through the
-[owner lifecycle](release-owner.md#prepare-and-admit-hotfixes).
+[owner lifecycle](release-owner.md#prepare-and-admit-backports).
 A second cut (re-basing the candidate on newer
 `main`) requires the approval specified in the parent skill's
 [release authority rules](../SKILL.md#shared-release-boundaries); otherwise cherry-pick
@@ -102,7 +98,8 @@ that can feed validation, run the integrated exact-HEAD gate:
 pnpm release:push
 ```
 
-This wrapper refreshes and pins `origin/main` and release tags, requires a clean canonical
+This wrapper refreshes and pins `origin/main` and release tags, fetching complete
+history first when the checkout is shallow so the audit can resolve its merge base. It requires a clean canonical
 `release/YYYY.M.PATCH` worktree, captures `HEAD`, verifies that it fast-forwards
 the remote release branch, and runs only a short `git diff --check` plus the
 dependency-free release-changelog layout check. It pushes that captured SHA
@@ -139,23 +136,25 @@ This example qualifies a final version for beta-first publication. Select
 for the prepared button. A beta prerelease uses the beta profile and soak policy.
 Keep that intended selection on later notes-only parents. This admits committed
 publication source, not registry eligibility or publication authority.
-Publish-purpose dispatches first run the `pnpm release:candidate` release-notes
-and contribution-record gates at the Code SHA and refuse to dispatch on failure.
-A record target lost to a squash merge needs a corrected record and a new Code SHA.
+Publish-purpose dispatches check the selected notes and contribution record at
+the exact Code SHA and refuse a stale audit before dispatch. If validation needs
+a product fix, review the new range and refresh the record before qualifying the
+replacement SHA. A record target lost to a squash merge also needs a corrected
+record and a new candidate SHA.
 
 Record C/Q and independently trusted P. The helper defaults Q=C; on its
-candidate route, `--workflow-sha <Q>` may select a reviewed main-ancestor Q
+candidate route, `--workflow-sha <Q>` may select a reviewed exact Q
 without changing C. P performs lightweight admission before this same helper
 creates the exact Q transport and dispatches FRV. Missing Q contracts need a
 deliberate Q repair or candidate backport; never borrow moving-main requirements.
 Changing Q requires a new request/admission and successful parent; follow
-[qualification-tooling recovery](../../../../docs/reference/full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate).
+[qualification-tooling recovery](../../../../contributing/reference/full-release-validation/dispatch.md#recover-qualification-tooling-without-changing-the-candidate).
 Beta-publish uses
 `release_profile=beta`, `run_release_soak=false` (`npm-beta-v1` for a qualifying
 canonical beta target). Stable-publish requires `release_profile=stable` or
 `full`, soak, and blocking performance. Beta-profile evidence cannot qualify
 stable. FRV must conclude success under its pinned
-[release-tooling policy](../../../../docs/reference/full-release-validation/evidence.md#release-tooling-waivers).
+[release-tooling policy](../../../../contributing/reference/full-release-validation/evidence.md#release-tooling-waivers).
 See [shared release boundaries](../SKILL.md#shared-release-boundaries),
 [validation](validation.md), and
 [publication recovery](publication-recovery.md). Diagnose
@@ -191,8 +190,7 @@ Its exact npm/OCI descriptors must belong to that SHA and satisfy the selected
 release profile's required gates. No second commit or validation run is needed
 solely to name a Release SHA.
 
-If notes change after Code qualification, including the single refresh that
-credits validation-recovery backports once the final Code SHA is green, use
+If editorial notes change after Code qualification without a product change, use
 `$openclaw-changelog-update` with current main for the canonical PR history and
 commit the selected
 `CHANGELOG/YYYY.M.PATCH.md`, with any matching record and root index updates.
@@ -203,6 +201,20 @@ paths, without renames or deletions, to optionally use
 and fresh Release SHA npm qualification/Docker preparation; it does not reuse
 the earlier package bytes. Any other source change requires fresh product
 qualification.
+
+Before signing a final tag manually, run
+`node scripts/check-release-notes-range.mts <tag> <release-sha> openclaw/openclaw`
+against the exact qualified Release SHA. `pnpm release:stable` runs this check
+before creating its signed tag. Preflight and the publisher still check regular
+stable release notes before publication. Tests, test fixtures, ordinary
+JavaScript or TypeScript comments, selected notes and verified version stamps
+need no notes refresh. The audit may name the parent of a notes-only or
+record-only commit. Review the listed changes and refresh the audit or explain
+an individual omission in the selected contribution record:
+`Not noted for vYYYY.M.PATCH <full commit SHA>: reason`. To acknowledge the whole
+list, copy the `Not noted for ... set-...: <reason>` line printed by the checker
+and supply the reason. The checker still prints every listed change. A different
+set needs a new decision. Neither form waives product qualification.
 
 For either path, final SDK reports cover both
 beta and latest; publication selects the appropriate one. Run release-note,
@@ -221,8 +233,10 @@ With publication/tag-push authority, pass `--workflow-sha <tooling-sha>` to
 mint the protected lightweight `release-publish/<tooling-sha12>-<epoch>` tag
 through the git refs API, verify it, and print the dispatch with `--ref <tag>`.
 The checklist requires `--workflow-sha` or `--publish-workflow-ref`. Without
-either, it fails right after any FRV dispatch, before waiting, and names every
-missing flag (including a required SDK acknowledgement) in one exact rerun command.
+either, it stops before a fresh FRV dispatch and names every missing flag in one
+exact rerun command. Review the SDK diff before supplying the digest; fresh
+launches check it against the selected predecessor even when supplied. Retained
+requests reconcile first. The immutable hosted evidence remains authoritative.
 Manual tag creation remains the fallback. The push may print a
 `Cannot create ref due to creations being restricted` ruleset warning while the
 tag still exists: verify with `gh api repos/openclaw/openclaw/git/ref/tags/<tag>`
@@ -231,6 +245,13 @@ and, only if missing, create it with
 Run the candidate from a clean tracked worktree whose HEAD is the Release SHA,
 with its frozen dependencies installed. The helper creates and relaunches trusted
 Tooling SHA code itself; starting in the tooling checkout fails the target HEAD check.
+
+Stable/full still default to local Parallels smoke. Before dispatching or waiting
+for FRV, the checklist checks that the host has registered Parallels guests,
+a detectable shared network address, and the smoke provider credential.
+Use a configured host or, with explicit authorization to omit the local smoke,
+pass `--skip-parallels`. This does not waive required hosted validation.
+
 Then consume existing validation against the untagged Release SHA:
 
 ```bash
@@ -402,7 +423,7 @@ explicit publisher inputs override them. The candidate helper retains its
 explicit SDK acknowledgement when needed. Optional Windows source tag and
 candidate-approved digests are supplied together or both omitted.
 
-Wait for the parent's `npm-release` environment approval, successful selected
+Approve the parent's `npm-release` gate as soon as it is pending, then wait for successful selected
 plugin npm publication, then core npm, npm postpublish
 verification, Docker publication, dependency/release evidence, and GitHub
 finalization. ClawHub starts at its existing dispatch point in a separate lane;
@@ -412,8 +433,8 @@ immutable child artifacts on recovery; never rebuild or republish successful
 versions. Each lane's own parent approval receipt lets its children skip their
 human gates; the detached ClawHub lane never reuses the core parent's receipt.
 Find that run in the core summary or `clawhub-detached-dispatch-<run>-<attempt>`
-artifact, then approve and monitor its own gate independently. The legacy
-`wait_for_clawhub` input never rejoins ClawHub to the core path.
+artifact, then approve and monitor its own gate independently. Core publication
+never waits for ClawHub.
 The npm children publish in `npm-publish` from the same protected tooling tag
 and require the parent attempt to remain live. Direct human npm recovery still
 requires its own `npm-release` approval. ClawHub children must never be approved
@@ -425,14 +446,9 @@ After the core child logs `+ openclaw@<version>`, verify public availability wit
 `npm view openclaw versions --json --prefer-online`; the log alone does not
 prove availability. The parent's
 `Complete publish workflows` step polls the registry document for the version
-under the target dist-tag (bounded 10 minutes), then dispatches the
-`sync_beta_to_stable` ledger sync through a release-ledger app token and waits
-up to 50 minutes (`RELEASE_NPM_DIST_TAG_SYNC_TIMEOUT_SECONDS`) before verification.
-Status changes and five-minute heartbeats identify the run. A still-running sync
-fails explicitly without judging the beta floor; inspect that run before resuming.
-If its summary reports the token unavailable,
-dispatch the sync by hand before the verify runs. For manual work, poll the
-registry yourself before the sync or verification. Run postpublish
+under the target dist-tag (bounded 10 minutes), then proceeds to verification
+without dispatching or waiting for beta promotion. For manual work, poll the
+registry yourself before verification. Run postpublish
 verification from a checkout of the Release SHA (a newer tooling checkout
 reports main-only bundled plugin files as missing):
 
@@ -447,10 +463,8 @@ commit is reachable from `main` (requires `gh` auth). Set both variables only to
 pin an explicit identity; a partial override is rejected.
 
 If `Complete publish workflows` fails after core publication, inspect the
-original child and registry evidence before recovery. Core and every published
-official plugin require **beta at or above latest**, not equality. Repair stale
-floors through [registry selectors](publication-recovery.md#registry-selectors),
-preserving newer beta versions. Resume incomplete stages through the selected
+original child and registry evidence before recovery. For `latest`, treat [beta promotion](publication-recovery.md#registry-selectors)
+as an independent manual follow-up. Resume incomplete stages through the selected
 route; never republish successful immutable versions.
 
 Stable direct publication passes `finalize_release_before_docker=true` (the
@@ -486,7 +500,16 @@ Campaign generation belongs to `$openclaw-release-validation` and is not a
 publish blocker. Requested Discord announcements use
 `$release-openclaw-announcement`; requested X posts use `$release-tweets`.
 Existing explicit posting authorization is required. Beta-only requests end
-after verification and any requested announcement.
+after verification, any requested announcement, and the
+[retrospective](retrospective.md) PR.
+
+For a prerelease-to-final version change, use
+[stable-qualified beta to final](../../../../contributing/reference/full-release-validation/evidence.md#stable-qualified-beta-to-final):
+a successful stable-profile beta FRV may supply product checks for its version-only
+final descendant. Admit a new final FRV with matching inputs and evidence reuse;
+prepare and qualify final publication artifacts afresh. Do not publish a final
+version to beta merely to make the later selector operation possible. Beta-profile
+FRV remains ineligible, and publication still requires the successful final parent.
 
 Stable publication and any dist-tag promotion to `latest` require exact
 stable/full validation with soak, blocking performance, and successful selected
@@ -494,8 +517,7 @@ blocking lanes. Matching beta-profile evidence never qualifies stable. Run publi
 verification, Docker install/update, and selected platform checks against the
 qualified stable candidate. Promote beta to latest through the restricted dist-tag workflow in
 [publication recovery](publication-recovery.md#registry-selectors). After either
-publishing or promoting to latest, immediately repair the beta floor through
-that owner and verify each selector readback; preserve any newer beta.
+publishing or promoting to latest, track manual beta promotion separately.
 
 Complete [stable main closeout](stable-main-closeout.md) once version,
 changelog, npm and Docker evidence are ready. Do not wait for ClawHub to open

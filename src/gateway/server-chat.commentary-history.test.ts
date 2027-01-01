@@ -100,7 +100,6 @@ it("restores only the unowned tail with bounded commentary replay and continues 
       status: completed ? "completed" : "running",
     });
   };
-  // Keep the reported 22-paragraph, 3658-character source shape synthetic.
   const paragraphs = Array.from(
     { length: 22 },
     (_, index) =>
@@ -332,8 +331,6 @@ it.each([
         message: { ...saved, idempotencyKey: "item-a" },
       });
       expect(gateway.chatRunState.resolveBuffer(runId).text).toBe("");
-      // Tool-use persistence keeps producer ownership inside the message; the
-      // outer run ID is reserved for terminal assistant rows by the writer.
       const publication = projectSessionMessagePayload({
         sessionKey: "main",
         message: saved,
@@ -414,7 +411,6 @@ it.each([
         handleAgentEvent(state, gateway.targetedAgent().at(-1)?.[1]);
       }
       await gateway.end(runId, 4);
-      // Delivery consumers still receive the complete terminal result.
       expect(gateway.chat().at(-1)?.[1]).toMatchObject({
         state: "final",
         message: {

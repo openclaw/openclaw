@@ -14,7 +14,7 @@ import {
   createTranscriptDisplaySource,
   type TranscriptDisplayActivity,
 } from "../sessions/transcript-display-position.js";
-import { isVisibleTranscriptRecord } from "../sessions/transcript-visible-record.js";
+import { isVisibleTranscriptRecord } from "../sessions/transcript-record-visibility.js";
 import {
   parseTranscriptRecord,
   type TranscriptRecord,
@@ -27,10 +27,8 @@ import {
 
 export type IndexedTranscriptEntry = {
   id?: string;
-  /** Selection sometimes compares the raw ID, including blank strings. */
   rawId?: string;
   offset: number;
-  /** Physical bytes, distinct from the parser's decoded/sanitized byteLength. */
   length: number;
   seq: number;
   transcriptPosition: TranscriptDisplayPosition;
@@ -75,7 +73,6 @@ const ARCHIVE_READ_BYTES = 64 * 1024;
 const ARCHIVE_BATCH_BYTES = 1024 * 1024;
 
 function transcriptArtifactDisplaySource(filePath: string, stat: fs.Stats): string {
-  // Inode/ctime distinguish replacement or rewrite even when size and mtime are preserved.
   const identity = `${stat.dev}:${stat.ino}:${stat.ctimeMs}:${stat.mtimeMs}:${stat.size}`;
   return createTranscriptDisplaySource(["archive", filePath, identity]);
 }
@@ -137,7 +134,6 @@ function archiveNavigationRecord(record: Record<string, unknown>): Record<string
       navigation[key] = typeof value === "string" || value === null ? value : false;
     }
   }
-  // The tree/reset selector needs message presence and role, never its payload.
   const role = asOptionalRecord(record.message)?.role;
   navigation.message = record.message
     ? { role: role === "user" || role === "assistant" ? role : undefined }
@@ -174,7 +170,6 @@ function appendArchiveNavigationRecord(state: TranscriptIndexPreparation) {
       : {}),
   });
   if (record.id) {
-    // Capture physical cuts before branch/reset selection removes their control rows.
     state.rawSeqById.set(record.id, rawSeq);
   }
 }
@@ -223,7 +218,6 @@ async function prepareTranscriptIndexStep(
   const handle = await openSessionArchiveReader(filePath);
   try {
     assertArchiveTranscriptSource(filePath, await handle.stat(), cached.identity, sessionId);
-    // Count retained bytes too: finishing a partial line must not decode a second page's payload.
     let bytes = bounded ? state.length : 0;
     let lines = 0;
     const lineLimit = bounded ? SOURCE_PAGE_MAX_MESSAGES : Infinity;
@@ -232,7 +226,6 @@ async function prepareTranscriptIndexStep(
       if (remaining <= 0 && (!bounded || state.length < SOURCE_PAGE_MAX_BYTES)) {
         break;
       }
-      // At the line limit, inspect only its delimiter; another payload byte must fail closed.
       const length = Math.min(
         ARCHIVE_READ_BYTES,
         Math.max(1, remaining),
@@ -321,7 +314,6 @@ function advanceTranscriptIndex(
     }));
 }
 
-/** Read selected payloads in bounded asynchronous batches; the cache owns no payload objects. */
 export async function readIndexedTranscriptEntries(
   filePath: string,
   index: SessionTranscriptIndex,
@@ -347,7 +339,6 @@ export async function readIndexedTranscriptEntries(
         byteEnd = Math.max(byteEnd, next.offset + next.length);
         end++;
       }
-      // One oversized record still follows the existing parser's recovery contract.
       const buffer = Buffer.allocUnsafe(byteEnd - first.offset);
       if ((await handle.read(buffer, first.offset)) !== buffer.length) {
         throw new SessionTranscriptProjectionUnavailableError(sessionId);
@@ -398,12 +389,10 @@ async function acquireTranscriptIndex(filePath: string): Promise<CachedTranscrip
   }
   transcriptIndexes.delete(filePath);
   transcriptIndexes.set(filePath, cached);
-  // Preparation retains no descriptor; eviction drops partial bytes and navigation metadata together.
   pruneMapToMaxSize(transcriptIndexes, MAX_TRANSCRIPT_INDEXES);
   return cached;
 }
 
-/** One source call prepares at most one page; pending callers never join an unbounded reader. */
 export async function prepareSessionTranscriptIndex(
   filePath: string,
   sessionId: string,
@@ -423,10 +412,8 @@ export async function prepareSessionTranscriptIndex(
     }
     await advanceTranscriptIndex(filePath, cached, sessionId, true);
     assertSourceLineBound(cached.largestLine);
-    // Keep payload reads out of the preparation budget, including the final preparation step.
     return { displaySource: cached.identity };
   } catch (error) {
-    // Source policy cannot invalidate an index still usable by ordinary archive readers.
     if (!cached.value && !cached.pending && transcriptIndexes.get(filePath) === cached) {
       transcriptIndexes.delete(filePath);
     }
@@ -442,7 +429,6 @@ export async function readSessionTranscriptIndex(
   if (!cached) {
     return null;
   }
-  // By-ID/recent archive reads retain the parser's oversized multimodal recovery contract.
   while (!cached.value || cached.pending) {
     await advanceTranscriptIndex(filePath, cached, sessionId, false);
   }

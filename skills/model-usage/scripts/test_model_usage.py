@@ -17,10 +17,24 @@ from model_usage import (
     load_payload,
     pick_current_model,
     positive_int,
+    usd,
 )
 
 
 class TestModelUsage(TestCase):
+    def test_usd_keeps_small_nonzero_costs_visible(self):
+        for value, expected in (
+            (0.000021234, "$0.0000212"),
+            (0.004987, "$0.00499"),
+            (-0.000021234, "$-0.0000212"),
+            (0, "$0.00"),
+            (0.01, "$0.01"),
+            (1234.56, "$1,234.56"),
+            (None, "—"),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(usd(value), expected)
+
     def test_load_payload_rejects_mismatched_provider_object(self):
         with patch("sys.stdin", io.StringIO('{"provider":"claude","daily":[]}')):
             with self.assertRaisesRegex(
@@ -59,7 +73,7 @@ class TestModelUsage(TestCase):
         self.assertEqual(coerce_finite_cost("  2.5 "), 2.5)
 
     def test_coerce_finite_cost_rejects_unusable_values(self):
-        # Booleans are ints in Python, but never valid costs.
+
         for value in (True, False, float("nan"), float("inf"), float("-inf"),
                       "NaN", "Infinity", "not-a-number", "", None, {}):
             with self.subTest(value=value):
@@ -79,11 +93,11 @@ class TestModelUsage(TestCase):
             }
         ]
         totals = aggregate_costs(entries)
-        # NaN/Infinity must not poison the total; bool must not add 1.0.
+
         self.assertEqual(totals, {"claude-sonnet-4-6": 3.25})
 
     def test_pick_current_model_scores_numeric_string_costs(self):
-        # model-b's cost is a numeric string; it must still win on highest cost.
+
         entries = [
             {
                 "date": "2026-05-25",
@@ -98,7 +112,7 @@ class TestModelUsage(TestCase):
         self.assertEqual(day, "2026-05-25")
 
     def test_pick_current_model_ignores_bool_and_non_finite(self):
-        # Only model-a has a usable cost; bool and NaN must not be scored.
+
         entries = [
             {
                 "date": "2026-05-25",

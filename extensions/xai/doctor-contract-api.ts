@@ -68,7 +68,6 @@ function hasLegacyBuiltinCatalogRows(value: unknown): boolean {
 
 function asXaiProviderMediaEntry(value: unknown) {
   const entry = asObjectRecord(value);
-  // An omitted type plus a command is a CLI entry at runtime. Its model is an arbitrary label.
   if (
     !entry ||
     (entry.type !== undefined && entry.type !== "provider") ||
@@ -93,10 +92,6 @@ function hasImageCapability(entry: { capabilities?: unknown }): boolean {
 
 function isRetiredXaiImageMediaEntry(value: unknown): boolean {
   const entry = asXaiProviderMediaEntry(value);
-  // Media entries cannot preserve "reasoning disabled", so migrate only compatible redirects.
-  // Shared xAI media entries without capabilities infer audio from provider
-  // metadata, so rewriting them to grok-4.3 would mutate audio config.
-  // Require an explicit capabilities tag that includes image.
   return (
     typeof entry?.model === "string" &&
     RETIRED_REASONING_MODELS.has(entry.model.trim().toLowerCase()) &&

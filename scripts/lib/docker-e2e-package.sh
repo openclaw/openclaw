@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-#
-# Shared package helpers for Docker E2E scripts.
-# Builds or resolves one OpenClaw npm tarball and exposes mount/build-context
-# helpers so Docker lanes test the package artifact instead of repo sources.
+
+
+
+
 
 DOCKER_E2E_PACKAGE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="${ROOT_DIR:-$(cd "$DOCKER_E2E_PACKAGE_LIB_DIR/../.." && pwd)}"
@@ -38,8 +38,8 @@ docker_e2e_restore_package_dist_from_image() (
     if [ -n "$container_id" ]; then
       docker_e2e_docker_cmd rm -f "$container_id" >/dev/null 2>&1 || true
     fi
-    # Root and AI artifacts come from one image. Restore both on partial failure
-    # so the package step cannot combine outputs from different builds.
+
+
     if [ "$restore_complete" != "1" ]; then
       if [ "$dist_installed" = "1" ]; then
         rm -rf "$restore_root/dist" >/dev/null 2>&1 || true
@@ -75,8 +75,8 @@ docker_e2e_restore_package_dist_from_image() (
     echo "unable to resolve package restore root: $ROOT_DIR" >&2
     return 1
   fi
-  # The trusted workflow owns this static checkout and runs no candidate process
-  # concurrently. Resolve owner paths once and reuse them through every swap.
+
+
   if [ -L "$restore_root/packages" ] || [ -L "$restore_root/packages/ai" ]; then
     echo "refusing package artifact restore through a symlinked packages path" >&2
     return 1
@@ -177,7 +177,7 @@ docker_e2e_prepare_package_tgz() {
   local pack_dir
   pack_dir="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-docker-e2e-pack.XXXXXX")"
   local pack_status=0
-  # ROOT_DIR can be a frozen candidate; resolve tooling beside this helper.
+
   package_tgz="$(
     node "$DOCKER_E2E_PACKAGE_LIB_DIR/../package-openclaw-for-docker.mjs" \
       --source-dir "${OPENCLAW_DOCKER_E2E_REPO_ROOT:-$ROOT_DIR}" \
@@ -202,16 +202,16 @@ docker_e2e_prepare_package_context() {
   local package_tgz="$1"
   local context_dir
   context_dir="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-docker-e2e-package-context.XXXXXX")"
-  # BuildKit named contexts must be directories, so expose the tarball as a
-  # stable filename inside a tiny temporary context.
+
+
   local copy_status=0
   cp "$package_tgz" "$context_dir/openclaw-current.tgz" || copy_status="$?"
   if [ "$copy_status" -ne 0 ]; then
     rm -rf "$context_dir"
     return "$copy_status"
   fi
-  # The root package keeps its published dependency declarations. Carry the
-  # verified candidate registry into BuildKit so unpublished core packages resolve.
+
+
   if ! node --input-type=module - \
     "$DOCKER_E2E_PACKAGE_LIB_DIR/../prepublish-plugin-registry-artifact.mjs" \
     "$context_dir" <<'NODE'
@@ -315,7 +315,7 @@ docker_e2e_cleanup_container_cidfile() {
     if [ -n "$container_id" ]; then
       docker_e2e_docker_cmd rm -f "$container_id" >/dev/null 2>&1 || true
     fi
-    # A surviving host owner needs the CID even if this wrapper's cleanup fails.
+
     if [ "$cidfile" != "${DOCKER_E2E_CONTAINER_CIDFILE:-}" ]; then
       rm -f "$cidfile"
     fi
@@ -363,6 +363,7 @@ docker_e2e_harness_mount_args() {
     -v "$harness_root/packages/normalization-core/src:/app/packages/normalization-core/src:ro"
     -v "$harness_root/tsconfig.json:/app/tsconfig.json:ro"
     -v "$harness_root/standalone-runtime-profile.mjs:/app/standalone-runtime-profile.mjs:ro"
+    -v "$harness_root/extensions/qa-lab/update-oracle.ts:/app/extensions/qa-lab/update-oracle.ts:ro"
     -v "$harness_root/test/e2e/qa-lab:/app/test/e2e/qa-lab:ro"
     -v "$harness_root/test/helpers:/app/test/helpers:ro"
     -v "$harness_root/scripts/prepublish-plugin-registry-artifact.mjs:/app/scripts/prepublish-plugin-registry-artifact.mjs:ro"

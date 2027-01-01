@@ -17,16 +17,16 @@ describe("detectLinuxVolatileStateDir", () => {
     "35 22 0:35 / /home/user/.openclaw rw - tmpfs tmpfs rw,size=1048576k",
   ].join("\n");
 
-  it.each([["tmpfs", TMPFS_MOUNT_INFO]])("detects %s state directories", (fsType, mountInfo) => {
+  it("detects tmpfs state directories", () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-    vi.spyOn(fs, "readFileSync").mockReturnValue(mountInfo);
+    vi.spyOn(fs, "readFileSync").mockReturnValue(TMPFS_MOUNT_INFO);
     vi.spyOn(boundaryPath, "safeRealpathSync").mockImplementation((targetPath) => targetPath);
     const result = detectLinuxVolatileStateDir("/home/user/.openclaw");
 
     expect(result).toMatchObject({
       path: "/home/user/.openclaw",
       mountPoint: "/home/user/.openclaw",
-      fsType,
+      fsType: "tmpfs",
     });
   });
 

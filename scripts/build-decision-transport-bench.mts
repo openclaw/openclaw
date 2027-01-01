@@ -12,13 +12,9 @@ await runBenchmarkEntrypoint("build-decision-transport-bench", async () => {
   const root = process.cwd();
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
-  // Overlay the same committed benchmark on each revision. An owner-qualified
-  // physical graph may serve them serially when all frozen inputs match; the
-  // caller must have exclusive use and restore candidate source before gates.
-  // Refuse production edits: a revision label must identify the measured code.
   const sourceRevision = git("rev-parse", "--verify", `${process.argv[2] ?? "HEAD"}^{commit}`);
   const workload = process.argv[3] ?? "http";
-  if (workload !== "http" && workload !== "conversion") {
+  if (!["http", "conversion", "runtime-v1"].includes(workload)) {
     throw new Error("Unknown benchmark case");
   }
   const benchmarkRevision =
@@ -80,30 +76,29 @@ await runBenchmarkEntrypoint("build-decision-transport-bench", async () => {
     clean: false,
     outExtensions: () => ({ js: ".mjs" }),
     outputOptions: { codeSplitting: true },
-    // Match native builds so imports retain canonical schemas and lazy catalogs.
     plugins: [createStateSchemaInlinePlugin(root), createSqliteSchemaAssetsPlugin(root)],
     deps: {
-      // Match native runtime builds: workspace source is bundled; native package
-      // bindings stay with the frozen installation for this exact revision.
       alwaysBundle: (id) =>
         (id.startsWith("@openclaw/") || id.startsWith("openclaw/")) &&
         !/^@openclaw\/(?:fs-safe|proc-safe)(?:\/|$)/u.test(id),
     },
     logLevel: "warn",
   });
-  const smoke = spawnSync(
-    process.execPath,
-    [path.join(outDir, "worker.mjs"), "2", ...(workload === "http" ? [] : [workload])],
-    {
-      encoding: "utf8",
-      timeout: 30_000,
-      maxBuffer: 2 * 1024 * 1024,
-    },
-  );
-  if (smoke.error || smoke.status !== 0) {
-    throw new Error(`Compiled worker smoke failed: ${smoke.error?.message ?? smoke.stderr}`);
+  if (workload !== "runtime-v1") {
+    const smoke = spawnSync(
+      process.execPath,
+      [path.join(outDir, "worker.mjs"), "2", ...(workload === "http" ? [] : [workload])],
+      {
+        encoding: "utf8",
+        timeout: 30_000,
+        maxBuffer: 2 * 1024 * 1024,
+      },
+    );
+    if (smoke.error || smoke.status !== 0) {
+      throw new Error(`Compiled worker smoke failed: ${smoke.error?.message ?? smoke.stderr}`);
+    }
+    process.stderr.write(smoke.stdout);
   }
-  process.stderr.write(smoke.stdout);
   const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
   const outputs = listDirectoryTreeStrictSync(outDir)
     .filter(({ dirent }) => dirent.isFile())

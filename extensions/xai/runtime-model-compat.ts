@@ -1,7 +1,3 @@
-// Listed reasoning efforts (compat.supportedReasoningEfforts, projected from the Grok
-// subscription listing) decide effort support; model-ID rules cover rows without them.
-// Encrypted reasoning include/replay is handled separately in stream.ts for every
-// reasoning-capable xAI model.
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import type { ModelCompatConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { applyXaiModelCompat } from "./model-compat.js";
@@ -37,8 +33,6 @@ function readListedReasoningEfforts(compat?: ModelCompatConfig): XaiReasoningEff
   return efforts.length > 0 ? efforts : undefined;
 }
 
-// Each level sends its own effort when supported, else the nearest supported one (the
-// weaker on a tie). Off sends "none" only when the model can turn reasoning off.
 function buildReasoningEffortMap(efforts: readonly XaiReasoningEffort[]) {
   const active = efforts.filter((effort): effort is XaiActiveReasoningEffort => effort !== "none");
   const nearest = (level: XaiActiveReasoningEffort) => {

@@ -73,7 +73,6 @@ it("projects a declared fallback for the next turn while retaining session-key a
       acpRuntime: true,
     }),
   ).toEqual({ id: "acpx", source: "session-key" });
-  // Projection consumes registered support only; it never discovers provider ownership.
   for (const [context] of supports.mock.calls) {
     expect(context).not.toHaveProperty("providerOwnerStatus");
   }

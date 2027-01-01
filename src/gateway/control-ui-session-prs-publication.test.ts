@@ -23,7 +23,6 @@ import {
   testGitContext,
 } from "./control-ui-session-prs.test-support.js";
 import { gitHubPublicApi } from "./github-public-api.js";
-import { isGitHubPublicationSuperseded } from "./github-publication-relevance.js";
 
 const { prepareRead, load } = createSessionPullRequestsFixture();
 let owner: ReturnType<typeof createTestControlUiSessionPrSubscriptions> | undefined;
@@ -105,7 +104,6 @@ it("shows the bound original PR before any publication, independent of the check
   expect(result.branch).toBeUndefined();
   expect((await readOriginal()).pullRequests).toEqual(result.pullRequests);
 
-  // Status/head observations can advance while the prepared source stays unchanged.
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(Date.now() + 11_000);
   original = {
@@ -277,24 +275,6 @@ it.for(["publication first", "display first", "refresh queued", "head changed"])
     expect(displayed.pullRequests.map((pr) => pr.number)).toEqual([5, 4, 3]);
     expect(displayed.pullRequests[0]?.additions).toBe(order === "head changed" ? 8 : 4);
     expect(candidates.pullRequests.map((pr) => pr.number)).toEqual([5, 4, 3, 2]);
-    const snapshot = {
-      repository: "openclaw/openclaw",
-      branch: testGitContext.branch,
-      source_head_commit: head,
-      workspace_tree: tree,
-    };
-    expect(
-      await isGitHubPublicationSuperseded(snapshot, async () => ({
-        pullRequests: candidates.pullRequests,
-        assertCurrent: current,
-      })),
-    ).toBe(true);
-    expect(
-      await isGitHubPublicationSuperseded(
-        { ...snapshot, workspace_tree: "c".repeat(40) },
-        async () => ({ pullRequests: candidates.pullRequests, assertCurrent: current }),
-      ),
-    ).toBe(false);
     expect((await owner.read(target, current)).pullRequests).toEqual(displayed.pullRequests);
     if (order === "head changed") {
       expect(detailCalls).toBe(2);
@@ -380,7 +360,6 @@ it("reads known merged heads without network access only for the same live sessi
     /source changed or closed/,
   );
 
-  // Identical session rows at the same path do not inherit a retired physical source's cache.
   await closeOpenClawAgentDatabaseByPathAsync(target.readSource.path);
   const replacement = `${target.readSource.path}.replacement`;
   await fs.copyFile(target.readSource.path, replacement);

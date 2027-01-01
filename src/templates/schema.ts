@@ -8,6 +8,7 @@ import {
   resolveToolProfilePolicy,
 } from "../agents/tool-policy-shared.js";
 import { parseDurationMs } from "../cli/parse-duration.js";
+import { RecommendedPromptsSchema } from "../config/zod-schema.recommended-prompts.js";
 import { computeNextRunAtMs } from "../cron/schedule.js";
 import { isDangerousHostEnvVarName } from "../infra/host-env-security.js";
 import { isRenderableAvatarImageDataUrl } from "../shared/avatar-limits.js";
@@ -20,6 +21,9 @@ import {
 import {
   conflictsWithTemplatePath,
   isCanonicalClawHubPackageName,
+  hasFiveCronFields,
+  isTemplateMcpEndpoint,
+  TEMPLATE_ID_PATTERN,
   isTemplatePackageManagerArtifactPinned,
   isExactSemVer,
   isPortableTemplateAvatar,
@@ -70,7 +74,7 @@ export function templateManifestWorkspaceConflictsWithPath(
 }
 
 const agentId = nonEmptyString.regex(
-  /^[a-z][a-z0-9_-]{0,63}$/,
+  TEMPLATE_ID_PATTERN,
   "Agent id must start with a lowercase letter and contain only lowercase letters, digits, underscores, or hyphens.",
 );
 const exactVersion = nonEmptyString.refine(
@@ -108,12 +112,21 @@ const agentIdentitySchema = z
     id: agentId,
     name: optionalString,
     description: optionalString,
+    recommendedPrompts: RecommendedPromptsSchema.optional(),
     identity: identitySchema.optional(),
   })
   .strict();
 
+const preferredModel = nonEmptyString
+  .max(200)
+  .regex(
+    /^[a-z0-9][a-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._:/-]*$/u,
+    "Model must be an exact provider/model reference, such as anthropic/claude-sonnet-4-5.",
+  );
+
 const agentSettingsSchema = z
   .object({
+    model: preferredModel.optional(),
     groupChat: z
       .object({ mentionPatterns: z.array(nonEmptyString).min(1).optional() })
       .strict()
@@ -129,6 +142,7 @@ const agentSettingsSchema = z
     tools: z
       .object({
         profile: z.enum(PROFILE_OPTIONS.map(({ id }) => id)).optional(),
+        toolSearch: z.boolean().optional(),
         allow: z
           .array(nonEmptyString.refine(isBoundedTemplateToolGrant, "Tool grants must be bounded."))
           .min(1)
@@ -372,7 +386,9 @@ const stdioMcpServerSchema = z
   })
   .strict()
   .superRefine((server, ctx) => {
-    if (isTemplatePackageManagerArtifactPinned(server.command, server.args ?? []) === false) {
+    if (
+      isTemplatePackageManagerArtifactPinned(server.command, server.args ?? [], "read") === false
+    ) {
       ctx.addIssue({
         code: "custom",
         path: ["args"],
@@ -394,14 +410,21 @@ const remoteMcpServerSchema = z
   .object({
     url: nonEmptyString.url(),
     transport: z.enum(["sse", "streamable-http"]),
+    headerInputs: z
+      .array(z.string().regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/))
+      .min(1)
+      .refine(
+        (names) => new Set(names.map((name) => name.toLowerCase())).size === names.length,
+        "Header input names must be unique.",
+      )
+      .optional(),
     auth: z.literal("oauth").optional(),
     ...mcpServerCommonShape,
   })
   .strict()
   .superRefine((server, ctx) => {
     const url = new URL(server.url);
-    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-    if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
+    if (!isTemplateMcpEndpoint(url)) {
       ctx.addIssue({
         code: "custom",
         path: ["url"],
@@ -437,7 +460,7 @@ export const cronJobSchema = z
   })
   .strict()
   .superRefine((job, ctx) => {
-    if (job.schedule.cron.trim().split(/\s+/).length !== 5) {
+    if (!hasFiveCronFields(job.schedule.cron)) {
       ctx.addIssue({
         code: "custom",
         path: ["schedule", "cron"],
@@ -486,7 +509,7 @@ const manifestSchema = z
     plugins: z.array(dependencySchema).optional().default([]),
     mcpServers: z
       .record(
-        nonEmptyString.regex(/^[a-z][a-z0-9_-]{0,63}$/, "Invalid MCP server name."),
+        nonEmptyString.regex(TEMPLATE_ID_PATTERN, "Invalid MCP server name."),
         mcpServerSchema,
       )
       .optional()
@@ -578,7 +601,6 @@ const manifestSchema = z
     });
   })
   .transform((manifest) => {
-    // Avatars match their destination portably; store the declared path the runtime resolves.
     const avatar = manifest.agent.identity?.avatar;
     const declared =
       avatar &&
@@ -596,7 +618,6 @@ export type TemplateBundledDependency = {
   kind: "skill" | "plugin";
   source: "bundled";
   path: string;
-  /** Derived from the validated source entrypoint; never authored in CLAW.md. */
   name?: string;
 };
 export type TemplateDependency = TemplatePackage | TemplateBundledDependency;
@@ -624,7 +645,6 @@ function diagnosticsFromZodError(error: z.ZodError): TemplateDiagnostic[] {
     let closest: z.core.$ZodIssue[] | undefined;
     let tied = false;
     if (issue.code === "invalid_union") {
-      // Only expose an existing branch's reasons when it is the uniquely closest shape.
       for (const branch of issue.errors) {
         if (!closest || branch.length < closest.length) {
           closest = branch;

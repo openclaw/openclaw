@@ -18,9 +18,11 @@ import {
   peekSystemEventEntries,
   peekSystemEvents,
 } from "../../infra/system-events.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { createMockServerResponse } from "../../test-utils/mock-http-response.js";
 import { resolveHooksConfig } from "../hooks.js";
+import type { GatewayRequestContext } from "../server-methods/types.js";
 
 const mocks = vi.hoisted(() => ({
   capture:
@@ -184,6 +186,49 @@ describe("authenticated immediate hook wake admission", () => {
     expect(mocks.capture).not.toHaveBeenCalled();
     expect(mocks.enqueue).not.toHaveBeenCalled();
     expect(peekSystemEvents(sessionKey)).toEqual([]);
+  });
+
+  it("queues the wake under its Gateway so Stop can select the turn", async () => {
+    const context = {} as GatewayRequestContext;
+    context.resolveGatewayContext = () => context;
+    let owner: GatewayRequestContext | undefined;
+    mocks.enqueue.mockImplementationOnce(() => {
+      owner = getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext?.();
+      return receipt();
+    });
+    const dispatcher = createGatewayHookDispatcher({
+      deps: {} as never,
+      logHooks: { warn: vi.fn() } as never,
+      resolveGatewayContext: context.resolveGatewayContext,
+    });
+    expectWake(await post(fixture(dispatcher).handler), 200, { ok: true, eventOutcome: "queued" });
+    expect(owner).toBe(context);
+  });
+
+  it("accepts a body over the former 256 KiB bound", async () => {
+    const { handler, warn } = fixture();
+    expectWake(await post(handler, "now", "hook-secret", "t".repeat(332_553)), 200, {
+      ok: true,
+      eventOutcome: "queued",
+    });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("logs the path and bound of a rejected body without its content", async () => {
+    const { handler, warn } = fixture();
+    const req = Object.assign(Readable.from(['{"text":"secret-body-text']), {
+      method: "POST",
+      url: "/hooks/wake",
+      headers: { authorization: "Bearer hook-secret", "content-type": "application/json" },
+      socket: { remoteAddress: "127.0.0.1" },
+    }) as unknown as IncomingMessage;
+    const res = createMockServerResponse();
+    expect(await handler(req, res)).toBe(true);
+    expect(res.statusCode).toBe(400);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      "hook request rejected for /hooks/wake: status=400 bodyLimitBytes=1048576",
+    );
+    expect(mocks.enqueue).not.toHaveBeenCalled();
   });
 
   it.each(["failed", "cancelled"] as const)(

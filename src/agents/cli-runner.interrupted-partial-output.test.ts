@@ -97,6 +97,11 @@ describe("runPreparedCliAgent directly stopped first turn", () => {
 
   it.each([
     { name: "a flushed first turn", bind: true },
+    {
+      name: "a flushed turn after session invalidation",
+      bind: true,
+      invalidatedSessionId: "invalidated-session",
+    },
     { name: "a refused binding write", bind: true, refused: true },
     { name: "a superseded run", abort: createAgentRunSupersededAbortError() },
     { name: "a resumed turn", reusableSessionId: "established-session" },
@@ -104,15 +109,28 @@ describe("runPreparedCliAgent directly stopped first turn", () => {
     { name: "a run without operator model authority", bind: true, noOperator: true },
   ])(
     "keeps the stop unsettled for $name",
-    async ({ bind, refused, abort, reusableSessionId, unflushed, noOperator }) => {
+    async ({
+      bind,
+      invalidatedSessionId,
+      refused,
+      abort,
+      reusableSessionId,
+      unflushed,
+      noOperator,
+    }) => {
       transcriptProbe.mockResolvedValue(!unflushed);
-      const reason = abort ?? createAgentRunDirectAbortError();
+      const reason = abort ?? createAgentRunDirectAbortError("rpc");
       const stop = new AbortController();
-      const persist = vi.fn(async (_binding: CliSessionBinding) => {
-        if (refused) {
-          throw new Error("settlement closed");
-        }
-      });
+      const persist = vi.fn(
+        async (
+          _binding: CliSessionBinding,
+          _options?: { replacesInvalidatedSessionId?: string },
+        ) => {
+          if (refused) {
+            throw new Error("settlement closed");
+          }
+        },
+      );
       const context = buildPreparedCliRunContext();
       context.params.persistStoppedFirstCliSession = persist;
       context.params.abortSignal = stop.signal;
@@ -123,6 +141,9 @@ describe("runPreparedCliAgent directly stopped first turn", () => {
           };
       if (reusableSessionId) {
         context.reusableCliSession = { mode: "reuse", sessionId: reusableSessionId };
+      } else if (invalidatedSessionId) {
+        context.params.cliSessionBinding = { sessionId: invalidatedSessionId };
+        context.reusableCliSession = { mode: "invalidate", invalidatedReason: "prompt-tools" };
       }
       if (noOperator) {
         vi.spyOn(cliPreparation, "prepareCliRunContext").mockImplementation(async (params) => ({
@@ -140,6 +161,13 @@ describe("runPreparedCliAgent directly stopped first turn", () => {
       if (bind) {
         expect(transcriptProbe).toHaveBeenCalledWith(expect.objectContaining({ sessionId }));
         expect(persist.mock.calls[0]?.[0]).toMatchObject({ sessionId });
+        if (invalidatedSessionId) {
+          expect(persist.mock.calls[0]?.[1]).toEqual({
+            replacesInvalidatedSessionId: invalidatedSessionId,
+          });
+        } else {
+          expect(persist.mock.calls[0]).toHaveLength(1);
+        }
       }
     },
   );

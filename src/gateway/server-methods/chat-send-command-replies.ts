@@ -153,7 +153,6 @@ function mergeMediaReplySemantics(
         return attachment ?? {};
       }
       const merged = Object.assign({}, attachment, sourceAttachment);
-      // Equivalent media references may use different spellings in the final and retained block.
       for (const field of ["path", "url", "mediaUrl", "filePath"] as const) {
         if (merged[field] !== undefined) {
           merged[field] = url;
@@ -222,7 +221,6 @@ function replyDisplayText(payload: ReplyPayload): string {
   return sanitizeAssistantDisplayText(payload.text) ?? "";
 }
 
-/** Folds raw command replies while preserving each prepared reply's ownership. */
 export function selectChatSendFinalReplyInputs(params: {
   deliveredReplies: readonly DeliveredChatSendReply[];
   foldCommandBlocks: boolean;

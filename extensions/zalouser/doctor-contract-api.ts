@@ -9,9 +9,7 @@ import {
   Utf8InputError,
   type PluginDoctorStateMigration,
 } from "openclaw/plugin-sdk/runtime-doctor-migrations";
-// Doctor enumeration cold-loads this closure; session-store-runtime pulls the
-// session-accessor/kysely graph, so values load lazily inside async bodies.
-import type { listSessionEntriesAsync } from "openclaw/plugin-sdk/session-store-runtime";
+import type { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveZalouserDmSessionScope } from "./src/session-scope.js";
 import {
@@ -37,12 +35,12 @@ type LegacyZalouserCredentialSource = {
 type LegacyZalouserDmEntry = {
   agentId: string;
   canonicalKey: string;
-  entry: Awaited<ReturnType<typeof listSessionEntriesAsync>>[number]["entry"];
+  entry: NonNullable<Awaited<ReturnType<typeof getSessionEntryAsync>>>;
   legacyKeys: string[];
   storePath: string;
 };
 
-const LEGACY_ZALOUSER_DM_PREFIX = "zalouser:group:";
+const LEGACY_ZALOUSER_DM_NAMESPACE = "zalouser:group";
 
 async function collectLegacyZalouserCredentialSources(
   env: NodeJS.ProcessEnv,
@@ -87,7 +85,7 @@ async function collectLegacyZalouserDmEntries(
   const {
     deliveryContextFromSession,
     getSessionEntryAsync,
-    listSessionEntriesAsync,
+    listSessionEntriesByKeyAsync,
     resolveStorePath,
   } = await import("openclaw/plugin-sdk/session-store-runtime");
   const entries = new Map<string, LegacyZalouserDmEntry & { sourceKey: string }>();
@@ -95,35 +93,44 @@ async function collectLegacyZalouserDmEntries(
   const agentIds = new Set(["main", ...listAgentIds(config)]);
   for (const agentId of agentIds) {
     const storePath = resolveStorePath(config.session?.store, { agentId, env });
-    const storedEntries = await listSessionEntriesAsync({
-      agentId,
-      env,
-      storePath,
+    const scope = { agentId, env, storePath };
+    const storedEntries = await listSessionEntriesByKeyAsync({
+      ...scope,
+      keySelection: { kind: "agent-namespace", namespace: LEGACY_ZALOUSER_DM_NAMESPACE },
     });
-    const entryByKey = new Map(storedEntries.map(({ sessionKey, entry }) => [sessionKey, entry]));
-    for (const { sessionKey, entry } of storedEntries) {
-      const parsed = parseAgentSessionKey(sessionKey);
-      if (entry.chatType !== "direct" || !parsed?.rest.startsWith(LEGACY_ZALOUSER_DM_PREFIX)) {
-        continue;
-      }
-      const peerId = parsed.rest.slice(LEGACY_ZALOUSER_DM_PREFIX.length);
-      if (!peerId) {
-        continue;
+    const legacy = storedEntries.flatMap(({ sessionKey, entry }) => {
+      const { agentId: entryAgentId, rest } = parseAgentSessionKey(sessionKey)!;
+      const peerId = rest.slice(LEGACY_ZALOUSER_DM_NAMESPACE.length + 1);
+      if (entry.chatType !== "direct" || !peerId) {
+        return [];
       }
       const canonicalKey = buildAgentSessionKey({
-        agentId: parsed.agentId,
+        agentId: entryAgentId,
         channel: "zalouser",
         accountId: deliveryContextFromSession(entry)?.accountId?.trim() || fallbackAccountId,
         peer: { kind: "direct", id: peerId },
         dmScope: resolveZalouserDmSessionScope(config),
         identityLinks: config.session?.identityLinks,
       });
+      return [{ canonicalKey, entry, sessionKey }];
+    });
+    if (legacy.length === 0) {
+      continue;
+    }
+    const canonical = await listSessionEntriesByKeyAsync({
+      ...scope,
+      keySelection: {
+        kind: "exact",
+        keys: [...new Set(legacy.map(({ canonicalKey }) => canonicalKey))],
+      },
+    });
+    const entryByKey = new Map(canonical.map(({ sessionKey, entry }) => [sessionKey, entry]));
+    for (const { canonicalKey, entry, sessionKey } of legacy) {
       const groupKey = `${storePath}\0${canonicalKey}`;
       const canonicalEntry = entryByKey.get(canonicalKey);
       const pending = entries.get(groupKey) ?? {
         agentId,
         canonicalKey,
-        // Identity links can collapse peers; preserve the freshest row, preferring canonical ties.
         entry:
           canonicalEntry && canonicalEntry.updatedAt >= entry.updatedAt ? canonicalEntry : entry,
         sourceKey:
@@ -141,7 +148,6 @@ async function collectLegacyZalouserDmEntries(
   }
   const selectedEntries: LegacyZalouserDmEntry[] = [];
   for (const { sourceKey, ...selected } of entries.values()) {
-    // Listing omits retained context; migrate the complete selected row.
     const entry = await getSessionEntryAsync({
       agentId: selected.agentId,
       env,
@@ -200,7 +206,6 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
             utf8Warnings++;
             continue;
           }
-          // Report the same fail-closed result as a structurally invalid file.
         }
         if (!credentials) {
           warnings.push(
@@ -262,8 +267,6 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
     id: "zalouser-direct-session-keys",
     label: "Zalo Personal direct-message sessions",
     async detectLegacyState({ config, env }) {
-      // A never-configured channel cannot own legacy DMs, so do not scan every agent DB at startup.
-      // Removed config defers leftover-row detection until zalouser is configured again.
       if (
         config.channels?.zalouser === undefined &&
         (await collectLegacyZalouserCredentialSources(env)).length === 0

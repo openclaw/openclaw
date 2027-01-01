@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { join } from "node:path";
-import type * as AgentRuntime from "openclaw/plugin-sdk/agent-runtime";
 import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/config-contracts";
+import type * as NativeCommandRegistry from "openclaw/plugin-sdk/native-command-registry";
 import { PLUGIN_COMMAND_DISPATCH } from "openclaw/plugin-sdk/plugin-command-runtime";
 import type {
   OpenClawPluginCommandDefinition,
@@ -48,12 +48,13 @@ import {
   useTelegramHttpFixture,
 } from "./send.telegram-http.test-support.js";
 
-const { loadPreparedModelCatalog } = vi.hoisted(() => ({
-  loadPreparedModelCatalog: vi.fn<typeof AgentRuntime.loadPreparedModelCatalog>(),
+const { loadCommandArgMenuModelCatalog } = vi.hoisted(() => ({
+  loadCommandArgMenuModelCatalog:
+    vi.fn<typeof NativeCommandRegistry.loadCommandArgMenuModelCatalog>(),
 }));
-vi.mock("openclaw/plugin-sdk/agent-runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof AgentRuntime>()),
-  loadPreparedModelCatalog,
+vi.mock("openclaw/plugin-sdk/native-command-registry", async (importOriginal) => ({
+  ...(await importOriginal<typeof NativeCommandRegistry>()),
+  loadCommandArgMenuModelCatalog,
 }));
 
 function commandConfig(overrides: Partial<OpenClawConfig> = {}): OpenClawConfig {
@@ -113,10 +114,7 @@ async function dispatchCommand(
 }
 
 beforeEach(() => {
-  loadPreparedModelCatalog.mockReset().mockImplementation(async (params) => {
-    if (!params?.readOnly) {
-      throw new Error("native menus must not start full model discovery");
-    }
+  loadCommandArgMenuModelCatalog.mockReset().mockImplementation(async () => {
     return [
       {
         provider: "native-test",
@@ -271,6 +269,67 @@ describe("Telegram native argument menus", () => {
       storePath: cfg.session!.store!,
     });
     expect(latest?.text).toContain(sentMenu().text);
+  });
+
+  it("reads and records a menu in the agent's global chat", async () => {
+    const store = join(process.env.OPENCLAW_STATE_DIR!, `${randomUUID()}.json`);
+    const cfg = commandConfig({
+      session: { store, scope: "global" },
+      agents: {
+        ownership: "explicit",
+        defaults: { model: "native-test/plain" },
+        entries: { main: {}, alpha: {} },
+      },
+      bindings: [{ agentId: "alpha", match: { channel: "telegram", accountId: "default" } }],
+    });
+    for (const [sessionKey, fastMode] of [
+      ["agent:alpha:main", false],
+      ["global", true],
+    ] as const) {
+      await upsertSessionEntry({
+        agentId: "alpha",
+        storePath: store,
+        sessionKey,
+        entry: { sessionId: `alpha-${fastMode}`, updatedAt: 1, fastMode },
+      });
+    }
+    await dispatchCommand(cfg, "/fast", 3116, {}, true);
+    expect(sentMenu().text).toContain("Current fast mode: on");
+    const latest = await readLatestAssistantTextByIdentity({
+      agentId: "alpha",
+      sessionKey: "global",
+      sessionId: "alpha-true",
+      storePath: store,
+    });
+    expect(latest?.text).toContain(sentMenu().text);
+  });
+
+  it("uses the routed agent cutoff in both the /fast status and button", async () => {
+    const cfg = commandConfig({
+      agents: {
+        ownership: "explicit",
+        defaults: {
+          model: "native-test/plain",
+          models: { "native-test/plain": { params: { fastAutoOnSeconds: 30 } } },
+        },
+        entries: {
+          main: {},
+          alpha: {
+            fastModeDefault: "auto",
+            models: { "native-test/plain": { params: { fastAutoOnSeconds: 15 } } },
+          },
+        },
+      },
+      bindings: [{ agentId: "alpha", match: { channel: "telegram", accountId: "default" } }],
+    });
+    await dispatchCommand(cfg, "/fast", 3115, {}, true);
+    const menu = sentMenu();
+    expect(menu.text).toContain("Current fast mode: auto (15 sec)");
+    expect(menu.text).not.toContain("30 sec");
+    expect(menu.reply_markup.inline_keyboard.flat()).toContainEqual({
+      text: "auto (15 sec)",
+      callback_data: "tgcmd:/fast auto",
+    });
   });
 
   it.each(["parent", "off"] as const)(
@@ -515,7 +574,7 @@ describe("Telegram registered plugin delivery", () => {
     await bot.handleUpdate({ update_id: 3211, message: groupCommand("/plug", 77) });
     expect(effects().filter(({ method }) => method === "sendDocument")).toHaveLength(1);
     expect(effects().at(-1)?.payload).toMatchObject({
-      text: "Workspace report\n⚠️ private.pdf: Delivery failed. Try sending this file again.",
+      text: "Workspace report\n⚠️ private.pdf: Delivery failed. Try again.",
       message_thread_id: 77,
     });
   });
@@ -626,7 +685,6 @@ describe("Telegram registered plugin delivery", () => {
     expect(handler).toHaveBeenCalledOnce();
     expect(harness.replySpy).toHaveBeenCalledOnce();
     const [ctx, opts] = harness.replySpy.mock.calls[0]!;
-    // The reply pipeline gets the dispatch that already ran and applies its result there.
     expect(ctx).toMatchObject({ CommandSource: "native", BodyForAgent: "/plug now" });
     expect((opts as Record<PropertyKey, unknown>)[PLUGIN_COMMAND_DISPATCH]).toMatchObject({
       kind: "plugin",
@@ -661,6 +719,50 @@ describe("Telegram registered plugin delivery", () => {
     expect(harness.replySpy).not.toHaveBeenCalled();
   });
 
+  it("exposes a typed target only after the first command creates its transcript", async () => {
+    const cfg = pluginConfig();
+    const hasTarget: boolean[] = [];
+    registerCommand(
+      async (ctx) => {
+        hasTarget.push(Boolean(ctx.sessionTarget));
+        if (!ctx.sessionTarget) {
+          return { text: "First command" };
+        }
+        const latest = await readLatestAssistantTextByIdentity(ctx.sessionTarget);
+        return { text: `Previous reply was ${latest?.text}` };
+      },
+      { progress: false },
+    );
+    await dispatchCommand(cfg, "/plug", 3207, { message_id: 32107 });
+    await dispatchCommand(cfg, "/plug", 3208, { message_id: 32108 });
+    expect(hasTarget).toEqual([false, true]);
+    expect(effects().map(({ payload }) => payload.text)).toEqual([
+      "First command",
+      "Previous reply was First command",
+    ]);
+  });
+
+  it("gives a plugin the global chat with its own session", async () => {
+    const cfg = pluginConfig();
+    cfg.session = { ...cfg.session, scope: "global" };
+    for (const sessionKey of ["agent:main:main", "global"]) {
+      await upsertSessionEntry({
+        agentId: "main",
+        storePath: cfg.session.store!,
+        sessionKey,
+        entry: { sessionId: `plugin-${sessionKey.replaceAll(":", "-")}`, updatedAt: 1 },
+      });
+    }
+    registerCommand(
+      async (ctx) => ({
+        text: [ctx.sessionKey, ctx.sessionTarget?.sessionKey, ctx.sessionId].join(" "),
+      }),
+      { progress: false },
+    );
+    await dispatchCommand(cfg, "/plug", 3207);
+    expectOnlyMessage({ text: "global global plugin-global" });
+  });
+
   it("lets a plugin read the persisted forum transcript despite a stale legacy file", async () => {
     const cfg = pluginConfig({
       groupAllowFrom: [String(from.id)],
@@ -687,15 +789,21 @@ describe("Telegram registered plugin delivery", () => {
     }
     registerCommand(
       async (ctx) => {
-        const marker = parseSqliteSessionFileMarker(ctx.sessionFile);
-        if (!marker || !ctx.sessionId || !ctx.sessionKey) {
+        if (!ctx.sessionTarget) {
           return { text: "No usable transcript identity" };
         }
-        const latest = await readLatestAssistantTextByIdentity({
-          ...marker,
-          sessionId: ctx.sessionId,
-          sessionKey: ctx.sessionKey,
+        expect(ctx.sessionTarget).toEqual({
+          agentId: "main",
+          sessionId: "plugin-forum-current-session",
+          sessionKey,
+          storePath: cfg.session!.store!,
         });
+        expect(parseSqliteSessionFileMarker(ctx.sessionFile)).toEqual({
+          agentId: ctx.sessionTarget.agentId,
+          sessionId: ctx.sessionId,
+          storePath: ctx.sessionTarget.storePath,
+        });
+        const latest = await readLatestAssistantTextByIdentity(ctx.sessionTarget);
         return { text: latest?.text ?? "No transcript found" };
       },
       { progress: false },

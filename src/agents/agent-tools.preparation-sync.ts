@@ -24,7 +24,7 @@ export function prepareCodingToolAssembly(assembly: CodingToolAssembly): AnyAgen
     step = assembly.next(
       "pluginTools" in step.value
         ? resolveOpenClawPluginToolsForOptions(step.value.pluginTools)
-        : createOpenClawTools(step.value),
+        : createOpenClawTools(step.value, "prepared"),
     );
   }
   return step.value;

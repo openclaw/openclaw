@@ -6,7 +6,6 @@ export type PreparedModelRuntimeStartupStatus = Readonly<{
 
 let startupStatus: PreparedModelRuntimeStartupStatus | undefined;
 
-/** Diagnostic projection of the publication owner; reads never start acquisition. */
 export function getPreparedModelRuntimeStartupStatus():
   | PreparedModelRuntimeStartupStatus
   | undefined {

@@ -27,7 +27,6 @@ function resolveSessionTarget(
 ): ProgressCardGetParams {
   const value = widget?.props?.sessionKey;
   const key = typeof value === "string" ? value.trim() : "";
-  // Unqualified overrides retain the board's captured owner; qualified links name their own.
   return key
     ? { sessionKey: key, agentId: parseAgentSessionKey(key)?.agentId ?? boardSession.agentId }
     : boardSession;
@@ -60,7 +59,6 @@ function SessionProgressWidgetContent(
         client: snapshot?.client,
         hello: snapshot?.hello,
         options: {
-          // Read live admission facts even before the scope effect catches up.
           admitAutomaticRead: () => {
             const currentTarget = resolveSessionTarget(host.widget, host.session);
             return (
@@ -153,7 +151,6 @@ function SessionProgressWidgetContent(
         retry = () => void refresh();
         const bind = () => {
           observation?.dispose();
-          // A held successor can be delivered synchronously while registering.
           observation = undefined;
           reading = false;
           unavailable = false;
@@ -188,7 +185,6 @@ function SessionProgressWidgetContent(
   const receipt = createMemo(() => ({ completion: progress.read().completion }), {
     equals: (previous, next) => previous.completion === next.completion,
   });
-  // Readiness observes the owner's admitted work; accepted cards stay independently live.
   const ready = createMemo(() => receipt().completion?.then(() => null) ?? null);
   const LoadingNotice = () => (
     <Show when={card() === undefined}>

@@ -17,7 +17,7 @@ import {
 
 function tab(
   pluginId: string,
-  overrides: Partial<PluginControlUiDescriptor & { surface: "tab" | "run" | "widget" }> = {},
+  overrides: Partial<PluginControlUiDescriptor & { surface: "tab" | "run" | "widget" }>,
 ) {
   return {
     pluginId,
@@ -71,7 +71,6 @@ it.each([
   const registry = activateDescriptors([
     tab("reports-fixture", { slug: "reports", path: "/plugins/reports-fixture" }),
   ]);
-  // HTTP registration after the descriptor must produce the same projection.
   if (path) {
     registry.httpRoutes.push({
       ...route("other", path, match),

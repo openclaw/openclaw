@@ -1,67 +1,107 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDraftFixture } from "./draft-submission-flow.test-support.ts";
+import { createDraftFixture, resetSubmissionMocks } from "./draft-submission-flow.test-support.ts";
 import { completeInitialSessionTurn } from "./initial-session-turn-handoff.ts";
 import { InstantThreadHandoff } from "./instant-thread-handoff.ts";
 import { createNewSessionRouteData } from "./location.test-support.ts";
 import * as rejected from "./rejected-initial-turn.ts";
 import { StartedSessionNavigation } from "./started-session-navigation.ts";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  localStorage.clear();
-  sessionStorage.clear();
-});
+afterEach(resetSubmissionMocks);
+
+function preview(key: string, ready = Promise.resolve()) {
+  const { context } = createDraftFixture();
+  const client = context.gateway.snapshot.client;
+  if (!client) {
+    throw new Error("fixture requires authenticated client");
+  }
+  const navigatePreview = vi.fn(() => ready);
+  Object.defineProperty(context, "router", {
+    value: {
+      getState: () => ({ location: undefined }),
+      subscribe: () => () => {},
+      navigate: navigatePreview,
+    },
+  });
+  const instant = new InstantThreadHandoff(
+    context,
+    key,
+    "main",
+    {
+      data: createNewSessionRouteData(),
+      page: document.createElement("div"),
+      release: vi.fn(),
+      synchronizeGateway: vi.fn(),
+    },
+    null,
+  );
+  const navigation = new StartedSessionNavigation();
+  const navigate = vi.spyOn(navigation, "navigate").mockResolvedValue();
+  const options = {
+    context,
+    client,
+    agentId: "main",
+    instant,
+    navigation,
+    isCurrent: () => true,
+    clearDraft: vi.fn(async () => {}),
+    completeInBackground: () => false,
+    finishNavigation: vi.fn(),
+  };
+  return { key, options, navigate, navigatePreview };
+}
 
 describe("first-turn publication", () => {
+  it("preserves widget-prompt provenance on a rejected initial turn retained for retry", async () => {
+    const { key, options } = preview("agent:main:widget-rejected-turn");
+    try {
+      let widgetPromptAtCall: boolean | undefined;
+      const retainRejected = vi
+        .spyOn(rejected, "retainRejectedInitialTurn")
+        .mockImplementation(({ widgetPrompt }) => {
+          widgetPromptAtCall = widgetPrompt;
+          return false;
+        });
+      await completeInitialSessionTurn({
+        ...options,
+        result: {
+          key,
+          initialRun: { status: "rejected", error: "model unavailable" },
+        },
+        turn: {
+          text: "Summarize the weekly report",
+          attachments: [],
+          createdAt: 1,
+          widgetPrompt: true,
+        },
+      });
+      expect(retainRejected).toHaveBeenCalledOnce();
+      expect(widgetPromptAtCall).toBe(true);
+      expect(retainRejected.mock.calls[0]?.[0]).toMatchObject({
+        widgetPrompt: true,
+        message: "Summarize the weekly report",
+      });
+    } finally {
+      options.instant.dispose();
+    }
+  });
   it("retires an accepted draft before a slow preview route is ready", async () => {
-    const { context } = createDraftFixture();
-    let ready!: () => void;
-    Object.defineProperty(context, "router", {
-      value: {
-        getState: () => ({ location: undefined }),
-        subscribe: () => () => {},
-        navigate: () =>
-          new Promise<void>((resolve) => {
-            ready = resolve;
-          }),
-      },
-    });
-    const key = "agent:main:accepted-before-preview";
-    const instant = new InstantThreadHandoff(
-      context,
-      key,
-      "main",
-      {
-        data: createNewSessionRouteData(),
-        page: document.createElement("div"),
-        release: vi.fn(),
-        synchronizeGateway: vi.fn(),
-      },
-      null,
+    const ready = Promise.withResolvers<void>();
+    const { key, options, navigatePreview } = preview(
+      "agent:main:accepted-before-preview",
+      ready.promise,
     );
-    const client = context.gateway.snapshot.client!;
-    const clearDraft = vi.fn(async () => {});
-    const navigation = new StartedSessionNavigation();
-    vi.spyOn(navigation, "navigate").mockResolvedValue();
+    const { context, client, clearDraft, instant } = options;
     const completion = completeInitialSessionTurn({
-      context,
-      client,
-      agentId: "main",
+      ...options,
       result: { key, initialRun: { status: "started", runId: "accepted-run" } },
       turn: { text: "Accepted prompt", attachments: [], createdAt: 1 },
-      instant,
-      navigation,
-      isCurrent: () => true,
-      clearDraft,
-      completeInBackground: () => false,
-      finishNavigation: vi.fn(),
     });
     try {
-      // Acceptance, not lazy route readiness or storage completion, consumes input.
+      expect(navigatePreview).toHaveBeenCalled();
       expect(clearDraft).toHaveBeenCalledOnce();
       expect(context.chatSubmissions.readInitial(key, client)).toBeNull();
     } finally {
-      ready();
+      ready.resolve();
       await completion;
       instant.dispose();
     }
@@ -75,49 +115,19 @@ describe("first-turn publication", () => {
   ] as const)(
     "rechecks $change authority before publishing a $status turn",
     async ({ status, change }) => {
-      const { context } = createDraftFixture();
-      Object.defineProperties(context, {
-        router: {
-          value: {
-            getState: () => ({ location: undefined }),
-            subscribe: () => () => {},
-            navigate: () => Promise.resolve(),
-          },
-        },
-      });
-      Object.defineProperty(context.gateway, "subscribe", { value: () => () => {} });
-      const key = "agent:main:dashboard:incognito-private";
-      const instant = new InstantThreadHandoff(
-        context,
-        key,
-        "main",
-        {
-          data: createNewSessionRouteData(),
-          page: document.createElement("div"),
-          release: vi.fn(),
-          synchronizeGateway: vi.fn(),
-        },
-        null,
-      );
+      const { key, options, navigate } = preview("agent:main:dashboard:incognito-private");
+      const { context, client, clearDraft, instant } = options;
       try {
-        // Settle preview readiness, then invalidate ownership in the microtask
-        // between checking readiness and publishing the first-turn result.
         await instant.waitForReady();
         expect(instant.isCurrent()).toBe(true);
-        const client = context.gateway.snapshot.client;
         const auth = context.gateway.snapshot.hello?.auth;
-        if (!client || !auth) {
+        if (!auth) {
           throw new Error("fixture requires authenticated client");
         }
-        const clearDraft = vi.fn(async () => {});
         const retainRejected = vi.spyOn(rejected, "retainRejectedInitialTurn");
-        const navigation = new StartedSessionNavigation();
-        const navigate = vi.spyOn(navigation, "navigate").mockResolvedValue();
         let current = true;
         const completion = completeInitialSessionTurn({
-          context,
-          client,
-          agentId: "main",
+          ...options,
           result: {
             key,
             initialRun:
@@ -126,12 +136,7 @@ describe("first-turn publication", () => {
                 : { status, error: "synthetic denial" },
           },
           turn: { text: "private incognito first turn", attachments: [], createdAt: 1 },
-          instant,
-          navigation,
           isCurrent: () => current,
-          clearDraft,
-          completeInBackground: () => false,
-          finishNavigation: vi.fn(),
         });
         queueMicrotask(() => {
           if (change === "scope") {

@@ -15,10 +15,8 @@ import {
   switchPackageReleaseLink,
   type PackageReleaseIdentity,
 } from "./package-release-slot.js";
-import {
-  removePackageUpdatePath,
-  resolvePackageUpdateLauncherNames,
-} from "./package-update-filesystem.js";
+import { removePackageUpdatePath } from "./package-update-filesystem.js";
+import { resolvePackageUpdateLauncherNames } from "./package-update-launcher-names.js";
 import { preparePackageSwapLocalOverrides } from "./package-update-local-overrides.js";
 import {
   PackageUpdateActivationError,
@@ -34,11 +32,6 @@ import { isFailedUpdateStep } from "./update-run-step.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 import { SystemPackageOwnershipError } from "./update-system-package-ownership.js";
 
-/**
- * The release layout is an optimisation. When it cannot be used for this update,
- * `swap` installs the same stage, and the step records why; the next update tries
- * the layout again.
- */
 export async function installStagedPackage(
   params: StagedPackageSwapParams,
   swap: (params: StagedPackageSwapParams) => Promise<StagedPackageSwapResult>,
@@ -67,13 +60,6 @@ export async function installStagedPackage(
   return result;
 }
 
-/**
- * Activates a staged release by repointing the package link. The previous
- * release is never written, so rollback points the link back after checking the
- * previous release against its recorded identity. A plain package directory is
- * first adopted as the previous release. Returns `unavailable`, with nothing
- * stopped or changed, when the layout cannot be used for this update.
- */
 async function switchStagedPackageRelease(
   params: StagedPackageSwapParams,
 ): Promise<StagedPackageSwapResult | { status: "unavailable"; reason: string }> {
@@ -91,15 +77,13 @@ async function switchStagedPackageRelease(
   let adoptionPrefix: string | undefined;
   let previous: PackageReleaseIdentity | undefined;
   let selectedLink: { identity: string; target: string } | undefined;
+  let adoption = "";
   let activated = false;
   let retained = false;
   let mutationStarted = false;
   let packageRollbackVerified = false;
 
   const candidateTarget = packageReleaseLinkTarget(slot, candidateRoot);
-  // The link on disk decides: a switch can fail after its rename. Pointing it
-  // back is refused when the previous release was rewritten or another writer
-  // changed the link.
   const restorePrevious = async (assertion: () => void): Promise<string[]> => {
     try {
       const entry = await fs.lstat(slot, { bigint: true }).catch(ignoreMissingPath);
@@ -129,8 +113,6 @@ async function switchStagedPackageRelease(
     }
   };
 
-  // The layout is an optimisation: anything that rules it out for this update is
-  // found before the Gateway stops, and the swap installs the candidate instead.
   assertCurrent();
   let plan: Awaited<ReturnType<typeof planSwitch>>;
   try {
@@ -161,8 +143,6 @@ async function switchStagedPackageRelease(
     } catch (error) {
       throw new PackageUpdateActivationError(error);
     }
-    // Record before the transaction captures the databases: a ledger write after
-    // that capture would make database rollback refuse, and with it the link rollback.
     await params.onPackageRelease?.(record);
     if (params.onTransaction) {
       retained = true;
@@ -181,11 +161,15 @@ async function switchStagedPackageRelease(
       adoptionPrefix = undefined;
       previous = { ...previous!, path: adopted.releaseRoot };
       selectedLink = adopted;
+      adoption = `; the package directory became that release by ${
+        adopted.exchange.status === "exchanged"
+          ? `an atomic exchange (${adopted.exchange.route})`
+          : `two renames (atomic exchange unavailable: ${adopted.exchange.reason})`
+      }`;
     } else {
       selectedLink = captured;
     }
     await replayLocalOverrides?.({ backupRoot: previousRoot, packageRoot: candidateRoot });
-    // From here the link may name the candidate; stage cleanup must keep it.
     params.stage.activationCustody = true;
     await switchPackageReleaseLink({
       slot,
@@ -210,14 +194,13 @@ async function switchStagedPackageRelease(
       activePackageRoot: slot,
       step: step(
         0,
-        `switched ${params.packageName} to release ${path.basename(params.stage.prefix)}; previous release retained at ${previousRoot}`,
+        `switched ${params.packageName} to release ${path.basename(params.stage.prefix)}; previous release retained at ${previousRoot}${adoption}`,
         null,
       ),
       postVerifyStep,
     };
   } catch (error) {
     if (adoptionPrefix && !mutationStarted) {
-      // Allocated for adoption but never used: no package was moved into it.
       await removePackageUpdatePath(adoptionPrefix);
     }
     if (
@@ -236,7 +219,6 @@ async function switchStagedPackageRelease(
   }
 
   async function planSwitch() {
-    // Nothing outside the release changes, so the launchers must already match.
     const launcherDifference = await findPackageReleaseLauncherDifference(
       resolvePackageUpdateLauncherNames(params.packageName),
       params.stage.layout.binDir,
@@ -254,7 +236,6 @@ async function switchStagedPackageRelease(
       );
       await fs.mkdir(packageReleaseGlobalRoot(adoptionPrefix), { recursive: true });
     }
-    // Where the previous release lives once it is a release; until adoption, the directory itself.
     const previousPath = adoptionPrefix
       ? path.join(packageReleaseGlobalRoot(adoptionPrefix), path.basename(slot))
       : slotCapture.release.path;
@@ -295,7 +276,6 @@ async function switchStagedPackageRelease(
       return retainedAssertion;
     };
     const transaction: PackageUpdateTransaction = {
-      // Database captures sit beside the package path; no package is backed up.
       backupRoot: path.join(globalRoot, `.openclaw.package-backup-${process.pid}-${Date.now()}`),
       assertRollbackSafe: () => assertPackageReleaseIdentity(previous!),
       rollback: (assertion) => {

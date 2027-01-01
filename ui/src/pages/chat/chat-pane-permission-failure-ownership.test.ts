@@ -152,7 +152,9 @@ describe("chat permission failure ownership", () => {
         recoveryUnavailable = recovery !== "immediate";
         pending.reject(new Error("saved mode could not be applied to the active run"));
         await selection;
-        expect(state.chatError).toBe(t("chat.permissionControls.updateFailed"));
+        expect(state.chatError).toBe(
+          "Couldn’t confirm the permissions change. Check the selection before trying again.",
+        );
         expect(state.lastErrorDetail).toEqual(
           new Error("saved mode could not be applied to the active run"),
         );
@@ -260,7 +262,6 @@ describe("chat permission failure ownership", () => {
       const operations: Promise<unknown>[] = [];
       try {
         await host.sessions.refresh({ agentId: "main", force: true });
-        // A scoped recovery must not serialize with the other agent's foreground list.
         await host.sessions.refresh({ agentId: "research", force: true });
         expect(host.sessions.state.agentId).toBe("research");
         expect(state.sessionsResult?.sessions[0]?.sessionId).toBe(original.sessionId);

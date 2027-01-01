@@ -9,21 +9,4 @@ export {
   type Tone,
 } from "openclaw/plugin-sdk/memory-core-host-status";
 export { hasConfiguredMemorySecretInput } from "openclaw/plugin-sdk/memory-core-host-secret";
-export { auditDreamingArtifacts, repairDreamingArtifacts } from "./src/dreaming-repair.js";
-export { configureMemoryCoreDreamingState } from "./src/dreaming-state.js";
-export {
-  auditShortTermPromotionArtifacts,
-  loadShortTermPromotionDreamingStats,
-  removeGroundedShortTermCandidates,
-  repairShortTermPromotionArtifacts,
-} from "./src/short-term-promotion.js";
-export type {
-  DreamingArtifactsAuditSummary,
-  RepairDreamingArtifactsResult,
-} from "./src/dreaming-repair.js";
-export type {
-  RepairShortTermPromotionArtifactsResult,
-  ShortTermDreamingStats,
-  ShortTermDreamingStatsEntry,
-  ShortTermAuditSummary,
-} from "./src/short-term-promotion.js";
+export { configureMemoryCoreState } from "./src/memory-core-state.js";

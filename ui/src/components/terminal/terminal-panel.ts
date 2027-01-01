@@ -30,7 +30,6 @@ import { createTerminalSessionPicker } from "./terminal-session-picker.ts";
 
 registerTerminalEnglish();
 
-// Clone the SVG itself: insertion consumes a fragment and loses its replacement boundary.
 const hostedTabIcon = renderSolidSnapshot(terminalPanelTabIcon).firstElementChild!;
 
 type TerminalDock = Exclude<DockPanelPlacement, "left">;
@@ -57,7 +56,6 @@ export type OpenClawTerminalPanel = HTMLElement &
     "hostedTabs" | "activeHostedTabId" | "hostedActions" | "terminalPanelOpen" | "updateComplete"
   >;
 
-/** Owns synchronous PTY/dock authority; Solid reads its publication projection. */
 export function createTerminalPanel(
   element: HTMLElement & TerminalInputs,
   scheduleAfterRender: (callback: () => void) => void,
@@ -74,7 +72,6 @@ export function createTerminalPanel(
   const lifecycle = createPanelPresentationLifecycle(scheduleAfterRender, () => {
     const changed = changes;
     changes = new Set();
-    // Ghostty measures its canvas; only the active session may occupy the viewport.
     for (const tab of terminalSessions.state.tabs) {
       tab.host.style.display = tab.id === terminalSessions.state.activeId ? "block" : "none";
     }
@@ -126,14 +123,12 @@ export function createTerminalPanel(
       sessionPicker?.onDismiss(false);
     }
     if (changed.has("suppressed") && dockLayout.setSuppressed(element.suppressed)) {
-      // Restoring after a takeover: a reconnect during settings disposed the tabs
-      // without restoring them, so re-run the normal open path.
       void terminalSessions.restoreSessions();
     }
     terminalSessions.scheduleLifecycleSync();
     sessionPicker?.syncPresentation();
     if (changed.has("gatewayConnected") && element.gatewayConnected && sessionPicker?.open()) {
-      sessionPicker.onRefresh();
+      void sessionPicker.refresh();
     }
     for (const tab of terminalSessions.state.tabs) {
       updateTerminalFont(tab.controller, owner.terminalFontFamily);
@@ -173,8 +168,6 @@ export function createTerminalPanel(
   }
 
   function setDock(dock: TerminalDock): void {
-    // Moving between the global bottom dock and a chat's side panel changes
-    // presentation owners, not just geometry. The active pane owns the return.
     const returnToSession = readSessionBottomOnly() && dock === "right";
     if ((element.embedded && dock === "bottom") || returnToSession) {
       if (!terminalSessions.handoffSessions()) {
@@ -248,8 +241,22 @@ export function createTerminalPanel(
       client: () => (element.gatewayConnected && element.available ? element.client : null),
       available: () => element.available,
       hosted: () => element.embedded,
+      openingInput: () => element.openingInput,
       initialOpen: () =>
         element.embedded && !element.mobile && !(element.page && element.routeTarget),
+      soleChatShell: () => {
+        const { tabs, activeId } = terminalSessions.state;
+        const [tab] = tabs;
+        return element.embedded &&
+          !element.mobile &&
+          !element.page &&
+          element.sessionKey &&
+          tabs.length === 1 &&
+          tab?.id === activeId &&
+          tab?.status === "live"
+          ? tab
+          : undefined;
+      },
       connected: () => element.gatewayConnected,
       standalone: () => !element.embedded && !element.mobile && !element.fullscreen,
       presented: () => owner.terminalPanelOpen,
@@ -316,9 +323,6 @@ export function createTerminalPanel(
         }
       };
       const stops = [
-        // The transport has no catalog-change event. Re-entering the dock or
-        // returning to the page discovers sessions created by other clients
-        // without polling or keeping the one-session picker visible.
         listen(element, "pointerenter", discoverDockSessions),
         listen(element, "focusin", (event) => {
           if (!(event.relatedTarget instanceof Node) || !element.contains(event.relatedTarget)) {
@@ -337,22 +341,15 @@ export function createTerminalPanel(
             handleToggleRequest(event);
           }
         }),
-        // Hosted tab labels are published to the external header after the panel commits.
         i18n.subscribe(publish),
-        // Configuration receipts retire disallowed uploads before their next operation.
         context?.config.subscribe(() => {
           terminalPanelUploadController.syncPolicy();
           publish();
         }),
-        // The commit applies font changes to imperative Ghostty controllers.
         context?.theme.subscribe(publish),
       ];
       if (element.embedded || dockLayout.open) {
-        void terminalSessions.restoreSessions().then(() => {
-          if (owner.isConnected && sessionPicker?.open()) {
-            sessionPicker.onRefresh({ preserveError: true });
-          }
-        });
+        void terminalSessions.restoreSessions();
       }
       publish();
       return () =>
@@ -383,7 +380,6 @@ export function createTerminalPanel(
     },
     selectHostedTab(id: string, event?: MouseEvent | KeyboardEvent): void {
       sessionPicker?.onDismiss(false);
-      // Automatic tab navigation keeps focus in the tablist for the next key.
       const navigating =
         event instanceof KeyboardEvent &&
         (event.key === "ArrowLeft" ||
@@ -435,7 +431,6 @@ export function createTerminalPanel(
     },
     activateTerminalHost(): void {
       terminalSessions.activateHost();
-      // Another dock may have settled the shared queue while this view was inactive.
       publish();
     },
     toggle(): void {
@@ -464,10 +459,6 @@ export function createTerminalPanel(
       return element.embedded ? element.available : dockLayout.open && isDockLayoutAvailable();
     },
     hideTerminalPanelForUnavailableSurface(): void {
-      // The surface disappeared (gateway disconnect/disable). Hide the panel
-      // WITHOUT persisting: a disconnect must not overwrite the user's open
-      // preference, or the reconnect path would never auto-reopen. Server
-      // sessions survive for the detach grace period and reattach afterwards.
       dockLayout.hideWithoutPersisting();
     },
     restoreTerminalPanelOpenState(): boolean {
@@ -524,8 +515,6 @@ export function createTerminalPanel(
           if (!input.trim()) {
             return;
           }
-          // Explicit Enter/arrow only. Paste preserves the terminal's bracketed-paste mode;
-          // its native onData path still owns transport and interactive programs.
           activeTab.controller.terminal.paste(input);
           activeTab.controller.terminal.input("\r", true);
           draft.text = "";

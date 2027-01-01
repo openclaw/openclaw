@@ -77,7 +77,11 @@ type ListModelsParams = {
   catalogComplete?: boolean;
   catalogDiagnostics?: Pick<
     PreparedGatewayModelCatalogSnapshot,
-    "pendingProviders" | "providerOutcomes" | "refreshFailed"
+    | "pendingProviders"
+    | "providerOutcomes"
+    | "nativeProviderOutcomes"
+    | "refreshFailed"
+    | "accountCatalog"
   >;
   preparedAuthModes?: PreparedAgentCredentialModes;
   preparedAuthStore?: AuthProfileStore;
@@ -87,7 +91,7 @@ type ListModelsParams = {
   view?: "all" | "configured" | "provider-config" | "default";
 };
 
-const chatMetadataSnapshot = createPluginMetadataSnapshotFixture({
+const chatMetadata: Parameters<typeof createPluginMetadataSnapshotFixture>[0] = {
   plugins: [
     {
       id: "openai",
@@ -110,12 +114,14 @@ const chatMetadataSnapshot = createPluginMetadataSnapshotFixture({
       },
     },
   ],
-});
+};
 
 export function createModelsListTestContext(params: ListModelsParams) {
   const agentId = params.agentId ?? "main";
   const config = params.cfg ?? {};
   const agentDir = params.agentDir ?? "/tmp/models-list-openai-agent";
+  const metadataSnapshot =
+    params.metadataSnapshot ?? createPluginMetadataSnapshotFixture(chatMetadata);
   setRuntimeConfigSnapshot(config);
   onTestFinished(() => clearRuntimeConfigSnapshot());
   const createCatalogSnapshot = (entries: ModelCatalogEntry[]) =>
@@ -132,7 +138,7 @@ export function createModelsListTestContext(params: ListModelsParams) {
       authStore:
         params.preparedAuthStore ??
         loadAuthProfileStoreWithoutExternalProfiles(agentDir, { allowKeychainPrompt: false }),
-      metadataSnapshot: params.metadataSnapshot ?? chatMetadataSnapshot,
+      metadataSnapshot,
       entries,
       routeVariants: entries,
       ...(params.staticEntries ? { staticEntries: params.staticEntries } : {}),

@@ -1,6 +1,5 @@
 import type { UpdateRunRecord } from "./update-run-record.js";
 
-// Deliberately excludes arbitrary SemVer prereleases, metadata, refs, and build IDs.
 const PUBLIC_VERSION =
   /^202[0-9]\.(?:[1-9]|1[0-2])\.(?:0|[1-9][0-9]{0,5})(?:-[1-9][0-9]{0,2})?(?:-beta\.[1-9][0-9]{0,2})?$/;
 function publicVersion(value: string | null | undefined): string {
@@ -10,7 +9,6 @@ function allowed<T extends string>(value: unknown, values: readonly T[]): T | "u
   return values.find((entry) => entry === value) ?? "unknown";
 }
 
-/** Closed projection: never spread ledger metadata or inspect diagnostic prose. */
 export function buildUpdateResultPayload(
   run: UpdateRunRecord,
   platform: string = process.platform,

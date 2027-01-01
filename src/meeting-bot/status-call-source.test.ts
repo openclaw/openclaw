@@ -42,7 +42,6 @@ function routingFixture(afterAudioRoutingSource = "") {
         muted = value;
       },
       setSinkId: vi.fn(async function (this: { sinkId: string }, sinkId: string) {
-        // Returning playback to the physical output is the undo, not a new routing effect.
         recordEffect(sinkId === "physical-out" ? "restore-sink" : "setSinkId");
         this.sinkId = sinkId;
       }),

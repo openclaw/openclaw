@@ -32,6 +32,7 @@ import {
   createReplyOperation,
   markReplyOperationExecutionStarted,
 } from "../../sessions/session-controller.js";
+import * as controllerState from "../../sessions/session-controller.state.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -44,6 +45,7 @@ import {
   captureRpcTargetForTest,
   createActiveRpcSourceForTest,
 } from "./rpc-source-fixtures.test-support.js";
+import { resolveVisibleActiveSessionRunState } from "./session-active-runs.js";
 import {
   identifiedClient,
   initializeSessionReadContext,
@@ -125,6 +127,38 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await resetSubagentRegistryForTests({ persist: false });
   resetAgentEventsForTest();
+});
+
+it("restores a channel CLI slot wait without an RPC source against the attached run", () => {
+  const sessionKey = "agent:main:channel:slot";
+  const sessionId = "channel-session";
+  const runId = "channel-run";
+  const identity = { agentId: "main", sessionKey, sessionId };
+  const reply = createReplyOperation({ ...identity, resetTriggered: false });
+  const read = () =>
+    resolveVisibleActiveSessionRunState({
+      requestedKey: sessionKey,
+      canonicalKey: sessionKey,
+      agentId: "main",
+      sessionId,
+    });
+  registerAgentRunContext(runId, identity);
+  const handle = { kind: "cli" as const, runId, cancel() {} };
+  reply.attachBackend(handle);
+  const release = registerAgentRunCapacityWait(runId, getAgentRunLifecycleGeneration());
+  try {
+    expect(read()).toMatchObject({ active: true, status: "queued" });
+    reply.detachBackend(handle);
+    reply.attachBackend({ ...handle, runId: "other-run" });
+    expect(read().status).toBeUndefined();
+    reply.attachBackend(handle);
+    release?.();
+    expect(read()).toEqual({ active: true });
+  } finally {
+    release?.();
+    reply.complete();
+    clearAgentRunContext(runId);
+  }
 });
 
 it("selects current work before pagination and represents an isolated cron run once", async () => {
@@ -219,6 +253,26 @@ it("selects current work before pagination and represents an isolated cron run o
         { key: childKey, hasActiveRun: true, status: "queued" },
         { key: cronKey, hasActiveRun: true, status: "running" },
       ]);
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: "agent:main:subagent:nested" },
+        {
+          sessionId: "nested",
+          updatedAt: recent,
+          visibility: "shared",
+          spawnedBy: childKey,
+        },
+      );
+      const projection = getSessionRowProjection(context)!;
+      const descendants = vi.spyOn(projection, "readLinkedSubagentWork");
+      const beyond = await list({
+        spawnedBy: "agent:main:parent",
+        subagentView: "working",
+        offset: 1,
+        limit: 1,
+      });
+      expect(beyond.totalCount).toBe(1);
+      expect(beyond.sessions).toEqual([]);
+      expect(descendants).not.toHaveBeenCalled();
     } finally {
       releaseWait?.();
       releaseAgentRunContext("child-run", childClaim);
@@ -226,6 +280,357 @@ it("selects current work before pagination and represents an isolated cron run o
         clearAgentRunContext(runId);
       }
     }
+  });
+});
+
+it("lists a legacy global helper under the unambiguous requester without a recorded agent", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config: OpenClawConfig = {
+      agents: { entries: { research: {} } },
+      session: { scope: "global" },
+    };
+    setRuntimeConfigSnapshot(config);
+    const { list } = sessionReader(config);
+    const key = "agent:research:subagent:retained";
+    await upsertSessionEntryCore(
+      {
+        agentId: "research",
+        sessionKey: key,
+        storePath: resolvePhysicalSessionStorePath({ agentId: "research" }, config),
+      },
+      {
+        sessionId: "legacy-helper",
+        updatedAt: 1,
+        visibility: "shared",
+        spawnedBy: "global",
+        status: "done",
+      },
+    );
+    const retained = await list({
+      spawnedBy: "global",
+      subagentView: "finished",
+      subagentRequesterAgentId: "research",
+    });
+    expect(retained.sessions.map((row) => row.key)).toEqual([key]);
+    await addReadSubagent("legacy-run", key, "global", {
+      pauseReason: "sessions_yield",
+      endedAt: 3,
+      endedReason: "subagent-complete",
+    });
+    const result = await list({
+      spawnedBy: "global",
+      agentId: "research",
+      subagentView: "working",
+    });
+    expect(result.sessions.map((row) => row.key)).toEqual([key]);
+  });
+});
+
+it("does not infer the requester of a retained global helper from its worker", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config: OpenClawConfig = {
+      agents: { ownership: "explicit", entries: { research: {}, worker: {} } },
+      session: { scope: "global" },
+    };
+    setRuntimeConfigSnapshot(config);
+    const { list } = sessionReader(config);
+    const save = (agentId: string, sessionKey: string, sessionId: string, parentId?: string) =>
+      upsertSessionEntryCore(
+        { agentId, sessionKey, storePath: resolvePhysicalSessionStorePath({ agentId }, config) },
+        {
+          sessionId,
+          updatedAt: 1,
+          visibility: "shared",
+          status: "done",
+          ...(sessionKey !== "global" ? { spawnedBy: "global", spawnedBySessionId: parentId } : {}),
+        },
+      );
+    await save("research", "global", "research-parent");
+    await save("worker", "global", "worker-parent");
+    const retained = "agent:worker:subagent:retained";
+    const unknown = "agent:worker:subagent:unknown";
+    await save("worker", retained, "helper", "research-parent");
+    await save("worker", unknown, "unknown-helper");
+    const query = { spawnedBy: "global", subagentView: "finished" } as const;
+    expect(
+      (await list({ ...query, agentId: "worker" })).sessions.map((row) => row.key).toSorted(),
+    ).toEqual([retained, unknown]);
+    expect((await list({ ...query, subagentRequesterAgentId: "worker" })).sessions).toEqual([]);
+    expect(
+      (await list({ ...query, subagentRequesterAgentId: "research" })).sessions.map(
+        (row) => row.key,
+      ),
+    ).toEqual([retained]);
+  });
+});
+
+it("keeps worker and requester filters independent across global pages", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config: OpenClawConfig = {
+      agents: { entries: { research: {}, worker: {} } },
+      session: { scope: "global" },
+    };
+    setRuntimeConfigSnapshot(config);
+    const { list } = sessionReader(config);
+    const query = { spawnedBy: "global", subagentView: "working", limit: 1 } as const;
+    const add = async (
+      agentId: string,
+      requesterAgentId: string,
+      updatedAt: number,
+      hidden = false,
+    ) => {
+      const key = `agent:${agentId}:subagent:helper-${updatedAt}`;
+      await upsertSessionEntryCore(
+        {
+          agentId,
+          sessionKey: key,
+          storePath: resolvePhysicalSessionStorePath({ agentId }, config),
+        },
+        {
+          sessionId: key,
+          updatedAt,
+          spawnedBy: "global",
+          status: "done",
+          visibility: hidden ? "draft" : "shared",
+          createdActor: { type: "human", source: "profile", id: "other@example.test" },
+        },
+      );
+      await addReadSubagent(key, key, "global", {
+        requesterAgentId,
+        childAgentId: agentId,
+        pauseReason: "sessions_yield",
+        endedAt: 3,
+        endedReason: "subagent-complete",
+      });
+      return key;
+    };
+    const local = await add("research", "research", 1);
+    const delegated = await add("worker", "research", 2);
+    const other = await add("worker", "worker", 3);
+    await add("worker", "research", 4, true);
+    const requester = { ...query, subagentRequesterAgentId: "research" };
+    const first = await list(requester);
+    expect(first).toMatchObject({
+      count: 1,
+      totalCount: 2,
+      nextOffset: 1,
+      sessions: [{ key: delegated }],
+    });
+    const workers = await list({ ...query, agentId: "worker", limit: 4 });
+    expect(workers.sessions.map((row) => row.key)).toEqual([other, delegated]);
+    expect(await list({ ...requester, offset: 1 })).toMatchObject({
+      count: 1,
+      totalCount: 2,
+      nextOffset: null,
+      sessions: [{ key: local }],
+    });
+    expect(await list({ ...requester, agentId: "worker" })).toMatchObject({
+      totalCount: 1,
+      sessions: [{ key: delegated }],
+    });
+    expect((await list({ ...query, limit: 4 })).sessions.map((row) => row.key)).toEqual([
+      other,
+      delegated,
+      local,
+    ]);
+  });
+});
+
+it("pages working child agents ahead of newer finished sessions within the parent scope", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config: OpenClawConfig = { agents: { entries: { main: {}, work: {} } } };
+    setRuntimeConfigSnapshot(config);
+    const { context, list } = sessionReader(config);
+    const parent = "agent:main:dashboard:parent";
+    const other = "agent:main:dashboard:other";
+    const unrelated = "agent:main:subagent:unrelated";
+    const coordinator = "agent:work:subagent:coordinator";
+    const leaf = "agent:work:subagent:leaf";
+    const paused = "agent:main:subagent:paused";
+    const finished = "agent:main:subagent:finished";
+    const failed = "agent:main:subagent:failed";
+    for (const [key, owner, updatedAt, status] of [
+      [coordinator, parent, 3, "done"],
+      [leaf, coordinator, 2, "done"],
+      [paused, parent, 1, "done"],
+      [finished, parent, 100, "done"],
+      [failed, parent, 101, "failed"],
+      ["agent:main:dashboard:persistent", parent, 102, "done"],
+      [unrelated, other, 103, "done"],
+      ["agent:main:subagent:idle-leaf", unrelated, 103, "done"],
+    ] as const) {
+      const agentId = key.startsWith("agent:work:") ? "work" : "main";
+      await upsertSessionEntryCore(
+        {
+          agentId,
+          sessionKey: key,
+          storePath: resolvePhysicalSessionStorePath({ agentId }, config),
+        },
+        {
+          sessionId: key === leaf ? "native-child-id" : key,
+          updatedAt,
+          visibility: "shared",
+          spawnedBy: owner,
+          status,
+        },
+      );
+    }
+    await addReadSubagent("paused-run", paused, parent, {
+      pauseReason: "sessions_yield",
+      endedAt: 3,
+      endedReason: "subagent-complete",
+    });
+    const query = { spawnedBy: parent, limit: 1 };
+    const reply = createReplyOperation({
+      agentId: "work",
+      sessionKey: leaf,
+      sessionId: "native-child-id",
+      resetTriggered: false,
+    });
+    try {
+      markReplyOperationExecutionStarted(reply);
+      using lookups = vi.spyOn(controllerState, "findSessionControllerEntries");
+      const open = await list({ ...query, subagentView: "working", limit: 5 });
+      expect(lookups.mock.calls.map(([key]) => key)).not.toContain(finished);
+      using walks = vi.spyOn(getSessionRowProjection(context)!, "readLinkedSubagentWork");
+      const idle = await list({ spawnedBy: other, rowMode: "sidebar", limit: 1 });
+      expect(idle.sessions.map((row) => row.key)).toEqual([unrelated]);
+      expect(walks.mock.calls.map(([root]) => root.key)).not.toContain(unrelated);
+      expect(open.sessions.find((row) => row.key === coordinator)?.hasActiveSubagentRun).toBe(true);
+      const plain = await list({ ...query, limit: 5 });
+      expect(plain.sessions.find((row) => row.key === coordinator)?.hasActiveSubagentRun).toBe(
+        true,
+      );
+      const closed = await list({ ...query, subagentView: "finished", limit: 5 });
+      expect(closed.sessions.some((row) => row.key === coordinator)).toBe(false);
+    } finally {
+      reply.complete();
+    }
+    const completed = await list({ ...query, subagentView: "finished", limit: 5 });
+    expect(completed.sessions.some((row) => row.key === coordinator)).toBe(true);
+    await addReadSubagent("leaf-run", leaf, coordinator);
+    const working = await list({ ...query, subagentView: "working" });
+    expect(working).toMatchObject({ totalCount: 2, nextOffset: 1, count: 1 });
+    const last = await list({ ...query, subagentView: "working", offset: 1 });
+    expect(last).toMatchObject({ totalCount: 2, hasMore: false, count: 1 });
+    const rows = [...working.sessions, ...last.sessions];
+    expect(rows.find((row) => row.key === coordinator)?.hasActiveSubagentRun).toBe(true);
+    expect(rows.find((row) => row.key === paused)?.subagentRunState).toBe("paused");
+    const history = await list({ ...query, subagentView: "finished", limit: 10 });
+    expect(history.sessions.map((row) => row.key).toSorted()).toEqual([failed, finished]);
+    expect(history.totalCount).toBe(2);
+  });
+});
+
+it("derives archived coordinator work only from visible descendants at every depth", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(config);
+    const parent = "agent:main:dashboard:parent";
+    const now = Date.now();
+    for (const family of ["shared", "draft"] as const) {
+      const root = `agent:main:subagent:${family}`;
+      const middle = `${root}-middle`;
+      const leaf = `${root}-leaf`;
+      for (const [sessionKey, spawnedBy] of [
+        [root, parent],
+        [middle, root],
+        [leaf, middle],
+      ] as const) {
+        await upsertSessionEntryCore(
+          { agentId: "main", sessionKey },
+          {
+            sessionId: sessionKey,
+            updatedAt: now,
+            archivedAt: now,
+            spawnedBy,
+            visibility: sessionKey === leaf ? family : "shared",
+            createdActor: { type: "human", source: "profile", id: "other@example.test" },
+          },
+        );
+      }
+      await addReadSubagent(middle, middle, root, {
+        endedAt: now,
+        endedReason: "subagent-complete",
+      });
+      const startedAt = family === "draft" ? now - 60_000 : now;
+      await addReadSubagent(leaf, leaf, middle, { startedAt, createdAt: startedAt });
+    }
+    const { list, context } = sessionReader(config);
+    const query = { spawnedBy: parent, archived: true, limit: 1 };
+    for (const [subagentView, expected] of [
+      ["finished", "draft"],
+      ["working", "shared"],
+    ] as const) {
+      const result = await list({ ...query, subagentView });
+      expect(result.totalCount).toBe(1);
+      expect(result.activityExpiresAt).toBe(now + 2 * 60 * 60 * 1_000);
+      expect(result.sessions.map((row) => row.key)).toEqual([`agent:main:subagent:${expected}`]);
+      expect(Boolean(result.sessions[0]?.hasActiveSubagentRun)).toBe(subagentView === "working");
+    }
+    const plain = await list({ ...query, limit: 5 });
+    expect(
+      plain.sessions.find((row) => row.key.endsWith(":draft"))?.hasActiveSubagentRun === true,
+    ).toBe(false);
+    const creator = sessionReader(config, "other@example.test", context);
+    const all = await creator.list({ ...query, subagentView: "working", limit: 5 });
+    expect(all.totalCount).toBe(2);
+    expect(all.activityExpiresAt).toBe(now - 60_000 + 2 * 60 * 60 * 1_000);
+  });
+});
+
+it("wakes both filtered child windows at a visible descendant's registration deadline", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(config);
+    const started = Date.now();
+    const expires = started + 2 * 60 * 60 * 1000;
+    const parent = "agent:main:parent";
+    const root = "agent:main:subagent:coordinator";
+    const leaf = "agent:main:subagent:orphan";
+    for (const [sessionKey, spawnedBy] of [
+      [root, parent],
+      [leaf, root],
+    ] as const) {
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        { sessionId: sessionKey, updatedAt: started, spawnedBy, visibility: "shared" },
+      );
+    }
+    await addReadSubagent("orphan-run", leaf, root, { createdAt: started, startedAt: started });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(expires);
+    const { list } = sessionReader(config);
+    const query = { spawnedBy: parent, limit: 1 };
+    const live = await list({ ...query, subagentView: "working" });
+    const history = await list({ ...query, subagentView: "finished" });
+    expect(live.totalCount).toBe(1);
+    expect(history.totalCount).toBe(0);
+    expect([live.activityExpiresAt, history.activityExpiresAt]).toEqual([expires, expires]);
+    clock.mockReturnValue(expires + 1);
+    expect((await list({ ...query, subagentView: "working" })).totalCount).toBe(0);
+    expect((await list({ ...query, subagentView: "finished" })).totalCount).toBe(1);
+    await addReadSubagent("paused-coordinator", root, parent, {
+      createdAt: started,
+      startedAt: started,
+      endedAt: started,
+      endedReason: "subagent-complete",
+      pauseReason: "sessions_yield",
+    });
+    clock.mockReturnValue(expires);
+    const paused = await list({ ...query, subagentView: "working" });
+    expect(paused.sessions[0]).toMatchObject({
+      key: root,
+      subagentRunState: "paused",
+      hasActiveSubagentRun: true,
+    });
+    expect(paused.activityExpiresAt).toBe(expires);
+    clock.mockReturnValue(expires + 1);
+    const after = await list({ ...query, subagentView: "working" });
+    expect(after.sessions[0]).toMatchObject({
+      key: root,
+      subagentRunState: "paused",
+      hasActiveSubagentRun: false,
+    });
   });
 });
 
@@ -409,7 +814,11 @@ it.for(["global", "unknown"] as const)(
           ).row?.lastMessagePreview,
         ).toBe(`${agentId} progress`);
       }
-      const active = await list(request);
+      const active = await list({ ...request, includeAgentActivity: true });
+      expect(active.agentActivity).toMatchObject([
+        { agentId: "ops", activeKeys: [sentinel, literalKey] },
+        { agentId: "research", activeKeys: [sentinel] },
+      ]);
       expect(active).toMatchObject({ count: 3, totalCount: 3, nextOffset: null });
       expect(active.sessions).toMatchObject([
         {

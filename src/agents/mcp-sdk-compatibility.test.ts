@@ -1,6 +1,7 @@
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import {
   McpSdkCompatibilityError,
+  mcpToolCallOutcomeSchema,
   toLegacyMcpCallToolResult as callResult,
   toLegacyMcpGetPromptResult as promptResult,
   toLegacyMcpListResourceTemplatesResult as templatesResult,
@@ -57,22 +58,74 @@ it("preserves complete v1 payloads, metadata, schemas, and cursors", () => {
   expect(promptResult(prompt)).toStrictEqual(prompt);
 });
 
-it.each([null, false, 42, "value", [1, 2]].map((value) => ({ value })))(
-  "rejects non-object structured content (%j) explicitly",
-  ({ value }) => {
-    expect(() => callResult({ content: [], structuredContent: value })).toThrow(
-      McpSdkCompatibilityError,
-    );
+it.each([
+  {
+    name: "custom annotations",
+    wire: {
+      content: [
+        {
+          type: "text",
+          text: "Junos 23.4",
+          annotations: { router_name: "r1", metadata: { seconds: 0.5 }, audience: ["user"] },
+        },
+      ],
+    },
+    expected: {
+      content: [{ type: "text", text: "Junos 23.4", annotations: { audience: ["user"] } }],
+    },
   },
-);
+  {
+    name: "extra fields on text and links",
+    wire: {
+      content: [
+        { type: "text", text: "body", mimeType: "text/html", description: 7, other: null },
+        { type: "resource_link", uri: "x://a", name: "a", other: true },
+      ],
+      structuredContent: { id: 1 },
+      _meta: { requestId: "req" },
+    },
+    expected: {
+      content: [
+        { type: "text", text: "body" },
+        { type: "resource_link", uri: "x://a", name: "a" },
+      ],
+      structuredContent: { id: 1 },
+      _meta: { requestId: "req" },
+    },
+  },
+  {
+    name: "an array the text already shows",
+    wire: {
+      content: [{ type: "text", text: '[ {"b": 2, "a": 1} ]' }],
+      structuredContent: [{ a: 1, b: 2 }],
+    },
+    expected: { content: [{ type: "text", text: '[ {"b": 2, "a": 1} ]' }] },
+  },
+  {
+    name: "an array the text only describes",
+    wire: { content: [{ type: "text", text: "2 commits" }], structuredContent: ["a", "b"] },
+    expected: {
+      content: [
+        { type: "text", text: "2 commits" },
+        { type: "text", text: '["a","b"]' },
+      ],
+    },
+  },
+  {
+    name: "a bare number without content",
+    wire: { content: [], structuredContent: 42 },
+    expected: { content: [{ type: "text", text: "42" }] },
+  },
+])("delivers a tool result with $name", async ({ wire, expected }) => {
+  const parsed = await mcpToolCallOutcomeSchema["~standard"].validate(wire);
+  assert(!parsed.issues);
+  expect(callResult(parsed.value)).toStrictEqual(expected);
+});
 
-it("rejects nested fields that a v1 schema would silently strip", () => {
-  const content = {
-    type: "text" as const,
-    text: "answer",
-    "fixture/extension": { meaningful: true },
-  };
-  expect(() => callResult({ content: [content] })).toThrow(McpSdkCompatibilityError);
+it("refuses a tool result whose text is not text", async () => {
+  const wire = { content: [{ type: "text", text: { value: "x" } }] };
+  const parsed = await mcpToolCallOutcomeSchema["~standard"].validate(wire);
+  expect(parsed.issues).toBeDefined();
 });
 
 it.each([

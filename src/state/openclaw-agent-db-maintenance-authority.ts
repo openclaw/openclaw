@@ -11,7 +11,6 @@ export class AgentDatabaseMaintenanceRequiredError extends Error {
   override name = "AgentDatabaseMaintenanceRequiredError";
 }
 
-/** Revalidate the held lease, including immediately before committing a versioned rebuild. */
 export function assertAgentDatabaseMaintenanceAuthority(
   expected?: OpenClawStateLeaseContext,
 ): void {

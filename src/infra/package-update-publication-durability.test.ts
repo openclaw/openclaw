@@ -24,8 +24,10 @@ import {
   readPublicationText as read,
   readPublicationManifest as manifest,
 } from "./package-update-publication.test-support.js";
+import { publishWithoutPathExchange } from "./package-update-swap.assertions.test-support.js";
 import { createPackageSwapFixture } from "./package-update-swap.test-support.js";
 import { interceptStagedFileSync } from "./package-update-sync.test-support.js";
+import { expectedPathExchangeRoute } from "./path-exchange.test-support.js";
 import * as capability from "./update-post-core-capability.js";
 
 async function activationParams(
@@ -61,7 +63,6 @@ const withFixture = fixture.withFixture;
 it.skipIf(process.platform === "win32")(
   "journals a plain package reached through a symlinked prefix",
   withFixture(async (f) => {
-    // packageRoot is <prefix>/lib/node_modules/openclaw; spell it through a link to the prefix.
     const prefix = path.dirname(path.dirname(path.dirname(f.packageRoot)));
     const alias = `${prefix}-alias`;
     fs.symlinkSync(prefix, alias);
@@ -94,6 +95,9 @@ it
     const candidateRoot = path.join(anchor, "candidate");
     let now = Date.now() + (changed === "initially-fresh" ? 0 : 6_000);
     vi.spyOn(Date, "now").mockImplementation(() => now);
+    if (!expectedPathExchangeRoute) {
+      publishWithoutPathExchange();
+    }
     await withPublicationFence(f.packageRoot, async (fence) => {
       const prepared = await prepareFixtureActivation(f, fence);
       expect(prepared).toBeDefined();
@@ -154,8 +158,6 @@ it
       await expect(publishing).resolves.toMatchObject({ phase: "publication-complete" });
       expect(read(f.launcher)).toBe("candidate launcher\n");
       if (changed === "initially-fresh") {
-        // Re-read recent previous-package bytes once after they settle;
-        // the private candidate does not enter the content verifier.
         expect(hash.mock.calls.length).toBeGreaterThan(0);
         expect(
           hash.mock.calls.every(([file]) => file.startsWith(`${f.packageRoot}${path.sep}`)),
@@ -167,7 +169,6 @@ it
       } else {
         expect(hash).not.toHaveBeenCalled();
       }
-      // Version checks still read manifests without rescanning candidate payloads.
       if (changed !== "initially-fresh") {
         expect(packageOpens).toHaveLength(4);
         expect(packageOpens.every((file) => path.basename(file) === "package.json")).toBe(true);
@@ -188,9 +189,19 @@ it.skipIf(process.platform === "win32").each([
   ["displace", "installation"],
   ["publish", "anchor"],
   ["publish", "installation"],
+  ...(expectedPathExchangeRoute
+    ? ([
+        ["exchange", "anchor"],
+        ["exchange", "installation"],
+      ] as const)
+    : []),
 ] as const)(
   "persists both package rename parents before advancing %s (%s failure)",
-  withFixture(async (f, cut: "displace" | "publish", parent: string) => {
+  withFixture(async (f, cut: "displace" | "publish" | "exchange", parent: string) => {
+    const step = cut === "exchange" ? "publish" : cut;
+    if (cut !== "exchange") {
+      publishWithoutPathExchange();
+    }
     const anchor = resolvePackageActivationAnchor(f.packageRoot);
     const previousRoot = path.join(anchor, "previous");
     const candidateRoot = path.join(anchor, "candidate");
@@ -209,7 +220,7 @@ it.skipIf(process.platform === "win32").each([
         : fs.existsSync(f.packageRoot)
           ? "publish"
           : "displace";
-      if (faultEnabled && phase === cut && directoryPath === failedParent) {
+      if (faultEnabled && phase === step && directoryPath === failedParent) {
         refused++;
         throw failure;
       }
@@ -229,7 +240,7 @@ it.skipIf(process.platform === "win32").each([
       ).rejects.toBe(failure);
     });
     expect(refused).toBe(1);
-    expect(callbackDurable).toBe(cut === "displace" ? undefined : true);
+    expect(callbackDurable).toBe(cut === "publish" ? true : undefined);
     const version = (directory: string) => manifest(directory).version;
     expect(version(previousRoot)).toBe("1.0.0");
     expect(version(cut === "displace" ? candidateRoot : f.packageRoot)).toBe("2.0.0");
@@ -241,11 +252,9 @@ it.skipIf(process.platform === "win32").each([
       runPackageActivationRecovery(anchor, action, pending.descriptor.operationId);
     expect(pending).toMatchObject({
       phase: "publishing",
-      intent: { kind: cut },
+      intent: { kind: step },
       publications: [],
     });
-    // Reopening observes the completed rename, but its missing durability
-    // acknowledgement must still prevent every subsequent effect.
     await expect(recover("repair")).rejects.toBe(failure);
     expect(refused).toBe(2);
     expect(journal.read()).toEqual(pending);
@@ -253,7 +262,7 @@ it.skipIf(process.platform === "win32").each([
     expect(read(f.launcher)).toBe("old launcher\n");
     faultEnabled = false;
     await expect(recover("repair")).resolves.toMatchObject({ phase: "publication-complete" });
-    expect(parents.every((directory) => synced[cut].has(directory))).toBe(true);
+    expect(parents.every((directory) => synced[step].has(directory))).toBe(true);
     expect(version(f.packageRoot)).toBe("2.0.0");
     expect(read(f.launcher)).toBe("candidate launcher\n");
     await expect(recover("retire")).resolves.toMatchObject({ phase: "complete" });
@@ -330,8 +339,6 @@ it.skipIf(process.platform === "win32").each([
     await withPublicationFence(f.packageRoot, async (fence) => {
       const prepared = await prepareFixtureActivation(f, fence);
       expect(prepared).toBeDefined();
-      // Exercise the actual publication owner without the outer swap's automatic
-      // compensation, leaving the interrupted operation available for recovery.
       await expect(prepared!.publish(false)).rejects.toThrow("launcher durability interrupted");
     });
     expect(refused + probe.refused).toBeGreaterThan(0);
@@ -339,9 +346,7 @@ it.skipIf(process.platform === "win32").each([
       let current: fs.BigIntStats | undefined;
       try {
         current = fs.fstatSync(handle.fd, { bigint: true });
-      } catch {
-        /* Closed. */
-      }
+      } catch {}
       expect(current?.dev === handle.dev && current?.ino === handle.ino).toBe(false);
     }
     const journal = openPackageActivationJournal(anchor);
@@ -361,7 +366,6 @@ it.skipIf(process.platform === "win32").each([
       expect(read(f.launcher)).toBe("old launcher\n");
       expect(probe.handles.length).toBeGreaterThan(0);
     }
-    // The same recorded operation can finish only once the persistence boundary works.
     probe.restore();
     syncSpy.mockRestore();
     await expect(recover("repair")).resolves.toMatchObject({ phase: "publication-complete" });
@@ -413,8 +417,6 @@ it.skipIf(process.platform === "win32")(
             preparing,
             "Preparation settled before the integrity pause.",
           );
-          // Deliberately end the genuine executor scope while the admitted preparation
-          // is paused. The test still owns and joins that escaped operation below.
         });
         expect(original).toBeTypeOf("function");
         expect(() => original!()).toThrow();

@@ -94,7 +94,6 @@ it("accepts signed room rosters without letting invalid events or older queries 
   fixture.broadcast(change);
   await vi.waitFor(() => expect(member(bus)?.raw).toMatchObject({ role: "bot" }));
   query.release();
-  // A publish acknowledgement follows the old query frames on this socket.
   await barrier(bus, "query ordering barrier");
   expect(member(bus)?.raw).toMatchObject({ role: "bot" });
 });
@@ -175,7 +174,11 @@ it("recovers silent presence without replaying pre-activation messages", async (
   });
   const clock = createGatewaySchedulerClock(Date.now());
   const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
-  const lifecycle = startBuzzGatewayAccount({ ...ctx, scheduler });
+  const lifecycle = startBuzzGatewayAccount({
+    channelRuntime: createPluginRuntimeMock().channel,
+    ...ctx,
+    scheduler,
+  });
   const stoppedBeforeReady = lifecycle.then(() => {
     throw new Error("Buzz account stopped before becoming ready");
   });
@@ -193,7 +196,6 @@ it("recovers silent presence without replaying pre-activation messages", async (
     await waitFor(ready[0].promise);
     fixture.sendMessage("before stall");
     await waitFor(delivered.get("before stall")!.promise);
-    // Start the silent heartbeat only after the pre-stall message has completed.
     await withinTest(Promise.resolve(clock.wake()), signal);
     await waitFor(ready[1].promise);
     await waitFor(delivered.get("during reconnect")!.promise);
@@ -216,7 +218,6 @@ it("accepts a startup bot-join notification already reflected in the signed rost
     membershipChange("member_joined", Math.floor(Date.now() / 1000), fixture.botPublicKey),
   );
   const bus = await startBus();
-  // Directory restoration proves self-membership refresh settled rather than timed out.
   await vi.waitFor(() => expect(member(bus, fixture.botPublicKey)).toBeDefined(), {
     timeout: 6500,
   });

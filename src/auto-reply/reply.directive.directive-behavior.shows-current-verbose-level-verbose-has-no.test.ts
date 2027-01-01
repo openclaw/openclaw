@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import "./reply.directive.directive-behavior.e2e-mocks.js";
 import { expect, it } from "vitest";
@@ -8,6 +7,7 @@ import { installDirectiveBehaviorE2EHooks } from "./reply.directive.directive-be
 import { handleDirectiveOnly } from "./reply/directive-handling.impl.js";
 import type { HandleDirectiveOnlyParams } from "./reply/directive-handling.params.js";
 import { parseInlineSessionDirectives } from "./reply/directive-handling.parse.js";
+import { drainFormattedSystemEvents } from "./reply/session-system-events.js";
 
 const config: OpenClawConfig = {
   commands: { text: true },
@@ -49,6 +49,7 @@ async function runDirectiveStatus(
     sessionEntry,
     sessionStore: overrides.sessionStore ?? { [sessionKey]: sessionEntry },
     sessionKey,
+    runtimePolicySessionKey: sessionKey,
   });
   return { text: result?.text, sessionEntry };
 }
@@ -128,6 +129,29 @@ it("persists queue overrides and reset behavior", async () => {
   expect(reset.sessionEntry.queueDrop).toBeUndefined();
 });
 
+it("rejects an empty queue debounce", async () => {
+  const result = await runDirectiveStatus("/queue collect debounce:");
+  expect(result.text).toContain("Invalid debounce");
+});
+
+it("stores a zero queue debounce over an existing override", async () => {
+  const sessionEntry = {
+    sessionId: "queue",
+    updatedAt: Date.now(),
+    queueDebounceMs: 2000,
+  };
+  const result = await runDirectiveStatus("/queue collect debounce:0ms", { sessionEntry });
+  expect(result.text).not.toContain("Invalid debounce");
+  expect(result.sessionEntry.queueDebounceMs).toBe(0);
+
+  const status = await runDirectiveStatus("/queue", {
+    sessionEntry,
+    messageProvider: "discord",
+    cfg: { messages: { queue: { debounceMsByChannel: { discord: 1500 } } } },
+  });
+  expect(status.text).toContain("mode=collect, debounce=0ms");
+});
+
 it.each([
   ["off", "Trace disabled.", false],
   ["raw", "Trace set to raw.", true],
@@ -168,4 +192,44 @@ it("allows /trace for delegated gateway clients with operator.admin", async () =
   expect(allowed.text).toContain("may contain sensitive information");
   const current = await runDirectiveStatus("/trace", { sessionEntry: allowed.sessionEntry });
   expect(current.text).toContain("Current trace level: on");
+});
+
+it.each(["on", "stream", "off"] as const)(
+  "keeps /reasoning %s out of the next turn's model context",
+  async (level) => {
+    const sessionKey = "agent:main:whatsapp:+1222";
+    const start = level === "off" ? "on" : "off";
+    const sessionEntry = { sessionId: "reasoning", updatedAt: Date.now(), reasoningLevel: start };
+    const { sessionEntry: changed } = await runDirectiveStatus(`/reasoning ${level}`, {
+      sessionKey,
+      sessionEntry,
+      currentReasoningLevel: start,
+    });
+    expect(changed.reasoningLevel).toBe(level);
+    const nextTurnContext = await drainFormattedSystemEvents({
+      cfg: config,
+      agentId: "main",
+      sessionKey,
+      isMainSession: true,
+      isNewSession: false,
+    });
+    expect(nextTurnContext ?? "").not.toMatch(/reasoning|<think>/i);
+  },
+);
+
+it("still tells the model when /elevated changes", async () => {
+  const sessionKey = "agent:main:whatsapp:+1222";
+  await runDirectiveStatus("/elevated on", {
+    sessionKey,
+    elevatedEnabled: true,
+    elevatedAllowed: true,
+  });
+  const nextTurnContext = await drainFormattedSystemEvents({
+    cfg: config,
+    agentId: "main",
+    sessionKey,
+    isMainSession: true,
+    isNewSession: false,
+  });
+  expect(nextTurnContext).toContain("Elevated ASK - exec runs on host");
 });

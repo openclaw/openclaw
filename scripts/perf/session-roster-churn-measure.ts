@@ -1,4 +1,3 @@
-// Real Gateway transport plus the Control UI's session owner, with optional loopback model turns.
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -61,7 +60,7 @@ const count = integer(values.sessions, "--sessions", 20);
 const durationMs = integer(values.duration, "--duration", 1) * 1000;
 const intervalMs = integer(values["interval-ms"], "--interval-ms", 100);
 const root = path.resolve(values["state-dir"]);
-mkdirSync(root); // A run never adopts existing state.
+mkdirSync(root);
 mkdirSync(path.join(root, "tmp"));
 const configPath = path.join(root, "openclaw.json");
 const config = {
@@ -419,7 +418,6 @@ try {
       "every observed query must contain fixture rows",
     );
   }
-  // The primary chat roster is a separate consumer, and must share the same owner.
   await capability.refresh({ ...common, force: true });
   await delay(1000);
   console.log(JSON.stringify({ phase: "observers-ready", calls: calls.length }));
@@ -487,7 +485,7 @@ try {
       );
     }
   }
-  await delay(20_000); // Allow one paced membership refresh to settle before comparing authority.
+  await delay(20_000);
   const correctness: Array<Record<string, unknown>> = [];
   phase = "verification";
   const compareRows = async (
@@ -500,7 +498,6 @@ try {
       "sessions.list",
       buildSessionListParams(query),
     )) as SessionsListResult;
-    // Sidebar rows omit model and terminal status, even for explicit model overrides.
     const fullRows = (await rpc("sessions.list", {
       ...buildSessionListParams(query),
       rowMode: undefined,

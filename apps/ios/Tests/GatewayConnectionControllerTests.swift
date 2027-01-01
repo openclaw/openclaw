@@ -4,6 +4,7 @@ import Foundation
 import Network
 import Observation
 import OpenClawChatUI
+import struct OpenClawProtocol.EventFrame
 import os
 import Speech
 import Testing
@@ -375,16 +376,27 @@ private func pendingHandoffDiagnostic(
 
     @Test(arguments: LocalNetworkUserAction.allCases)
     @MainActor func `deferred discovery starts only from user actions`(action: LocalNetworkUserAction) async {
-        await withUserDefaults(["gateway.discovery.debugLogs": true, "gateway.autoconnect": false]) {
+        await withUserDefaults([
+            "gateway.discovery.debugLogs": true,
+            "gateway.autoconnect": false,
+            "node.instanceId": UUID().uuidString,
+        ]) {
             let discovery = GatewayDiscoveryModel()
             defer { discovery.stop() }
             let appModel = NodeAppModel()
             defer { appModel.disconnectGateway() }
+            let stableID = "test|\(UUID().uuidString)"
             let controller = GatewayConnectionController(
                 appModel: appModel,
                 discovery: discovery,
                 deferDiscoveryUntilLocalNetworkRequest: true,
-                serviceEndpointResolver: { _ in nil },
+                serviceEndpointResolver: { _ in
+                    await appModel.apply(.failed(nil), to: .operator, route: nil)
+                    let status = await GatewayStatusBuilder.reconnectSource(
+                        appModel: appModel, stableID: stableID, pendingID: stableID)
+                    #expect(status.displayState == .connecting)
+                    return nil
+                },
                 ingress: makeOrdinaryIngress())
 
             controller.setScenePhase(.active)
@@ -400,7 +412,7 @@ private func pendingHandoffDiagnostic(
                 let gateway = GatewayDiscoveryModel.DiscoveredGateway(
                     name: "Nearby",
                     endpoint: .service(name: "Nearby", type: "_openclaw-gw._tcp", domain: "local.", interface: nil),
-                    stableID: "test|\(UUID().uuidString)",
+                    stableID: stableID,
                     debugID: "nearby",
                     lanHost: nil,
                     tailnetDns: nil,
@@ -409,7 +421,19 @@ private func pendingHandoffDiagnostic(
                     tlsFingerprintSha256: nil,
                     cliPath: nil)
                 // The endpoint resolver returns nil, so the attempt ends before any network work.
-                #expect(await controller.connectWithDiagnostics(gateway) != nil)
+                let result = await controller.connectWithDiagnostics(gateway)
+                #expect(result == "Failed to resolve the discovered gateway endpoint.")
+                #expect(!appModel.isManualGatewayConnectPending)
+                #expect(appModel.lastGatewayProblem == nil)
+                #expect(!appModel.hasGatewayPreconnectProblem(for: stableID))
+                #expect(GatewayStatusBuilder.buildChat(appModel: appModel) == .connecting)
+                appModel.connectedGatewayID = stableID
+                appModel.apply(.connected(GatewaySessionInfo()), to: .node, route: nil)
+                let status = GatewayStatusBuilder.reconnectSource(appModel: appModel, stableID: stableID)
+                #expect(status.displayState == .error)
+                #expect(SettingsProTab.gatewayActionFailure(result ?? "", for: stableID, appModel: appModel) == nil)
+                appModel.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+                #expect(appModel.lookupFailure(for: stableID) == nil)
             }
 
             #expect(discovery.debugLog.contains { $0.message == "start()" })
@@ -603,6 +627,33 @@ private func pendingHandoffDiagnostic(
         }
     }
 
+    @Test func `session update preserves clears and nested rows`() throws {
+        let fields: [String: Any] = [
+            "childSessions": ["child"], "color": NSNull(), "hasActiveRun": false,
+            "label": "Work", "model": "local", "status": "done", "unread": true,
+        ]
+        let row = fields.merging(["key": "main"]) { current, _ in current }
+        let complete = fields.merging(["session": row]) { current, _ in current }
+        let refs = OpenClawGatewayClientCapability.sessionEventFieldRefs
+        func restore(_ indices: [Int]) throws -> Data? {
+            let payload: [String: Any] = ["session": row, "sessionFieldRefs": indices]
+            let frame = EventFrame(type: "event", event: "sessions.changed", payload: AnyCodable(payload))
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            return try GatewayChannelActor.restoreSessionFields(frame, caps: [refs])?.payload
+                .map { try encoder.encode($0) }
+        }
+        let expected = try JSONSerialization.data(withJSONObject: complete, options: .sortedKeys)
+        #expect(try restore([0, 1, 2, 4, 5, 6, 7]) == expected)
+        #expect(try restore([0, 8]) == nil)
+        let patch = AnyCodable([
+            "session": ["key": "main", "version": 2, "base": 1, "set": ["label": "Work"], "remove": []],
+            "sessionFieldRefs": [11, 35, 46],
+        ] as [String: Any])
+        let event = EventFrame(type: "event", event: "session.message", payload: patch)
+        #expect(GatewayChannelActor.restoreSessionFields(event, caps: [refs, "session-row-deltas"])?.payload == patch)
+    }
+
     @Test @MainActor func `operator connect options only request approval scope when enabled`() {
         let appModel = NodeAppModel()
         let withoutApprovalScope = appModel._test_makeOperatorConnectOptions(
@@ -628,9 +679,16 @@ private func pendingHandoffDiagnostic(
         #expect(withoutApprovalScope.scopes.contains("operator.talk.secrets"))
         #expect(!withoutApprovalScope.scopesAreExplicit)
         #expect(withoutApprovalScope.caps == [
+            OpenClawGatewayClientCapability.chatHistoryUnclippedRun,
+            OpenClawGatewayClientCapability.chatVideoUpload,
+            "ui-desktop-commands",
             OpenClawGatewayClientCapability.agentKind,
+            OpenClawGatewayClientCapability.approvals,
             OpenClawGatewayClientCapability.inlineWidgets,
             OpenClawGatewayClientCapability.modelSelectionPolicy,
+            OpenClawGatewayClientCapability.sessionEventFieldRefs,
+            OpenClawGatewayClientCapability.sessionEditorAttachmentWarnings,
+            GatewayServerCapability.sessionScopedStreamDeltas.rawValue,
             OpenClawGatewayClientCapability.ultrafast,
         ])
 
@@ -818,13 +876,26 @@ private func pendingHandoffDiagnostic(
         #expect(appModel.canAutoReconnect)
     }
 
-    @Test @MainActor func `stable gateway owner preserves focused chat across route changes`() throws {
-        let appModel = NodeAppModel()
-        defer { appModel.disconnectGateway() }
-        let currentConfig = Self.makeGatewayConnectConfig()
+    @Test @MainActor func `stable gateway owner preserves focused chat across route changes`() async throws {
+        let registry = await GatewayRegistryTestIsolation()
+        defer { registry.restore() }
+        let currentConfig = Self.makeGatewayConnectConfig(stableID: "connect-chat-\(UUID().uuidString)")
+        let replacementID = "switch-chat-\(UUID().uuidString)"
+        defer {
+            GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: currentConfig.stableID, sessionKey: nil)
+            GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: replacementID, sessionKey: nil)
+        }
+        try #require(GatewaySettingsStore.upsertGatewayRegistryEntry(.init(
+            stableID: currentConfig.stableID, kind: .manual, name: "Launch test", host: "localhost", port: 443,
+            useTLS: true, contextPath: nil, lastConnectedAtMs: nil), activate: true))
+        GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: currentConfig.stableID, sessionKey: "old-chat")
+        let appModel = NodeAppModel(restoringSavedGatewayRoute: true)
+        defer { appModel.suspendGatewayForTargetReview() }
         let focusedSessionKey = "agent:main:ios-focused"
         appModel.applyGatewayConnectConfig(currentConfig)
-        appModel.focusChatSession(focusedSessionKey)
+        #expect(appModel.chatSessionKey == "main")
+        appModel.openChat(sessionKey: focusedSessionKey)
+        GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: currentConfig.stableID, sessionKey: "old-chat")
 
         let replacementURL = try #require(URL(string: "wss://127.0.0.1:2"))
         let refreshedRoute = Self.makeGatewayConnectConfig(
@@ -835,10 +906,11 @@ private func pendingHandoffDiagnostic(
 
         let replacementConfig = Self.makeGatewayConnectConfig(
             url: replacementURL,
-            stableID: "manual|replacement.example.com|443")
+            stableID: replacementID)
+        GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: replacementID, sessionKey: "other-chat")
         appModel.applyGatewayConnectConfig(replacementConfig, forceReconnect: true)
 
-        #expect(appModel.chatSessionKey != focusedSessionKey)
+        #expect(appModel.chatSessionKey == "other-chat")
     }
 
     @Test @MainActor func `replacement preflight does not adopt old route pairing failure`() {
@@ -876,6 +948,8 @@ private func pendingHandoffDiagnostic(
             appModel.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
             appModel.clearGatewayConnectionProblem()
             #expect(appModel.lastGatewayProblem == nil)
+            #expect(GatewayStatusBuilder.reconnectSource(
+                appModel: appModel, stableID: replacement.stableID) == .problem(preconnectTimeoutProblem))
         } else {
             #expect(appModel.lastGatewayProblem == pairingScopeUpgradeProblem)
         }
@@ -1307,9 +1381,10 @@ private func pendingHandoffDiagnostic(
             role: "node",
             token: "legacy-share-token",
             profile: .shareExtension)
-        GatewaySettingsStore.saveLegacyGatewayTokenForMigrationTest(
+        #expect(GenericPasswordKeychainStore.saveString(
             "unproven-field-token",
-            instanceId: instanceID)
+            service: gatewayService,
+            account: "gateway-token.\(instanceID)"))
         saveActiveManualGateway(
             host: "gateway.example.com",
             port: 443,
@@ -1333,6 +1408,12 @@ private func pendingHandoffDiagnostic(
             role: "node",
             token: "ambiguous-share-token",
             profile: .shareExtension)
+        #expect(DeviceAuthStore.storeTokenPersisted(
+            deviceId: shareIdentity.deviceId,
+            role: "node",
+            token: "scoped-share-token",
+            gatewayID: stableID,
+            profile: .shareExtension))
         _ = GatewayConnectionController(appModel: NodeAppModel(), startDiscovery: false, ingress: makeOrdinaryIngress())
 
         #expect(DeviceAuthStore.loadToken(
@@ -1347,8 +1428,23 @@ private func pendingHandoffDiagnostic(
         #expect(DeviceAuthStore.loadToken(
             deviceId: shareIdentity.deviceId,
             role: "node",
+            profile: .shareExtension)?.token == "ambiguous-share-token")
+        let skippedShareCleanup = await GatewayConnectionController.discardLegacyShareDeviceAuth(loadIdentity: {
+            #expect(!Thread.isMainThread)
+            return nil
+        })
+        #expect(skippedShareCleanup == 0)
+        #expect(DeviceAuthStore.loadToken(
+            deviceId: primaryIdentity.deviceId,
+            role: "node",
+            gatewayID: stableID)?.token == "legacy-primary-token")
+        #expect(await GatewayConnectionController.discardLegacyShareDeviceAuth() == 1)
+        #expect(await GatewayConnectionController.discardLegacyShareDeviceAuth() == 0)
+        #expect(DeviceAuthStore.loadToken(
+            deviceId: shareIdentity.deviceId,
+            role: "node",
             gatewayID: stableID,
-            profile: .shareExtension) == nil)
+            profile: .shareExtension)?.token == "scoped-share-token")
         #expect(DeviceAuthStore.loadToken(
             deviceId: shareIdentity.deviceId,
             role: "node",
@@ -1374,9 +1470,10 @@ private func pendingHandoffDiagnostic(
             deviceId: primaryIdentity.deviceId,
             role: "operator",
             token: "legacy-operator-without-shared-auth")
-        GatewaySettingsStore.saveLegacyGatewayTokenForMigrationTest(
+        #expect(GenericPasswordKeychainStore.saveString(
             "unproven-field-token",
-            instanceId: instanceID)
+            service: gatewayService,
+            account: "gateway-token.\(instanceID)"))
         saveActiveManualGateway(
             host: "pair-again.example.com",
             port: 443,
@@ -1400,6 +1497,39 @@ private func pendingHandoffDiagnostic(
             gatewayID: rePairStableID) == nil)
         #expect(DeviceAuthStore.loadToken(deviceId: primaryIdentity.deviceId, role: "node") == nil)
         #expect(DeviceAuthStore.loadToken(deviceId: primaryIdentity.deviceId, role: "operator") == nil)
+    }
+
+    @Test @MainActor func `foreground frame schedules deferred Share cleanup`() async throws {
+        let temporaryState = try TemporaryOpenClawState()
+        defer { temporaryState.restore() }
+        _ = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first(where: { $0.activationState == .foregroundActive }))
+        let identity = try #require(DeviceIdentityStore.loadOrCreatePersisted(profile: .shareExtension))
+        #expect(DeviceAuthStore.storeTokenPersisted(
+            deviceId: identity.deviceId,
+            role: "node",
+            token: "legacy-share-token",
+            profile: .shareExtension))
+        #expect(DeviceAuthStore.storeTokenPersisted(
+            deviceId: identity.deviceId,
+            role: "node",
+            token: "scoped-share-token",
+            gatewayID: "maintenance-gateway",
+            profile: .shareExtension))
+
+        let delegate = OpenClawAppDelegate()
+        delegate.scenePhaseChanged(.active)
+        #expect(DeviceAuthStore.loadToken(
+            deviceId: identity.deviceId, role: "node", profile: .shareExtension)?.token == "legacy-share-token")
+        await waitUntil {
+            DeviceAuthStore.loadToken(deviceId: identity.deviceId, role: "node", profile: .shareExtension) == nil
+        }
+        #expect(DeviceAuthStore.loadToken(deviceId: identity.deviceId, role: "node", profile: .shareExtension) == nil)
+        #expect(DeviceAuthStore.loadToken(
+            deviceId: identity.deviceId,
+            role: "node",
+            gatewayID: "maintenance-gateway",
+            profile: .shareExtension)?.token == "scoped-share-token")
     }
 
     @Test @MainActor func `successful setup handoff enables target scoped auth`() async throws {
@@ -1663,6 +1793,39 @@ private func pendingHandoffDiagnostic(
         #expect(!appModel.talkMode.isGatewayConnected)
     }
 
+    @Test @MainActor func `background lease resumes both suppressed loops`() async {
+        let model = NodeAppModel()
+        defer {
+            model.disconnectGateway()
+            model.setScenePhase(.active)
+        }
+        // Start without a background lease. Both real loops stop before dialing.
+        model.isBackgrounded = true
+        model.applyGatewayConnectConfig(Self.makeGatewayConnectConfig())
+        await waitUntil { model.backgroundReconnectSuppressed && model.connection == GatewayConnection() }
+        #expect(model.backgroundReconnectSuppressed && model.connection == GatewayConnection())
+
+        // A background grace lease clears suppression without replacing either loop.
+        model.setScenePhase(.background)
+        await waitUntil(timeout: .seconds(1)) { model.connection.node != .idle && model.connection.operator != .idle }
+        #expect(model.isBackgrounded)
+        #expect(model.connection.node != .idle && model.connection.operator != .idle)
+    }
+
+    @Test @MainActor func `disconnect settles both suppressed loops`() async {
+        let model = NodeAppModel()
+        model.isBackgrounded = true
+        model.applyGatewayConnectConfig(Self.makeGatewayConnectConfig())
+        await waitUntil { model.backgroundReconnectSuppressed && model.connection == GatewayConnection() }
+        #expect(model.backgroundReconnectSuppressed)
+
+        model.disconnectGateway()
+        await waitUntil { !model.hasGatewaySessionResetInFlight }
+        #expect(!model.hasGatewaySessionResetInFlight)
+        #expect(model.activeGatewayConnectConfig == nil)
+        #expect(!model._test_hasGatewayLoopTasks().node && !model._test_hasGatewayLoopTasks().operator)
+    }
+
     @Test @MainActor func `forced reconnect reset clears active gateway loop tasks`() async {
         let appModel = NodeAppModel()
         defer { appModel.disconnectGateway() }
@@ -1866,7 +2029,7 @@ private func pendingHandoffDiagnostic(
                 // and replaces a stale socket within the same connect attempt.
                 defaults.set(false, forKey: "gateway.autoconnect")
                 let connectsBeforeRestart = nodeConnects()
-                await model.restartGatewaySessionsAfterForegroundStaleConnection()
+                await model._test_replaceNodeSocket()
                 try await TestWait.state("node reconnected") { nodeConnects() > connectsBeforeRestart }
                 try await TestWait.observed("node connected again") { model.gatewayConnected }
                 #expect(!defaults.bool(forKey: "gateway.autoconnect"))
@@ -1956,6 +2119,7 @@ private func pendingHandoffDiagnostic(
         probe.results.continuation.finish()
         await connectTask.value
         await controller.acceptPendingTrustPrompt(controller.pendingTrustPrompt)
+        #expect(appModel.isManualGatewayConnectPending)
         appModel.applyGatewayConnectConfig(
             duringResolutionConfig,
             expectedGeneration: duringResolutionGeneration)
@@ -3257,23 +3421,6 @@ private func pendingHandoffDiagnostic(
         #expect(controller.pendingTrustPrompt == nil)
     }
 
-    @Test @MainActor func `foreground stale connection restart reapplies active gateway config`() async {
-        let appModel = NodeAppModel()
-        defer { appModel.disconnectGateway() }
-
-        let config = Self.makeGatewayConnectConfig()
-        let focusedSessionKey = "agent:main:ios-foreground-focused"
-        appModel.applyGatewayConnectConfig(config)
-        appModel.focusChatSession(focusedSessionKey)
-        await appModel.restartGatewaySessionsAfterForegroundStaleConnection()
-
-        #expect(appModel.connection.node == .connecting(reconnect: true))
-        #expect(appModel.activeGatewayConnectConfig?.hasSameConnectionInputs(as: config) == true)
-        #expect(appModel.chatSessionKey == focusedSessionKey)
-        #expect(appModel._test_hasGatewayLoopTasks().node)
-        #expect(appModel._test_hasGatewayLoopTasks().operator)
-    }
-
     private enum PickerHandoffOutcome: CaseIterable {
         case commit
         case cancel
@@ -3328,7 +3475,7 @@ private func pendingHandoffDiagnostic(
         // connection owner still has a queued handoff behind the reset barrier.
         appModel.isGatewayPickerRequestInFlight = false
         #expect(result == .accepted)
-        #expect(controller.hasPendingConnectionHandoff)
+        #expect(controller.hasPendingHandoff(awayFrom: currentID))
         #expect(appModel.chatViewModelOwnerID == previousOwnerID)
 
         let expectedID: String
@@ -3344,7 +3491,7 @@ private func pendingHandoffDiagnostic(
             expectedID = "manual|127.0.0.1|3"
         case .failure:
             let failed = await controller.connectManual(host: "127.0.0.1", port: 70000, useTLS: false)
-            #expect(failed == .failed("This paired gateway has an invalid saved endpoint."))
+            #expect(failed == .failed("Couldn’t connect. Check this host’s address."))
             expectedID = currentID
         }
         #expect(controller.hasPendingConnectionHandoff)
@@ -3410,7 +3557,7 @@ private func pendingHandoffDiagnostic(
 
         let result = await controller.switchToGateway(stableID: discoveredID)
 
-        #expect(result == .failed("Kitchen Gateway is not currently discoverable on this network."))
+        #expect(result == .failed("Couldn’t find Kitchen Gateway on this network."))
         #expect(GatewaySettingsStore.activeGatewayEntry()?.stableID == activeID)
         #expect(appModel.activeGatewayConnectConfig == nil)
     }
@@ -3434,10 +3581,14 @@ private func pendingHandoffDiagnostic(
             startDiscovery: false,
             ingress: makeOrdinaryIngress())
 
+        let generation = appModel.beginGatewayConnectAttempt(userInitiated: true)
+        appModel.failGatewayLookup(stableID: discoveredID, expectedGeneration: generation)
+        #expect(appModel.lookupFailure(for: discoveredID) != nil)
         let result = await controller.connectActiveGateway()
 
-        #expect(result == .failed("Kitchen Gateway is not currently discoverable on this network."))
+        #expect(result == .failed("Couldn’t find Kitchen Gateway on this network."))
         #expect(GatewaySettingsStore.activeGatewayEntry()?.stableID == discoveredID)
+        #expect(appModel.lookupFailure(for: discoveredID) == nil)
         #expect(appModel.activeGatewayConnectConfig == nil)
     }
 
@@ -3516,7 +3667,6 @@ private func pendingHandoffDiagnostic(
         #expect(SessionStatusScope.available(isConnected: appModel.isOperatorGatewayConnected).contains(.snoozed))
         let snoozed = roster.sessions.filter { SessionStatusScope.snoozed.includes($0, at: now) }
         #expect(snoozed == [session])
-        #expect(CommandCenterTab.sessionDetail(session, now: now).hasPrefix("Wakes "))
         appModel.selectedAgentId = "work"
         #expect(await appModel.loadCachedChatSessions(gatewayID: gatewayA, agentID: "work") == [workGlobal])
     }
@@ -3563,6 +3713,37 @@ private func pendingHandoffDiagnostic(
                 caps: ["screen", "camera"],
                 commands: ["notify", "location.get"],
                 permissions: ["screen": true]))
+    }
+
+    @Test @MainActor func `media authorization provider seeds initial registration`() async throws {
+        let isolation = await GatewayRegistryTestIsolation()
+        defer { isolation.restore() }
+        try await withUserDefaults(["gateway.autoconnect": false]) {
+            let snapshot = MediaAuthorizationSnapshot(
+                camera: .authorized,
+                microphone: .denied,
+                speechRecognition: .restricted)
+            var providerReads = 0
+            let appModel = NodeAppModel(
+                locationService: MockLocationService(authorizationStatus: .denied),
+                mediaAuthorizationProvider: {
+                    providerReads += 1
+                    return snapshot
+                })
+            defer { appModel.disconnectGateway() }
+            #expect(providerReads == 1)
+            #expect(appModel.mediaAuthorizationSnapshot == snapshot)
+
+            let controller = GatewayConnectionController(appModel: appModel, startDiscovery: false)
+            let options = await controller.makeConnectOptions(
+                deviceAuthGatewayID: nil,
+                allowStoredDeviceAuth: false)
+            #expect(providerReads == 1)
+            for (permission, allowed) in snapshot.permissions {
+                #expect(options.permissions[permission] == allowed)
+            }
+            withExtendedLifetime(controller) {}
+        }
     }
 
     @Test @MainActor func `media authorization from an in-app prompt refreshes the registration`() async throws {

@@ -8,6 +8,7 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { assertAgentSessionWriteAdmission } from "../sessions/session-agent-work-admission.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import * as creationClaims from "./agent-creation-claim.js";
+import { AgentDatabaseExecutionCaptureRetiredError } from "./agent-database-admission-error.js";
 import {
   captureAgentDatabaseAdmission,
   isAgentDatabaseStartupReadReady,
@@ -23,9 +24,11 @@ import {
   isSameOpenClawAgentDatabasePath,
   resolveOpenClawAgentSqlitePath,
 } from "./openclaw-agent-db.paths.js";
+import type { AgentDatabaseRequestExecutionSource } from "./openclaw-agent-execution-admission-contract.js";
 import type {
-  OpenClawAgentDatabaseExecution,
+  AgentDatabaseExecutionFileIdentity,
   AgentDatabaseExecutionState,
+  OpenClawAgentDatabaseExecution,
 } from "./openclaw-agent-execution-contract.js";
 import { createAgentDatabaseExecution } from "./openclaw-agent-execution-owner.js";
 import {
@@ -42,14 +45,12 @@ import { captureOpenClawStateReadContext } from "./openclaw-state-worker-context
 
 export { supportsOpenClawAgentDatabaseExecution } from "./openclaw-agent-execution-scope.js";
 
-// References are derived; the canonical agent and shared resource owners govern retirement.
 const executionState = resolveGlobalSingleton<AgentDatabaseExecutionState>(
   Symbol.for("openclaw.agentDatabaseExecutionOwners"),
   () => ({ owners: new Map(), idle: new Set() }),
 );
 const executions = executionState.owners;
 
-/** Observe initial schema and registry publication through an already-captured physical path. */
 export function getPendingOpenClawAgentDatabasePreparation(
   physicalPath: string,
   admission: "read" | "write" = "write",
@@ -60,14 +61,12 @@ export function getPendingOpenClawAgentDatabasePreparation(
     : pending;
 }
 
-/** Borrow the opener's original file fact without granting read or write admission. */
 export function readPendingOpenClawAgentDatabaseIdentity(pathname: string) {
   const owner = executions.get(pathname);
   const identity = owner?.getOpeningIdentity();
   return owner && identity ? { agentId: owner.agentId, identity } : undefined;
 }
 
-/** Only the deleted agent's store needs a fresh, exclusive cleanup owner. */
 export async function captureAgentDeletionDatabaseExecution(
   options: OpenClawAgentDatabaseOptions,
 ): Promise<OpenClawAgentDatabaseExecution> {
@@ -88,34 +87,52 @@ export async function captureAgentDeletionDatabaseExecution(
   return captureOpenClawAgentDatabaseExecutionAsync(options);
 }
 
-/** Finish native initialization before publishing a newly available agent to readers. */
+export async function prepareOpenClawAgentDatabaseIdentity(
+  options: OpenClawAgentDatabaseOptions,
+  assertCurrent: () => void,
+  signal?: AbortSignal,
+  onRegistryChange?: AgentDatabaseRequestExecutionSource["onRegistryChange"],
+): Promise<AgentDatabaseExecutionFileIdentity | undefined> {
+  const assertPrepared = () => {
+    signal?.throwIfAborted();
+    assertCurrent();
+  };
+  assertPrepared();
+  let execution: OpenClawAgentDatabaseExecution | undefined;
+  try {
+    return await runOpenClawAgentWorkerWrite(
+      options,
+      async () => {
+        assertPrepared();
+        execution = await captureOpenClawAgentDatabaseExecutionAsync(options, {}, "inherit");
+        assertPrepared();
+        const source = createSessionWorkerExecutionSource(
+          assertPrepared,
+          `Agent ${options.agentId} database preparation admission expired`,
+        );
+        await execution.prepare(
+          onRegistryChange ? { ...source, onRegistryChange } : source,
+          signal,
+        );
+        assertPrepared();
+        return execution.fileIdentity;
+      },
+      undefined,
+      signal,
+    );
+  } finally {
+    await execution?.release();
+  }
+}
+
 export async function prepareOpenClawAgentDatabaseExecution(
   options: OpenClawAgentDatabaseOptions,
   assertCurrent: () => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  assertCurrent();
-  const execution = await captureOpenClawAgentDatabaseExecutionAsync(options);
-  try {
-    await runOpenClawAgentWorkerWrite(
-      options,
-      () =>
-        execution.prepare(
-          createSessionWorkerExecutionSource(
-            assertCurrent,
-            `Agent ${options.agentId} database preparation admission expired`,
-          ),
-          signal,
-        ),
-      undefined,
-      signal,
-    );
-  } finally {
-    await execution.release();
-  }
+  await prepareOpenClawAgentDatabaseIdentity(options, assertCurrent, signal);
 }
 
-/** Borrow before callers yield; native opening stays lazy and release joins owned work. */
 export function captureOpenClawAgentDatabaseExecution(
   options: OpenClawAgentDatabaseOptions,
   constraints: AgentDatabaseExecutionCaptureConstraints = {},
@@ -124,7 +141,6 @@ export function captureOpenClawAgentDatabaseExecution(
   return captureAgentDatabaseExecution(options, constraints, inheritCreationIdentity);
 }
 
-/** Warm canonical captures reuse admitted identity; unknown targets are observed asynchronously. */
 export async function captureOpenClawAgentDatabaseExecutionAsync(
   options: OpenClawAgentDatabaseOptions,
   constraints: AgentDatabaseExecutionCaptureConstraints = {},
@@ -172,6 +188,7 @@ export async function captureOpenClawAgentDatabaseExecutionAsync(
   const creationClaim = creationClaims.captureAgentCreationClaim(options);
   const cleanup = getAgentDeletionDatabaseCleanup(options);
   const cleanupOwner = cleanup?.ownsDatabase ? cleanup : undefined;
+  let releaseRetained: (() => Promise<void>) | undefined;
   let retired = false;
   const unregister = registerOpenClawAgentDatabaseAsyncResource(
     {
@@ -185,13 +202,16 @@ export async function captureOpenClawAgentDatabaseExecutionAsync(
     options,
   );
   try {
+    releaseRetained = previous?.retain();
     const observed = await readDatabasePathIdentity(pathname);
     state.admission.assertCurrent();
     (cleanupOwner?.assertCurrentHost ?? assertAgentCurrent)();
     creationClaim?.assertCurrent();
     cleanup?.assertCurrentHost();
     if (retired || (previous && executions.get(pathname) !== previous)) {
-      throw new Error("Agent database execution owner retired during capture");
+      throw new AgentDatabaseExecutionCaptureRetiredError(
+        "Agent database execution owner retired during capture",
+      );
     }
     if (
       published &&
@@ -203,6 +223,7 @@ export async function captureOpenClawAgentDatabaseExecutionAsync(
     return capture(observed);
   } finally {
     unregister();
+    await releaseRetained?.();
   }
 }
 

@@ -1,31 +1,26 @@
-import { buildAgentHookContextChannelFields } from "../../plugins/hook-agent-context.js";
+import {
+  buildAgentHookContextChannelFields,
+  buildAgentHookContextIdentityFields,
+} from "../../plugins/hook-agent-context.js";
 import type { PluginHookAgentContext } from "../../plugins/hook-agent-context.types.js";
 import type { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { MemoryAudience } from "../../plugins/memory-provider-types.js";
+import type { ProjectMemoryBudget } from "../../plugins/project-memory-budget.js";
 import { resolveAdmittedRunActiveAssertion } from "../admitted-run-context.js";
 import { buildAgentHookMemoryAudienceFields } from "../harness/hook-context.js";
 import { cliBackendLog } from "./log.js";
 import { resolveCliMcpMemoryAudience } from "./mcp-memory-audience.js";
 import { admitCliRunParams } from "./run-admission.js";
+import { startCliPromptHook } from "./turn-admission.js";
 import type { RunCliAgentParams } from "./types.js";
 
 type HookRunner = NonNullable<ReturnType<typeof getGlobalHookRunner>>;
 
 type CliTurnMemoryAudience = {
   memoryAudience?: MemoryAudience;
-  /**
-   * The audience a loopback grant on `sessionKey` carries: this turn's resolution for
-   * its own session, otherwise that session's own resolution, leased by the turn.
-   */
   forGrant: (sessionKey: string) => Promise<{ memoryAudience?: MemoryAudience }>;
 };
 
-/**
- * Resolve one CLI turn's host-minted memory audience once, for its hooks and its
- * loopback grant, as on embedded turns, and build its prompt-build hook context.
- * `resources` owns the audience's session leases: it is disposed when preparation
- * fails and moved into run cleanup when it succeeds.
- */
 export async function prepareCliTurnHookContext(
   run: RunCliAgentParams,
   facts: {
@@ -38,6 +33,7 @@ export async function prepareCliTurnHookContext(
   },
 ) {
   const turnAudience = await resolveCliTurnMemoryAudience(run, facts);
+  const { requesterDeviceId, execRequestOwners } = buildAgentHookContextIdentityFields(run);
   return {
     turnAudience,
     promptBuildHookContext: {
@@ -53,6 +49,8 @@ export async function prepareCliTurnHookContext(
       inputProvenance: run.inputProvenance,
       ...buildAgentHookMemoryAudienceFields(turnAudience.memoryAudience, run.sessionKey),
       ...buildAgentHookContextChannelFields(run),
+      ...(requesterDeviceId ? { requesterDeviceId } : {}),
+      ...(execRequestOwners ? { execRequestOwners } : {}),
     },
   };
 }
@@ -62,8 +60,6 @@ async function resolveCliTurnMemoryAudience(
   options: { agentId: string; skip: boolean; resources: DisposableStack },
 ): Promise<CliTurnMemoryAudience> {
   const resolve = async (sessionKey: string) => {
-    // A scheduled run's memory parent exists only on its admitted context. Admission
-    // is idempotent, so admitting here leaves the run's later admissions unchanged.
     const admitted = await admitCliRunParams(run, options.agentId);
     const { memoryAudience, release } = await resolveCliMcpMemoryAudience(admitted, {
       agentId: options.agentId,
@@ -81,15 +77,12 @@ async function resolveCliTurnMemoryAudience(
   };
 }
 
-/**
- * Runs authorized prompt enrichment after the session reuse decision, transcript checks
- * and history selection, reporting what they decided. Failures leave the turn unenriched.
- */
 export async function runCliAuthorizedPromptBuild(params: {
   hookRunner: HookRunner | null | undefined;
   admitted: Awaited<ReturnType<typeof admitCliRunParams>>;
   toolAuthorityFingerprint: string | undefined;
   hookCtx: PluginHookAgentContext;
+  projectMemoryBudget?: ProjectMemoryBudget;
   messages: () => Promise<unknown[]>;
   activeToolNames: readonly string[];
   invalidatedReason?: string;
@@ -105,11 +98,25 @@ export async function runCliAuthorizedPromptBuild(params: {
     return undefined;
   }
   const { invalidatedReason } = params;
+  const messages = await params.messages().catch((error: unknown) => {
+    cliBackendLog.warn(`authorized CLI prompt-build hook failed: ${String(error)}`);
+    return undefined;
+  });
+  if (!messages) {
+    return undefined;
+  }
+  if (
+    (admitted.beforePrompt || admitted.onCommandStart || admitted.replyOperation) &&
+    hookRunner.hasAuthorizedPromptBuildHooks(params.hookCtx)
+  ) {
+    await startCliPromptHook(admitted);
+    assertHostActive();
+  }
   try {
     return await hookRunner.runAuthorizedPromptBuild(
       {
         prompt: admitted.prompt,
-        messages: await params.messages(),
+        messages,
         continuity: {
           state: invalidatedReason ? "invalidated" : params.nativeSessionId ? "resumed" : "fresh",
           ...(invalidatedReason ? { invalidatedReason } : {}),
@@ -121,7 +128,12 @@ export async function runCliAuthorizedPromptBuild(params: {
         },
       },
       params.hookCtx,
-      { toolAuthorityFingerprint, activeToolNames: params.activeToolNames, assertHostActive },
+      {
+        toolAuthorityFingerprint,
+        activeToolNames: params.activeToolNames,
+        assertHostActive,
+        projectMemoryBudget: params.projectMemoryBudget,
+      },
     );
   } catch (error) {
     cliBackendLog.warn(`authorized CLI prompt-build hook failed: ${String(error)}`);

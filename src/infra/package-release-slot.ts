@@ -8,10 +8,12 @@ import { ignoreMissingPath } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
 import {
   packageReleaseGlobalRoot,
+  packageReleasePrefixOfRoot,
   PACKAGE_RELEASES_DIR,
   readPackageReleaseSlotSync,
 } from "./package-release-slot-path.js";
 import { readPackageVersionIfPresent } from "./package-update-integrity.js";
+import { exchangePaths, type PathExchangeResult } from "./path-exchange.js";
 import { readBuiltGatewayBuildId } from "./update-git-runtime.js";
 import {
   resolveExpectedInstalledVersionFromSpec,
@@ -22,16 +24,13 @@ const TEMPORARY_LINK_PREFIX = ".openclaw.release-link-";
 
 export type PackageReleaseIdentity = {
   path: string;
-  /** `<dev>:<ino>` of the release's package directory. */
   identity: string;
   version: string | null;
   build: string | null;
 };
 
-/** The package link (or a plain directory to adopt) on an OpenClaw-owned prefix. */
 export type PackageReleaseTarget = { slot: string; prefix: string };
 
-/** The update run's record of a switch: advice for the next run, always rechecked. */
 export type PackageReleaseRecord = {
   slot: string;
   from: PackageReleaseIdentity;
@@ -45,7 +44,6 @@ export type PackageReleaseSlotCapture =
 
 const statIdentity = (stat: fsSync.BigIntStats) => `${stat.dev}:${stat.ino}`;
 
-/** Release identity comes from the directory's content, never from its name. */
 export async function readPackageReleaseIdentity(root: string): Promise<PackageReleaseIdentity> {
   const real = await fs.realpath(root);
   const stat = await fs.lstat(real, { bigint: true });
@@ -67,7 +65,6 @@ export async function capturePackageReleaseSlot(slot: string): Promise<PackageRe
     : { kind: "directory", identity: statIdentity(entry), release };
 }
 
-/** Throws unless the release still has the identity recorded for it. */
 export async function assertPackageReleaseIdentity(expected: PackageReleaseIdentity) {
   const actual = await readPackageReleaseIdentity(expected.path).catch(() => null);
   if (
@@ -83,12 +80,12 @@ export async function assertPackageReleaseIdentity(expected: PackageReleaseIdent
   }
 }
 
-/** Relative text keeps the link valid when the whole prefix moves. */
 export function packageReleaseLinkTarget(slot: string, releaseRoot: string): string {
-  return path.relative(path.dirname(slot), releaseRoot);
+  return process.platform === "win32"
+    ? path.resolve(releaseRoot)
+    : path.relative(path.dirname(slot), releaseRoot);
 }
 
-/** Allocate the private npm prefix that becomes a release once the link names it. */
 export async function createPackageReleasePrefix(prefix: string, label: string): Promise<string> {
   const releasesDir = path.join(prefix, PACKAGE_RELEASES_DIR);
   await fs.mkdir(releasesDir, { recursive: true });
@@ -101,11 +98,6 @@ export async function createPackageReleasePrefix(prefix: string, label: string):
   return releasePrefix;
 }
 
-/**
- * Allocate this update's release stage, or say why the release layout cannot be
- * used for it. Adoption renames the package directory into `releases/`, so the
- * releases must be on the package path's filesystem.
- */
 export async function createPackageReleaseStage(
   release: PackageReleaseTarget & { label: string },
   globalRoot: string,
@@ -146,7 +138,6 @@ function assertSameLink(
   }
 }
 
-/** Remove leftover temporary links; only symbolic links are removed, never recursively. */
 export async function sweepPackageReleaseTemporaryLinks(globalRoot: string): Promise<string[]> {
   const names = (await fs.readdir(globalRoot).catch(ignoreMissingPath)) ?? [];
   const removed: string[] = [];
@@ -166,22 +157,17 @@ async function createTemporaryLink(globalRoot: string, target: string) {
     globalRoot,
     `${TEMPORARY_LINK_PREFIX}${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`,
   );
-  await fs.symlink(target, temporary);
+  await fs.symlink(target, temporary, "junction");
   const identity = statIdentity(await fs.lstat(temporary, { bigint: true }));
   await syncDirectoryIfSupported(globalRoot);
   return { temporary, identity };
 }
 
-/**
- * Point the link at another release with one rename. The rename replaces only
- * the captured link; the caller holds the slot lease and passes its check.
- */
 export async function switchPackageReleaseLink(params: {
   slot: string;
   expected: { identity: string; target: string };
   target: string;
   assertCurrent: () => void;
-  /** Rechecked immediately before the rename. */
   assertCandidate?: () => Promise<void>;
 }): Promise<{ identity: string; target: string }> {
   const globalRoot = path.dirname(params.slot);
@@ -200,86 +186,103 @@ export async function switchPackageReleaseLink(params: {
     await fs.unlink(temporary).catch(ignoreMissingPath);
     throw error;
   }
+  if (process.platform === "win32") {
+    await fs.unlink(params.slot).catch(ignoreMissingPath);
+  }
   await fs.rename(temporary, params.slot);
   const published = await fs.lstat(params.slot, { bigint: true });
   if (statIdentity(published) !== identity) {
     throw new Error(`Package link ${params.slot} was replaced during the release switch.`);
   }
   await syncDirectoryIfSupported(globalRoot);
-  // Retention counts a release's age from when the link stopped naming it.
-  const deselected = path.resolve(globalRoot, params.expected.target);
-  const deselectedPrefix = path.dirname(path.dirname(path.dirname(deselected)));
-  if (packageReleaseGlobalRoot(deselectedPrefix) === path.dirname(deselected)) {
+  const deselectedPrefix = packageReleasePrefixOfRoot(
+    path.resolve(globalRoot, params.expected.target),
+  );
+  if (deselectedPrefix) {
     const now = new Date();
     await fs.utimes(deselectedPrefix, now, now).catch(() => {});
   }
   return { identity, target: params.target };
 }
 
-/**
- * Turn a plain package directory into a release behind a link that still names
- * it. The package path is missing between the two renames; a process killed there
- * leaves `.openclaw.release-link-*` naming the unchanged previous release, and
- * renaming that link onto the package path restores the installation.
- */
 export async function adoptPackageReleaseSlot(params: {
   slot: string;
-  /** An empty prefix from `createPackageReleasePrefix`; removed if adoption is refused. */
   releasePrefix: string;
   expected: { identity: string };
   assertCurrent: () => void;
-}): Promise<{ identity: string; target: string; releaseRoot: string }> {
+}): Promise<{
+  identity: string;
+  target: string;
+  releaseRoot: string;
+  exchange: PathExchangeResult;
+}> {
   const globalRoot = path.dirname(params.slot);
   const releaseGlobalRoot = packageReleaseGlobalRoot(params.releasePrefix);
   const releaseRoot = path.join(releaseGlobalRoot, path.basename(params.slot));
   const target = packageReleaseLinkTarget(params.slot, releaseRoot);
-  let temporary: string | undefined;
-  try {
-    await fs.mkdir(releaseGlobalRoot, { recursive: true });
-    await sweepPackageReleaseTemporaryLinks(globalRoot);
-    const created = await createTemporaryLink(globalRoot, target);
-    temporary = created.temporary;
+  const assertCaptured = async () => {
     params.assertCurrent();
     const current = await fs.lstat(params.slot, { bigint: true });
     if (!current.isDirectory() || statIdentity(current) !== params.expected.identity) {
       throw new Error(`Package directory ${params.slot} changed since it was captured.`);
     }
-    await fs.rename(params.slot, releaseRoot);
-    try {
-      await fs.rename(temporary, params.slot);
-    } catch (error) {
-      // Put the directory back. If that fails too, keep the temporary link: it
-      // names the moved directory and is the documented way back.
-      const restored = await fs.rename(releaseRoot, params.slot).then(
-        () => true,
-        () => false,
-      );
-      if (!restored) {
-        temporary = undefined;
+  };
+  let temporary: string | undefined;
+  try {
+    await fs.mkdir(releaseGlobalRoot, { recursive: true });
+    await sweepPackageReleaseTemporaryLinks(globalRoot);
+    await fs.symlink(target, releaseRoot);
+    const waiting = statIdentity(await fs.lstat(releaseRoot, { bigint: true }));
+    await syncDirectoryIfSupported(releaseGlobalRoot);
+    await assertCaptured();
+    const exchange = await exchangePaths(params.slot, releaseRoot);
+    let identity = waiting;
+    if (exchange.status === "unavailable") {
+      await fs.unlink(releaseRoot).catch(ignoreMissingPath);
+      const created = await createTemporaryLink(globalRoot, target);
+      temporary = created.temporary;
+      identity = created.identity;
+      await assertCaptured();
+      await fs.rename(params.slot, releaseRoot);
+      try {
+        await fs.rename(temporary, params.slot);
+      } catch (error) {
+        const restored = await fs.rename(releaseRoot, params.slot).then(
+          () => true,
+          () => false,
+        );
+        if (!restored) {
+          temporary = undefined;
+        }
+        throw error;
       }
-      throw error;
     }
     await syncDirectoryIfSupported(releaseGlobalRoot);
     await syncDirectoryIfSupported(globalRoot);
-    return { identity: created.identity, target, releaseRoot };
+    return { identity, target, releaseRoot, exchange };
   } catch (error) {
     if (temporary) {
       await fs.unlink(temporary).catch(ignoreMissingPath);
     }
-    if (!(await fs.lstat(releaseRoot).catch(() => null))) {
-      await fs.rm(params.releasePrefix, { recursive: true, force: true });
+    const waits = await fs.lstat(releaseRoot).then(
+      (entry) => entry.isSymbolicLink(),
+      () => false,
+    );
+    if (waits) {
+      await fs.unlink(releaseRoot).catch(() => {});
+    }
+    for (const empty of [
+      releaseGlobalRoot,
+      path.dirname(releaseGlobalRoot),
+      params.releasePrefix,
+    ]) {
+      await fs.rmdir(empty).catch(() => {});
     }
     throw error;
   }
 }
 
-/**
- * The first launcher the update manages whose candidate link is not the link the
- * prefix already has. A release switch changes nothing outside the release, so a
- * difference needs the swap, which replaces those launchers.
- */
 export async function findPackageReleaseLauncherDifference(
-  /** The launchers the update manages, from `resolvePackageUpdateLauncherNames`. */
   names: readonly string[],
   releaseBinDir: string,
   binDir: string,
@@ -296,7 +299,6 @@ export async function findPackageReleaseLauncherDifference(
   return null;
 }
 
-/** The prefixes `install-cli.sh` and the durable service copy own. */
 export function isOpenClawOwnedPackagePrefix(prefix: string, stateDir: string): boolean {
   if (process.platform === "win32") {
     return false;
@@ -307,9 +309,7 @@ export function isOpenClawOwnedPackagePrefix(prefix: string, stateDir: string): 
     if (real === durable) {
       return true;
     }
-  } catch {
-    // A missing durable prefix cannot own this one.
-  }
+  } catch {}
   const tools = path.dirname(prefix);
   return (
     /^node-v\d+\.\d+\.\d+/u.test(path.basename(prefix)) &&
@@ -318,10 +318,6 @@ export function isOpenClawOwnedPackagePrefix(prefix: string, stateDir: string): 
   );
 }
 
-/**
- * The release target for an update of this package path: its release link, or a
- * plain directory to adopt on a prefix OpenClaw owns. Anything else keeps the swap.
- */
 export function resolvePackageReleaseTarget(
   packageRoot: string | null | undefined,
   env: NodeJS.ProcessEnv,
@@ -352,24 +348,14 @@ export function resolvePackageReleaseTarget(
   }
 }
 
-/**
- * The release stage for `openclaw update`, labelled with the version it expects
- * to install. npm only: pnpm and Bun stage their own projects, and a Git source
- * exposure keeps its link to the checkout.
- */
 export function resolvePackageReleaseStage(params: {
   installTarget: ResolvedGlobalInstallTarget;
   packageName: string;
   installSpec: string;
   env?: NodeJS.ProcessEnv;
-  expectedGitCheckout?: unknown;
-  activateGitRoot?: string;
 }): (PackageReleaseTarget & { label: string }) | undefined {
   const target =
-    params.installTarget.manager !== "npm" ||
-    params.installTarget.directNodeModulesRoot === true ||
-    params.expectedGitCheckout ||
-    params.activateGitRoot
+    params.installTarget.manager !== "npm" || params.installTarget.directNodeModulesRoot === true
       ? null
       : resolvePackageReleaseTarget(params.installTarget.packageRoot, params.env ?? process.env);
   return target

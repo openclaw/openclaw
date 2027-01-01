@@ -10,14 +10,21 @@ struct DashboardPageScreen: View {
     @State private var embedCompatibility = DashboardEmbedCompatibility()
     let path: String
     let title: String
+    var queryItems: [URLQueryItem] = []
     var headerSidebarAction: OpenClawSidebarHeaderAction?
     var onClose: (() -> Void)?
-    var onRouteChange: ((SettingsRoute?) -> Void)?
+    var onRootVisibilityChange: ((Bool) -> Void)?
     var onApprovalNotificationsRoute: ((String?) -> Void)?
 
     var body: some View {
         NavigationStack(path: self.$navigationPath) {
             self.root
+                .background {
+                    // One stable view: the root itself changes identity when the Dashboard connects.
+                    Color.clear
+                        .onAppear { self.onRootVisibilityChange?(true) }
+                        .onDisappear { self.onRootVisibilityChange?(false) }
+                }
                 .toolbar {
                     if let onClose {
                         ToolbarItem(placement: .topBarTrailing) {
@@ -36,9 +43,6 @@ struct DashboardPageScreen: View {
                         onApprovalNotificationsRoute: self.onApprovalNotificationsRoute)
                 }
         }
-        .onChange(of: self.navigationPath) { _, path in
-            self.onRouteChange?(path.last)
-        }
     }
 
     @ViewBuilder private var root: some View {
@@ -48,7 +52,7 @@ struct DashboardPageScreen: View {
             hasOperatorAdminScope: self.appModel.hasOperatorAdminScope,
             isDemoMode: self.appModel.isAppleReviewDemoModeEnabled,
             isScreenshotMode: ProcessInfo.processInfo.arguments.contains("--openclaw-screenshot-mode")),
-            let url = AuthenticatedControlUI.pageURL(config: config, path: self.path, queryItems: [])
+            let url = AuthenticatedControlUI.pageURL(config: config, path: self.path, queryItems: self.queryItems)
         {
             EmbeddedDashboardContent(
                 appModel: self.appModel,
@@ -71,7 +75,9 @@ struct DashboardPageScreen: View {
                     }
                 }
         } else {
+            // Without a Dashboard (offline, or no admin scope), the page opens the native Connection screen.
             SettingsProTab(
+                directRoute: .gateway,
                 registersNavigationDestinations: false,
                 headerSidebarAction: self.headerSidebarAction,
                 onApprovalNotificationsRoute: self.onApprovalNotificationsRoute)

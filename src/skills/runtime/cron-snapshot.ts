@@ -8,15 +8,16 @@ const skillsSnapshotRuntimeLoader = createLazyImportLoader(
 
 export async function resolveCronSkillsSnapshot(params: {
   workspaceDir: string;
+  executionWorkspaceDir?: string;
+  executionWorkspaceFileHost?: "gateway";
   config: OpenClawConfig;
   agentId: string;
   existingSnapshot?: SkillSnapshot;
   librarySelections?: SkillSnapshot["librarySelections"];
   isFastTestEnv: boolean;
 }): Promise<SkillSnapshot> {
-  if (params.isFastTestEnv) {
-    // Fast unit-test mode skips filesystem scans and snapshot refresh writes.
-    return params.existingSnapshot ?? { prompt: "", skills: [] };
+  if (params.isFastTestEnv && !params.existingSnapshot) {
+    return { prompt: "", skills: [] };
   }
 
   const runtime = await skillsSnapshotRuntimeLoader.load();
@@ -28,6 +29,8 @@ export async function resolveCronSkillsSnapshot(params: {
   return (
     await runtime.resolveReusableWorkspaceSkillSnapshot({
       workspaceDir: params.workspaceDir,
+      executionWorkspaceDir: params.executionWorkspaceDir,
+      executionWorkspaceFileHost: params.executionWorkspaceFileHost,
       config: params.config,
       agentId: params.agentId,
       existingSnapshot: params.existingSnapshot,
@@ -40,7 +43,6 @@ export async function resolveCronSkillsSnapshot(params: {
         }),
       }),
       watch: false,
-      hydrateExisting: false,
     })
   ).snapshot;
 }

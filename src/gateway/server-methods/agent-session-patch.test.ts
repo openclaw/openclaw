@@ -4,7 +4,12 @@ import {
   resolveSessionResetPolicy,
   type InternalSessionEntry as SessionEntry,
 } from "../../config/sessions.js";
+import { deriveSessionLifecycleSnapshot } from "../../config/sessions/session-run-lifecycle-projection.js";
 import * as transcriptReader from "../../config/sessions/session-transcript-anchor-read.js";
+import {
+  buildSessionTranscriptTurnExpectedState,
+  sessionMatchesExpectedTranscriptTurn,
+} from "../../config/sessions/session-transcript-turn-state.js";
 import { buildAgentSessionPatch } from "./agent-session-patch.js";
 
 beforeEach(() => {
@@ -50,6 +55,33 @@ const failedEntry: SessionEntry = {
   lastRunId: "completed-run",
   agentStatus: { note: "Need a password", attention: "key", expiresAt: 61_000 },
 };
+
+it("keeps input prepared after recovery valid when a run starts first", async () => {
+  const freshEntry: SessionEntry = { ...failedEntry, abortedLastRun: true };
+  const { patch } = await buildCreationPatch({ freshEntry });
+  const recovered = mergeSessionEntry(freshEntry, patch);
+  expect(recovered).toMatchObject({ sessionId: "session" });
+  expect(recovered.abortedLastRun).toBeUndefined();
+  const matches = (abortedLastRun?: boolean) =>
+    sessionMatchesExpectedTranscriptTurn(
+      {
+        entry: {
+          ...recovered,
+          ...deriveSessionLifecycleSnapshot({
+            session: recovered,
+            event: { ts: 2_000, data: { phase: "start", startedAt: 2_000 } },
+          }),
+          ...(abortedLastRun === undefined ? {} : { abortedLastRun }),
+        },
+      },
+      {
+        expectedSessionId: recovered.sessionId,
+        expectedSessionState: buildSessionTranscriptTurnExpectedState(recovered),
+      },
+    );
+  expect(matches()).toBe(true);
+  expect(matches(true)).toBe(false);
+});
 
 it("retains internal session delivery across channel-less agent turns", async () => {
   const freshEntry: SessionEntry = { ...failedEntry, delivery: { kind: "internal" } };

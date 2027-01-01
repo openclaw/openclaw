@@ -68,7 +68,7 @@ const apply = (
 const replayResult = (
   ref: string,
   expectedBaseManifestRef: string,
-  options: { journal?: ReturnType<typeof emptyJournal>; alreadyAccepted?: boolean } = {},
+  options: { journal?: ReturnType<typeof emptyJournal>; alreadyAccepted?: boolean },
 ) =>
   applyStagedWorkerWorkspaceResult({
     root: local,
@@ -102,6 +102,28 @@ function stageResult({ ref, base, current }: Awaited<ReturnType<typeof resultFix
   });
 }
 
+it("does not reinspect ordinary files for directory cleanup during apply", async () => {
+  await writeWorkspaceFiles(local, { "modified.txt": "base\n" });
+  const base = await manifestFor(local);
+  await fs.mkdir(path.join(local, "new", "__pycache__"), { recursive: true });
+  await fs.writeFile(path.join(local, "new", "__pycache__", "cache.pyc"), "derived");
+  await writeWorkspaceFiles(staged, { "modified.txt": "updated\n", new: "new source\n" });
+  const current = await manifestFor(staged);
+  const worker = await import("./workspace-manifest-worker.js");
+  const run = worker.runWorkspaceFilesystemComputation;
+  const cleanupPaths: string[] = [];
+  using observe = vi.spyOn(worker, "runWorkspaceFilesystemComputation");
+  observe.mockImplementation((command, options) => {
+    if (command.type === "workspace.reconcile.apply") {
+      cleanupPaths.push(...command.input.appliedEntries.map((entry) => entry.path));
+    }
+    return run(command, options);
+  });
+  await apply(base, current);
+  await expectWorkspaceFiles(local, { "modified.txt": "updated\n", new: "new source\n" });
+  expect(cleanupPaths).toEqual(["new"]);
+});
+
 it.each(["base", "current"] as const)(
   "identifies only a current-manifest path rejection before staging (%s invalid)",
   async (invalid) => {
@@ -122,7 +144,10 @@ it.each(["base", "current"] as const)(
     fixture[invalid] = rejected;
     const error = await stageResult(fixture).catch((failure: unknown) => failure);
     expect(error).toBeInstanceOf(Error);
-    expect(error).toHaveProperty("message", "Worker workspace manifest contains an unsafe path");
+    expect(error).toHaveProperty(
+      "message",
+      expect.stringContaining("Rename invalid paths in the source workspace"),
+    );
     if (invalid === "current") {
       expect(error).toHaveProperty("code", "WORKSPACE_STAGE_CURRENT_PATH_UNSAFE");
     } else {
@@ -380,7 +405,6 @@ it.each([false, true])(
     );
     const { base, current, ref } = fixture;
     const fifoPath = path.join(local, "result.pipe");
-    // Deletion is prepared before the local FIFO; an addition sees the FIFO at admission.
     let prepared = unchangedBase ? undefined : await prepareWorkspaceResult(fixture);
     await fs.rm(fifoPath, { force: true });
     const mkfifo = await runCommandWithTimeout(["mkfifo", fifoPath], { timeoutMs: 10_000 });
@@ -473,7 +497,13 @@ it("disables workspace repository hooks while publishing result refs", async () 
   const fixture = await resultFixture("disabled-hooks");
   await gitInit(local);
   const hook = path.join(local, ".git", "hooks", "reference-transaction");
+  await fs.mkdir(path.dirname(hook), { recursive: true });
   await fs.writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const configured = await runCommandWithTimeout(
+    ["git", "-C", local, "config", "--local", "core.hooksPath", path.dirname(hook)],
+    { timeoutMs: 10_000 },
+  );
+  expect(configured.code).toBe(0);
 
   await stageResult(fixture);
   await expect(hasRef(fixture.ref)).resolves.toBe(true);
@@ -525,7 +555,6 @@ it("preserves raw bytes when workspace attributes declare an encoding", async ()
 
 it("applies the three-way matrix while keeping local conflicts", async () => {
   await gitInit(local);
-  // path, dispatch base, worker result, later local state, accepted state
   const files = [
     ["apply.txt", "base", "worker", "base", "worker"],
     ["noop.txt", "base", "worker", "worker", "worker"],

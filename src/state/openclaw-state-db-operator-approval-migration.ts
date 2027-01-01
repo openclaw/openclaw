@@ -1,4 +1,3 @@
-// Doctor-only repair for the operator approval kind constraint.
 import type { DatabaseSync } from "node:sqlite";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { SqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
@@ -36,8 +35,6 @@ const COLUMNS = [
   "consumed_by",
 ] as const;
 
-// Pinned pre-v22 shape: canonical DDL evolves, but destructive repair must
-// continue to recognize only the historical schemas it was written for.
 const LEGACY_OPERATOR_APPROVAL_CREATE_SQL = `CREATE TABLE operator_approvals (
   approval_id TEXT NOT NULL PRIMARY KEY CHECK (
     length(approval_id) > 0 AND approval_id NOT IN ('.', '..')
@@ -133,7 +130,6 @@ export function detectOperatorApprovalSchemaMigration(db: DatabaseSync, path: st
 }
 
 function normalizeDdl(sql: string): string {
-  // sqlite_master stores the CREATE statement without a trailing semicolon.
   return sql.replace(/\s+/g, " ").trim().replace(/;$/, "");
 }
 
@@ -160,12 +156,6 @@ function alterAppendedResolutionRefCreateSql(sql: string): string {
   return withoutResolutionRef.replace(tailColumn, `${tailColumn} resolution_ref TEXT,`);
 }
 
-// The only legacy shapes this repair may destructively replace are the exact
-// prior canonical table with the two-kind constraint (before 'system-agent')
-// and its shipped ALTER-appended resolution_ref variant.
-// Matching column names alone is not fail-closed: a table with the same names
-// but different constraints/defaults/types would get its rows copied under a
-// schema that silently discards those semantics.
 function hasExactLegacyOperatorApprovalSchema(db: DatabaseSync): boolean {
   const live = tableSql(db);
   if (!live) {
@@ -188,10 +178,6 @@ function canonicalCreateSql(): string {
   );
 }
 
-// Rebuilding the table drops its indexes. Replay only the operator-approval
-// index statements: executing the full schema here fails on many-versions-
-// behind databases whose other tables still lack columns the later additive
-// and STRICT repairs add (e.g. "no such column: agent_id").
 function operatorApprovalIndexSql(): string {
   const statements = OPENCLAW_STATE_SCHEMA_SQL.split(";")
     .map((statement) => statement.trim())
@@ -213,17 +199,8 @@ function repairOperatorApprovalKinds(db: DatabaseSync): boolean {
     return false;
   }
   const columns = COLUMNS.join(", ");
-  // The copy/drop/rename must be atomic: a crash after DROP but before RENAME
-  // would strand the rows in the temp table, and the next schema bootstrap would
-  // recreate an empty canonical table and abandon them.
   runSqliteImmediateTransactionSync(db, () => {
     db.exec(canonicalCreateSql());
-    // The ALTER-appended variant is nullable, so pre-ref rows can hold NULL or
-    // junk that violates the canonical NOT NULL/shape CHECK. Approvals are
-    // transient runtime state: drop nonconforming rows instead of aborting the
-    // whole repair and re-wedging startup. The filter mirrors the canonical
-    // CHECK exactly.
-    // Preserve issued cursor identities, including gaps left by deleted rows.
     // sqlite-allow-raw -- Doctor-only rowid backfill into the explicit cursor column.
     db.exec(`
       INSERT INTO operator_approvals_migration_new (cursor_id, ${columns})

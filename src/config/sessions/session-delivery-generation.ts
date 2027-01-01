@@ -17,8 +17,8 @@ import {
   readDatabasePathIdentitySync,
   type DatabasePathIdentity,
 } from "../../infra/sqlite-worker-identity.js";
-import { isSessionMutationActive } from "../../sessions/session-controller.lifecycle.js";
-import { isCronRunSessionKey, isCronSessionKey } from "../../sessions/session-key-utils.js";
+import type { ChatRef } from "../../sessions/chat-ref.js";
+import { collectDeliveryFencingMutationKinds } from "../../sessions/session-controller.lifecycle.js";
 import {
   isSessionStoreTopologyChange,
   sessionChangeScopeAffectsStoredRows,
@@ -43,18 +43,16 @@ import {
   SessionDeliveryGenerationRevokedError,
   SessionDeliveryGenerationUnavailableError,
 } from "./session-delivery-generation-errors.js";
-import {
-  matchesSessionGeneration,
-  prepareMemorySessionGeneration,
-} from "./session-delivery-generation-memory.js";
+import { prepareMemorySessionGeneration } from "./session-delivery-generation-memory.js";
 import {
   createSessionGenerationReadBatch,
   type GenerationRead,
 } from "./session-delivery-generation-read-batch.js";
-import type {
-  SessionDeliveryGeneration,
-  SessionGenerationEntry,
-  SessionGenerationFacts,
+import {
+  matchesSessionGeneration,
+  type LeaseFacts,
+  type SessionGenerationEntry,
+  type SessionGenerationLease,
 } from "./session-delivery-generation.types.js";
 import { withSessionEntriesFromStoresInWorker } from "./session-entry-read-runtime.js";
 import { captureSessionEntrySourceAssertion } from "./session-entry-source-authority.js";
@@ -70,44 +68,29 @@ import { retainSessionHistoryWorkerDatabase } from "./session-transcript-worker-
 
 export { isSessionDeliveryGenerationRevokedError } from "./session-delivery-generation-errors.js";
 
-function isSessionGenerationFacts(value: unknown): value is SessionGenerationFacts {
+function isLeaseFacts(value: unknown): value is LeaseFacts {
   return (
     isRecord(value) &&
     [value.agentId, value.storePath, value.sessionKey].every(
       (field) => typeof field === "string" && field.length > 0 && field === field.trim(),
     ) &&
-    (value.sessionId === null ||
+    (value.sessionId == null ||
       (typeof value.sessionId === "string" &&
         value.sessionId.length > 0 &&
         value.sessionId === value.sessionId.trim())) &&
     typeof value.storePath === "string" &&
     path.isAbsolute(value.storePath) &&
-    (value.lifecycleRevision === null ||
+    (value.lifecycleRevision == null ||
       (typeof value.lifecycleRevision === "string" && value.lifecycleRevision.length > 0))
   );
 }
 
-/** Prepare once per delivery attempt; committed entry publications keep final I/O checks live. */
 async function prepareSessionGenerationLease(
-  input: SessionGenerationFacts,
+  input: LeaseFacts,
   onRevoked?: (reason: unknown) => void,
   initialRead: GenerationRead = withSessionEntriesFromStoresInWorker,
-): Promise<{
-  assertCurrent: SessionSourceAssertion;
-  assertNativeTransactionCurrent: SessionSourceAssertion;
-  assertDeliveryCurrent: () => void;
-  readSessionSettings: () => Readonly<SessionGenerationEntry> | undefined;
-  prepareRead: () => Promise<void> | undefined;
-  release: () => void;
-  bindCreation: (
-    operation: SessionEntryCreationOperation,
-    publishBinding?: (
-      binding: Pick<SessionGenerationEntry, "sessionId" | "lifecycleRevision">,
-    ) => void,
-  ) => SessionSourceAssertion;
-  isCreationAdopted: () => boolean;
-}> {
-  if (!isSessionGenerationFacts(input)) {
+): Promise<SessionGenerationLease> {
+  if (!isLeaseFacts(input)) {
     throw new SessionDeliveryGenerationUnavailableError();
   }
   const memory = captureSessionActorStorageOwner(
@@ -195,8 +178,14 @@ async function prepareSessionGenerationLease(
     }
     if ("all" in change) {
       if (isSessionStoreTopologyChange(change)) {
-        // Registration changes do not retarget an in-flight delivery. Its selected
-        // store, current permissions, and actual closure remain checked below.
+        return;
+      }
+      if (
+        change.scope === "sessions" &&
+        change.factsInvalidated === undefined &&
+        change.runtimeSession === undefined &&
+        retained
+      ) {
         return;
       }
       if (typeof change.scope === "object") {
@@ -315,8 +304,6 @@ async function prepareSessionGenerationLease(
           } else {
             const pathname = path.resolve(read!.database.path);
             const original = originalSources.get(pathname);
-            // The existing-only worker returns no sharing metadata for a missing file.
-            // Retain that exact absent source; creation can never inherit this selection.
             if (
               generation.sessionId !== null ||
               !original?.key.startsWith("path:") ||
@@ -363,7 +350,6 @@ async function prepareSessionGenerationLease(
             if (!native) {
               return;
             }
-            // Native callbacks and unfinished cursors cannot certify a committed write set.
             if (!isPostgresSqlConnection(native.db) && hasPendingSqliteNativeExecution(native.db)) {
               throw diag.unavailable("native-pending");
             }
@@ -375,8 +361,6 @@ async function prepareSessionGenerationLease(
               return;
             }
             const committed = !native.db.isTransaction;
-            // Raw same-handle commits do not publish complete entry facts.
-            // Keep their final native guard until managed raw settlement is complete.
             try {
               const observed = checkEntry(
                 readSessionEntryGenerationInDatabase(native, generation.sessionKey) ?? null,
@@ -392,7 +376,6 @@ async function prepareSessionGenerationLease(
               assertActive();
               nativeRevision = revision;
             } catch (error) {
-              // Tentative native changes may roll back; committed revocation stays permanent.
               if (committed) {
                 diag.flip("check-detected");
                 invalidated = true;
@@ -401,13 +384,11 @@ async function prepareSessionGenerationLease(
             }
           };
           prepareNativeEffect = async (current) => {
-            // This is only a handle witness. The retained generation and reader own admission.
             const readHandle = () => {
               const opened = agentDatabaseBorrowers.databases.get(nativeOptions.path);
               return opened?.db.isOpen ? opened : undefined;
             };
             const opened = observeNativeHandle(readHandle());
-            // A separate reader cannot observe an uncommitted same-connection transaction.
             if (opened?.db.isTransaction) {
               return { assertCurrent: () => assertNativeCurrent(current) };
             }
@@ -496,7 +477,6 @@ async function prepareSessionGenerationLease(
       if (!source || (admission && !admission.isCurrent())) {
         throw diag.unavailable("source-admission");
       }
-      // Unhosted workers cannot share admission and retain their native source checks.
       if (!sharedAdmission) {
         assertDatabasePathIdentity(source.path, source.identity);
       }
@@ -508,18 +488,19 @@ async function prepareSessionGenerationLease(
       assertActive();
       return retained?.prepareRead()?.then(assertActive);
     };
-    if (generation.sessionId !== null && source) {
+    if (generation.sessionId != null && source) {
       workerSource = captureSessionEntrySourceAssertion({
         scope: { ...generation, storePath: source.path },
         expected: {
           sessionId: generation.sessionId,
           lifecycleRevision: generation.lifecycleRevision ?? undefined,
         },
-        fields: generation.exactTranscript
-          ? ["sessionId", "lifecycleRevision"]
-          : generation.exactLifecycle
-            ? ["lifecycleRevision"]
-            : [],
+        fields:
+          generation.exact === "transcript"
+            ? ["sessionId", "lifecycleRevision"]
+            : generation.exact === "lifecycle"
+              ? ["lifecycleRevision"]
+              : [],
         assertCurrent: () => readCurrent(),
         assertHostCurrent: assertActive,
         refuse: () => {
@@ -531,18 +512,18 @@ async function prepareSessionGenerationLease(
     const assertCurrent = (delivery = false): void => {
       try {
         assertActive();
-        if (
-          delivery &&
-          [...paths].some((scope) =>
-            isSessionMutationActive(
-              scope,
-              generation.sessionId
-                ? [generation.sessionKey, generation.sessionId]
-                : [generation.sessionKey],
-            ),
-          )
-        ) {
-          throw diag.unavailable("delivery-mutation");
+        const fencing = delivery
+          ? [...paths].flatMap((scope) =>
+              collectDeliveryFencingMutationKinds(
+                scope,
+                generation.sessionId
+                  ? [generation.sessionKey, generation.sessionId]
+                  : [generation.sessionKey],
+              ),
+            )
+          : [];
+        if (fencing.length) {
+          throw diag.unavailable("delivery-mutation", undefined, [...new Set(fencing)]);
         }
         readCurrent();
       } catch (error) {
@@ -555,7 +536,6 @@ async function prepareSessionGenerationLease(
     assertCurrent();
     if (onRevoked) {
       let checkedPublications = publications;
-      // Public notifications run after every committed generation fact is installed.
       releases.push(
         sessionChanges.subscribe(() => {
           if (checkedPublications === publications && !invalidated && !revoked) {
@@ -564,9 +544,7 @@ async function prepareSessionGenerationLease(
           checkedPublications = publications;
           try {
             assertCurrent();
-          } catch {
-            // assertCurrent has already revoked the execution owner.
-          }
+          } catch {}
         }),
       );
     }
@@ -582,6 +560,27 @@ async function prepareSessionGenerationLease(
       [workerSource ?? assertCurrent],
       checkGenerationCurrent,
     );
+    assertGenerationCurrent.prepareSessionSourceStorageEffect = async () => {
+      const storageSource = source;
+      const assertStorageCurrent = () => {
+        if (!active || (admission && !admission.isCurrent())) {
+          throw diag.unavailable("effect-source");
+        }
+      };
+      try {
+        if (!storageSource) {
+          throw diag.unavailable("effect-source");
+        }
+        assertStorageCurrent();
+        await prepareSessionStoreCandidatesInWorker({
+          validate: { candidates, sources: [storageSource] },
+        });
+        assertStorageCurrent();
+        return { assertCurrent: assertStorageCurrent };
+      } catch (error) {
+        return refuseCurrent(error);
+      }
+    };
     assertGenerationCurrent.prepareSessionSourceEffect = async () => {
       let releaseEffect: PreparedSessionSourceEffect["release"];
       try {
@@ -613,13 +612,10 @@ async function prepareSessionGenerationLease(
     };
     return {
       assertCurrent: assertGenerationCurrent,
-      // Opaque host guards retain native atomicity and the same tentative-row checks.
       assertNativeTransactionCurrent: Object.assign(() => assertCurrent(), { nativeSource: true }),
       assertDeliveryCurrent: () => assertCurrent(true),
       readSessionSettings: () => {
         assertGenerationCurrent();
-        // Identity-preserving writes may bypass generation readiness, but a pending
-        // policy publication cannot donate stale permissions to retained work.
         return checkEntry(retained?.readSessionSettings()) ?? undefined;
       },
       prepareRead,
@@ -661,54 +657,44 @@ async function prepareSessionGenerationLease(
   }
 }
 
-/** Session lifecycle owners compose these facts with their own admitted mutation authority. */
-export async function prepareSessionGenerationFacts(input: SessionGenerationFacts) {
-  const { assertDeliveryCurrent: _delivery, ...facts } = await prepareSessionGenerationLease(input);
+export async function prepareLeaseFacts(input: LeaseFacts, onRevoked?: (reason: unknown) => void) {
+  const { assertDeliveryCurrent: _delivery, ...facts } = await prepareSessionGenerationLease(
+    input,
+    onRevoked,
+  );
   return facts;
 }
 
-/** Share initial worker reads while each generation retains its own live lease and checks. */
-export async function prepareSessionGenerationFactsBatch(
-  inputs: readonly SessionGenerationFacts[],
-) {
-  type Facts = Awaited<ReturnType<typeof prepareSessionGenerationFacts>>;
+const chatFacts = (chat: ChatRef, options: ChatLeaseOptions = {}): LeaseFacts => ({
+  agentId: chat.agentId,
+  storePath: chat.storePath,
+  sessionKey: chat.sessionKey,
+  env: options.env,
+  ...(options.absent ? { sessionId: null } : {}),
+});
+
+type ChatLeaseOptions = { absent?: true; env?: NodeJS.ProcessEnv };
+
+export async function prepareChatLease(chat: ChatRef, options?: ChatLeaseOptions) {
+  return await prepareLeaseFacts(chatFacts(chat, options));
+}
+
+export type ChatLease = Awaited<ReturnType<typeof prepareChatLease>>;
+
+export async function prepareChatLeaseBatch(chats: readonly ChatRef[]) {
   const batch = createSessionGenerationReadBatch();
-  // File leases register publication listeners synchronously before queuing the first read.
-  const prepared = inputs.map((input) =>
-    prepareSessionGenerationLease(input, undefined, batch.read).then(
-      ({ assertDeliveryCurrent: _delivery, ...facts }): Result<Facts, unknown> => ok(facts),
-      (error: unknown): Result<Facts, unknown> => err(error),
+  const prepared = chats.map((chat) =>
+    prepareSessionGenerationLease(chatFacts(chat), undefined, batch.read).then(
+      ({ assertDeliveryCurrent: _delivery, ...facts }): Result<ChatLease, unknown> => ok(facts),
+      (error: unknown): Result<ChatLease, unknown> => err(error),
     ),
   );
   await batch.flush();
   return Promise.all(prepared);
 }
 
-/** Stable cron roots retain their admitted run; exact-run keys already name one generation. */
-export async function prepareCronRootSessionGeneration(
-  input: Omit<SessionDeliveryGeneration, "lifecycleRevision"> & { lifecycleRevision?: string },
-  onRevoked?: (reason: unknown) => void,
-) {
-  if (!isCronSessionKey(input.sessionKey) || isCronRunSessionKey(input.sessionKey)) {
-    return undefined;
-  }
-  const { assertCurrent, release } = await prepareSessionGenerationLease(
-    {
-      ...input,
-      lifecycleRevision: input.lifecycleRevision ?? null,
-      exactTranscript: true,
-    },
-    onRevoked,
-  );
-  return { assertCurrent, release };
-}
-
-/** Delivery remains unavailable while any lifecycle mutation owns the session. */
-export async function prepareSessionDeliveryGeneration(input: SessionDeliveryGeneration) {
-  if (!isSessionGenerationFacts(input) || input.sessionId === null) {
-    throw new SessionDeliveryGenerationUnavailableError();
-  }
-  const lease = await prepareSessionGenerationLease(input);
+export async function prepareChatDeliveryLease(chat: ChatRef) {
+  const lease = await prepareSessionGenerationLease(chatFacts(chat));
   try {
     lease.assertDeliveryCurrent();
     return { assertCurrent: lease.assertDeliveryCurrent, release: lease.release };

@@ -119,7 +119,6 @@ describe.skipIf(!mixedAgentConnection).each(["sqlite", "postgres"] as const)(
           }),
         );
       seed(["zeta", "alpha"]);
-      // The real rollback owner query must retain other agents' matching package claims.
       const read = (query: Parameters<typeof readTemplatePackageRefsForAdd>[0]) =>
         withEngineStoreAdmission(() => ({ pending: readTemplatePackageRefsForAdd(query) })).pending;
       expect((await read({})).map((row) => row.agentId)).toEqual(["alpha", "zeta"]);
@@ -153,7 +152,6 @@ describe.skipIf(!mixedAgentConnection).each(["sqlite", "postgres"] as const)(
       await withOpenClawStateDatabaseReadSnapshot(async () => {
         expect((await readTemplateInventory()).packages).toHaveLength(2);
         seed(["beta"]);
-        // An owner committed after inspection must still prevent destructive rollback.
         expect((await read({ ref: filters.ref })).map((row) => row.agentId)).toEqual([
           "alpha",
           "beta",

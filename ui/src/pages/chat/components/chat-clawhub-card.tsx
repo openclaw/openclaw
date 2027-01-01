@@ -1,15 +1,17 @@
 import { lazy, Show } from "solid-js";
 import type { ClawHubRecommendation } from "../../../../../src/shared/clawhub-recommendations.js";
-import { pathForPluginCatalogEntry } from "../../../app-route-paths.ts";
+import { pathForClawHubSkill, pathForPluginCatalogEntry } from "../../../app-route-paths.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { useApplication } from "../../../lib/reactive/context.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
+import { ChatClawHubCardRow } from "./chat-clawhub-card-row.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import "../../../styles/chat/clawhub-card.css";
 
 export type ChatClawHubCardProps = {
   recommendation?: ClawHubRecommendation;
   agentId?: string;
+  sessionKey?: string;
 };
 
 const CardBody = lazy(() => import("./chat-clawhub-card-body.tsx"), {
@@ -29,29 +31,31 @@ export function ChatClawHubCard(props: ChatClawHubCardProps) {
         search: install ? "?action=install" : "",
       });
     } else {
-      const search = new URLSearchParams({ clawhub: card.id });
-      if (props.agentId) {
-        search.set("agent", props.agentId);
-      }
-      context.navigate("skills", { search: `?${search}` });
+      const search = props.agentId ? `?${new URLSearchParams({ agent: props.agentId })}` : "";
+      context.navigate("skills", {
+        pathname: pathForClawHubSkill(card.id, context.basePath),
+        search,
+      });
     }
   }
   return (
-    <openclaw-chat-clawhub-card>
+    <openclaw-chat-clawhub-card class="chat-clawhub-install">
       <ChatLazyBoundary
         fallback={
           <Show when={props.recommendation}>
             {(card) => (
-              <div class="card chat-clawhub-card" data-clawhub-id={card().id} aria-busy="true">
+              <ChatClawHubCardRow id={card().id} busy>
                 <button
-                  class="chat-clawhub-card__listing"
+                  class="row chat-clawhub-card__listing"
                   type="button"
                   onClick={() => openListing()}
                 >
-                  <span class="chat-clawhub-card__icon skeleton" aria-hidden="true" />
-                  <span class="chat-clawhub-card__identity">
-                    <span class="card-title chat-clawhub-card__name">
-                      <span>{card().name}</span>{" "}
+                  <span class="chat-clawhub-card__icon muted skeleton" aria-hidden="true" />
+                  <span class="stack chat-clawhub-card__identity">
+                    <span class="card-title row chat-clawhub-card__name">
+                      <span class="text-ellipsis" title={card().name}>
+                        {card().name}
+                      </span>
                       <Show when={card().official}>
                         <span
                           class="plugin-official-badge"
@@ -63,16 +67,15 @@ export function ChatClawHubCard(props: ChatClawHubCardProps) {
                         </span>
                       </Show>
                     </span>
-                    <Show when={card().description}>
-                      {(description) => <span class="card-sub">{description()}</span>}
-                    </Show>
+                    <span class="chat-clawhub-card__status muted" aria-live="polite">
+                      <span class="row chat-clawhub-card__status-skeleton">
+                        <span class="btn__spinner" aria-hidden="true" />
+                        <span class="text-ellipsis">{t("common.loading")}</span>
+                      </span>
+                    </span>
                   </span>
                 </button>
-                <div class="chat-clawhub-card__actions" aria-live="polite">
-                  <span class="skeleton chat-clawhub-card__status-skeleton" aria-hidden="true" />
-                  <span class="sr-only">{t("common.loading")}</span>
-                </div>
-              </div>
+              </ChatClawHubCardRow>
             )}
           </Show>
         }

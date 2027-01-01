@@ -28,8 +28,6 @@ export async function projectConversationSourceHistory(
   if (!sessionKey) {
     return;
   }
-  // Local visible transcripts remain readable for ephemeral and paginated
-  // Codex threads, both of which reject native includeTurns history reads.
   const entries = await readVisibleSessionTranscriptMessageEntries({
     agentId: source.agentId,
     sessionId: source.sessionId,

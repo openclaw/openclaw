@@ -84,7 +84,6 @@ async function withLifetime(
   await withOpenClawTestState({ label: "incognito-lifetime" }, async (state) => {
     await state.writeConfig(config);
     setRuntimeConfigSnapshot(config);
-    // Incognito deletion fences reuse the shared-state handle retained by Gateway startup.
     openOpenClawStateDatabase();
     const time = createGatewaySchedulerClock(Date.now());
     vi.spyOn(Date, "now").mockImplementation(time.clock.now);

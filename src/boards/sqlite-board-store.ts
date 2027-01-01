@@ -54,7 +54,6 @@ type ResolvedBoardSession = {
   agentId: string;
   path?: string;
   sessionKey: string;
-  /** Captured logical routing authority; worker grants must not repeat database discovery. */
   assertCurrent?: () => void;
   absent?: { assertCurrent(): void };
 };
@@ -186,7 +185,6 @@ export class SqliteBoardStore implements BoardStore {
         let outcome: Result<T, unknown>;
         try {
           const value = await publication.run(async (scope) => {
-            // Source revocation blocks new admissions; admitted writes may finish their commit.
             options?.assertCurrent?.();
             let committed: BoardWriteOutcome<T>;
             try {
@@ -200,7 +198,6 @@ export class SqliteBoardStore implements BoardStore {
               }
               throw error;
             }
-            // Committed invalidation belongs to the original store, even after caller revocation.
             sessionChanges.emitBatch(committed.changes);
             return committed.value;
           }, assertPreparedCurrent);
@@ -279,7 +276,6 @@ export class SqliteBoardStore implements BoardStore {
       env,
       path: resolveOpenClawAgentSqlitePath({ ...resolved, env }),
     };
-    // Consumer continuations retain caller authority, not this read turn's reentrant grant.
     const runInCallerContext = AsyncLocalStorage.snapshot();
     const accept = (value: Value | undefined) => {
       resolved.assertCurrent?.();
@@ -287,7 +283,6 @@ export class SqliteBoardStore implements BoardStore {
         assertAgentDatabaseReadAdmitted(captured.agentId, { env });
       }
       const result = runInCallerContext(consume, value, captured.sessionKey);
-      // Cleanup may await the worker after consumption has already rejected.
       if (isPromise(result)) {
         void result.catch(() => {});
       }
@@ -300,7 +295,6 @@ export class SqliteBoardStore implements BoardStore {
       );
       return await result.value;
     }
-    // FIFO-held reads and their failure cleanup use the writer-safe discovery lane.
     const result = await withSessionHistoryWorkerDatabase(
       { ...captured, path: identity.canonicalPath, requestedPaths: [captured.path] },
       (reader) =>
@@ -318,7 +312,6 @@ export class SqliteBoardStore implements BoardStore {
     ).catch((error: unknown) => {
       throw restoreBoardError(error);
     });
-    // External consumer work must not hold the database's FIFO lane.
     return await result.value;
   }
 

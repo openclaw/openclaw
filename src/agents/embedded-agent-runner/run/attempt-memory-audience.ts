@@ -14,7 +14,6 @@ import { log } from "../logger.js";
 
 const retainedAudience = () => {};
 
-/** The run's own memory inputs, as the embedded and CLI runners receive them. */
 type AttemptMemoryRun = {
   memoryAudience?: MemoryAudience;
   config?: OpenClawConfig;
@@ -22,12 +21,6 @@ type AttemptMemoryRun = {
   admittedRunContext?: AdmittedRunContext;
 };
 
-/**
- * Keep a delegated audience bound to this attempt, or resolve its admitted
- * source row. A scheduled child run resolves from its execution context's
- * parent instead of its own run row. The returned release ends the
- * attempt-owned session leases.
- */
 export async function resolveEmbeddedAttemptMemoryAudience(params: {
   run: AttemptMemoryRun;
   agentId: string;
@@ -41,14 +34,9 @@ export async function resolveEmbeddedAttemptMemoryAudience(params: {
     if (!isHostMemoryAudience(run.memoryAudience)) {
       throw new Error("Embedded run memory audience must be host-minted.");
     }
-    // The delegating owner keeps custody of a supplied audience's leases.
     assertMemoryAudienceSession(run.memoryAudience, params.sessionKey);
     return { memoryAudience: run.memoryAudience, release: retainedAudience };
   }
-  // Detached maintenance runs use their explicit delegation instead of deriving
-  // access from the maintenance copy's deliberately non-owner sender bit. Only a
-  // native memory provider consumes audiences; legacy owners resolve none, so
-  // their turns take no session leases and read no lineage.
   if (!params.admission || resolveLoadedMemoryProviderKind(run.config ?? {}) !== "native") {
     return { release: retainedAudience };
   }
@@ -69,9 +57,6 @@ export async function resolveEmbeddedAttemptMemoryAudience(params: {
   if (resolution.status === "granted") {
     return { memoryAudience: resolution.audience, release: resolution.release };
   }
-  // A denial grants no private or conversation memory, and memory tools then
-  // fail pointing at this entry. Stale lineage warns because its reason names
-  // the only repair; every other denial stays visible at info.
   const message = `memory audience unavailable: ${resolution.reason}`;
   const meta = {
     event: "memory_audience_denied",

@@ -91,6 +91,17 @@ describe("projectChildSessionQuestions", () => {
     expect(reuseQuestionProjection(first, [own], children())).not.toBe(first);
   });
 
+  it("shows a peer assignment in its requesting chat, not a previous parent", () => {
+    const requesterSessionKey = "agent:main:peer";
+    const assigned = prompt("assigned", visibleChild.key, { requesterSessionKey });
+    expect(projectChildSessionQuestions(host, requesterSessionKey, [], [assigned]).prompts).toEqual(
+      [assigned],
+    );
+    expect(
+      projectChildSessionQuestions(host, parentKey, [visibleChild], [assigned]).prompts,
+    ).toEqual([]);
+  });
+
   it("keeps a child promoted to a sidebar root", () => {
     const promoted = { ...visibleChild, sidebarRoot: true };
     const asked = prompt("promoted", promoted.key);

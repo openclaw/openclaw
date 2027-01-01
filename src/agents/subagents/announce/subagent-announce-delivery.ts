@@ -1,15 +1,11 @@
 import { completionRequiresMessageToolDelivery } from "../../../auto-reply/reply/completion-delivery-policy.js";
 import { getRuntimeConfig as getSubagentAnnounceRuntimeConfig } from "../../../config/config.js";
-import type { SessionEntry } from "../../../config/sessions/types.js";
 import { scheduleSessionDelivery } from "../../../infra/session-delivery-queue-runtime.js";
 import {
   enqueueClaimedSessionDelivery,
   releaseSessionDeliveryClaim,
 } from "../../../infra/session-delivery-queue-storage.js";
-import {
-  SessionDeliveryDeadLetteredError,
-  type SessionDeliveryRequesterBinding,
-} from "../../../infra/session-delivery-queue.records.js";
+import { SessionDeliveryDeadLetteredError } from "../../../infra/session-delivery-queue.records.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import { defaultRuntime } from "../../../runtime.js";
 import {
@@ -17,6 +13,10 @@ import {
   isAgentMediatedCompletionSourceTool,
   type InputProvenance,
 } from "../../../sessions/input-provenance.js";
+import {
+  hasNetworkChildResult,
+  markNetworkChildResult,
+} from "../../../sessions/session-controller.child-result.js";
 import { isCronSessionKey } from "../../../sessions/session-key-utils.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
@@ -34,7 +34,6 @@ import { RUNTIME_EVENT_USER_PROMPT } from "../../internal-runtime-context.js";
 import { admitCorrelatedSubagentSessionDelivery } from "../completion/subagent-completion-delivery.js";
 import { getSubagentDepthFromSessionStore } from "../spawn/subagent-depth.js";
 import {
-  classifyAnnounceDeliveryError,
   resolveSubagentAnnounceTimeoutMs,
   summarizeDeliveryError,
 } from "./subagent-announce-delivery-retry.js";
@@ -44,10 +43,9 @@ import {
   withSubagentRequesterDelivery,
 } from "./subagent-announce-delivery.runtime.js";
 import { sendSubagentAnnounceDirectly } from "./subagent-announce-direct-delivery.js";
-import {
-  sourceOwnerChangedResult,
-  type SubagentAnnounceDeliveryResult,
-  type SubagentAnnounceDirectParams,
+import type {
+  SubagentAnnounceDeliveryResult,
+  SubagentAnnounceDirectParams,
 } from "./subagent-announce-dispatch.js";
 import {
   resolveCompletionDeliveryOrigins,
@@ -60,7 +58,10 @@ const log = createSubsystemLogger("agents/subagent-announce");
 export { loadRequesterSessionEntry, loadSessionEntryByKey, resolveSubagentAnnounceTimeoutMs };
 
 export function isInternalAnnounceRequesterSession(sessionKey: string | undefined): boolean {
-  return getSubagentDepthFromSessionStore(sessionKey) >= 1 || isCronSessionKey(sessionKey);
+  return (
+    getSubagentDepthFromSessionStore(sessionKey, { lineageOnly: true }) >= 1 ||
+    isCronSessionKey(sessionKey)
+  );
 }
 
 function collectExpectedMediaFromInternalEvents(events: AgentInternalEvent[] | undefined): {
@@ -80,7 +81,10 @@ function collectExpectedMediaFromInternalEvents(events: AgentInternalEvent[] | u
 export async function deliverSubagentAnnouncement(
   params: Omit<SubagentAnnounceDirectParams, "createUserTurnTranscriptRecorder"> & {
     sourceRunId?: string;
-    preparedRequester?: { binding: SessionDeliveryRequesterBinding; entry: SessionEntry };
+    runTurn?: (
+      run: () => Promise<SubagentAnnounceDeliveryResult>,
+      filesSent: boolean,
+    ) => Promise<SubagentAnnounceDeliveryResult>;
   },
 ): Promise<SubagentAnnounceDeliveryResult> {
   return withSubagentRequesterDelivery(
@@ -97,10 +101,11 @@ async function deliverSubagentAnnouncementBound(
     params.isSourceSessionEffectsAllowed?.() === false ||
     params.isSourceSessionAdmissionAllowed?.() === false;
   if (sourceOwnerChanged()) {
-    return sourceOwnerChangedResult();
+    return { delivered: false, path: "none", reason: "source_owner_changed" };
   }
   const expectedMedia = collectExpectedMediaFromInternalEvents(params.internalEvents);
   let internalEvents = params.internalEvents;
+  let filesSent = false;
   const durableGeneratedMediaHandoff =
     expectedMedia.expectedMediaUrls.length > 0 &&
     params.expectsCompletionMessage &&
@@ -125,8 +130,6 @@ async function deliverSubagentAnnouncementBound(
         params.preparedRequester?.entry ??
         (await loadRequesterSessionEntry(params.targetRequesterSessionKey, params.requesterAgentId))
           .entry;
-      // No external route exists for an internal-only handoff. Let the normal
-      // agent final enter the owning transcript instead of requiring a message tool target.
       const sourceReplyDeliveryMode =
         queuedRoute.route.channel === INTERNAL_MESSAGE_CHANNEL
           ? "automatic"
@@ -186,41 +189,31 @@ async function deliverSubagentAnnouncementBound(
           "generated media session handoff was already dead-lettered",
         );
       }
-      // The queue owns produced files only. After its receipt, this live caller
-      // admits the ordinary completion input; startup delivery never starts inference.
       if (queued.status !== "completed") {
         durableQueue = { id: queued.id, claimed: queued.claimed, context: queueContext };
       } else {
+        filesSent = true;
         const deliveredMediaContext = formatGeneratedMediaDeliveredForPrompt(
           expectedMedia.expectedMediaUrls,
         );
         internalEvents = params.internalEvents?.map((event) => ({
           ...event,
-          // Delivered files must not seed the completion run's pending tool media.
           mediaUrls: undefined,
           attachments: undefined,
           replyInstruction: `${event.replyInstruction}\n\n${deliveredMediaContext}`,
         }));
       }
     } catch (error) {
-      if (error instanceof SessionDeliveryDeadLetteredError) {
-        return {
-          delivered: false,
-          path: "queued",
-          reason: "completion_handoff_unavailable",
-          error: error.message,
-          disposition: "permanent_failure",
-        };
+      if (!(error instanceof SessionDeliveryDeadLetteredError)) {
+        defaultRuntime.log(
+          `[warn] Generated media session handoff could not be persisted; refusing ambiguous fallback: ${summarizeDeliveryError(error)}`,
+        );
       }
-      defaultRuntime.log(
-        `[warn] Generated media session handoff could not be persisted; refusing ambiguous fallback: ${summarizeDeliveryError(error)}`,
-      );
       return {
         delivered: false,
-        path: "queued",
+        path: "none",
         reason: "completion_handoff_unavailable",
-        error: "generated media session handoff could not be persisted",
-        disposition: "retryable",
+        error: summarizeDeliveryError(error),
       };
     }
   }
@@ -240,7 +233,7 @@ async function deliverSubagentAnnouncementBound(
         `[warn] Generated media session handoff retry scheduling failed; durable recovery remains pending: ${summarizeDeliveryError(error)}`,
       );
     });
-    return { delivered: false, path: "queued", disposition: "session_queued" };
+    return { delivered: false, path: "queued" };
   }
 
   const runtimeContextFragments = buildAgentInternalEventContext(internalEvents);
@@ -262,9 +255,11 @@ async function deliverSubagentAnnouncementBound(
       sourceChannel: INTERNAL_PROVENANCE_SOURCE_CHANNEL,
       sourceTool: sourceTool ?? "subagent_announce",
     };
-    // The recorder guards the exact requester session the completion steers into.
-    createCompletionUserTurnTranscriptRecorder = (sessionId) =>
-      createUserTurnTranscriptRecorder({
+    createCompletionUserTurnTranscriptRecorder = (sessionId) => {
+      const receivingOperation = hasNetworkChildResult(params.controllerInput)
+        ? params.controllerInput?.mailbox.owner.active
+        : undefined;
+      return createUserTurnTranscriptRecorder({
         input: {
           text: transcriptMessage,
           subagentCompletions: params.subagentCompletions,
@@ -289,43 +284,44 @@ async function deliverSubagentAnnouncementBound(
             config: loaded.cfg,
           };
         },
+        onMessagePersisted: receivingOperation
+          ? () => markNetworkChildResult(receivingOperation)
+          : undefined,
         errorContext: "active requester completion transcript",
       });
+    };
   }
   if (sourceOwnerChanged()) {
-    return sourceOwnerChangedResult();
+    return { delivered: false, path: "none", reason: "source_owner_changed" };
   }
   if (params.signal?.aborted) {
-    return classifyAnnounceDeliveryError(params.signal.reason, {
-      path: "none",
-      interruption: "requester_aborted",
-      replaySafe: true,
-    });
+    return { delivered: false, path: "none", error: summarizeDeliveryError(params.signal.reason) };
   }
   let directError: unknown;
-  const delivery = await sendSubagentAnnounceDirectly({
-    ...params,
-    internalEvents,
-    createUserTurnTranscriptRecorder: createCompletionUserTurnTranscriptRecorder,
-    onDeliveryError: (error) => {
-      directError = error;
-      params.onDeliveryError?.(error);
-    },
-  });
-  const failedDirect =
+  const announce = () =>
+    sendSubagentAnnounceDirectly({
+      ...params,
+      internalEvents,
+      createUserTurnTranscriptRecorder: createCompletionUserTurnTranscriptRecorder,
+      onDeliveryError: (error) => {
+        directError = error;
+        params.onDeliveryError?.(error);
+      },
+    });
+  const delivery = await (params.runTurn ? params.runTurn(announce, filesSent) : announce());
+  if (
+    delivery.error &&
+    !delivery.delivered &&
+    delivery.path === "direct" &&
     (params.expectsCompletionMessage ||
       params.sourceTool === "subagent_announce" ||
-      params.sourceTool === "subagent_settle") &&
-    !delivery.delivered &&
-    delivery.path === "direct"
-      ? delivery
-      : undefined;
-  if (failedDirect?.error) {
+      params.sourceTool === "subagent_settle")
+  ) {
     const source = params.sourceRunId
       ? `run ${params.sourceRunId}`
       : `session ${params.sourceSessionKey ?? params.requesterSessionKey}`;
     log.warn(`Subagent completion direct announce failed for ${source}`, {
-      err: directError ?? failedDirect.error,
+      err: directError ?? delivery.error,
       runId: params.sourceRunId,
       requesterSessionKey: params.targetRequesterSessionKey,
       sourceTool: params.sourceTool,
@@ -334,7 +330,6 @@ async function deliverSubagentAnnouncementBound(
   }
   return {
     ...delivery,
-    // Phase names describe the dispatch stage, even when direct delivery steers internally.
     phases: [
       {
         phase: "direct-primary",

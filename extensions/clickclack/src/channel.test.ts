@@ -50,14 +50,14 @@ describe("ClickClack channel capabilities", () => {
     }
   });
 
-  it("parses channel targets", () => {
-    expect(parseClickClackTarget("channel:general")).toEqual({
-      chatType: "group",
-      kind: "channel",
-      id: "general",
-    });
-    expect(clickClackPlugin.messaging?.normalizeTarget?.("general")).toBe("channel:general");
-  });
+  it.each(["general", "channel:general", "cc:general", "clickclack:general"])(
+    "parses channel targets (%s)",
+    (target) => {
+      const expected = { chatType: "group", kind: "channel", id: "general" };
+      expect(parseClickClackTarget(target)).toEqual(expected);
+      expect(clickClackPlugin.messaging?.normalizeTarget?.(target)).toBe("channel:general");
+    },
+  );
 
   it("advertises media delivery through the public plugin descriptor", () => {
     expect(clickClackPlugin.capabilities).toEqual({

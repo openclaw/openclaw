@@ -56,7 +56,6 @@ const readyResult = (sessionKey: unknown) => ({
   created: true,
 });
 
-/** In-memory Gateway with the create-or-adopt and replay semantics of the real methods. */
 async function welcomeHarness(grants: VisitorGrant[], config: OpenClawConfig = gatewayConfig) {
   const fixture = visitorFixture({ grants, gatewayConfig: config, emails: [EMAIL] });
   await fixture.service.initialize();
@@ -128,7 +127,20 @@ describe("visitor-access.welcome.ensure", () => {
       onboarding: { state: "pending", updatedAt: NOW },
       expiresAt: Date.parse("2026-11-06T12:00:00.000Z"),
     });
-    const h = await welcomeHarness([grant]);
+    const h = await welcomeHarness([grant], {
+      agents: {
+        entries: {
+          main: { name: "Fallback", identity: { name: "Mantis" } },
+          ops: { name: "Tide" },
+        },
+      },
+      gateway: {
+        roles: {
+          default: "guest",
+          definitions: { guest: { ...guestRole, agents: ["main", "ops"] } },
+        },
+      },
+    });
     const result = await h.ensure();
 
     expect(result).toEqual(
@@ -142,18 +154,25 @@ describe("visitor-access.welcome.ensure", () => {
     expect(message).toMatchObject({
       sessionKey,
       agentId: "main",
-      mentions: [{ profileId: JOSH.profileId, start: 34, end: 39 }],
+      mentions: [{ profileId: JOSH.profileId, start: 50, end: 55 }],
       idempotencyKey: `visitor-welcome:${grant.grantId}`,
     });
-    expect(message.text.slice(34, 39)).toBe("@Josh");
-    expect(message.text).toMatch(
-      /Welcome to OpenClaw, Sam Rivera\.[\s\S]*@Josh invited you.*2026-11-06 12:00 UTC/,
-    );
-    expect(message.text).toContain(
-      "Note from Josh:\nWould love your eyes on the guest onboarding flow.",
-    );
-    expect(message.text).toMatch(
-      /own session with Roboclaw[\s\S]*start your own sessions with Roboclaw[\s\S]*private sandbox[\s\S]*read other people's sessions/,
+    expect(message.text).toBe(
+      [
+        "Hi, I'm Mantis. Welcome to OpenClaw, Sam Rivera.",
+        "",
+        "@Josh invited you. Your guest access runs through 2026-11-06 12:00 UTC.",
+        "",
+        "Note from Josh:",
+        "Would love your eyes on the guest onboarding flow.",
+        "",
+        "This is your own session with me. We can talk through an idea or dig into something together. You can:",
+        "- start your own sessions with me or Tide",
+        "- ask me to work in a private sandbox (an isolated workspace)",
+        "- read other people's sessions",
+        "",
+        "What brought you here?",
+      ].join("\n"),
     );
     expect(h.fixture.grants.get(EMAIL)?.onboarding).toEqual({
       state: "ready",
@@ -161,7 +180,6 @@ describe("visitor-access.welcome.ensure", () => {
       updatedAt: NOW + 2,
     });
 
-    // Reloads, a restart, and renewal return the same session without setting it up again.
     await expect(h.restart().ensure(guestClient(grant.grantId!))).resolves.toEqual({
       ...result,
       created: false,
@@ -249,7 +267,6 @@ describe("visitor-access.welcome.ensure", () => {
   });
 
   it("gives a grant recorded by v2026.10.6, without inviter or onboarding, a generic welcome", async () => {
-    // Shape the v2026.10.6 visitor_invite tool recorded before onboarding metadata existed.
     const legacy = visitorGrant(EMAIL, { invitedVia: "agent:main:maintainer", expiresAt: null });
     const h = await welcomeHarness([legacy], {
       gateway: {
@@ -273,10 +290,10 @@ describe("visitor-access.welcome.ensure", () => {
     });
     expect(message).not.toHaveProperty("mentions");
     expect(message.text).toMatch(
-      /^Welcome to OpenClaw\.[\s\S]*You were invited as a guest.*does not expire/,
+      /^Hi, I'm main\. Welcome to OpenClaw\.[\s\S]*You were invited as a guest\. Your guest access does not expire\./,
     );
     expect(message.text).toMatch(
-      /own session with main[\s\S]*own sessions with any agent on this Gateway/,
+      /own session with me[\s\S]*own sessions with any agent on this Gateway/,
     );
   });
 
@@ -294,7 +311,6 @@ describe("visitor-access.welcome.ensure", () => {
     await gate.entered;
     const reserved = h.fixture.grants.get(EMAIL)?.onboarding;
     expect(reserved).toMatchObject({ state: "pending", welcomeSessionKey: expect.any(String) });
-    // Renewal mid-setup keeps the reservation, so the in-flight setup can still record it.
     await h.fixture.invite({ email: EMAIL, days: 30 });
     expect(h.fixture.grants.get(EMAIL)).toMatchObject({
       grantId: grant.grantId,
@@ -330,7 +346,6 @@ describe("visitor-access.welcome.ensure", () => {
       h.gateway.appendAgentMessage.mockImplementationOnce(async (message) => {
         await gate.wait();
         if (step === "append") {
-          // The Gateway refuses the guest's writes once the admitted grant ends.
           throw new Error("Visitor access ended. Ask a maintainer to renew access.");
         }
         return await append(message);
@@ -348,7 +363,6 @@ describe("visitor-access.welcome.ensure", () => {
       expect(reinvited.grantId).not.toBe(grant.grantId);
       expect(reinvited.onboarding).toEqual({ state: "pending", updatedAt: NOW });
       expect(await h.ensure(reinvited)).toMatchObject({ status: "ready", created: true });
-      // The session created before revocation stays the guest's; the new invitation gets its own.
       expect(h.sessions.size).toBe(2);
       expect(h.messages.size).toBe(step === "append" ? 1 : 2);
     },
@@ -362,7 +376,6 @@ describe("visitor-access.welcome.ensure", () => {
 
     h.sessions.clear();
     expect(await h.ensure()).toEqual({ status: "not_applicable" });
-    // The guest role holds only session scopes; the read it implies must be requested.
     expect(h.gateway.request).toHaveBeenLastCalledWith(
       "sessions.describe",
       { key: first.status === "ready" ? first.sessionKey : "", agentId: "main" },

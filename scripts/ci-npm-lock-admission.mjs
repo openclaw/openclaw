@@ -6,8 +6,6 @@ import { npmLockPackageDirsForChangedPaths } from "./lib/npm-lock-package-select
 
 const harnessRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-// Canonical empty selection is necessary but not sufficient: changed import
-// owners, unknown source contracts, and Git failures retain execution.
 export function canSkipNpmLockSetup({ cwd = process.cwd(), base = "", historical = false } = {}) {
   if (
     !base ||
@@ -25,8 +23,6 @@ export function canSkipNpmLockSetup({ cwd = process.cwd(), base = "", historical
     ) {
       return false;
     }
-    // The harness can run against another revision. Never apply its no-op proof
-    // to a different selector implementation, even if the command name matches.
     for (const file of [
       "scripts/generate-npm-package-lock.mjs",
       "scripts/generate-npm-package-lock.mts",
@@ -51,9 +47,6 @@ export function canSkipNpmLockSetup({ cwd = process.cwd(), base = "", historical
     if (git(["rev-parse", "refs/remotes/origin/ci-ratchet-base^{commit}"]).trim() !== base) {
       return false;
     }
-    // Match the generator: shallow CI checkouts may contain both endpoints but
-    // no merge base. Only that explicit Git failure permits the two-dot fallback.
-    // Disable rename detection so moving a manifest away cannot hide its old path.
     const diff = (range) => git(["diff", "--no-renames", "--name-only", "-z", range, "--"]);
     let rangePaths;
     try {
@@ -77,8 +70,6 @@ export function canSkipNpmLockSetup({ cwd = process.cwd(), base = "", historical
       .join("\0")
       .split("\0")
       .filter(Boolean);
-    // New generator/shim root-script imports must join this smoke guard.
-    // Unrelated root scripts can skip; nested scripts, packages, and workflows stay conservative.
     return (
       npmLockPackageDirsForChangedPaths(paths, cwd).length === 0 &&
       !paths.some(
