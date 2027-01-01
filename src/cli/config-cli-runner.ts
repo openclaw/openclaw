@@ -361,7 +361,9 @@ export async function runConfigOperations(params: {
       setAtPath(next, operation.setPath, operation.value, pathOptions);
       suppliedPaths = [operation.setPath];
     }
-    suppliedValuePaths.push(...suppliedPaths.map((path) => roster.writePath(path)));
+    for (const path of suppliedPaths) {
+      suppliedValuePaths.push(roster.writePath(path));
+    }
     explicitSetPaths.push(recordOperation(operation));
   }
   roster.finish();

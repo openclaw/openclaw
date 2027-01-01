@@ -6,7 +6,7 @@ import {
 } from "../../agents/subagents/registry/subagent-registry-read.js";
 import { getSubagentRunRuntimeKey } from "../../agents/subagents/registry/subagent-run-generation.js";
 import { isSwarmRunWaitingForCapacity } from "../../agents/subagents/swarm/swarm-scheduler.js";
-import { isAgentRunWaitingForCapacity } from "../../infra/agent-run-capacity-wait.js";
+import { isAgentRunPendingAdmission } from "../../infra/agent-run-capacity-wait.js";
 import {
   resolveProjectedAgentRunProgressState,
   buildProjectedAgentRunIndex,
@@ -29,6 +29,7 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import {
   findSessionControllerEntries,
+  getAttachedBackend,
   hasReplyOperationExecutionStarted,
   type SessionControllerEntry,
 } from "../../sessions/session-controller.state.js";
@@ -224,7 +225,7 @@ export function resolveVisibleActiveSessionRunState(
     } else {
       runIds.push(active.runId);
     }
-    trackedRunning ||= active.progress === "running" && !isAgentRunWaitingForCapacity(active.runId);
+    trackedRunning ||= active.progress === "running" && !isAgentRunPendingAdmission(active.runId);
     trackedQueued ||= active.progress === "queued";
   }
   const directSubagent = getLatestLiveSubagentRunByChildSessionKey(
@@ -253,7 +254,7 @@ export function resolveVisibleActiveSessionRunState(
   const subagentCapacityWait =
     (hasLiveSubagent || hasQueuedSubagent) &&
     directSubagent &&
-    (isAgentRunWaitingForCapacity(directSubagent.runId) ||
+    (isAgentRunPendingAdmission(directSubagent.runId) ||
       isSwarmRunWaitingForCapacity(
         directSubagent.schedulerSlotId ?? directSubagent.runId,
         getSubagentRunRuntimeKey(directSubagent),
@@ -285,7 +286,13 @@ export function resolveVisibleActiveSessionRunState(
   const embeddedRunState =
     localOperations.length === 0 || representedLocally
       ? undefined
-      : localOperations.every((operation) => operation.phase === "waiting_for_global_lane")
+      : localOperations.every((operation) => {
+            const runId = getAttachedBackend(operation)?.runId;
+            return (
+              operation.phase === "waiting_for_global_lane" ||
+              (runId !== undefined && isAgentRunPendingAdmission(runId))
+            );
+          })
         ? "queued"
         : "running";
   const quietOwnerRunning =

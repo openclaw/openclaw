@@ -60,7 +60,11 @@ import {
   supervisorSpawnMock,
 } from "./cli-runner.test-support.js";
 import { registerCliWatchdogNoticeTests } from "./cli-runner.watchdog.cases.js";
-import { createCliLiveSessionCapability } from "./cli-runner/cli-live-session-registry.js";
+import {
+  createCliLiveSessionCapability,
+  finishCliLiveSessionTurn,
+  prepareCliLiveSessionStart,
+} from "./cli-runner/cli-live-session-registry.js";
 import { createSteeredCliMessageInjection } from "./cli-runner/execute-plugin.steered-transcript.js";
 import { executePreparedCliRun as executePreparedCliRunCore } from "./cli-runner/execute.js";
 import {
@@ -1705,12 +1709,15 @@ describe("runCliAgent reliability", () => {
     onTestFinished,
   }) => {
     for (let index = 0; index < 16; index += 1) {
+      const context = makeClaudePreparedContext({ sessionKey: `agent:main:busy-${index}` });
+      const abortSignal = new AbortController().signal;
+      await prepareCliLiveSessionStart(context, abortSignal);
       const capability = createCliLiveSessionCapability({
-        context: makeClaudePreparedContext({ sessionKey: `agent:main:busy-${index}` }),
+        context,
         argv: ["claude", "-p"],
         env: {},
         beginCapture: () => {},
-        abortSignal: new AbortController().signal,
+        abortSignal,
       });
       const handle: CliBackendLiveSessionHandle = {
         generation: `busy-${index}`,
@@ -1720,6 +1727,7 @@ describe("runCliAgent reliability", () => {
         waitForExit: async () => {},
       };
       capability.register(handle);
+      finishCliLiveSessionTurn(abortSignal);
       onTestFinished(() => handle.close("restart"));
     }
     const runBeforeAgentRun = blockBeforeAgentRun();

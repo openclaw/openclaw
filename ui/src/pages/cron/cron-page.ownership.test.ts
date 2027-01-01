@@ -552,11 +552,12 @@ async function openTakeover(
     turnOn?: () => CronJob;
     taken?: Partial<CronJob>;
     scopes?: string[];
+    users?: () => unknown;
   } = {},
 ) {
   let current = job;
   const request = cronRpc({
-    "users.list": people,
+    "users.list": options.users ?? people,
     "cron.list": () => cronListResponse([current]),
     "cron.get": () => current,
     "cron.update": (params) => {
@@ -798,11 +799,42 @@ it.each([
   expect(page.querySelector(shown("take-over")) !== null).toBe(button);
 });
 
+it("offers the paused automations when the Gateway has one person", async () => {
+  const { page } = await openTakeover(
+    scheduledJob("weekly", {
+      ownerProfileId: "sam",
+      configRevision: "initial",
+      enabled: false,
+      transferBlockedBySuspension: true,
+    }),
+    { viewer: "sam", users: () => ({ profiles: people().profiles.slice(1) }) },
+  );
+  await waitForCronPage(() =>
+    expect(page.querySelector(shown("review-paused"))?.textContent).toBe(
+      "Review paused automations",
+    ),
+  );
+});
+
 const stream = { kind: "stream" as const, command: ["watch"] };
 it.each([
   { cause: refusal("requester-access-ended"), job: {}, says: "continues by itself when they have" },
   { cause: refusal("role-denies"), job: {}, says: "Alex’s role no longer allows" },
-  { cause: refusal("requester-access-ended"), job: { schedule: stream }, says: "Stopped: Alex" },
+  {
+    cause: refusal("requester-access-ended"),
+    job: { schedule: stream },
+    says: "continues by itself when they have",
+  },
+  {
+    cause: refusal("role-denies"),
+    job: { schedule: stream },
+    says: "Alex’s role no longer allows",
+  },
+  {
+    cause: refusal("agent-not-in-role"),
+    job: { schedule: stream },
+    says: "Alex’s role no longer allows",
+  },
   { cause: refusal("automation-owner-removed"), job: {}, says: "profile no longer exists" },
   {
     cause: refusal("automation-owner-removed"),

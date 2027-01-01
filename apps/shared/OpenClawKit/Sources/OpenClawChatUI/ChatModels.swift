@@ -1202,6 +1202,13 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     private static let streamErrorFallbackText = "[assistant turn failed before producing content]"
     private static let transcriptTruncationMarker = "\n...(truncated)..."
 
+    var branchEntryID: String? {
+        guard self.sourceMetadata?.transcriptPosition != nil || self.sourceMetadata?.importedFrom == nil else {
+            return nil
+        }
+        return ChatPayloadDecoding.trimmedNonEmptyString(self.transcriptMessageID)
+    }
+
     var inlinePreviewID: String? {
         guard self.isTruncated, self.role.lowercased() == "assistant" else { return nil }
         if self.presentationBlockIndex != nil,
@@ -1545,6 +1552,10 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         return runIDs.filter { !held.contains($0) }
     }
 
+    var answersInputReceipts: Bool {
+        self.inputReceipts != nil
+    }
+
     func hasInputReceipt(for runID: String) -> Bool {
         self.inputReceipts?.contains { $0.runId == runID && ($0.state == "pending" || $0.state == "consumed") } == true
     }
@@ -1675,14 +1686,37 @@ public struct OpenClawChatSendResponse: Codable, Sendable {
 }
 
 public struct OpenClawChatCreateSessionResponse: Codable, Sendable {
+    /// Why the created session refused the first message sent with it.
+    public struct RunError: Codable, Sendable {
+        public let code: String?
+        public let message: String?
+    }
+
     public let ok: Bool?
     public let key: String
     public let sessionId: String?
+    /// The first message sent with the request started a run.
+    public let runStarted: Bool?
+    public let runId: String?
+    public let runError: RunError?
+    /// Answered from the stored creation record, which doesn't say what became of the first message.
+    public let creationReplayed: Bool?
 
-    public init(ok: Bool?, key: String, sessionId: String?) {
+    public init(
+        ok: Bool?,
+        key: String,
+        sessionId: String?,
+        runStarted: Bool? = nil,
+        runId: String? = nil,
+        runError: RunError? = nil)
+    {
         self.ok = ok
         self.key = key
         self.sessionId = sessionId
+        self.runStarted = runStarted
+        self.runId = runId
+        self.runError = runError
+        self.creationReplayed = nil
     }
 }
 

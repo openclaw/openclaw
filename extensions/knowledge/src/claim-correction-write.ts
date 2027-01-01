@@ -2,8 +2,7 @@ import { recordOccurrence } from "./claim-occurrence.js";
 import type { Envelope, LoadedRecord } from "./model.js";
 import { ClaimInput, type ClaimCorrectionWrite } from "./mutation-contract.js";
 import { claimTitle } from "./remember.js";
-import { expandEvidence } from "./source-descriptors.js";
-import { readSourceDescriptor } from "./source-records.js";
+import { resolveCitation } from "./source-records.js";
 
 export function checkClaimReplacement(
   before: Envelope,
@@ -73,18 +72,7 @@ export function claimCorrectionWrite(
   }
   if ("body" in change) {
     const compact = change.evidence.some((citation) => !("path" in citation));
-    const read = (file: string) => {
-      try {
-        return readSourceDescriptor(root, file);
-      } catch {
-        throw new Error(
-          "Cannot read the cited source. Reread it with knowledge_record and use a current citation.",
-        );
-      }
-    };
-    const evidence = change.evidence.map((citation) =>
-      "path" in citation ? citation : expandEvidence(citation, read),
-    );
+    const evidence = change.evidence.map((citation) => resolveCitation(root, citation));
     const attribution = change.attribution ?? evidence[0]?.attribution;
     if (
       !attribution ||

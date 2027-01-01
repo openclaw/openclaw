@@ -1,5 +1,6 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { mapSessionResultRows } from "./reconcile.ts";
+import { isShallowEqualSessionRow } from "./session-row-equality.ts";
 import type { createSessionRowProvenance } from "./session-row-provenance.ts";
 
 type HeldSessionRows = {
@@ -10,7 +11,10 @@ type HeldSessionRows = {
 
 export function createSessionRosterProjection(
   provenance: ReturnType<typeof createSessionRowProvenance>,
-  captureHeldRows: (sessionIds?: ReadonlySet<string | undefined>) => HeldSessionRows,
+  captureHeldRows: (
+    sessionIds?: ReadonlySet<string | undefined>,
+    keys?: ReadonlySet<string>,
+  ) => HeldSessionRows,
 ) {
   const { identity, inheritRow, mergeRow, rowRevision } = provenance;
   const indexRows = (
@@ -53,7 +57,10 @@ export function createSessionRosterProjection(
       return mergeRow(current, row, agentId);
     });
   };
-  const prepareProjection = (requestedRows?: readonly GatewaySessionRow[]) => {
+  const prepareProjection = (
+    requestedRows?: readonly GatewaySessionRow[],
+    keys?: ReadonlySet<string>,
+  ) => {
     let sessionIds: Set<string> | undefined;
     if (requestedRows) {
       sessionIds = new Set();
@@ -63,7 +70,7 @@ export function createSessionRosterProjection(
         }
       }
     }
-    const { state, primaryRows, observedRows } = captureHeldRows(sessionIds);
+    const { state, primaryRows, observedRows } = captureHeldRows(sessionIds, keys);
     const projectFields = (
       row: GatewaySessionRow,
       agentId?: string | null,
@@ -97,8 +104,25 @@ export function createSessionRosterProjection(
         const held = key && (primaryRows.get(key) ?? observedRows.get(key)?.[0]);
         return held ? projectFields(held, agentId) : undefined;
       },
-      projectRows: (rows: readonly GatewaySessionRow[]): GatewaySessionRow[] =>
-        rows.map((row) => projectFields(row)),
+      projectRows: (
+        rows: readonly GatewaySessionRow[],
+        onDivergence?: (row: GatewaySessionRow) => void,
+      ): GatewaySessionRow[] =>
+        rows.map((row) => {
+          const projected = projectFields(row);
+          const key = onDivergence && identity(projected);
+          if (key && onDivergence) {
+            const differs = (held: GatewaySessionRow) =>
+              held !== projected &&
+              (held.snapshotAt !== projected.snapshotAt ||
+                !isShallowEqualSessionRow(held, projected));
+            const primary = primaryRows.get(key);
+            if ((primary && differs(primary)) || observedRows.get(key)?.some(differs)) {
+              onDivergence(projected);
+            }
+          }
+          return projected;
+        }),
     };
   };
   const projectFields = (

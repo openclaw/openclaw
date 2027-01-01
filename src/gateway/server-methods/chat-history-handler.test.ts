@@ -604,6 +604,33 @@ it.each([false, true])(
     }),
 );
 
+it.each(["chat.history", "chat.startup"] as const)(
+  "%s starts the projection while the first transcript page is still loading",
+  historyCase(async (method) => {
+    const session = await seedSession("parallel-page");
+    await appendText(session, "First turn", 1);
+    let readingPage = false;
+    let overlapped = false;
+    const context = await createHistoryReadContext({
+      readChatStartupProjection: async () => {
+        overlapped = readingPage;
+        return undefined;
+      },
+    });
+    const readPage = historyPages.readChatHistoryPage;
+    using page = vi.spyOn(historyPages, "readChatHistoryPage");
+    page.mockImplementationOnce(async (...args) => {
+      readingPage = true;
+      const result = await readPage(...args);
+      readingPage = false;
+      return result;
+    });
+    const result = await requestHistory(method, { sessionKey: session.sessionKey }, context);
+    expect(expectSuccess(result).messages).toHaveLength(1);
+    expect(overlapped).toBe(true);
+  }),
+);
+
 it("keeps an unreceived command catalog out of an opted-in cursor delta", () =>
   withHistoryState(async () => {
     const session = await seedSession("cursor-catalog");

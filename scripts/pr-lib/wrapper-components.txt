@@ -24,6 +24,7 @@ packages/agent-core/src/harness/compaction/file-operations.ts
 packages/agent-core/src/harness/env/kill-tree.ts
 packages/agent-core/src/harness/messages.ts
 packages/agent-core/src/harness/session/background-result-placement.ts
+packages/agent-core/src/harness/session/image-omission.ts
 packages/agent-core/src/harness/session/tool-pairing-facts.ts
 packages/agent-core/src/harness/session/tool-result-pairing.ts
 packages/agent-core/src/harness/session/transcript-model.ts
@@ -102,6 +103,7 @@ packages/llm-core/src/utils/request-headers.ts
 packages/llm-core/src/validation.ts
 packages/media-core/src/constants.ts
 packages/media-core/src/file-name.ts
+packages/media-core/src/mime-hints.ts
 packages/media-core/src/mime.ts
 packages/memory-host-sdk/package.json
 packages/memory-host-sdk/src/host/config-utils.ts
@@ -582,6 +584,7 @@ src/auto-reply/commands-registry.shared.ts
 src/auto-reply/group-activation.ts
 src/auto-reply/heartbeat-filter.ts
 src/auto-reply/heartbeat.ts
+src/auto-reply/media-note.ts
 src/auto-reply/reply/commands-slash-parse.ts
 src/auto-reply/reply/delivery-hints.ts
 src/auto-reply/reply/display-text-sanitize.ts
@@ -1173,6 +1176,7 @@ src/infra/directory-watch-host.worker.ts
 src/infra/directory-watch-parent.worker.ts
 src/infra/disk-space.ts
 src/infra/dispatch-wrapper-resolution.ts
+src/infra/device-auth-store.kernel.ts
 src/infra/device-identity-store-options.ts
 src/infra/device-identity-store.ts
 src/infra/device-identity.ts
@@ -1730,6 +1734,7 @@ src/llm/types.ts
 src/media/inbound-media-uri.ts
 src/media/media-facts.ts
 src/media/parse-output.ts
+src/media/persisted-media-facts.ts
 src/media/staged-inputs.ts
 src/memory-host-sdk/host/config-utils.ts
 src/memory/root-memory-files.ts
@@ -2238,6 +2243,7 @@ src/shared/avatar-policy.ts
 src/shared/conversation-ref.ts
 src/shared/dedupe-by-key.ts
 src/shared/deferred.ts
+src/shared/device-auth.ts
 src/shared/detached-async-context.ts
 src/shared/dot-path.ts
 src/shared/effect-authority.ts
@@ -2686,10 +2692,12 @@ scripts/github/dependency-guard.mjs
 scripts/github/dependency-manifests.mjs
 scripts/github/guard-review.mjs
 scripts/github/guard-shared.mjs
+scripts/github/schema-floor-guard.mjs
 scripts/github/security-review-policy.mjs
 scripts/github/security-review.mjs
 scripts/github/security-sensitive-guard.mjs
 scripts/lib/bounded-response.mjs
+scripts/lib/schema-reader-floor-files.mjs
 scripts/pr-lib/merge-prior-ci-cancellation.mjs
 scripts/pr-lib/merge-prior-ci-security.mjs
 src/config/sessions/legacy-sqlite-marker.ts
@@ -3036,6 +3044,7 @@ src/config/sessions/session-prior-workspace-boundary.ts
 src/config/sessions/session-actor-memory-fork.ts
 src/config/sessions/session-actor-memory-goals.ts
 src/config/sessions/session-actor-memory-history-anchors.ts
+src/config/sessions/session-actor-memory-history-batch.ts
 src/config/sessions/session-actor-memory-history-context.ts
 src/config/sessions/session-actor-memory-history-facts.ts
 src/config/sessions/session-actor-memory-history-navigation.ts
@@ -3194,6 +3203,7 @@ src/config/sessions/session-actor-memory-message-rewrite.ts
 src/config/sessions/session-actor-memory-visible-delta.ts
 src/config/sessions/session-manual-compact-entry.ts
 src/config/sessions/session-manual-compact-selection.ts
+src/config/sessions/session-touched-file-tools.ts
 src/config/sessions/store-maintenance-plan.ts
 src/config/sessions/store-maintenance-preserve-snapshot.ts
 src/agents/auth-profiles/authorization-lifetime.ts
