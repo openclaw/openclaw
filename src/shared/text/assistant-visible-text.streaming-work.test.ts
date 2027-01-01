@@ -206,14 +206,45 @@ it.each([
   expect(markdownOwnershipWork.scannedCharacters - before).toBeLessThan(length * 16);
 });
 
-it("bounds list parsing across repeated siblings with a shared parent", () => {
+function expectBoundedListParsing(source: string, expected: string) {
   using parse = vi.spyOn(markdown, "markdownToIRWithMeta");
-  const first = "- Build\n\n - Test";
-  const source = first + "\n\n  - Test" + "\n\n   - Test".repeat(64) + "\n\n- End";
-  const stream = createTextProjection([duplicateParagraphTextFilter]);
-  expect(streamChunks(source, 4, stream).delivered).toBe(first + "\n\n- End");
-  const parsed = parse.mock.calls.reduce((total, [text]) => total + text.length, 0);
-  expect(parsed).toBeLessThan(source.length * 16);
+  const filter = duplicateParagraphTextFilter;
+  for (const render of [
+    () => filter.transform(source),
+    () => streamChunks(source, 4, createTextProjection([filter])).delivered,
+  ]) {
+    parse.mockClear();
+    expect(render()).toBe(expected);
+    const parsed = parse.mock.calls.reduce((total, [text]) => total + text.length, 0);
+    expect(parsed).toBeLessThan(source.length * 16);
+  }
+}
+
+it.each(["", "x".repeat(32 * 1024) + "\n\n"])(
+  "bounds list parsing across repeated siblings %#",
+  (intro) => {
+    const first = intro + "- Build\n\n - Test";
+    const source = first + "\n\n  - Test" + "\n\n   - Test".repeat(64) + "\n\n- End";
+    expectBoundedListParsing(source, first + "\n\n- End");
+
+    const sections = Array.from(
+      { length: 48 },
+      (_, i) => "- Step " + i + "\n\n  - Test\n\n   - Test\n\n     Note\n\n    - Check",
+    );
+    const repeated = intro + sections.join("\n\n");
+    expectBoundedListParsing(repeated, repeated.replaceAll("\n\n  - Test\n\n", "\n\n"));
+  },
+);
+
+it("keeps a sibling after a multiline continuation when delivery trims the first line", () => {
+  const source = "- Test\n\n - Test\n\n   Note\n  - Check";
+  expect(
+    expectPrefixParity(
+      source,
+      () => createAssistantVisibleStreamText("final_answer"),
+      (text) => sanitizeAssistantVisibleStreamText(text, "final_answer"),
+    ),
+  ).toBe(source);
 });
 
 function projectFinal(chunks: readonly string[]) {

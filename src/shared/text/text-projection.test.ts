@@ -156,14 +156,45 @@ it.each([
   ],
   ["    log\n2. Build\n\n   - Test\n\n    - Test", "    log\n2. Build\n\n   - Test"],
   [
+    "    log\n2. Root\n\n       -  Test\n\n   -  Test\n\n     -  Test",
+    "    log\n2. Root\n\n       -  Test\n\n   -  Test",
+  ],
+  [
     "~~~text\nlog\n~~~\n2. Build\n\n  - Test\n\n   - Test\n\n     - Child",
     "~~~text\nlog\n~~~\n2. Build\n\n  - Test\n\n     - Child",
   ],
-  ["- Test\n\n - Test\n\n      - Child", " - Test\n\n      - Child"],
-  ["- Test\n\n - Test\n\n - Test\n\n  - Child", " - Test\n\n  - Child"],
   [
-    "  1) Test\n\n 1) Test\n\n     1) Test\n\n    - Child",
-    " 1) Test\n\n     1) Test\n\n    - Child",
+    "2. Build\n\n  - Test\n\n   - Test\n\n      - Child\n        - Grandchild",
+    "2. Build\n\n  - Test\n\n      - Child\n        - Grandchild",
+  ],
+  ["Intro.\n\n- Test\n\n - Test\n\n      - Child", "Intro.\n\n - Test\n\n      - Child"],
+  ["- Test\n\n - Test\n\n      - Child", "- Test\n\n - Test\n\n      - Child"],
+  ["- Test\n\n - Test\n\n       log", "- Test\n\n - Test\n\n       log"],
+  ["- Test\n\n - Test\n\n - Test\n\n  - Child", "- Test\n\n - Test\n\n  - Child"],
+  [
+    "- Test\r\n\r\n - Test\r\n\r\n   Note\r\n   More\r\n  - Check",
+    "- Test\r\n\r\n - Test\r\n\r\n   Note\r\n   More\r\n  - Check",
+  ],
+  [
+    "- Build\n\n  - Test\n\n   - Test\n\n     Note\n    - Check",
+    "- Build\n\n   - Test\n\n     Note\n    - Check",
+  ],
+  [
+    "Intro.\n\n- Test\n\n - Test\n\n   - Child\n\n    - Child\n\n      Note\n  Detail\n     - Check",
+    "Intro.\n\n - Test\n\n    - Child\n\n      Note\n  Detail\n     - Check",
+  ],
+  [
+    "- Build\n\n - Test\n\n  - Test\n\n    Note\n   - Check",
+    "- Build\n\n - Test\n\n  - Test\n\n    Note\n   - Check",
+  ],
+  [
+    "~~~text\nlog\n~~~\n2. Build\n\n   - Test\n\n    - Test\n\n      Note\n     - Check",
+    "~~~text\nlog\n~~~\n2. Build\n\n    - Test\n\n      Note\n     - Check",
+  ],
+  ["Intro.\n\n- Test\n\n - Test\n\n - Test\n\n  - Child", "Intro.\n\n - Test\n\n  - Child"],
+  [
+    "Intro.\n\n  1) Test\n\n 1) Test\n\n     1) Test\n\n    - Child",
+    "Intro.\n\n 1) Test\n\n     1) Test\n\n    - Child",
   ],
   [
     "- Build\n\n - Test\n\n  - Test\n\n    Note\n\n   - Child",
@@ -174,7 +205,7 @@ it.each([
     "    log\n2. Build\n\n -  Test\n\n-  Test\n\n   Note",
     "    log\n2. Build\n\n-  Test\n\n   Note",
   ],
-  ["- Test\n\n - Test\n\n       log", " - Test\n\n       log"],
+  ["Intro.\n\n- Test\n\n - Test\n\n       log", "Intro.\n\n - Test\n\n       log"],
   [
     "2. Build\n\n  - Test\n\n   - Test\n\n    - Child",
     "2. Build\n\n  - Test\n\n   - Test\n\n    - Child",

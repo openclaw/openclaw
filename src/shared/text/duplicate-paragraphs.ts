@@ -13,7 +13,9 @@ type RestoreCode = (text: string) => string;
 type ParagraphProjector = (input: TextProjection, restore?: RestoreCode) => TextProjection;
 type CodeRegions = ReturnType<typeof findCodeRegions>;
 type ListContinuation = (column: number) => "first" | "last" | "both" | "nested";
+type ListPrefix = { start: number; context: string };
 type PendingListItem = {
+  prefix: ListPrefix;
   start: number;
   end: number;
   paragraph: string;
@@ -32,7 +34,10 @@ function probeDuplicateParagraphs(text: string): string {
 }
 
 export function hasDuplicateParagraphCandidate(text: string, regions: CodeRegions): boolean {
-  return collapseProtectedParagraphs(text, regions, probeDuplicateParagraphs) !== text;
+  return (
+    orderedListsAfterCode(text, regions).length > 0 ||
+    collapseProtectedParagraphs(text, regions, probeDuplicateParagraphs) !== text
+  );
 }
 
 function createPlainParagraphProjection(lists?: ListMatches) {
@@ -56,10 +61,10 @@ export function collapseDuplicateParagraphs(text: string): string {
   if (probeDuplicateParagraphs(text) === text) {
     return text;
   }
-  return collapseProtectedParagraphs(text, findCodeRegions(text), collapse);
+  return collapseProtectedParagraphs(text, listCodeRegions(text, findCodeRegions(text)), collapse);
 }
 
-function listCodeRegions(text: string, regions: CodeRegions, scans?: RegionScans) {
+function orderedListsAfterCode(text: string, regions: CodeRegions) {
   const boundaries: number[] = [];
   const ordered = /(?:[ \t]*\r?\n)+ {0,3}\d{1,9}[.)](?:[ \t\r\n]|$)/uy;
   for (const { block, start, end } of regions) {
@@ -74,6 +79,11 @@ function listCodeRegions(text: string, regions: CodeRegions, scans?: RegionScans
       }
     }
   }
+  return boundaries;
+}
+
+function listCodeRegions(text: string, regions: CodeRegions, scans?: RegionScans) {
+  const boundaries = orderedListsAfterCode(text, regions);
   const first = boundaries[0];
   if (
     !first ||
@@ -105,7 +115,6 @@ function collapseProtectedParagraphs(
   text: string,
   regions: CodeRegions,
   collapse: (text: string, restore?: RestoreCode) => string,
-  scans?: RegionScans,
 ): string {
   if (regions.length === 0) {
     return collapse(text);
@@ -117,7 +126,7 @@ function collapseProtectedParagraphs(
   const inlineTokens = new Map<string, string>();
   let masked = "";
   let cursor = 0;
-  const protectedText = listCodeRegions(text, regions, scans).map((region, index) => {
+  const protectedText = regions.map((region, index) => {
     const source = text.slice(region.start, region.end);
     let token = `${marker}${index}${marker}`;
     if (!region.block) {
@@ -150,9 +159,8 @@ function continuationColumn(line: string) {
   return column;
 }
 
-function createListOwnerMatcher(lists?: ListMatches) {
-  let prefix = { start: 0, context: "" };
-  let next = prefix;
+function createListOwnerMatcher(lists?: ListMatches, initialPrefix?: ListPrefix) {
+  let prefix = initialPrefix ?? { start: 0, context: "" };
   return (
     completed: string,
     previous: number,
@@ -167,9 +175,6 @@ function createListOwnerMatcher(lists?: ListMatches) {
     ) {
       return { same: true };
     }
-    if (previous > next.start) {
-      prefix = next;
-    }
     const leading = prefix.context + restore(completed.slice(prefix.start, previous));
     const left = restore(first);
     const right = restore(second);
@@ -180,7 +185,7 @@ function createListOwnerMatcher(lists?: ListMatches) {
     const key = `${leftStart}:${leftEnd}:${rightStart}:${probe}`;
     const cached = lists?.get(key);
     const match = cached ?? compareListParagraphs(probe, leftStart, leftEnd, rightStart);
-    next = { start: previous, context: match.context ?? "" };
+    prefix = { start: previous, context: match.context ?? "" };
     if (lists && !cached) {
       lists.set(key, match);
     }
@@ -196,10 +201,11 @@ function compareListParagraphs(
 ) {
   const items = markdownToIRWithMeta(probe).ir.listItems ?? [];
   const leftLine = probe.lastIndexOf("\n", leftStart - 1) + 1;
+  const previousEnd = probe.slice(0, leftLine).trimEnd().length;
   let context = "";
   let before = leftLine;
   for (const { sourceMarker: marker, sourceContent: content, markerOnly } of items) {
-    if (!marker || !content || marker.start >= before || content.end <= leftStart) {
+    if (!marker || !content || marker.start >= before || content.end < previousEnd) {
       continue;
     }
     before = probe.lastIndexOf("\n", marker.start - 1) + 1;
@@ -292,7 +298,7 @@ export function createDuplicateParagraphProjector(
   const scans: RegionScans = { settled: new Map(), tail: createCodeRegionResolver() };
   const projectPlain = createPlainParagraphProjection(new Map());
   const projectProtected = (value: string, regions = resolveRegions(value)) =>
-    collapseProtectedParagraphs(value, regions, projectPlain, scans);
+    collapseProtectedParagraphs(value, listCodeRegions(value, regions, scans), projectPlain);
   let nonlocalMarkersSeen = false;
   let backticksSeen = false;
   let codeProbeTail: string | undefined;
@@ -345,6 +351,7 @@ export function createDuplicateParagraphProjector(
             hasDuplicate = true;
             if (match.continuation) {
               continuations.push({
+                prefix: { start: lastOutputStart, context: match.context ?? "" },
                 start: lastOutputStart,
                 end: completed.length,
                 paragraph,
@@ -387,38 +394,61 @@ export function createDuplicateParagraphProjector(
       }
       const piece = pending + content;
       pending = raw.slice(content.length);
-      if (!paragraph) {
-        if (codeProtectionRequired && /^[ \t]/u.test(piece)) {
+      if (
+        (!paragraph || piece.includes("\n")) &&
+        (codeProtectionRequired || continuations.length)
+      ) {
+        const line = piece.slice(piece.lastIndexOf("\n") + 1);
+        if (codeProtectionRequired && /^[ \t]/u.test(line)) {
           completedParagraph = true;
         }
         if (continuations.length) {
-          const column = continuationColumn(restore ? restore(piece) : piece);
-          for (let item = continuations.at(-1); item; item = continuations.at(-1)) {
+          const column = continuationColumn(restore ? restore(line) : line);
+          const marker = paragraph && !paragraph.includes("\n") && listMarker.exec(paragraph)?.[0];
+          const insideChild =
+            marker &&
+            !/[\t>]/u.test(marker) &&
+            marker.length < paragraph.length &&
+            column >= marker.length;
+          for (let i = insideChild ? -1 : continuations.length - 1; i >= 0; i--) {
+            const item = expectDefined(continuations[i], "pending list item");
             const keep = item.select(column);
             if (keep === "nested") {
               break;
             }
-            continuations.pop();
+            if (paragraph && keep === "first") {
+              continue;
+            }
+            continuations.splice(i, 1);
             if (keep === "first") {
               continue;
             }
             completedParagraph = true;
-            if (keep === "both" && item.end === completed.length) {
+            const useLast = keep === "last" && (item.start > 0 || !/^[ \t]/u.test(item.paragraph));
+            if (!useLast && item.end === completed.length) {
               const held = item.paragraph + separator;
               const repeat = (separator + item.gap).indexOf(separator + held);
               interveningItems =
                 repeat < 0 ? item.gap + held : item.gap.slice(0, repeat + held.length);
               continue;
             }
-            const start = keep === "last" ? item.start : item.end;
-            const value = keep === "last" ? item.paragraph : separator + item.gap + item.paragraph;
+            const start = useLast ? item.start : item.end;
+            const value = useLast ? item.paragraph : separator + item.gap + item.paragraph;
             completed = completed.slice(0, start) + value + completed.slice(item.end);
             if (item.start < lastOutputStart) {
-              lastOutputStart += value.length + start - item.end;
-              sameList = createListOwnerMatcher(lists);
+              const shift = value.length + start - item.end;
+              lastOutputStart += shift;
+              for (const child of continuations.slice(i)) {
+                child.prefix = item.prefix;
+                child.start += shift;
+                child.end += shift;
+              }
+              sameList = createListOwnerMatcher(lists, item.prefix);
             }
           }
         }
+      }
+      if (!paragraph) {
         const empty = separator.repeat(pendingEmpty);
         if (pendingEmpty) {
           completed += empty;
