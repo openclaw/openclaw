@@ -6,6 +6,7 @@ import {
 } from "../../../plugins/provider-runtime.js";
 import type { AuthProfileStore } from "../../auth-profiles.js";
 import { resolveExternalCliAuthOverlayScopeFromSelection } from "../../auth-profiles/external-cli-auth-selection.js";
+import { refreshAuthProfileQuotaReserves } from "../../auth-profiles/quota-reserve-refresh.js";
 import { resolveSharedNativeLoginRoute } from "../../harness/support.js";
 import type { AgentHarnessImplementation } from "../../harness/types.js";
 import { hasSyntheticLocalProviderAuthConfig } from "../../model-auth-provider-config.js";
@@ -46,6 +47,9 @@ export async function loadRunAuthProfileStore(params: {
   authProfileIdSource?: "auto" | "user";
   inheritedAuthDir?: string;
   pluginHarnessOwnsTransport: boolean;
+  harnessId?: string;
+  usesNativeLogin?: boolean;
+  signal?: AbortSignal;
 }): Promise<{
   store: AuthProfileStore;
   lockedProfileId?: string;
@@ -109,6 +113,25 @@ export async function loadRunAuthProfileStore(params: {
         params.agentDir,
         authStoreOptions,
       )));
+  if (!lockedProfileId && !params.usesNativeLogin) {
+    const { harnessAuthProvider } = buildAgentRuntimeAuthPlan({
+      provider: params.provider,
+      harnessId: params.harnessId,
+      config: params.config,
+      workspaceDir: params.workspaceDir,
+    });
+    await refreshAuthProfileQuotaReserves({
+      cfg: params.config,
+      store,
+      agentDir: params.agentDir,
+      providers: [params.provider, ...(harnessAuthProvider ? [harnessAuthProvider] : [])],
+      route: {
+        signal: params.signal,
+        modelId: params.modelId,
+        modelApi: params.modelApi,
+      },
+    });
+  }
 
   const preferredProfileId =
     externalCliAuthScope.ignoreAutoPreferredProfile && !lockedProfileId
@@ -192,6 +215,18 @@ export async function prepareEmbeddedRunAuthPlan(params: {
     authProfileIdSource: runParams.authProfileIdSource,
     inheritedAuthDir: params.preparedModelRuntime?.inheritedAuthDir,
     pluginHarnessOwnsTransport: params.getAgentHarness().id !== "openclaw",
+    harnessId: params.getAgentHarness().id,
+    signal: runParams.abortSignal,
+    usesNativeLogin:
+      params.nativeSessionRuntime?.auth === "native" ||
+      (params.nativeModelOwned &&
+        resolveSharedNativeLoginRoute({
+          harness: params.getAgentHarness(),
+          provider: params.provider,
+          modelId: params.modelId,
+          config: runParams.config,
+          agentId: runParams.agentId,
+        }) !== undefined),
   });
   let savedSubscription = runParams.savedSubscription;
   if (

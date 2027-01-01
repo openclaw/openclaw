@@ -161,6 +161,8 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
     "Set true on a user-authored custom-provider row when a router or broker resolves this model id itself. Any endpoint-reported response id is then equivalent, including endpoint-internal substitutions. The served id and usage remain recorded; OpenClaw fallback and override notices remain. Bundled/official policy cannot be overridden. Plugin/catalog rows, agent models.json rows, and models-add rows cannot grant equivalence. Omitted or false preserves normal route detection.",
   auth: "Authentication profile root used for multi-profile provider credentials and cooldown-based failover ordering. Keep profiles minimal and explicit so automatic failover behavior stays auditable.",
   "auth.profiles": "Named auth profiles (provider + mode + optional email).",
+  "auth.profiles.*.quotaReservePercent":
+    "Minimum percent of quota to keep on this ChatGPT/Codex sign-in (0-99). At or below it in any reported usage window, OpenClaw stops selecting the account automatically. Accounts you choose yourself stay allowed. Unset or 0 turns the reserve off.",
   "auth.order": "Ordered auth profile IDs per provider (used for automatic failover).",
   "agents.defaults.workspace":
     "Default agent workspace for bootstrap and memory files. Also used as the working directory when agents.defaults.cwd is unset. Set this explicitly when running from wrappers so path resolution stays consistent.",

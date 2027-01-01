@@ -71,6 +71,7 @@ async function prepare(
   runParams: Partial<Parameters<typeof prepareEmbeddedRunAuthPlan>[0]["runParams"]> = {},
   resolveModel: (cfg?: OpenClawConfig) => Model = () => initialModel,
   native?: AgentHarness,
+  nativeSessionRuntime?: Parameters<typeof prepareEmbeddedRunAuthPlan>[0]["nativeSessionRuntime"],
 ) {
   let model = initialModel;
   let harness: AgentHarnessImplementation = native ?? openClawHarness;
@@ -101,6 +102,7 @@ async function prepare(
         agentDir,
         workspaceDir: state.workspaceDir,
         nativeModelOwned: native !== undefined,
+        nativeSessionRuntime,
         ...stores,
         getAgentHarness: () => harness,
         setAgentHarness: (next) => {
@@ -143,6 +145,57 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await state.cleanup();
 });
+
+it.each([
+  { login: "native", session: { auth: "native" as const }, probes: 0 },
+  { login: "host", session: undefined, probes: 1 },
+])(
+  "reads subscription usage $probes time(s) before a turn on the $login login",
+  async ({ session, probes }) => {
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: {
+        "openai:reserved": {
+          type: "oauth",
+          provider: "openai",
+          access: "synthetic-access",
+          refresh: "synthetic-refresh",
+          expires: Date.now() + 3_600_000,
+        },
+        "openai:other": {
+          type: "oauth",
+          provider: "openai",
+          access: "synthetic-other-access",
+          refresh: "synthetic-other-refresh",
+          expires: Date.now() + 3_600_000,
+        },
+      },
+    });
+    const fetchMock = vi.fn(async () => new Response("unavailable", { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const config: OpenClawConfig = {
+      auth: {
+        profiles: {
+          "openai:reserved": { provider: "openai", mode: "oauth", quotaReservePercent: 20 },
+          "openai:other": { provider: "openai", mode: "oauth" },
+        },
+      },
+    };
+    try {
+      await prepare(
+        subscriptionModel,
+        config,
+        {},
+        () => subscriptionModel,
+        undefined,
+        session as Parameters<typeof prepare>[5],
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(probes);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
 
 it.each([
   [undefined, undefined, 0],

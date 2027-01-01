@@ -2,6 +2,7 @@ import {
   resolveAuthProfileEligibility,
   resolveAuthProfileOrderWithMetadata,
 } from "./auth-profiles/order.js";
+import { usesSharedNativeLogin } from "./auth-profiles/quota-reserve-refresh.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import {
   getSoonestCooldownExpiry,
@@ -102,6 +103,12 @@ export function planModelFallback(
             forModel: candidate.model,
             readinessMode: authRuntime ? "execution" : "read-only",
             includePendingOAuthRefresh: true,
+            enforceQuotaReserve: !usesSharedNativeLogin({
+              cfg: params.cfg,
+              provider: candidate.provider,
+              modelId: candidate.model,
+              agentId: params.agentId,
+            }),
           });
       let profileIds = profileOrder?.profileIds ?? [];
       if (eligiblePin) {
@@ -110,6 +117,7 @@ export function planModelFallback(
       return {
         authSelection,
         pin: eligiblePin,
+        usesExplicitApiKey,
         profileIds,
         unavailableReason: profileOrder?.unavailableReason,
       };

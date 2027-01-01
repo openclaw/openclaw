@@ -2,6 +2,7 @@ import {
   findNormalizedProviderValue,
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
+import { resolveMergedModelProviderConfig } from "../../config/model-provider-config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   type ProviderAuthAliasLookupParams,
@@ -16,6 +17,7 @@ import { resolveExplicitAuthOrderSelection } from "./explicit-order.js";
 import { isAgentKeyProfileId } from "./identity.js";
 import { isPendingOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import { dedupeProfileIds } from "./profile-list.js";
+import { readQuotaReserveState } from "./quota-reserve.js";
 import { isSetupCredentialAccessible } from "./setup-access.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./types.js";
 import {
@@ -150,12 +152,15 @@ type ResolveAuthProfileOrderParams = {
   cooldownScope?: "all-models";
   readinessMode?: "execution" | "read-only";
   includePendingOAuthRefresh?: boolean;
+  enforceQuotaReserve?: boolean;
+  quotaReserveLast?: boolean;
 };
 
 export type AuthProfileOrderResolution = {
   profileIds: string[];
   hasExplicitOrder: boolean;
   unavailableReason?: "expired";
+  quotaReserveProfileIds?: string[];
 };
 
 export function prependAuthProfilePin(
@@ -243,7 +248,19 @@ export function resolveAuthProfileOrderWithMetadata(
     );
   };
   const filtered = baseOrder.filter(isValidProfile);
-  const deduped = dedupeProfileIds(filtered);
+  const eligible = dedupeProfileIds(filtered);
+  const quotaReserveProfileIds =
+    params.enforceQuotaReserve || params.quotaReserveLast
+      ? eligible.filter((profileId) => {
+          const reserve = readQuotaReserveState({ cfg, store, profileId, now });
+          return (
+            reserve !== undefined &&
+            reserve.status !== "available" &&
+            (params.enforceQuotaReserve || reserve.checked)
+          );
+        })
+      : [];
+  const deduped = eligible.filter((profileId) => !quotaReserveProfileIds.includes(profileId));
   const cooldownModel = params.cooldownScope === "all-models" ? null : forModel;
   const isInCooldown = (profileId: string) =>
     isProfileInCooldown(store, profileId, now, cooldownModel);
@@ -267,15 +284,27 @@ export function resolveAuthProfileOrderWithMetadata(
     ...inCooldown
       .toSorted((a, b) => a.cooldownUntil - b.cooldownUntil)
       .map((entry) => entry.profileId),
+    ...(params.enforceQuotaReserve ? [] : quotaReserveProfileIds),
   ];
+  const reserveIgnored = quotaReserveProfileIds.length > 0 && usesConfiguredKeyRoute(cfg, provider);
   return prependAuthProfilePin(
     {
       profileIds: ordered,
-      hasExplicitOrder: explicitOrder !== undefined,
+      hasExplicitOrder: explicitOrder !== undefined && !(reserveIgnored && ordered.length === 0),
       ...(allProfilesExpired ? { unavailableReason: "expired" as const } : {}),
+      ...(quotaReserveProfileIds.length > 0 && !reserveIgnored ? { quotaReserveProfileIds } : {}),
     },
-    preferredProfile && ordered.includes(preferredProfile) ? preferredProfile : undefined,
+    preferredProfile &&
+      ordered.includes(preferredProfile) &&
+      !quotaReserveProfileIds.includes(preferredProfile)
+      ? preferredProfile
+      : undefined,
   );
+}
+
+function usesConfiguredKeyRoute(cfg: OpenClawConfig | undefined, provider: string): boolean {
+  const auth = resolveMergedModelProviderConfig(cfg, provider)?.auth;
+  return auth === "api-key" || auth === "aws-sdk";
 }
 
 export function resolveAuthProfileOrder(params: ResolveAuthProfileOrderParams): string[] {

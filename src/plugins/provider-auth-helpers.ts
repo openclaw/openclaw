@@ -163,6 +163,7 @@ export function applyAuthProfileConfig(
     preferProfileFirst?: boolean;
   },
 ): OpenClawConfig {
+  const quotaReservePercent = cfg.auth?.profiles?.[params.profileId]?.quotaReservePercent;
   return {
     ...cfg,
     auth: {
@@ -174,6 +175,7 @@ export function applyAuthProfileConfig(
           mode: params.mode,
           ...(params.email ? { email: params.email } : {}),
           ...(params.displayName ? { displayName: params.displayName } : {}),
+          ...(quotaReservePercent !== undefined ? { quotaReservePercent } : {}),
         },
       },
     },

@@ -221,6 +221,62 @@ describe("Codex command RPC helpers", () => {
     expect(onResponse.mock.calls[0]?.[2]?.authProfileId).toBe("openai:ready");
   });
 
+  it("serves session control when every account is held at its quota reserve", async () => {
+    vi.stubEnv("OPENAI_API_KEY", "unrelated-platform-key");
+    const reserved = "openai:reserved";
+    config.auth = {
+      profiles: { [reserved]: { provider: "openai", mode: "token", quotaReservePercent: 20 } },
+    };
+    setRuntimeConfigSnapshot(config);
+    const token = `e30.${Buffer.from(
+      JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "held-account" } }),
+    ).toString("base64url")}.test-signature`;
+    await setAuthStore({
+      version: 1,
+      profiles: { [reserved]: { type: "token", provider: "openai", token } },
+    });
+    await writeSession({ authProfileOverride: reserved, authProfileOverrideSource: "auto" });
+
+    await expect(resume()).resolves.toEqual(resumeResponse);
+
+    expect(acquired()).toMatchObject({
+      authRequirement: "subscription",
+      preparedAuth: { kind: "profile", profileId: reserved },
+    });
+    expect(requestMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ requestParams: { threadId: "thread-1" } }),
+    );
+  });
+
+  it("resumes on the attached account at its reserve while another is eligible", async () => {
+    const reserved = "openai:reserved";
+    config.auth = {
+      profiles: { [reserved]: { provider: "openai", mode: "token", quotaReservePercent: 20 } },
+    };
+    setRuntimeConfigSnapshot(config);
+    const token = (account: string) =>
+      `e30.${Buffer.from(
+        JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: account } }),
+      ).toString("base64url")}.test-signature`;
+    await setAuthStore({
+      version: 1,
+      profiles: {
+        [reserved]: { type: "token", provider: "openai", token: token("held-account") },
+        "openai:next": { type: "token", provider: "openai", token: token("next-account") },
+      },
+      order: { openai: [reserved, "openai:next"] },
+    });
+    await writeSession({ authProfileOverride: "openai:next", authProfileOverrideSource: "auto" });
+    const onResponse = vi.fn();
+
+    await resume({ authProfileId: reserved, onResponse });
+
+    expect(acquired()).toMatchObject({
+      preparedAuth: { kind: "profile", profileId: reserved },
+    });
+    expect(onResponse.mock.calls[0]?.[2]?.authProfileId).toBe(reserved);
+  });
+
   it("honors the user-pinned API profile from the admitted explicit store", async () => {
     vi.stubEnv("OPENAI_API_KEY", "unrelated-platform-key");
     const explicitStorePath = path.join(tempDir, "explicit", "sessions.json");

@@ -30,6 +30,35 @@ If a token refresh fails, the turn fails rather than using another credential. R
 
 When a subscription profile reaches its Codex limit, OpenClaw records the reset time and tries the next profile in the order for the same run. The model and runtime don't change. The profile becomes usable again after the reset, or earlier if purchased credits cover the usage. Separate quotas and spending caps still apply.
 
+### Keep quota for yourself
+
+To stop automatic turns from using up a ChatGPT/Codex subscription, set a reserve on its profile:
+
+```json5
+{
+  auth: {
+    profiles: {
+      "openai:user@example.com": {
+        provider: "openai",
+        mode: "oauth",
+        quotaReservePercent: 20,
+      },
+    },
+  },
+}
+```
+
+When 20% or less is left in any usage window the account reports, including model-specific ones, OpenClaw picks the next account before the next turn. Chats that were using the account automatically move too. The account returns once a new reading is above the reserve in every window.
+
+- An account you choose yourself keeps working below its reserve.
+- If current usage can't be confirmed, OpenClaw doesn't pick the account automatically. A reading counts for up to 10 minutes.
+- If every account is held back, OpenClaw uses your [model fallbacks](/concepts/model-failover#model-fallback), or stops with a message that names the reserve. It doesn't switch to an API key from the environment. A provider you set to `auth: "api-key"` keeps using its key.
+- A bound Codex chat doesn't use model fallbacks for this: when every eligible account is at its reserve, it refuses the message even if you configured a backup model.
+- A turn that is already running can go below the reserve.
+- The reserve applies when OpenClaw picks an account. `/codex review`, Codex goals, and native Codex compaction use the thread's attached account, even below its reserve.
+
+`/status` lists skipped accounts, without their names in group chats. The reserve is off by default, takes 0 to 99, and has no effect on API keys, static tokens, other providers, or ChatGPT sign-ins that use token sharing, which report no subscription usage.
+
 ### Environment isolation
 
 OpenClaw sets `CODEX_HOME` to a directory for each agent, so config, accounts, plugins, and threads stay separate from your `~/.codex`. The app-server otherwise inherits the Gateway's environment.

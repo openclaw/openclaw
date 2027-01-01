@@ -17,8 +17,10 @@ import {
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveCodexAppServerForModelProvider } from "./app-server/app-server-policy.js";
 import { closeCodexStartupClientBestEffort } from "./app-server/attempt-client-cleanup.js";
+import { hasQuotaReserve } from "./app-server/auth-profile-selection.js";
 import {
   normalizeCodexAppServerBindingModelProvider,
+  resolveCodexBoundAuthProfileId,
   resolveModelBackedReviewerPolicyProvider,
   type CodexAppServerAuthProfileLookup,
 } from "./app-server/auth-profile.js";
@@ -96,6 +98,48 @@ import {
 } from "./conversation-control.js";
 
 export type CodexConversationConfig = CodexAppServerAuthProfileLookup["config"];
+
+type CodexAttachedAccount = {
+  authProfileId?: string | null;
+  config?: CodexAppServerAuthProfileLookup["config"];
+  agentDir?: string;
+  session?: { agentId?: string; sessionId?: string; storePath?: string };
+};
+
+export async function isCodexAuthProfileUserChosen({
+  authProfileId,
+  config,
+  session,
+}: CodexAttachedAccount): Promise<boolean> {
+  if (!authProfileId || !session?.sessionId || !session.agentId) {
+    return false;
+  }
+  const found = await getSessionEntryByIdAsync({
+    agentId: session.agentId,
+    sessionId: session.sessionId,
+    storePath:
+      session.storePath ?? resolveStorePath(config?.session?.store, { agentId: session.agentId }),
+  });
+  return (
+    found?.entry.authProfileOverride === authProfileId &&
+    found.entry.authProfileOverrideSource !== "auto" &&
+    found.entry.authProfileOverrideCompactionCount === undefined
+  );
+}
+
+export async function resolveConversationAuthProfileId(
+  params: CodexAppServerAuthProfileLookup & {
+    source?: CodexAppServerConversationBindingData["source"];
+  },
+): Promise<string | undefined> {
+  const { source, ...lookup } = params;
+  if (!lookup.authProfileId || !hasQuotaReserve(lookup.config)) {
+    return lookup.authProfileId;
+  }
+  const chosen = await isCodexAuthProfileUserChosen({ ...lookup, session: source });
+  return chosen ? lookup.authProfileId : resolveCodexBoundAuthProfileId(lookup);
+}
+
 export async function resolveConversationAppServerRuntime(params: {
   pluginConfig?: unknown;
   config?: CodexConversationConfig;

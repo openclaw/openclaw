@@ -18,6 +18,7 @@ import { resolveCodexAppServerPreparedAuthHandoff } from "./app-server/auth-brid
 import {
   resolveCodexAppServerAuthProfileId,
   resolveCodexAppServerAuthProfileStore,
+  resolveCodexControlAuthProfile,
   type resolveCodexAppServerAuthProfileIdForAgent,
 } from "./app-server/auth-profile.js";
 import {
@@ -167,7 +168,17 @@ export async function prepareCodexControlSessionAuth(
     if (!model) {
       throw new Error("This session has no model. Choose a model before using Codex commands.");
     }
-    const authProfileId = entry?.authProfileOverride ?? options.authProfileId;
+    const pinned =
+      entry?.authProfileOverrideSource !== "auto" ? entry?.authProfileOverride : undefined;
+    const attachedProfileId = pinned ?? options.authProfileId ?? entry?.authProfileOverride;
+    const { authProfileId, keepAuthProfile } = pinned
+      ? { authProfileId: attachedProfileId, keepAuthProfile: false }
+      : await resolveCodexControlAuthProfile({
+          authProfileId: attachedProfileId,
+          agentDir,
+          config,
+          modelId: model.provider === "openai" ? model.model : undefined,
+        });
     const store = await resolveCodexAppServerAuthProfileStore({ agentDir, config, authProfileId });
     const { plan, attempts } = prepareAgentRuntimeAuth({
       provider: model.provider,
@@ -177,7 +188,7 @@ export async function prepareCodexControlSessionAuth(
       workspaceDir,
       authProfileStore: store,
       sessionAuthProfileId: authProfileId,
-      sessionAuthProfileSource: entry?.authProfileOverrideSource,
+      sessionAuthProfileSource: keepAuthProfile ? "user" : entry?.authProfileOverrideSource,
       harnessId: "codex",
       harnessAuthBootstrap: "harness",
     });

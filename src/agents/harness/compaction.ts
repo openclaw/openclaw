@@ -14,6 +14,7 @@ import { resolveUserPath } from "../../utils.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { isDefaultAgentRuntimeId, normalizeOptionalAgentRuntimeId } from "../agent-runtime-id.js";
 import { resolveAgentDir, resolveSessionAgentIds } from "../agent-scope.js";
+import { refreshAuthProfileQuotaReserves } from "../auth-profiles/quota-reserve-refresh.js";
 import type { CompactEmbeddedAgentSessionParams } from "../embedded-agent-runner/compact.types.js";
 import { resolveModelAsync } from "../embedded-agent-runner/model.js";
 import type { EmbeddedAgentCompactResult } from "../embedded-agent-runner/types.js";
@@ -55,7 +56,7 @@ import {
   resolveCodexAgentHarnessNativeCompaction,
 } from "./registry.js";
 import { selectAgentHarness, selectAgentHarnessForPreparedModelProviders } from "./selection.js";
-import { projectPreparedModelProvider } from "./support.js";
+import { projectPreparedModelProvider, resolveSharedNativeLoginRoute } from "./support.js";
 import type {
   AgentHarnessImplementation,
   AgentHarnessCompactParamsV2,
@@ -240,6 +241,27 @@ async function resolveHarnessCompactApiKey(params: {
         profileId: compactParams.authProfileId ?? reusableRuntimeAuthPlan?.forwardedAuthProfileId,
         allowKeychainPrompt: false,
       });
+  const usesPickedProfile =
+    compactParams.authProfileIdSource === "user" && Boolean(compactParams.authProfileId);
+  if (
+    !reusableRuntimeAuthPlan &&
+    !usesPickedProfile &&
+    !resolveSharedNativeLoginRoute({
+      harness: initialHarness,
+      provider,
+      modelId,
+      config: compactParams.config,
+      agentId: params.agentId,
+    })
+  ) {
+    await refreshAuthProfileQuotaReserves({
+      cfg: compactParams.config,
+      store: runtimeAuthProfileStore,
+      agentDir,
+      providers: [provider],
+      route: { modelId, modelApi: model.api, modelBaseUrl: model.baseUrl },
+    });
+  }
   const prepareRuntimeAuth = (harness: AgentHarnessImplementation) =>
     prepareAgentRuntimeAuth({
       provider,

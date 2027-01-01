@@ -70,6 +70,7 @@ export async function prepareSideForkRuntimeAuth(params: {
     authProfileIdSource: params.authProfileIdSource,
     inheritedAuthDir: params.inheritedAuthDir,
     pluginHarnessOwnsTransport: Boolean(params.harnessId && params.harnessId !== "openclaw"),
+    harnessId: params.harnessId,
   });
   const authParams = {
     provider: model.provider,

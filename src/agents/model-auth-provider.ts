@@ -29,8 +29,13 @@ import {
 } from "./auth-profiles.js";
 import { OAuthRefreshFailureError } from "./auth-profiles/oauth-refresh-failure.js";
 import { isFailedOAuthRefreshFence } from "./auth-profiles/oauth-refresh-marker.js";
-import { isStoredCredentialCompatibleWithAuthProvider } from "./auth-profiles/order.js";
+import {
+  isStoredCredentialCompatibleWithAuthProvider,
+  resolveAuthProfileOrderWithMetadata,
+} from "./auth-profiles/order.js";
 import { resolveAuthStorePathForDisplayAsync } from "./auth-profiles/paths.js";
+import { refreshAuthProfileQuotaReserves } from "./auth-profiles/quota-reserve-refresh.js";
+import { createQuotaReserveError } from "./auth-profiles/quota-reserve.js";
 import { catalogAuthProfileScope } from "./auth-profiles/runtime-scope.js";
 import { recordObservedProviderAuthResolution } from "./model-auth-failure-provenance-context.js";
 import { isNonSecretApiKeyMarker, resolveExplicitProviderNoAuth } from "./model-auth-markers.js";
@@ -545,16 +550,37 @@ async function resolveApiKeyForProviderCoreInner(
     return { ...localMarkerEnv, mode: "api-key" };
   }
   const store = await getScopedStore();
-  const order =
+  const credentialAllowed = (credential: AuthProfileStore["profiles"][string]) =>
+    modeAllowed(
+      authConfig.profileTypeToAuthMode(credential.type),
+      credential.type === "oauth" ? credential.authFlow : undefined,
+    );
+  if (params.allowAuthProfileFallback !== false) {
+    await refreshAuthProfileQuotaReserves({
+      cfg,
+      store,
+      agentDir,
+      providers: [provider],
+      route: {
+        signal: params.signal,
+        modelId: params.modelId,
+        allowsCredential: credentialAllowed,
+        excludedProfileIds: getDeprecatedProfileIds(),
+      },
+    });
+    params.signal?.throwIfAborted();
+  }
+  const { profileIds: order, quotaReserveProfileIds = [] } =
     params.allowAuthProfileFallback === false
-      ? []
-      : resolveAuthProfileOrder({
+      ? { profileIds: [] }
+      : resolveAuthProfileOrderWithMetadata({
           cfg,
           store,
           provider,
           preferredProfile,
           forModel: params.modelId,
           includePendingOAuthRefresh: true,
+          enforceQuotaReserve: true,
         });
   let deferredAuthProfileResult: ResolvedProviderAuth | null = null;
   let refreshFailure: OAuthRefreshFailureError | undefined;
@@ -628,6 +654,19 @@ async function resolveApiKeyForProviderCoreInner(
 
   if (refreshFailure) {
     throw refreshFailure;
+  }
+  const withheldProfileIds = quotaReserveProfileIds.filter((candidate) => {
+    const credential = store.profiles[candidate];
+    return credential && credentialAllowed(credential);
+  });
+  if (withheldProfileIds.length > 0) {
+    throw createQuotaReserveError({
+      cfg,
+      store,
+      provider,
+      modelId: params.modelId,
+      profileIds: withheldProfileIds,
+    });
   }
 
   const envAuth = await resolveEnvAuth();

@@ -54,7 +54,13 @@ const execApprovalsRuntimeMocks = vi.hoisted(() => ({
 }));
 
 const agentRuntimeMocks = vi.hoisted(() => ({
-  ensureAuthProfileStoreAsync: vi.fn(async () => ({ version: 1, profiles: {} })),
+  ensureAuthProfileStoreAsync: vi.fn(
+    async (): Promise<{
+      version: number;
+      profiles: Record<string, unknown>;
+      order?: Record<string, string[]>;
+    }> => ({ version: 1, profiles: {} }),
+  ),
   loadAuthProfileStoreForSecretsRuntime: vi.fn(),
   resolveApiKeyForProfile: vi.fn(),
   resolveDefaultAgentDir: vi.fn(() => "/agent"),
@@ -1571,6 +1577,142 @@ it("re-reads source-owned permission roots while resuming an unloaded bound thre
     serviceTier: "priority",
   });
   expect(savedBinding).not.toHaveProperty("modelProvider");
+});
+
+it.each([
+  { source: "auto" as const, serves: "openai:next" },
+  { source: "auto" as const, serves: "incognito" },
+  { source: "auto" as const, serves: "resident" },
+  { source: "user" as const, serves: "openai:reserved" },
+])("serves a bound turn from $serves after an $source selection", async ({ source, serves }) => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(null, { status: 503 })),
+  );
+  const reserved = "openai:reserved";
+  const session = sourceSession("reserve-source");
+  const storePath = path.join(tempDir, "reserve.sqlite");
+  await seedSession(session, storePath, {
+    authProfileOverride: reserved,
+    authProfileOverrideSource: source,
+  });
+  agentRuntimeMocks.ensureAuthProfileStoreAsync.mockResolvedValue({
+    version: 1,
+    profiles: {
+      [reserved]: {
+        type: "oauth",
+        provider: "openai",
+        access: "synthetic-reserved",
+        refresh: "synthetic",
+        expires: Date.now() + 3600000,
+      },
+      "openai:next": { type: "token", provider: "openai", token: "synthetic-next" },
+    },
+    order: { openai: [reserved, "openai:next"] },
+  });
+  const sessionFile = await boundSession("reserve.jsonl", {
+    ...(serves === "incognito" ? { conversationIncognito: true as const } : {}),
+    threadId: "thread-1",
+    authProfileId: reserved,
+  });
+  const { client, notify } = conversationClient(
+    {
+      "thread/read": { thread: threadResult(tempDir, "thread-1").thread },
+      "thread/resume": () => threadResult(tempDir, "thread-1"),
+      "turn/start": () => {
+        setImmediate(() => notify(turnCompleted("thread-1", "turn-1", "Served")));
+        return { turn: { id: "turn-1" } };
+      },
+    },
+    "client-for-selected-account",
+  );
+  acquireClient.mockResolvedValue(client);
+  const previousAccount = conversationClient(
+    {
+      "thread/unsubscribe": {},
+      "thread/loaded/list": { data: serves === "resident" ? ["thread-1"] : [] },
+    },
+    "client-for-previous-account",
+  );
+  if (serves === "resident" || serves === "openai:next") {
+    retainClient.mockReturnValue({ client: previousAccount.client, release: vi.fn() });
+  }
+
+  const result = await claimData(
+    conversationData(legacyCodexConversationBindingId(sessionFile), {
+      source: {
+        agentId: session.agentId,
+        sessionId: session.sessionId,
+        threadId: session.threadId,
+      },
+    }),
+    {
+      config: {
+        session: { store: storePath },
+        auth: {
+          profiles: {
+            [reserved]: { provider: "openai", mode: "oauth", quotaReservePercent: 20 },
+          },
+        },
+      },
+    },
+  );
+
+  if (serves === "incognito") {
+    await expectReplyContaining(result, "start a new chat");
+    expect(acquireClient).not.toHaveBeenCalled();
+    await expect(readBinding(sessionFile)).resolves.toMatchObject({ authProfileId: reserved });
+    return;
+  }
+  if (serves === "resident") {
+    await expectReplyContaining(result, "still has this thread loaded");
+    expect(acquireClient).not.toHaveBeenCalled();
+    await expect(readBinding(sessionFile)).resolves.toMatchObject({
+      threadId: "thread-1",
+      authProfileId: reserved,
+    });
+    return;
+  }
+  await expectReply(result, "Served");
+  expect(acquireClient).toHaveBeenLastCalledWith(
+    expect.objectContaining({ authProfileId: serves }),
+  );
+  await expect(readBinding(sessionFile)).resolves.toMatchObject({ authProfileId: serves });
+});
+
+it("does not name the account when a bound turn stops at the quota reserve", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(null, { status: 503 })),
+  );
+  const reserved = "openai:private@example.test";
+  agentRuntimeMocks.ensureAuthProfileStoreAsync.mockResolvedValue({
+    version: 1,
+    profiles: {
+      [reserved]: {
+        type: "oauth",
+        provider: "openai",
+        access: "synthetic-reserved",
+        refresh: "synthetic",
+        expires: Date.now() + 3600000,
+      },
+    },
+  });
+  const sessionFile = await boundSession("reserve-held.jsonl", {
+    threadId: "thread-1",
+    authProfileId: reserved,
+  });
+  const result = await claimData(conversationData(legacyCodexConversationBindingId(sessionFile)), {
+    config: {
+      auth: {
+        profiles: {
+          [reserved]: { provider: "openai", mode: "oauth", quotaReservePercent: 20 },
+        },
+      },
+    },
+  });
+  await expectReplyContaining(result, "OpenClaw is keeping your quota reserve");
+  expect(JSON.stringify(result)).not.toContain("private@example.test");
 });
 
 it.each([

@@ -1,6 +1,7 @@
 import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { PluginHookInboundClaimEvent } from "openclaw/plugin-sdk/plugin-entry";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
+import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import {
   CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
   closeCodexStartupClientBestEffort,
@@ -22,7 +23,11 @@ import {
   isCodexAppServerOverloadError,
   type CodexAppServerClient,
 } from "./app-server/client.js";
-import { codexSandboxPolicyForTurn } from "./app-server/config.js";
+import {
+  codexSandboxPolicyForTurn,
+  readCodexPluginConfig,
+  resolveCodexAppServerHomeScope,
+} from "./app-server/config.js";
 import {
   assertCodexThreadAcceptsDirectInput,
   assertCodexThreadStartResponse,
@@ -50,6 +55,7 @@ import {
 import {
   isSameCodexAppServerThreadOwner,
   releaseCodexAppServerBindingSubscription,
+  releaseCodexAppServerThreadForAccountHandoff,
   retainCodexAppServerBindingSubscription,
   withExclusiveCodexAppServerThread,
 } from "./app-server/thread-ownership.js";
@@ -64,6 +70,7 @@ import {
   CODEX_CONVERSATION_THREAD_DEVELOPER_INSTRUCTIONS,
   prepareCodexConversationBinding,
   resolveConversationAppServerRuntime,
+  resolveConversationAuthProfileId,
   type CodexConversationConfig,
 } from "./conversation-binding-preparation.js";
 import {
@@ -125,8 +132,32 @@ async function runBoundTurn(params: {
       assertCodexBindingMayBeReplaced(binding, "running a conversation-bound Codex thread");
       let threadId = binding.threadId;
       const requestedWorkspaceDir = binding.cwd || params.data.workspaceDir;
+      const usesNativeHome =
+        resolveCodexAppServerHomeScope({
+          appServer: readCodexPluginConfig(params.pluginConfig).appServer,
+        }) === "user";
+      const authProfileId = usesNativeHome
+        ? binding.authProfileId
+        : await resolveConversationAuthProfileId({
+            modelId: binding.model,
+            authProfileId: binding.authProfileId,
+            source: params.data.source,
+            ...agentLookup,
+          });
+      if (
+        (binding.conversationIncognito ||
+          params.incognito ||
+          (params.data.source?.sessionKey &&
+            isIncognitoSessionKey(params.data.source.sessionKey))) &&
+        binding.authProfileId &&
+        authProfileId !== binding.authProfileId
+      ) {
+        throw new Error(
+          "This incognito thread cannot switch accounts. Wait for quota to recover or start a new chat on another account.",
+        );
+      }
       const reviewerModelProvider = await resolveModelBackedReviewerPolicyProvider({
-        authProfileId: binding.authProfileId,
+        authProfileId,
         modelProvider: binding.modelProvider,
         ...agentLookup,
       });
@@ -168,7 +199,7 @@ async function runBoundTurn(params: {
         ? await resolveCodexAppServerRequestModelSelection({
             model: binding.model,
             modelProvider: binding.modelProvider,
-            authProfileId: binding.authProfileId,
+            authProfileId,
             ...agentLookup,
           })
         : undefined;
@@ -185,9 +216,22 @@ async function runBoundTurn(params: {
         assertCurrentAsync: assertCurrent,
         startOptions: runtime.start,
         timeoutMs: runtime.requestTimeoutMs,
-        authProfileId: binding.authProfileId,
+        authProfileId,
         ...agentLookup,
       } satisfies CodexAppServerClientOptions;
+      if (
+        !networkProxyBindingChanged &&
+        binding.authProfileId &&
+        authProfileId !== binding.authProfileId
+      ) {
+        await releaseCodexAppServerThreadForAccountHandoff(binding, {
+          timeoutMs: runtime.requestTimeoutMs,
+          withCurrent: async (write) => {
+            await assertCurrent();
+            write();
+          },
+        });
+      }
       const client = await getLeasedSharedCodexAppServerClient(clientOptions);
       const clientLease: CodexAppServerClientLease = { client };
       let activeTurnId: string | undefined;
@@ -327,11 +371,12 @@ async function runBoundTurn(params: {
           const patch = {
             ...(incognito ? { conversationIncognito: true } : {}),
             clientId: client.getInstanceId(),
+            ...(authProfileId !== binding.authProfileId ? { authProfileId } : {}),
             cwd: response.thread.cwd ?? (networkProxyBindingChanged ? workspaceDir : binding.cwd),
             model: response.model ?? modelSelection?.model ?? binding.model,
             reasoningEffort: response.reasoningEffort,
             modelProvider: await normalizeCodexAppServerBindingModelProvider({
-              authProfileId: binding.authProfileId,
+              authProfileId,
               modelProvider:
                 response.modelProvider ?? modelSelection?.modelProvider ?? binding.modelProvider,
               ...agentLookup,
@@ -345,7 +390,7 @@ async function runBoundTurn(params: {
                   binding: {
                     threadId,
                     ...patch,
-                    authProfileId: binding.authProfileId,
+                    authProfileId,
                     serviceTier: serviceTier ?? undefined,
                     networkProxyProfileName: runtime.networkProxy?.profileName,
                     networkProxyConfigFingerprint: runtime.networkProxy?.configFingerprint,

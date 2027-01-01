@@ -3,6 +3,7 @@ import { resetFileLockStateForTest } from "../../plugin-sdk/file-lock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import "./oauth-external-auth-passthrough.test-support.js";
 import { createOAuthRefreshCredential as createCredential } from "./credential-fixtures.test-support.js";
+import { recordQuotaReserveReading } from "./quota-reserve.js";
 import { clearRuntimeAuthProfileStoreSnapshots } from "./runtime-snapshots.js";
 import {
   ensureAuthProfileStoreWithoutExternalProfiles as loadStore,
@@ -94,4 +95,54 @@ it.each([false, true])("validates fallback credentials (reject=%s)", (reject) =>
     expect(refreshCredential).toHaveBeenCalledOnce();
     expect(loadStore(mainAgentDir).profiles[fallbackId]).toEqual(fallback);
   }),
+);
+
+it.each([
+  { label: "withheld", remainingPercent: 10, recovers: false },
+  { label: "available", remainingPercent: 90, recovers: true },
+])(
+  "recovers a failed legacy sign-in only through an $label account",
+  ({ label, remainingPercent, recovers }) =>
+    withOpenClawTestState({ layout: "state-only", agentEnv: "main" }, async (state) => {
+      const agentDir = state.agentDir();
+      const legacyId = "openai:default";
+      const reservedId = `openai:${label}`;
+      const reserved = accountCredential(label, Date.now() + 600_000);
+      const profiles = {
+        [legacyId]: accountCredential("expired", Date.now() - 60_000),
+        [reservedId]: reserved,
+      };
+      saveAuthProfileStore({ version: 1, profiles }, agentDir, {
+        filterExternalAuthProfiles: false,
+      });
+      recordQuotaReserveReading({
+        profileId: reservedId,
+        credential: reserved,
+        reading: { remainingPercent },
+        now: Date.now(),
+      });
+      refreshCredential.mockRejectedValueOnce(new Error("primary refresh failed"));
+      const { resolveApiKeyForProfile } = await import("./oauth.js");
+      const profile = { provider: "openai", mode: "oauth" } as const;
+
+      const resolution = resolveApiKeyForProfile({
+        cfg: {
+          auth: {
+            profiles: {
+              [legacyId]: profile,
+              [reservedId]: { ...profile, quotaReservePercent: 20 },
+            },
+          },
+        },
+        store: loadStore(agentDir),
+        profileId: legacyId,
+        agentDir,
+      });
+
+      if (recovers) {
+        await expect(resolution).resolves.toMatchObject({ profileId: reservedId });
+      } else {
+        await expect(resolution).rejects.toThrow("OAuth token refresh failed for openai");
+      }
+    }),
 );

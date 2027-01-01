@@ -34,6 +34,7 @@ import { withPersonalAuthProfileStore, type PersonalAuthProfileStore } from "./p
 import { assertNoOAuthSecretRefPolicyViolations } from "./policy.js";
 import { clearLastGoodProfileWithLock } from "./profiles.js";
 import { resolvePublishedProfileCredential } from "./published-credential.js";
+import { readQuotaReserveState } from "./quota-reserve.js";
 import { suggestOAuthProfileIdForLegacyDefault } from "./repair.js";
 import {
   getRuntimeAuthProfileStoreSnapshotCore,
@@ -453,7 +454,14 @@ async function resolveApiKeyForProfileOwned(
             provider: cred.provider,
             legacyProfileId: profileId,
           });
-    if (fallbackProfileId && fallbackProfileId !== profileId) {
+    const fallbackReserve = fallbackProfileId
+      ? readQuotaReserveState({ cfg, store: refreshedStore, profileId: fallbackProfileId })
+      : undefined;
+    if (
+      fallbackProfileId &&
+      fallbackProfileId !== profileId &&
+      (!fallbackReserve || fallbackReserve.status === "available")
+    ) {
       try {
         const fallbackResolved = await tryResolveOAuthProfile({
           cfg,

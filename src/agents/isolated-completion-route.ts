@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir, resolveDefaultAgentId } from "./agent-scope.js";
+import { refreshAuthProfileQuotaReserves } from "./auth-profiles/quota-reserve-refresh.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { resolveCliRuntimeCanonicalProvider } from "./cli-backends.js";
 import { resolveEmbeddedCliBackendDispatchEligibilityAsync } from "./embedded-agent-runner/cli-backend-dispatch-eligibility.js";
@@ -220,6 +221,15 @@ export async function resolveIsolatedCompletionRuntime(params: {
           provider,
           id: params.model,
         });
+        if (!params.authProfileId) {
+          await refreshAuthProfileQuotaReserves({
+            cfg: config,
+            store: prepared.preparedAuthStore,
+            agentDir: params.agentDir,
+            providers: [provider],
+            route: { modelId: params.model },
+          });
+        }
         const { attempts } = prepareAgentRuntimeAuth({
           provider,
           modelId: params.model,

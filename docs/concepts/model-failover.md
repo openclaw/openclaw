@@ -149,7 +149,7 @@ To use a Codex subscription first and an OpenAI API key as backup, list both in 
 }
 ```
 
-When the subscription hits a usage limit, OpenClaw tries the next profile, stays in the Codex harness, and returns to the subscription after its reset. Purchased credits on the same ChatGPT account cover exhausted included usage.
+When the subscription hits a usage limit, OpenClaw tries the next profile, stays in the Codex harness, and returns to the subscription after its reset. Purchased credits on the same ChatGPT account cover exhausted included usage. To switch before the limit, [set a quota reserve](/plugins/codex-harness/auth#keep-quota-for-yourself).
 
 [Google AI Ultra](/providers/google-ai-ultra-plan) models share a monthly allowance on each account. Configure a fallback model to allow account rotation after tools finish. To allow a switch to API-key billing, list both the plan and the key in `auth.order.google`.
 

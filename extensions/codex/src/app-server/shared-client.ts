@@ -184,6 +184,7 @@ export type CodexAppServerClientOptions = {
   expectedRuntimeArtifact?: AgentHarnessRuntimeArtifactBinding;
   preparedAuth?: codexAuth.CodexAppServerPreparedAuth;
   authRequirement?: codexAuth.CodexAppServerAuthRequirement;
+  enforceQuotaReserve?: boolean;
   agentId?: string;
   agentDir?: string;
   config?: Parameters<typeof resolveCodexAppServerAuthProfileIdForAgent>[0]["config"];
@@ -278,6 +279,8 @@ async function resolveCodexAppServerClientStartContext(
             authProfileId: requestedAuthProfileId,
             agentDir,
             config: options?.config,
+            enforceQuotaReserve:
+              authRequirement !== "api-key" && (options?.enforceQuotaReserve ?? true),
             ...(authProfileStore ? { authProfileStore } : {}),
           });
   const preparedAuthProfileSnapshot =

@@ -33,6 +33,7 @@ import { splitTrailingAuthProfile } from "../model-ref-profile.js";
 import { resolveModelRouteIntent } from "../model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
 import { authProfilesLog } from "./constants.js";
+import { refreshAuthProfileQuotaReserves, usesSharedNativeLogin } from "./quota-reserve-refresh.js";
 import { createSelectedAuthProfileUnavailableError } from "./selection-error.js";
 import { resolveSessionAuthProfilePreference } from "./selection-preference.js";
 import { hasAnyAuthProfileStoreSourceAsync } from "./source-check.js";
@@ -301,7 +302,7 @@ export async function clearSessionAuthProfileOverride(params: {
 }
 
 async function resolveSessionAuthProfileOverride(
-  params: Omit<Parameters<typeof resolveSessionAuthSelection>[0], "configuredProfileId"> & {
+  params: Parameters<typeof resolveSessionAuthSelection>[0] & {
     acceptedProviderIds?: string[];
   },
 ): Promise<SessionAuthProfileOverrideResult> {
@@ -350,15 +351,7 @@ async function resolveSessionAuthProfileOverride(
     profileId: sessionEntry.authProfileOverride,
   });
   const providers = uniqueProviders(provider, params.acceptedProviderIds);
-  const orderResolutions = providers.map((candidateProvider) =>
-    resolveAuthProfileOrderWithMetadata({
-      cfg,
-      store,
-      provider: candidateProvider,
-      forModel: sessionEntry.model,
-    }),
-  );
-  const order = [...new Set(orderResolutions.flatMap((resolution) => resolution.profileIds))];
+  const route = { modelId: params.modelId ?? sessionEntry.model, agentId };
   const overrideTarget = {
     agentId,
     sessionEntry,
@@ -426,6 +419,30 @@ async function resolveSessionAuthProfileOverride(
     }
   }
 
+  const usesPickedProfile = (source === "user" || source === "user-link") && Boolean(current);
+  const usesConfiguredProfile =
+    resolveSessionAuthProfilePreference({
+      cfg: params.cfg,
+      agentId,
+      provider,
+      modelId: params.modelId,
+      configuredProfileId: params.configuredProfileId,
+    }) !== undefined;
+  if (!usesPickedProfile && !usesConfiguredProfile) {
+    await refreshAuthProfileQuotaReserves({ cfg, store, agentDir, providers, route });
+  }
+  const orderResolutions = providers.map((candidateProvider) =>
+    resolveAuthProfileOrderWithMetadata({
+      cfg,
+      store,
+      provider: candidateProvider,
+      forModel: route.modelId,
+      enforceQuotaReserve:
+        !usesConfiguredProfile &&
+        !usesSharedNativeLogin({ cfg, provider: candidateProvider, ...route }),
+    }),
+  );
+  const order = [...new Set(orderResolutions.flatMap((resolution) => resolution.profileIds))];
   if (current && order.length > 0 && !order.includes(current)) {
     await clearSessionAuthProfileOverride(overrideTarget);
     current = undefined;

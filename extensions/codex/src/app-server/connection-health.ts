@@ -62,6 +62,7 @@ export function createCodexAppServerConnectionHealthService(
           pluginConfig,
           config: options.getRuntimeConfig() ?? ctx.config,
           timeoutMs: runtime.requestTimeoutMs,
+          enforceQuotaReserve: false,
           abandonSignal: signal,
         });
         if (signal.aborted) {

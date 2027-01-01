@@ -36,6 +36,8 @@ export const {
   resolveCodexAppServerAuthProfileId,
   resolveCodexAppServerAuthProfileIdForAgent,
   resolveCodexAppServerAuthProfileStore,
+  resolveCodexBoundAuthProfileId,
+  resolveCodexControlAuthProfile,
   withCodexAppServerAuthProfileIdAtEffect,
 } = createCodexAuthProfileSelection({
   ensureAuthProfileStoreAsync,

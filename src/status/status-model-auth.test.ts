@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { refreshAuthProfileQuotaReserves } from "../agents/auth-profiles/quota-reserve-refresh.js";
 import type { AuthProfileStore, OAuthCredential } from "../agents/auth-profiles/types.js";
 import { dualRoutes } from "../agents/model-auth-availability.test-support.js";
 import * as modelCatalogDecisions from "../agents/model-catalog-decisions.js";
@@ -81,6 +82,7 @@ function statusAuth(options: {
   nativeDiscovery?: { accountType: string; authMode?: string };
   profiles?: AuthProfileStore["profiles"];
   model?: { provider: string; id: string };
+  isGroup?: boolean;
 }) {
   const config = options.config ?? cfg;
   const entry = {
@@ -115,6 +117,7 @@ function statusAuth(options: {
   };
   bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: options.profiles ?? {} } });
   return createStatusModelResolver({
+    isGroup: options.isGroup,
     cfg: config,
     agentId: options.agentId ?? "main",
     agentDir: owner.agentDir,
@@ -288,3 +291,51 @@ it.each([
     expect(await statusAuth({ mode, ...options })).toEqual({ authLabel: "unknown" });
   },
 );
+
+it("shows an account skipped for its quota reserve", async () => {
+  const reserved = "openai:reserved";
+  const profiles: AuthProfileStore["profiles"] = {
+    [reserved]: oauthProfile(),
+    "openai:next": oauthProfile(),
+  };
+  const config: OpenClawConfig = {
+    ...cfg,
+    auth: {
+      order: { openai: [reserved, "openai:next"] },
+      profiles: {
+        [reserved]: {
+          provider: "openai",
+          mode: "oauth",
+          displayName: "Work",
+          quotaReservePercent: 20,
+        },
+      },
+    },
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(null, { status: 503 })),
+  );
+  await refreshAuthProfileQuotaReserves({
+    cfg: config,
+    store: { version: 1, profiles },
+    providers: ["openai"],
+  });
+  const automatic = await statusAuth({ config, profiles });
+  expect(automatic.authLabel).toMatch(
+    /^oauth \(openai:next\) · skipped .*Work.* \(20% quota reserve, usage unknown\)$/u,
+  );
+  const group = await statusAuth({ config, profiles, isGroup: true });
+  expect(group.authLabel).toBe(
+    "oauth (openai:next) · skipped account (20% quota reserve, usage unknown)",
+  );
+  const chosen = await statusAuth({ config, profiles, sessionEntry: pinnedProfile(reserved) });
+  expect(chosen.authLabel).toMatch(/^oauth \(.*Work.*\)$/u);
+  const onlyHeld = await statusAuth({
+    config: { ...config, auth: { ...config.auth, order: { openai: [reserved] } } },
+    profiles: { [reserved]: profiles[reserved] },
+    isGroup: true,
+  });
+  expect(onlyHeld.authLabel).toBe("oauth · skipped account (20% quota reserve, usage unknown)");
+  vi.unstubAllGlobals();
+});

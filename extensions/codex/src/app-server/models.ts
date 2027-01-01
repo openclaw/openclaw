@@ -265,6 +265,7 @@ async function withCodexAppServerModelRequest<T>(
     timeoutMs,
     authProfileId: options.authProfileId,
     authRequirement: options.authRequirement,
+    enforceQuotaReserve: false,
     agentDir: options.agentDir,
     config: options.config,
   });

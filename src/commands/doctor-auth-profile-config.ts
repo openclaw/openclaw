@@ -143,6 +143,10 @@ export function protectActiveAuthProfileConfig(params: {
         repaired[key] = value;
       }
     }
+    const quotaReservePercent = after.quotaReservePercent ?? before.quotaReservePercent;
+    if (typeof quotaReservePercent === "number") {
+      repaired.quotaReservePercent = quotaReservePercent;
+    }
     const profiles = ensureConfigAuthProfiles(config);
     profiles[profileId] = repaired;
     repairs.push(
@@ -169,6 +173,9 @@ export function stripImportedConfigAuthProfileCredentials(
       mode: credential.type,
       ...(current.email ? { email: current.email } : {}),
       ...(current.displayName ? { displayName: current.displayName } : {}),
+      ...(current.quotaReservePercent !== undefined
+        ? { quotaReservePercent: current.quotaReservePercent }
+        : {}),
     };
     profiles[profileId] = metadata;
     changed = true;

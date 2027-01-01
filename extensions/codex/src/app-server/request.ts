@@ -391,6 +391,7 @@ export async function withCodexAppServerJsonClient<T>(
           authBindingFingerprint: params.authBindingFingerprint,
           preparedAuth: params.preparedAuth,
           authRequirement: params.authRequirement,
+          enforceQuotaReserve: false,
           agentDir: params.agentDir,
           config: params.config,
           abandonSignal: timeoutController.signal,
