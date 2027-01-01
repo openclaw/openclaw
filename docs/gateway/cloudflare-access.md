@@ -258,10 +258,11 @@ the WebSocket upgrade. Configure `gateway.remote.edgeAuth` as described in
 
 **Nodes.** Follow the choice made in step 4.
 
-**iOS app.** Scan or paste a mobile setup code in the app's Gateway settings.
-When Access challenges the connection, tap **Connect**, complete the website
-sign-in in the app's browser, tap **Done**, then choose **Continue** to authorize
-the native connection. Signing in with Safari alone does not authorize the app.
+**iOS app.** In Gateway settings, scan the QR code to start connecting
+automatically, or paste the setup code and tap **Connect**. If prompted to sign
+in to your website, tap **Continue**. Sign in through the app's browser, tap
+**Done**, then tap **Continue** again to authorize the native connection.
+Signing in with Safari alone does not authorize the app.
 Normal Gateway pairing and permissions still apply after Access succeeds.
 See [iOS Cloudflare Access sign-in](/platforms/ios#cloudflare-access-sign-in) for
 reconnection, expiry, and sign-out behavior. Existing service headers or WARP
