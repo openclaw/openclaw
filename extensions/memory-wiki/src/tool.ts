@@ -323,7 +323,11 @@ export function createWikiGetTool(
       if (!result) {
         return textResult(`Wiki page not found: ${lookup}`, { found: false });
       }
-      return textResult(result.content, { found: true, ...result });
+      const content =
+        result.corpus === "wiki" && result.truncated === true
+          ? `${result.content}\n\n[More content available. Use fromLine=${result.fromLine + result.lineCount} to continue.]`
+          : result.content;
+      return textResult(content, { found: true, ...result });
     },
   };
 }

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { lintMemoryWikiVault } from "./lint.js";
 import { parseWikiMarkdown } from "./markdown.js";
 import { createMemoryWikiTestHarness } from "./test-helpers.js";
-import { createWikiApplyTool, createWikiLintTool } from "./tool.js";
+import { createWikiApplyTool, createWikiGetTool, createWikiLintTool } from "./tool.js";
 
 describe("memory-wiki tools", () => {
   const harness = createMemoryWikiTestHarness();
@@ -17,6 +17,38 @@ describe("memory-wiki tools", () => {
       await expect(tool.execute("malformed", input)).rejects.toThrow(
         'wiki mutation op must be one of "create_synthesis", "update_metadata"',
       );
+    }
+  });
+
+  it.each([
+    { lines: 201, blank: false, fromLine: undefined, lineCount: undefined, next: 201 },
+    { lines: 201, blank: true, fromLine: undefined, lineCount: 1, next: 2 },
+    { lines: 199, blank: false, fromLine: undefined, lineCount: undefined, next: undefined },
+    { lines: 200, blank: false, fromLine: undefined, lineCount: undefined, next: undefined },
+    { lines: 201, blank: false, fromLine: 201, lineCount: undefined, next: undefined },
+  ])("discloses local wiki continuation in model text (%j)", async (input) => {
+    const vault = await harness.createVault({
+      initialize: true,
+      config: { search: { backend: "local", corpus: "wiki" } },
+    });
+    const lines = Array.from({ length: input.lines }, (_, index) => `row ${index + 1}`);
+    if (input.blank) {
+      lines[0] = "";
+    }
+    await vault.write("reports/page.md", lines.join("\n"));
+    const result = await createWikiGetTool(vault.config).execute("read", {
+      lookup: "reports/page.md",
+      fromLine: input.fromLine,
+      lineCount: input.lineCount,
+    });
+    const text = result.content
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join("\n");
+    expect(result.details).toMatchObject({ found: true, truncated: input.next !== undefined });
+    if (input.next !== undefined) {
+      expect(text).toContain(`[More content available. Use fromLine=${input.next} to continue.]`);
+    } else {
+      expect(text).toBe(input.fromLine === 201 ? "row 201" : lines.join("\n"));
     }
   });
 
