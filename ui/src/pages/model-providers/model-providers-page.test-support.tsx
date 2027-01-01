@@ -200,9 +200,11 @@ export async function openApiKeyProvider(page: ModelProvidersPageTestElement, pr
   );
   expect(choice).not.toBeNull();
   choice!.click();
-  await page.updateComplete;
-  page.querySelector<HTMLButtonElement>("[data-models-login-api-key]")?.click();
-  await page.updateComplete;
+  const input = "[data-models-key-dialog] input";
+  const method = "[data-models-login-api-key]";
+  await waitForSolid(() => expect(page.querySelector(`${input}, ${method}`)).not.toBeNull());
+  page.querySelector<HTMLButtonElement>(method)?.click();
+  await waitForSolid(() => expect(page.querySelector(input)).not.toBeNull());
 }
 
 export function createHarness(initialScopeId: string) {
