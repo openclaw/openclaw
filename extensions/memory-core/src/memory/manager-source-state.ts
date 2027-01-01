@@ -106,11 +106,15 @@ export function createUnreadableMemoryRowRetention(params: {
   workspaceDir: string;
   settings: MemoryScopeSettings;
   unreadableDirectories: UnreadableMemoryDirectories;
+  unreadableFiles?: ReadonlyMap<string, string>;
   listedPaths: ReadonlySet<string>;
 }): (rowPath: string) => string | undefined {
   return (rowPath) => {
-    if (!params.unreadableDirectories.size || params.listedPaths.has(rowPath)) {
+    if (params.listedPaths.has(rowPath)) {
       return undefined;
+    }
+    if (params.unreadableFiles?.has(rowPath)) {
+      return rowPath;
     }
     const directory = findContainingDirectory(rowPath, params.unreadableDirectories);
     return directory !== undefined &&
@@ -122,6 +126,10 @@ export function createUnreadableMemoryRowRetention(params: {
 
 export function describeUnreadableMemoryDirectory(directory: string, code?: string): string {
   return `memory folder "${directory || "."}" cannot be read${code ? ` (${code})` : ""}; its notes stay as last indexed until it is readable again`;
+}
+
+export function describeUnreadableMemoryFile(file: string, code: string): string {
+  return `memory file "${file}" cannot be read (${code}); any previously indexed content is kept. Make the file readable or exclude it from memory paths, then index again.`;
 }
 
 type MemorySourceInspection = {
@@ -140,6 +148,7 @@ export async function resolveMemorySourceFileEntries(params: {
   signal?: AbortSignal;
   onSkippedSymlinkRoot?: (root: string) => void;
   onUnreadableDirectory?: (relativePath: string, code?: string) => void;
+  onUnreadableFile?: (relativePath: string, code: string) => void;
   files?: Pick<MemoryWorkspaceFiles, "listFiles" | "inspectFile">;
 }): Promise<MemoryFileEntry[]> {
   params.signal?.throwIfAborted();
@@ -155,11 +164,33 @@ export async function resolveMemorySourceFileEntries(params: {
   const entries = await runWithConcurrency(
     files.map((file) => async () => {
       params.signal?.throwIfAborted();
-      return await (params.files?.inspectFile ?? buildFileEntry)(
-        file,
-        params.workspaceDir,
-        params.settings.multimodal,
-      );
+      try {
+        return await (params.files?.inspectFile ?? buildFileEntry)(
+          file,
+          params.workspaceDir,
+          params.settings.multimodal,
+        );
+      } catch (error) {
+        if (
+          !params.onUnreadableFile ||
+          !error ||
+          typeof error !== "object" ||
+          !("code" in error) ||
+          (error.code !== "EACCES" && error.code !== "EPERM")
+        ) {
+          throw error;
+        }
+        const memoryPath = params.files
+          ? "memoryPath" in error && typeof error.memoryPath === "string"
+            ? error.memoryPath
+            : undefined
+          : path.relative(params.workspaceDir, file).replace(/\\/g, "/");
+        if (memoryPath === undefined) {
+          throw error;
+        }
+        params.onUnreadableFile(memoryPath, error.code);
+        return null;
+      }
     }),
     params.concurrency,
   );
@@ -179,10 +210,12 @@ export async function inspectMemorySourceState(params: {
 }): Promise<MemorySourceInspection> {
   const skippedRoots = new Set<string>();
   const unreadableDirectories = new Map<string, string | undefined>();
+  const unreadableFiles = new Map<string, string>();
   const entries = await resolveMemorySourceFileEntries({
     ...params,
     onSkippedSymlinkRoot: (root) => skippedRoots.add(root),
     onUnreadableDirectory: (directory, code) => unreadableDirectories.set(directory, code),
+    onUnreadableFile: (file, code) => unreadableFiles.set(file, code),
   });
   params.signal?.throwIfAborted();
   const indexedRows = await params.readIndexedRows();
@@ -191,6 +224,7 @@ export async function inspectMemorySourceState(params: {
     workspaceDir: params.workspaceDir,
     settings: params.settings,
     unreadableDirectories,
+    unreadableFiles,
     listedPaths: new Set(entries.map((entry) => entry.path)),
   });
   const indexedByPath = new Map(
@@ -213,6 +247,7 @@ export async function inspectMemorySourceState(params: {
       ...Array.from(unreadableDirectories, ([directory, code]) =>
         describeUnreadableMemoryDirectory(directory, code),
       ),
+      ...Array.from(unreadableFiles, ([file, code]) => describeUnreadableMemoryFile(file, code)),
     ],
   };
 }
