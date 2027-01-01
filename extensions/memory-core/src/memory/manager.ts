@@ -375,7 +375,9 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
               await manager.adoptPublishedFallbackProviderIfMatched();
             });
           }
+          manager.reportedUnreadableFiles = this.reportedUnreadableFiles;
           await manager.syncBackground(syncParams);
+          this.reportedUnreadableFiles = manager.reportedUnreadableFiles;
         },
         abortManager: (manager) => manager.beginClosing(),
         takeDirtyGeneration: () => this.takeSearchMaintenanceRequest(),
