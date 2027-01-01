@@ -106,6 +106,7 @@ export async function runAgentResetPhase(params: {
       return await performGatewaySessionReset({
         operatorAuthority: captured?.authority,
         key: requestedSessionKey,
+        requestId: params.runId,
         ...(params.agentId ? { agentId: params.agentId } : {}),
         reason: resetReason,
         commandSource: "gateway:agent",
@@ -166,14 +167,14 @@ export async function runAgentResetPhase(params: {
     };
   }
 
+  const deliver = params.request.deliver === true && !("repeated" in resetResult);
   try {
-    const deliverySession =
-      params.request.deliver === true
-        ? await loadBareSessionResetDeliverySession({
-            sessionKey: resetResult.key,
-            ...(params.agentId ? { agentId: params.agentId } : {}),
-          })
-        : undefined;
+    const deliverySession = deliver
+      ? await loadBareSessionResetDeliverySession({
+          sessionKey: resetResult.key,
+          ...(params.agentId ? { agentId: params.agentId } : {}),
+        })
+      : undefined;
     const resetAckResult = await resolveBareSessionResetResult({
       cfg: deliverySession?.cfg ?? params.cfg,
       context: params.context,
@@ -182,7 +183,11 @@ export async function runAgentResetPhase(params: {
       sessionKey: resetResult.key,
       agentId: deliverySession?.agentId ?? params.agentId,
       sessionEntry: deliverySession?.entry,
-      request: params.sessionKeyFromTo ? { ...params.request, to: undefined } : params.request,
+      request: {
+        ...params.request,
+        deliver,
+        ...(params.sessionKeyFromTo ? { to: undefined } : {}),
+      },
       runId: params.runId,
       assertCurrent: () => {
         params.assertAdmissionCurrent?.();
