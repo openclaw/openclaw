@@ -104,12 +104,16 @@ function askingBrowser(deviceId: string) {
   return subscription;
 }
 
-function askQuestion(delivery: ReturnType<typeof createNotificationDelivery>, ordinary = true) {
+function askQuestion(
+  delivery: ReturnType<typeof createNotificationDelivery>,
+  ordinary = true,
+  id = "backup-count",
+) {
   const now = Date.now();
   delivery.handleEvent(
     "question.requested",
     {
-      id: "backup-count",
+      id,
       agentId: "research",
       sessionKey: "agent:research:main",
       questions: [{ question: "How many backups should I keep?" }],
@@ -216,18 +220,26 @@ it("distinguishes Gateway state identities when VAPID keys are shared", async ()
   vi.stubEnv("OPENCLAW_VAPID_PRIVATE_KEY", "shared-test-private-key");
   onTestFinished(() => vi.unstubAllEnvs());
   const gatewayIds: unknown[] = [];
+  const questionId = ` ${"q".repeat(81)} `;
   for (let index = 0; index < 2; index++) {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const identity = await loadOrCreateProcessDeviceIdentityAsync();
       mocks.send.mockClear();
       mocks.publicationFinished.mockClear();
       setBrowsers(askingBrowser("laptop"));
-      askQuestion(createNotificationDelivery([createWebPushNotificationDestination(() => ({}))]));
+      askQuestion(
+        createNotificationDelivery([createWebPushNotificationDestination(() => ({}))]),
+        true,
+        questionId,
+      );
       await vi.waitFor(() => expect(mocks.publicationFinished).toHaveBeenCalledOnce());
       expect(mocks.send).toHaveBeenCalledOnce();
       const gatewayId = mocks.send.mock.calls[0]![0].payload.gatewayId;
       expect(gatewayId).toBeTypeOf("string");
       expect(gatewayId).toBe(identity.deviceId);
+      expect(mocks.send.mock.calls[0]![0].payload.url).toBe(
+        `ask/${encodeURIComponent(questionId)}`,
+      );
       gatewayIds.push(gatewayId);
     });
   }

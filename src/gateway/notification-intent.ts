@@ -163,7 +163,10 @@ export function resolveEventNotificationIntent(
   };
   if (event === "question.requested") {
     const id = normalizeWebPushDisplayLabel(value.id) ?? "pending";
-    const questionId = normalizeOptionalString(value.id);
+    const questionId =
+      opts?.ordinaryQuestionNotice && typeof value.id === "string"
+        ? value.id
+        : normalizeOptionalString(value.id);
     const ordinaryBody = opts?.ordinaryQuestionNotice ? "Waiting for your answer." : undefined;
     const questions = (Array.isArray(value.questions) ? value.questions : []).flatMap((question) =>
       isRecord(question) && typeof question.question === "string" ? [question.question] : [],

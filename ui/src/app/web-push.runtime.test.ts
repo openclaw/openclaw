@@ -143,6 +143,7 @@ it("dismisses settled question alerts on reconnect, resolution and late delivery
 it.each([
   { name: "sanitized ID", id: "backup\ncount", tag: "backup\\u{A}count", gatewayId: "gateway-a" },
   { name: "truncated ID", id: "q".repeat(81), tag: "q".repeat(80), gatewayId: "gateway-a" },
+  { name: "padded ID", id: " backup count ", tag: "backup count", gatewayId: "gateway-a" },
   { name: "Gateway switch", id: "foreign", tag: "foreign", gatewayId: "gateway-b" },
 ])("preserves a pending question alert across $name", async ({ id, tag, gatewayId }) => {
   vi.stubGlobal("Notification", { permission: "granted" });
