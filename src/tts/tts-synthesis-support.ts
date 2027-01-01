@@ -394,10 +394,8 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           timeoutMs: resolveSpeechProviderTimeoutMs({ config, provider: candidateProvider }),
         };
         const prepared = await prepareTtsProviderConfiguration({
-          config,
           provider: candidateProvider,
           context,
-          personaProviderConfig: merged.personaProviderConfig,
           allowSavedKey: params.configuredProviderIds.has(candidateProvider.id),
         });
         if (!prepared.configured) {

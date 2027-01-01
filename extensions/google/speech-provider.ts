@@ -25,10 +25,7 @@ import {
   normalizeGoogleTtsModel,
   normalizeGoogleTtsVoiceName,
 } from "./speech-models.js";
-import {
-  DEFAULT_GOOGLE_API_BASE_URL,
-  normalizeGoogleGenerativeAiBaseUrl,
-} from "./src/google-api-base-url.js";
+import { isOfficialGoogleAiStudioBaseUrl } from "./src/google-api-base-url.js";
 import { GOOGLE_PREBUILT_VOICES } from "./voice-catalog.js";
 
 type GoogleTtsDialogueSpeaker = {
@@ -542,16 +539,7 @@ export function buildGoogleSpeechProvider(): SpeechProviderPlugin {
     defaultModel: DEFAULT_GOOGLE_TTS_MODEL,
     models: GOOGLE_TTS_MODELS,
     voices: GOOGLE_PREBUILT_VOICES,
-    resolveConfig: ({ rawConfig, cfg }) => {
-      const config = normalizeGoogleTtsProviderConfig(rawConfig);
-      return {
-        ...config,
-        baseUrl:
-          normalizeGoogleGenerativeAiBaseUrl(
-            config.baseUrl ?? normalizeOptionalString(cfg.models?.providers?.google?.baseUrl),
-          ) ?? DEFAULT_GOOGLE_API_BASE_URL,
-      };
-    },
+    resolveConfig: ({ rawConfig }) => normalizeGoogleTtsProviderConfig(rawConfig),
     parseDirectiveToken,
     resolveTalkConfig: ({ baseTtsConfig, talkProviderConfig }) => {
       const base = normalizeGoogleTtsProviderConfig(baseTtsConfig);
@@ -584,6 +572,24 @@ export function buildGoogleSpeechProvider(): SpeechProviderPlugin {
         : { model: normalizeGoogleTtsModel(params.modelId) }),
     }),
     listVoices: async () => GOOGLE_PREBUILT_VOICES.map((voice) => ({ id: voice, name: voice })),
+    resolveSavedApiKey: async ({ cfg, agentDir, providerConfig }) => {
+      if (
+        !isOfficialGoogleAiStudioBaseUrl(
+          readGoogleTtsProviderConfig(providerConfig).baseUrl ??
+            normalizeOptionalString(cfg?.models?.providers?.google?.baseUrl),
+        )
+      ) {
+        return undefined;
+      }
+      const { resolveProviderAuthProfileApiKey } =
+        await import("openclaw/plugin-sdk/provider-auth");
+      return resolveProviderAuthProfileApiKey({
+        provider: "google",
+        cfg,
+        agentDir,
+        profileTypes: ["api_key"],
+      });
+    },
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     prepareSynthesis: (ctx) => {

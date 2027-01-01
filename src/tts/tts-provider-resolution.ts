@@ -4,7 +4,6 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "../../packages/normalization-core/src/string-coerce.js";
-import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig, ResolvedTtsPersona, TtsProvider } from "../config/types.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
@@ -501,120 +500,44 @@ export async function resolveConfiguredSpeechProviders(
 }
 
 export async function prepareTtsProviderConfiguration(params: {
-  config: ResolvedTtsConfig;
   provider: SpeechProviderPlugin;
   context: SpeechProviderConfiguredContext;
-  personaProviderConfig?: SpeechProviderConfig;
   allowSavedKey: boolean;
 }): Promise<{ configured: boolean; providerConfig: SpeechProviderConfig }> {
   const { provider, context } = params;
-  const probe = (candidateConfig: SpeechProviderConfig) =>
+  const probe = (providerConfig: SpeechProviderConfig) =>
     provider.isConfiguredAsync
-      ? provider.isConfiguredAsync({ ...context, providerConfig: candidateConfig })
-      : provider.isConfigured({ ...context, providerConfig: candidateConfig });
+      ? provider.isConfiguredAsync({ ...context, providerConfig })
+      : provider.isConfigured({ ...context, providerConfig });
   const configured = await probe(context.providerConfig);
   if (
     configured ||
     !params.allowSavedKey ||
+    !provider.resolveSavedApiKey ||
     !context.cfg ||
     normalizeOptionalString(context.providerConfig.apiKey)
   ) {
     return { configured, providerConfig: context.providerConfig };
   }
-  const cfg = context.cfg;
   let agentDir = context.agentDir?.trim();
   if (!agentDir) {
     const { resolveAgentDir, tryResolveAmbientOwnerAgentId } =
       await import("../agents/agent-scope-config.js");
-    const agentId = tryResolveAmbientOwnerAgentId(cfg);
+    const agentId = tryResolveAmbientOwnerAgentId(context.cfg);
     if (!agentId) {
       return { configured: false, providerConfig: context.providerConfig };
     }
-    agentDir = resolveAgentDir(cfg, agentId);
-  }
-  const rawConfig = asNonArrayRecord(params.config.rawConfig);
-  const normalize = (candidateConfig: SpeechProviderConfig) =>
-    provider.resolveConfig?.({
-      cfg,
-      timeoutMs: context.timeoutMs,
-      rawConfig: {
-        ...rawConfig,
-        providers: { ...asNonArrayRecord(rawConfig.providers), [provider.id]: candidateConfig },
-        [provider.id]: candidateConfig,
-      },
-    }) ?? candidateConfig;
-  const providerConfig = normalize(context.providerConfig);
-  if (normalizeOptionalString(providerConfig.apiKey)) {
-    return { configured: false, providerConfig };
-  }
-  const modelProviderId = provider.resolveModelProvider
-    ? provider.resolveModelProvider({
-        ...context,
-        providerConfig,
-        personaProviderConfig: params.personaProviderConfig,
-      })
-    : provider.id;
-  const modelProvider = modelProviderId
-    ? resolveMergedModelProviderConfig(cfg, modelProviderId)
-    : undefined;
-  const destination = (value: unknown) => {
-    const href = URL.parse(normalizeOptionalString(value) ?? "")?.href;
-    return href && !/[?#]/u.test(href) ? href.replace(/\/+$/u, "") : href;
-  };
-  const speechUrl = destination(providerConfig.baseUrl);
-  const modelApiKey = normalizeOptionalString(modelProvider?.apiKey);
-  const modelUrl =
-    modelProvider && (modelProvider.auth === "none" || modelApiKey)
-      ? destination(normalize({ ...providerConfig, baseUrl: modelProvider.baseUrl }).baseUrl)
-      : undefined;
-  if (modelProvider?.auth === "none" && (!speechUrl || !modelUrl || speechUrl === modelUrl)) {
-    return { configured: false, providerConfig };
-  }
-  const { resolveProviderAuthProfileApiKey } =
-    await import("../plugins/provider-auth-availability.js");
-  const { resolveModelProviderAuthConfig } = await import("../agents/model-auth-provider-route.js");
-  const authParams = {
-    provider: provider.id,
-    cfg: resolveModelProviderAuthConfig({
-      provider: provider.id,
-      config: cfg,
-      modelBaseUrl: providerConfig.baseUrl,
-    }),
-    agentDir,
-  };
-  let boundApiKey: string | undefined;
-  if (modelProviderId && speechUrl && speechUrl === modelUrl && modelApiKey) {
-    const bindingParams = { provider: modelProviderId, cfg, agentDir };
-    const { loadAuthProfileStoreForRuntimeAsync } =
-      await import("../agents/auth-profiles/store-runtime.js");
-    const { resolveProviderEntryApiKeyProfileReference } =
-      await import("../agents/model-auth-provider-config.js");
-    const store = await loadAuthProfileStoreForRuntimeAsync(agentDir, {
-      readOnly: true,
-      allowKeychainPrompt: false,
-    });
-    const reference = resolveProviderEntryApiKeyProfileReference({ ...bindingParams, store });
-    if ("profileId" in reference) {
-      if (reference.kind !== "profile" || reference.credential.type !== "api_key") {
-        return { configured: false, providerConfig };
-      }
-      const { resolveProviderEntryApiKeyAuth } = await import("../agents/model-auth-provider.js");
-      boundApiKey = (await resolveProviderEntryApiKeyAuth({ ...bindingParams, store }))?.apiKey;
-      if (!boundApiKey) {
-        return { configured: false, providerConfig };
-      }
-    }
+    agentDir = resolveAgentDir(context.cfg, agentId);
   }
   const apiKey = normalizeOptionalString(
-    boundApiKey ??
-      (await resolveProviderAuthProfileApiKey({ ...authParams, profileTypes: ["api_key"] })),
+    await provider.resolveSavedApiKey({ ...context, agentDir }),
   );
   if (!apiKey) {
-    return { configured: false, providerConfig };
+    return { configured: false, providerConfig: context.providerConfig };
   }
   registerSecretValueForRedaction(apiKey);
-  const recovered = { ...providerConfig, apiKey };
-  return { configured: await probe(recovered), providerConfig: recovered };
+  const providerConfig = { ...context.providerConfig, apiKey };
+  return { configured: await probe(providerConfig), providerConfig };
 }
 
 export function resolvePreparedTtsProvider(params: {
@@ -753,7 +676,6 @@ function resolveSpeechProviderConfiguration(
   });
   return {
     provider: resolvedProvider,
-    personaProviderConfig: merged.personaProviderConfig,
     allowSavedKey:
       allowSavedKey &&
       (persona?.fallbackPolicy !== "fail" ||
@@ -825,7 +747,7 @@ async function isSpeechProviderConfiguredAsync(
         replacement: "isConfiguredAsync",
       });
     }
-    return (await prepareTtsProviderConfiguration({ config, ...configured })).configured;
+    return (await prepareTtsProviderConfiguration(configured)).configured;
   } catch (error) {
     onError?.(error);
     return false;

@@ -55,13 +55,15 @@ Register each capability inside `register(api)` alongside your existing
     });
     ```
 
-    Shared speech preparation supplies eligible saved keys through `providerConfig.apiKey` after native readiness fails.
-    `resolveModelProvider(ctx)` optionally identifies the Models connection used by the resolved speech endpoint;
-    it defaults to the speech provider ID. Return `null` when speech uses an independent credential rather
-    than a Models connection. The context includes `personaProviderConfig` so an explicit persona endpoint
-    is distinguishable from inherited defaults. The shared path checks the connection’s matching endpoint, account
-    binding and no-auth policy rather than choosing another connection at the same URL. Ordinary saved-key
-    lookup still uses the speech provider ID. `selectedExplicitly` keeps its existing meaning.
+    A speech provider can implement `resolveSavedApiKey(ctx)` when its own speech-auth contract
+    permits reuse of a saved API key. Shared preparation calls it only after native readiness fails,
+    for a chosen provider or a supported configured voice-model reference, and only when no
+    explicit `providerConfig.apiKey` is present. Return a key valid for the actual speech service
+    and destination, or `undefined`. There is no host-side Models-key lookup or account inference.
+    The host supplies the returned key through `providerConfig.apiKey` and rechecks readiness once;
+    native-ready providers bypass recovery. `selectedExplicitly` keeps its existing meaning.
+    The OpenAI-compatible factory forwards this optional callback only for its canonical service
+    endpoint; constructing a compatible provider does not itself authorize saved-key recovery.
 
     Use `assertOkOrThrowProviderError(...)` for HTTP failures. When requests carry credentials, pass
     `{ requestHeaders: headers }` as its third argument to redact reflected header values, and pass the same option to

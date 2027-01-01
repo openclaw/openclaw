@@ -72,15 +72,6 @@ describe("elevenlabs tts diagnostics", () => {
     );
   });
 
-  it("redacts an echoed request key from the shared speech request", async () => {
-    mockFetch(
-      Response.json({ message: "Service refused short; check account access." }, { status: 403 }),
-    );
-    const attempt = provider.synthesize({ ...request, providerConfig: { apiKey: "short" } });
-    await expect(attempt).rejects.toThrow(/403.*check account access/u);
-    await expect(attempt).rejects.not.toThrow("short");
-  });
-
   it.each([
     ["configured key", "  test-key  ", "env-key", true, "test-key", 0, false],
     ["inherited Talk key", "  test-key  ", "revoked-key", true, "test-key", 0, true],

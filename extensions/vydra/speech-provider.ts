@@ -65,6 +65,19 @@ export function buildVydraSpeechProvider(): SpeechProviderPlugin {
     voices: VYDRA_SPEECH_VOICES.map((voice) => voice.id),
     resolveConfig: ({ rawConfig }) => normalizeVydraSpeechConfig(rawConfig),
     listVoices: async () => VYDRA_SPEECH_VOICES.map((voice) => Object.assign({}, voice)),
+    resolveSavedApiKey: async ({ cfg, agentDir, providerConfig }) => {
+      if (readVydraSpeechConfig(providerConfig).baseUrl !== DEFAULT_VYDRA_BASE_URL) {
+        return undefined;
+      }
+      const { resolveProviderAuthProfileApiKey } =
+        await import("openclaw/plugin-sdk/provider-auth");
+      return resolveProviderAuthProfileApiKey({
+        provider: "vydra",
+        cfg,
+        agentDir,
+        profileTypes: ["api_key"],
+      });
+    },
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {

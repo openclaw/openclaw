@@ -265,7 +265,7 @@ async function requestOpenAISpeech(
         .catch(() => {});
     }
 
-    await assertOkOrThrowProviderError(response, "OpenAI TTS API error", { requestHeaders });
+    await assertOkOrThrowProviderError(response, "OpenAI TTS API error");
 
     const format = normalizeOptionalLowercaseString(payload.response_format);
     const outputFormat = format && /^[a-z0-9][a-z0-9_-]*$/.test(format) ? format : "audio";
@@ -405,6 +405,22 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
             ? "Talk uses gpt-4o-mini-tts for this voice on tts-1 and tts-1-hd."
             : undefined,
       }));
+    },
+    resolveSavedApiKey: async ({ cfg, agentDir, providerConfig }) => {
+      if (
+        normalizeOpenAIProviderConfig(providerConfig, "resolved").baseUrl !==
+        DEFAULT_OPENAI_BASE_URL
+      ) {
+        return undefined;
+      }
+      const { resolveProviderAuthProfileApiKey } =
+        await import("openclaw/plugin-sdk/provider-auth");
+      return resolveProviderAuthProfileApiKey({
+        provider: "openai",
+        cfg,
+        agentDir,
+        profileTypes: ["api_key"],
+      });
     },
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),

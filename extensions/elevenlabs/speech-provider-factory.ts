@@ -1,7 +1,6 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { parseStrictFiniteNumber, parseStrictInteger } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginCapabilityCatalogContext } from "openclaw/plugin-sdk/plugin-entry";
-import { resolveMergedModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import type {
   SpeechProviderConfig,
@@ -31,7 +30,11 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveElevenLabsApiKeyWithProfileFallback } from "./config-api.js";
 import { ELEVENLABS_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
-import { isValidElevenLabsVoiceId, normalizeElevenLabsBaseUrl } from "./shared.js";
+import {
+  DEFAULT_ELEVENLABS_BASE_URL,
+  isValidElevenLabsVoiceId,
+  normalizeElevenLabsBaseUrl,
+} from "./shared.js";
 
 const DEFAULT_ELEVENLABS_MODEL_ID = "eleven_multilingual_v2";
 const DEFAULT_ELEVENLABS_SPEED: number = ELEVENLABS_SPEECH_DEFAULTS.speed;
@@ -54,6 +57,7 @@ const ELEVENLABS_TTS_MODELS = [
 type ElevenLabsTtsRequestParams = {
   text: string;
   apiKey: string;
+  usesSavedKey: boolean;
   baseUrl: string;
   voiceId: string;
   modelId: string;
@@ -128,9 +132,16 @@ async function requestElevenLabsTts(params: ElevenLabsTtsRequestParams, stream: 
     auditContext: stream ? "elevenlabs.tts.stream" : "elevenlabs.tts",
   });
   try {
-    await assertOkOrThrowProviderError(result.response, "ElevenLabs API error", {
-      requestHeaders: { "xi-api-key": params.apiKey },
-    });
+    if (params.usesSavedKey && result.response.status === 401) {
+      const { createSubsystemLogger } = await import("openclaw/plugin-sdk/runtime-env");
+      createSubsystemLogger("elevenlabs").warn(
+        "ElevenLabs refused your saved API key. Check the key and its remaining quota.",
+      );
+    }
+    await assertOkOrThrowProviderError(
+      result.response,
+      params.usesSavedKey ? "ElevenLabs API error with your saved API key" : "ElevenLabs API error",
+    );
     return result;
   } catch (error) {
     await result.release();
@@ -273,22 +284,35 @@ async function resolveSavedElevenLabsApiKey(cfg: OpenClawConfig | undefined, age
 
 type ElevenLabsSynthesisRequest = Pick<
   SpeechSynthesisRequest,
-  "providerConfig" | "providerOverrides" | "signal" | "text" | "timeoutMs"
+  | "agentDir"
+  | "cfg"
+  | "providerConfig"
+  | "providerOverrides"
+  | "selectedExplicitly"
+  | "signal"
+  | "text"
+  | "timeoutMs"
 >;
 
-function resolveElevenLabsTtsRequest(
+async function resolveElevenLabsTtsRequest(
   req: ElevenLabsSynthesisRequest,
   options: Pick<ElevenLabsTtsRequestParams, "outputFormat" | "latencyTier">,
-): ElevenLabsTtsRequestParams {
+): Promise<ElevenLabsTtsRequestParams> {
   const config = readElevenLabsProviderConfig(req.providerConfig);
   const overrides = req.providerOverrides ?? {};
-  const apiKey = resolveElevenLabsApiKey(config.apiKey);
+  const configuredKey = resolveElevenLabsApiKey(config.apiKey);
+  const apiKey =
+    configuredKey ??
+    (req.selectedExplicitly
+      ? await resolveSavedElevenLabsApiKey(req.cfg, req.agentDir)
+      : undefined);
   if (!apiKey) {
     throw new Error("ElevenLabs API key missing");
   }
   return {
     text: req.text,
     apiKey,
+    usesSavedKey: configuredKey === undefined,
     baseUrl: config.baseUrl,
     voiceId:
       trimToUndefined(overrides.voiceId) ?? config.voiceId ?? ELEVENLABS_SPEECH_DEFAULTS.voice,
@@ -528,17 +552,19 @@ export function buildElevenLabsSpeechProvider({
         }
       }
     },
-    resolveModelProvider: ({ cfg, selectedExplicitly }) =>
-      selectedExplicitly && resolveMergedModelProviderConfig(cfg, "elevenlabs")?.auth === "none"
-        ? null
-        : "elevenlabs",
+    resolveSavedApiKey: async ({ cfg, agentDir, providerConfig }) =>
+      readElevenLabsProviderConfig(providerConfig).baseUrl === DEFAULT_ELEVENLABS_BASE_URL
+        ? resolveSavedElevenLabsApiKey(cfg, agentDir)
+        : undefined,
     isConfigured,
-    isConfiguredAsync: async (ctx) => isConfigured(ctx),
+    isConfiguredAsync: async (ctx) =>
+      isConfigured(ctx) ||
+      (ctx.selectedExplicitly === true && (await hasSavedElevenLabsApiKey(ctx.cfg, ctx.agentDir))),
     synthesize: async (req) => {
       const overrides = req.providerOverrides ?? {};
       const outputPlan = resolveElevenLabsOutputPlan(req);
       const audioBuffer = await elevenLabsTTS(
-        resolveElevenLabsTtsRequest(req, {
+        await resolveElevenLabsTtsRequest(req, {
           outputFormat: outputPlan.outputFormat,
           latencyTier: normalizeElevenLabsLatencyTier(overrides.latencyTier),
         }),
@@ -551,7 +577,7 @@ export function buildElevenLabsSpeechProvider({
     streamSynthesize: async (req) => {
       const overrides = req.providerOverrides ?? {};
       const outputPlan = resolveElevenLabsOutputPlan(req);
-      const params = resolveElevenLabsTtsRequest(req, {
+      const params = await resolveElevenLabsTtsRequest(req, {
         outputFormat: outputPlan.outputFormat,
         latencyTier: normalizeElevenLabsLatencyTier(overrides.latencyTier),
       });
@@ -585,7 +611,9 @@ export function buildElevenLabsSpeechProvider({
     synthesizeTelephony: async (req) => {
       const outputFormat = "pcm_22050";
       const sampleRate = 22_050;
-      const audioBuffer = await elevenLabsTTS(resolveElevenLabsTtsRequest(req, { outputFormat }));
+      const audioBuffer = await elevenLabsTTS(
+        await resolveElevenLabsTtsRequest(req, { outputFormat }),
+      );
       return { audioBuffer, outputFormat, sampleRate };
     },
   };

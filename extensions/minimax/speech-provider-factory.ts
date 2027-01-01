@@ -77,26 +77,17 @@ function resolveMinimaxDirectTtsApiKey(configApiKey?: string): string | undefine
 function normalizeMinimaxProviderConfig(rawConfig: Record<string, unknown>, cfg?: OpenClawConfig) {
   const providers = asOptionalRecord(rawConfig.providers);
   const raw = asOptionalRecord(providers?.minimax);
-  const configuredBaseUrl = trimToUndefined(raw?.baseUrl);
-  const environmentBaseUrl = trimToUndefined(process.env.MINIMAX_API_HOST);
-  const portalBaseUrl = resolveConfiguredPortalTtsBaseUrl(cfg);
-  const modelProvider =
-    portalBaseUrl &&
-    ((!configuredBaseUrl && !environmentBaseUrl) ||
-      (raw?.modelProvider === MINIMAX_PORTAL_PROVIDER_ID &&
-        configuredBaseUrl &&
-        normalizeMinimaxTtsBaseUrl(configuredBaseUrl) === portalBaseUrl))
-      ? MINIMAX_PORTAL_PROVIDER_ID
-      : "minimax";
   return {
     apiKey: normalizeResolvedSecretInputString({
       value: raw?.apiKey,
       path: "tts.providers.minimax.apiKey",
     }),
     baseUrl: normalizeMinimaxTtsBaseUrl(
-      configuredBaseUrl ?? environmentBaseUrl ?? portalBaseUrl ?? DEFAULT_MINIMAX_TTS_BASE_URL,
+      trimToUndefined(raw?.baseUrl) ??
+        trimToUndefined(process.env.MINIMAX_API_HOST) ??
+        resolveConfiguredPortalTtsBaseUrl(cfg) ??
+        DEFAULT_MINIMAX_TTS_BASE_URL,
     ),
-    modelProvider,
     model: trimToUndefined(raw?.model) ?? trimToUndefined(process.env.MINIMAX_TTS_MODEL),
     voiceId:
       trimToUndefined(raw?.voiceId) ??
@@ -200,10 +191,6 @@ export function buildMinimaxSpeechProvider({
     models: MINIMAX_TTS_MODELS,
     voices: MINIMAX_TTS_VOICES,
     resolveConfig: ({ rawConfig, cfg }) => normalizeMinimaxProviderConfig(rawConfig, cfg),
-    resolveModelProvider: ({ cfg, providerConfig, personaProviderConfig }) =>
-      trimToUndefined(personaProviderConfig?.baseUrl)
-        ? "minimax"
-        : readMinimaxProviderConfig(providerConfig, cfg).modelProvider,
     parseDirectiveToken,
     resolveTalkConfig: ({ cfg, baseTtsConfig, talkProviderConfig }) => {
       const base = normalizeMinimaxProviderConfig(baseTtsConfig, cfg);
@@ -218,9 +205,7 @@ export function buildMinimaxSpeechProvider({
                 path: "talk.providers.minimax.apiKey",
               }),
             }),
-        ...(talkBaseUrl
-          ? { baseUrl: normalizeMinimaxTtsBaseUrl(talkBaseUrl), modelProvider: "minimax" }
-          : {}),
+        ...(talkBaseUrl ? { baseUrl: normalizeMinimaxTtsBaseUrl(talkBaseUrl) } : {}),
         ...readMinimaxOverrides({ ...talkProviderConfig, model: talkProviderConfig.modelId }),
       };
     },
@@ -265,15 +250,14 @@ export function buildMinimaxSpeechProvider({
       // Keep file metadata and the voice-note decoder aligned with the requested audio bytes.
       const { outputFormat } = MINIMAX_SPEECH_DEFAULTS;
       let audioBuffer: Buffer;
-      const headers = {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      };
       const { response, release } = await fetchWithSsrFGuard({
         url: `${config.baseUrl}/v1/t2a_v2`,
         init: {
           method: "POST",
-          headers,
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
           body: JSON.stringify({
             model: overrides.model ?? config.model ?? MINIMAX_TTS_MODELS[0],
             text: req.text,
@@ -294,12 +278,8 @@ export function buildMinimaxSpeechProvider({
         auditContext: "minimax.tts",
       });
       try {
-        await assertOkOrThrowProviderError(response, "MiniMax TTS API error", {
-          requestHeaders: headers,
-        });
-        const body = await readProviderJsonObjectResponse(response, "minimax.tts", {
-          requestHeaders: headers,
-        });
+        await assertOkOrThrowProviderError(response, "MiniMax TTS API error");
+        const body = await readProviderJsonObjectResponse(response, "minimax.tts");
         assertMinimaxBaseResp(body.base_resp, "MiniMax TTS API error");
         const hexAudio = readStringField(asOptionalRecord(body.data), "audio");
         if (!hexAudio) {

@@ -26,16 +26,16 @@ export ELEVENLABS_API_KEY="..."
 ```
 
 If no key is set in config or the environment, a saved `elevenlabs` API key also
-works for the voice list, and for speech when ElevenLabs is the provider you chose
-or a speech-capable fallback in `agents.defaults.voiceModel.fallbacks`. This works
-for Gateway speech, agent replies, automatic text-to-speech and local conversion.
-Automatic provider fallback and transcription-only references such as
-`elevenlabs/scribe_v2` do not activate saved keys. Explicit choices and existing
-provider order stay unchanged. Config and environment keys still take precedence
-over saved keys. For speech, an account selected on the matching Models connection
-takes precedence over the agent’s auth order. A Models connection set to `auth: "none"`
-does not disable the saved speech key when you explicitly choose ElevenLabs; it still
-prevents saved-key recovery when ElevenLabs is only a configured fallback.
+works for the voice list and chosen speech provider. A speech-capable fallback in
+`agents.defaults.voiceModel.fallbacks` can use that key at the default ElevenLabs
+endpoint. This applies to Gateway speech, agent replies, automatic text-to-speech
+and local conversion. Automatic provider fallback and transcription-only references
+such as `elevenlabs/scribe_v2` do not activate saved keys.
+
+Existing credentials, chosen-provider behavior and auth order stay unchanged. Models
+account bindings do not replace the independent speech key. For a custom speech
+endpoint, configure its key explicitly unless native speech auth is already working.
+See [saved-key recovery limits](/tools/tts/configuration#saved-api-keys).
 
 ## Text-to-speech
 

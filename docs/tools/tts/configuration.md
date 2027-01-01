@@ -14,16 +14,26 @@ TTS config lives under `tts` in `~/.openclaw/openclaw.json`. Pick a
 preset and adapt the provider block. The `speakerVoice`/`speakerVoiceId`
 fields replace the legacy names `voice`, `voiceId`, and `voiceName`, which still work.
 
-API-key speech providers can use a key saved with `openclaw models auth paste-api-key`
-when selected or named by a supported `agents.defaults.voiceModel` reference.
-Existing usable provider credentials take precedence. If speech needs a saved key,
-the speech provider's effective Models connection selects the API-key account
-when its endpoint matches the speech endpoint; another connection at the same URL
-does not replace that binding. Automatic fallbacks and
-transcription-only references do not gain saved-key access. The speaking agent's
-auth order and shared-profile inheritance apply; personal accounts and OAuth
-are not converted into API keys. Provider-specific setup, such as an Azure region,
-is still required. Gateway readiness uses the same saved-key preparation as speech.
+<a id="saved-api-keys" />
+
+A chosen speech provider or a supported `agents.defaults.voiceModel` fallback can
+recover a saved API key when its own speech authentication supports that key.
+Existing working credentials always take precedence. Recovery is available for
+DeepInfra, ElevenLabs, Google Gemini, OpenAI, OpenRouter, Vydra and Xiaomi MiMo
+at their supported native service endpoints. Other providers keep their existing
+auth behavior; a Models key is not automatically a speech key. In particular,
+Volcengine needs its separate speech credential, and MiniMax keeps its existing
+native account selection. Automatic fallbacks and transcription-only references
+do not gain saved-key access.
+
+The speaking agent's API-key profiles and auth order apply; personal accounts,
+OAuth and token profiles are not converted into API keys. Custom endpoints need
+explicit credentials unless native speech auth already supports them. Gateway
+readiness uses the same recovery path as synthesis.
+
+Saved profiles do not record which endpoint or service an older key was created
+for. This feature does not add that history or infer it from your current Models
+URL. Keep keys for unrelated services in their own provider setup.
 
 <Tabs>
   <Tab title="Azure Speech">

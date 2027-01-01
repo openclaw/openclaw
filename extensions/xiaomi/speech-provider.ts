@@ -123,6 +123,19 @@ export function buildXiaomiSpeechProvider(): SpeechProviderPlugin {
     resolveConfig: ({ rawConfig }) => normalizeXiaomiTtsProviderConfig(rawConfig),
     parseDirectiveToken,
     listVoices: async () => XIAOMI_TTS_VOICES.map((voice) => ({ id: voice, name: voice })),
+    resolveSavedApiKey: async ({ cfg, agentDir, providerConfig }) => {
+      if (resolveXiaomiTtsProviderConfig(providerConfig).baseUrl !== DEFAULT_XIAOMI_TTS_BASE_URL) {
+        return undefined;
+      }
+      const { resolveProviderAuthProfileApiKey } =
+        await import("openclaw/plugin-sdk/provider-auth");
+      return resolveProviderAuthProfileApiKey({
+        provider: "xiaomi",
+        cfg,
+        agentDir,
+        profileTypes: ["api_key"],
+      });
+    },
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {
@@ -147,15 +160,14 @@ export function buildXiaomiSpeechProvider(): SpeechProviderPlugin {
         trimToUndefined(style) ??
         (voiceDesign ? XIAOMI_VOICEDESIGN_DEFAULTS.prompt.text : undefined);
       let audioBuffer: Buffer;
-      const requestHeaders = {
-        "api-key": config.apiKey,
-        "Content-Type": "application/json",
-      };
       const { response, release } = await fetchWithSsrFGuard({
         url: `${config.baseUrl}/chat/completions`,
         init: {
           method: "POST",
-          headers: requestHeaders,
+          headers: {
+            "api-key": config.apiKey,
+            "Content-Type": "application/json",
+          },
           body: JSON.stringify({
             model,
             messages: [
@@ -171,10 +183,8 @@ export function buildXiaomiSpeechProvider(): SpeechProviderPlugin {
         auditContext: "xiaomi.tts",
       });
       try {
-        await assertOkOrThrowProviderError(response, "Xiaomi TTS API error", { requestHeaders });
-        const body = await readProviderJsonResponse<unknown>(response, "Xiaomi TTS API", {
-          requestHeaders,
-        });
+        await assertOkOrThrowProviderError(response, "Xiaomi TTS API error");
+        const body = await readProviderJsonResponse<unknown>(response, "Xiaomi TTS API");
         const root = asOptionalRecord(body);
         const choices = Array.isArray(root?.choices) ? root.choices : [];
         const firstChoice = asOptionalRecord(choices[0]);

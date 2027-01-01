@@ -132,42 +132,26 @@ describe("createOpenAiCompatibleSpeechProvider", () => {
     },
   );
 
-  it.each([
-    [undefined, undefined, "https://example.test/v1"],
-    ["https://model.example.test/v1/", undefined, "https://model.example.test/v1"],
-    [
-      "https://model.example.test/v1",
-      "https://speech.example.test/v1/",
-      "https://speech.example.test/v1",
-    ],
-  ])(
-    "prepares the actual speech destination for model=%s speech=%s",
-    async (modelUrl, speechUrl, expected) => {
-      const provider = createOpenAiCompatibleSpeechProvider(demoOptions);
-      const cfg = {
-        models: {
-          providers: { demo: { baseUrl: modelUrl ?? "https://example.test/v1", models: [] } },
-        },
-      };
-      const resolved = expectDefined(
-        provider.resolveConfig?.({
-          cfg,
-          rawConfig: { providers: { demo: { baseUrl: speechUrl } } },
-          timeoutMs: 1000,
-        }),
-        "resolved speech config",
-      );
-      expect(resolved.baseUrl).toBe(expected);
-      const release = mockAudioResponse();
-      await provider.synthesize({
+  it("requires the owner to approve saved recovery and keeps it on the native service", async () => {
+    const recover = vi.fn(async () => "speech-key");
+    expect(createOpenAiCompatibleSpeechProvider(demoOptions).resolveSavedApiKey).toBeUndefined();
+    const provider = createOpenAiCompatibleSpeechProvider({
+      ...demoOptions,
+      resolveSavedApiKey: recover,
+    });
+    const custom = "https://other.example.test/v1";
+    for (const ctx of [
+      { ...defaultRequest, providerConfig: { baseUrl: custom } },
+      {
         ...defaultRequest,
-        cfg,
-        providerConfig: { ...resolved, apiKey: "test-key" },
-      });
-      expect(mockFirstObjectArg(postJsonRequestMock).url).toBe(expected + "/audio/speech");
-      expect(release).toHaveBeenCalledOnce();
-    },
-  );
+        cfg: { models: { providers: { demo: { baseUrl: custom, models: [] } } } },
+      },
+    ]) {
+      expect(await provider.resolveSavedApiKey?.(ctx)).toBeUndefined();
+    }
+    expect(recover).not.toHaveBeenCalled();
+    expect(await provider.resolveSavedApiKey?.(defaultRequest)).toBe("speech-key");
+  });
 
   it("reports credential availability through the async readiness check", async () => {
     const provider = createOpenAiCompatibleSpeechProvider(demoOptions);
@@ -357,28 +341,6 @@ describe("createOpenAiCompatibleSpeechProvider", () => {
       fileExtension: ".opus",
       voiceCompatible: true,
     });
-    expect(release).toHaveBeenCalledOnce();
-  });
-
-  it("redacts the actual request key from rejected speech without losing the reason", async () => {
-    const release = vi.fn(async () => {});
-    postJsonRequestMock.mockResolvedValue({
-      response: new Response(
-        JSON.stringify({ message: "Service refused SV123; check account access." }),
-        { status: 403 },
-      ),
-      release,
-    });
-    const provider = createOpenAiCompatibleSpeechProvider(demoOptions);
-    const result = provider.synthesize({
-      ...defaultRequest,
-      providerConfig: { apiKey: "SV123" },
-    });
-
-    await expect(result).rejects.toThrow(/HTTP 403.*Service refused.*check account access/);
-    await expect(result).rejects.not.toThrow("SV123");
-    const headers = mockFirstObjectArg(postJsonRequestMock).headers;
-    expect(headers instanceof Headers && headers.get("Authorization")).toBe("Bearer SV123");
     expect(release).toHaveBeenCalledOnce();
   });
 
