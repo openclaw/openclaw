@@ -2,6 +2,7 @@ import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { readRegularFile, sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveWindowsExecutablePath } from "../plugin-sdk/windows-spawn.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
 import {
@@ -707,6 +708,7 @@ export async function revalidateApprovedMutableFileOperand(params: {
 
 export type SystemRunMutableFileBinding = {
   commands: string[][];
+  viaShell?: boolean;
   directories?: ApprovedCwdSnapshot[];
   operands: Array<
     {
@@ -782,7 +784,7 @@ async function resolveLoginDirectory(
   directory: string,
   cwd: string | undefined,
   argv: string[],
-  launch: { cwd?: string; env?: NodeJS.ProcessEnv },
+  launch: { cwd?: string; env?: NodeJS.ProcessEnv; viaShell?: boolean },
 ) {
   if (process.platform !== "win32" || !/^(?:[\\/]|[a-z]:(?![\\/]))/iu.test(directory)) {
     return resolveShellScriptPath(directory, cwd, true);
@@ -814,6 +816,16 @@ async function resolveLoginDirectory(
   });
   if (!(await isInstalledGitExecutable(launcher, "shell"))) {
     return undefined;
+  }
+  if (!launch.viaShell) {
+    const selected = resolveWindowsExecutablePath(executable, launch.env ?? process.env);
+    if (
+      !path.isAbsolute(selected) ||
+      path.resolve(launch.cwd ?? process.cwd(), selected).toLowerCase() !==
+        launcher.resolvedPath?.toLowerCase()
+    ) {
+      return undefined;
+    }
   }
   return resolveShellScriptPath(`${drive[1].toUpperCase()}:/${drive[2] ?? ""}`, cwd, true);
 }
@@ -1085,6 +1097,7 @@ type BindingCommand = Pick<ExecCommandSegment, "argv" | "firstExpansion" | "shel
 
 async function prepareMutableFileBindingsForArgv(params: {
   commands: readonly BindingCommand[];
+  viaShell?: boolean;
   existingGrant?: boolean;
   env?: NodeJS.ProcessEnv;
   cwd?: string;
@@ -1470,8 +1483,10 @@ async function prepareMutableFileBindingsForSegments(params: {
       ordinaryCommands.push(shell ? { argv: shell.policyArgv } : bindingCommand(segment));
     }
   }
+  const viaShell = params.shellCommand ?? true;
   const ordinary = await prepareMutableFileBindingsForArgv({
     commands: ordinaryCommands,
+    viaShell,
     existingGrant: params.existingGrant,
     env: params.env,
     cwd: params.cwd,
@@ -1482,7 +1497,7 @@ async function prepareMutableFileBindingsForSegments(params: {
   const executables = await prepareSystemRunExecutableIdentityBinding({
     ...params,
     segments,
-    shellCommand: params.shellCommand ?? true,
+    shellCommand: viaShell,
   });
   if (!executables.ok) {
     return executables;
@@ -1491,6 +1506,7 @@ async function prepareMutableFileBindingsForSegments(params: {
     ok: true,
     binding: {
       ...ordinary.binding,
+      viaShell,
       operands: [...ordinary.binding.operands, ...executables.binding.operands],
     },
   };
@@ -1737,6 +1753,7 @@ export async function revalidateSystemRunMutableFileBinding(params: {
 }): Promise<{ ok: true } | { ok: false; message: string }> {
   const current = await prepareMutableFileBindingsForArgv({
     commands: params.binding.commands.map((argv) => ({ argv })),
+    viaShell: params.binding.viaShell,
     cwd: params.cwd,
     env: params.env,
   });

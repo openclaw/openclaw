@@ -4,6 +4,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as windowsSpawn from "../plugin-sdk/windows-spawn.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
@@ -12,6 +13,7 @@ import { resolveUnpinnedAutoApprovalEligibility } from "./exec-auto-approval-eli
 import * as commandResolution from "./exec-command-resolution.js";
 import { resolveCommandResolutionFromArgv } from "./exec-command-resolution.js";
 import {
+  APPROVAL_CWD_CHANGE_DENIED_MESSAGE,
   APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
   buildSystemRunApprovalBinding,
   buildSystemRunApprovalEnvBinding,
@@ -1604,13 +1606,40 @@ describe("mutable file operand binding", () => {
           kind: "shell" as const,
           text: `bash.exe -lc "env -C '${msys}' sh ./report.sh >out"`,
         };
-        for (const invocation of [command(shell, msys), bare, gateway]) {
+        const resolution = await resolveCommandResolutionFromArgv(bare.argv, cwd, env);
+        const stream = {
+          kind: "segments" as const,
+          shellCommand: false,
+          segments: [
+            { raw: bare.argv.join(" "), argv: bare.argv, sourceArgv: bare.argv, resolution },
+          ],
+        };
+        for (const invocation of [command(shell, msys), bare, stream, gateway]) {
           fs.writeFileSync(script, "echo report");
           const binding = await bind(invocation, cwd, env);
           expect(scriptPaths(binding)).toEqual([script]);
           const recheck = (search = env) =>
             revalidateSystemRunMutableFileBinding({ binding, cwd, env: search });
           await expect(recheck()).resolves.toEqual({ ok: true });
+          {
+            using selection = vi.spyOn(windowsSpawn, "resolveWindowsExecutablePath");
+            selection.mockReturnValue(other);
+            const changed = await prepareSystemRunMutableFileBinding({
+              command: invocation,
+              cwd,
+              env,
+            });
+            if (invocation === gateway) {
+              expect(changed.ok).toBe(true);
+              await expect(recheck()).resolves.toEqual({ ok: true });
+            } else {
+              expect(changed).toEqual({ ok: false, message: APPROVAL_CWD_CHANGE_DENIED_MESSAGE });
+              await expect(recheck()).resolves.toMatchObject({
+                ok: false,
+                message: APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
+              });
+            }
+          }
           if (invocation === bare || invocation === gateway) {
             await expect(recheck({ Path: cwd })).resolves.toMatchObject({ ok: false });
           }
