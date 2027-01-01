@@ -12,7 +12,9 @@ export type ServiceWorkerFetchRequest = Pick<
   Request,
   "url" | "method" | "mode" | "cache" | "headers"
 > &
-  Partial<Pick<Request, "credentials" | "destination" | "redirect">>;
+  Partial<
+    Pick<Request, "credentials" | "destination" | "redirect" | "referrer" | "referrerPolicy">
+  >;
 type CacheRequest = string | ServiceWorkerFetchRequest;
 const importMap = JSON.stringify({
   imports: { "./assets/_app.js": "./assets/app-AbCd1234.js" },
@@ -271,6 +273,8 @@ export function createFetchServiceWorker(
           credentials: requestOptions.credentials,
           destination: requestOptions.destination,
           redirect: requestOptions.redirect,
+          referrer: requestOptions.referrer,
+          referrerPolicy: requestOptions.referrerPolicy,
           get cache() {
             return requestOptions.cache ?? "default";
           },
