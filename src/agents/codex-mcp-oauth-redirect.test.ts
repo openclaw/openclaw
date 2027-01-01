@@ -39,6 +39,9 @@ it("returns native stop responses and admits only the matching single-use redire
           }
           calls.push({ url: req.url, method: req.method, body });
           expect(req.headers.authorization).toBe("Bearer synthetic-upstream");
+          expect(req.headers.host).toBe(new URL(url).host);
+          expect(req.headers.origin).toBeUndefined();
+          expect(req.headers["x-tenant"]).toBeUndefined();
           expect(req.headers["x-openclaw-mcp-url"]).toBeUndefined();
           expect(req.headers["x-openclaw-mcp-redirect"]).toBeUndefined();
           if (req.url === "/resource") {
@@ -63,6 +66,7 @@ it("returns native stop responses and admits only the matching single-use redire
       transportType: "streamable-http",
       url,
       auth: "oauth",
+      headers: { Host: "${MCP_HOST}", Origin: "${MCP_ORIGIN}", "x-tenant": "${MCP_TENANT}" },
       description: "fixture",
       connectionTimeoutMs: 5000,
       requestTimeoutMs: 5000,

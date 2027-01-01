@@ -13,7 +13,11 @@ import { safeEqualSecret } from "../security/secret-equal.js";
 import { decodeHeaderEnvPlaceholder } from "./bundle-mcp-adapter.js";
 import type { LocalCodexMcpConnection } from "./codex-mcp-config.types.js";
 import { createCodexMcpOAuthConnector } from "./codex-mcp-oauth-connector.js";
-import { buildMcpOAuthHttpFetch, withoutMcpAuthorizationHeader } from "./mcp-http-fetch.js";
+import {
+  buildMcpOAuthAuthorizationFetch,
+  buildMcpOAuthHttpFetch,
+  withoutMcpAuthorizationHeader,
+} from "./mcp-http-fetch.js";
 import { captureMcpOAuthAuthorization } from "./mcp-oauth-authorization.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { resolveMcpOAuthAccessToken } from "./mcp-oauth.js";
@@ -278,12 +282,13 @@ export function createCodexMcpOAuthProjection(
 }
 
 function authorizationFetch(config: ResolvedHttpMcpTransportConfig) {
-  return buildMcpOAuthHttpFetch({
-    resourceUrl: config.url,
-    sslVerify: config.sslVerify,
-    clientCert: config.clientCert,
-    clientKey: config.clientKey,
-    headers: config.headers,
+  return buildMcpOAuthAuthorizationFetch({
+    ...config,
+    headers:
+      config.headers &&
+      Object.fromEntries(
+        Object.entries(config.headers).filter(([, value]) => !decodeHeaderEnvPlaceholder(value)),
+      ),
   });
 }
 

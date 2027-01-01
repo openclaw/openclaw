@@ -349,6 +349,7 @@ describe("MCP OAuth provider", () => {
   it("keeps a native Codex projection bound to one OAuth grant through refresh and rotation", async () => {
     await withTempHome(async () => {
       using httpFetch = vi.spyOn(mcpHttp, "buildMcpOAuthHttpFetch");
+      using authorizationFetch = vi.spyOn(mcpHttp, "buildMcpOAuthAuthorizationFetch");
       const calls: Array<[string | undefined, string | undefined, string | undefined]> = [];
       let status = 200;
       const streams: http.ServerResponse[] = [];
@@ -416,6 +417,7 @@ describe("MCP OAuth provider", () => {
                     url,
                     auth: "oauth",
                     sslVerify: false,
+                    requestTimeoutMs: 5000,
                     headers: {
                       oRiGiN: "https://app.example.test",
                       hOsT: host,
@@ -503,11 +505,14 @@ describe("MCP OAuth provider", () => {
         });
         expect((await send()).status).toBe(200);
         expect(authMock).toHaveBeenCalledTimes(1);
-        const authorizationRequests = httpFetch.mock.calls.filter(([options]) => options.headers);
-        expect(authorizationRequests.length).toBeGreaterThan(0);
-        for (const [options] of authorizationRequests) {
-          expect(options.timeoutMs).toBeUndefined();
-        }
+        expect(authorizationFetch).toHaveBeenCalledWith(
+          expect.objectContaining({
+            url,
+            requestTimeoutMs: 5000,
+            sslVerify: false,
+            headers: expect.objectContaining({ hOsT: "virtual.example.test" }),
+          }),
+        );
         status = 401;
         const rejected = await send();
         expect(rejected.status).toBe(401);
@@ -594,6 +599,10 @@ describe("MCP OAuth provider", () => {
         }
         await Promise.all(ended);
         const current = await project("fixture", "${FIXTURE_HOST}");
+        expect(authorizationFetch.mock.calls.at(-1)?.[0].headers).toEqual({
+          oRiGiN: "https://app.example.test",
+          Accept: "application/json",
+        });
         expect((await send(current.endpoint, current.authorization)).status).toBe(200);
         const redirected = await openStream(current, "redirect");
         const unaffected = await openStream(current, "other");
