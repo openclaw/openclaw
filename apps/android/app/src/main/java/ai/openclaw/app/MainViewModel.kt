@@ -11,6 +11,7 @@ import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMentionCandidate
 import ai.openclaw.app.chat.ChatMessage
+import ai.openclaw.app.chat.ChatModelFailure
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatPermissionMode
@@ -754,6 +755,7 @@ class MainViewModel internal constructor(
 
   internal val chatSessionCreating: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.isCreatingSession }
   val chatError: StateFlow<String?> = runtimeState(initial = null) { it.chat.errorText }
+  internal val chatModelFailure: StateFlow<ChatModelFailure?> = runtimeState(initial = null) { it.chat.modelFailure }
   val chatErrorOffersRefresh: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.errorOffersRefresh }
   val chatModelDiscoveryRetrying: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.modelDiscoveryRetrying }
   val chatHealthOk: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.healthOk }

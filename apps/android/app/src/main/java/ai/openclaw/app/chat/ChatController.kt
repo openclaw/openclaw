@@ -672,6 +672,8 @@ class ChatController internal constructor(
   private val _errorText = MutableStateFlow<NativeText?>(null)
   val errorText: StateFlow<String?> = _errorText.resolveOptionalNativeText()
 
+  private val _modelFailure = MutableStateFlow<ChatModelFailure?>(null)
+  val modelFailure: StateFlow<ChatModelFailure?> = _modelFailure.asStateFlow()
   private val _errorOffersRefresh = MutableStateFlow(false)
   val errorOffersRefresh: StateFlow<Boolean> = _errorOffersRefresh.asStateFlow()
 
@@ -4109,6 +4111,7 @@ class ChatController internal constructor(
       armPendingRunTimeout(runId)
       synchronized(pendingRuns) { pendingRuns.add(runId) }
       runLifecycleOwner = RunLifecycleOwner(ChatRunOwner(projection.owner, runId))
+      _modelFailure.value = null
       updateErrorText(null)
       publishRunPresentation()
     }
@@ -7509,7 +7512,11 @@ class ChatController internal constructor(
             return
           }
           if (state == "error" && (isPending || ownsDiagnostic)) {
-            updateLocalizedErrorText(payload["errorMessage"].asStringOrNull()?.let(::verbatimText) ?: nativeText("Chat failed"))
+            val modelFailure = parseChatModelFailure(payload["errorDetail"].asObjectOrNull(), _sessionKey.value, _selectedModelRef.value)
+            _modelFailure.value = modelFailure
+            updateLocalizedErrorText(
+              if (modelFailure != null) null else payload["errorMessage"].asStringOrNull()?.let(::verbatimText) ?: nativeText("Chat failed"),
+            )
           }
           val finalReply =
             if (terminalHasAssistantMessage && runId != null) {

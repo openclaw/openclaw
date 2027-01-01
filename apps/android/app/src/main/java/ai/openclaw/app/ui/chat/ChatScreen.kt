@@ -196,6 +196,7 @@ internal fun ChatScreen(
   val sessionCreating by viewModel.chatSessionCreating.collectAsState()
   val errorText by viewModel.chatError.collectAsState()
   val errorOffersRefresh by viewModel.chatErrorOffersRefresh.collectAsState()
+  val modelFailure by viewModel.chatModelFailure.collectAsState()
   val modelDiscoveryRetrying by viewModel.chatModelDiscoveryRetrying.collectAsState()
   val refreshChat: () -> Unit = {
     viewModel.refreshChat()
@@ -243,10 +244,7 @@ internal fun ChatScreen(
   val outboxPresentationRestored by viewModel.chatOutboxPresentationRestored.collectAsState()
   val messageSpeechState by viewModel.chatMessageSpeech.collectAsState()
   val modelCatalog by viewModel.chatModelCatalog.collectAsState()
-  val modelFavorites by viewModel.modelFavorites.collectAsState()
-  val modelRecents by viewModel.modelRecents.collectAsState()
   val selectedModelRef by viewModel.chatSelectedModelRef.collectAsState()
-  val defaultModelRef by viewModel.chatDefaultModelRef.collectAsState()
   val pendingSessionSettingsKeys by viewModel.chatPendingSessionSettingsKeys.collectAsState()
   val micEnabled by viewModel.micEnabled.collectAsState()
   val micIsListening by viewModel.micIsListening.collectAsState()
@@ -273,17 +271,6 @@ internal fun ChatScreen(
   val modelSelectionLocked = activeSession?.modelSelectionLocked == true
   val permissionModePending = activeSession?.permissionModePending == true
   val sessionSettingsPending = sessionKey in pendingSessionSettingsKeys
-  val fastModeRequestSupported =
-    fastModeRequestSupportedForSelection(
-      selectedModelRef = selectedModelRef,
-      sessionModelProvider = activeSession?.modelProvider,
-      catalog = modelCatalog,
-    )
-  val fastModeSupported =
-    fastModeSupportedForSelection(
-      requestSupported = fastModeRequestSupported,
-      hasConfiguredFastModeOverride = activeSession?.fastMode != null,
-    )
   val gatewayProblemMessage = gatewayConnectionDisplay.problem?.message?.takeIf { it.isNotBlank() }
   val pairedGateways by viewModel.pairedGateways.collectAsState()
   val connectionNotice = if (healthOk) ChatOfflineNoticeKind.None else offlineNotice
@@ -463,42 +450,12 @@ internal fun ChatScreen(
   val currentPickerMainSessionKey by rememberUpdatedState(mainSessionKey)
   val sendInFlight = composerOwner in sendStates
 
-  // Admission reads current settings, not the last composed enabled state.
-  fun currentEffortSession() =
-    viewModel.chatSessions.value.firstOrNull {
-      isActiveSessionChoice(it.key, viewModel.chatSessionKey.value, viewModel.mainSessionKey.value)
-    }
-
-  fun currentFastModeRequestSupported() =
-    fastModeRequestSupportedForSelection(
-      selectedModelRef = viewModel.chatSelectedModelRef.value,
-      sessionModelProvider = currentEffortSession()?.modelProvider,
-      catalog = viewModel.chatModelCatalog.value,
-    )
-
   fun canChangeThinking() =
     operatorScopesAllowWrite(viewModel.operatorScopes.value) &&
       chatThinkingSupported(
         selection = viewModel.chatThinkingLevelSelection.value,
         fallbackSupported = thinkingSupportedForSelection(viewModel.chatSelectedModelRef.value, viewModel.chatModelCatalog.value),
       )
-
-  fun canChangeFastMode(expected: ChatComposerOwner) =
-    chatFastModeControlEnabled(
-      supported =
-        fastModeSupportedForSelection(
-          requestSupported = currentFastModeRequestSupported(),
-          hasConfiguredFastModeOverride = currentEffortSession()?.fastMode != null,
-        ),
-      writeAuthorized = operatorScopesAllowWrite(viewModel.operatorScopes.value),
-      connected = viewModel.gatewayConnectionDisplay.value.isConnected,
-      gatewayAvailable = viewModel.chatHealthOk.value,
-      loading = viewModel.chatHistoryLoading.value || viewModel.chatSessionCreating.value,
-      sending = expected in composerState.sendStates.value,
-      activeRun = viewModel.pendingRunCount.value > 0,
-      streaming = viewModel.chatStreamingAssistant.value?.text != null,
-      settingsMutationPending = viewModel.chatSessionKey.value in viewModel.chatPendingSessionSettingsKeys.value,
-    )
 
   fun canChangeModel() = viewModel.gatewayConnectionDisplay.value.isConnected && operatorScopesAllowWrite(viewModel.operatorScopes.value)
 
@@ -519,15 +476,6 @@ internal fun ChatScreen(
     }
   var composerAnchor by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
-  var effortPreview by remember(
-    modelPicker.visible,
-    composerOwner,
-    selectedModelRef,
-    selectionGeneration,
-    thinkingLevel,
-    thinkingLevelSelection.options,
-    canWriteSessionSettings,
-  ) { mutableStateOf<String?>(null) }
   val reviewDiff = rememberChatPicker(viewModel)
   val attachmentPicker = rememberChatPicker(viewModel)
   val branchPicker = rememberChatPicker(viewModel)
@@ -605,14 +553,6 @@ internal fun ChatScreen(
   DisposableEffect(viewModel) {
     onDispose(viewModel::stopChatMessageSpeech)
   }
-  val modelChoices =
-    remember(modelCatalog, modelFavorites, modelRecents) {
-      chatModelPickerChoices(
-        catalog = modelCatalog,
-        favorites = modelFavorites,
-        recents = modelRecents,
-      )
-    }
   val selectedModelLabel =
     if (modelSelectionLocked) {
       if (activeSession.agentRuntimeId == "codex") nativeString("Native Codex model") else nativeString("Locked session model")
@@ -911,18 +851,6 @@ internal fun ChatScreen(
     }
     ChatSwarmProgress(groups = swarmGroups)
   }
-  val fastModeEnabled =
-    chatFastModeControlEnabled(
-      supported = fastModeSupported,
-      writeAuthorized = canWriteSessionSettings,
-      connected = gatewayConnectionDisplay.isConnected,
-      gatewayAvailable = healthOk,
-      loading = historyLoading || sessionCreating,
-      sending = sendInFlight,
-      activeRun = pendingRunCount > 0,
-      streaming = streamingAssistant != null,
-      settingsMutationPending = sessionSettingsPending,
-    )
   ChatMessageList(
     sessionKey = sessionKey,
     mainSessionKey = mainSessionKey,
@@ -1050,6 +978,13 @@ internal fun ChatScreen(
       composerNotices = {
         if (!tabletop) conversationStatus()
         if (connectorCatalog == ChatConnectorCatalog.Failed) ConnectorsUnavailable(onRetry = { viewModel.refreshChatConnectors(sessionKey) })
+        modelFailure?.takeIf { it.appliesTo(sessionKey, selectedModelRef) }?.let { failure ->
+          ChatModelFailureStrip(
+            modelName = selectedModelLabel ?: failure.model.orEmpty(),
+            enabled = canWriteSessionSettings && gatewayConnectionDisplay.isConnected && !modelSelectionLocked,
+            onChangeModel = { modelPicker.open(composerOwner, sessionKey) },
+          )
+        }
         renameWarnings.forEach { (id, warning) ->
           ComposerWarning(warning) {
             TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.retryChatOutboxCommand(id) }) { Text(nativeString("Retry")) }
@@ -1077,7 +1012,7 @@ internal fun ChatScreen(
             provider = if (modelSelectionLocked) null else selectedCatalogModel?.provider ?: selectedModelRef?.substringBefore('/', "")?.ifEmpty { null },
             effort =
               if (thinkingSupported) {
-                chatSelectedEffortLabel(effortPreview ?: thinkingLevel, thinkingLevelSelection.options, currentAppLanguage().languageTag)
+                chatSelectedEffortLabel(thinkingLevel, thinkingLevelSelection.options, currentAppLanguage().languageTag)
               } else {
                 null
               },
@@ -1296,107 +1231,14 @@ internal fun ChatScreen(
   }
 
   modelPicker.visible?.let { opening ->
-    // Capture values, not the collectAsState delegates: an old callback must not
-    // adopt a new model/profile before Compose replaces its slider subtree.
-    val modelRef = selectedModelRef
-    val generation = selectionGeneration
-    val selectedId = thinkingLevel
-    val options = thinkingLevelSelection.options
-
-    fun selectionIsCurrent() =
-      viewModel.isCurrentChatSelection(opening.composerOwner, generation) &&
-        viewModel.chatSelectedModelRef.value == modelRef &&
-        viewModel.chatThinkingLevel.value == selectedId &&
-        viewModel.chatThinkingLevelSelection.value.options == options
-
-    // The original callback target never becomes the newest opening after a coalesced close/open.
-    fun currentSession() =
-      viewModel.chatSessions.value.firstOrNull {
-        isActiveSessionChoice(it.key, opening.sessionKey, viewModel.mainSessionKey.value)
-      }
-
     key(opening) {
-      ChatComposerPopover(
-        geometry = opening.geometry,
-        title = nativeString("Model"),
-        composerAnchor = composerAnchor,
+      ChatModelSheet(
+        viewModel = viewModel,
+        opening = opening,
         admit = { modelPicker.admit(opening) },
         onDismiss = { modelPicker.retire(opening) },
-      ) { admitAction ->
-        ChatModelPickerContent(
-          models = modelChoices,
-          favorites = modelFavorites.toSet(),
-          selectedModelLabel = selectedModelLabel.orEmpty(),
-          selectedModelRef = selectedModelRef,
-          defaultModelRef = defaultModelRef,
-          modelSelectionLocked = modelSelectionLocked,
-          selectionEnabled = gatewayConnectionDisplay.isConnected,
-          effortControls =
-            if (!thinkingSupported && !fastModeEnabled && !fastMode) {
-              null
-            } else {
-              {
-                ChatEffortControls(
-                  admit = admitAction,
-                  modelRef = modelRef,
-                  selectionGeneration = generation,
-                  options = options,
-                  selectedId = selectedId,
-                  thinkingSupported = thinkingSupported,
-                  thinkingLevelEnabled = canWriteSessionSettings,
-                  fastMode = fastMode,
-                  fastModeEnabled = canChangeFastMode(opening.composerOwner),
-                  onPreviewChange = { level ->
-                    if (level == null || (selectionIsCurrent() && modelPicker.admit(opening) && canChangeThinking())) {
-                      effortPreview = level
-                    }
-                  },
-                  onSelect = { level ->
-                    if (selectionIsCurrent() && modelPicker.admit(opening) && canChangeThinking()) {
-                      viewModel.setChatThinkingLevel(level)
-                    }
-                  },
-                  onFastModeChange = { enabled ->
-                    if (selectionIsCurrent() && modelPicker.admit(opening) && canChangeFastMode(opening.composerOwner)) {
-                      viewModel.setChatSessionFastMode(
-                        sessionKey = opening.sessionKey,
-                        enabled = enabled,
-                        clearOverride = !currentFastModeRequestSupported(),
-                      )
-                    }
-                  },
-                )
-              }
-            },
-          admit = admitAction,
-          onSelect = { modelRef ->
-            val model = viewModel.chatModelCatalog.value.firstOrNull { it.providerQualifiedRef() == modelRef }
-            if (modelPicker.admit(opening) && currentSession()?.modelSelectionLocked != true &&
-              (modelRef == null || model?.let(::chatModelPickerAction) == ChatModelPickerAction.Select)
-            ) {
-              modelPicker.retire(opening)
-              viewModel.setChatSessionModel(sessionKey = opening.sessionKey, modelRef = modelRef)
-            }
-          },
-          onOpenProviders = { ref ->
-            val model = viewModel.chatModelCatalog.value.firstOrNull { it.providerQualifiedRef() == ref }
-            if (modelPicker.admit(opening) &&
-              model?.let(::chatModelPickerAction) == ChatModelPickerAction.OpenProviders
-            ) {
-              modelPicker.retire(opening)
-              openProviderSignIn()
-            }
-          },
-          onToggleFavorite = { ref ->
-            val model = viewModel.chatModelCatalog.value.firstOrNull { it.providerQualifiedRef() == ref }
-            if (modelPicker.admit(opening) && currentSession()?.modelSelectionLocked != true &&
-              model != null && model.available != false
-            ) {
-              viewModel.toggleModelFavorite(ref)
-            }
-          },
-        )
-      }
+        onOpenProviders = ::openProviderSignIn,
+      )
     }
   }
 
@@ -1755,7 +1597,7 @@ internal fun latestChatMessageCost(messages: List<ChatMessage>): ChatMessageCost
   return null
 }
 
-private fun isActiveSessionChoice(
+internal fun isActiveSessionChoice(
   choiceKey: String,
   sessionKey: String,
   mainSessionKey: String,
