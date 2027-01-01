@@ -15,8 +15,11 @@ import { loadavg } from "node:os";
 import { join } from "node:path";
 import { setImmediate as yieldToSignals, setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { acquireLinuxChildSubreaper } from "../../src/process/supervisor/linux-child-subreaper.ts";
 import { syncfs } from "./local-workspace-syncfs.mjs";
-import { createPodmanMeasurement } from "./sandbox-podman-measure.mjs";
+import { createMeasurementOutput, measurementFailed } from "./sandbox-podman-measure.mjs";
+
+const { stop: cancellation, writeSample } = createMeasurementOutput();
 
 const name = "local-workspace-snapshot-writeback";
 const usage =
@@ -32,12 +35,37 @@ function run(...cmd) {
 }
 
 function report(row) {
-  writeFileSync(
-    1,
+  return writeSample(
     JSON.stringify(row, (_key, value) =>
       typeof value === "bigint" ? JSON.rawJSON(String(value)) : value,
     ) + "\n",
   );
+}
+
+async function snapshot(command) {
+  cancellation.signal.throwIfAborted();
+  const owner = acquireLinuxChildSubreaper();
+  const child = Bun.spawn(command, {
+    detached: true,
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "inherit",
+  });
+  const interrupt = () => child.kill("SIGKILL");
+  cancellation.signal.addEventListener("abort", interrupt, { once: true });
+  let status;
+  try {
+    status = await child.exited;
+  } finally {
+    cancellation.signal.removeEventListener("abort", interrupt);
+    while (!owner.drain(cancellation.signal.aborted || status !== 0 ? "SIGKILL" : undefined)) {
+      await sleep(10);
+    }
+  }
+  cancellation.signal.throwIfAborted();
+  assert.equal(status, 0, "strace failed (" + status + ")");
+  const { user, system } = child.resourceUsage().cpuTime;
+  return Number(user + system);
 }
 
 function dirtyKiB() {
@@ -66,7 +94,7 @@ function remove(path) {
   return run("btrfs", "subvolume", "delete", path);
 }
 
-function feasibility(root, source, files, size) {
+async function feasibility(root, source, files, size) {
   create(source);
   const payload = Buffer.alloc(size, "x");
   for (let i = 0; i < files; i++) {
@@ -76,7 +104,7 @@ function feasibility(root, source, files, size) {
     }
     writeFileSync(join(dir, "f" + String(i).padStart(5, "0")), payload);
   }
-  report({ files, bytes: files * size, load: loadavg() });
+  await report({ files, bytes: files * size, load: loadavg() });
   const file = "d00/f00000";
   for (let sample = 0; sample < 12; sample++) {
     writeFileSync(join(source, file), ("mutation " + sample).padEnd(size, "x"));
@@ -90,7 +118,7 @@ function feasibility(root, source, files, size) {
     const recursive = sample % 2 === 1;
     childCpuMs += recursive ? run("rm", "-rf", "--", target) : remove(target);
     const done = performance.now();
-    report({
+    await report({
       control: sample < 2,
       sample,
       createMs: captured - start,
@@ -138,9 +166,17 @@ async function main() {
     [files, size, samples, bytes].every((n) => Number.isSafeInteger(n) && n > 0),
     "Expected positive integer dimensions",
   );
+  for (const [signal, status] of [
+    ["SIGINT", 130],
+    ["SIGTERM", 143],
+  ]) {
+    process.once(signal, () => {
+      process.exitCode = status;
+    });
+  }
   const source = join(root, "source");
   if (args.feasibility) {
-    feasibility(root, source, files, size);
+    await feasibility(root, source, files, size);
     return;
   }
   assert(
@@ -152,15 +188,6 @@ async function main() {
   );
   const steady = nearestEven((bytesPerHour * interval) / 3600);
   assert(steady <= bytes, "Steady writes exceed the fixture size");
-  const { run: capture, stop: cancellation } = createPodmanMeasurement([]);
-  for (const [signal, status] of [
-    ["SIGINT", 130],
-    ["SIGTERM", 143],
-  ]) {
-    process.once(signal, () => {
-      process.exitCode = status;
-    });
-  }
   mkdirSync(root, { mode: 0o700 });
   create(source);
   let fd;
@@ -196,29 +223,24 @@ async function main() {
       const cpu = process.cpuUsage();
       let captured, snapshotCpuMs, dirtyAfterKiB, removeStarted;
       try {
-        const childCpu = { user: 0, system: 0 };
-        await capture(
-          [
-            "strace",
-            "-qq",
-            "-tt",
-            "-T",
-            "-e",
-            "trace=ioctl,fsync,fdatasync,syncfs",
-            "-o",
-            trace,
-            "btrfs",
-            "subvolume",
-            "snapshot",
-            source,
-            target,
-          ],
-          childCpu,
-        );
-        cancellation.signal.throwIfAborted();
+        const childCpu = await snapshot([
+          "strace",
+          "-qq",
+          "-tt",
+          "-T",
+          "-e",
+          "trace=ioctl,fsync,fdatasync,syncfs",
+          "-o",
+          trace,
+          "btrfs",
+          "subvolume",
+          "snapshot",
+          source,
+          target,
+        ]);
         captured = performance.now();
         const { user, system } = process.cpuUsage(cpu);
-        snapshotCpuMs = (user + system + childCpu.user + childCpu.system) / 1_000;
+        snapshotCpuMs = (user + system + childCpu) / 1_000;
         dirtyAfterKiB = dirtyKiB();
         writeFileSync(paths.at(-1), "changed after snapshot");
         assert(
@@ -232,7 +254,7 @@ async function main() {
           remove(target);
         }
       }
-      report({
+      await report({
         regime,
         sample,
         presync,
@@ -254,7 +276,7 @@ async function main() {
         });
       }
     }
-    report({
+    await report({
       source,
       files,
       bytes,
@@ -286,7 +308,5 @@ async function main() {
 try {
   await main();
 } catch (error) {
-  console.error(error.message);
-  process.exitCode ||= 1;
-  console.error("[" + name + "] FAILED (exit " + process.exitCode + ")");
+  measurementFailed(name, error, process.exitCode || 1);
 }

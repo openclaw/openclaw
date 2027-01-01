@@ -2,12 +2,14 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   closeSync,
+  constants,
   existsSync,
   mkdirSync,
   openSync,
   readFileSync,
   readdirSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -113,6 +115,114 @@ describe.runIf(process.platform === "linux")("Btrfs diagnostic commands", () => 
       expect(readFileSync(row.trace, "utf8")).toBe("ioctl\n");
     }
   });
+  it.each([false, true])(
+    "handles SIGINT with a full report pipe (feasibility=%s)",
+    async (feasibility) => {
+      const { root, env, bun, args } = fixture();
+      const pipe = join(env.HOME, "report");
+      expect(spawnSync("mkfifo", [pipe]).status).toBe(0);
+      if (feasibility) {
+        mkdirSync(root);
+        args.push("--feasibility");
+      }
+      const reader = openSync(pipe, constants.O_RDWR | constants.O_NONBLOCK);
+      try {
+        const block = Buffer.alloc(4096);
+        expect(() => {
+          for (let i = 0; i < 1024; i++) {
+            writeSync(reader, block);
+          }
+        }).toThrow(expect.objectContaining({ code: "EAGAIN" }));
+        const writer = openSync(pipe, constants.O_WRONLY);
+        const child = spawn(bun, args, {
+          env,
+          stdio: ["ignore", writer, "pipe"],
+          timeout: 8000,
+          killSignal: "SIGKILL",
+        });
+        closeSync(writer);
+        let stderr = "";
+        child.stderr!.setEncoding("utf8").on("data", (data) => {
+          stderr += data;
+        });
+        const done = once(child, "close");
+        const last = join(root, "source", feasibility ? "d00/f00003" : "file-3.bin");
+        try {
+          await expect.poll(() => existsSync(last), { timeout: 4000 }).toBe(true);
+          expect(child.exitCode).toBeNull();
+        } finally {
+          child.kill("SIGINT");
+          await done;
+        }
+        expect(child.exitCode, stderr).toBe(130);
+        expect(stderr).toContain("FAILED (exit 130)");
+        expect(readdirSync(root)).toEqual(feasibility ? ["source"] : []);
+        if (feasibility) {
+          expect(readFileSync(last, "utf8")).toBe("x".repeat(16));
+        }
+      } finally {
+        closeSync(reader);
+      }
+    },
+    12000,
+  );
+
+  it("keeps the source until a tracee with closed pipes exits", async () => {
+    const { root, bun, env, args, tool } = fixture();
+    const started = join(env.HOME, "tracee");
+    tool(
+      "strace",
+      [
+        "shift 7",
+        '/bin/sh -c \'trap "" TERM INT; echo "$$" > "$HOME/tracee"; /bin/sleep 4; "$@"\' tracee "$@" </dev/null >/dev/null 2>&1 &',
+        "exit 0",
+      ].join("\n"),
+    );
+    const child = spawn(bun, args, { env, timeout: 9000, killSignal: "SIGKILL" });
+    const done = once(child, "close");
+    let output = "";
+    let tracee = "";
+    child.stdout.setEncoding("utf8").on("data", (data) => {
+      output += data;
+    });
+    try {
+      await expect
+        .poll(
+          () => {
+            if (!existsSync(started)) {
+              return false;
+            }
+            const id = readFileSync(started, "utf8").trim();
+            if (!id || !existsSync("/proc/" + id + "/stat")) {
+              return false;
+            }
+            tracee = "/proc/" + id;
+            return Number(readFileSync(tracee + "/stat", "utf8").split(" ")[3]);
+          },
+          { timeout: 3000 },
+        )
+        .toBe(child.pid);
+      expect(existsSync(join(root, "source"))).toBe(true);
+    } finally {
+      child.kill("SIGTERM");
+      await done;
+    }
+    expect(child.exitCode).toBe(143);
+    expect(existsSync(tracee)).toBe(false);
+    expect(output).not.toContain('"isolation":"passed"');
+    expect(readdirSync(root)).toEqual([]);
+  }, 12000);
+
+  it("retains the Linux errno for a failed writeback", () => {
+    const result = spawnSync(
+      requirePinnedBun(),
+      ["--no-install", "-e", "const {syncfs}=await import(process.argv[1]);syncfs(-1);", syncfs],
+      { encoding: "utf8", timeout: 10000 },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/syncfs failed: EBADF \(errno 9\) bad file descriptor/i);
+  });
+
   it("removes the source when interrupted during a paced write", async () => {
     const { root, bun, env, args } = fixture();
     const probe = spawn(bun, [...args, "--interval", "20", "--bytes-per-hour", "60"], {

@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { chmodSync, chownSync, closeSync, constants, fstatSync, openSync } from "node:fs";
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
+import { getSystemErrorName, getSystemErrorMessage, parseArgs } from "node:util";
 
 const name = "local-workspace-checkpoint-settlement";
 
@@ -40,10 +40,29 @@ function main() {
     if (stopping) {
       return;
     }
-    const child = spawn(tool, args, { stdio: ["ignore", "ignore", "inherit", fd] });
+    const child = spawn(tool, args, {
+      stdio: ["ignore", tool === "bun" ? "pipe" : "ignore", "inherit", fd],
+    });
+    let result = "";
+    child.stdout?.on("data", (chunk) => {
+      if (result.length < 6) {
+        result += chunk.toString("ascii", 0, 6);
+      }
+    });
     active = child;
     try {
       const [code, signal] = await once(child, "close");
+      if (code === 1 && /^[1-9]\d{0,3}\n$/.test(result)) {
+        const errno = Number(result);
+        throw new Error(
+          "syncfs failed: " +
+            getSystemErrorName(-errno) +
+            " (errno " +
+            errno +
+            ") " +
+            getSystemErrorMessage(-errno),
+        );
+      }
       assert(code === 0, tool + " failed: " + (signal ?? code));
     } finally {
       active = undefined;
