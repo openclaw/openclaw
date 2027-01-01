@@ -84,8 +84,10 @@ function dockerFixture(scenario: string) {
       const labels: string[] = [];
       for (let i = 2; i < args.length; i += 2) {
         assert.equal(args[i], "--filter");
-        assert.match(args[i + 1], /^label=.+?=.+/u);
-        labels.push(args[i + 1].slice("label=".length));
+        const filter = args[i + 1];
+        assert.ok(filter);
+        assert.match(filter, /^label=.+?=.+/u);
+        labels.push(filter.slice("label=".length));
       }
       return {
         stdout:
@@ -111,7 +113,8 @@ function dockerFixture(scenario: string) {
     if (scenario === "docker-mutation-failure") {
       return { code: 19 };
     }
-    assert.ok(networks.delete(args[2]));
+    const network = args[2];
+    assert.ok(network && networks.delete(network));
     return {};
   }
   return { run, containers, networks };
@@ -316,8 +319,11 @@ async function supervise(root: string, script: string, scenario: string) {
 }
 
 const [mode, arg, ...rest] = process.argv.slice(2);
+assert.ok(mode && arg);
 if (mode === "actor") {
   await actor("\0" + process.env.OPENSHELL_FIXTURE_SOCKET, arg, rest);
 } else {
-  await supervise(mode, arg, rest[0]);
+  const [scenario] = rest;
+  assert.ok(scenario);
+  await supervise(mode, arg, scenario);
 }
