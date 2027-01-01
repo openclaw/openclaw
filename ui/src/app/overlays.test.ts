@@ -1080,6 +1080,21 @@ describe("application approval overlays", () => {
     expect(decisionsSent(request)).toBe(1);
   });
 
+  it.each([true, false])(
+    "reports a recorded decision to open chats when applied is %s",
+    async (applied) => {
+      vi.mocked(showToast).mockClear();
+      const { harness, overlays } = fixture(
+        replyRequest(Promise.resolve({ ...recorded("same"), applied })),
+      );
+      harness.emitApproval("same", 1_000);
+      await overlays.decideApproval("allow-once", "same");
+      expectQueue(overlays);
+      expect(overlays.snapshot.settledApprovalId).toBe("same");
+      expect(showToast).not.toHaveBeenCalled();
+    },
+  );
+
   it("shows the recorded result when someone else decided first", async () => {
     vi.mocked(showToast).mockClear();
     const { harness, overlays } = fixture(

@@ -24,7 +24,8 @@ suite.define(() => {
       text: "Allowed: git push",
       disconnect: true,
     },
-  ])("shows the recorded result after a lost answer: $name", async (scenario) => {
+    { name: "same-decision", status: "allowed", decision: "allow-once" },
+  ])("settles the card on the recorded result: $name", async (scenario) => {
     await suite.withPage({ viewport: { height: 800, width: 1200 } }, async ({ page }) => {
       const request = { command: "git push", agentId: "main", sessionKey };
       const pending = {
@@ -54,28 +55,29 @@ suite.define(() => {
           })),
         },
       });
+      const recorded = {
+        approval: {
+          id: pending.id,
+          urlPath: `/approve/${pending.id}`,
+          createdAtMs: pending.createdAtMs,
+          expiresAtMs: pending.expiresAtMs,
+          presentation: {
+            kind: "exec",
+            commandText: request.command,
+            allowedDecisions: ["allow-once", "deny"],
+          },
+          status: scenario.status,
+          ...(scenario.decision
+            ? { decision: scenario.decision, reason: "user", resolvedAtMs: Date.now() }
+            : {}),
+        },
+      };
       const gateway = await installMockGateway(page, {
         sessionKey,
         deferredMethods: ["approval.resolve"],
         methodResponses: {
           "sessions.messages.subscribe": replay(pending.id, "approval-next"),
-          "approval.get": {
-            approval: {
-              id: pending.id,
-              urlPath: `/approve/${pending.id}`,
-              createdAtMs: pending.createdAtMs,
-              expiresAtMs: pending.expiresAtMs,
-              presentation: {
-                kind: "exec",
-                commandText: request.command,
-                allowedDecisions: ["allow-once", "deny"],
-              },
-              status: scenario.status,
-              ...(scenario.decision
-                ? { decision: scenario.decision, reason: "user", resolvedAtMs: Date.now() }
-                : {}),
-            },
-          },
+          "approval.get": recorded,
         },
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
@@ -87,7 +89,9 @@ suite.define(() => {
       await allow.click();
       await gateway.waitForRequest("approval.resolve");
 
-      if (scenario.disconnect) {
+      if (!scenario.text) {
+        await gateway.resolveDeferred("approval.resolve", { applied: false, ...recorded });
+      } else if (scenario.disconnect) {
         await gateway.setMethodResponse("sessions.messages.subscribe", replay("approval-next"));
         await gateway.closeLatest(1006, "");
       } else {
@@ -99,9 +103,11 @@ suite.define(() => {
       const capture = () =>
         page.screenshot({ path: path.join(suite.artifactDir, `readback-${scenario.name}.png`) });
       try {
-        await (scenario.status === "pending" ? card.getByRole("alert") : page)
-          .getByText(scenario.text, { exact: true })
-          .waitFor();
+        if (scenario.text) {
+          await (scenario.status === "pending" ? card.getByRole("alert") : page)
+            .getByText(scenario.text, { exact: true })
+            .waitFor();
+        }
       } catch (error) {
         await capture();
         throw error;
