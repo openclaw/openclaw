@@ -1550,11 +1550,13 @@ async function prepareCliRunContextWithinReadFence(
             sourceReplyDeliveryMode: bindingSourceReplyDeliveryMode,
             requireExplicitMessageTarget: bindingRequireExplicitMessageTarget,
             silentReplyPromptMode: params.silentReplyPromptMode,
-            silentRepliesInRuntimeFacts: movesClaudeRuntimeFactsToTurn({
-              backendId: backendResolved.id,
-              privateContext,
-              hookResult: promptBuildHookResult,
-            }),
+            silentRepliesInRuntimeFacts:
+              !skipsTurnPreparation &&
+              movesClaudeRuntimeFactsToTurn({
+                backendId: backendResolved.id,
+                privateContext,
+                hookResult: promptBuildHookResult,
+              }),
             runtimeChannel,
             runtimeChatType: promptRoute.chatType,
             runtimeCapabilities,

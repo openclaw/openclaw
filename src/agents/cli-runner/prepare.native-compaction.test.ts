@@ -236,6 +236,36 @@ it("reuses the selected reply's prompt and context window only on its model", as
   }
 });
 
+it("carries silence guidance once on a chat turn and on a fork without a saved prompt", async () => {
+  const config: OpenClawConfig = { plugins: { enabled: false } };
+  setRuntimeConfigSnapshot(config);
+  const chat = { chatType: "direct", messageChannel: "telegram" } as const;
+  await run(config, chat);
+  await run(config, {
+    ...chat,
+    controlOperation: "fork",
+    forkCliSessionOnResume: true,
+    cliSessionResumeAt: "reply-before-restart",
+    runtimeFactsInTurn: true,
+  });
+  const [turn, fork] = sent;
+  const requests = [
+    [turn?.systemPrompt, turn?.promptContext?.appendContext],
+    [fork?.systemPrompt, fork?.promptContext?.appendContext],
+  ].map((parts) => parts.filter(Boolean).join("\n"));
+  for (const request of requests) {
+    for (const guidance of [
+      "## Silent Replies",
+      "With nothing to say, reply with exactly NO_REPLY",
+      "- When a completion event asks for an update",
+    ]) {
+      expect(request.split(guidance)).toHaveLength(2);
+    }
+  }
+  expect(turn?.systemPrompt).not.toContain("## Silent Replies");
+  expect(fork?.systemPrompt).not.toContain("Runtime: ");
+});
+
 it("restores saved screenshots in fresh and retried plugin forks", async ({ onTestFinished }) => {
   const { dir } = fixture.session;
   vi.stubEnv("OPENCLAW_STATE_DIR", dir);
