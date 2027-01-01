@@ -3,9 +3,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { configureFsSafeNative, getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { sha256File } from "@openclaw/fs-safe/durability";
+import { FsSafeError } from "@openclaw/fs-safe/errors";
+import { root, type Root } from "@openclaw/fs-safe/root";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import * as removal from "../../infra/fs-safe-remove.js";
 import * as nodeFiles from "../../shared/sandbox-node-runtime-files.js";
 import {
   SANDBOX_NODE_DIRECTORY,
@@ -182,7 +185,7 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it("retires older helpers only after the replacement runtime and its license verify", async () => {
+async function retirementFixture() {
   const directory = temporary.make("skills-runtime-retirement-");
   const { target } = await runSkillsSyncFilesystem(
     { operation: "prepare", directory },
@@ -236,12 +239,18 @@ it("retires older helpers only after the replacement runtime and its license ver
     },
   });
   await fs.writeFile(manifest, saved);
-  const retire = (qualified = [current]) =>
+  const retire = (qualified = [current], assertCurrent: () => void = () => {}) =>
     runSkillsSyncFilesystem(
       { operation: "retire-generations", target, qualified },
-      () => {},
+      assertCurrent,
       () => {},
     );
+  return { arch, current, directory, document, license, manifest, old, retire, saved };
+}
+
+it("retires older helpers only after the replacement runtime and its license verify", async () => {
+  const { arch, current, directory, document, license, manifest, old, retire, saved } =
+    await retirementFixture();
   await retire([]);
   await retire([{ ...current, sourceRevision: "e".repeat(64) }]);
   expect(await fs.readFile(manifest, "utf8")).toBe(saved);
@@ -272,6 +281,84 @@ it("retires older helpers only after the replacement runtime and its license ver
     document,
   );
 });
+
+it("retries a partially removed generation but never defers a refusal of authority", async () => {
+  const { current, directory, license, manifest, retire, saved } = await retirementFixture();
+  await fs.writeFile(license, "notice");
+  using digest = vi.spyOn(nodeFiles, "verifySandboxNodePayload").mockImplementation(() => {});
+  const refused = Object.assign(new Error("ownership changed"), { code: "EACCES" });
+  const remove = removal.removePathWithinRoot;
+  using attempt = vi.spyOn(removal, "removePathWithinRoot");
+  let denied = false;
+  attempt.mockImplementationOnce(async (params) => {
+    denied = true;
+    params.assertBeforeMutation?.();
+    throw new Error("unexpected mutation");
+  });
+  await expect(
+    retire([current], () => {
+      if (denied) {
+        denied = false;
+        throw refused;
+      }
+    }),
+  ).rejects.toBe(refused);
+  attempt.mockImplementationOnce(remove).mockRejectedValueOnce(
+    new FsSafeError("permission-denied", "read only", {
+      cause: Object.assign(new Error("denied"), { code: "EACCES" }),
+    }),
+  );
+  await expect(retire()).resolves.toEqual({ retirementDeferred: "EACCES" });
+  expect(await fs.readFile(manifest, "utf8")).toBe(saved);
+  await expect(fs.access(path.join(directory, "previous"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  await fs.access(path.join(directory, "legacy", "SKILL.md"));
+  await fs.access(path.join(directory, current.destination, "SKILL.md"));
+  await retire();
+  expect(digest).toHaveBeenCalled();
+  await expect(fs.access(path.join(directory, "legacy"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(JSON.parse(await fs.readFile(manifest, "utf8")).runtime).toEqual({
+    generations: [current],
+  });
+});
+
+it.each(["previous", "published", "unexpected"])(
+  "checks the %s manifest after a retirement write error",
+  async (state) => {
+    const { directory, license, manifest, retire, current } = await retirementFixture();
+    await fs.writeFile(license, "notice");
+    using digest = vi.spyOn(nodeFiles, "verifySandboxNodePayload").mockImplementation(() => {});
+    const prototype = Object.getPrototypeOf(await root(directory)) as Root;
+    const publish = prototype.writeJson;
+    const failed = Object.assign(new Error("write interrupted"), { code: "EIO" });
+    using write = vi.spyOn(prototype, "writeJson").mockImplementationOnce(async function (
+      this: Root,
+      file,
+      value,
+      options,
+    ) {
+      if (state === "published") {
+        await publish.call(this, file, value, options);
+      } else if (state === "unexpected") {
+        await fs.writeFile(manifest, JSON.stringify({ unrelated: true }));
+      }
+      throw failed;
+    });
+    if (state === "unexpected") {
+      await expect(retire()).rejects.toBe(failed);
+    } else {
+      await expect(retire()).resolves.toEqual({ retirementDeferred: "EIO" });
+      await retire();
+      expect(JSON.parse(await fs.readFile(manifest, "utf8")).runtime).toEqual({
+        generations: [current],
+      });
+    }
+    expect(digest).toHaveBeenCalled();
+    expect(write).toHaveBeenCalled();
+    await fs.access(path.join(directory, current.destination, "SKILL.md"));
+  },
+);
 
 it.each(["existing", "canceled", "mismatch"])(
   "protects portable publication and allows retry after %s",

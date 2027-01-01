@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   assertDirectoryIdentitySync,
   probePathCaseInsensitiveSync,
@@ -19,6 +20,7 @@ import {
 } from "../../infra/error-graph-internal.js";
 import { removalErrnoCode, removePathWithinRoot } from "../../infra/fs-safe-remove.js";
 import { tryReadJson } from "../../infra/json-files.js";
+import { retainMutationAuthority } from "../../infra/mutation-authority.js";
 import { retryAsync } from "../../infra/retry.js";
 import type { LinuxNodeRuntimeArch } from "../../shared/node-runtime-release.js";
 import type { VerifiedSandboxNode } from "../../shared/sandbox-node-runtime.js";
@@ -45,6 +47,17 @@ const GENERATED_IGNORE_MODE_MASK = process.platform === "win32" ? 0o200 : 0o7777
 const NFS_PLACEHOLDER = /^\.nfs[\da-f]{16,}$/u;
 export const SKILLS_SYNC_BATCH_SIZE = 8;
 const SKILLS_SYNC_COPY_CONCURRENCY = 2;
+const DEFERRED_RETIREMENT_ERRORS = new Set([
+  "EACCES",
+  "EPERM",
+  "EBUSY",
+  "ENOTEMPTY",
+  "EROFS",
+  "ENOSPC",
+  "EDQUOT",
+  "EIO",
+  "ESTALE",
+]);
 const GENERATION_FILE_ERRORS = ["EACCES", "EPERM", "ENOSPC", "EDQUOT", "EIO", "EFBIG", "ENOENT"];
 
 type SkillsSyncTarget = { directory: string; identity: DirectoryIdentity };
@@ -109,6 +122,7 @@ type SkillsSyncFilesystemPreparedTarget = {
 export type SkillsSyncFilesystemPrepared =
   | SkillsSyncFilesystemPreparedTarget
   | VerifiedSandboxNode
+  | { retirementDeferred: string }
   | { failed: SkillsSyncCopyBatchFailure[] }
   | { generation: Result<void, "write-failed" | "content-mismatch"> };
 
@@ -156,17 +170,9 @@ export async function runSkillsSyncFilesystem(
     assertCurrent();
     return { target: { directory: request.directory, identity }, manifest, caseSensitive };
   }
-  let generationAuthorityRefused = false;
   const assertMutationCurrent =
-    request.operation === "generation"
-      ? () => {
-          try {
-            assertCurrent();
-          } catch (error) {
-            generationAuthorityRefused = true;
-            throw error;
-          }
-        }
+    request.operation === "generation" || request.operation === "retire-generations"
+      ? retainMutationAuthority(assertCurrent)
       : assertCurrent;
   const target = await root(request.target.directory, {
     assertBeforeMutation: assertMutationCurrent,
@@ -187,7 +193,7 @@ export async function runSkillsSyncFilesystem(
       break;
     case "retire-generations": {
       const manifest = await tryReadJson<unknown>(path.join(request.target.directory, MANIFEST));
-      assertCurrent();
+      assertMutationCurrent();
       if (!isRecord(manifest)) {
         break;
       }
@@ -200,12 +206,12 @@ export async function runSkillsSyncFilesystem(
         runtime,
         request.qualified,
         async (arch) => {
-          assertCurrent();
+          assertMutationCurrent();
           try {
-            await verifyExistingSandboxNode(target, arch, assertCurrent);
+            await verifyExistingSandboxNode(target, arch, assertMutationCurrent);
             return true;
           } catch (error) {
-            assertCurrent();
+            assertMutationCurrent();
             if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
               throw error;
             }
@@ -213,7 +219,7 @@ export async function runSkillsSyncFilesystem(
           }
         },
       );
-      assertCurrent();
+      assertMutationCurrent();
       if (!retirement) {
         break;
       }
@@ -222,31 +228,42 @@ export async function runSkillsSyncFilesystem(
         ...generations.map((generation) => generation.destination),
         ...(isRecord(manifest.destinations) ? Object.values(manifest.destinations) : []),
       ]);
-      for (const generation of runtime.generations) {
-        if (!kept.has(generation.destination)) {
-          await removeSyncedSkillPath(target, generation.destination, assertCurrent);
-        }
-      }
-      for (const destination of replacedLegacy) {
-        if (!kept.has(destination)) {
-          await removeSyncedSkillPath(target, destination, assertCurrent);
-        }
-      }
       const legacyRetirements = runtime.legacyRetirements?.filter(
         ({ destination }) => !replacedLegacy.has(destination),
       );
-      assertCurrent();
-      await target.writeJson(
-        MANIFEST,
-        {
-          ...manifest,
-          runtime: {
-            generations,
-            ...(legacyRetirements?.length ? { legacyRetirements } : {}),
-          },
-        },
-        { trailingNewline: true, durable: true },
-      );
+      const next = {
+        ...manifest,
+        runtime: { generations, ...(legacyRetirements?.length ? { legacyRetirements } : {}) },
+      };
+      const obsolete = new Set([
+        ...runtime.generations.map((row) => row.destination),
+        ...replacedLegacy,
+      ]);
+      try {
+        for (const destination of obsolete) {
+          if (!kept.has(destination)) {
+            await removeSyncedSkillPath(target, destination, assertMutationCurrent);
+          }
+        }
+        assertMutationCurrent();
+        await target.writeJson(MANIFEST, next, { trailingNewline: true, durable: true });
+      } catch (error) {
+        assertMutationCurrent();
+        const code = removalErrnoCode(error);
+        if (!code || !DEFERRED_RETIREMENT_ERRORS.has(code)) {
+          throw error;
+        }
+        const observed = await target.readJson(MANIFEST, { symlinks: "reject" });
+        assertMutationCurrent();
+        assertDirectoryIdentitySync(
+          request.target.directory + path.sep + ".",
+          request.target.identity,
+        );
+        if (!isDeepStrictEqual(observed, manifest) && !isDeepStrictEqual(observed, next)) {
+          throw error;
+        }
+        return { retirementDeferred: code };
+      }
       break;
     }
     case "remove":
@@ -353,7 +370,7 @@ export async function runSkillsSyncFilesystem(
           request.target.directory + path.sep + ".",
           request.target.identity,
         );
-        if (stage === "active" || generationAuthorityRefused) {
+        if (stage === "active") {
           throw error;
         }
         if (error === mismatch) {

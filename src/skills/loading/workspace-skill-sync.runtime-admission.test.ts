@@ -801,13 +801,19 @@ it("keeps the last committed selection of each stopped context through idle reti
   await fs.access(contextB!.readPath);
   const qualified = await f.qualify();
   expect(qualified.map((row) => row.contextKey)).toEqual([f.selection.contextKey]);
-  const retire = () =>
+  const retire = (controller?: AbortController) =>
     retireWorkspaceSkillGenerations({
       targetWorkspaceDir: f.target,
       qualified,
+      signal: controller?.signal,
       assertCurrent: () => {},
-      retire: async (run) => run(() => {}),
+      retire: async (run) => {
+        controller?.abort(new Error("cancel active retirement"));
+        await run(() => {});
+      },
     });
+  await expect(retire(new AbortController())).rejects.toThrow("cancel active retirement");
+  await fs.access(contextB!.readPath);
   const helper = path.join(path.dirname(latestB!.readPath), "helper.mjs");
   const content = await fs.readFile(helper);
   await fs.rm(helper);

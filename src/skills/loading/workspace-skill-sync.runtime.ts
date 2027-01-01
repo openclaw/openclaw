@@ -134,20 +134,27 @@ export async function retireWorkspaceSkillGenerations(params: {
     key,
     signal: params.signal,
     task: async () => {
-      params.assertCurrent();
+      const guard = (check: () => void) =>
+        retainMutationAuthority(() => {
+          params.signal?.throwIfAborted();
+          check();
+        });
+      const assertReady = guard(params.assertCurrent);
+      assertReady();
       const prepared = await syncSkillsFilesystem(
         { operation: "prepare", directory },
-        params.assertCurrent,
+        assertReady,
         phase,
         params.stateOwnerPath,
       );
-      params.assertCurrent();
+      assertReady();
       if (!prepared || !("target" in prepared)) {
         throw new Error("Sandbox generation retirement has no current directory.");
       }
-      await params.retire(async (assertCurrent) => {
+      await params.retire(async (assertRetirement) => {
+        const assertCurrent = guard(assertRetirement);
         assertCurrent();
-        await syncSkillsFilesystem(
+        const result = await syncSkillsFilesystem(
           { operation: "retire-generations", target: prepared.target, qualified: params.qualified },
           assertCurrent,
           phase,
@@ -155,6 +162,11 @@ export async function retireWorkspaceSkillGenerations(params: {
         );
         assertCurrent();
         syncedSkillsUsageCache.delete(directory);
+        if (result && "retirementDeferred" in result) {
+          skillsLogger.warn("Deferred old sandbox skill cleanup until the next idle turn", {
+            code: result.retirementDeferred,
+          });
+        }
       });
     },
   });
