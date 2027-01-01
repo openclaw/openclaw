@@ -1,6 +1,7 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { DEFAULT_AGENT_TIMEOUT_MS } from "../../agents/timeout.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
 import { retryAsync } from "../../infra/retry.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { noteCronJobsStoreCommit } from "../store.js";
@@ -73,7 +74,10 @@ export async function dispatchCronNotification(
       payload: notification.payload,
       ...(ownerPost ? { displayOnly: true as const, beforeOwnerPost } : {}),
       runAtMs: notification.runAtMs,
-      channel: notification.route.channel,
+      channel:
+        notification.route.mode !== "webhook" && notification.route.channel === "last"
+          ? (resolveTargetPrefixedChannel(notification.route.to) ?? "last")
+          : notification.route.channel,
       target: notification.route.target,
       listedOwnerOnly: notification.route.listedOwnerOnly,
       directPolicy: notification.route.directPolicy,

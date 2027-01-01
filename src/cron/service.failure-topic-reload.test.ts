@@ -1287,6 +1287,48 @@ it.each([
     { to: "telegram:-1001111111111", threadId: 41, accountId: "previous-account" },
   ],
   [
+    "a topicless provider-prefixed destination beside matching failure defaults",
+    {
+      delivery: {
+        ...primary,
+        failureDestination: {
+          mode: "announce",
+          channel: "last",
+          to: "telegram:-1001111111111",
+          accountId: "previous-account",
+        },
+      },
+    },
+    { ...moved, failureDestination: { mode: "announce" } },
+    {
+      mode: "announce",
+      channel: "telegram",
+      to: "telegram:-1001111111111",
+      accountId: "previous-account",
+      threadId: 41,
+    },
+    { to: "telegram:-1001111111111", threadId: undefined, accountId: "previous-account" },
+  ],
+  [
+    "a job recipient overriding a provider-prefixed nested route",
+    {
+      delivery: {
+        ...primary,
+        failureDestination: {
+          mode: "announce",
+          channel: "last",
+          to: "telegram:-1001111111111",
+          accountId: "previous-account",
+          threadId: 41,
+        },
+      },
+      failureAlert: { to: "C123" },
+    },
+    { ...moved, failureDestination: { mode: "announce" } },
+    {},
+    { channel: "last", to: "C123", threadId: undefined, accountId: "previous-account" },
+  ],
+  [
     "a topicless chat with a global topic",
     inherited,
     { mode: "announce", channel: "telegram", to: b },
@@ -1361,11 +1403,13 @@ it.each([
       });
       const saved = expectDefined("job" in result ? result.job : undefined, "saved declaration");
       if (typeof expected === "object") {
-        expect(saved.delivery?.failureDestination).toStrictEqual({
-          mode: "announce",
-          channel: "telegram",
-          ...expected,
-        });
+        const prior =
+          "failureDestination" in initial.delivery
+            ? initial.delivery.failureDestination
+            : undefined;
+        expect(saved.delivery?.failureDestination).toStrictEqual(
+          expectDefined(prior, "saved route"),
+        );
       }
       expect(await cron.add(replacement)).toMatchObject({ id: job.id, updated: false });
       expect.soft(resolveOriginDeliveryContext).not.toHaveBeenCalled();
@@ -1382,7 +1426,7 @@ it.each([
         expect(send).toHaveBeenCalledTimes(1);
         const alert = expectDefined(send.mock.calls[0]?.[0], "failure alert");
         expect([alert.channel, alert.to, alert.threadId, alert.accountId]).toEqual([
-          "telegram",
+          "channel" in selected ? selected.channel : "telegram",
           to,
           threadId,
           selected.accountId,
