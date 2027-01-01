@@ -1012,6 +1012,11 @@ private fun SessionMenuItem(
   )
 }
 
+/** The Gateway's limit for thread and group names, which it also applies after trimming. */
+private const val SESSION_NAME_MAX_LENGTH = 512
+
+internal fun sessionNameTooLong(name: String): Boolean = name.trim().length > SESSION_NAME_MAX_LENGTH
+
 @Composable
 private fun SessionTextDialog(
   title: String,
@@ -1023,7 +1028,8 @@ private fun SessionTextDialog(
   onConfirm: (String) -> Unit,
 ) {
   var value by rememberSaveable(stateKey) { mutableStateOf(initialValue) }
-  val canConfirm = allowEmpty || value.isNotBlank()
+  val tooLong = sessionNameTooLong(value)
+  val canConfirm = (allowEmpty || value.isNotBlank()) && !tooLong
   AppAlertDialog(
     onDismissRequest = onDismiss,
     containerColor = ClawTheme.colors.surfaceRaised,
@@ -1034,6 +1040,8 @@ private fun SessionTextDialog(
         onValueChange = { value = it },
         singleLine = true,
         label = { Text(if (allowEmpty) nativeString("Name") else nativeString("Group name")) },
+        isError = tooLong,
+        supportingText = if (tooLong) ({ Text(nativeString("Use 512 characters or fewer.")) }) else null,
       )
     },
     confirmButton = {
@@ -1491,6 +1499,7 @@ internal data class SessionActionTarget(
   val placedParentKey: String? = null,
   val placedSessionId: String? = null,
   val placedCategory: String? = null,
+  val placedHiddenAt: Long? = null,
 ) {
   val stateKey: String = "${gatewayStableId.orEmpty()}:${ownerAgentId.orEmpty()}:$key"
 
@@ -1505,6 +1514,7 @@ internal data class SessionActionTarget(
       sidebarRoot = if (placedSessionId != null && placedCategory == null) true else null,
       expectedSessionId = placedSessionId,
       expectedSidebarParentKey = placedParentKey,
+      expectedSidebarParentHiddenAt = placedHiddenAt,
       expectedCategory = placedCategory,
     )
 }
@@ -1541,7 +1551,11 @@ internal fun SessionActionTarget.toSavedState(): ArrayList<String> =
     label.orEmpty(),
     if (displayName == null) "0" else "1",
     displayName.orEmpty(),
-  ).apply { if (placedParentKey != null) addAll(listOf(placedParentKey, placedSessionId.orEmpty(), placedCategory.orEmpty())) }
+  ).apply {
+    if (placedParentKey != null || placedSessionId != null) {
+      addAll(listOf(placedParentKey.orEmpty(), placedSessionId.orEmpty(), placedCategory.orEmpty(), placedHiddenAt?.toString().orEmpty()))
+    }
+  }
 
 internal fun sessionActionTargetFromSavedState(values: List<String>): SessionActionTarget? {
   if (values.size < SESSION_ACTION_TARGET_STATE_FIELDS || values[2].isEmpty()) return null
@@ -1551,23 +1565,29 @@ internal fun sessionActionTargetFromSavedState(values: List<String>): SessionAct
     ownerAgentId = values[4].takeIf { values[3] == "1" },
     label = values[6].takeIf { values[5] == "1" },
     displayName = values[8].takeIf { values[7] == "1" },
-    placedParentKey = values.getOrNull(SESSION_ACTION_TARGET_STATE_FIELDS),
+    placedParentKey = values.getOrNull(SESSION_ACTION_TARGET_STATE_FIELDS)?.ifEmpty { null },
     placedSessionId = values.getOrNull(SESSION_ACTION_TARGET_STATE_FIELDS + 1)?.ifEmpty { null },
     placedCategory = values.getOrNull(SESSION_ACTION_TARGET_STATE_FIELDS + 2)?.ifEmpty { null },
+    placedHiddenAt = values.getOrNull(SESSION_ACTION_TARGET_STATE_FIELDS + 3)?.toLongOrNull(),
   )
 }
 
-internal fun ChatSessionEntry.toActionTarget(gatewayStableId: String?): SessionActionTarget =
-  SessionActionTarget(
+internal fun ChatSessionEntry.toActionTarget(gatewayStableId: String?): SessionActionTarget {
+  val placed = sidebarParentKey != null || sidebarParentHidden == true
+  val group = category?.takeIf { placed && it.isNotBlank() }
+  return SessionActionTarget(
     gatewayStableId = gatewayStableId,
     key = key,
     ownerAgentId = ownerAgentId,
     label = label,
     displayName = displayName,
     placedParentKey = sidebarParentKey,
-    placedSessionId = sessionId.takeIf { sidebarParentKey != null },
-    placedCategory = category?.takeIf { sidebarParentKey != null && it.isNotBlank() },
+    placedSessionId = sessionId.takeIf { placed },
+    placedCategory = group,
+    // Changes with every message, so only the move out of the hidden thread depends on it, as in the web.
+    placedHiddenAt = updatedAtMs.takeIf { sidebarParentHidden == true && group == null },
   )
+}
 
 internal fun groupSessionEntries(
   entries: List<ChatSessionEntry>,

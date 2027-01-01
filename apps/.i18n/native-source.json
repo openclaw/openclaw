@@ -342,6 +342,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SessionsScreen.kt","kind":"ui-call","surface":"android","id":"native.android.d11674d5907cf65e","source":"Unpin"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SessionsScreen.kt","kind":"ui-call","surface":"android","id":"native.android.a2146d0be93439c8","source":"Unread"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SessionsScreen.kt","kind":"ui-call","surface":"android","id":"native.android.0fa65347d903e3d6","source":"Update the Gateway to change personal session pins."},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SessionsScreen.kt","kind":"ui-call","surface":"android","id":"native.android.883a3ee48278e129","source":"Use 512 characters or fewer."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SessionsScreen.kt","kind":"ui-call","surface":"android","id":"native.android.565f13278080f6c3","source":"Waiting for a concurrency slot"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SessionsScreen.kt","kind":"ui-call","surface":"android","id":"native.android.6eb2aefb3fa8f1d2","source":"Wake session · $wakeLabel"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SessionsScreen.kt","kind":"ui-call","surface":"android","id":"native.android.6e68328d2c814879","source":"Wakes $wakeLabel"},

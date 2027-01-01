@@ -1627,8 +1627,11 @@ class ChatController internal constructor(
             put("key", JsonPrimitive(sessionKey))
             capturedOwnerAgentId?.let { put("agentId", JsonPrimitive(it)) }
             lifecycleSessionId?.let { put("expectedSessionId", JsonPrimitive(it)) }
-            expectedSidebarParentKey?.let {
-              put("expectedSidebarParentKey", JsonPrimitive(it))
+            val expectedSidebarParent =
+              expectedSidebarParentKey?.let(::JsonPrimitive)
+                ?: expectedSidebarParentHiddenAt?.let { buildJsonObject { put("hiddenAt", JsonPrimitive(it)) } }
+            if (expectedSidebarParent != null) put("expectedSidebarParentKey", expectedSidebarParent)
+            if (expectedSidebarParent != null || expectedCategory != null) {
               put("expectedCategory", expectedCategory?.let(::JsonPrimitive) ?: JsonNull)
             }
             patch.forEach { (key, value) -> put(key, value) }
@@ -9277,6 +9280,8 @@ class ChatController internal constructor(
       parentSessionKey = obj["parentSessionKey"].asStringOrNull()?.trim(),
       sidebarRoot = if (obj["sidebarParentHidden"].asBooleanOrNull() == true) true else obj["sidebarRoot"].asBooleanOrNull(),
       sidebarParentKey = obj.nonBlankString("sidebarParentKey"),
+      // Only sent when true, so a row that carries its placement without it clears the flag.
+      sidebarParentHidden = obj["sidebarParentHidden"].asBooleanOrNull() ?: false.takeIf { "sidebarRoot" in obj },
       worktreeId = obj["worktree"].asObjectOrNull()?.nonBlankString("id"),
       hasWorktreeMetadata = "worktree" in obj,
       spawnDepth = obj["spawnDepth"].asLongOrNull()?.toInt(),
@@ -10686,7 +10691,7 @@ internal fun mergeChatSessionEntry(
     displayName = next.displayName ?: existing.displayName,
     label = next.label ?: existing.label,
     autoLabel = next.autoLabel ?: existing.autoLabel,
-    category = next.category ?: existing.category,
+    category = if (next.sidebarRoot != null) next.category else next.category ?: existing.category,
     // Omitted metadata preserves the tint; explicit null from another client clears it.
     color = if (next.hasColorMetadata) next.color else existing.color,
     hasColorMetadata = existing.hasColorMetadata || next.hasColorMetadata,
@@ -10755,7 +10760,9 @@ internal fun mergeChatSessionEntry(
       },
     parentSessionKey = next.parentSessionKey ?: existing.parentSessionKey,
     sidebarRoot = next.sidebarRoot ?: existing.sidebarRoot,
-    sidebarParentKey = next.sidebarParentKey ?: existing.sidebarParentKey,
+    // Full rows always have sidebarRoot and leave out a missing group and a missing or hidden parent.
+    sidebarParentKey = if (next.sidebarRoot != null) next.sidebarParentKey else existing.sidebarParentKey,
+    sidebarParentHidden = next.sidebarParentHidden ?: existing.sidebarParentHidden,
     worktreeId = if (next.hasWorktreeMetadata) next.worktreeId else existing.worktreeId,
     hasWorktreeMetadata = next.hasWorktreeMetadata || existing.hasWorktreeMetadata,
     spawnDepth = next.spawnDepth ?: existing.spawnDepth,

@@ -278,6 +278,10 @@ class SessionsScreenGroupingTest {
 
     assertEquals(full, sessionActionTargetFromSavedState(full.toSavedState()))
     assertEquals(ungrouped, sessionActionTargetFromSavedState(ungrouped.toSavedState()))
+    val hidden = full.copy(placedParentKey = null, placedCategory = null, placedHiddenAt = 42)
+    assertEquals(hidden, sessionActionTargetFromSavedState(hidden.toSavedState()))
+    val hiddenGrouped = full.copy(placedParentKey = null)
+    assertEquals(hiddenGrouped, sessionActionTargetFromSavedState(hiddenGrouped.toSavedState()))
     assertEquals(sparse, sessionActionTargetFromSavedState(sparse.toSavedState()))
     assertEquals(9, sparse.toSavedState().size)
   }
@@ -312,6 +316,32 @@ class SessionsScreenGroupingTest {
       ),
       chat.toActionTarget(null).groupPatch("Work"),
     )
+  }
+
+  @Test
+  fun groupingAChatWithAHiddenParentNamesTheRowInsteadOfTheParent() {
+    val hidden = session("agent:ops:dashboard:chat").copy(sessionId = "session-chat", updatedAtMs = 42, sidebarRoot = true, sidebarParentHidden = true)
+    val grouped =
+      ChatSessionPatch(
+        key = hidden.key,
+        ownerAgentId = hidden.ownerAgentId,
+        category = "Work",
+        sidebarRoot = true,
+        expectedSessionId = "session-chat",
+        expectedSidebarParentHiddenAt = 42,
+      )
+
+    assertEquals(grouped, hidden.toActionTarget(null).groupPatch("Work"))
+    assertEquals(
+      grouped.copy(sidebarRoot = null, expectedCategory = "Home", expectedSidebarParentHiddenAt = null),
+      hidden.copy(category = "Home").toActionTarget(null).groupPatch("Work"),
+    )
+  }
+
+  @Test
+  fun namesAreLimitedToWhatTheGatewayAccepts() {
+    assertEquals(false, sessionNameTooLong(" ${"x".repeat(512)} "))
+    assertEquals(true, sessionNameTooLong("x".repeat(513)))
   }
 
   @Test

@@ -520,6 +520,8 @@ data class ChatSessionEntry(
   /** The Gateway keeps this row at the top level of navigation despite its parent link. */
   val sidebarRoot: Boolean? = null,
   val sidebarParentKey: String? = null,
+  /** The chat is filed under a parent this account can't see, so the Gateway leaves out its key. */
+  val sidebarParentHidden: Boolean? = null,
   val worktreeId: String? = null,
   val hasWorktreeMetadata: Boolean = worktreeId != null,
   val spawnDepth: Int? = null,
@@ -564,7 +566,9 @@ internal data class ChatSessionPatch(
   val ownerAgentId: String? = null,
   val expectedSessionId: String? = null,
   val expectedSidebarParentKey: String? = null,
-  /** Sent with [expectedSidebarParentKey]; null then means the chat must still be ungrouped. */
+  /** Stands in for [expectedSidebarParentKey] when the parent is hidden: the chat's `updatedAt` as last shown. */
+  val expectedSidebarParentHiddenAt: Long? = null,
+  /** With a parent expectation, null means the chat must still be ungrouped. */
   val expectedCategory: String? = null,
   val label: String? = null,
   val clearLabel: Boolean = false,

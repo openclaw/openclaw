@@ -438,9 +438,21 @@ class ChatControllerCommandControlsTest {
       controller.patchSession(
         ChatSessionPatch(key = "main", category = "Work", expectedSidebarParentKey = "agent:main:project", expectedCategory = "Home"),
       )
+      controller.patchSession(
+        ChatSessionPatch(key = "main", category = "Work", sidebarRoot = true, expectedSessionId = "session-main", expectedSidebarParentHiddenAt = 42),
+      )
+      controller.patchSession(ChatSessionPatch(key = "main", category = "Work", expectedSessionId = "session-main", expectedCategory = "Home"))
       controller.deleteSession("main", ownerAgentId = "main")
 
-      val regroup = requests.last { it.first == "sessions.patch" }.second.orEmpty()
+      val hiddenRegroup = requests.last { it.first == "sessions.patch" }.second.orEmpty()
+      assertTrue(hiddenRegroup.contains("\"expectedCategory\":\"Home\""))
+      assertFalse(hiddenRegroup.contains("expectedSidebarParentKey"))
+
+      val hidden = requests.filter { it.first == "sessions.patch" }[2].second.orEmpty()
+      assertTrue(hidden.contains("\"expectedSidebarParentKey\":{\"hiddenAt\":42}"))
+      assertTrue(hidden.contains("\"expectedCategory\":null"))
+
+      val regroup = requests.filter { it.first == "sessions.patch" }[1].second.orEmpty()
       assertTrue(regroup.contains("\"category\":\"Work\""))
       assertTrue(regroup.contains("\"expectedCategory\":\"Home\""))
       assertFalse(regroup.contains("sidebarRoot"))
@@ -461,7 +473,7 @@ class ChatControllerCommandControlsTest {
       val delete = requests.first { it.first == "sessions.delete" }.second.orEmpty()
       assertTrue(delete.contains("\"key\":\"main\""))
       assertTrue(delete.contains("\"deleteTranscript\":true"))
-      assertEquals(3, requests.count { it.first == "sessions.list" })
+      assertEquals(5, requests.count { it.first == "sessions.list" })
     }
 
   @Test
@@ -846,10 +858,30 @@ class ChatControllerCommandControlsTest {
       assertEquals(listOf(null, "agent:main:project", false), placement())
       event(""""category":null,"sidebarParentKey":"agent:main:other",""", ""","sidebarRoot":false,"sidebarParentKey":"agent:main:other"""")
       assertEquals(listOf(null, "agent:main:other", false), placement())
+      // History rows have no envelope that clears the old parent or group.
+      event("", ""","category":"Home","sidebarRoot":false,"sidebarParentKey":"agent:main:other"""")
+      event("", "")
+      assertEquals(listOf("Home", "agent:main:other", false), placement())
+      event("", ""","sidebarRoot":true""")
+      assertEquals(listOf(null, null, true), placement())
+      event("", ""","sidebarRoot":false,"sidebarParentKey":"agent:main:other"""")
+      assertEquals(listOf(null, "agent:main:other", false), placement())
       event(""""category":null,"sidebarParentKey":null,""", ""","sidebarRoot":false,"sidebarParentHidden":true""")
       assertEquals(listOf(null, null, true), placement())
+      assertEquals(
+        true,
+        controller.sessions.value
+          .single()
+          .sidebarParentHidden,
+      )
       event(""""category":null,"sidebarParentKey":null,""", ""","sidebarRoot":false""")
       assertEquals(listOf(null, null, false), placement())
+      assertEquals(
+        false,
+        controller.sessions.value
+          .single()
+          .sidebarParentHidden,
+      )
       event(""""category":null,"sidebarParentKey":null,""", ""","sidebarRoot":true""")
       assertEquals(listOf(null, null, true), placement())
     }
