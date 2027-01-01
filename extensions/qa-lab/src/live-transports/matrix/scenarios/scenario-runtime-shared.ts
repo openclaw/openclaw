@@ -309,6 +309,7 @@ export async function runConfigurableTopLevelScenario(
       : buildMentionPrompt(params.sutUserId, token);
   const driverEventId = await client.sendTextMessage({
     body,
+    signal: params.signal,
     ...(params.withMention === false ? {} : { mentionUserIds: [params.sutUserId] }),
     roomId: params.roomId,
   });

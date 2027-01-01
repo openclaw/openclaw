@@ -25,6 +25,7 @@ it.each([
   { duplicate: true, sendDelayMs: 0, rejectSend: false },
   { duplicate: false, sendDelayMs: 9_000, rejectSend: false },
   { duplicate: false, sendDelayMs: 0, rejectSend: true },
+  { duplicate: true, sendDelayMs: 20_000, rejectSend: false },
 ])(
   "observes fresh traffic with send delay $sendDelayMs and late duplicate $duplicate, rejected: $rejectSend",
   async ({ duplicate, sendDelayMs, rejectSend }) => {
@@ -33,6 +34,21 @@ it.each([
     const roomId = "!room:matrix-qa.test";
     const pending: Array<{ at: number; body: string; id: string }> = [];
     let polls = 0;
+    let activeRequests = 0;
+    const stallRequest = async (signal: AbortSignal | null | undefined) => {
+      if (!signal) {
+        throw new Error("Expected a cancellable Matrix request");
+      }
+      activeRequests++;
+      try {
+        return await new Promise<Response>((_, reject) => {
+          signal.throwIfAborted();
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      } finally {
+        activeRequests--;
+      }
+    };
     let restarted = false;
     let firstMarker = "";
     const context = createMatrixQaE2eeTestContext({
@@ -74,12 +90,18 @@ it.each([
           throw new Error("Expected Matrix message JSON");
         }
         if (restarted && rejectSend) {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 100);
+          });
           return Response.json({ error: "fresh send rejected" }, { status: 429 });
         }
         const sent = JSON.parse(init.body) as { body: string };
         const marker = sent.body.slice(sent.body.lastIndexOf(" ") + 1);
         if (!restarted) {
           firstMarker = marker;
+        }
+        if (restarted && duplicate && sendDelayMs) {
+          return stallRequest(init?.signal);
         }
         pending.push({
           at: Date.now() + (restarted ? 4_000 : 0),
@@ -96,6 +118,9 @@ it.each([
       expect(url.pathname).toBe("/_matrix/client/v3/sync");
       if (restarted) {
         polls++;
+        if (rejectSend) {
+          return stallRequest(init?.signal);
+        }
         await new Promise<void>((resolve) => {
           setTimeout(resolve, 1_000);
         });
@@ -130,12 +155,27 @@ it.each([
       expect(completed).toHaveBeenCalledWith(
         expect.objectContaining({ message: "fresh send rejected" }),
       );
+      expect(polls).toBe(1);
+      expect(activeRequests).toBe(0);
       const pollsAtFailure = polls;
       await vi.advanceTimersByTimeAsync(10_000);
       expect(polls).toBe(pollsAtFailure);
       return;
     }
     await vi.advanceTimersByTimeAsync(85_000);
+    if (duplicate && sendDelayMs) {
+      expect(activeRequests).toBe(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(completed).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining(
+            "Matrix stale sync cursor replayed an already handled event",
+          ),
+        }),
+      );
+      expect(activeRequests).toBe(0);
+      return;
+    }
     expect(context.observedEvents.map((event) => event.eventId)).toContain("$fresh-reply");
     expect(completed).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1_999);

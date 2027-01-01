@@ -80,6 +80,7 @@ async function pollMatrixQaRoomObserver(
   params: MatrixQaSyncParams & {
     observedEvents: MatrixQaObservedEvent[];
     roomObserver: MatrixQaRoomObserverState;
+    signal?: AbortSignal;
     timeoutMs: number;
   },
 ) {
@@ -102,6 +103,7 @@ async function pollMatrixQaRoomObserver(
           timeout: Math.min(10_000, params.timeoutMs),
         },
         signal: deadlineSignal,
+        cancelSignal: params.signal,
       });
     } catch (error) {
       if (deadlineSignal.aborted && error === deadlineSignal.reason) {
@@ -204,6 +206,7 @@ export function createMatrixQaRoomObserver(
         await pollMatrixQaRoomObserver({
           ...params,
           roomObserver,
+          signal: waitParams.signal,
           timeoutMs: remainingMs,
         });
         didPoll = true;
