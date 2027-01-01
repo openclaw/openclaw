@@ -158,6 +158,15 @@ it.each<RoutingCase>([
   ],
   [
     {
+      mode: "none",
+      directPolicy: "block",
+      failureDestination: { mode: "announce", channel: "last" },
+    },
+    { channel: "telegram", accountId: "other" },
+    { channel: "telegram", accountId: "other", to: undefined, directPolicy: undefined },
+  ],
+  [
+    {
       directPolicy: "block",
       failureDestination: { mode: "webhook", to: "https://example.test/alerts" },
     },

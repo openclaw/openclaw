@@ -298,16 +298,17 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
   let deliveryChannel: CronDeliveryChannelRead | undefined;
   let result: Awaited<ReturnType<typeof context.cron.add>>;
   try {
+    const requestedJob = {
+      ...jobCreate,
+      sourceConversation: creatorOptions.sourceConversation,
+      createdActor: creatorOptions.createdActor,
+    };
     deliveryPreview = await resolveCronDeliveryPreview({
       ...previewContext,
       onChannelResolved: (read) => {
         deliveryChannel = read;
       },
-      job: {
-        ...jobCreate,
-        sourceConversation: creatorOptions.sourceConversation,
-        createdActor: creatorOptions.createdActor,
-      },
+      job: requestedJob,
     });
     const streamSandbox = execPolicy?.sandboxContext
       ? (() => {
@@ -345,6 +346,14 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
           validateJob: (job, configuredChannels, retainedFrom, replayedFailureChannel) => {
             if (job.enabled && job.payload.kind === "command" && creatorAuthority) {
               assertScheduledAutomationHostAllowed(creatorAuthority, "create this automation");
+            }
+            if (keepDeclarationFor && retainedFrom) {
+              return assertValidCronCreateDelivery(
+                cfg,
+                requestedJob,
+                defaultAgentId,
+                configuredChannels,
+              );
             }
             return jobCreate.declarationKey
               ? assertValidCronCreateDelivery(cfg, job, defaultAgentId, configuredChannels, {

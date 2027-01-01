@@ -1,3 +1,4 @@
+import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,6 +20,7 @@ import {
   applyLegacyCronStoreRepair,
   loadLegacyCronRepairState,
 } from "../../commands/doctor/cron/legacy-repair.js";
+import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   bindCronJobAdmittedRun,
@@ -2173,7 +2175,11 @@ describe("cron method validation", () => {
       });
     const cron = open();
     const context = createDirectChatContext({ cron, cronStorePath: storePath, getRuntimeConfig });
-    const invoke = async (method: "cron.add" | "cron.update", params: Record<string, unknown>) => {
+    const invoke = async (
+      method: "cron.add" | "cron.update",
+      params: Record<string, unknown>,
+      client: GatewayClient | null = null,
+    ) => {
       const respond = vi.fn();
       await expectDefined(
         cronHandlers[method],
@@ -2183,7 +2189,7 @@ describe("cron method validation", () => {
         params,
         respond,
         context,
-        client: null,
+        client,
         isWebchatConnect: () => false,
       });
       return respond;
@@ -2524,6 +2530,65 @@ describe("cron method validation", () => {
     }
   });
 
+  it("validates a template retry without revalidating or replacing the user's unavailable report", async () => {
+    setRuntimeConfig(telegramConfig());
+    const { cron, storePath, invoke } = await storedCronGateway(() => ["telegram"]);
+    const agentId = "main";
+    const sessionKey = "agent:main:setup";
+    const store = path.resolve(storePath, "../../agents/main/sessions/sessions.json");
+    setRuntimeConfig({ ...telegramConfig(), session: { store } });
+    const declarationKey = "template:main:weekly";
+    const job = createCronJob({
+      agentId,
+      declarationKey,
+      owner: { agentId, sessionKey, accountId: "default" },
+      delivery: { mode: "announce", channel: "slack", to: "channel:C123" },
+    });
+    try {
+      await replaceSessionEntry(
+        { agentId, sessionKey, storePath: store },
+        {
+          sessionId: "setup-session",
+          updatedAt: 1,
+          templateSetup: {
+            source: { packageName: "weekly" },
+            report: { failures: [], mcpServers: [] },
+            requiredAutomationIds: ["weekly"],
+          },
+        },
+      );
+      await saveCronStore(storePath, { version: 1, jobs: [job] });
+      const before = await loadCronStore(storePath);
+      const client = callerClient(agentId, "default", sessionKey);
+      const retry = (channel: string) =>
+        invoke(
+          "cron.add",
+          agentTurnCronParams({
+            agentId,
+            declarationKey,
+            enabled: false,
+            delivery: { mode: "announce", channel, to: "123" },
+          }),
+          client,
+        );
+      expectCronReply(
+        await retry("telegram"),
+        expect.objectContaining({
+          created: false,
+          updated: false,
+          job: expect.objectContaining({ id: job.id, delivery: job.delivery, enabled: true }),
+        }),
+      );
+      expectResponseError(await retry("discord"), {
+        code: "INVALID_REQUEST",
+        messageIncludes: "delivery.channel",
+      });
+      expect(await loadCronStore(storePath)).toStrictEqual(before);
+    } finally {
+      cron.stop();
+    }
+  });
+
   it("retains a legacy last-channel alert on a keyed prompt edit without admitting a new ambiguous route", async () => {
     setRuntimeConfig(telegramSlackConfig());
     const { cron, storePath, invoke, open, send } = await storedCronGateway();
@@ -2549,12 +2614,31 @@ describe("cron method validation", () => {
         await invoke("cron.add", params),
         expect.objectContaining({ created: false, updated: true }),
       );
+      const full = {
+        ...params,
+        failureAlert,
+        payload: { ...payload, message: "Full declaration" },
+      };
+      expectCronReply(
+        await invoke("cron.add", full),
+        expect.objectContaining({ created: false, updated: true }),
+      );
       const saved = await loadCronStore(storePath);
-      expect(saved.jobs).toMatchObject([{ id: job.id, payload, delivery, failureAlert }]);
+      expect(saved.jobs).toMatchObject([
+        { id: job.id, payload: full.payload, delivery, failureAlert },
+      ]);
+      for (const alert of [failureAlert, { ...failureAlert, after: 2 }]) {
+        expectCronReply(
+          await invoke("cron.add", { ...full, failureAlert: alert }),
+          expect.objectContaining({ created: false, updated: false }),
+        );
+      }
       for (const request of [
         { ...params, declarationKey: "new-alert", failureAlert },
         { ...params, failureAlert: { to: "333333333" } },
-        { ...params, failureAlert },
+        { ...params, failureAlert: { ...failureAlert, accountId: "other" } },
+        { ...params, failureAlert: { ...failureAlert, threadId: 42 } },
+        { ...params, failureAlert: { ...failureAlert, channel: "discord" } },
       ]) {
         expectResponseError(await invoke("cron.add", request), failureAlertChannelError);
       }
@@ -2565,6 +2649,10 @@ describe("cron method validation", () => {
       );
       expectResponseError(
         await invoke("cron.add", { ...params, enabled: true }),
+        failureAlertChannelError,
+      );
+      expectResponseError(
+        await invoke("cron.add", { ...full, enabled: true }),
         failureAlertChannelError,
       );
       cron.stop();

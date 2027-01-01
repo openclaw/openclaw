@@ -227,9 +227,42 @@ it.each<{
   to: string;
   blocked: boolean;
   blockFirst?: boolean;
-  selector?: { channel?: string; accountId?: string };
+  muted?: boolean;
+  selector?: { channel?: string; accountId?: string; to?: string };
 }>([
   { name: "keyed DM", keyed: true, to: "222222222", blocked: true },
+  {
+    name: "muted report with saved DM",
+    keyed: false,
+    muted: true,
+    selector: {},
+    to: "222222222",
+    blocked: true,
+  },
+  {
+    name: "muted report with last-channel DM",
+    keyed: false,
+    muted: true,
+    selector: { channel: "last" },
+    to: "222222222",
+    blocked: true,
+  },
+  {
+    name: "muted report with explicit DM",
+    keyed: false,
+    muted: true,
+    selector: { channel: "telegram", to: "222222222" },
+    to: "222222222",
+    blocked: true,
+  },
+  {
+    name: "muted report with saved group",
+    keyed: false,
+    muted: true,
+    selector: { channel: "last" },
+    to: "-100123",
+    blocked: false,
+  },
   {
     name: "DM blocked before the switch",
     keyed: true,
@@ -255,8 +288,11 @@ it.each<{
   { name: "group after redirecting the report", keyed: false, to: "-100123", blocked: false },
 ])(
   "checks the current DM policy for a failure chat: $name",
-  async ({ keyed, to, blocked, blockFirst, selector }) => {
+  async ({ keyed, to, blocked, blockFirst, muted, selector }) => {
     await withOwnerConversation(async ({ storePath, cfg }) => {
+      if (muted) {
+        await recordSession(cfg.session.store, sessionKey, "owner-session", to);
+      }
       const registry = captureActivePluginRegistrySnapshot();
       const sendText = vi.fn(async () => ({ channel: "telegram", messageId: "alert-receipt" }));
       const enqueueSessionEvent = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
@@ -265,7 +301,7 @@ it.each<{
         ...cfg,
         channels: { telegram: { enabled: true } },
         cron: {
-          delivery: { channel: "telegram", to },
+          delivery: muted ? undefined : { channel: "telegram", to },
           failureAlert: { ...(selector ? {} : webhook), after: 1, cooldownMs: 0 },
         },
       };
@@ -309,9 +345,12 @@ it.each<{
         const input = cronTestInput({
           agentId: "main",
           ...(keyed ? { declarationKey: "saved-chat" } : {}),
-          delivery: { ...report, failureDestination: webhook },
+          delivery: { ...report, mode: muted ? "none" : "announce", failureDestination: webhook },
         });
-        const job = await cron.add(input);
+        const job = await cron.add(
+          input,
+          muted ? { sourceConversation: { sessionKey, sessionId: "owner-session" } } : undefined,
+        );
         const failureDestination = { mode: "announce", ...selector } as const;
         if (keyed) {
           await cron.add({ ...input, delivery: { ...report, failureDestination } });
@@ -331,7 +370,7 @@ it.each<{
         expect(saved?.directPolicy).toBe("block");
         if (selector) {
           expect(saved?.failureDestination).toMatchObject(failureDestination);
-          expect(saved?.failureDestination?.to).toBeUndefined();
+          expect(saved?.failureDestination?.to).toBe(selector.to);
         } else {
           expect(saved?.failureDestination).toMatchObject({
             channel: "telegram",
@@ -341,7 +380,7 @@ it.each<{
         }
         await cron.run(job.id, "force");
         expect(send).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ directPolicy: "block", to }),
+          expect.objectContaining({ directPolicy: "block", to: muted ? selector?.to : to }),
         );
         const pending = send.mock.results[0]?.value;
         if (blocked) {

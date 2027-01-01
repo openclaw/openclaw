@@ -303,7 +303,10 @@ export async function assertValidCronCreateDelivery(
     defaultAgentId,
   };
   await assertValidCronAnnounceDelivery({ ...validation, replayedFailureChannel });
-  const requestsRoute = hasCronFailureAlertRoute(requestedFailureAlert);
+  const saved = retainedFrom?.failureAlert;
+  const retainedBareAlert =
+    saved && saved.to && !resolveAnnounceValidationChannel(saved) ? saved : undefined;
+  const requestsRoute = hasCronFailureAlertRoute(requestedFailureAlert, retainedBareAlert);
   if (requestsRoute && !isDeepStrictEqual(requestedFailureAlert, job.failureAlert)) {
     await assertValidCronFailureAlert({ ...validation, failureAlert: requestedFailureAlert });
   }

@@ -50,6 +50,7 @@ import type {
   CronAuthRecovery,
   CronCompletionStatus,
   CronDeliveryTrace,
+  CronFailureAlert,
   CronFailureNotificationDelivery,
   CronFailureNotificationDetail,
   CronJob,
@@ -282,14 +283,16 @@ export function resolveFailureAlert(
   return route ? { ...route, channel: route.channel ?? "last" } : null;
 }
 
-export function hasCronFailureAlertRoute(alert: CronJob["failureAlert"]) {
+const failureRouteFields = ["channel", "to", "accountId", "threadId", "mode"] as const;
+
+export function hasCronFailureAlertRoute(
+  alert: CronJob["failureAlert"],
+  retained?: CronFailureAlert,
+) {
   return Boolean(
     alert &&
-    (alert.channel !== undefined ||
-      alert.to !== undefined ||
-      alert.accountId !== undefined ||
-      alert.threadId !== undefined ||
-      alert.mode !== undefined),
+    failureRouteFields.some((field) => alert[field] !== undefined) &&
+    (!retained || failureRouteFields.some((field) => alert[field] !== retained[field])),
   );
 }
 
@@ -439,15 +442,14 @@ export function resolveFailureAlertRoute(
         normalizeOptionalStringifiedId(threadId) ===
           normalizeOptionalStringifiedId(primaryAnnounceRoute?.threadId)));
   const inheritsPrimaryTarget = primaryRouteMatches && !hasAlertRouteSelector;
+  const standaloneRecipient =
+    jobConfig?.to !== undefined ||
+    (to === undefined && (jobConfig?.channel !== undefined || jobConfig?.accountId !== undefined));
   const usesNestedRecipient =
-    alternateRoute?.mode === "announce" &&
+    mode === "announce" &&
     failureDestination !== undefined &&
-    jobConfig?.to === undefined &&
-    (alternateRoute.to === undefined
-      ? routeUsesPrimaryChannel &&
-        (to !== undefined ||
-          (jobConfig?.channel === undefined && jobConfig?.accountId === undefined))
-      : failureDestination.to !== undefined);
+    !standaloneRecipient &&
+    (alternateRoute?.to === undefined || failureDestination.to !== undefined);
 
   return {
     after: clampPositiveInt(jobConfig?.after ?? globalConfig?.after, DEFAULT_FAILURE_ALERT_AFTER),
