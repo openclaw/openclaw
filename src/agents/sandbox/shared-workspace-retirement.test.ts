@@ -1093,11 +1093,16 @@ it("checks its own stream orphans on the selected Docker daemon", async () => {
   const otherOwnedId = "8".repeat(64);
   let failInspection = false;
   let failRefresh = false;
+  let changeAfterInspection = false;
+  let inspectedLast = false;
   let inventoryCount = 0;
   const original = vi.mocked(execContainer).getMockImplementation()!;
   vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
     if (engine.globalArgs?.[1] === previous.globalArgs[1]) {
       throw new Error("former engine unavailable");
+    }
+    if (args[0] === "info" && changeAfterInspection && inspectedLast) {
+      return result("replacement-daemon");
     }
     if (args[0] === "ps" && args.includes("label=openclaw.sessionKey=shared")) {
       expect(args.join(" ")).toContain("openclaw.streamStore");
@@ -1127,6 +1132,7 @@ it("checks its own stream orphans on the selected Docker daemon", async () => {
       if (failInspection) {
         throw new Error("stream inspection unavailable");
       }
+      inspectedLast = args.at(-1) === otherOwnedId;
       return { stdout: "", stderr: `No such container: ${args.at(-1)}`, code: 1 };
     }
     return original(engine, args, options);
@@ -1158,6 +1164,14 @@ it("checks its own stream orphans on the selected Docker daemon", async () => {
   );
   expect(message.split("Until recovery finishes, an older sandbox")).toHaveLength(2);
   expect(message).not.toContain("other-stream");
+  changeAfterInspection = true;
+  inspectedLast = false;
+  inventoryCount = 0;
+  const changed = await expectSandboxWorkspaceRecovery(prepare(), /daemon changed/u);
+  expect(administratorMessage(changed)).toContain(
+    `old-browser-shared (${"9".repeat(64)}) was found without a matching registry owner`,
+  );
+  changeAfterInspection = false;
   failRefresh = false;
   await updateBrowserRegistry({ ...legacy(), containerName: "old-browser-shared", cdpPort: 0 });
   failInspection = true;

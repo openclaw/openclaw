@@ -893,8 +893,10 @@ export async function retireLegacySharedSandboxes(
         listed = await readInventory(selected);
       } catch (error) {
         retainFailure(error);
+        const daemonChanged =
+          error instanceof Error && error.cause instanceof DockerPersistentTargetChangedError;
         for (const unknown of listed.filter(unregistered)) {
-          retainFailure(missingRegistryOwner(unknown, ownedStream(unknown)));
+          retainFailure(missingRegistryOwner(unknown, daemonChanged || ownedStream(unknown)));
         }
         return;
       }
