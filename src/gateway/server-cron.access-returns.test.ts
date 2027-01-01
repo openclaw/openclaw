@@ -461,6 +461,32 @@ it.each(kinds)(
   },
 );
 
+it.each(["stream", "sandbox stream"] as const)(
+  "a %s tells someone once when its owner's profile is gone at the next start",
+  { timeout: 60_000 },
+  async (kind) => {
+    await withAutomations(async ({ ownerId, marker, add, read, restart, until, pass }) => {
+      const id = await add(definition(kind, marker));
+      await until(() => expect(existsSync(marker)).toBe(true));
+      await restart(() => {
+        rmSync(marker);
+        runOpenClawStateWriteTransaction(({ db }) => {
+          db.prepare("DELETE FROM user_profiles WHERE id = ?").run(ownerId);
+          publishUserProfilesChange(db, ownerId);
+        });
+      });
+      await until(async () =>
+        expect(waitingCause(await read(id))).toBe("automation-owner-removed"),
+      );
+      await until(() => expect(observed.alerts).toHaveLength(1));
+      await restart(() => undefined);
+      await pass(5);
+      expect(observed.alerts).toHaveLength(1);
+      expect(existsSync(marker)).toBe(false);
+    }, kind === "sandbox stream");
+  },
+);
+
 const watched = ["watched command", "stream", "sandbox stream"] as const;
 
 it.each(watched)(
