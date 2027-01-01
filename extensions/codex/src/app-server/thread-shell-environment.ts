@@ -13,13 +13,10 @@ function matchesGitConfigParameters(pattern: string): boolean {
   );
 }
 
-/** Retain native policy beneath request overrides before applying host-owned values. */
 export function mergeCodexNativeShellEnvironment(
   config: JsonObject | undefined,
   nativePolicy: unknown,
 ): JsonObject | undefined {
-  // config/read serializes absent optional fields as null. Request overrides
-  // convert null to an empty TOML string, which is invalid for policy fields.
   return isJsonObject(nativePolicy)
     ? mergeCodexThreadConfigs(
         {
@@ -32,7 +29,6 @@ export function mergeCodexNativeShellEnvironment(
     : config;
 }
 
-/** Applies host-selected values and any required login-shell restriction last. */
 export function applyCodexManagedShellEnvironment(
   config: JsonObject,
   environment: Readonly<Record<string, string>> | undefined,
@@ -70,8 +66,6 @@ export function applyCodexManagedShellEnvironment(
     const authoredKey = aliases.includes(GIT_CONFIG_PARAMETERS)
       ? GIT_CONFIG_PARAMETERS
       : aliases[0];
-    // Codex excludes inherited variables before policy.set, then applies include-only
-    // to both. Keep admitted inheritance private: Git parameters can carry credentials.
     const includesParameters = include.length === 0 || include.some(matchesGitConfigParameters);
     const inheritsParameters =
       current.inherit !== "none" &&
@@ -90,8 +84,6 @@ export function applyCodexManagedShellEnvironment(
       }
     }
   }
-  // PATH is a prefix policy, unlike identity values. Keep an explicit native or
-  // request PATH (including an empty one) beneath the host prefix.
   if (pathPrepend?.length) {
     for (const key of Object.keys(environment ?? {})) {
       if (key.toUpperCase() !== "PATH") {
@@ -106,8 +98,6 @@ export function applyCodexManagedShellEnvironment(
           ...pathPrepend,
           ...currentSet[authoredKey].split(path.delimiter),
         ]).join(path.delimiter);
-        // Native TOML layers can retain another Windows casing. Give every alias
-        // the same value so environment-map iteration cannot restore a stale PATH.
         for (const name of [key, ...aliases]) {
           managedEnvironment[name] = merged;
         }
@@ -127,8 +117,6 @@ export function applyCodexManagedShellEnvironment(
         ? hasIncludeFilter
           ? {
               filters: {
-                // Codex rejects case-equivalent patterns before merging layers.
-                // Replace managed aliases without changing unrelated wildcard filters.
                 ...Object.fromEntries(
                   Object.entries(filters).filter(
                     ([name]) => !managedFilterNames.has(name.toLowerCase()),

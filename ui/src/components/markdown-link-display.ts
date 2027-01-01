@@ -7,7 +7,6 @@ import {
   sessionTitleRegistrar,
 } from "./session-progress-hovercard-target.ts";
 
-/** An absent title prepares the link while leaving its producer-owned label intact. */
 export function stampSessionTitleLabel(
   element: HTMLElement,
   label: HTMLElement,
@@ -91,7 +90,6 @@ function linkDisplayIdentity(target: HTMLElement): { key: string; replaces?: str
     return undefined;
   }
   const key = `${reader ? "pr" : "session"}:${url.origin}${url.pathname}`;
-  // Only the session selector identifies a title. Never persist the rest of the query.
   const session =
     url.search &&
     releasedSessionQuery(url, resolveControlUiPaths(location.pathname)[0])?.sessionKey;
@@ -165,7 +163,6 @@ export function registerSessionTitleTarget(
   };
 }
 
-/** The existing reader owns fresh metadata; this binding records only its inline display. */
 export function updateLinkReaderDisplay(
   anchor: HTMLElement,
   preview?: ControlUiLinkReaderPreview,

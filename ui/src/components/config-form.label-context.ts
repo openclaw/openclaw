@@ -1,8 +1,3 @@
-/**
- * Schema labels spell out their full path so they read alone: "Browser Profile CDP Port". Under
- * a heading that already says "Browser profiles", the row only needs "CDP port".
- */
-// Words that name nothing once the heading is gone: "Agent list" under Agents is not "List".
 const GENERIC_REMAINDERS = new Set(["config", "entries", "items", "list", "options", "settings"]);
 
 export function configLabelInContext(label: string, contextLabel: string | undefined): string {

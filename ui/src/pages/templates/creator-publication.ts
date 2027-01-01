@@ -8,8 +8,6 @@ import { createChangeListeners } from "../../../../src/shared/listeners.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 
-// Dormant presentation and the cold implementation share a contract without
-// importing each other's modules or constructing the flow during chat boot.
 export type TemplatePackagePreview = { description?: string | null; content?: string };
 
 export type TemplateSignInPresentation =
@@ -59,7 +57,6 @@ export type CreatorOwner = {
 
 const owners = new WeakMap<ApplicationContext, CreatorOwner>();
 
-/** Observe publication without constructing the optional creator runtime. */
 export function templateCreatorOwner(context: ApplicationContext): CreatorOwner {
   let owner = owners.get(context);
   if (!owner) {

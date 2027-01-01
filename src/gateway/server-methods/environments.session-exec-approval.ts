@@ -8,7 +8,6 @@ import { handlePendingApprovalRequestWithDelivery } from "./approval-request-del
 import { bindApprovalRequesterMetadata } from "./approval-shared.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Reuses operator approval custody; a decision authorizes this exact admitted invocation only. */
 export async function approveSessionEnvironmentCommand(params: {
   options: GatewayRequestHandlerOptions;
   binding: WorkerEnvironmentAttachment;

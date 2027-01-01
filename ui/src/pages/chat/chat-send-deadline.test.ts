@@ -5,6 +5,7 @@ import { GatewayPendingRequests } from "../../../../packages/gateway-client/src/
 import type { RequestFrame } from "../../../../packages/gateway-protocol/src/schema/frames.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { chatHistoryRequests, getChatHistoryLoadState } from "./chat-history-state.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
@@ -217,16 +218,13 @@ describe.each(["send", "steer", "redirect"] as const)("%s startup", (command) =>
     }
     const selectedSessionKey = fixture.host.sessionKey;
     const selectedMessages = fixture.host.chatMessages;
-    fixture.pending.handleResponse({
-      type: "res",
-      id: request.id,
-      ok: true,
-      payload: {
+    fixture.pending.handleResponse(
+      gatewaySuccessFrame(request.id, {
         status: selectionChanged ? "started" : "ok",
         runId: "accepted-after-stop",
         messageSeq: 1,
-      },
-    });
+      }),
+    );
     await fixture.sending;
 
     expect(fixture.host).toMatchObject({
@@ -258,7 +256,6 @@ describe("held history fixture lifetime", () => {
     | undefined;
 
   afterAll(async () => {
-    // Also release the synthetic transport if either regression assertion fails.
     history?.response.resolve({ messages: [], status: "aborted" });
     await retained?.load;
     await vi.dynamicImportSettled();
@@ -288,7 +285,6 @@ describe("held history fixture lifetime", () => {
     };
     expect(retained.signal?.aborted).toBe(false);
     expect(history.signal?.aborted).toBe(false);
-    // Return before the history deadline; real fixture cleanup owns retirement.
   });
 
   it("rejects retired history work against the next fixture queue", async () => {
@@ -314,7 +310,6 @@ describe("held history fixture lifetime", () => {
     expect(retained.host.client).toBe(retained.client);
     expect(retained.signal?.aborted).toBe(true);
     expect(history.signal?.aborted).toBe(true);
-    // Only release the old response; never flush or advance the new retry owner.
     history.response.resolve({ messages: [], status: "aborted" });
     await retained.load;
     await vi.dynamicImportSettled();

@@ -1,21 +1,22 @@
-import { SpanStatusCode } from "@opentelemetry/api";
+import { SpanStatusCode, trace } from "@opentelemetry/api";
 import {
   normalizeDiagnosticValue,
   normalizeDiagnosticLane,
+  parseDiagnosticTraceparent,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import type {
   DiagnosticEventMetadata,
   DiagnosticEventPayload,
-  DiagnosticEventPrivateData,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
-import { redactOtelAttributes } from "./service-attributes.js";
+import { cronJobSpanAttributes, redactOtelAttributes } from "./service-attributes.js";
 import {
   assignOtelContentAttr,
   normalizeOtelErrorMessage,
 } from "./service-content-normalization.js";
-import type { DiagnosticHandlers } from "./service-events.js";
+import type { DiagnosticHandlers, OtelDiagnosticEventPrivateData } from "./service-events.js";
 import { assignOtelModelContentAttributes } from "./service-genai-content.js";
 import type { DiagnosticsRecorderRuntime } from "./service-recorder-runtime.js";
+import { contextForTraceContext } from "./service-trace-context.js";
 import type { HarnessRunDiagnosticEvent } from "./service-types.js";
 
 export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
@@ -35,7 +36,7 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
   function recordHarnessRunFinished(
     evt: Extract<DiagnosticEventPayload, { type: "harness.run.completed" | "harness.run.error" }>,
     metadata: DiagnosticEventMetadata,
-    privateData: DiagnosticEventPrivateData,
+    privateData: OtelDiagnosticEventPrivateData,
   ) {
     const errorType =
       evt.type === "harness.run.error"
@@ -51,8 +52,11 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
     if (!runtime.tracesEnabled) {
       return;
     }
-    const spanAttrs: Record<string, string | number | boolean> = { ...attrs };
-    runtime.addRunAttrs(spanAttrs, evt);
+    const spanAttrs: Record<string, string | number | boolean> = {
+      ...attrs,
+      ...cronJobSpanAttributes(privateData.cronJob),
+    };
+    runtime.addHarnessRunAttrs(spanAttrs, evt, metadata);
     if (evt.type === "harness.run.completed") {
       if (evt.resultClassification) {
         spanAttrs["openclaw.harness.result_classification"] = normalizeDiagnosticValue(
@@ -73,14 +77,10 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
         spanAttrs["openclaw.harness.cleanup_failed"] = true;
       }
     }
-    // Redacted message goes on the span only, never the low-cardinality metric attrs.
     const redactedError = normalizeOtelErrorMessage(privateData.errorMessage);
     if (redactedError) {
       spanAttrs["openclaw.error"] = redactedError;
     }
-    // CLI harnesses attach content at completion rather than startup, so the
-    // prompt must be consumable here as well; setSpanAttrs below preserves any
-    // input.value already recorded on the tracked span at startup.
     if (runtime.captureContent) {
       assignOtelContentAttr(spanAttrs, "input.value", privateData.harnessContent?.userPrompt);
       assignOtelContentAttr(spanAttrs, "output.value", privateData.harnessContent?.finalResponse);
@@ -99,8 +99,7 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
     if (evt.type === "harness.run.error" || evt.outcome === "error") {
       span.setStatus({ code: SpanStatusCode.ERROR, message: redactedError ?? errorType });
     }
-    // Aborted runs also retain their context for late children.
-    runtime.completeTrackedLifecycleSpan(trackedSpan ? trustedTrace : undefined, span, evt.ts);
+    runtime.completeTurnSpan(trustedTrace, span, evt.ts);
   }
 
   return {
@@ -119,8 +118,6 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
         "openclaw.commentary.content_truncated": evt.contentTruncated,
       };
       assignOtelModelContentAttributes(attrs, privateData.modelContent, runtime.captureContent);
-      // addEvent bypasses setSpanAttrs; apply the same redaction and identifier
-      // policy. Queued commentary precedes queued harness completion.
       span.addEvent(
         "openclaw.agent.commentary",
         redactOtelAttributes(attrs),
@@ -133,15 +130,21 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
       }
       const spanAttrs: Record<string, string | number | boolean> = {
         ...harnessRunMetricAttrs(evt),
+        ...cronJobSpanAttributes(privateData.cronJob),
       };
-      runtime.addRunAttrs(spanAttrs, evt);
+      runtime.addHarnessRunAttrs(spanAttrs, evt, metadata);
       if (runtime.captureContent) {
         assignOtelContentAttr(spanAttrs, "input.value", privateData.harnessContent?.userPrompt);
       }
+      const restart = contextForTraceContext(
+        parseDiagnosticTraceparent(privateData.restartTraceparent),
+      );
+      const predecessor = restart && trace.getSpanContext(restart);
       runtime.trackInternalOrTrustedSpan(
         evt,
         metadata,
         runtime.spanWithDuration("openclaw.harness.run", spanAttrs, undefined, {
+          links: predecessor ? [{ context: predecessor }] : undefined,
           parentContext: runtime.activeTrustedParentContext(evt, metadata),
           startTimeMs: evt.ts,
         }),

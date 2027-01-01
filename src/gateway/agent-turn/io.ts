@@ -6,8 +6,6 @@ export function createAgentTurnIo(
   modelOutput?: { send: () => void; signal?: AbortSignal },
 ): AgentTurnIo {
   const emit = (frame: AgentTurnFrame, meta?: Parameters<RespondFn>[3]) => {
-    // Response order is positional, and final responses may outlive the handler.
-    // Delegate synchronously while preserving the original three- or four-argument call.
     if (meta === undefined) {
       respond(...frame);
       return;
@@ -17,7 +15,6 @@ export function createAgentTurnIo(
   if (!modelOutput) {
     return { emitAcceptance: emit, emitFinal: emit };
   }
-  // Keep socket writes off the token path. The trailing receipt counts the last delta before silence.
   let nextReceiptAt = 0;
   let timer: NodeJS.Timeout | undefined;
   let finished = false;

@@ -1,5 +1,3 @@
-// The singleton resolves the current request registry or process root on every dispatch,
-// so registry replacement and hooks added after initialization take effect immediately.
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { PluginHookGatewayContext, PluginHookGatewayStopEvent } from "./hook-gateway.types.js";
 import type { GlobalHookRunnerRegistry } from "./hook-registry.types.js";
@@ -10,21 +8,11 @@ import {
 import type { PluginHookHandlerMap, PluginHookName } from "./hook-types.js";
 import { createHookRunner, type HookRunner } from "./hooks.js";
 
-/**
- * Initialize the global hook runner with a plugin registry.
- * Called on every plugin registry activation and by SDK consumers. The runner
- * instance stays stable so references captured mid-run keep seeing current hooks.
- */
 export function initializeGlobalHookRunner(registry: GlobalHookRunnerRegistry): void {
   state.registry = registry;
   ensureGlobalHookRunner();
 }
 
-/**
- * Create the global hook runner without claiming a registry. Its live facade reads
- * the scoped registry of the current run, so a host that never activated a process
- * root (a headless `agent exec` run) still dispatches that run's hooks.
- */
 export function ensureGlobalHookRunner(): HookRunner {
   if (!state.hookRunner) {
     state.hookRunner = createHookRunner(createLiveHookRegistryFacade(), {
@@ -40,18 +28,10 @@ export function ensureGlobalHookRunner(): HookRunner {
   return state.hookRunner;
 }
 
-/**
- * Get the global hook runner.
- * Returns null if plugins haven't been loaded yet.
- */
 export function getGlobalHookRunner(): HookRunner | null {
   return state.hookRunner;
 }
 
-/**
- * Get the registry from the most recent activation or explicit initialization.
- * Returns null if plugins haven't been loaded yet.
- */
 export function getGlobalPluginRegistry(): GlobalHookRunnerRegistry | null {
   return state.registry;
 }
@@ -95,9 +75,6 @@ export async function runGlobalGatewayStopSafely(params: {
   }
 }
 
-/**
- * Reset the global hook runner (for testing).
- */
 export function resetGlobalHookRunner(): void {
   state.hookRunner = null;
   state.registry = null;

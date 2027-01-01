@@ -154,7 +154,6 @@ describe("Templates Gateway contract", () => {
       source: { packageName: "@alice/demo", version: "1.0.0" },
       planIntegrity: "sha256:reviewed-plan",
     });
-    // Chat-based Add names the agent it wants and carries no reviewed plan.
     const chat = { mode: "chat", source: coordinate, agentId: "demo" };
     addApply.accepts(chat, { ...chat, acknowledgeClawHubRisk: true }, { ...chat, resume: true });
     addApply.rejects(

@@ -1,4 +1,3 @@
-// Baileys mock provides a lightweight WhatsApp socket facade for tests.
 import { EventEmitter } from "node:events";
 import { vi } from "vitest";
 
@@ -53,6 +52,7 @@ const MESSAGE_WRAPPER_KEYS = [
   "viewOnceMessageV2",
   "viewOnceMessageV2Extension",
   "documentWithCaptionMessage",
+  "associatedChildMessage",
 ] as const;
 
 const MESSAGE_CONTENT_KEYS = [

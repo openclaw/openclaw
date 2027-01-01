@@ -1,5 +1,4 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { APIUserAbortError } from "openai";
 import type { Turn } from "openai/resources/beta/agents/sessions/turns";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
@@ -9,32 +8,26 @@ import {
   type AgentsApiFunctionCall,
   type AgentsApiItem,
 } from "./agentsapi-client.js";
-import {
-  AgentsApiError,
-  isAgentsApiOptionalHistoryReadFailure,
-  isAgentsApiTransportDisconnect,
-} from "./agentsapi-errors.js";
+import { AgentsApiError, isAgentsApiTransportDisconnect } from "./agentsapi-errors.js";
 import {
   createAgentsApiSessionHistory,
   waitForAgentsApiEventOrRecovery,
 } from "./agentsapi-session-history.js";
 import type { AgentsApiToolExecutionResult } from "./agentsapi-tools.js";
 
-/** Native input receipts and session idle, together, establish Agents API completion. */
 export function createAgentsApiSession(options: {
   client: AgentsApiClient;
   cleanupClient: AgentsApiClient;
   sessionId: string;
   signal: AbortSignal;
   assertCurrent: () => void;
-  /** A fresh session whose creation request already admitted the sole input. */
   initialInputSubmitted?: true;
   onEvent: (event: AgentsApiEvent) => void | Promise<void>;
-  onReconcile?: (turn: Turn, items: AgentsApiItem[]) => Promise<void | boolean>;
+  onReconcile?: (turn: Turn, items: AgentsApiItem[]) => Promise<void>;
   onReconcileHistory?: (entries: Array<{ turn: Turn; items: AgentsApiItem[] }>) => Promise<void>;
   onSettled?: () => void;
   onUsageError?: (error: unknown) => void;
-  onTranscriptOrderingGap?: () => void;
+  onPriorHistoryError?: (error: unknown) => void;
   executeFunction?: (call: AgentsApiFunctionCall) => Promise<AgentsApiToolExecutionResult>;
   onFunctionResult?: (
     call: AgentsApiFunctionCall,
@@ -66,8 +59,6 @@ export function createAgentsApiSession(options: {
   let latestInputTurnId: string | undefined;
   let usageTurns: Promise<Turn[]> | undefined;
   let terminatedByTool = false;
-  // Healthy streams remain event-driven. A terminal notification or transport gap
-  // needs saved-state recovery because the live stream cannot replay late records.
   let reconciliationPending = options.initialInputSubmitted ?? false;
 
   const isAvailable = () =>
@@ -91,8 +82,6 @@ export function createAgentsApiSession(options: {
       }
       admittedMessageCount++;
       submitted = true;
-      // An admitted POST must finish before native cancellation; aborting its
-      // HTTP request would leave acceptance of hosted work indeterminate.
       admittedSubmission = client.message(sessionId, text, AbortSignal.timeout(60_000));
       return admittedSubmission;
     });
@@ -181,13 +170,13 @@ export function createAgentsApiSession(options: {
     },
     async run(prompt: string, persistInput: () => Promise<void>, onSubmitted: () => void) {
       signal.throwIfAborted();
+      let joinsRunningTurn = false;
       if (!options.initialInputSubmitted) {
         const latest = (await client.turns(sessionId, signal, undefined, true))[0];
         assertCurrent();
         baselineTurnId = latest?.id;
         if (latest && !isAgentsApiTerminalTurn(latest.status)) {
-          // A recovery input can join the still-active native root. Retain its
-          // tools and output, but count only inputs admitted by this attempt.
+          joinsRunningTurn = true;
           const turns = await client.turns(sessionId, signal);
           assertCurrent();
           const latestIndex = turns.findIndex((turn) => turn.id === latest.id);
@@ -223,7 +212,6 @@ export function createAgentsApiSession(options: {
         if (!options.executeFunction) {
           throw new Error("Agents API MVP cannot continue: agent.session.requires_action");
         }
-        // Retain the input watermark for every sibling, including across re-reads.
         for (const call of calls) {
           const identity = `${sessionId}:${call.turn_id}:${call.call_id}`;
           if (!callAdmissions.has(identity)) {
@@ -241,25 +229,6 @@ export function createAgentsApiSession(options: {
         }
         latestInputTurnId = latestTurn.id;
         const admittedCount = admittedMessageCount;
-        let itemsByTurn: Map<string, AgentsApiItem[]> | undefined;
-        // This optional history barrier must not retire valid hosted work for
-        // a transient read failure or wait indefinitely before a Gateway action.
-        const prefixSignal = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
-        try {
-          itemsByTurn = await history.readItemsByTurn(client, prefixSignal);
-          assertCurrent();
-        } catch (error) {
-          signal.throwIfAborted();
-          assertCurrent();
-          const prefixAborted =
-            prefixSignal.aborted &&
-            (error === prefixSignal.reason || error instanceof APIUserAbortError);
-          if (!prefixAborted && !isAgentsApiOptionalHistoryReadFailure(error)) {
-            throw error;
-          }
-          options.onTranscriptOrderingGap?.();
-          assertCurrent();
-        }
         for (const call of calls) {
           if (
             call.turn_id !== latestTurn.id ||
@@ -274,47 +243,15 @@ export function createAgentsApiSession(options: {
           if (admission.relayed) {
             continue;
           }
-          // Retrieved native invocations and completed text precede this host
-          // receipt. Later items must not overtake its canonical function slot.
-          const items = itemsByTurn?.get(call.turn_id);
-          const callIndex =
-            items?.findIndex(
-              (item) => item.type === "function_call" && item.call_id === call.call_id,
-            ) ?? -1;
-          if (items) {
-            // A pending function can precede its saved item. Preserve the available
-            // prefix; its existing readiness barrier still fences unresolved slots.
-            const prefix = callIndex >= 0 ? items.slice(0, callIndex) : items;
-            const transcriptReady = await history.projectSavedState(
-              turns.map((turn) => ({
-                turn,
-                items: turn.id === call.turn_id ? prefix : (itemsByTurn!.get(turn.id) ?? []),
-              })),
-              signal,
-            );
-            assertCurrent();
-            if (!transcriptReady || callIndex < 0) {
-              options.onTranscriptOrderingGap?.();
-              assertCurrent();
-            }
-          } else {
-            options.onTranscriptOrderingGap?.();
-            assertCurrent();
-          }
           if (submissionFence !== submission || admittedCount !== admittedMessageCount) {
-            // A steer admitted during the barrier invalidates this captured
-            // function batch. Re-read it without repeating a claimed action.
             return relayFunctions();
           }
-          // Claim before execution so duplicate events cannot repeat a Gateway side effect.
           admission.relayed = true;
           const result = await options.executeFunction(call);
           assertCurrent();
           signal.throwIfAborted();
           const terminate = result.terminate;
           if (terminate) {
-            // Fence new input before the acknowledgement can resume native work.
-            // Already reserved input remains ahead of that acknowledgement.
             inputAdmissionClosed = true;
           }
           submission = submission.then(() => {
@@ -336,11 +273,9 @@ export function createAgentsApiSession(options: {
           assertCurrent();
           if (terminate) {
             if (admittedMessageCount !== admission.inputCount) {
-              // A terminal reply cannot cancel a newer accepted follow-up.
               inputAdmissionClosed = false;
               return relayFunctions();
             }
-            // Acknowledge the host's delivered reply before retiring native work.
             await cleanupClient.cancel(sessionId, AbortSignal.timeout(30_000));
             terminatedByTool = true;
             await settleFromSavedState();
@@ -365,11 +300,11 @@ export function createAgentsApiSession(options: {
       let nextEvent = events.next();
       void nextEvent.catch(() => {});
       const bufferedEvents: AgentsApiEvent[] = [];
+      let missedEvents = Boolean(options.initialInputSubmitted) || joinsRunningTurn;
       const reconnectEvents = async () => {
         reconciliationPending = true;
+        missedEvents = true;
         streamController.abort();
-        // A broken reader can reject return() as well as next(). Retire only
-        // this transport; the admitted native work remains in the session.
         await events.return(undefined).catch((error: unknown) => {
           if (!isAgentsApiTransportDisconnect(error)) {
             throw error;
@@ -380,7 +315,6 @@ export function createAgentsApiSession(options: {
           assertCurrent();
           streamController = new AbortController();
           try {
-            // Subscribe before reconciliation: Agents API streams do not replay.
             events = await client.subscribe(
               sessionId,
               AbortSignal.any([signal, streamController.signal]),
@@ -447,6 +381,8 @@ export function createAgentsApiSession(options: {
           throw new Error(session.error ?? "Agents API session failed");
         }
         if (session.status === "requires_action") {
+          await history.projectSavedState(snapshot.entries, signal);
+          assertCurrent();
           await relayFunctions();
           if (settled) {
             return;
@@ -464,10 +400,6 @@ export function createAgentsApiSession(options: {
           options.onSettled?.();
         }
         if (settled || recover) {
-          if (settled) {
-            await history.reconcilePriorHistory(client, signal, snapshot.itemsByTurn);
-            assertCurrent();
-          }
           await history.projectSavedState(snapshot.entries, signal);
           assertCurrent();
         }
@@ -494,7 +426,6 @@ export function createAgentsApiSession(options: {
             if (excludedItemIds.has(itemId)) {
               return false;
             }
-            // Command deltas can omit their turn; saved admitted items retain that correlation.
             const snapshot = await history.readSavedState(client, signal);
             assertCurrent();
             if (!itemTurnIds.has(itemId)) {
@@ -517,7 +448,6 @@ export function createAgentsApiSession(options: {
           return false;
         }
         if (!coordinatorTurnIds.has(turnId)) {
-          // A delayed same-session event is not proof that this attempt admitted its turn.
           await readAdmittedTurns(client, signal);
           assertCurrent();
           if (!coordinatorTurnIds.has(turnId)) {
@@ -537,17 +467,28 @@ export function createAgentsApiSession(options: {
         await persistInput();
         assertCurrent();
         signal.throwIfAborted();
+        const priorHistory = history.reconcilePriorHistory(
+          client,
+          AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+        );
+        void priorHistory.catch(() => {});
         if (!options.initialInputSubmitted) {
           await awaitReceipt(submit(prompt));
         }
         onSubmitted();
-        if (options.initialInputSubmitted) {
-          // Creation can finish inference before this non-replaying stream opens.
-          await settleFromSavedState(true);
-        }
+        await priorHistory.catch((error: unknown) => {
+          signal.throwIfAborted();
+          options.onPriorHistoryError?.(error);
+        });
+        assertCurrent();
         while (true) {
           if (settled) {
             break;
+          }
+          if (missedEvents) {
+            missedEvents = false;
+            await settleFromSavedState(true);
+            continue;
           }
           let chunk: IteratorResult<AgentsApiEvent> | undefined;
           let consumedBufferedEvent = false;
@@ -557,8 +498,6 @@ export function createAgentsApiSession(options: {
               consumedBufferedEvent = true;
               chunk = { done: false, value: buffered };
             } else if (reconciliationPending) {
-              // Terminal and disconnected-stream records may lag their last live event.
-              // Keep the next event in flight while reconciling within the attempt deadline.
               chunk = await waitForAgentsApiEventOrRecovery(nextEvent, signal);
             } else {
               chunk = await nextEvent;
@@ -572,7 +511,6 @@ export function createAgentsApiSession(options: {
           }
           if (chunk.done) {
             await reconnectEvents();
-            await settleFromSavedState(true);
             continue;
           }
           const event = chunk.value;
@@ -587,6 +525,15 @@ export function createAgentsApiSession(options: {
           assertCurrent();
           await options.onEvent(event);
           assertCurrent();
+          if (
+            (joinsRunningTurn || reconciliationPending) &&
+            event.type === "agent.session.turn.item.done" &&
+            event.item?.type === "command_execution" &&
+            event.item.output == null
+          ) {
+            await settleFromSavedState(true);
+            continue;
+          }
           if (event.type === "agent.session.idle") {
             reconciliationPending = true;
             await settleFromSavedState();
@@ -607,7 +554,6 @@ export function createAgentsApiSession(options: {
             if (!inputTurnId) {
               throw new Error("Agents API input item is missing its turn ID");
             }
-            // The input receipt can arrive after the final idle notification.
             await settleFromSavedState();
           }
           if (event.type === "error") {
@@ -617,7 +563,7 @@ export function createAgentsApiSession(options: {
             );
           }
           if (event.type === "agent.session.requires_action") {
-            await relayFunctions();
+            await (reconciliationPending ? settleFromSavedState(true) : relayFunctions());
             continue;
           }
           if (event.type === "agent.session.failed") {
@@ -684,7 +630,6 @@ export function createAgentsApiSession(options: {
         throw new Error("Agents API session cleanup requires native work to be retired");
       }
       const snapshot = await history.readSavedState(cleanupClient, cleanupSignal);
-      await history.reconcilePriorHistory(cleanupClient, cleanupSignal, snapshot.itemsByTurn);
       await history.projectSavedState(snapshot.entries, cleanupSignal);
       return snapshot.turns.at(-1);
     },

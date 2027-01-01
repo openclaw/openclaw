@@ -13,7 +13,6 @@ type ImportOutcome =
   | { ok: true; value: LegacyMcpOAuthImportResult; deliveryFailure?: { error: unknown } }
   | { ok: false; error: unknown; restoreSource: boolean };
 
-/** Keep the filesystem claim until the original native writer's outcome is known. */
 export async function importLegacyMcpOAuthStore(
   context: OpenClawStateWorkerContext,
   input: PreparedLegacyMcpOAuthImport,
@@ -26,7 +25,6 @@ export async function importLegacyMcpOAuthStore(
     (request) => {
       context.admission.assertCurrent();
       if (request.stage === "commit") {
-        // A failed grant may be definite, but it never justifies restoring an uncertain claim.
         commitRequested = true;
       }
     },

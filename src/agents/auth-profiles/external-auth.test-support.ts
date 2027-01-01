@@ -19,7 +19,6 @@ const controls = vi.hoisted(() => {
   };
 });
 
-// Consumers import this fixture before native composition captures the runtime factory.
 vi.mock("./external-auth.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./external-auth.js")>();
   return {

@@ -1,3 +1,10 @@
+import type { AcpElicitationHandler } from "@openclaw/acp-core/runtime/types";
+import { createAcpTurnApprovals } from "../../acp/turn-approvals.js";
+import { createAcpTurnToolLoopback } from "../../acp/turn-tool-loopback.js";
+import {
+  formatAcpChannelAnswerScope,
+  NO_ACP_CHANNEL_ANSWER_SCOPE,
+} from "../../auto-reply/reply/acp-channel-answer-scope.js";
 import { createLazyAcpElicitationHandler } from "../../auto-reply/reply/acp-elicitation-handler-lazy.js";
 import { resolveInlineAgentImageAttachments } from "../../auto-reply/reply/agent-turn-attachments.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
@@ -11,10 +18,13 @@ import {
   getInstallationTarget,
   LOCAL_INSTALLATION_TARGET_UNSUPPORTED,
 } from "../../infra/installation-target-context.js";
+import { listSessionBindingsBySessionAsync } from "../../infra/outbound/session-binding-service.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { normalizeAgentId, resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import type { RuntimeEnv } from "../../runtime.js";
 import { isSubagentCoordinationInputProvenance } from "../../sessions/input-provenance.js";
+import { resolveSendPolicy } from "../../sessions/send-policy.js";
+import { normalizeMessageChannel } from "../../utils/message-channel-normalize.js";
 import {
   getAdmittedRunDelegatedAuthority,
   type PreparedAgentRunAdmission,
@@ -23,10 +33,22 @@ import {
   buildAgentRunTerminalOutcomeFromLifecycleEvent,
   classifyAgentRunTerminalOutcome,
 } from "../agent-run-terminal-outcome.js";
+import {
+  createAgentQuestionAnswerAuthority,
+  withAgentQuestionAnswerAuthority,
+} from "../harness/host-private-capabilities.js";
 import { prepareInternalSessionEffectsSession } from "../internal-session-effects.js";
 import { resolveCommandReplyExpectation, resolveReplyCompletion } from "../reply-completion.js";
+import { resolveRequesterPrincipalKey } from "../requester-origin.js";
 import type { AgentRunSessionTarget } from "../run-session-target.types.js";
 import { isAgentRunRestartAbortReason } from "../run-termination.js";
+import { createChannelQuestionPromptDelivery } from "../tools/channel-question-prompt-delivery.js";
+import {
+  createAdmittedGatewayToolCallerIdentity,
+  withGatewayToolCallerIdentity,
+  withoutGatewayToolCallerIdentity,
+} from "../tools/gateway-caller-context.js";
+import type { QuestionPromptDelivery } from "../tools/question-prompt-send.js";
 import type { PreparedAgentCommandExecution } from "./prepare.js";
 import {
   loadAcpPolicyRuntime,
@@ -44,6 +66,60 @@ type AcpReadyResolution = Extract<
   NonNullable<PreparedAgentCommandExecution["acpResolution"]>,
   { kind: "ready" }
 >;
+
+async function resolveSpawnThreadQuestionDelivery(params: {
+  cfg: OpenClawConfig;
+  opts: AgentCommandOpts;
+  sessionKey: string;
+  sessionEntry?: SessionEntry;
+}): Promise<
+  | { prompt: QuestionPromptDelivery; channelAnswerScope: string; answerPrincipalKey: string }
+  | undefined
+> {
+  const prompt = createChannelQuestionPromptDelivery({
+    cfg: params.cfg,
+    channel: params.opts.replyChannel ?? params.opts.channel,
+    to: params.opts.replyTo ?? params.opts.to,
+    accountId: params.opts.replyAccountId ?? params.opts.accountId,
+    threadId: params.opts.threadId,
+  });
+  const requester = params.opts.requesterOrigin;
+  const senderId = requester?.senderId?.trim();
+  const answerPrincipalKey = resolveRequesterPrincipalKey({ requesterOrigin: requester });
+  if (
+    !prompt ||
+    !senderId ||
+    !answerPrincipalKey ||
+    normalizeMessageChannel(requester?.messageProvider) !== prompt.messageChannel ||
+    resolveSendPolicy({
+      cfg: params.cfg,
+      entry: params.sessionEntry,
+      sessionKey: params.sessionKey,
+      channel: prompt.messageChannel,
+    }) === "deny"
+  ) {
+    return undefined;
+  }
+  const bindings = (await listSessionBindingsBySessionAsync(params.sessionKey)).filter(
+    (binding) =>
+      binding.status === "active" && binding.conversation.channel === prompt.messageChannel,
+  );
+  const conversation = bindings.length === 1 ? bindings[0]?.conversation : undefined;
+  if (!conversation) {
+    return undefined;
+  }
+  return {
+    prompt,
+    answerPrincipalKey,
+    channelAnswerScope: formatAcpChannelAnswerScope({
+      channel: conversation.channel,
+      accountId: conversation.accountId,
+      conversationId: conversation.conversationId,
+      threadId: params.opts.threadId,
+      senderId,
+    }),
+  };
+}
 
 export async function runAcpAgentCommand(params: {
   preparedRunAdmission: PreparedAgentRunAdmission;
@@ -131,7 +207,7 @@ export async function runAcpAgentCommand(params: {
     const acpImageAttachments = resolveInlineAgentImageAttachments(params.opts.images);
     assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
     const admittedRunContext = await params.preparedRunAdmission.admit("acp");
-    const isElicitationActive = () => {
+    const isTurnActive = () => {
       if (
         params.opts.abortSignal?.aborted === true ||
         getAdmittedRunDelegatedAuthority(admittedRunContext) === undefined
@@ -145,26 +221,112 @@ export async function runAcpAgentCommand(params: {
         return false;
       }
     };
-    const onElicitation = createLazyAcpElicitationHandler({
-      sourceSessionKey: params.opts.inputProvenance?.sourceSessionKey ?? params.sessionKey,
-      targetSessionKey: params.sessionKey,
-      outerRequestId: params.runId,
+    const asksInSpawnedThread =
+      params.opts.acpTurnSource === "manual_spawn" && params.opts.deliver === true;
+    const turnSource = {
+      channel: params.opts.runContext?.messageChannel ?? params.opts.messageChannel,
+      to: params.opts.runContext?.currentChannelId ?? params.opts.to,
+      accountId: params.opts.runContext?.accountId ?? params.opts.accountId,
+      threadId: params.opts.runContext?.currentThreadTs ?? params.opts.threadId,
+    };
+    const assertTurnActive = () => {
+      if (!isTurnActive()) {
+        throw new Error("The agent run ended. Start a new turn to retry.");
+      }
+    };
+    const questionCaller = createAdmittedGatewayToolCallerIdentity({
+      admittedRunContext,
+      receiptAuthority: assertTurnActive,
       agentId: params.sessionAgentId,
-      runId: params.runId,
-      delivery: {
-        onBlockReply: async (payload) => {
-          if (!isElicitationActive()) {
-            throw new Error("ACP input request is no longer active.");
-          }
-          if (payload.text) {
-            attemptExecutionRuntime.emitAcpRuntimeEvent({
-              ...runtimeEventContext,
-              event: { type: "status", text: payload.text, tag: "elicitation" },
+      sessionKey: params.sessionKey,
+      turnSourceChannel: turnSource.channel,
+      turnSourceTo: turnSource.to,
+      turnSourceAccountId: turnSource.accountId,
+      turnSourceThreadId: turnSource.threadId,
+    });
+    const onElicitation: AcpElicitationHandler = async (request, context) => {
+      const thread =
+        asksInSpawnedThread && !resolveAcpDispatchPolicyError(params.cfg)
+          ? await resolveSpawnThreadQuestionDelivery({
+              cfg: params.cfg,
+              opts: params.opts,
+              sessionKey: params.sessionKey,
+              sessionEntry: params.sessionEntry,
+            })
+          : undefined;
+      const ask = createLazyAcpElicitationHandler({
+        sourceSessionKey: params.opts.inputProvenance?.sourceSessionKey ?? params.sessionKey,
+        targetSessionKey: params.sessionKey,
+        outerRequestId: params.runId,
+        agentId: params.sessionAgentId,
+        runId: params.runId,
+        declineSecretInput: !thread,
+        delivery: {
+          channelAnswerScope: thread?.channelAnswerScope ?? NO_ACP_CHANNEL_ANSWER_SCOPE,
+          onBlockReply: async (payload, delivery) => {
+            if (!isTurnActive()) {
+              throw new Error("ACP input request is no longer active.");
+            }
+            if (payload.text) {
+              attemptExecutionRuntime.emitAcpRuntimeEvent({
+                ...runtimeEventContext,
+                event: { type: "status", text: payload.text, tag: "elicitation" },
+              });
+            }
+            await thread?.prompt.send(payload, {
+              signal: delivery?.abortSignal ?? context.signal,
             });
-          }
+          },
         },
+        isActive: isTurnActive,
+      });
+      const answerAuthority = createAgentQuestionAnswerAuthority({
+        sessionKey: params.sessionKey,
+        questionAnswerPrincipalKey: thread?.answerPrincipalKey ?? null,
+        fingerprint: undefined,
+        project: () => undefined,
+        assertActive: assertTurnActive,
+      });
+      return await withAgentQuestionAnswerAuthority(answerAuthority, () =>
+        questionCaller
+          ? withGatewayToolCallerIdentity(questionCaller, () => ask(request, context))
+          : withoutGatewayToolCallerIdentity(() => ask(request, context)),
+      );
+    };
+    const approvals = createAcpTurnApprovals({
+      admittedRunContext,
+      agentId: params.sessionAgentId,
+      sessionKey: params.sessionKey,
+      turnSource,
+      isActive: isTurnActive,
+    });
+    const runContext = params.opts.runContext;
+    const toolLoopback = createAcpTurnToolLoopback({
+      admittedRunContext,
+      runId: params.runId,
+      config: params.cfg,
+      agentId: params.sessionAgentId,
+      sessionKey: params.sessionKey,
+      sessionId: params.sessionId,
+      sessionEntry: params.sessionEntry,
+      storePath: params.storePath,
+      workspaceDir: params.workspaceDir,
+      toolsAllow: params.opts.toolsAllow,
+      inputProvenance: params.opts.inputProvenance,
+      userTurnTranscriptRecorder: params.opts.userTurnTranscriptRecorder,
+      spawnedBy: params.opts.spawnedBy ?? undefined,
+      requester: {
+        channel: runContext?.messageChannel ?? params.opts.messageChannel,
+        accountId: runContext?.accountId ?? params.opts.accountId,
+        to: runContext?.currentChannelId ?? params.opts.to,
+        threadId: runContext?.currentThreadTs ?? params.opts.threadId,
+        senderId: runContext?.senderId ?? undefined,
+        senderName: runContext?.senderName ?? undefined,
+        senderUsername: runContext?.senderUsername ?? undefined,
+        senderE164: runContext?.senderE164 ?? undefined,
+        groupId: runContext?.groupId ?? undefined,
       },
-      isActive: isElicitationActive,
+      isActive: isTurnActive,
     });
     await params.acpManager.runTurn({
       admittedRunContext,
@@ -178,17 +340,23 @@ export async function runAcpAgentCommand(params: {
       requestId: params.runId,
       signal: params.opts.abortSignal,
       onElicitation,
+      approvals,
+      toolLoopback,
       onBeforePrompt: async () => {
         const recorder = params.opts.userTurnTranscriptRecorder;
         if (recorder && !recorder.hasPersisted() && !(await recorder.persistApproved())) {
           throw new Error("ACP input could not enter the session transcript");
         }
         await params.opts.onExecutionStarted?.();
-        assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
-        params.opts.abortSignal?.throwIfAborted();
-        if (!getAdmittedRunDelegatedAuthority(admittedRunContext)) {
-          throw new Error("This agent run is no longer active. Start a new turn to retry.");
-        }
+        const assertCurrent = () => {
+          assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
+          params.opts.abortSignal?.throwIfAborted();
+          if (!getAdmittedRunDelegatedAuthority(admittedRunContext)) {
+            throw new Error("This agent run is no longer active. Start a new turn to retry.");
+          }
+        };
+        assertCurrent();
+        await recorder?.captureModelPromptProjection?.(params.body, assertCurrent);
       },
       onLifecycle: (event) => {
         if (event.type === "prompt_submitted") {
@@ -247,7 +415,6 @@ export async function runAcpAgentCommand(params: {
     throw acpError;
   }
 
-  // Execution is settled before persistence; later delivery cancellation remains live below.
   const endFields = attemptExecutionRuntime.resolveAcpLifecycleEndFields(
     params.opts.abortSignal,
     stopReason,
@@ -381,6 +548,7 @@ export async function runAcpAgentCommand(params: {
     deps: params.deps,
     runtime: params.runtime,
     opts: params.opts,
+    suppressionReason: resultStatus === "cancelled" ? "cancelled" : undefined,
     outboundSession: params.outboundSession,
     sessionEntry,
     result,
@@ -388,7 +556,6 @@ export async function runAcpAgentCommand(params: {
     assertDeliveryCurrent: () =>
       assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration),
   });
-  // Use the owner's status and current signal: delivery may outlive the result snapshot.
   const outcome = buildAgentRunTerminalOutcomeFromLifecycleEvent({
     phase: "end",
     data: { status: resultStatus, stopReason },

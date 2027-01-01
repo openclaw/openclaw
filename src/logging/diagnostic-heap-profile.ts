@@ -19,7 +19,6 @@ import {
 
 const SUMMARY_STACK_DEPTH = 32;
 
-// Node's inspector declarations omit these fields from the current V8 protocol.
 type SamplingNode = Omit<HeapProfiler.SamplingHeapProfileNode, "children"> & {
   id: number;
   children: SamplingNode[];
@@ -62,7 +61,6 @@ type HeapProfileResult = Metadata & {
 
 function* heapProfileParts(profile: SamplingProfile): Generator<string> {
   yield '{"head":';
-  // Native sampling trees can exceed JSON.stringify's recursion limit.
   const pending: (SamplingNode | string)[] = [profile.head];
   while (pending.length) {
     const entry = pending.pop()!;
@@ -102,7 +100,6 @@ async function sortAllocationSummaries(groups: Iterable<AllocationSummary>) {
   if (batch.length) {
     runs.push(batch.toSorted(compare));
   }
-  // Stable merges preserve the original insertion order for equal-sized stacks.
   while (runs.length > 1) {
     const mergedRuns: AllocationSummary[][] = [];
     for (let index = 0; index < runs.length; index += 2) {
@@ -152,7 +149,6 @@ export async function sanitizeDiagnosticHeapProfile(
   const rows = new Map<number, Row>();
   const pending: Array<{ source: SamplingNode; parent?: Row }> = [{ source: profile.head }];
   let redactedNodeCount = 0;
-  // Bound uninterrupted work without cloning the raw profile into another isolate.
   let work = 0;
   for (const { source, parent } of pending) {
     if (++work % 1024 === 0) {
@@ -192,8 +188,6 @@ export async function sanitizeDiagnosticHeapProfile(
     }
     const row = rows.get(sample.nodeId);
     if (!row) {
-      // V8 can sample profile construction after a call site was translated.
-      // Preserve native tree sizes and report the missing attribution separately.
       unattributedSampleCount++;
       unattributedSampleBytes += sample.size;
       continue;
@@ -228,8 +222,6 @@ export async function sanitizeDiagnosticHeapProfile(
   }
   const artifact = await persistOverflow?.(raw.profile);
 
-  // Collapse repeated leaf-first call stacks, retaining bounded owner context per entry.
-  // Intern exact sanitized frames so each stack key need not repeat their JSON.
   const frameIds = new Map<string, number>();
   const groups = new Map<string, AllocationSummary>();
   const stackIds: (string | number)[] = [];
@@ -253,7 +245,6 @@ export async function sanitizeDiagnosticHeapProfile(
     const selfBytes = row.node.selfSize;
     row.app = row.node.callFrame.url.startsWith("openclaw:") ? row : row.parent?.app;
     row.owner = row.parent?.owner ?? row.app;
-    // Reuse the preceding cycle's endpoint instead of rescanning recursive ancestors.
     let previous = row.parent;
     for (
       let width = 1;
@@ -303,7 +294,6 @@ export async function sanitizeDiagnosticHeapProfile(
       cursor = next;
     }
     if (cursor) {
-      // Reserve two slots for the closest omitted app frame and its outer owner.
       const nearest = stackRows[SUMMARY_STACK_DEPTH - 3]!.app;
       const tail = nearest ? (nearest === row.owner ? [nearest] : [nearest, row.owner!]) : [];
       stackRows.length = repetitions.length = stackIds.length = SUMMARY_STACK_DEPTH - 3;
@@ -357,7 +347,6 @@ export async function sanitizeDiagnosticHeapProfile(
   return result;
 }
 
-/** Samples main-isolate allocations, preserving oversized sanitized profiles on disk. */
 export async function captureDiagnosticHeapProfile(
   options: DiagnosticsHeapProfileParams & {
     signal: AbortSignal;

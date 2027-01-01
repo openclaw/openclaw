@@ -73,7 +73,6 @@ type Mutation<Row> =
   | ({ operation: "claim" } & Execution<Row>)
   | (GitHubPublicationEffectTransition & Execution<Row>)
   | { operation: "report"; requestId: string };
-// Only repository rows chain a pushed head.
 export type PersonalPublicationMutation = Exclude<
   Mutation<PersonalPublicationRow>,
   { operation: "recordPush" }
@@ -118,7 +117,6 @@ export type PublicationMaintenanceMutation =
   | { operation: "report"; requestId: string }
   | { operation: "deferClaim"; claim: WorkerSessionTurnClaim };
 
-/** Postimages install only after the native destination COMMIT. */
 export type PublicationMutationResult = {
   operationId: string;
   operation: string;

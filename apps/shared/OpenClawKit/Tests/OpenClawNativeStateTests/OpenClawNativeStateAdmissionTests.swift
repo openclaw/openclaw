@@ -47,6 +47,7 @@ struct OpenClawNativeStateAdmissionTests {
                 Issue.record("maintenance unexpectedly permitted native access")
             } catch let error as OpenClawNativeStateError {
                 #expect(error.code == .busy)
+                #expect(error.isStateOwnerBusy)
             }
             #expect(!FileManager.default.fileExists(atPath: parent.path))
 

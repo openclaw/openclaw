@@ -4,7 +4,6 @@ import { parseCustomId } from "./internal/components.base.js";
 
 export const discordApprovalMessageUpdates = new KeyedAsyncQueue();
 
-/** Read the current control identity, rather than reconstructing delivery ownership. */
 export function hasDiscordApprovalControl(
   message: unknown,
   approval: NonNullable<ReturnType<typeof parseExecApprovalData>>,

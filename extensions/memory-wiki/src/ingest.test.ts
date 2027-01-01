@@ -10,11 +10,10 @@ const { createTempDir, createVault } = createMemoryWikiTestHarness();
 async function sourceFixture(filename = "meeting-notes.txt", content = "hello from source\n") {
   const rootDir = await createTempDir("memory-wiki-ingest-");
   const inputPath = path.join(rootDir, filename);
-  const { config } = await createVault({ rootDir: path.join(rootDir, "vault") });
+  const { config, read } = await createVault({ rootDir: path.join(rootDir, "vault") });
   await fs.writeFile(inputPath, content, "utf8");
   const ingest = () =>
     ingestMemoryWikiSource({ config, inputPath, nowMs: Date.UTC(2026, 3, 5, 12) });
-  const read = (file: string) => fs.readFile(path.join(config.vault.path, file), "utf8");
   return { config, inputPath, ingest, read };
 }
 
@@ -37,6 +36,10 @@ describe("ingestMemoryWikiSource", () => {
       `---\npageType: source\nid: source.meeting-notes\ntitle: meeting notes\nsourceType: local-file\nsourcePath: ${inputPath}\ningestedAt: 2026-04-05T12:00:00.000Z\nupdatedAt: 2026-04-05T12:00:00.000Z\nstatus: active\n---`,
     );
     await expect(read("index.md")).resolves.toContain("[meeting notes](sources/meeting-notes.md)");
+
+    await fs.writeFile(inputPath, Buffer.concat([Buffer.alloc(4096, 0x61), Buffer.from([0])]));
+    await expect(ingest()).rejects.toThrow(/binary file/);
+    expect(await fs.readFile(pagePath)).toEqual(original);
 
     for (const bytes of [
       Buffer.from([0xff, 0x41]),
@@ -90,12 +93,10 @@ describe("ingestMemoryWikiSource", () => {
     let ingest: ReturnType<typeof ingestMemoryWikiSource> | undefined;
     try {
       ingest = startIngest();
-      // Pre-fix, only nested compile queued, after the source page was already written.
       await ingestQueued.promise;
       await expect(fs.access(pagePath)).rejects.toThrow();
 
       releaseLock.resolve();
-      // Completion proves nested compile re-enters instead of deadlocking.
       const result = await ingest;
       await holder;
       expect(result.created).toBe(true);

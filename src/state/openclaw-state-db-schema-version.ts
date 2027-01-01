@@ -16,6 +16,7 @@ import {
   readSqliteWriterAppVersion,
   type SqliteSchemaErrorContext,
 } from "../infra/sqlite-user-version.js";
+import { WITHDRAWN_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import {
   getStateSchemaVersionAdmission,
   rememberStateSchemaVersionAdmission,
@@ -26,7 +27,6 @@ import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import { normalizeOpenClawStateSchemaReadError } from "./openclaw-state-db-schema-migration-required.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 
-// Read-only clients need schema admission without loading updater publication policy.
 export const CONTENT_VERSION_KEY = "state.schema.contentVersion";
 export class PostgresSchemaAdmissionUnavailableError extends Error {}
 
@@ -90,7 +90,6 @@ function prepareContentVersionQuery(db: EngineConnection, includeWriter: boolean
 const contentVersionQuery = createSqliteQueryCache((db) => prepareContentVersionQuery(db, false));
 const discoveryVersionQuery = createSqliteQueryCache((db) => prepareContentVersionQuery(db, true));
 
-/** Content and its marker commit together, even while older readers retain their version floor. */
 export function readStateSchemaContentVersion(
   db: EngineConnection,
   published?: number,
@@ -101,7 +100,6 @@ export function readStateSchemaContentVersion(
   return Math.max(published ?? facts.userVersion, facts.contentVersion);
 }
 
-/** The content-version row owns SQLite's floor; PostgreSQL owns its engine metadata. */
 export function readStateSchemaMinReader(db: EngineConnection): number {
   if (isPostgresSqlConnection(db)) {
     const facts = requireStatePostgresPhysicalFacts(db);
@@ -125,7 +123,6 @@ function readStateSchemaVersionFacts(
       "Missing PostgreSQL state schema admission; use the matching OpenClaw version or restore the matching PostgreSQL schema and anchor.",
     );
   }
-  // A caller's publication floor is not the physical header.
   const version =
     physicalUserVersion ??
     getAdmittedSqliteSchemaFacts(db)?.userVersion ??
@@ -133,13 +130,14 @@ function readStateSchemaVersionFacts(
   const row = tableExists(db, "config_machine_state") ? readRow(db) : undefined;
   const contentVersion = parseStateSchemaContentVersion(row?.value_json);
   const writerVersion = Math.max(version, contentVersion);
-  // Combined feature reads predate floor metadata. Only a newer writer needs the
-  // extra projection; ordinary current-version reads keep their single query.
   const storedFloor =
     writerVersion > OPENCLAW_STATE_SCHEMA_VERSION && readRow !== readStateSchemaContentVersionRow
       ? readStateSchemaContentVersionRow(db)?.min_reader
       : row?.min_reader;
-  const minReader = storedFloor ?? writerVersion;
+  const floor =
+    storedFloor ??
+    (writerVersion === WITHDRAWN_STATE_SCHEMA_VERSION ? OPENCLAW_STATE_SCHEMA_VERSION : undefined);
+  const minReader = floor ?? writerVersion;
   if (typeof minReader !== "number" || !isValidSchemaMinReader(writerVersion, minReader)) {
     throw new SqliteSchemaMismatchError(
       `Invalid shared state min_reader in ${CONTENT_VERSION_KEY}.`,
@@ -148,7 +146,7 @@ function readStateSchemaVersionFacts(
   const facts = {
     userVersion: version,
     contentVersion,
-    ...(storedFloor == null ? {} : { minReader }),
+    ...(floor === undefined ? {} : { minReader }),
   };
   rememberStateSchemaVersionAdmission(db, facts);
   return facts;
@@ -158,7 +156,6 @@ export function readStateSchemaContentVersionRow(db: EngineConnection) {
   return contentVersionQuery(db)().rows[0];
 }
 
-/** Read content version and the previous writer together, even without a content marker. */
 export function readStateSchemaVersionMetadata(db: EngineConnection) {
   return discoveryVersionQuery(db)().rows[0];
 }
@@ -190,7 +187,6 @@ export function parseStateSchemaContentVersion(valueJson: string | null | undefi
 
 export type { StateSchemaVersionFacts } from "./openclaw-state-db-admission.js";
 
-/** Check the reader floor before catalog inspection, then share one physical schema capture. */
 export function admitStateSchemaFacts(
   database: EngineConnection,
   pathname: string,
@@ -216,7 +212,6 @@ export function admitStateSchemaFacts(
     if (isSqliteSchemaVersionError(error)) {
       throw error;
     }
-    // An unreadable newer catalog must not become advice to repair it with T.
     let version: number;
     try {
       version = readSqliteUserVersion(database);

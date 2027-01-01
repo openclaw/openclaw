@@ -1,4 +1,3 @@
-/** Test helpers for loading doctor command with terminal note output mocked. */
 import type { Mock } from "vitest";
 import { vi } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";
@@ -9,7 +8,6 @@ vi.mock("../../packages/terminal-core/src/note.js", () => ({
   note: (...args: unknown[]) => terminalNoteMock(...args),
 }));
 
-/** Loads doctorCommand after resetting modules and applying the terminal note mock. */
 export async function loadDoctorCommandForTest(params?: { unmockModules?: string[] }) {
   vi.resetModules();
   vi.doMock("../../packages/terminal-core/src/note.js", () => ({
@@ -18,7 +16,6 @@ export async function loadDoctorCommandForTest(params?: { unmockModules?: string
   for (const modulePath of params?.unmockModules ?? []) {
     vi.doUnmock(modulePath);
   }
-  // Prepare lazy owners before the command deadline; checks and repairs still execute in the test.
   await import("./doctor-maintenance.js");
   await import("./doctor-config-flow.js");
   await import("../flows/doctor-health.js");

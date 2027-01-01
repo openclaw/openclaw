@@ -15,13 +15,11 @@ import { packageUpdateRefusal } from "./package-update-refusal.js";
 import type { ImmutableInstallDescriptor } from "./update-immutable-install-schema.js";
 
 const PACKAGE_ACTIVATION_PREFIX = ".openclaw.package-activation-";
-// Published openclaw@2026.9.8 recovery helper; newer writers keep full verification.
 export const LEGACY_PACKAGE_RECOVERY_HELPER =
   "e08dfc1fb3ba7962f9e01d7a6770117c6cd77406b3fa4f7ba94788a670030ba0";
 
 export function packageActivationRuntimeIdentity(file: string): string {
   const stat = fs.lstatSync(file, { bigint: true });
-  // System runtimes may be root-owned even when the installation is user-owned.
   if (!stat.isFile() || stat.ino === 0n) {
     throw new Error("Package recovery requires a regular external runtime executable.");
   }
@@ -71,7 +69,6 @@ export function packageActivationIdentity(
         : directory
           ? stat.isDirectory() && !stat.isSymbolicLink()
           : stat.isFile();
-  // Prefix parents are observed for replacement, not published as owned objects.
   const foreignOwner =
     directory !== "parent" && expectedUid !== undefined && stat.uid !== BigInt(expectedUid);
   const reason =
@@ -111,8 +108,6 @@ export function privatePackageActivationIdentity(
     if (!repairPermissions) {
       throw refusal("expected owner-only permissions. Run openclaw doctor --fix.");
     }
-    // POSIX ACL masks occupy the group mode bits. chmod clears their effective
-    // grants too; getfacl is optional and only improves the repair diagnostic.
     const acl =
       process.platform === "linux"
         ? spawnSync("/usr/bin/getfacl", ["-cp", "--", file], {
@@ -137,7 +132,6 @@ export function privatePackageActivationIdentity(
   return value;
 }
 
-/** Tighten the observed owned inode without following a replaced path or symlink. */
 export function repairPackagePermissions(file: string, stat: fs.BigIntStats, mode: number): void {
   const uid = process.getuid?.();
   if ((uid !== undefined && stat.uid !== BigInt(uid)) || (!stat.isDirectory() && !stat.isFile())) {
@@ -149,8 +143,6 @@ export function repairPackagePermissions(file: string, stat: fs.BigIntStats, mod
   );
   try {
     const opened = fs.fstatSync(fd, { bigint: true });
-    // fchmod changes only this inode's mode, so an attribute or hard-link change
-    // since the observation does not change what is repaired.
     if (!packageStatUnchanged(stat, opened) && !packageStatMetadataOnlyDrift(stat, opened)) {
       throw new Error("object changed before permission repair");
     }
@@ -179,7 +171,6 @@ export function assertPackageActivationLayout(anchor: string): void {
   }
 }
 
-/** A receipt is a read-only completion fact, never a grant for another effect. */
 export function isPackageActivationComplete(
   _anchor: string,
   record: PackageActivationRecord,
@@ -188,9 +179,6 @@ export function isPackageActivationComplete(
     if (!record.intent || !("settled" in record.intent)) {
       throw new Error("Package supersession fact is missing.");
     }
-    // Settlement already relinquished rollback custody. Retained evidence may
-    // be inspected, moved, or removed without reviving the closed operation.
-    // Archival is maintenance, not another recovery obligation.
     return record.intent.settled;
   }
   if (record.phase !== "anchor-retired" || record.intent?.kind !== "unlink-helper") {
@@ -199,9 +187,6 @@ export function isPackageActivationComplete(
   if (record.intent.identity !== record.descriptor.helperIdentity) {
     throw new Error("Final helper unlink identity is invalid.");
   }
-  // The final unlink intent follows verified retirement of rollback custody.
-  // A helper left by an interrupted unlink or a later replacement is cleanup,
-  // not permission to restore an earlier generation or block a new update.
   return true;
 }
 

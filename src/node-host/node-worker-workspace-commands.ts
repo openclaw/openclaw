@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveRuntimeScriptEnv } from "../../cli-invocation.mjs";
 import {
   MAX_WORKSPACE_HASH_MEMO_BYTES,
   parseRemoteWorkspaceManifestEnvelope,
@@ -38,7 +39,6 @@ import {
 import {
   AUTHENTICATED_REF_REFRESH_IMPLEMENTATION_JS,
   AUTHENTICATED_REF_REFRESH_JS,
-  isWorkerGitInspectionCommand,
   parseNodeWorkerGitInspectionCommand,
   workerGitInspectionArgv,
 } from "../worker/workspace-git-policy.js";
@@ -54,7 +54,6 @@ export const TRANSFER_TIMEOUT_MS = 10 * 60_000;
 const NODE_MANIFEST_MEMO_BYTES = NODE_WORKER_WORKSPACE_STDOUT_MAX_BYTES - 4096;
 const boundedManifestScript = createRemoteWorkspaceManifestScript(NODE_MANIFEST_MEMO_BYTES);
 
-/** Exact built-in argv retains the workspace-exec contract; other programs still run as children. */
 function nodeWorkspaceManifestCapture(argv: readonly string[], workspaceDir: string) {
   if (
     argv[0] !== "node" ||
@@ -136,7 +135,6 @@ export async function readWorkspaceManifest(
   return { raw, manifest };
 }
 
-/** Environment for node-owned workspace commands: pinned HOME, no credential prompts. */
 export function workspaceCommandEnv(
   homeDir: string,
   baseEnv: NodeJS.ProcessEnv = process.env,
@@ -174,7 +172,16 @@ export function nodeWorkerGitExecutable(env: NodeJS.ProcessEnv): string {
   return executable;
 }
 
-/** Runs one workspace-scoped command, requiring successful exit and complete stdout. */
+function workspaceInternalCommand(argv: string[], env: NodeJS.ProcessEnv) {
+  if (argv[0] === "node") {
+    return { argv: [process.execPath, ...argv.slice(1)], env: resolveRuntimeScriptEnv(env) };
+  }
+  if (argv[0] === "git") {
+    return { argv: [nodeWorkerGitExecutable(env), ...argv.slice(1)], env };
+  }
+  return { argv, env };
+}
+
 export async function runWorkspaceCommand(params: {
   workspaceDir: string;
   homeDir: string;
@@ -186,13 +193,10 @@ export async function runWorkspaceCommand(params: {
   outputDirectories?: readonly string[];
 }): Promise<string> {
   const maxOutputBytes = params.maxOutputBytes ?? 128 * 1024;
-  const baseEnv = workspaceInternalCommandEnv(params.homeDir);
-  const inspection = isWorkerGitInspectionCommand(params.argv);
-  const argv = inspection
-    ? [process.execPath, ...params.argv.slice(1)]
-    : params.argv[0] === "git"
-      ? [nodeWorkerGitExecutable(baseEnv), ...params.argv.slice(1)]
-      : params.argv;
+  const { argv, env: baseEnv } = workspaceInternalCommand(
+    params.argv,
+    workspaceInternalCommandEnv(params.homeDir),
+  );
   const result = await withNodeWorkerFilesystemCommands({ ...params, env: baseEnv }, () =>
     runCommandWithTimeout(argv, {
       executionIntent: "gateway-internal",
@@ -281,9 +285,9 @@ export function projectWorkspaceOperationResult(
   );
 }
 
-/** Dispatch node-owned workspace commands through the existing process and manifest owners. */
 export async function executeNodeWorkerWorkspaceCommand(params: {
   input: NodeWorkerWorkspaceExecInput;
+  containerIsolation: boolean;
   workspaceDir: string;
   homeDir: string;
   env: NodeJS.ProcessEnv;
@@ -309,21 +313,14 @@ export async function executeNodeWorkerWorkspaceCommand(params: {
     throw new Error("INVALID_REQUEST: workspace Git inspection does not match its owner");
   }
   const trustedArgv = trustedGitRefresh
-    ? [process.execPath, "-e", AUTHENTICATED_REF_REFRESH_IMPLEMENTATION_JS]
+    ? ["node", "-e", AUTHENTICATED_REF_REFRESH_IMPLEMENTATION_JS]
     : inspection
-      ? [
-          process.execPath,
-          ...workerGitInspectionArgv(
-            inspection.root,
-            inspection.baseCommit,
-            inspection.operation,
-          ).slice(1),
-        ]
+      ? workerGitInspectionArgv(inspection.root, inspection.baseCommit, inspection.operation)
       : undefined;
-  const commandEnv = workspaceCommandEnv(homeDir, env);
-  if (trustedArgv) {
-    commandEnv.PATH = env.PATH;
-  }
+  const internal = params.containerIsolation || trustedArgv !== undefined;
+  const commandEnv = internal
+    ? workspaceInternalCommandEnv(homeDir, env)
+    : workspaceCommandEnv(homeDir, env);
   if (input.quiescence) {
     if (input.argv[1] !== workspaceDir) {
       throw new Error("INVALID_REQUEST: workspace quiescence root does not match its owner");
@@ -431,12 +428,15 @@ export async function executeNodeWorkerWorkspaceCommand(params: {
     });
     return projectWorkspaceOperationResult(workspaceDir, stdout, input.argv);
   }
+  const command = internal
+    ? workspaceInternalCommand(trustedArgv ?? input.argv, commandEnv)
+    : undefined;
   const output = await params.processes.execute({
-    input: trustedArgv ? { ...input, argv: trustedArgv } : input,
+    input: command ? { ...input, argv: command.argv } : input,
     ...(trustedArgv ? { temporaryHome: true as const } : {}),
     assertCurrent: params.assertCurrent,
     workspaceDir,
-    env: commandEnv,
+    env: command?.env ?? commandEnv,
     homeDir,
     isolation,
     signal,

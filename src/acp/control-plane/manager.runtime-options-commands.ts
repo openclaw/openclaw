@@ -172,7 +172,6 @@ export async function runResetManagerSessionRuntimeOptions(
   }
   await persistManagerRuntimeOptions({
     ...params,
-    // Closing an admitted handle owns its settlement; a metadata-only reset still needs authority.
     assertCommitAllowed: cached ? undefined : params.assertActive,
     options: {},
   });
@@ -222,7 +221,5 @@ async function persistManagerRuntimeOptions(
   if (!cached) {
     return;
   }
-  // Persisting options does not guarantee this process pushed all controls to the runtime.
-  // Force the next turn to reconcile runtime controls from persisted metadata.
   cached.appliedControlSignature = undefined;
 }

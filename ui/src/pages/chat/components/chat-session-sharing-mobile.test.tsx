@@ -153,12 +153,9 @@ it.each(["event", "canonical-list"] as const)(
     const operation = vi.spyOn(source, "onVisibilityChange");
     const view = accessFixture(source);
     view.button(/Shared/).click();
-    // Busy can reflect hydration before the lazy mutation reaches the transport.
     await writeStarted.promise;
     await view.expectDisabled(/Shared/, true);
-    // A delayed header render may check hydration while the write is pending.
     pane.syncSelectedSessionSharing(previous);
-    // Hold every post-write read, including any competing header hydration.
     holdRefresh = true;
     response.resolve({});
     await refreshStarted.promise;
@@ -171,7 +168,6 @@ it.each(["event", "canonical-list"] as const)(
     holdRefresh = false;
     rows[0] = replacement;
     if (replacementSource === "canonical-list") {
-      // Publish the successor before the old row observation delivers its retirement.
       await fixture.sessions.refresh({ agentId: "main", force: true });
     }
     fixture.emitGatewayEvent("sessions.changed", {
@@ -181,7 +177,6 @@ it.each(["event", "canonical-list"] as const)(
       reason: "update",
       session: replacement,
     });
-    // Retirement crosses the roster refresh path; loaded 4-vCPU PR runners exceed 1s here.
     await waitForSolid(
       () =>
         expect(
@@ -447,4 +442,44 @@ it("reads native permission readiness and retains people through refresh and fai
   await waitForSolid(() => expect(view.queryByRole("alert")).not.toBeNull());
   expect(view.getByRole("alert").textContent).toContain("Permission refresh failed");
   expect(view.person()).toBe(person);
+});
+
+it("shows a participant's session grants on mobile and revokes through the sharing owner", async () => {
+  const onToolGrantRevoke = vi.fn(async () => ({ status: "success" as const }));
+  const initial = prepared({
+    onMemberAccessChange: vi.fn(async () => ({ status: "success" as const })),
+    onToolGrantRevoke,
+  });
+  initial.state!.result = {
+    ...initial.state!.result!,
+    permissions: [
+      {
+        identityId: "member",
+        invitation: "member",
+        level: "send",
+        options: ["read", "suggest", "send"],
+      },
+    ],
+    toolGrants: [
+      {
+        identityId: "member",
+        tool: "write",
+        grantedBy: "owner",
+        grantedAt: 1,
+        actions: ["revoke"],
+      },
+    ],
+  };
+  const view = sharingFixture(initial);
+  await waitForSolid(() => expect(view.getByText("Allowed for this session")).toBeDefined());
+  expect(view.container.querySelector(".chat-session-tool-grants__grant")?.textContent).toBe(
+    "writeallowed by OwnerRevoke",
+  );
+  view.getByRole("button", { name: "Revoke write for Pat Member" }).click();
+  await waitForSolid(() =>
+    expect(onToolGrantRevoke).toHaveBeenCalledExactlyOnceWith("member", "write"),
+  );
+  view.setSource((current) => ({ ...current, toolGrantRevokeDisabledReason: "Read only" }));
+  flush();
+  await view.expectDisabled(/Revoke write for Pat Member/, true);
 });

@@ -1,9 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readPluginNoticeData } from "./plugin-notice.js";
 
-// Data of the plugin notice a background skill review posts after changing learned skills.
-// The row's text serves every client; the data lets the Control UI render it natively.
-
 const SKILL_WORKSHOP_PLUGIN_ID = "skill-workshop";
 const SKILL_WORKSHOP_CHANGE_NOTICE_TYPE = "skills-changed";
 
@@ -19,7 +16,6 @@ type SkillWorkshopChangeNoticeSkill = {
 
 export type SkillWorkshopChangeNotice = {
   agentId: string;
-  /** The background review's run id; `skills.workshop.undo` reverts all of its changes. */
   runId: string;
   skills: SkillWorkshopChangeNoticeSkill[];
 };
@@ -37,7 +33,6 @@ function readNoticeSkill(value: unknown): SkillWorkshopChangeNoticeSkill | undef
   };
 }
 
-/** Reads the notice data from a transcript message; any malformed part rejects the whole row. */
 export function readSkillWorkshopChangeNotice(
   message: unknown,
 ): SkillWorkshopChangeNotice | undefined {

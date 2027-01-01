@@ -6,11 +6,9 @@ export type ResolvedSessionSendInput = {
   idempotencyKey: string;
 };
 
-/** Bind the write precondition and the admission receipt to one observed target and request. */
 export function prepareResolvedSessionSend(input: ResolvedSessionSendInput) {
   const { sessionKey, sessionId } = input?.target ?? {};
   const requestId = input?.idempotencyKey;
-  // Untyped plugin callers must never turn a missing physical target into an ordinary chat.send.
   if (
     typeof sessionKey !== "string" ||
     !sessionKey.trim() ||

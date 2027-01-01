@@ -93,7 +93,6 @@ it("revalidates selected-account authority before consuming an awaited discovery
     workspaceDir: agentDir,
     isCurrent: () => true,
     beforeRequest,
-    // Foreign commits become visible through the awaited source read.
     assertCurrent: () => {},
     withCurrent: async <T>(consume: () => T): Promise<Awaited<T>> => {
       await Promise.resolve();

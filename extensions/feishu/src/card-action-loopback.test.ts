@@ -1,24 +1,35 @@
-// Synthetic Open API transport proof; no live tenant or model execution.
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
-import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
+import {
+  createEmptyPluginRegistry,
+  createPluginRuntimeMock,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+} from "openclaw/plugin-sdk/channel-test-helpers";
 import {
   isControlCommandMessage,
   shouldComputeCommandAuthorized,
 } from "openclaw/plugin-sdk/command-detection";
+import * as bindingRuntime from "openclaw/plugin-sdk/conversation-binding-runtime";
+import { createInteractiveConversationBindingHelpers } from "openclaw/plugin-sdk/plugin-runtime";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createRuntimeEnv } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker, withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ClawdbotConfig } from "../runtime-api.js";
+import { createConfiguredFeishuRoute, createFeishuTestConfig } from "./bot.test-support.js";
 import { cardActionReplayGuard, resolvedCardActionChatTypes } from "./card-action-state.js";
 import { handleFeishuCardAction, type FeishuCardActionEvent } from "./card-action.js";
 import { createFeishuCardInteractionEnvelope } from "./card-interaction.js";
 import { FEISHU_APPROVAL_REQUEST_ACTION } from "./card-ux-approval.js";
 import { feishuDedupeState } from "./dedup-state.js";
+import { MESSAGE_PATH, withFeishuTransport } from "./outbound.send-authority.test-fixtures.js";
+import { buildFeishuPresentationCard, resolveFeishuRichReply } from "./presentation-card.js";
 import { setFeishuRuntime } from "./runtime.js";
+import { sendCardFeishu } from "./send.js";
+import { createFeishuThreadBindingManager } from "./thread-bindings.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => afterEach(cleanup));
 beforeEach(() => {
@@ -28,10 +39,144 @@ beforeEach(() => {
   feishuDedupeState.reset();
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await closeOpenClawStateDatabaseAsync();
   resetPluginStateStoreForTests();
+  resetPluginRuntimeStateForTest();
   vi.unstubAllEnvs();
 });
+
+it.each([false, true])(
+  "resolves delivered binding cards over SDK HTTP without an agent turn (notice failure: %s)",
+  async (failNotice) => {
+    setActivePluginRegistry(createEmptyPluginRegistry());
+    await withFeishuTransport(async ({ cfg, requests, respond }) => {
+      const runtime = createPluginRuntimeMock({ config: { current: () => cfg } });
+      setFeishuRuntime(runtime);
+      const manager = createFeishuThreadBindingManager({ cfg, accountId: "default" });
+      try {
+        const helpers = createInteractiveConversationBindingHelpers({
+          registration: { pluginId: "fixture-plugin", pluginRoot: tempDirs.make("feishu-plugin-") },
+          senderId: "ou_binding_user",
+          conversation: { channel: "feishu", accountId: "default", conversationId: "oc_delivery" },
+        });
+        const requested = await helpers.requestConversationBinding({ summary: "SDK binding" });
+        if (requested.status !== "pending") {
+          throw new Error("Expected a pending binding approval");
+        }
+        const presentation = resolveFeishuRichReply(requested.reply).presentation;
+        if (!presentation) {
+          throw new Error("Expected an approval presentation");
+        }
+        await sendCardFeishu({
+          cfg,
+          to: "chat:oc_delivery",
+          card: buildFeishuPresentationCard({ presentation }),
+        });
+        const messages = () => requests.filter((request) => request.path === MESSAGE_PATH);
+        const sent = JSON.parse(messages()[0]!.body);
+        expect(sent).toMatchObject({ receive_id: "oc_delivery", msg_type: "interactive" });
+        const button = JSON.parse(sent.content).body.elements[0];
+        expect(button).toMatchObject({ tag: "button", text: { content: "Allow once" } });
+        const event: FeishuCardActionEvent = {
+          operator: { open_id: "ou_binding_user" },
+          token: "binding-click",
+          action: { tag: "button", value: button.behaviors[0].value },
+          context: { chat_id: "oc_delivery", open_message_id: "om_accepted" },
+        };
+        const environment = { ...createRuntimeEnv(), log: vi.fn() };
+        const click = () => handleFeishuCardAction({ cfg, event, runtime: environment });
+        if (failNotice) {
+          respond(async (request, response) => {
+            if (request.path !== MESSAGE_PATH) {
+              return false;
+            }
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(JSON.stringify({ code: 230001, msg: "synthetic notice failure" }));
+            return true;
+          });
+          await expect(click()).rejects.toThrow("synthetic notice failure");
+        } else {
+          await click();
+        }
+        const binding = await helpers.getCurrentConversationBinding();
+        expect(binding?.pluginId).toBe("fixture-plugin");
+        expect(binding?.conversationId).toBe("oc_delivery");
+        expect(messages()).toHaveLength(2);
+        expect(messages()[1]?.receiveIdType).toBe("chat_id");
+        expect(JSON.parse(messages()[1]!.body)).toMatchObject({
+          receive_id: "oc_delivery",
+          content: expect.stringContaining("Allowed fixture-plugin to bind this conversation once"),
+        });
+        expect(environment.log.mock.calls.flat().join("\n")).not.toContain(
+          "persistent state error",
+        );
+        await closeOpenClawStateDatabaseAsync();
+        cardActionReplayGuard.clearMemory();
+        await expect(click()).resolves.toBeUndefined();
+        expect(await helpers.getCurrentConversationBinding()).toEqual(binding);
+        expect(messages()).toHaveLength(2);
+        expect(runtime.channel.inbound.run).not.toHaveBeenCalled();
+      } finally {
+        manager.stop();
+      }
+    });
+  },
+);
+
+it.each(["pairing", "ACP"] as const)(
+  "delivers %s notices for DM card actions without using callback IDs as reply targets",
+  async (notice) => {
+    vi.spyOn(bindingRuntime, "resolveConfiguredBindingRoute").mockReturnValue(
+      createConfiguredFeishuRoute(),
+    );
+    vi.spyOn(bindingRuntime, "ensureConfiguredBindingRouteReady").mockResolvedValue({
+      ok: false,
+      error: "runtime unavailable",
+    });
+    await withFeishuTransport(async ({ cfg, requests }) => {
+      const sender = "ou_sender_1";
+      const pairing = notice === "pairing";
+      const config = createFeishuTestConfig({
+        ...cfg.channels?.feishu,
+        dmPolicy: pairing ? "pairing" : "allowlist",
+        allowFrom: pairing ? [] : [sender],
+        resolveSenderNames: false,
+      });
+      setFeishuRuntime(createPluginRuntimeMock({ config: { current: () => config } }));
+      const value = createFeishuCardInteractionEnvelope({
+        k: "quick",
+        a: "feishu.quick_actions.help",
+        q: "/help",
+        c: { u: sender, t: "p2p" },
+      });
+      const click = (id: string) =>
+        handleFeishuCardAction({
+          cfg: config,
+          runtime: createRuntimeEnv(),
+          event: {
+            operator: { open_id: sender },
+            token: `click-${notice}-${id}`,
+            action: { tag: "button", value },
+            context: { open_message_id: id },
+          },
+        });
+      await click("card-action-c-temporary");
+      if (!pairing) {
+        await click("om_original");
+      }
+      const sends = requests.filter((request) => request.path.startsWith(MESSAGE_PATH));
+      expect(sends.map((request) => request.path)).toEqual(
+        pairing ? [MESSAGE_PATH] : [MESSAGE_PATH, `${MESSAGE_PATH}/om_original/reply`],
+      );
+      expect(sends[0]?.receiveIdType).toBe("open_id");
+      expect(JSON.parse(sends[0]!.body)).toMatchObject({
+        receive_id: sender,
+        content: expect.stringContaining(pairing ? "TESTCODE" : "runtime unavailable"),
+      });
+    });
+  },
+);
 
 it.each(["http-error", "nonzero", "missing-data", "missing-type", "visibility-only"])(
   "refuses unknown chat classification over SDK HTTP (%s)",
@@ -133,7 +278,6 @@ it.each(["http-error", "nonzero", "missing-data", "missing-type", "visibility-on
         runtime.channel.inbound.buildContext = buildChannelInboundEventContext;
         runtime.channel.commands.shouldComputeCommandAuthorized = shouldComputeCommandAuthorized;
         runtime.channel.commands.isControlCommandMessage = isControlCommandMessage;
-        // Stop at the host turn boundary after real Feishu policy checks and context assembly.
         const run = vi
           .spyOn(runtime.channel.inbound, "run")
           .mockResolvedValue({ admission: { kind: "dispatch" }, dispatched: false });

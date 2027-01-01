@@ -1,4 +1,3 @@
-/** Tests SecretRef resolution from plugin-managed providers using prepared manifest metadata. */
 import fs from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPluginSecretProviderFixture } from "./plugin-secret-provider.test-support.js";

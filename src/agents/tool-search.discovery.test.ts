@@ -87,7 +87,6 @@ describe("Tool Search schema discovery", () => {
     expect(channelHit.input).toBe(
       '{ channel: string; filter: { from: string; kinds?: Array<"dm" | "channel"> }; limit?: number /* integer, <= 500, > 0 */; mode?: "fast" | "slow"; tags?: Array<string> }',
     );
-    // Remote text stays one escaped line; oversized names, depth, enums and fields degrade.
     const [hostileHit] = await search("hostile lookup");
     expect(hostileHit.input.length).toBeLessThanOrEqual(300);
     expect(hostileHit.input).toBe(
@@ -99,7 +98,6 @@ describe("Tool Search schema discovery", () => {
       (await run(TOOL_DESCRIBE_RAW_TOOL_NAME, { id: "world__hostile_lookup" })).details,
     ).toMatchObject({ parameters: { properties: { huge: { enum: values } } } });
 
-    // Integer arguments reach the MCP executor as JSON numbers.
     await run(TOOL_CALL_RAW_TOOL_NAME, {
       id: "world__read_channel",
       args: { channel: "#north", filter: { from: "ana" }, limit: 5 },

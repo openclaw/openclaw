@@ -24,9 +24,6 @@ function extractDiscordSessionKind(sessionKey?: string | null): "channel" | "gro
   if (!sessionKey) {
     return null;
   }
-  // DM session keys use the `direct` peer kind in the normalized form
-  // (`agent:<id>:discord[:account]:direct:<userId>`); legacy keys may still use
-  // `dm`. Treat both as the same logical kind for downstream comparisons.
   const raw = sessionKey.match(/discord:(?:[^:]+:)?(channel|group|dm|direct):/)?.[1];
   if (raw === "direct") {
     return "dm";

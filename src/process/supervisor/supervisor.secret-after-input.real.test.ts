@@ -3,8 +3,6 @@ import { getProcessSupervisor } from "./index.js";
 
 afterEach(() => vi.unstubAllEnvs());
 
-// A CLI run that writes its prompt to stdin after an async prepareInput (Claude CLI with an
-// OpenClaw-held login) must still hand the child its credential on the secret descriptor.
 it.skipIf(process.platform === "win32")(
   "delivers secret input after an async stdin prompt",
   { timeout: 15_000 },

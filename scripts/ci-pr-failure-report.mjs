@@ -45,8 +45,6 @@ export async function reportPrFailures(options) {
   ) {
     throw new Error("PR failure report run identity changed");
   }
-  // GitHub supplies the complete direct-needs inventory after every prerequisite
-  // settles. Lane selection and skipped-lane admission remain owned by ci-gate.
   if (
     options.preflightResult === "success" &&
     options.securityFastResult === "success" &&
@@ -75,8 +73,6 @@ export async function reportPrFailures(options) {
   for (const job of failed) {
     failures.push(await classifier.classifyJob(job));
   }
-  // Attribution is descriptive. Only the existing, stricter owner can grant
-  // the gate's first-attempt exemption for unchanged tests and direct subjects.
   let knownMainRed = false;
   let failureJobId = "";
   const allowance = createKnownMainRed(options, mainEvidence);

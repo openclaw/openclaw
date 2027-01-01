@@ -25,7 +25,13 @@ export const callDevicesGateway = async (
   method: string,
   opts: DevicesRpcOpts,
   params?: unknown,
-  callOpts?: { scopes?: OperatorScope[]; signal?: AbortSignal; removedLocalDeviceId?: string },
+  callOpts?: {
+    scopes?: OperatorScope[];
+    boundTo?: NonNullable<Parameters<typeof callGatewayFromCliWithTransport>[3]>["boundTo"];
+    signal?: AbortSignal;
+    onHelloOk?: NonNullable<Parameters<typeof callGatewayFromCliWithTransport>[3]>["onHelloOk"];
+    removedLocalDeviceId?: string;
+  },
 ) => {
   const forgetLocalToken = callOpts?.removedLocalDeviceId
     ? await captureLocalOperatorTokenRemoval(opts, callOpts.removedLocalDeviceId)
@@ -34,14 +40,15 @@ export const callDevicesGateway = async (
     label: `Devices ${method}`,
     defaultTimeoutMs: DEFAULT_DEVICES_TIMEOUT_MS,
     scopes: callOpts?.scopes,
+    boundTo: callOpts?.boundTo,
     signal: callOpts?.signal,
+    onHelloOk: callOpts?.onHelloOk,
     sharedStateMode: "read-only",
   });
   await forgetLocalToken?.();
   return result;
 };
 
-/** Ctrl+C owns the exit; a read that settles after it must not be printed. */
 export async function readUnlessAborted<T>(
   read: (signal?: AbortSignal) => Promise<T>,
 ): Promise<T | null> {

@@ -13,8 +13,11 @@ import type { QueuedOperatorRecoverySource } from "../operator-run-recovery-sour
 import type { WorkerSessionPlacementDispatchIdentity } from "./placement-record.js";
 import type { WorkerEnvironmentLeasedState, WorkerEnvironmentUnleasedState } from "./state.js";
 
+/**
+ * The Gateway worker build that admitted this environment. Paired devices also store `bundle`,
+ * although nothing is installed on them, because earlier Gateways only open a chat on that kind.
+ */
 export type WorkerEnvironmentBootstrapReceipt = WorkerAdmissionHandshake & {
-  /** Provenance only; admission authority remains the exact stored build identity. */
   installKind?: "bundle" | "local";
 };
 export type WorkerEnvironmentTeardownTerminalState = "destroyed" | "failed";
@@ -48,7 +51,6 @@ type RecordBase = RecordIdentity & {
   profileSnapshot: WorkerProfile;
   preparation: WorkerEnvironmentPreparation | null;
   provisionOperationId: string;
-  /** Original caller evidence; absent only for independently owned internal acquisition. */
   provisionSource?: QueuedOperatorRecoverySource;
   resourceReceipt: WorkerResourceReceipt | null;
   retention: WorkerEnvironmentRetention | null;

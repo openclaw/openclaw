@@ -43,7 +43,6 @@ import {
   receiptFenceForTest,
 } from "./store/run-receipt-store.test-support.js";
 
-// Telegram received the request, then the socket closed before its response arrived.
 function connectionResetAfterWrite() {
   return Object.assign(new Error("Network request for 'sendMessage' failed!"), {
     cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }),
@@ -61,6 +60,7 @@ describe("automation results after an ambiguous transport failure", () => {
     job.deleteAfterRun = false;
     job.delivery = { mode: "announce", channel: "matrix", to: "!room:example" };
     onDeliveryReceipt.mockClear();
+    onDeliveryState.mockClear();
     vi.stubEnv("OPENCLAW_STATE_DIR", fixtures.tmpDir());
   });
   afterEach(() => {
@@ -107,6 +107,7 @@ describe("automation results after an ambiguous transport failure", () => {
 
   const readHistory = () => readCronRunRecordsInDatabase(openOpenClawStateDatabase().db, job.id);
   const onDeliveryReceipt = vi.fn();
+  const onDeliveryState = vi.fn();
   const send = (
     completion: boolean,
     deliveryAttemptFence: CronCompletionDeliveryFence | null = null,
@@ -120,6 +121,7 @@ describe("automation results after an ambiguous transport failure", () => {
       payload: { text: "Backups finished: 3 of 3 hosts, 41 GB." },
       abortSignal: new AbortController().signal,
       onDeliveryReceipt,
+      onDeliveryState,
       ...(completion
         ? {
             completion: {
@@ -165,7 +167,6 @@ describe("automation results after an ambiguous transport failure", () => {
     });
   }
 
-  // Runs the work while skipping its retry backoff and receipt polling.
   async function withoutWaiting<T>(work: Promise<T>): Promise<T> {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const pending = Symbol("pending");
@@ -178,8 +179,6 @@ describe("automation results after an ambiguous transport failure", () => {
     return await work;
   }
 
-  // An uncertain send may already have reached the chat: the result goes out once and the
-  // caller reports it as unknown, for run results and failure alerts alike.
   it.each([
     ["an automation result", true],
     ["a failure alert", false],
@@ -206,6 +205,21 @@ describe("automation results after an ambiguous transport failure", () => {
     expect(await loadPendingDeliveries(fixtures.tmpDir())).toMatchObject([
       { recoveryState: "unknown_after_send" },
     ]);
+  });
+
+  it("delivers a failure alert only once across direct retries and queue recovery", async () => {
+    const channel = register(1, connectionRefused);
+    const [initial] = await Promise.allSettled([withoutWaiting(send(false))]);
+    vi.setSystemTime(Date.now() + 600_001);
+    expect(await recover()).toMatchObject({ recovered: 1, failed: 0 });
+    expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
+    expect(initial).toMatchObject({
+      status: "rejected",
+      reason: { message: "connect ECONNREFUSED" },
+    });
+    expect(onDeliveryState).toHaveBeenLastCalledWith("unknown");
+    expect(channel.attempts()).toBe(2);
+    expect(await loadPendingDeliveries(fixtures.tmpDir())).toEqual([]);
   });
 
   it("keeps every retry of a send that provably never left", async () => {
@@ -599,7 +613,12 @@ describe("automation results after an ambiguous transport failure", () => {
             : {
                 queued: ["failure-alert"],
                 dispatched: [
-                  { to: "!alerts:example", text: expect.stringContaining("delivery failed") },
+                  {
+                    to: "!alerts:example",
+                    text: expect.stringContaining(
+                      "finished, but OpenClaw couldn’t deliver the result.",
+                    ),
+                  },
                 ],
                 committedAtDispatch: [
                   { deliveryStatus: "not-delivered", notificationStatus: "unknown" },

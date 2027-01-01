@@ -25,9 +25,11 @@ import { defaultRuntime } from "../runtime.js";
 import { resolveCommandConfigWithSecrets } from "./command-config-resolution.js";
 import { formatCliCommand } from "./command-format.js";
 import { getScopedChannelsCommandSecretTargets } from "./command-secret-targets.js";
+import { formatChannelPluginNotInstalledMessage } from "./error-format.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp, formatHelpExamples } from "./help-format.js";
 import { parseOptionalPositiveInteger } from "./parse-positive-integer.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
 const DIRECTORY_LIST_LABELS = {
   listPeers: ["Peers", "No peers found", "directory peers"],
@@ -58,7 +60,6 @@ function formatDirectoryScope(channelId: string, accountId: string): string {
   return `channel ${channel}, account ${account}`;
 }
 
-/** Register directory lookup commands and shared channel/account resolution. */
 export function registerDirectoryCli(program: Command) {
   const directory = program
     .command("directory")
@@ -93,7 +94,7 @@ export function registerDirectoryCli(program: Command) {
       .option("--account <id>", "Account id (accountId)", parseAccountSelector)
       .option("--json", "Output JSON", false);
 
-  const resolve = async (opts: { channel?: string; account?: string }) => {
+  const resolve = async (opts: { channel?: string; account?: string; json?: unknown }) => {
     const writeSnapshot = await requireValidConfigForWrite(defaultRuntime);
     if (!writeSnapshot) {
       return null;
@@ -110,20 +111,23 @@ export function registerDirectoryCli(program: Command) {
           runtime: defaultRuntime,
           rawChannel: explicitChannel,
           allowInstall: true,
+          json: opts.json === true,
           preferRegisteredPlugin: true,
           supports: (plugin) => Boolean(plugin.directory),
         })
       : null;
+    if (explicitChannel && resolvedExplicit?.catalogEntry && !resolvedExplicit.plugin) {
+      throwExpectedCliError(
+        formatChannelPluginNotInstalledMessage({ id: resolvedExplicit.catalogEntry.id }),
+      );
+    }
     if (resolvedExplicit?.configChanged || autoEnabled.changes.length > 0) {
-      // Commit install records and enablement before directory calls consume the new runtime.
       await commitConfigWithPendingPluginInstalls({
         sourceConfig: resolvedExplicit?.cfg ?? sourceConfig,
         baseHash: writeSnapshot.snapshot.hash,
         writeOptions: writeSnapshot.writeOptions,
       });
     }
-    // Config writes refresh the active runtime snapshot. Directory execution must use that
-    // prepared view, never the authored config that was just persisted.
     const runtimeConfig = await captureRuntimeConfigAsyncReader()();
     const selection = explicitChannel
       ? {
@@ -236,6 +240,7 @@ export function registerDirectoryCli(program: Command) {
         const resolved = await resolve({
           channel: opts.channel as string | undefined,
           account: opts.account as string | undefined,
+          json: opts.json,
         });
         if (!resolved) {
           return;
@@ -280,6 +285,7 @@ export function registerDirectoryCli(program: Command) {
 
   const peers = directory.command("peers").description("Peer directory (contacts/users)");
   const groups = directory.command("groups").description("Group directory");
+  applyParentDefaultHelpAction(groups.helpCommand(true));
   for (const [command, action, kind] of [
     [peers, "listPeers", "peers"],
     [groups, "listGroups", "groups"],

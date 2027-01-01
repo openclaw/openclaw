@@ -70,8 +70,6 @@ export function createConfigIoContext(
     isArtifactPreservingStateRead("agent") ? { ...options, observe: false } : options,
   );
   const configPath = resolveConfigPathForDeps(deps);
-  // The normalized default homedir already applies OPENCLAW_HOME. Path
-  // resolvers need the original OS-home fallback or relative overrides expand twice.
   const pathResolution = { env: deps.env, homedir: options.homedir };
 
   function observeLoadConfigSnapshot(snapshot: ConfigFileSnapshot): ConfigFileSnapshot {
@@ -302,7 +300,6 @@ export function createConfigIoContext(
         },
       };
     } catch (error) {
-      // Unavailable dependencies cannot establish that the backup is invalid.
       if (
         error instanceof ConfigIncludeReadError ||
         !(error instanceof ConfigIncludeError || isInvalidConfigError(error))

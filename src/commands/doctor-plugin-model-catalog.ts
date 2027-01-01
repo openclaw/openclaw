@@ -18,6 +18,7 @@ import {
   type PersistedPluginModelCatalog,
   type PluginModelCatalogMigrationIssue,
 } from "../agents/plugin-model-catalog.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { hasErrnoCode } from "../infra/errno.js";
@@ -49,30 +50,16 @@ function catalogMigrationFinding(issue: PluginModelCatalogMigrationIssue): Healt
   };
 }
 
-/**
- * Finds generated plugin catalog blocks that older writers copied into the author-owned root
- * models.json.
- *
- * Discovery copies a plugin's provider under its hook aliases (`claude-cli` received the
- * `anthropic` catalog). When the owner lookup failed, the writer sent that copy to the root file,
- * and the merge kept it forever. Its frozen prices, including zero placeholders for unpriced
- * models, then outranked the live catalog. Only exact copies of a generated block qualify;
- * anything a user could have edited stays. Generated blocks carry exactly these keys;
- * credentials or request overrides mean authorship.
- */
 const GENERATED_PROVIDER_KEYS = ["api", "baseUrl", "models"];
 
 type RootProviderCopy = Readonly<{
   providerId: string;
-  /** Plugin whose generated catalog holds the identical block. */
   pluginId: string;
-  /** Provider key of the identical block inside that catalog. */
   catalogProviderId: string;
 }>;
 
 type RootProviderCopyReview = Readonly<{
   copies: RootProviderCopy[];
-  /** Plugin-owned root ids left in place because they differ from every generated block. */
   keptPluginOwnedIds: string[];
 }>;
 
@@ -147,10 +134,6 @@ function readRootModelsFile(
   }
 }
 
-/**
- * Removes generated plugin copies from the root file. The exact previous bytes stay beside it as
- * `models.json.bak-<ms>`; the file is rewritten, never deleted, because registry reads require it.
- */
 async function removeRootProviderCopies(params: {
   agentDir: string;
   file: RootModelsFile;
@@ -184,7 +167,6 @@ function describeRootProviderCopies(agentDir: string, review: RootProviderCopyRe
   ];
 }
 
-/** Imports with Doctor authority; reports catalog work or incomplete inspection to the caller. */
 export async function maybeMigrateLegacyPluginModelCatalogs(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -224,8 +206,6 @@ export async function maybeMigrateLegacyPluginModelCatalogs(params: {
     if (!file) {
       return { copies: [], keptPluginOwnedIds: [] };
     }
-    // A root block is a copy only when config does not declare its id, it carries nothing but
-    // generated keys, no other plugin owns the id, and it deep-equals a generated catalog block.
     const generated = readGeneratedBlocks(catalogs);
     const copies: RootProviderCopy[] = [];
     const keptPluginOwnedIds: string[] = [];
@@ -245,15 +225,19 @@ export async function maybeMigrateLegacyPluginModelCatalogs(params: {
         providerId,
         pluginMetadataSnapshot,
       });
-      const match = hasOnlyGeneratedProviderKeys(block)
+      const matchingGeneratedBlock = hasOnlyGeneratedProviderKeys(block)
         ? generated.find(
             (candidate) =>
               (owner === undefined || owner === candidate.pluginId) &&
               isDeepStrictEqual(candidate.block, block),
           )
         : undefined;
-      if (match) {
-        copies.push({ providerId, pluginId: match.pluginId, catalogProviderId: match.providerId });
+      if (matchingGeneratedBlock) {
+        copies.push({
+          providerId,
+          pluginId: matchingGeneratedBlock.pluginId,
+          catalogProviderId: matchingGeneratedBlock.providerId,
+        });
       } else if (owner !== undefined) {
         keptPluginOwnedIds.push(providerId);
       }
@@ -316,7 +300,9 @@ export async function maybeMigrateLegacyPluginModelCatalogs(params: {
         details.push(...describeRootProviderCopies(agent.agentDir, agent.rootCopies));
       }
     }
-    details.push("Run openclaw doctor --fix to verify and repair these catalogs.");
+    details.push(
+      `Run ${formatRecoveryCommand("openclaw doctor --fix", params.env)} to verify and repair these catalogs.`,
+    );
     note(details.join("\n"), "Plugin model catalogs");
   }
   const shouldRepair =
@@ -338,8 +324,7 @@ export async function maybeMigrateLegacyPluginModelCatalogs(params: {
           severity: "warning",
           category: "fix-now",
           message: `${detected} generated provider catalog repair${detected === 1 ? "" : "s"} remain pending.`,
-          fixHint:
-            "Run openclaw doctor --fix to verify legacy catalog imports and repair model transport metadata. Keep the original catalogs and recovery copies until verification completes.",
+          fixHint: `Run ${formatRecoveryCommand("openclaw doctor --fix", params.env)} to verify legacy catalog imports and repair model transport metadata. Keep the original catalogs and recovery copies until verification completes.`,
           docsUrl: "https://docs.openclaw.ai/cli/doctor/running#auth-migration-recovery",
         },
       ]);
@@ -351,7 +336,6 @@ export async function maybeMigrateLegacyPluginModelCatalogs(params: {
   const rootCopyChanges: string[] = [];
   const repairs: ReturnType<typeof repairPersistedPluginModelCatalogs> = [];
   for (const agent of agents) {
-    // Fix also retires verified orphaned migration recovery rows when no sidecar remains.
     let result: ReturnType<typeof migrateLegacyPluginModelCatalogs>;
     try {
       result = migrateLegacyPluginModelCatalogs({
@@ -402,8 +386,6 @@ export async function maybeMigrateLegacyPluginModelCatalogs(params: {
       params.runtime.error(displayWarning);
     }
     if (result.warnings.length === 0) {
-      // Migration can publish a malformed legacy payload. Re-read it before planning
-      // repair; the storage owner still compares those bytes at the write boundary.
       repairs.push(
         ...repairPersistedPluginModelCatalogs({
           agentDir: agent.agentDir,
@@ -414,7 +396,6 @@ export async function maybeMigrateLegacyPluginModelCatalogs(params: {
     if (agent.rootCopies.copies.length === 0) {
       continue;
     }
-    // Compare against the catalogs as they stand after migration, from the bytes being replaced.
     const file = readRootModelsFile(agent.agentDir, params.runtime, onReadError);
     const review = reviewRootFile(file, loadPersistedPluginModelCatalogsReadOnly(agent.agentDir));
     if (!file || review.copies.length === 0) {

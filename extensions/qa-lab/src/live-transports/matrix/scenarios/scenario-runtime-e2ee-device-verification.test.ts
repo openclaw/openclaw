@@ -93,7 +93,6 @@ function installNativeClients() {
         signedByOwner: true,
       }),
     };
-    // The acquisition boundary checks this inferred fixture against the native client API.
     vi.mocked(createMatrixQaE2eeScenarioClient, { partial: true }).mockResolvedValueOnce(client);
   }
 }

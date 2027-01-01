@@ -9,12 +9,7 @@ import type {
   ChatHistoryResetResult,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { GatewaySessionRow, GatewaySessionsDefaults } from "../../api/types.ts";
-import { t } from "../../i18n/index.ts";
 import type { ChatMetadataResult } from "../../lib/chat/chat-metadata-cache.ts";
-import {
-  nativeHistoryMessageSourceIdentity,
-  oldestNativeHistoryMessage,
-} from "../../lib/chat/history-message-identity.ts";
 import {
   isUiSelectedGlobalSessionKey,
   resolveUiSelectedSessionAgentId,
@@ -51,7 +46,7 @@ export type ChatHistoryResult = {
   thinkingLevel?: string;
   verboseLevel?: string;
   defaults?: GatewaySessionsDefaults;
-  sessionInfo?: GatewaySessionRow;
+  sessionInfo?: GatewaySessionRow & { silentReplyRunId?: string };
   sessionInfoSnapshotAt?: number;
   metadata?: Partial<ChatMetadataResult>;
   inFlightRun?: {
@@ -84,6 +79,7 @@ export type ChatHistoryResponse =
 export type ChatHistoryObservation = {
   owner: ChatHistorySessions;
   reconcile: ReturnType<ChatHistorySessions["captureReconcile"]>;
+  pendingInputRevision?: number;
   run?: ChatHistoryRunObservation;
 };
 
@@ -156,20 +152,6 @@ export function historySessionId(result: ChatHistoryResult): string | null {
   );
 }
 
-export function reopenChatHistoryBoundary(
-  state: ChatState,
-  boundary: string,
-  pagination: ChatHistoryPagination,
-): void {
-  if (
-    nativeHistoryMessageSourceIdentity(oldestNativeHistoryMessage(state.chatMessages)) !== boundary
-  ) {
-    throw new Error(t("chat.thread.earlierInterrupted"));
-  }
-  state.chatHistoryPagination = pagination;
-  commitCurrentChatHistorySnapshot(state);
-}
-
 export function commitCurrentChatHistorySnapshot(
   state: ChatState,
   deltaCursor?: string | null,
@@ -214,26 +196,5 @@ export function commitCurrentChatHistorySnapshot(
       pagination: state.chatHistoryPagination,
       sessionId: state.currentSessionId ?? null,
     },
-  );
-}
-
-export function clearHistoryCursor(state: ChatState, sessionKey: string, agentId?: string): void {
-  delete state.chatHistoryCursor;
-  if (!state.chatMessagesBySession) {
-    return;
-  }
-  const snapshot = readChatSessionSnapshot(state.chatMessagesBySession, state, {
-    sessionKey,
-    agentId,
-  });
-  if (snapshot?.deltaCursor === undefined && snapshot?.historyState === undefined) {
-    return;
-  }
-  const { deltaCursor: _deltaCursor, historyState: _historyState, ...withoutCursor } = snapshot;
-  cacheChatSessionSnapshot(
-    state.chatMessagesBySession,
-    state,
-    { sessionKey, agentId },
-    withoutCursor,
   );
 }

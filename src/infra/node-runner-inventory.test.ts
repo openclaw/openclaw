@@ -5,6 +5,7 @@ import {
   NODE_RUNNER_UPDATE_REQUIRED_ISSUE,
   NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE,
   parseNodeRunnerInventoryDeclaration,
+  resolveNodeSandboxExecIssue,
   resolveNodeWorkerExecutionIssue,
   type NodeWorkerCapacitySnapshot,
 } from "./node-runner-inventory.js";
@@ -73,6 +74,31 @@ it("keeps old inventories observable but requires prompt context for execution",
   }
   expect(resolveNodeWorkerExecutionIssue({ enabled: false })).toBeUndefined();
 });
+
+it.each([
+  [undefined, NODE_RUNNER_UPDATE_REQUIRED_ISSUE],
+  ["filesystem", 'nodeHost.workerRuns.isolation="filesystem"'],
+  ["windows", "Use a Linux or macOS device, or run the session on the Gateway."],
+] as const)(
+  "distinguishes an outdated node from an unsupported sandbox host (%s)",
+  (isolation, expected) => {
+    const parsed = parseNodeRunnerInventoryDeclaration(
+      declaration({ ...workerHost, ...(isolation ? { sandboxExecIsolation: isolation } : {}) }),
+    );
+    if (!parsed || !("workerHost" in parsed) || !parsed.workerHost?.enabled) {
+      throw new Error("expected an enabled worker host declaration");
+    }
+    const issue = resolveNodeSandboxExecIssue(parsed.workerHost);
+    if (typeof expected === "string") {
+      expect(issue).toMatchObject({
+        code: "worker-host-unavailable",
+        message: expect.stringContaining(expected),
+      });
+    } else {
+      expect(issue).toEqual(expected);
+    }
+  },
+);
 
 describe("idle worker capacity negotiation", () => {
   const idleDeclaration = (slots: unknown, idleRetention?: unknown) => ({

@@ -224,7 +224,6 @@ describe("collectLegacyCronStoreHealthFindings", () => {
     const removed = { ...sandbox.reservationFor(2), ownerKey: "cron:retired:removed" };
     await custody.reserve(active, () => {});
     await custody.reserve(removed, () => {});
-    // The saved cleanup outcome remains readable even if the Docker target is damaged.
     db.prepare(
       "UPDATE sandbox_persistent_execs SET phase = 'uncertain', backend_target_json = ? WHERE owner_key = ?",
     ).run("private-detail", removed.ownerKey);
@@ -260,10 +259,11 @@ describe("collectLegacyCronStoreHealthFindings", () => {
     });
   });
 
-  it("reports alias-only Gateway exec jobs with recreation guidance", async () => {
+  it("reports disabled alias-only Gateway exec jobs without asking for immediate recreation", async () => {
     await writeCurrentCronStore([
       createCurrentCronJob({
         id: "legacy-gateway-exec",
+        enabled: false,
         name: "Legacy gateway shell",
         scheduledToolPolicy: { version: 1, mode: "trusted" },
         payload: { kind: "agentTurn", message: "run", toolsAllow: ["gateway_exec"] },
@@ -277,8 +277,9 @@ describe("collectLegacyCronStoreHealthFindings", () => {
     expect(findings).toContainEqual(
       expect.objectContaining({
         requirement: "legacy-gateway-exec-recreation",
-        message: expect.stringContaining("retired `gateway_exec` alias"),
-        fixHint: expect.stringContaining("fresh authenticated creator turn"),
+        message: expect.stringContaining("0 enabled, 1 disabled"),
+        details: { jobs: [{ id: "legacy-gateway-exec", enabled: false }] },
+        fixHint: expect.stringContaining("Leave disabled jobs unchanged unless needed again"),
       }),
     );
     expect((await readPersistedJobs())[0]?.payload).toMatchObject({ toolsAllow: ["gateway_exec"] });
@@ -303,8 +304,14 @@ describe("collectLegacyCronStoreHealthFindings", () => {
         ({ requirement }) => requirement === "cron-scheduled-authority-reauthorization",
       ),
     ).toMatchObject({
-      message: "2 tool-bearing automations require explicit scheduled authority reauthorization.",
-      fixHint: expect.stringContaining("openclaw automations list --all"),
+      message: expect.stringContaining("1 enabled, 1 disabled"),
+      details: {
+        jobs: expect.arrayContaining([
+          { id: "authority-true", enabled: true },
+          { id: "authority-false", enabled: false },
+        ]),
+      },
+      fixHint: expect.stringContaining("openclaw automations edit <id> --tools"),
     });
   });
 });
@@ -952,7 +959,6 @@ describe("maybeRepairLegacyCronStore", () => {
   });
 
   it("warns and continues when the cron job store cannot be read", async () => {
-    // EISDIR is deterministic even under root, which can bypass permission failures.
     await fs.mkdir(storePath.replace(/\.json$/, "-quarantine.json"), { recursive: true });
     const prompter = makePrompter(true);
     await expect(repairCronStore(prompter)).resolves.toBeUndefined();
@@ -1072,7 +1078,6 @@ it("reports a moved partition, refuses --yes guessing, and binds only an explici
   try {
     await maintenance.run(async () => {
       admitOpenClawMaintenanceLiveAuthorityReads(databasePath);
-      // This preflight precedes the contribution that offers partition selection.
       await prepareDoctorMigrationBackups({
         schemas: { incompatible: [], indeterminate: [] },
         env: { ...process.env },

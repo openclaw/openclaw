@@ -22,7 +22,6 @@ function group(creator: SessionUsageCreator, totalTokens = 0, totalCost = 0, ses
 }
 
 function mountCreators(creator: SessionUsageCreator, onSelect = (_key: string | null) => {}) {
-  // The table only appears with a second identity; this one sorts after the creator under test.
   const companion = group({ key: "unattributed:companion" });
   return mountView(() =>
     UsageCreators({
@@ -285,6 +284,17 @@ it.each([
       identity: { type: "legacy", actorType: "human", source: null, id },
     },
   });
-  // Raw sender ids read as people and places, never as opaque keys.
   expect(container.querySelector(".usage-creator-name")?.textContent).toContain(label);
+});
+
+it("distinguishes unpriced, partly priced and known-free creator costs", () => {
+  const unpriced = group(human("unpriced", "Unpriced"), 100);
+  unpriced.totals.missingCostEntries = 1;
+  const partial = group(human("partial", "Partial"), 75, 0.111);
+  partial.totals.missingCostEntries = 1;
+  const { container } = mountLiveCreators([unpriced, partial, group(human("free", "Free"), 50)]);
+  const rows = container.querySelectorAll("tbody tr");
+  expect(texts(rows[0]!, "td")).toEqual(["100", "Unpriced", "2"]);
+  expect(texts(rows[1]!, "td")).toEqual(["75", "$0.11 (Partial results)", "2"]);
+  expect(texts(rows[2]!, "td")).toEqual(["50", "$0.00", "2"]);
 });

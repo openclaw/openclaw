@@ -6,7 +6,6 @@ import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ingressInput, ingressMessage } from "./host-ingress.test-support.js";
 import { withAdminIngress } from "./operator-authority.test-support.js";
 
-// A Telegram forward burst or a debounced Signal batch can exceed the 16-source evidence cap.
 it.each([16, 17])("keeps the linked sender's role on a %i-message batch", (size) =>
   withAdminIngress(async ({ admins, ingress, buildContext }) => {
     const member = expectDefined(admins[0], "linked member");

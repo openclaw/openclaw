@@ -4,6 +4,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { runUpdateDoctorLintProcess } from "../../commands/doctor-lint-process.js";
 import { buildUpdateRehearsalPathEnv } from "../../infra/update-rehearsal-paths.js";
 import { buildUpdateDoctorEnv } from "../../infra/update-runner-doctor.js";
+import { unstubEnvsAndRestoreMocks } from "../../test-utils/mock-cleanup.js";
 import { withCliProcessScope } from "../runtime-cleanup-scope.js";
 import { registerMaintenanceCommands } from "./register.maintenance.js";
 
@@ -19,10 +20,7 @@ vi.mock("../../flows/doctor-lint-flow.js", () => {
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 
 it("delegates copied-state lint before loading health checks in the supervisor", async () => {
   for (const [key, value] of Object.entries({

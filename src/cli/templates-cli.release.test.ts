@@ -33,7 +33,6 @@ describe("templates release", () => {
     };
     await fs.writeFile(process.env.OPENCLAW_CONFIG_PATH!, JSON.stringify(config));
     await setAppliedRuntimeConfigSnapshot(config, config);
-    // Each check loads consent like a freshly started Gateway; release is offline-only.
     const resolveConsentAfterRestart = async () => {
       vi.resetModules();
       const snapshot = await import("../config/runtime-snapshot.js");
@@ -76,7 +75,6 @@ describe("templates release", () => {
 
   it("keeps the Template consent when offline custody ends after confirmation", async () => {
     const { resolveConsentAfterRestart } = await editedManagedAgent();
-    // The operator confirms, then Ctrl-C reaches the CLI's signal path before the delete commits.
     prompt.promptYesNo.mockImplementationOnce(async () => {
       void waitForSignalExitBarriers("SIGINT");
       return true;

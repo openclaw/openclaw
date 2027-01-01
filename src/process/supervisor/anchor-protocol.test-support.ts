@@ -48,7 +48,6 @@ export function createAnchorFixture({
   const messages: ServiceChildAnchorMessage[] = [];
   let receive: (message: ServiceChildAnchorMessage) => void = () => {};
   readLines(control, (line) => {
-    // This fixture's spawned anchor is the sole control-channel writer.
     const message = JSON.parse(line) as ServiceChildAnchorMessage;
     messages.push(message);
     receive(message);

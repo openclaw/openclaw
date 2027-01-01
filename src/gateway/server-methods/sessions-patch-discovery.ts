@@ -5,7 +5,6 @@ import { invalidSessionRequest } from "../session-request-error.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
 import type { ExecuteSessionPatchMutationsParams } from "./sessions-patch-types.js";
 
-/** Resolve each patch target once and reject aliases targeting the same logical session. */
 export async function discoverSessionPatchTargets(
   cfg: OpenClawConfig,
   {
@@ -13,6 +12,7 @@ export async function discoverSessionPatchTargets(
     deferredSelfSnooze,
   }: Pick<ExecuteSessionPatchMutationsParams, "targets" | "deferredSelfSnooze">,
 ) {
+  const pointRead: true | undefined = targets.length === 1 ? true : undefined;
   const prepared = await Promise.all(
     targets.map(async (input) => {
       const key = input.key.trim();
@@ -26,6 +26,8 @@ export async function discoverSessionPatchTargets(
               cfg,
               key,
               agentId: requestedAgent.agentId,
+              pointRead,
+              reuseAdmittedStore: pointRead,
             })
           : undefined,
       };
@@ -36,8 +38,6 @@ export async function discoverSessionPatchTargets(
     if (!resolved) {
       continue;
     }
-    // A deferred snooze follows its chat across transcript rotation, but not to
-    // a different physical store. Lifecycle admission still requires a live row.
     if (
       deferredSelfSnooze &&
       (deferredSelfSnooze.agentId !== resolved.agentId ||

@@ -1,4 +1,3 @@
-// Strict cron announcement transport tests cover scheduler-authorized alert delivery.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as deliveryQueue from "../infra/delivery-queue-sqlite.js";
 import type { InternalDeliverOutboundPayloadsParams as DeliverOutboundPayloadsParams } from "../infra/outbound/deliver-contracts.js";
@@ -7,6 +6,7 @@ import {
   PlatformMessageNotDispatchedError,
   type OutboundDeliveryResult,
 } from "../infra/outbound/deliver-types.js";
+import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import { sendCronAnnouncePayloadStrict } from "./delivery.js";
 import { makeJob } from "./isolated-agent.test-harness.js";
 
@@ -46,10 +46,7 @@ function send(overrides: Partial<Parameters<typeof sendCronAnnouncePayloadStrict
 
 describe("sendCronAnnouncePayloadStrict", () => {
   let capturedQueueContext: ReturnType<typeof deliveryQueue.captureDeliveryQueueStateContext>;
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
+  afterEach(restoreMocksAndTimers);
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -104,7 +101,7 @@ describe("sendCronAnnouncePayloadStrict", () => {
         to: "123",
         accountId: "bot-a",
         threadId: 42,
-        payloads,
+        payloads: [{ text: "Readiness 65 today" }, payloads[1]],
         bestEffort: false,
         deliveryIntentId: "cron-direct-delivery:v1:cron:job-1:1000:telegram:bot-a:123:42",
       }),

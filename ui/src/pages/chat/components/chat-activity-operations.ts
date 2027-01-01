@@ -9,7 +9,11 @@ import {
 import type { ToolCallGroup } from "../../../../../src/chat/tool-call-grouping.js";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import { resolveToolCallInput } from "../../../lib/chat/tool-call-input.ts";
-import { isRoutineWidgetReceipt, resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
+import {
+  isShownAsMessage,
+  readSentSessionMessage,
+  resolveToolCardOutcome,
+} from "../../../lib/chat/tool-cards.ts";
 import {
   resolveSessionLaunchPresentation,
   readSubagentCancellation,
@@ -42,7 +46,6 @@ export function isStandaloneActivity(card: ToolCard): boolean {
   );
 }
 
-/** A command started: it reported an exit code, or its code reached bridge dispatch. */
 export function isExecutedCommandCard(card: ToolCard): boolean {
   if (card.exitCode !== undefined) {
     return true;
@@ -57,10 +60,6 @@ export function isExecutedCommandCard(card: ToolCard): boolean {
   );
 }
 
-/**
- * A code-mode exec or a tool search dispatch only carries recorded child calls;
- * its children are the operations, and the carrier stays inspector evidence.
- */
 export function isInvocationContainer(group: ToolCallGroup<ToolCard>): boolean {
   const call = unwrapToolCallForDisplay(group.card);
   const args = asNullableRecord(call.args);
@@ -91,7 +90,6 @@ function retainsOwnOutcome(card: ToolCard, activity: AgentActivityItem | undefin
   );
 }
 
-/** Presentation follows recorded children; execution containers remain inspector evidence. */
 export function projectActivityOperations(
   roots: readonly ToolCallGroup<ToolCard>[],
   prepared: ReadonlyMap<ToolCard, AgentActivityItem>,
@@ -107,7 +105,7 @@ export function projectActivityOperations(
   for (const group of tree.toReversed()) {
     const activity = prepared.get(group.card);
     if (
-      (!isRoutineWidgetReceipt(group.card) &&
+      (!isShownAsMessage(group.card) &&
         !suppressed.has(group.card) &&
         !activity?.hideFromChannelProgress &&
         !activity?.suppressChannelProgress) ||
@@ -129,9 +127,9 @@ export function projectActivityOperations(
     const { group, target, executionCards } = pending.pop()!;
     const activity = prepared.get(group.card);
     if (
-      isRoutineWidgetReceipt(group.card) &&
-      activity?.status !== "failed" &&
-      activity?.status !== "blocked"
+      isShownAsMessage(group.card) &&
+      (readSentSessionMessage(group.card) ||
+        (activity?.status !== "failed" && activity?.status !== "blocked"))
     ) {
       hidden.add(group.card);
       for (const child of group.children.toReversed()) {
@@ -149,8 +147,6 @@ export function projectActivityOperations(
     ) {
       const children = descendantCards(group);
       if (!children.some((card) => retainsOwnOutcome(card, prepared.get(card)))) {
-        // Routine work stays hidden even after its wrapper is retired. Include every
-        // card so the ordinary message renderer cannot restore the subtree.
         hidden.add(group.card);
         for (const card of children) {
           hidden.add(card);

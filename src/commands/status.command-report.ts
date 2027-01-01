@@ -90,7 +90,6 @@ export async function buildStatusCommandReportLines(
     { key: "Model", header: "Model", minWidth: 14 },
     { key: "Runtime", header: "Runtime", minWidth: 14 },
     { key: "Tokens", header: "Tokens", minWidth: 16 },
-    // Verbose mode exposes prompt-cache details because it can widen rows substantially.
     ...(params.opts.verbose ? [{ key: "Cache", header: "Cache", minWidth: 16, flex: true }] : []),
   ] satisfies TableColumn[];
   const securityAudit = params.securityAudit;
@@ -155,16 +154,17 @@ export async function buildStatusCommandReportLines(
     ];
   }
   const width = params.tableWidth;
+  const pluginCompatibility = params.pluginCompatibility ?? [];
   const pluginCompatibilityLines =
-    params.pluginCompatibility.length === 0
+    pluginCompatibility.length === 0
       ? []
       : [
-          ...params.pluginCompatibility.slice(0, 8).map((notice) => {
+          ...pluginCompatibility.slice(0, 8).map((notice) => {
             const label = notice.severity === "warn" ? theme.warn("WARN") : theme.muted("INFO");
             return `  ${label} ${formatPluginCompatibilityNotice(notice)}`;
           }),
-          ...(params.pluginCompatibility.length > 8
-            ? [theme.muted(`  … +${params.pluginCompatibility.length - 8} more`)]
+          ...(pluginCompatibility.length > 8
+            ? [theme.muted(`  … +${pluginCompatibility.length - 8} more`)]
             : []),
         ];
   const pairingRecoveryLines = params.pairingRecovery
@@ -191,14 +191,12 @@ export async function buildStatusCommandReportLines(
         theme.muted(`Inspect: ${formatCliCommand("openclaw devices list")}`),
       ]
     : [];
-  // Explain sessions pinned to a model different from the current configured default.
   const mismatches = params.summary.sessions.recent.filter((sess) => {
     if (!sess.configuredModel || !sess.selectedModel || !sess.modelSelectionReason) {
       return false;
     }
     return (
       sess.configuredModel !== sess.selectedModel &&
-      // Runtime aliases such as provider-qualified model refs should not warn as real mismatches.
       !areRuntimeModelRefsEquivalent(sess.configuredModel, sess.selectedModel)
     );
   });
@@ -225,7 +223,9 @@ export async function buildStatusCommandReportLines(
     );
   }
   if (mismatches.length > 3) {
-    modelSelectionLines.push(theme.muted(`  … +${mismatches.length - 3} more pinned session(s)`));
+    modelSelectionLines.push(
+      theme.muted(`  … +${mismatches.length - 3} more session(s) using a different model`),
+    );
   }
   const channelsColumns = statusChannelsTableColumns;
   const channelsRows = buildStatusChannelsTableRows({
@@ -318,14 +318,16 @@ export async function buildStatusCommandReportLines(
         continue;
       }
       const normalized = normalizeLowercaseStringOrEmpty(detail);
-      // Auxiliary failures warn; intentionally disabled channel accounts remain OFF.
       const status = warningLines.includes(line)
         ? theme.warn("WARN")
         : normalized === "healthy" ||
             normalized.startsWith("ok") ||
             normalized.startsWith("configured")
           ? theme.success("OK")
-          : normalized.startsWith("not configured") || normalized.startsWith("disabled")
+          : normalized.startsWith("not configured") ||
+              normalized === "unconfigured" ||
+              normalized.startsWith("unconfigured (") ||
+              normalized.startsWith("disabled")
             ? theme.muted("OFF")
             : normalized.startsWith("linked")
               ? theme.success("LINKED")
@@ -338,8 +340,8 @@ export async function buildStatusCommandReportLines(
   const usageLines = params.usageLines;
   const updateHint = formatUpdateAvailableHint(params.surface.update);
   const footerLines = [
-    "FAQ: https://docs.openclaw.ai/faq",
-    "Troubleshooting: https://docs.openclaw.ai/troubleshooting",
+    "FAQ: https://docs.openclaw.ai/help/faq",
+    "Troubleshooting: https://docs.openclaw.ai/help/troubleshooting",
     "Support: https://community.openclaw.ai/",
     ...(updateHint ? ["", theme.warn(updateHint)] : []),
     "Next steps:",

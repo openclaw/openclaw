@@ -38,7 +38,6 @@ function isUnsupportedDirectorySyncError(error: unknown): boolean {
   );
 }
 
-/** Require a real directory sync at product commit boundaries. */
 export function requireDirectorySync(outcome: DirectoryDurabilityOutcome, label: string): void {
   if (outcome.status !== "unsupported" || process.platform === "win32") {
     return;
@@ -85,15 +84,12 @@ function postPublicationFailure(params: {
           ino: params.published.identity.ino,
         },
         exactTargetIdentity: params.published.exactIdentity,
-        // After publication succeeds, pathname cleanup cannot atomically prove
-        // it still owns the target. Callers use this receipt with their pinned guards.
         cleanup: "preserved",
       } satisfies PublishFileExclusiveFailureDetails,
     },
   );
 }
 
-/** Publish one file without replacement under OpenClaw's durability policy. */
 export async function publishFileNoClobber(
   sourcePath: string,
   targetPath: string,
@@ -142,7 +138,6 @@ export async function publishFileNoClobber(
   return { ...published, durability: degraded ? "degraded" : "durable" };
 }
 
-/** Compatibility adapter for former best-effort call sites. */
 export async function syncDirectoryIfSupported(
   directoryPath: string,
 ): Promise<DirectorySyncOutcome> {

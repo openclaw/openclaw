@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } fr
 import * as launchd from "../daemon/launchd-runtime.js";
 import { describeCompatibleGatewayCli } from "./doctor-maintenance-gateway-cli.js";
 
-// CLI entry has already moved root `--profile` into the env.
 const argv = ["node", "openclaw.mjs", "--log-level", "debug", "doctor", "--fix", "--yes"];
 
 describe("Doctor's newer-schema refusal on macOS", () => {

@@ -145,8 +145,6 @@
   line-height: 18px;
 }
 
-/* Keep both axes with their owners: Details supplies the side edges, the menu
-   trigger supplies the row. CSS retries against actual available space. */
 .chat-details[data-desktop] {
   anchor-name: --chat-pr-details;
   anchor-scope: --chat-pr-details;
@@ -583,7 +581,6 @@
   color: var(--muted);
 }
 
-/* Desktop PR pages share one native menu surface; other PR presenters keep their layout. */
 .chat-pr-menu--drill.oc-menu {
   width: 300px;
   padding: 8px;
@@ -726,7 +723,6 @@
   padding: 0;
 }
 
-/* The jobs container scrolls; keep its keyboard focus ring inside the visible row. */
 .chat-pr-menu--drill .chat-ci__job-summary:focus-visible {
   outline-offset: -2px;
 }

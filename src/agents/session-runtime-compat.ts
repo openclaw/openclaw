@@ -1,7 +1,3 @@
-/**
- *
- * Resolves persisted runtime overrides without leaking provider-specific CLI runtime bindings across model routes.
- */
 import type { CliSessionBinding, SessionEntry } from "../config/sessions.js";
 import { getCliSessionBinding } from "../config/sessions/cli-session-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -17,7 +13,6 @@ import { getRegisteredAgentHarness } from "./harness/registry.js";
 import { buildAgentHarnessSupportContext } from "./harness/support.js";
 import { isCliRuntimeAliasForProvider } from "./model-runtime-aliases.js";
 
-/** Persisted runtime fields used to recover session runtime compatibility. */
 type SessionRuntimeCompatEntry = Pick<
   SessionEntry,
   "agentHarnessId" | "agentRuntimeOverride" | "modelSelectionLocked" | "pluginOwnerId"
@@ -38,7 +33,6 @@ type ManualCompactionCliTarget = {
   cliSessionId?: string;
 };
 
-/** Resolves the persisted runtime id, preserving locked transcript ownership. */
 export function resolvePersistedSessionRuntimeId(
   entry?: SessionRuntimeCompatEntry,
 ): string | undefined {
@@ -52,7 +46,6 @@ export function resolvePersistedSessionRuntimeId(
   }
   return normalizeOptionalAgentRuntimeId(entry?.agentHarnessId);
 }
-/** Resolves a runtime id only when it can serve the selected provider. */
 export function resolveCompatibleAgentRuntimeForProvider(params: {
   provider?: string | null;
   runtime?: string | null;
@@ -69,17 +62,18 @@ export function resolveCompatibleAgentRuntimeForProvider(params: {
   if (runtime === "codex") {
     return provider === "codex" || provider === "openai" ? runtime : undefined;
   }
+  const context = buildAgentHarnessSupportContext({
+    provider,
+    requestedRuntime: runtime,
+    config: params.cfg,
+    providerOwnership: resolveProviderRefOwnership({ provider, config: params.cfg }),
+  });
+  if (context.modelProvider?.runtimePolicy?.compatibleIds?.includes(runtime)) {
+    return runtime;
+  }
   const registered = getRegisteredAgentHarness(runtime);
   if (registered) {
-    const support = registered.harness.supports(
-      buildAgentHarnessSupportContext({
-        provider,
-        requestedRuntime: runtime,
-        config: params.cfg,
-        providerOwnership: resolveProviderRefOwnership({ provider, config: params.cfg }),
-      }),
-    );
-    return support.supported ? runtime : undefined;
+    return registered.harness.supports(context).supported ? runtime : undefined;
   }
   const snapshot =
     getCurrentPluginMetadataSnapshot({ config: params.cfg, allowWorkspaceScopedSnapshot: true }) ??
@@ -90,19 +84,12 @@ export function resolveCompatibleAgentRuntimeForProvider(params: {
       isManifestPluginAvailableForControlPlane({ snapshot, plugin, config: params.cfg }),
   );
   if (owner) {
-    if (!owner.activation?.agentHarnessesUseProviderId || provider === runtime) {
-      return runtime;
-    }
-    const { modelProvider } = buildAgentHarnessSupportContext({
-      provider,
-      requestedRuntime: runtime,
-      config: params.cfg,
-    });
-    return modelProvider?.runtimePolicy?.compatibleIds?.includes(runtime) ? runtime : undefined;
+    return !owner.activation?.agentHarnessesUseProviderId || provider === runtime
+      ? runtime
+      : undefined;
   }
   return isCliRuntimeAliasForProvider({ provider, runtime, cfg: params.cfg }) ? runtime : undefined;
 }
-/** Resolves a persisted runtime override only when it can serve the selected provider. */
 export function resolveSessionRuntimeOverrideForProvider(params: {
   provider?: string | null;
   entry?: SessionRuntimeCompatEntry;
@@ -110,13 +97,9 @@ export function resolveSessionRuntimeOverrideForProvider(params: {
 }): string | undefined {
   const lockedHarness = resolveSessionPinnedHarnessId(params.entry);
   if (lockedHarness && !isDefaultAgentRuntimeId(lockedHarness)) {
-    // A locked transcript stays with its creating harness; provider metadata on
-    // internal turns must not reinterpret that runtime as a CLI backend.
     return lockedHarness;
   }
 
-  // agentHarnessId records the runtime that produced the existing transcript;
-  // it must not override the runtime selected for the next turn.
   return resolveCompatibleAgentRuntimeForProvider({
     provider: params.provider,
     runtime: params.entry?.agentRuntimeOverride,
@@ -124,7 +107,6 @@ export function resolveSessionRuntimeOverrideForProvider(params: {
   });
 }
 
-/** Resolves the native CLI transcript that owns manual compaction for a session. */
 export function resolveManualCompactionCliTarget(params: {
   provider?: string | null;
   entry?: ManualCompactionRuntimeEntry;
@@ -141,8 +123,6 @@ export function resolveManualCompactionCliTarget(params: {
   const selectedRuntime = resolveSessionRuntimeOverrideForProvider({
     provider: params.provider,
     entry: params.entry,
-    // Setup discovery is only relevant when this runtime owns a native transcript.
-    // Model-picker overrides without a binding must stay on the generic compaction path.
     cfg: runtimeConfig,
   });
   const persistedRuntime =
@@ -165,9 +145,6 @@ export function resolveManualCompactionCliTarget(params: {
     };
   }
 
-  // Implicit CLI selections have no runtime override. Recover ownership from
-  // the native bindings themselves, but only when exactly one runtime can
-  // serve the selected provider; ambiguity must not compact the wrong history.
   const boundRuntimeIds = new Set([
     ...Object.keys(params.entry?.cliSessionBindings ?? {}),
     ...Object.keys(params.entry?.cliSessionIds ?? {}),

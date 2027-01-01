@@ -6,14 +6,17 @@ import { PassThrough } from "node:stream";
 import JSZip from "jszip";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createStatusWithSecretListener } from "../cli/daemon-cli/status-secret-listener.test-support.js";
 import { UpdateCommandFailure } from "../cli/update-cli/update-command-result.js";
 import { withUpdateFailureTriage } from "../cli/update-cli/update-command-triage.js";
+import * as configPaths from "../config/paths.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { resolveInstallationTarget } from "../infra/installation-target-context.js";
 import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import * as logTailModule from "../logging/log-tail.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { restoreTimersMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { writeTriageUpdateFailure } from "./triage-update.js";
 import { triageCommand } from "./triage.js";
 import {
@@ -124,11 +127,7 @@ describe("triageCommand", () => {
     });
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreTimersMocksAndEnvs);
 
   it("keeps the updater's failure exit code when automatic triage is declined", async () => {
     mocks.confirm.mockResolvedValue(false);
@@ -292,11 +291,7 @@ describe("triageCommand", () => {
   it.each([true])("preserves manual non-TTY semantics (run=%s)", async (run) => {
     await withTriageTerminal(false, async () => {
       const invocation = triageCommand(createTriageRuntime(), { noExport: true, run });
-      if (run) {
-        await expect(invocation).rejects.toThrow("requires an interactive terminal");
-      } else {
-        await invocation;
-      }
+      await expect(invocation).rejects.toThrow("requires an interactive terminal");
     });
     expect(mocks.runUpdateRepairLoop).not.toHaveBeenCalled();
     expect(mocks.runUpdateRepairTurn).not.toHaveBeenCalled();
@@ -424,7 +419,6 @@ describe("triageCommand", () => {
         "openclaw-update-failure-2637005f-77f3-429c-bb3f-56909201eb1b.json",
       );
       if (kind === "rewritten") {
-        // Same record and a matching name, but not the bytes the sanitizer writes.
         await fs.writeFile(updateResult, JSON.stringify(JSON.parse(sanitized), null, 2));
       } else {
         const target = path.join(stateDir, "handoff.json");
@@ -452,6 +446,28 @@ describe("triageCommand", () => {
       expect(output).not.toContain(`--update-result ${updateResult}`);
     },
   );
+
+  it("masks secret listener arguments in every file of the bundle", async () => {
+    const { writeDiagnosticSupportExport } = await vi.importActual<
+      typeof import("../logging/diagnostic-support-export.js")
+    >("../logging/diagnostic-support-export.js");
+    vi.spyOn(configPaths, "isDefaultInstallIdentity").mockReturnValue(true);
+    mocks.gatherDaemonStatus.mockResolvedValue(createStatusWithSecretListener());
+    mocks.writeDiagnosticSupportExport.mockImplementation(writeDiagnosticSupportExport);
+    const runtime = createTriageRuntime();
+
+    await triageCommand(runtime, { json: true });
+
+    const report = runtime.writeJson.mock.calls[0]?.[0] as { bundlePath: string } | undefined;
+    const zip = await JSZip.loadAsync(await fs.readFile(report!.bundlePath));
+    const entries = await Promise.all(
+      Object.values(zip.files)
+        .filter((entry) => !entry.dir)
+        .map((entry) => entry.async("string")),
+    );
+    expect(entries.join("\n")).toContain("server --password ***");
+    expect(entries.join("\n")).not.toMatch(/fixture-(?:head|tail)/u);
+  });
 
   it("keeps separate-installation diagnostics without inspecting the host service", async () => {
     const { writeDiagnosticSupportExport } = await vi.importActual<
@@ -638,7 +654,6 @@ describe("triageCommand", () => {
     signals.installCliDoctorSignalExitHandlers();
     vi.spyOn(process.stderr, "write").mockReturnValue(true);
     mocks.collectDoctorFindings.mockImplementation(async () => {
-      // Doctor's inspection still holds its private snapshot copy when the hangup arrives.
       staging.createSqliteSnapshotStagingDirectorySync(root);
       process.emit("SIGHUP", "SIGHUP");
       return [];

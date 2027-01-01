@@ -55,7 +55,6 @@ function color(value: string) {
 }
 
 function expectWithinViewport(element: HTMLElement) {
-  // Measure settled geometry, not WebKit's in-flight entry scale.
   finishElementAnimations(element);
   const box = element.getBoundingClientRect();
   expect(box.width).toBeGreaterThan(0);
@@ -83,7 +82,6 @@ function positionTrigger(style: Partial<CSSStyleDeclaration>) {
 }
 
 function expectItemVisible(element: HTMLElement, menu: HTMLElement) {
-  // The menu's scrollport clips rows: a menu inside the viewport can still cut one off.
   const top = expectWithinViewport(menu).top + menu.clientTop;
   const itemBox = element.getBoundingClientRect();
   expect(itemBox.top, element.textContent ?? "").toBeGreaterThanOrEqual(top);
@@ -256,7 +254,6 @@ describe("native overlay presentation", () => {
       expect(document.activeElement).toBe(last);
       expectItemVisible(last, child);
 
-      // Scrolling the menu can hide the focused action; End must reveal it again.
       child.scrollTo({ top: 0, behavior: "instant" });
       await userEvent.keyboard("{End}");
       expect(document.activeElement).toBe(last);
@@ -318,7 +315,6 @@ describe("native overlay presentation", () => {
         { id: "delete", label: "Delete", variant: "danger" },
       ],
     });
-    // Like the last Secrets row: less room below the trigger than the menu needs.
     positionTrigger({ right: "16px", bottom: "40px" });
     await openMenu();
     const rows = [...surface().querySelectorAll<HTMLElement>('[role="menuitem"]')];

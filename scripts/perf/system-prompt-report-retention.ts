@@ -1,4 +1,3 @@
-// Synthetic report-owner proof; run with --expose-gc --import ./scripts/tsx.mjs.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
@@ -8,7 +7,8 @@ import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promi
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { writeHeapSnapshot } from "node:v8";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { collectGarbage } from "../lib/gc-settling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -56,17 +56,11 @@ function fixture(index: number) {
     tools,
   };
 }
-async function collect() {
-  for (let pass = 0; pass < 3; pass++) {
-    await nextTurn();
-    global.gc!();
-  }
-}
 const warm = fixture(-1);
 for (let index = 0; index < 1_000; index++) {
   buildSystemPromptReport(warm);
 }
-await collect();
+await collectGarbage(3);
 if (values["ready-file"] && values["start-file"]) {
   await writeFile(values["ready-file"], "ready\n");
   let start = 0;
@@ -84,9 +78,8 @@ if (values.mode === "retention") {
   const reports = Array.from({ length: operations }, (_, index) =>
     buildSystemPromptReport(fixture(index)),
   );
-  // Clear RegExp's implicit last-input reference, which is unrelated to report ownership.
   /./.test(" ");
-  await collect();
+  await collectGarbage(3);
   const retainedHeap = process.memoryUsage().heapUsed - before;
   for (const report of reports) {
     assert.equal(report.skills.entries.length, 80);
@@ -97,7 +90,7 @@ if (values.mode === "retention") {
     writeHeapSnapshot(values.snapshot);
   }
   reports.length = 0;
-  await collect();
+  await collectGarbage(3);
   console.log(
     JSON.stringify({
       mode: values.mode,
@@ -142,8 +135,7 @@ if (values.mode === "retention") {
   const cpu = process.cpuUsage(before);
   let sampledBytes: number | undefined;
   if (values.mode === "allocation") {
-    const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+    sampledBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
     inspector.disconnect();
   }
   await nextTurn();

@@ -11,7 +11,6 @@ export function isStandalonePrivateDocumentation(name) {
   );
 }
 
-/** Disk resources have owners; loose host modules never become a second code distribution. */
 export function standaloneResourceCategory(name, declaredPluginAssets = new Set()) {
   if (
     name.split("/").includes(".source-module-urls") ||
@@ -59,7 +58,6 @@ export function standaloneResourceCategory(name, declaredPluginAssets = new Set(
   ) {
     return "pluginAssets";
   }
-  // Declared host child scripts stay embedded and use the standalone child dispatcher.
   if (declaredPluginAssets.has(name) && !/\.[cm]?js$/.test(name)) {
     return "pluginAssets";
   }
@@ -92,7 +90,6 @@ function walk(root, callback, relative = "") {
   }
 }
 
-/** Validate the resource plan while the complete build snapshot is still available. */
 export function planStandaloneRuntime(
   root,
   dependencyResources = [],
@@ -148,7 +145,6 @@ export function planStandaloneRuntime(
     counts.bytes += stat.size;
     retainedBytes += stat.size;
   }
-  // SDK metadata fallback and plugin discovery still inspect these directory boundaries.
   for (const directory of ["scripts", "dist/extensions/node_modules"]) {
     if (!fs.existsSync(path.join(root, directory))) {
       continue;
@@ -159,7 +155,6 @@ export function planStandaloneRuntime(
     }
     directories.add(directory);
   }
-  // Keep discovery's directory shape without embedded modules or pnpm namespaces.
   for (const directory of metadataDirectories) {
     const parts = directory.split("/");
     if (

@@ -144,7 +144,6 @@ async function seedImportedHistory(
       env: state.env,
       pending: [{ pluginId, reason: "Plugin migration pending", command: "openclaw doctor --fix" }],
     });
-    // The later plugin receipt does not know about June's already-imported originals.
     await runDoctorSessionSqlite({ cfg, env: state.env, allAgents: true, mode: "import" });
   }
   for (const session of sessions) {
@@ -326,7 +325,6 @@ it.each(["retained", "skipped", "rebound"] as const)(
         false,
       );
       expect(session).toBeDefined();
-      // A later update cold-archives the already-imported June history.
       const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
       database.db
         .prepare(
@@ -347,11 +345,8 @@ it.each(["retained", "skipped", "rebound"] as const)(
       const archive = readSessionColdTranscript(database.db, session!.sessionId);
       expect(archive).toBeDefined();
       if (kind === "skipped") {
-        // The archive payload is gone while its row remains; the missing legacy file
-        // means doctor would skip this already-imported session without reading it.
         fs.unlinkSync(resolveSessionColdArchivePath(database.path, archive!.archive_name));
       }
-      // The legacy index still points at the original transcript, retained or already gone.
       fs.writeFileSync(
         session!.storePath,
         JSON.stringify({
@@ -363,8 +358,6 @@ it.each(["retained", "skipped", "rebound"] as const)(
         }),
       );
       const coldStorage = await import("../config/sessions/session-cold-storage.js");
-      // The clean seed already removed the legacy original; a custody rebound must
-      // still abort the batch instead of letting doctor skip the session.
       const restoreSpy =
         kind === "rebound"
           ? vi.spyOn(coldStorage, "restoreSessionColdTranscript").mockRejectedValue(
@@ -405,7 +398,6 @@ it.each(["retained", "skipped", "rebound"] as const)(
       ]) {
         expect(issues).not.toContainEqual(expect.objectContaining({ code }));
       }
-      // Doctor may close cached handles; reopen before inspecting the restored state.
       const reopened = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
       if (kind === "retained") {
         expect(readSessionColdTranscript(reopened.db, session!.sessionId)).toBeUndefined();

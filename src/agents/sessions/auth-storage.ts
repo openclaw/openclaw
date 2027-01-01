@@ -22,8 +22,6 @@ class AuthStorageLegacyPathMigrationRequiredError extends Error {
 }
 
 function assertDeprecatedAuthStoragePathAbsent(authPath: string | undefined): void {
-  // Deprecated adapters use this path only to derive the SQLite owner and
-  // never create or write it. An existing file is therefore unmigrated input.
   if (authPath && fs.existsSync(authPath)) {
     throw new AuthStorageLegacyPathMigrationRequiredError();
   }
@@ -32,9 +30,8 @@ function assertDeprecatedAuthStoragePathAbsent(authPath: string | undefined): vo
 const forAgent = CoreAuthStorage.forAgent;
 const forAgentAsync = CoreAuthStorage.forAgentAsync;
 
-// Public default paths retain the same constructor used by explicit-directory callers.
 export const AuthStorage = Object.assign(CoreAuthStorage, {
-  /** @deprecated Use forAgentAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use forAgentAsync. Removal is pending until published plugins have migrated. */
   forAgent(agentDir: string = getAgentDir(), config?: OpenClawConfig): AuthStorage {
     return forAgent(agentDir, config);
   },
@@ -46,8 +43,7 @@ export const AuthStorage = Object.assign(CoreAuthStorage, {
   },
   /**
    * @deprecated Use AuthStorage.forAgentAsync(agentDir). The path-taking compatibility
-   * form remains supported through 2026-12-31; removal ships in the first
-   * January 2027 stable. It no longer reads or writes JSON.
+   * form remains supported; removal is pending until published plugins have migrated. It no longer reads or writes JSON.
    */
   create(authPath?: string): AuthStorage {
     warnPluginSdkDeprecation({

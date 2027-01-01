@@ -1,6 +1,7 @@
 import path from "node:path";
 import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isAbortError } from "../../infra/abort-signal.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
@@ -71,11 +72,17 @@ export async function resolveSandboxContainerOnlyMounts(params: {
   params.assertCurrent?.();
   const inspected = params.mounts ?? (await inspectSandboxMounts(params));
   params.assertCurrent?.();
+  const deadline = AbortSignal.timeout(5_000);
   const { stdout } = await execContainer(
     params.engine,
     ["exec", params.containerName, "cat", "/proc/self/mountinfo"],
-    { signal: AbortSignal.timeout(5_000) },
-  );
+    { signal: deadline },
+  ).catch((error: unknown) => {
+    if (deadline.aborted && isAbortError(error)) {
+      throw new Error("Sandbox container mount inspection timed out.", { cause: error });
+    }
+    throw error;
+  });
   const entries = new Map<string, ContainerMountInfo>();
   for (const line of stdout.split("\n")) {
     if (!line) {
@@ -122,9 +129,6 @@ export async function resolveSandboxContainerOnlyMounts(params: {
       if (parent.destination !== current.destination && covered.has(parent.id)) {
         return false;
       }
-      // A later mount on an intervening directory hides an older child even
-      // when both retain the same parent ID. A visible child attaches below
-      // that covering mount instead, so genuine nested binds still recover.
       if (
         byParent
           .get(current.parent)
@@ -142,10 +146,6 @@ export async function resolveSandboxContainerOnlyMounts(params: {
     return false;
   };
   const masks = new Set(byDestination.keys());
-  // Inspect retains configured destinations; runc may resolve them through an
-  // old symlink. Only a visible, proven bind can expose local bytes. Identical
-  // recursive-bind stacks are valid; hidden entries still carry the inspected
-  // bind's backing identity, so different backing remains container-only.
   for (const mount of inspected) {
     const group = byDestination.get(mount.destination) ?? [];
     const tops = group.filter((entry) => !covered.has(entry.id) && visible(entry));
@@ -188,9 +188,6 @@ export async function compareSandboxMountPlan(params: {
       .filter((mount) => coversBind(mount.containerPath))
       .map((mount) => [mount.containerPath, mount]),
   );
-  // Compare configured tmpfs visibility/access below binds. Implicit image
-  // volumes remain reusable: the prepared fs snapshot masks their host paths.
-  // Other tmpfs options retain the full-config hot advisory policy.
   const managed = actual.filter(
     (mount) =>
       mount.type === "bind" ||
@@ -219,10 +216,6 @@ export async function compareSandboxMountPlan(params: {
   const added = [...params.plan.protectedTargets, ...(params.plan.pinnedAncestors ?? [])].filter(
     (target) => !actualTargets.has(target),
   );
-  // Only new Gateway-selected read-only overlays can be installed automatically.
-  // Existing mounts must match: a previous user bind at a protected target is not
-  // evidence that the Gateway owned it, even when it was read-only.
-  // Image volumes require explicit recreation to preserve container-only data.
   return actual.every((mount) => mount.type === "bind" || mount.type === "tmpfs") &&
     managed.length + added.length === expected.size + expectedTmpfs.size &&
     managed.every(mountMatches)
@@ -230,7 +223,6 @@ export async function compareSandboxMountPlan(params: {
     : "changed";
 }
 
-/** Read saved workspace bytes only when the existing runtime exposes that same bind. */
 export async function sandboxContainerShowsWorkspacePaths(params: {
   engine: SandboxContainerEngine;
   containerName: string;
@@ -275,8 +267,6 @@ export async function sandboxContainerShowsWorkspacePaths(params: {
       ];
   const actual = await inspectSandboxMounts(selected);
   params.assertCurrent();
-  // Stopped containers retain inspectable bind/volume metadata. Runtime-only
-  // mounts no longer exist; a running namespace additionally needs mountinfo.
   const masks = running === "true" ? await resolveSandboxContainerOnlyMounts(selected) : [];
   params.assertCurrent();
   return params.targets.every((input) => {
@@ -284,9 +274,6 @@ export async function sandboxContainerShowsWorkspacePaths(params: {
     const covering = actual
       .filter((mount) => isPathInsideContainerRoot(mount.destination, target))
       .toSorted((a, b) => b.destination.length - a.destination.length)[0];
-    // Ancestor self-binds pinning protected skill mounts expose the same workspace
-    // bytes: accept a covering bind only when its source is the workspace source at
-    // that exact relative path.
     const expected =
       covering === undefined
         ? undefined

@@ -1,4 +1,5 @@
 import { parseStreamingJson } from "@openclaw/ai/internal/runtime";
+import { findGraphemeChunkEnd } from "@openclaw/normalization-core/grapheme";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { emitAgentEvent } from "../infra/agent-events.js";
@@ -31,7 +32,6 @@ function inlineHtmlArguments(args: Record<string, unknown>): boolean {
   );
 }
 
-/** Capture strings before serialized subscribers can observe a mutated provider buffer. */
 export function createWidgetInputPreviewCapture() {
   const calls = new Map<string, PreviewState>();
   return {
@@ -74,7 +74,6 @@ export function createWidgetInputPreviewCapture() {
             ? asOptionalRecord(input)
             : undefined;
         } catch {
-          // Incomplete streamed ids are not catalog lookups yet.
           return undefined;
         }
       };
@@ -101,8 +100,6 @@ export function createWidgetInputPreviewCapture() {
       }
       const state = previous ?? { checkedAt: 0, checkedLength: 0, snapshots: 0, shown: false };
       const now = Date.now();
-      // Short calls may never reach the normal stride. Their complete arguments can arrive
-      // in a delta before toolcall_end. A closing CSS brace is not a complete JSON object.
       const compactArgs =
         !previous && json.length < MIN_PREVIEW_ADVANCE_CHARS && json.trimEnd().endsWith("}")
           ? safeParseJsonRecord(json)
@@ -129,13 +126,14 @@ export function createWidgetInputPreviewCapture() {
       if (typeof args.widget_code !== "string" || !args.widget_code) {
         return undefined;
       }
+      const title = typeof args.title === "string" ? args.title : "";
       state.shown = true;
       return {
         phase: "widget_preview",
         name: "show_widget",
         toolCallId,
         preview: {
-          title: typeof args.title === "string" ? args.title.slice(0, 256) : "",
+          title: title.slice(0, findGraphemeChunkEnd(title, 0, 256, 256, false)),
           html: args.widget_code,
         },
       };

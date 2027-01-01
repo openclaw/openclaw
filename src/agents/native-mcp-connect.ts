@@ -11,11 +11,6 @@ type NativeMcpProbe = {
   detach(): void;
 };
 
-/**
- * A probe the server failed to answer gets the `initialize` handshake on a fresh connection: older
- * servers answer requests sent before it with 5xx, silence or a bare 202. A request that could not
- * be sent, such as a failed sign-in or token refresh, is not tried again.
- */
 function observeHttpProbe(transport: OpenClawStreamableHTTPClientTransport): NativeMcpProbe {
   let probing = false;
   const methods: {
@@ -35,8 +30,6 @@ function observeHttpProbe(transport: OpenClawStreamableHTTPClientTransport): Nat
       if (!probing || transport.protocolVersion || transport.postRefused !== false) {
         return false;
       }
-      // Preserve a peer's explicit protocol error. Only an unusable or unanswered
-      // discovery exchange can start legacy initialization on a fresh connection.
       return collectErrorGraphCandidates(error, readErrorCauses).some(
         (cause) =>
           (cause instanceof SdkError &&
@@ -53,7 +46,6 @@ function observeHttpProbe(transport: OpenClawStreamableHTTPClientTransport): Nat
   };
 }
 
-/** Observe the one disposable legacy probe without changing SDK negotiation policy. */
 export function observeNativeMcpProbe(transport: OpenClawStdioClientTransport): NativeMcpProbe;
 export function observeNativeMcpProbe(transport: Transport): NativeMcpProbe | undefined;
 export function observeNativeMcpProbe(transport: Transport): NativeMcpProbe | undefined {
@@ -108,8 +100,6 @@ export function observeNativeMcpProbe(transport: Transport): NativeMcpProbe | un
   transport.addEventListener("error", onerror);
   return {
     canRestartLegacy(error: unknown): boolean {
-      // Custom stdio transports probe in place. An unrecognized pre-initialize
-      // request may exit the child; cleanup-triggered exits are not era evidence.
       return (
         error instanceof SdkError &&
         error.code === SdkErrorCode.EraNegotiationFailed &&
@@ -118,7 +108,6 @@ export function observeNativeMcpProbe(transport: Transport): NativeMcpProbe | un
       );
     },
     detach(): void {
-      // Protocol.connect may retain the send wrapper in its own handlers.
       observing = false;
       if (transport.close === close) {
         transport.close = originalClose;

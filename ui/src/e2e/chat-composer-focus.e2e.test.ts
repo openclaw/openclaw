@@ -192,7 +192,6 @@ suite.define(() => {
       await trigger.waitFor({ state: "visible" });
       await trigger.focus();
       await page.keyboard.press("Enter");
-      // The list retains focus while its active descendant follows navigation.
       const selected = picker.getByRole("option", { name: "main", exact: true });
       await expectActiveOption(selected);
       await page.keyboard.press("ArrowDown");

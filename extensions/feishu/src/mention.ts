@@ -35,14 +35,12 @@ export function normalizeFeishuMentionSource(
   const escapeName = (value: string) => value.replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const replacements = new Map<string, string>();
   for (const mention of mentions) {
-    // Events nest open_id; message get/list return the selected identifier directly.
     const mentionId = typeof mention.id === "string" ? mention.id : mention.id.open_id;
     const replacement = mentionId
       ? `<at user_id="${mentionId}">${escapeName(mention.name)}</at>`
       : `@${mention.name}`;
     replacements.set(mention.key, replacement);
   }
-  // Longest keys win; a single pass keeps placeholder-like display names literal.
   const keys = [...replacements.keys()].toSorted((a, b) => b.length - a.length).map(escapeRegExp);
   return trimChannelCommandSource(
     replaceChannelCommandSource(source, new RegExp(keys.join("|"), "g"), (match) => {
@@ -93,12 +91,6 @@ export function extractMentionTargets(
     }));
 }
 
-/**
- * Check if message is a mention forward request
- * Rules:
- * - Group: message mentions bot + at least one other user
- * - DM: message mentions any user (no need to mention bot)
- */
 export function isMentionForwardRequest(event: FeishuMessageEvent, botOpenId?: string): boolean {
   const mentions = event.message.mentions ?? [];
   if (mentions.length === 0) {

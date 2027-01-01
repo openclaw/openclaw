@@ -28,7 +28,20 @@ type RestoredTelegramTestCredential = TelegramTestCredential & {
   stateRoot: string;
 };
 
+const pollKeys = [
+  "empty",
+  "nonempty",
+  "updates",
+  "http409",
+  "rateLimited",
+  "other4xx",
+  "http5xx",
+  "invalid",
+  "fetchFailed",
+] as const;
+
 type TelegramTestApiProxy = {
+  pollingCounts(): Record<string, number> | undefined;
   apiRoot: string;
   close(): Promise<void>;
   drainUpdates(token: string): Promise<void>;
@@ -135,7 +148,6 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
     parseCredential(value) {
       const normalized: unknown = Reflect.apply(parseCredential, undefined, [value]);
       const credential = parseCredentialResult(normalized);
-      // The skill parser owns validation; retain only its normalized optional fixture fields.
       if (isRecord(normalized)) {
         if (typeof normalized.forumGroupId === "string") {
           credential.forumGroupId = normalized.forumGroupId;
@@ -179,6 +191,7 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
       const close = value.close;
       const drainUpdates = value.drainUpdates;
       const getRequestLog = value.getRequestLog;
+      const getPollingCounts = value.getPollingCounts;
       return {
         apiRoot: value.apiRoot,
         async close() {
@@ -186,6 +199,24 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
         },
         async drainUpdates(token) {
           await Reflect.apply(drainUpdates, value, [token]);
+        },
+        pollingCounts() {
+          if (typeof getPollingCounts !== "function") {
+            return undefined;
+          }
+          const raw: unknown = Reflect.apply(getPollingCounts, value, []);
+          if (!isRecord(raw)) {
+            return undefined;
+          }
+          const counts: Record<string, number> = {};
+          for (const key of pollKeys) {
+            const count = raw[key];
+            if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
+              return undefined;
+            }
+            counts[key] = count;
+          }
+          return counts;
         },
         messageWriteStatuses() {
           const rows: unknown = Reflect.apply(getRequestLog, value, []);
@@ -201,7 +232,7 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
                   case "editMessageText":
                   case "editMessageRichMessage":
                     return [
-                      `${method}:${typeof status === "number" && Number.isInteger(status) ? status : "no response"}`,
+                      `${method}:${typeof status === "number" && Number.isInteger(status) ? status : "unrecorded"}`,
                     ];
                   default:
                     return [];

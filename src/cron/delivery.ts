@@ -1,5 +1,4 @@
-/** Channel notifications share outbound's durable send and conversation-write owner. */
-import type { ReplyPayload } from "../auto-reply/reply-payload.js";
+import { copyReplyPayloadMetadata, type ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { NormalizeReplySkipReason } from "../auto-reply/reply/normalize-reply-skip-reason.js";
 import { createMessageReceiptFromOutboundResults } from "../channels/message/receipt.js";
 import { createChannelReplyTransform } from "../channels/message/reply-transform.js";
@@ -14,6 +13,7 @@ import { createOutboundSendDeps } from "../cli/outbound-send-deps.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { TtsAutoMode } from "../config/types.tts.js";
 import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-sqlite.js";
+import { isDeliveryRecoveryOwnedRetry } from "../infra/delivery-recovery.shared.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { outboundDeliveryQueueName } from "../infra/outbound/delivery-queue-namespaces.js";
 import { resolveAgentOutboundIdentity } from "../infra/outbound/identity.js";
@@ -32,6 +32,7 @@ import {
 } from "./isolated-agent/delivery-dispatch-policy.js";
 import {
   appendCronRunInspectionLink,
+  labelCronDeliveryPayloads,
   normalizeDirectCronDeliveryPayloads,
 } from "./isolated-agent/delivery-payload-normalization.js";
 import { createCronRunDiagnosticsFromError } from "./run-diagnostics.js";
@@ -56,7 +57,6 @@ type CronAnnounceResult =
   | { status: "sent"; payloads: ReplyPayload[]; diagnostics?: CronRunDiagnostics }
   | { status: "suppressed"; reason: string; skipReason?: NormalizeReplySkipReason };
 
-/** Sends the configured notification through the outbound conversation owner. */
 export async function sendCronAnnouncePayloadStrict(params: {
   deps: CliDeps;
   cfg: OpenClawConfig;
@@ -64,14 +64,16 @@ export async function sendCronAnnouncePayloadStrict(params: {
   jobId: string;
   target: CronAnnounceTarget;
   payload: ReplyPayload | ReplyPayload[];
-  /** The isolated finalizer already selected the visible reply lanes. */
   admittedReasoning?: true;
+  dropReplyMedia?: true;
   abortSignal: AbortSignal;
   bestEffort?: boolean;
+  jobName?: string;
   tts?: { auto?: TtsAutoMode };
   inspectionUrl?: string;
   sessionGeneration?: ChatRef;
   transcriptRoute?: OutboundSessionRoute;
+  displayOnly?: true;
   onTranscriptDiagnostic?: (message: string) => void;
   completion?: {
     job: CronJob;
@@ -89,8 +91,19 @@ export async function sendCronAnnouncePayloadStrict(params: {
     accountId: delivery.accountId,
     messaging: getLoadedChannelPluginForRead(channelId)?.messaging,
   });
+  const sourcePayloads = Array.isArray(params.payload) ? params.payload : [params.payload];
   const normalized = normalizeDirectCronDeliveryPayloads({
-    deliveryPayloads: Array.isArray(params.payload) ? params.payload : [params.payload],
+    deliveryPayloads: params.dropReplyMedia
+      ? sourcePayloads.map((source) => {
+          const {
+            mediaUrl: _url,
+            mediaUrls: _urls,
+            attachments: _attachments,
+            ...payload
+          } = source;
+          return copyReplyPayloadMetadata(source, payload);
+        })
+      : sourcePayloads,
     channelTransform: transform ? { apply: transform } : undefined,
   });
   if (normalized.kind === "suppress") {
@@ -117,6 +130,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
       }
     : undefined;
   let recipientReached = false;
+  let recoveryPending = false;
   const reachRecipient = () => {
     if (!recipientReached) {
       recipientReached = true;
@@ -173,7 +187,11 @@ export async function sendCronAnnouncePayloadStrict(params: {
       })
     : normalized.payload;
   const payloads = appendCronRunInspectionLink(
-    prepared.filter((payload) => hasReplyPayloadContent(payload, { trimText: true })),
+    labelCronDeliveryPayloads(
+      prepared.filter((payload) => hasReplyPayloadContent(payload, { trimText: true })),
+      { id: params.jobId, name: params.jobName },
+      params.cfg,
+    ),
     params.inspectionUrl,
     channelId,
   );
@@ -189,7 +207,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
   return await retryTransientDirectCronDelivery({
     jobId: params.jobId,
     signal: params.abortSignal,
-    shouldRetryError: () => !recipientReached,
+    shouldRetryError: () => !recipientReached && !recoveryPending,
     run: async () => {
       const deliveredPayloads: ReplyPayload[] = [];
       let confirmed = false;
@@ -206,9 +224,11 @@ export async function sendCronAnnouncePayloadStrict(params: {
           threadId: delivery.threadId,
           payloads,
           session,
+          // Media paths still named in the text resolve against Gateway-managed media only.
+          ...(params.dropReplyMedia ? { mediaAccess: { localRoots: [] } } : {}),
           transcriptRoute: params.transcriptRoute,
+          transcriptDisplayOnly: params.displayOnly,
           onTranscriptDiagnostic: params.onTranscriptDiagnostic,
-          // Completion rows name the run that produced them; alerts have no run result.
           ...(params.completion
             ? {
                 transcriptProvenance: {
@@ -285,7 +305,9 @@ export async function sendCronAnnouncePayloadStrict(params: {
       if (durableMessageBatchMayHaveReachedRecipient(result)) {
         reachRecipient();
       } else if (!recipientReached) {
-        params.onDeliveryState?.("not-delivered");
+        recoveryPending =
+          !id && result.status === "failed" && isDeliveryRecoveryOwnedRetry(result.error);
+        params.onDeliveryState?.(recoveryPending ? "unknown" : "not-delivered");
       }
       if ((result.status === "failed" || result.status === "partial_failed") && confirmed) {
         return {

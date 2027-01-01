@@ -3,7 +3,6 @@ import type { ExecutionIdentityAdmissionToken } from "../../audit/execution-iden
 
 const parentExecutionIdentityToken = new AsyncLocalStorage<ExecutionIdentityAdmissionToken>();
 
-/** Scope exact parent evidence to the same local Gateway call as spawn authority. */
 export function runWithGatewaySessionSpawnParentExecutionIdentity<T>(
   token: ExecutionIdentityAdmissionToken | undefined,
   run: () => Promise<T>,

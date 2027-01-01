@@ -5,6 +5,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { readRunExecutionGrant } from "../../agents/admitted-run-context.js";
 import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
@@ -61,7 +62,6 @@ const runIsolatedHook = vi.hoisted(() =>
 // mock-isolation: Replace only the isolated hook model; terminal admission uses the real dispatcher.
 vi.mock("../../cron/isolated-agent.js", () => ({ runCronIsolatedAgentTurn: runIsolatedHook }));
 const runEmbeddedAgentMock = vi.mocked(runEmbeddedAgent);
-// Match Gateway startup: activate the real reply runtimes before timing turn authority.
 await Promise.all([
   import("../dispatch.js"),
   import("./get-reply-from-config.runtime.js").then((runtime) =>
@@ -242,7 +242,6 @@ it.for([
       skip("Windows cannot replace an open database file");
     }
     await runEventFixture("session-event-permissions", onTestFinished, async (state) => {
-      // Config edits apply to the next turn; session settings still bound a started one.
       const configDowngrade = change.endsWith("config-downgrade");
       const config = await configureEventState(state, {
         tools: { profile: "coding", codeMode: false, toolSearch: false },
@@ -310,7 +309,7 @@ it.for([
           const { tools, close } = await openEventToolHost(params, "ordinary reply admission");
           let restoreDatabase: (() => void) | undefined;
           try {
-            observedMode = params.permissionMode;
+            observedMode = readRunExecutionGrant(params)?.permissionMode;
             const read = expectDefined(
               tools.find((tool) => tool.name === "read"),
               "read tool",
@@ -644,7 +643,6 @@ it.for([
         try {
           await expect(first.accepted).resolves.toEqual({ ok: true });
           await withinTest(firstStarted.promise, signal);
-          // Advance notice timers without moving mailbox enqueue timestamps into the future.
           vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
           const observed = [await recordWatchEvents(child, "notice-child")];
           const assertCursor = (notice: (typeof observed)[number], consumed = false) => {
@@ -713,7 +711,6 @@ it.for([
             );
           }
           observed.forEach((notice) => assertCursor(notice));
-          // Subsequent queue execution uses real time; only the notice coalescing window was advanced.
           vi.useRealTimers();
           releaseFirst.resolve();
           await expect(first.settled).resolves.toMatchObject({ status: "completed" });
@@ -730,9 +727,9 @@ it.for([
             expect(runEmbeddedAgentMock.mock.calls[1]?.[0].terminalReplyExpectation).toBe(
               "optional",
             );
-            expect(runEmbeddedAgentMock.mock.calls[1]?.[0].permissionMode).toBe(
-              watchCount === 2 ? "read-only" : "full",
-            );
+            expect(
+              readRunExecutionGrant(runEmbeddedAgentMock.mock.calls[1]?.[0] ?? {})?.permissionMode,
+            ).toBe(watchCount === 2 ? "read-only" : "full");
           }
           expect(starts[0]).toContain("First admitted work");
           for (const noticeState of observed) {
@@ -861,7 +858,6 @@ it.for(Object.keys(ownerRequesterOutcomes) as Array<keyof typeof ownerRequesterO
         setRuntimeConfigSnapshot({ ...config, commands: { ownerAllowFrom: ["789"] } });
       const scope = { agentId: "main", sessionKey: "agent:main:owner-requester" };
       await replaceSessionEntry(scope, { sessionId: "owner-requester", updatedAt: Date.now() });
-      // The host-owned exec caller supplies the requester; the producer only asks to retain it.
       const senderId = requester === "guest" ? "789" : "456";
       const target = await withGatewayToolCallerIdentity(
         { ...scope, requesterOrigin: { ...scope, messageProvider: "telegram", senderId } },
@@ -873,8 +869,6 @@ it.for(Object.keys(ownerRequesterOutcomes) as Array<keyof typeof ownerRequesterO
       if (requester === "revoked-before-admission") {
         revoke();
       }
-      // Only the Gateway transport and final scheduler are stubbed; the real restart handler
-      // still rechecks the projected requester against current config.
       const scheduled = vi
         .spyOn(restartCoordinator, "scheduleSafeGatewayRestart")
         .mockReturnValue({ ok: true } as never);
@@ -904,7 +898,6 @@ it.for(Object.keys(ownerRequesterOutcomes) as Array<keyof typeof ownerRequesterO
       let senderIsOwner: boolean | undefined;
       let restart: unknown;
       runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
-        // The turn's assembled surface owns the owner-only gate for the model's call.
         const { tools, close } = await openEventToolHost(params, "completion admission", {
           includeOpenClawTools: true,
         });
@@ -967,8 +960,6 @@ it.for([
           permissionMode,
         });
       await setMode("full");
-      // The producer's captured ceiling lists only read; the follow-up may drop it only when the
-      // caller marked it as this session's own policy.
       const target = await withGatewayToolCallerIdentity(
         {
           agentId: "main",
@@ -1017,6 +1008,44 @@ it.for([
         writeRejected: change === "revoked-before-write",
       });
       expect(await fs.readFile(filePath, "utf8")).toBe(writes ? "completed\n" : "original\n");
+    });
+  },
+);
+
+it.for([
+  { permissionCeiling: "read-only", expected: "read-only" },
+  { permissionCeiling: undefined, expected: undefined },
+] as const)(
+  "keeps the turn settings saved with an event: $permissionCeiling",
+  async ({ permissionCeiling, expected }, { signal, onTestFinished }) => {
+    await runEventFixture("session-event-permission-ceiling", onTestFinished, async (state) => {
+      await configureEventState(state);
+      const scope = { agentId: "main", sessionKey: "agent:main:permission-ceiling" };
+      await replaceSessionEntry(scope, {
+        sessionId: "permission-ceiling",
+        updatedAt: Date.now(),
+        sessionStartedAt: Date.now(),
+      });
+      const grants: ReturnType<typeof readRunExecutionGrant>[] = [];
+      runEmbeddedAgentMock
+        .mockReset()
+        .mockImplementation(async (params: RunEmbeddedAgentParams) => {
+          await startEmbeddedTurn(params, "ceiling reply admission");
+          grants.push(readRunExecutionGrant(params));
+          return { payloads: [{ text: "Done" }], meta: { durationMs: 1 } };
+        });
+      const receipt = handoff.enqueueSessionEventForHost("Continue the work.", {
+        ...scope,
+        source: "exec",
+        abortSignal: signal,
+        expectedTarget: await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey, {
+          permissionCeiling,
+        }),
+        deliver: false,
+      });
+      await expect(receipt.accepted).resolves.toEqual({ ok: true });
+      await receipt.settled;
+      expect(grants.map((grant) => grant?.permissionCeiling)).toEqual([expected]);
     });
   },
 );

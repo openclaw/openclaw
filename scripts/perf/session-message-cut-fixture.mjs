@@ -1,5 +1,3 @@
-// Synthetic-only fixture: node --import ./scripts/tsx.mjs scripts/perf/session-message-cut-fixture.mjs <fresh-dir> [GiB=35]
-// Seeds real owner-written large/control transcripts plus unrelated legacy-text sessions.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -56,7 +54,6 @@ for (const [name, count] of [
 await agent.closeOpenClawAgentDatabasesAsync();
 await closeOpenClawStateDatabaseAsync();
 await drainGlobalSingletonLifecycleState();
-// Offline synthetic bootstrap, after every runtime handle has joined.
 const native = new DatabaseSync(options.path);
 native.exec("PRAGMA journal_mode=DELETE; PRAGMA foreign_keys=ON");
 const node = native.prepare(

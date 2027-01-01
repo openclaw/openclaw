@@ -8,13 +8,15 @@ import { activateWorkshopPluginForTest } from "../skills/test-support/workshop-p
 import { prepareAgentMemoryPrompt } from "./memory-prompt-prepare.js";
 import { resolveOwnerPromptNumbers } from "./owner-display.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "./prompt-surface.js";
-import { buildAgentSystemPrompt } from "./system-prompt.js";
+import * as contextFiles from "./system-prompt-context-files.js";
+import { buildSystemPromptToolLines } from "./system-prompt-tool-list.js";
+import { buildAgentSystemPrompt, buildAgentSystemPromptParts } from "./system-prompt.js";
 
 type PromptParams = Parameters<typeof buildAgentSystemPrompt>[0];
 const SKILLS =
   "<available_skills>\n  <skill>\n    <name>demo</name>\n    <location>/skills/demo/SKILL.md</location>\n  </skill>\n</available_skills>";
 
-function renderPrompt(params: Partial<PromptParams> = {}) {
+function renderPrompt(params: Partial<PromptParams>) {
   return buildAgentSystemPrompt({ workspaceDir: "/tmp/openclaw", ...params });
 }
 
@@ -44,6 +46,76 @@ function expectPromptCase(
 }
 
 describe("buildAgentSystemPrompt", () => {
+  it("lists prototype keys without inherited summaries in the prompt", () => {
+    const prompt = renderPrompt({ toolNames: ["constructor", "__proto__"] });
+    expectPromptText(
+      prompt,
+      ["- constructor\n", "- __proto__\n"],
+      ["function Object()", "[object Object]"],
+    );
+    const core = renderPrompt({ toolNames: ["read", "write"] });
+    expect(core).toContain("- read: Read files\n- write: Write files\n");
+  });
+
+  it("renders mixed-case prototype keys as bare tool lines", () => {
+    const names = ["toString", "valueOf", "hasOwnProperty"];
+    const lines = buildSystemPromptToolLines({
+      visibleTools: new Map(names.map((name) => [name, name])),
+      availableTools: new Set(names),
+      promptSurface: "openclaw_main",
+      acpSpawnRuntimeEnabled: false,
+    });
+    expect(lines).toEqual(["- hasOwnProperty", "- toString", "- valueOf"]);
+  });
+
+  it("keeps approval guidance when a provider customizes tool narration", () => {
+    const narration = "Describe the expected change before running a tool.";
+    const params: PromptParams = {
+      workspaceDir: "/workspace",
+      toolNames: ["exec", "read"],
+      promptContribution: {
+        sectionOverrides: { tool_call_style: "## Tool Call Style\n" + narration },
+      },
+      runtimeInfo: { channel: "telegram", capabilities: ["inlineButtons"] },
+    };
+
+    const withExec = buildAgentSystemPromptParts(params);
+    expect(withExec.systemPrompt).toContain(narration);
+    expect(withExec.systemPrompt).toContain("Only the user sends `/approve`");
+    expect(withExec.systemPrompt).toContain("Let policy decide approval.");
+    expect(withExec.systemPrompt).not.toContain("approval is pending");
+    expect(withExec.turnEnvironment).toContain("rely on the native card or buttons");
+
+    const noExec = buildAgentSystemPromptParts({ ...params, toolNames: ["read"] });
+    expect(noExec.systemPrompt).toContain(narration);
+    expect(noExec.systemPrompt).not.toContain("## Exec Approvals");
+    expect(noExec.turnEnvironment).not.toContain("Exec approvals:");
+  });
+
+  it("rerenders evicted large prefixes while keeping the newest warm", () => {
+    const params = (label: string) => ({
+      contextFiles: [{ path: "AGENTS.md", content: `${label}${"x".repeat(1_200_000)}` }],
+    });
+    const oldest = params("oldest");
+    const newest = params("newest");
+    const oldestPrompt = renderPrompt(oldest);
+    const newestPrompt = renderPrompt(newest);
+
+    const renderContext = vi.spyOn(contextFiles, "buildProjectContextSection");
+    try {
+      const cached = renderPrompt(newest);
+      const hotRenders = renderContext.mock.calls.length;
+      const reread = renderPrompt(oldest);
+      const oldRenders = renderContext.mock.calls.length - hotRenders;
+
+      expect(cached).toBe(newestPrompt);
+      expect(hotRenders).toBe(0);
+      expect(reread).toBe(oldestPrompt);
+      expect(oldRenders).toBe(1);
+    } finally {
+      renderContext.mockRestore();
+    }
+  });
   it.each<Partial<PromptParams>>([
     {},
     { promptMode: "minimal", promptSurface: "subagent" },
@@ -232,8 +304,9 @@ describe("buildAgentSystemPrompt", () => {
         "## Provider Stable\n\nStable guidance.",
         "## Provider Dynamic\n\nDynamic guidance.",
         "## Tool Call Style\nProvider-specific tool call guidance.",
+        "Only the user sends `/approve`",
+        "## Exec Approvals",
       ],
-      ["## Exec Approvals"],
     ],
     [
       "sanitizes runtime cwd before rendering directory roles",
@@ -415,7 +488,6 @@ describe("buildAgentSystemPrompt", () => {
     ],
   ])("%s", expectPromptCase);
   it("preserves Workshop guidance for deferred Code Mode tools", async () => {
-    // The skill-workshop plugin registers the Workshop section as its tool's prompt guidance.
     onTestFinished((await activateWorkshopPluginForTest()).reset);
     const deferred = { toolNames: ["exec", "wait"], capabilityToolNames: ["skill_workshop"] };
     expect(renderPrompt({ ...deferred, codeModeActive: true, promptMode: "minimal" })).toContain(
@@ -537,6 +609,35 @@ describe("buildAgentSystemPrompt", () => {
     }
   });
 
+  it.each<[string, Parameters<typeof renderPrompt>[0]]>([
+    ["file reads", { toolNames: ["read"] }],
+    ["CLI-backend file reads", { promptSurface: "cli_backend", toolNames: [] }],
+    ["direct skill reads", { toolNames: ["skills_read"] }],
+    ["direct skill reads and search", { toolNames: ["skills_read", "skills_search"] }],
+    [
+      "dispatched skill reads and search",
+      {
+        toolNames: ["dispatch_action"],
+        capabilityToolNames: ["dispatch_action", "skills_read", "skills_search"],
+      },
+    ],
+    ["Code Mode reads", { codeModeActive: true, capabilityToolNames: ["skills_read"] }],
+    [
+      "Code Mode reads and search",
+      { codeModeActive: true, capabilityToolNames: ["skills_read", "skills_search"] },
+    ],
+    ["search without listed skills", { toolNames: ["read", "skills_search"], skillsPrompt: "" }],
+  ])("reuses loaded skill instructions with %s", (_name, params) => {
+    const prompt = renderPrompt({
+      ...(params.codeModeActive ? { toolNames: ["exec", "wait"] } : {}),
+      skillsPrompt: SKILLS,
+      ...params,
+    });
+    expect(prompt.split("## Skills\n")[1]?.split("\n## ")[0]).toContain(
+      "\nReuse complete skill text still in context; reread if missing, truncated or changed.\n",
+    );
+  });
+
   it("keeps CLI-backend skills when the external harness owns file tools", () => {
     const prompt = renderPrompt({
       promptSurface: "cli_backend",
@@ -600,8 +701,12 @@ describe("buildAgentSystemPrompt", () => {
   it("gates sub-agent orchestration guidance on available tools", () => {
     const msg = renderPrompt({ toolNames: ["message", "sessions_send"] });
     const spawn = renderPrompt({ toolNames: ["sessions_spawn"] });
-    expect(msg).not.toContain("delegate bounded independent work via `sessions_spawn`");
-    expect(spawn).toContain("delegate bounded independent work via `sessions_spawn`");
+    expect(msg).not.toContain(
+      "Use `sessions_spawn` only when asked, for independent parallel work, or if you lack the tool",
+    );
+    expect(spawn).toContain(
+      "Use `sessions_spawn` only when asked, for independent parallel work, or if you lack the tool",
+    );
   });
 
   it("keeps prefer delegation out of minimal prompts and conditions follow-up guidance", () => {
@@ -615,6 +720,20 @@ describe("buildAgentSystemPrompt", () => {
     expect(withSend).toContain("follow up via `sessions_send`");
     expect(withoutSend).not.toContain("follow up via `sessions_send`");
     expect(minimal).not.toContain("## Delegation");
+  });
+
+  it("lets a prefer session without exec delegate work it cannot run", () => {
+    const prompt = renderPrompt({
+      toolNames: ["sessions_spawn"],
+      subagentDelegationMode: "prefer",
+    });
+    const delegation = prompt.split("## Delegation\n")[1]?.split("\n## ")[0];
+    expect(prompt).not.toContain("- exec:");
+    expect(delegation).toContain(
+      "Only delegate via `sessions_spawn` when asked, for independent parallel work, or if you lack the tool;",
+    );
+    expect(delegation).toContain("Otherwise run your own builds, tests, and sequential work;");
+    expect(delegation).not.toContain("Run your own builds and tests;");
   });
 
   it("requires in-turn child collection for isolated automation with sessions_yield", () => {
@@ -950,13 +1069,13 @@ describe("system prompt memory and runtime cache boundary", () => {
       },
       { proactiveSubagentOrchestration: true },
       [["## Execution Bias"], ["## Proactive Sub-Agent Orchestration"]],
-      [["## Care", "## Delegation", "Execute work directly by default;"], ["Ultra active"]],
+      [["## Care", "## Delegation", "Use `sessions_spawn` only when asked"], ["Ultra active"]],
       [
         [
           "## Care",
           "## Proactive Sub-Agent Orchestration",
           "Ultra active",
-          "Execute work directly by default;",
+          "Use `sessions_spawn` only when asked",
         ],
         ["## Delegation"],
       ],
@@ -1003,4 +1122,59 @@ describe("system prompt memory and runtime cache boundary", () => {
       expectPromptText(next.suffix, ...nextSuffix);
     },
   );
+
+  it("omits channel, control, UI, and task-suggestion sections for headless local runs", () => {
+    const headless = renderPrompt({
+      toolNames: ["read", "write", "edit", "apply_patch", "ls", "exec", "process"],
+      runtimeInfo: { agentId: "main" },
+    });
+
+    expectPromptText(
+      headless,
+      ["## Tooling", "## Care", "## Exec Approvals", "## Runtime"],
+      [
+        "## OpenClaw Control",
+        "## Messaging",
+        "## Assistant Output Directives",
+        "## UI Presentation",
+        "## Session routing",
+        "suggest_task",
+        "Group login or pairing",
+        "openclaw channels add",
+      ],
+    );
+  });
+
+  it.each(["webchat", "telegram", "discord"] as const)(
+    "preserves channel sections for interactive %s sessions",
+    (channel) => {
+      const prompt = renderPrompt({
+        toolNames: ["read", "exec", "message", "openclaw", "sessions_spawn"],
+        runtimeInfo: { agentId: "main", channel },
+      });
+
+      expectPromptText(prompt, [
+        "## OpenClaw Control",
+        "## Messaging",
+        "## Assistant Output Directives",
+        "## Session routing",
+        "suggest_task",
+        "Group login or pairing",
+      ]);
+    },
+  );
+
+  it("preserves group pairing safety and control recovery for restricted interactive channel sessions", () => {
+    const restrictedGroup = renderPrompt({
+      toolNames: ["read", "exec"],
+      runtimeInfo: { agentId: "main", channel: "discord", chatType: "group" },
+    });
+
+    expectPromptText(restrictedGroup, [
+      "## OpenClaw Control",
+      "Config recovery:",
+      "Group login or pairing:",
+      "openclaw channels add <channel>",
+    ]);
+  });
 });

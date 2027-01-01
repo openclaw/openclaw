@@ -77,7 +77,6 @@ describe("resolveRecordedPublicationBaseBranch", () => {
       ["main", "main"],
       ["origin/main", "main"],
       ["cafe1234", "cafe1234"],
-      // Hex text that names no commit stays a branch name for GitHub to verify.
       ["0000000", "0000000"],
     ]) {
       const result = resolve(root, baseRef!, false);
@@ -88,7 +87,6 @@ describe("resolveRecordedPublicationBaseBranch", () => {
 });
 
 describe("gitHubBranchPresence", () => {
-  // A stand-in `gh` that answers the ref read the way the real CLI does.
   const presence = (script: string) => {
     const bin = temporary.make("publication-recorded-base-gh-");
     fs.writeFileSync(path.join(bin, "gh"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });

@@ -2,8 +2,6 @@ import OpenClawChatUI
 import SwiftUI
 import UIKit.UIGestureRecognizerSubclass
 
-/// Root chat supports dragging from the conversation. Other root screens open
-/// from the leading edge only, and pushed screens keep their back gesture.
 struct SidebarDrawerGesturePolicy: Equatable {
     enum OpeningRegion: Equatable {
         case disabled
@@ -69,16 +67,6 @@ struct SidebarDrawerGesturePolicy: Equatable {
         return .open
     }
 
-    /// Card displacement while a pan is tracking, relative to its resting position.
-    static func trackingOffset(for intent: Intent, translation: CGFloat, sidebarWidth: CGFloat) -> CGFloat {
-        switch intent {
-        case .open:
-            max(0, min(sidebarWidth, translation))
-        case .close:
-            max(-sidebarWidth, min(0, translation))
-        }
-    }
-
     /// Where the card settles when the pan ends; a flick back toward the start cancels.
     static func action(for intent: Intent, translation: CGFloat, velocity: CGFloat) -> Action {
         let direction: CGFloat = intent == .open ? 1 : -1
@@ -94,9 +82,12 @@ struct SidebarDrawerGesturePolicy: Equatable {
 struct SidebarDrawerPanGesture: UIGestureRecognizerRepresentable {
     let intent: SidebarDrawerGesturePolicy.Intent
     let policy: SidebarDrawerGesturePolicy
-    let sidebarWidth: CGFloat
+    let opensTowardLeading: Bool
+    /// Decides where the card settles from the pan's translation and velocity.
+    let settleAction: (SidebarDrawerGesturePolicy.Intent, CGFloat, CGFloat) -> SidebarDrawerGesturePolicy.Action
     let onChanged: (CGFloat) -> Void
-    let onEnded: (SidebarDrawerGesturePolicy.Action) -> Void
+    /// The settle action and the release velocity in points per second, positive in the opening direction.
+    let onEnded: (SidebarDrawerGesturePolicy.Action, CGFloat) -> Void
 
     func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
         Coordinator(intent: self.intent, policy: self.policy)
@@ -119,6 +110,7 @@ struct SidebarDrawerPanGesture: UIGestureRecognizerRepresentable {
 
     func updateUIGestureRecognizer(_ recognizer: SidebarDrawerPanRecognizer, context: Context) {
         context.coordinator.policy = self.policy
+        recognizer.opensTowardLeading = self.opensTowardLeading
         recognizer.isEnabled = self.policy.isEnabled(for: self.intent)
     }
 
@@ -127,20 +119,14 @@ struct SidebarDrawerPanGesture: UIGestureRecognizerRepresentable {
         switch recognizer.state {
         case .began, .changed:
             if recognizer.state == .began { Self.mark(self.intent, "began") }
-            self.onChanged(SidebarDrawerGesturePolicy.trackingOffset(
-                for: self.intent,
-                translation: translation,
-                sidebarWidth: self.sidebarWidth))
+            self.onChanged(translation)
         case .ended:
-            let action = SidebarDrawerGesturePolicy.action(
-                for: self.intent,
-                translation: translation,
-                velocity: recognizer.drawerVelocity)
+            let action = self.settleAction(self.intent, translation, recognizer.drawerVelocity)
             Self.mark(self.intent, "ended:\(action)")
-            self.onEnded(action)
+            self.onEnded(action, recognizer.drawerVelocity)
         case .cancelled, .failed:
             Self.mark(self.intent, "cancelled")
-            self.onEnded(.ignore)
+            self.onEnded(.ignore, 0)
         default:
             break
         }
@@ -167,10 +153,9 @@ struct SidebarDrawerPanGesture: UIGestureRecognizerRepresentable {
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             guard self.intent == .open, self.policy.openingRegion == .content else { return true }
-            // Keep the composer and horizontally scrolling chat content in control of their own drags.
             var view = touch.view
             while let candidate = view, candidate !== gestureRecognizer.view {
-                if candidate is UITextView { return false }
+                if candidate is UITextView || candidate is UISegmentedControl { return false }
                 if let scrollView = candidate as? UIScrollView,
                    scrollView.isScrollEnabled,
                    scrollView.alwaysBounceHorizontal || scrollView.contentSize.width > scrollView.bounds.width + 1
@@ -184,7 +169,7 @@ struct SidebarDrawerPanGesture: UIGestureRecognizerRepresentable {
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let pan = gestureRecognizer as? SidebarDrawerPanRecognizer else { return false }
-            let begins = self.policy.intent(start: pan.start, translation: pan.drawerTranslation) == self.intent
+            let begins = self.policy.intent(start: pan.start, translation: pan.drawerTravel) == self.intent
             if !begins { SidebarDrawerPanGesture.mark(self.intent, "failed-direction") }
             return begins
         }
@@ -193,7 +178,10 @@ struct SidebarDrawerPanGesture: UIGestureRecognizerRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool
         {
-            Self.mustWaitForDrawer(otherGestureRecognizer)
+            if Self.mustWaitForDrawer(otherGestureRecognizer) { return true }
+            guard self.intent == .open, let pan = gestureRecognizer as? SidebarDrawerPanRecognizer else { return false }
+            return pan.opensTowardLeading && otherGestureRecognizer is UIPanGestureRecognizer &&
+                !(otherGestureRecognizer is SidebarDrawerPanRecognizer)
         }
 
         /// A scroll view's pan (the transcript's included) begins only after the drawer pan fails.
@@ -204,48 +192,61 @@ struct SidebarDrawerPanGesture: UIGestureRecognizerRepresentable {
     }
 }
 
-/// A pan measured in drawer space: x from the leading screen edge (positive toward the
-/// trailing edge), y from the top of the window's safe area. It asks `acceptsStart` on
+/// A pan measured in drawer space: x from the screen edge the card leaves when it opens (positive in the
+/// card's opening direction), y from the top of the window's safe area. It asks `acceptsStart` on
 /// touch-down and fails at once when the touch cannot become a drawer pan.
 final class SidebarDrawerPanRecognizer: UIPanGestureRecognizer {
     var acceptsStart: @MainActor (CGPoint) -> Bool = { _ in false }
+    var opensTowardLeading = false
     private(set) var start: CGPoint = .zero
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesBegan(touches, with: event)
         guard self.state == .possible, let touch = touches.first, let window = self.view?.window else { return }
-        self.start = Self.drawerPoint(
-            touch.location(in: window),
-            windowWidth: window.bounds.width,
-            safeAreaTop: window.safeAreaInsets.top,
-            isRightToLeft: self.isRightToLeft)
+        self.start = self.drawerPoint(touch.location(in: window), in: window)
         if !self.acceptsStart(self.start) {
             self.state = .failed
         }
     }
 
+    /// Finger travel since touch-down. `translation(in:)` leaves out UIKit's start threshold, so it can still be
+    /// zero when UIKit asks whether the pan may begin.
+    var drawerTravel: CGSize {
+        guard let window = self.view?.window else { return .zero }
+        let point = self.drawerPoint(self.location(in: window), in: window)
+        return CGSize(width: point.x - self.start.x, height: point.y - self.start.y)
+    }
+
     var drawerTranslation: CGSize {
         let translation = self.translation(in: nil)
-        return CGSize(width: self.isRightToLeft ? -translation.x : translation.x, height: translation.y)
+        return CGSize(width: self.isMirrored ? -translation.x : translation.x, height: translation.y)
     }
 
     var drawerVelocity: CGFloat {
         let velocity = self.velocity(in: nil).x
-        return self.isRightToLeft ? -velocity : velocity
+        return self.isMirrored ? -velocity : velocity
     }
 
-    private var isRightToLeft: Bool {
-        self.view?.effectiveUserInterfaceLayoutDirection == .rightToLeft
+    private var isMirrored: Bool {
+        (self.view?.effectiveUserInterfaceLayoutDirection == .rightToLeft) != self.opensTowardLeading
+    }
+
+    private func drawerPoint(_ point: CGPoint, in window: UIWindow) -> CGPoint {
+        Self.drawerPoint(
+            point,
+            windowWidth: window.bounds.width,
+            safeAreaTop: window.safeAreaInsets.top,
+            isMirrored: self.isMirrored)
     }
 
     static func drawerPoint(
         _ windowPoint: CGPoint,
         windowWidth: CGFloat,
         safeAreaTop: CGFloat,
-        isRightToLeft: Bool) -> CGPoint
+        isMirrored: Bool) -> CGPoint
     {
         CGPoint(
-            x: isRightToLeft ? windowWidth - windowPoint.x : windowPoint.x,
+            x: isMirrored ? windowWidth - windowPoint.x : windowPoint.x,
             y: windowPoint.y - safeAreaTop)
     }
 }

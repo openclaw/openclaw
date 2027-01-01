@@ -18,7 +18,7 @@ scenario:
   docsRefs:
     - docs/tools/subagents.md
     - docs/concepts/qa-e2e-automation.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - src/gateway/session-utils.ts
     - src/agents/subagents/registry/subagent-run-liveness.ts

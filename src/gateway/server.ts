@@ -1,9 +1,3 @@
-/**
- * Lazy public entrypoint for the gateway server implementation.
- *
- * Keeping `server-start` behind dynamic import lets light-weight callers import
- * server types and helpers without paying the full startup dependency graph.
- */
 import { performance } from "node:perf_hooks";
 import { measureGatewayBootstrapStep } from "../cli/startup-trace.js";
 import { installDatabaseProcessRole } from "../infra/database-engine/admission-scope.js";
@@ -69,7 +63,6 @@ async function closeWithRuntimeCleanup(
   }
 }
 
-/** Starts the gateway server after lazily loading the full server implementation. */
 export function startGatewayServer(
   port = 18789,
   opts: GatewayServerOptions = {},
@@ -102,7 +95,8 @@ async function startGatewayServerLive(
     const log = createSubsystemLogger("gateway");
     const databasePath = resolveOpenClawStateSqlitePath();
     gatewayStateOwner?.assertDatabaseAccess(databasePath);
-    const signal = captureGatewayStateOwner(databasePath)?.signal;
+    const stateOwner = captureGatewayStateOwner(databasePath);
+    const signal = stateOwner?.signal;
     const onOwnerLost = () => {
       const reason = String(signal?.reason);
       const restart = close ? opts.hotReloadRecovery?.(reason) : undefined;
@@ -115,13 +109,17 @@ async function startGatewayServerLive(
     signal?.addEventListener("abort", onOwnerLost, { once: true });
     detachOwner = () => signal?.removeEventListener("abort", onOwnerLost);
     signal?.throwIfAborted();
-    const server = await startGatewayServerWithRuntime(port, { ...opts, gatewayStateOwner });
+    const server = await startGatewayServerWithRuntime(port, {
+      ...opts,
+      gatewayStateOwner,
+      getSecretsStoreOwnerId:
+        stateOwner?.role === "gateway" ? stateOwner.currentOwnerId : undefined,
+    });
     let closing: Promise<void> | undefined;
     const closeServer: GatewayServer["close"] = (closeOptions) => {
       detachOwner?.();
       return (closing ??= (async () => {
         await server.close(closeOptions);
-        // A failed join retains ownership: another starter must not enter over live work.
         await ownedLock?.release();
       })());
     };
@@ -189,7 +187,11 @@ async function startGatewayServerWithRuntime(
               stateSchemaReader,
             });
           },
-          { deferInspections: !opts.updateCanary },
+          {
+            deferInspections: !opts.updateCanary,
+            requiredAgentId: opts.dangerouslyAllowWorkerMessagesAsUser,
+            updateCanary: opts.updateCanary,
+          },
         );
       });
       return {
@@ -212,12 +214,9 @@ async function startGatewayServerWithRuntime(
       );
     }
   };
-  // Gateway brokerage targets Linux's page-table copy cost.
   if (process.platform !== "linux" || !supportsSpawnBrokerCommandTransport()) {
     return await start();
   }
-  // Broker close runs after an in-place update may have replaced chunks on disk; it
-  // must not first-import its cleanup owners then.
   const [
     { startGatewaySpawnBroker, runWithSpawnBroker },
     { shutdownProcessSupervisor },
@@ -231,7 +230,6 @@ async function startGatewayServerWithRuntime(
   ]);
   let logger: { info: (message: string) => void } | undefined;
   const broker = await startGatewaySpawnBroker({
-    // Bootstrap resolves the profile later; the broker must be placed before it.
     profile: await predictGatewayStartupResourceProfile(opts.startupConfigSnapshotRead),
     onReady(pid, restarted) {
       if (restarted) {
@@ -247,15 +245,11 @@ async function startGatewayServerWithRuntime(
     return await start();
   }
   const closeBroker = async () => {
-    // Core can retain connection work before reaching its process join. Keep the
-    // broker alive until command results, output, and service-child cleanup settle.
     const errors: unknown[] = [];
     const steps = [
       ["process-supervisor", () => shutdownProcessSupervisor()],
-      // A failed required core join can stop before the admission sidecar runs.
       ["database-admission", () => stopDatabaseAdmission?.()],
       ["broker-read-only-workers", () => closeSqliteReadOnlyWorkersForBroker(broker)],
-      // Readers that did not close remain attached children for broker termination.
       ["spawn-broker", () => broker.close()],
     ] as const;
     for (const [name, close] of steps) {
@@ -281,7 +275,6 @@ async function startGatewayServerWithRuntime(
       ...server,
       close: (closeOptions) =>
         runWithSpawnBroker(broker, () =>
-          // The tail keeps joining in order even when its process owner must proceed to exit.
           closeWithRuntimeCleanup(
             "spawn-broker-runtime",
             () => server.close(closeOptions),

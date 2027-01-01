@@ -1,4 +1,3 @@
-// Manual compaction renders the recovery footer from the run's callable tools, as in-turn does.
 import type { Model } from "@openclaw/llm-core";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -43,7 +42,6 @@ it.each([
   [undefined, true],
   [["read"], false],
 ] as const)("renders the recovery footer for toolsAllow %j: %s", async (toolsAllow, footer) => {
-  // The harness resets modules and installs doMocks; only post-reset imports see those mocks.
   const { guardSessionManager } = await import("../session-tool-result-guard-wrapper.js");
   const { createAgentSession } = await import("../sessions/sdk.js");
   const { resolveEmbeddedAgentStream } = await import("./stream-resolution.js");

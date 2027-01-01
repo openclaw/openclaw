@@ -20,8 +20,6 @@ function luminance(color: RenderedColor) {
 suite.define(() => {
   it("keeps the new-session action readable through hover and press", async () => {
     const { page } = await openThemedChat("claw", "light");
-    // The filled New session action is the tablet header's; the sidebar's and the phone pill's
-    // are plain.
     await page.setViewportSize({ width: 820, height: 900 });
     await page.goto(suite.server.baseUrl + "chat");
     const action = page.locator(".header-new-session");
@@ -106,7 +104,6 @@ suite.define(() => {
         };
       });
       const focus = await page.evaluate(resolveRenderedColors, rawFocus);
-      // The header action insets its outline, so it only crosses the action's own fill.
       for (const background of [focus.background!]) {
         const [low, high] = [luminance(background), luminance(focus.foreground!)].toSorted(
           (a, b) => a - b,
@@ -215,7 +212,6 @@ suite.define(() => {
         .toEqual({ color: "rgb(255, 255, 255)", background: "rgb(230, 115, 92)" });
     }
     await capture(actions[0]!, "send.png");
-    // Tablet navigation keeps the filled header action; the phone pill is intentionally neutral.
     await page.setViewportSize({ width: 820, height: 900 });
     await page.goto(suite.server.baseUrl + "sessions");
     const mobileAction = page.locator(".header-new-session");

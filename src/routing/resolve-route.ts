@@ -14,9 +14,11 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { shouldLogVerbose } from "../globals.js";
 import { logDebug } from "../logger.js";
 import {
+  normalizePeerConstraint,
   normalizeRouteBindingId,
   normalizeRouteBindingRoles,
   routeBindingScopeMatches,
+  type NormalizedPeerConstraint,
 } from "./binding-scope.js";
 import { peerKindMatches } from "./peer-kind-match.js";
 import {
@@ -27,12 +29,6 @@ import {
   normalizeAccountId,
   normalizeAgentId,
 } from "./session-key.js";
-
-type NormalizedPeerConstraint =
-  | { state: "none" }
-  | { state: "invalid" }
-  | { state: "wildcard-kind"; kind: ChatType }
-  | { state: "valid"; kind: ChatType; id: string };
 
 type NormalizedBindingMatch = {
   accountPattern: string;
@@ -56,7 +52,6 @@ type EvaluatedBindingsCache = {
 
 const evaluatedBindingsCacheByCfg = new WeakMap<OpenClawConfig, EvaluatedBindingsCache>();
 const MAX_EVALUATED_BINDINGS_CACHE_KEYS = 2000;
-// Source-order candidates and their lookup index share one cache generation.
 type EvaluatedBindingsEntry = {
   bindings: EvaluatedBinding[];
   index: ReturnType<typeof buildEvaluatedBindingsIndex>;
@@ -81,7 +76,6 @@ function buildEvaluatedBindingsByChannel(
       continue;
     }
     const match = normalizeBindingMatch(binding.match);
-    // Unmatchable peers cannot establish routing or account-ownership evidence.
     if (match.peer.state === "invalid") {
       continue;
     }
@@ -150,7 +144,6 @@ function pushToIndexMap(
 }
 
 function peerLookupKey(kind: ChatType, id: string): string {
-  // Group/channel matching is interchangeable; share one source-ordered bucket.
   return `${kind === "channel" ? "group" : kind}:${id}`;
 }
 
@@ -246,23 +239,6 @@ function getEvaluatedBindingsForChannelAccount(
   return evaluated;
 }
 
-function normalizePeerConstraint(
-  peer: { kind?: string; id?: string } | undefined,
-): NormalizedPeerConstraint {
-  if (!peer) {
-    return { state: "none" };
-  }
-  const kind = normalizeChatType(peer.kind);
-  const id = normalizeRouteBindingId(peer.id);
-  if (!kind || !id) {
-    return { state: "invalid" };
-  }
-  if (id === "*") {
-    return { state: "wildcard-kind", kind };
-  }
-  return { state: "valid", kind, id };
-}
-
 function normalizeBindingMatch(
   match: AgentRouteBinding["match"] | undefined,
 ): NormalizedBindingMatch {
@@ -286,17 +262,14 @@ export type RoutePeer = {
 export type ResolveAgentRouteInput = {
   cfg: OpenClawConfig;
   channel: string;
-  /** Known owner when no configured binding matches this route. */
   defaultAgentId?: string;
   accountId?: string | null;
   peer?: RoutePeer | null;
   dmScope?: DmScope;
   groupScope?: GroupScope;
-  /** Parent peer for threads — used for binding inheritance when peer doesn't match directly. */
   parentPeer?: RoutePeer | null;
   guildId?: string | null;
   teamId?: string | null;
-  /** Discord member role IDs — used for role-based agent routing. */
   memberRoleIds?: string[];
 };
 
@@ -304,16 +277,11 @@ export type ResolvedAgentRoute = {
   agentId: string;
   channel: string;
   accountId: string;
-  /** Effective direct-message scope after a matching binding override. */
   dmScope?: DmScope;
   groupScope?: GroupScope;
-  /** Internal session key used for persistence + concurrency. */
   sessionKey: string;
-  /** Convenience alias for direct-chat collapse. */
   mainSessionKey: string;
-  /** Which session should receive inbound last-route updates. */
   lastRoutePolicy: "main" | "session";
-  /** Match description for debugging/logging. */
   matchedBy:
     | "binding.peer"
     | "binding.peer.parent"
@@ -346,7 +314,6 @@ export function buildAgentSessionKey(params: {
   channel: string;
   accountId?: string | null;
   peer?: RoutePeer | null;
-  /** DM session scope. */
   dmScope?: DmScope;
   groupScope?: GroupScope;
   identityLinks?: Record<string, string[]>;
@@ -563,7 +530,6 @@ export function resolveAgentRoute(input: ResolveAgentRouteInput): ResolvedAgentR
     matchedBy: Exclude<ResolvedAgentRoute["matchedBy"], "default">,
     bindingScope = scope,
   ) => {
-    // Index buckets enforce tier membership; compound scope constraints still apply.
     const matched = candidates?.find((candidate) =>
       matchesBindingScope(candidate.match, bindingScope),
     );
@@ -650,8 +616,6 @@ export function listEffectiveGroupRouteBindings(cfg: OpenClawConfig) {
     const accountId = match.accountPattern === "*" ? sentinel : match.accountPattern;
     const roleWitnesses = match.roles?.map((role) => [role]) ?? [[]];
 
-    // Equality/wildcard fields need one fresh value for each open domain. Role matching
-    // is positive OR, so singleton candidate roles prove existence without sampling.
     return roleWitnesses.some(
       (memberRoleIds) =>
         resolveAgentRoute({

@@ -77,6 +77,60 @@ describe("gateway method registry", () => {
     expect(registry.isControlPlaneWrite("example.write")).toBe(true);
   });
 
+  it("selects worker methods without changing their authorization or other methods", () => {
+    const inputs = createCoreGatewayMethodDescriptors(
+      Object.fromEntries(listCoreGatewayMethodNames().map((name) => [name, handler])),
+    );
+    const stock = createGatewayMethodRegistry(inputs);
+    const environments = [
+      "environments.create",
+      "environments.destroy",
+      "environments.prepare",
+      "environments.session.create",
+      "environments.session.destroy",
+      "environments.session.exec",
+      "worker.desktop.observe",
+      "worker.desktop.launch",
+      "desktop.launch",
+    ];
+    const placement = ["sessions.dispatch", "sessions.reclaim", "sessions.move"];
+    for (const workerEnvironmentService of [false, true]) {
+      for (const workerPlacementDispatchService of [false, true]) {
+        const registry = createGatewayMethodRegistry(inputs, undefined, {
+          workerEnvironmentService,
+          workerPlacementDispatchService,
+        });
+        const excluded = new Set([
+          ...(workerEnvironmentService ? [] : environments),
+          ...(workerPlacementDispatchService ? [] : placement),
+        ]);
+        const included = (name: string) => !excluded.has(name);
+        expect(registry.listMethods()).toEqual(stock.listMethods().filter(included));
+        expect(registry.listAdvertisedMethods()).toEqual(
+          stock.listAdvertisedMethods().filter(included),
+        );
+        for (const name of [...environments, ...placement]) {
+          expect(registry.getHandler(name)).toBe(included(name) ? handler : undefined);
+          expect(registry.getScope(name)).toBe(stock.getScope(name));
+          expect(registry.requiresAuthenticatedProfile(name)).toBe(
+            stock.requiresAuthenticatedProfile(name),
+          );
+        }
+      }
+    }
+  });
+
+  it("rejects conflicting registrations even for an unavailable method", () => {
+    const name = "environments.create";
+    const plugin = createPluginGatewayMethodDescriptor({ pluginId: "demo", name, handler });
+    expect(() =>
+      createGatewayMethodRegistry([core(name, { scope: ADMIN_SCOPE }), plugin], undefined, {
+        workerEnvironmentService: false,
+        workerPlacementDispatchService: true,
+      }),
+    ).toThrow(`gateway method already registered: ${name}`);
+  });
+
   it("rejects duplicate method names", () => {
     expect(() =>
       createGatewayMethodRegistry([core("same"), core("same", { scope: WRITE_SCOPE })]),
@@ -131,7 +185,6 @@ describe("gateway method registry", () => {
         expect(registry.requiresAuthenticatedProfile(method), method).toBe(required);
       }
     };
-    // Profile accent projection must wait for pending GitHub identity sync.
     expectProfile(
       "users.self talk.config talk.voice.get talk.voice.set agent chat.history sessions.list openclaw.chat projects.list aux.approvals".split(
         " ",

@@ -14,8 +14,6 @@ const directories = useAutoCleanupTempDirTracker(afterAll);
 let runtimeUrl: string;
 
 beforeAll(async () => {
-  // The alias process must preserve symlinks without loading pnpm's source-loader
-  // dependency layout. Bundle the real owner and its worker like an installed CLI.
   const runtime = directories.make("openclaw-retained-owner-");
   const schemas = createStateSchemaInlinePlugin();
   for (const [source, output] of [
@@ -122,7 +120,6 @@ for (const runtime of ["node", "bun", "node-alias", "node-short-path"] as const)
         const shortPath = spawnSync(
           process.env.ComSpec ?? "cmd.exe",
           ["/d", "/c", `for %I in ("${root}") do @echo %~sI`],
-          // cmd.exe owns the command string rather than CRT argument quoting.
           { encoding: "utf8", windowsVerbatimArguments: true },
         );
         expect(shortPath.error, shortPath.stderr).toBeUndefined();

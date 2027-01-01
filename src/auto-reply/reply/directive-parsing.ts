@@ -11,7 +11,6 @@ export type DirectiveRemoval = (
   syntaxEnd: number,
 ) => void;
 
-/** Remove a recognized span without rewriting unrelated prompt bytes. */
 export function removeDirectiveSpan(
   body: string,
   start: number,
@@ -23,8 +22,6 @@ export function removeDirectiveSpan(
   const lineStart = body.lastIndexOf("\n", start - 1) + 1;
   const beforeOnLine = body.slice(lineStart, start);
   const lineEnding = /^[ \t]*(?:\r?\n|$)/.exec(body.slice(end));
-  // A directive-only line owns its line ending, never the next line's indentation.
-  // Inline directives own at most one separator; the remaining spacing is user text.
   if (/^[ \t]*$/.test(beforeOnLine) && lineEnding) {
     removalStart = lineStart;
     removalEnd += lineEnding[0].length;
@@ -46,12 +43,10 @@ export function removeDirectiveSpan(
   return cleaned;
 }
 
-/** Only a colon commits an argument prefix; whitespace belongs to the next accepted token. */
 export function skipDirectiveArgPrefix(raw: string): number {
   return /^\s*:/.exec(raw)?.[0].length ?? 0;
 }
 
-/** Stops at the token end; following whitespace is consumed only with another accepted token. */
 export function takeDirectiveToken(
   raw: string,
   startIndex: number,
@@ -62,7 +57,6 @@ export function takeDirectiveToken(
     : { token: null, nextIndex: raw.length };
 }
 
-/** Replay accepted syntax spans through the same whitespace owner on rendered sender text. */
 export function createCommandSourceCleanup(
   source: ChannelCommandSource,
   options?: { targetRange?: CommandSourceRange; includeLabels?: boolean },

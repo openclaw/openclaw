@@ -379,8 +379,6 @@ it("streams ordinary divergence before completion, including snapshot-free delta
   source.push({ type: "text_delta", contentIndex: 0, delta: "synthetic-" });
   source.push({ type: "text_delta", contentIndex: 0, delta: "ordinary text" });
   try {
-    // The event stream may coalesce unread adjacent deltas. Require all text
-    // before sending a terminal event, regardless of provider packet boundaries.
     await Promise.race([earlyText.promise, drain]);
     expect(streamedText).toBe(expectedText);
     expect(events.some((event) => event.type === "done")).toBe(false);

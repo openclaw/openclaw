@@ -1,16 +1,3 @@
-/**
- * Warm Codex request-owner benchmark with synthetic policy/client boundaries.
- * The real request scope, timeout and cancellation code runs; no Codex process,
- * network, credentials or live state. Reuses a 100-row page over 10,000 thread IDs.
- *
- * node --expose-gc scripts/perf/codex-request-imports.ts
- * Builds only the request owner; the measured child uses native ESM without tsx.
- * Use --owner <saved request.ts> for a baseline, --mode allocation in a separate
- * pass, or --mode counts --assert-single-load for the import-work regression.
- * Alternate base/candidate launch order. Warmup and fixtures are excluded.
- * Acceptance: zero repeated module resolutions, unchanged request/policy counts,
- * lower warm allocation or CPU per request; no whole-Gateway claim.
- */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -83,8 +70,6 @@ if (!values["native-owner"]) {
         {
           name: "synthetic-codex-boundaries",
           setup(builder) {
-            // Keep source-relative resources (for example schema SQL) at their
-            // original locations when bundling this owner outside the dist build.
             builder.onLoad({ filter: /\.[cm]?[jt]s$/ }, async (args) => {
               const contents = readFileSync(args.path, "utf8");
               if (!contents.includes("import.meta")) {
@@ -117,7 +102,6 @@ if (!values["native-owner"]) {
                 ),
               ),
             }));
-            // Resolve external packages from their importing workspace, before moving the bundle.
             builder.onResolve({ filter: /^[\w@]/ }, async (args) => {
               if (args.pluginData || args.path.startsWith("node:")) {
                 return undefined;
@@ -203,7 +187,6 @@ if (!values["native-owner"]) {
       gc.maxMs = Math.max(gc.maxMs, entry.duration);
     }
   });
-  // Forced GC is preparation; only natural collections during the measured run count.
   globalThis.gc?.();
   await nextTurn();
   observer.observe({ entryTypes: ["gc"] });

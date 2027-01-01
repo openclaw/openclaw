@@ -40,7 +40,6 @@ export function resolveSessionAuthProfileOverrideSource(
   return entry.authProfileOverrideSource || (isAutomatic ? "auto" : "user");
 }
 
-/** Keep person-linked session provenance at user-pin strength in runtime consumers. */
 export function resolveCollapsedSessionAuthPinSource(
   entry: AuthProfileOverrideProvenance | undefined,
 ): "auto" | "user" | undefined {
@@ -48,7 +47,6 @@ export function resolveCollapsedSessionAuthPinSource(
   return source === "user-link" ? "user" : source;
 }
 
-/** Compare stored pin identity without normalizing its provenance. */
 export function matchesSessionAuthProfileOverrideSnapshot(
   current: SessionAuthProfileOverrideSnapshot,
   snapshot: SessionAuthProfileOverrideSnapshot,
@@ -66,7 +64,6 @@ function resolvePersistedModelProvider(entry: ProviderLoginSessionEntry): string
   return provider || undefined;
 }
 
-/** Decide one session-profile adoption from the authoritative row read immediately before write. */
 export function decideProviderLoginSessionAdoption(params: {
   currentModelProvider: string | undefined;
   loginProvider: string;
@@ -118,7 +115,6 @@ export function decideProviderLoginSessionAdoption(params: {
     : { status: "unchanged" };
 }
 
-/** A persisted row proves a patch only when it carries the exact login profile we wrote. */
 export function isProviderLoginPatchPersisted(
   persisted: ProviderLoginSessionEntry,
   nextProfileId: string,

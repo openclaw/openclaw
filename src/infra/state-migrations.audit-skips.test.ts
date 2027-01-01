@@ -97,7 +97,6 @@ it.each([
           expect((await audit.migrate()).warnings.join("\n")).toContain("interrupted import");
           failure.mockRestore();
         } else {
-          // Revisit unchanged content after a backup restore changes file metadata.
           await fs.utimes(raw, 1, 1);
         }
         if (shape.startsWith("truncated companion")) {
@@ -284,7 +283,6 @@ it("still refuses when a truncated sanitized companion has unimported raw record
     expect((await audit.migrate()).warnings).toEqual([]);
     const originalSanitized = await fs.readFile(sanitized);
 
-    // Case 1: truncated companion + unimported raw record must refuse and block later repairs.
     await audit.appendJsonLines(raw, [record2]);
     const truncated = originalSanitized.subarray(0, Math.max(1, originalSanitized.length - 10));
     await fs.writeFile(sanitized, truncated);
@@ -307,7 +305,6 @@ it("still refuses when a truncated sanitized companion has unimported raw record
     expect(audit.configRecords()).toHaveLength(beforeCount);
     await fs.access(execPath);
 
-    // Case 2: same-size modified companion with no unimported records must still refuse on hash mismatch.
     await fs.writeFile(sanitized, originalSanitized);
     expect((await migrate()).warnings).toEqual([]);
     const updatedSanitized = await fs.readFile(sanitized);
