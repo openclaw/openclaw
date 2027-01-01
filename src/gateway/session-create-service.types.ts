@@ -232,6 +232,7 @@ export type CreateGatewaySessionParams = {
 export type GatewaySessionResetParams = {
   creationOperation?: SessionCreationOperation;
   key: string;
+  requestId?: string;
   agentId?: string;
   spawnedCwd?: string;
   sessionRoot?: string;
