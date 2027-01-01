@@ -174,6 +174,11 @@ describe("normalizeSlackOutboundText", () => {
       ["escapes raw HTML", "<b>nope</b>", "&lt;b&gt;nope&lt;/b&gt;"],
       ["renders paragraphs with blank lines", "first\n\nsecond", "first\n\nsecond"],
       ["renders ordered lists with numbering", "2. two\n3. three", "2. two\n3. three"],
+      [
+        "keeps one bold run across nested heading emphasis",
+        "## Hello *world* **bold**",
+        "*Hello _world_ bold*",
+      ],
       ["renders headings as bold text", "# Title", "*Title*"],
       ["renders blockquotes", "> > Quote\n> > more", "> > Quote\n> > more"],
     ] as const;

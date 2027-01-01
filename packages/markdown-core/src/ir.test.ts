@@ -631,3 +631,30 @@ it("retains nested quote depth when slicing normalized decorations again", () =>
     { start: 0, end: 5, style: "blockquote" },
   ]);
 });
+
+it("settles touching decorations after equal-start spans change order", () => {
+  const styles: MarkdownIR["styles"] = [
+    { start: 0, end: 4, style: "bold" },
+    { start: 4, end: 6, style: "italic" },
+    { start: 4, end: 7, style: "bold" },
+    { start: 5, end: 8, style: "italic" },
+  ];
+  const merged = mergeStyleSpans(styles);
+  expect(merged).toEqual([
+    { start: 0, end: 7, style: "bold" },
+    { start: 4, end: 8, style: "italic" },
+  ]);
+  expect(mergeStyleSpans(merged)).toEqual(merged);
+});
+
+it("does not collapse code block boundaries when a redundant decoration disappears", () => {
+  const styles: MarkdownIR["styles"] = [
+    { start: 0, end: 9, style: "bold" },
+    { start: 1, end: 5, style: "code_block" },
+    { start: 2, end: 3, style: "bold" },
+    { start: 4, end: 8, style: "code_block" },
+  ];
+  const merged = mergeStyleSpans(styles);
+  expect(merged).toEqual([styles[0], styles[1], styles[3]]);
+  expect(mergeStyleSpans(merged)).toEqual(merged);
+});

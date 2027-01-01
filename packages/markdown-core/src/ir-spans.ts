@@ -170,6 +170,16 @@ function codeQuoteTransitions(blocks: readonly MarkdownBlockSpan[]): Set<number>
   return boundaries;
 }
 
+function isInlineDecoration(style: MarkdownStyle): boolean {
+  return (
+    style === "bold" ||
+    style === "italic" ||
+    style === "underline" ||
+    style === "strikethrough" ||
+    style === "spoiler"
+  );
+}
+
 function mergeOwnedStyleSpans(
   spans: MarkdownStyleSpan[],
   parseBlocks?: readonly MarkdownBlockSpan[],
@@ -177,13 +187,22 @@ function mergeOwnedStyleSpans(
   if (spans.length < 2) {
     return spans;
   }
+  let disjoint = true;
   let prior: MarkdownStyleSpan | undefined;
   for (const span of spans) {
     if (prior && compareStyleSpans(prior, span) > 0) {
       spans.sort(compareStyleSpans);
+      disjoint = false;
       break;
     }
+    if (prior && span.start <= prior.end) {
+      disjoint = false;
+    }
     prior = span;
+  }
+  // Sorted spans with a gap between each pair need no decoration index.
+  if (disjoint) {
+    return spans;
   }
   let codeBoundaries: Set<number> | undefined;
   const canJoinAtBoundary = (span: MarkdownStyleSpan): boolean => {
@@ -201,18 +220,14 @@ function mergeOwnedStyleSpans(
   let inline: Map<string, MarkdownStyleSpan> | undefined;
   let last: MarkdownStyleSpan | undefined;
   for (const span of spans) {
-    const decoration =
-      span.style === "bold" ||
-      span.style === "italic" ||
-      span.style === "underline" ||
-      span.style === "strikethrough" ||
-      span.style === "spoiler";
+    const decoration = isInlineDecoration(span.style);
     const key =
       decoration && span.language !== undefined ? `${span.style}\0${span.language}` : span.style;
     const previous = decoration ? inline?.get(key) : last;
     if (previous?.style === span.style && previous.language === span.language) {
       const overlaps =
-        span.start < previous.end && (span.style !== "blockquote" || parseBlocks !== undefined);
+        span.start < previous.end &&
+        (parseBlocks !== undefined || (span.style !== "blockquote" && span.style !== "code_block"));
       const touches =
         span.start === previous.end && previous === spans[count - 1] && canJoinAtBoundary(span);
       if (overlaps || touches) {
@@ -231,9 +246,28 @@ function mergeOwnedStyleSpans(
   if (count < spans.length) {
     spans.length = count;
   }
-  if (extended) {
-    spans.sort(compareStyleSpans);
+  if (!extended) {
+    return spans;
   }
+  // An extended span can move past another with the same start. Join any
+  // newly adjacent decorations now so a second projection is a no-op.
+  spans.sort(compareStyleSpans);
+  count = 0;
+  for (const span of spans) {
+    const previous = spans[count - 1];
+    if (
+      previous &&
+      previous.end === span.start &&
+      previous.style === span.style &&
+      previous.language === span.language &&
+      isInlineDecoration(span.style)
+    ) {
+      previous.end = span.end;
+    } else {
+      spans[count++] = span;
+    }
+  }
+  spans.length = count;
   return spans;
 }
 
