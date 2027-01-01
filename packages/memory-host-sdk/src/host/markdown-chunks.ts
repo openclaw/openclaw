@@ -75,6 +75,11 @@ function isWordBreak(codePoint: number | undefined): boolean {
   return codePoint === undefined || WORD_BREAK.test(String.fromCodePoint(codePoint));
 }
 
+function codePointBefore(text: string, index: number): number | undefined {
+  const previous = text.codePointAt(index - 2);
+  return previous !== undefined && previous > 0xffff ? previous : text.codePointAt(index - 1);
+}
+
 function takeLinePiece(rest: string, budget: number): { text: string; chars: number } {
   const window = truncateUtf16Safe(rest, budget);
   const windowChars = estimateStringChars(window);
@@ -160,8 +165,10 @@ export function createMarkdownChunker(
             : "";
         if (entry.lineNo === lineNo) {
           const boundary = WORD_BREAK.exec(tail);
-          const before = entry.line.length - tail.length - 1;
-          if (boundary && !isWordBreak(before < 0 ? undefined : entry.line.charCodeAt(before))) {
+          if (
+            boundary &&
+            !isWordBreak(codePointBefore(entry.line, entry.line.length - tail.length))
+          ) {
             tail = tail.slice(boundary.index + boundary[0].length);
           }
         }

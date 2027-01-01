@@ -780,6 +780,7 @@ describe("memory host SDK package internals", () => {
     `${"note ".repeat(573)}yes Silverbrookz${" more".repeat(100)}`,
     `${"note ".repeat(511)}project${"x".repeat(323)}${" more".repeat(100)}`,
     `${"note ".repeat(320)}${"tag,".repeat(240)}project${"x".repeat(323)}${" more".repeat(100)}`,
+    `${"note ".repeat(512)}𐐀Silverbrook ${"x ".repeat(1500)}`,
   ])("keeps every word whole where a long line is cut into chunks (case %#)", (line) => {
     const chunks = chunkMarkdown(line, { tokens: 400, overlap: 80 });
     const split = (text: string) => text.split(/[^\p{L}\p{N}\p{M}_]+/u).filter(Boolean);
