@@ -90,6 +90,12 @@ export type SessionEntryPatchReduction = Omit<
   preserveActivity?: boolean;
 };
 
+export type SessionEntryPatchGroupCommitted = {
+  kind: "session-entry-patch-group";
+  patches: Array<Omit<SessionEntryPatchCommitted, "publication"> & { published?: true }>;
+  publication?: SessionEntryReplacementPublication;
+};
+
 export type SessionEntryPatchReceipt = {
   kind: "session-entry-patch-committed";
   transferId: number;

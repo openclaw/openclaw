@@ -183,6 +183,7 @@ async function loadAgentEntryPatchOperations() {
         .readSessionEntryPatchSnapshot(open(), input)
         .map(({ sessionKey, entry }) => ({ sessionKey, entry })),
     "session.entry.patch.commit": kernel.commitSessionEntryPatch,
+    "session.entry.patch.commitGroup": kernel.commitSessionEntryPatchGroup,
   } satisfies Handlers;
 }
 
@@ -604,6 +605,7 @@ export function createAgentWorkerOperationLoaders(
     "voice.session.mutate": loadAgentVoiceSessionOperations,
     "session.entry.patch.prepare": loadAgentEntryPatchOperations,
     "session.entry.patch.commit": loadAgentEntryPatchOperations,
+    "session.entry.patch.commitGroup": loadAgentEntryPatchOperations,
     "session.turn.prepare": loadAgentTurnOperations,
     "session.turn.commit": loadAgentTurnOperations,
     "session.turn.commitGroup": loadAgentTurnOperations,

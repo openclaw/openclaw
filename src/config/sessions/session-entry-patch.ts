@@ -70,6 +70,121 @@ type SessionEntryPatchResult = {
   writtenSource?: AgentDatabaseExecutionFileIdentity;
 };
 
+export function tryResolveResidentNoopSessionEntryPatch(params: {
+  identity: AgentDatabaseExecutionFileIdentity;
+  reduction: SessionEntryPatchReduction;
+  assertCurrent: () => void;
+  assertCommitAllowed?: () => void;
+  shouldCommit?: () => boolean;
+  guard?: SessionEntryPatchGuard;
+  hasSource?: boolean;
+  hasObservers?: boolean;
+}):
+  | { resolved: true; entry: Readonly<SessionEntry> | null }
+  | {
+      resolved: false;
+      resident?: ReturnType<typeof readSessionActorEntryFacts>;
+      retainedEntry?: SessionEntry;
+    } {
+  const { reduction } = params;
+  const resident = readSessionActorEntryFacts({
+    database: params.identity,
+    sessionKey: reduction.sessionKey,
+  });
+  const retainedEntry = resident?.snapshots === "full" ? resident.entry : undefined;
+  if (
+    retainedEntry &&
+    reduction.preserveActivity &&
+    reduction.operation.kind !== "public-fields" &&
+    reduction.selection.kind === "entry" &&
+    collectSessionEntryLookupKeys(reduction.sessionKey).length === 1 &&
+    !reduction.consumePendingReset &&
+    !reduction.providerReviewMutation &&
+    !reduction.shouldCommitIf &&
+    !reduction.conversation &&
+    !reduction.ensureIdentitySource &&
+    !params.hasSource &&
+    !params.hasObservers
+  ) {
+    const writeIntent: SessionEntryPatchWriteIntent = {};
+    const next = projectSessionEntryPatch({
+      ...reduction,
+      writeIntent,
+      existing: retainedEntry,
+      writeBase: retainedEntry,
+    });
+    if (
+      !writeIntent.invalidateArchiveUndo &&
+      !writeIntent.shellCallMutation &&
+      (!next || sqliteSessionEntriesEqual(next, retainedEntry))
+    ) {
+      params.assertCurrent();
+      params.assertCommitAllowed?.();
+      params.guard?.assertCurrent?.();
+      params.guard?.assertMutationAllowed?.();
+      if (params.shouldCommit?.() === false) {
+        return { resolved: true, entry: null };
+      }
+      return {
+        resolved: true,
+        entry: reduction.returnEntry === false ? null : structuredClone(retainedEntry),
+      };
+    }
+  }
+  return { resolved: false, resident, retainedEntry };
+}
+
+export function decodeSessionEntryPatchDelta(
+  candidate: Pick<SessionEntryPatchCommitted, "entry" | "entryDelta">,
+  publication: SessionEntryReplacementPublication | undefined,
+  retainedEntry: SessionEntry | undefined,
+): SessionEntry | undefined {
+  const delta = candidate.entryDelta;
+  if (!delta) {
+    return undefined;
+  }
+  if (!retainedEntry) {
+    throw new Error("Session patch delta omitted its retained preimage");
+  }
+  const entry = { ...retainedEntry, ...Object.fromEntries(delta.values) };
+  for (const key of delta.removed) {
+    Reflect.deleteProperty(entry, key);
+  }
+  publication?.current.set(delta.sessionKey, attachSessionEntrySnapshots({ ...entry }, {}, "list"));
+  if (publication?.fullEntries) {
+    publication.fullEntries = new Map(publication.fullEntries).set(delta.sessionKey, entry);
+  }
+  const actor = publication?.actorPostimages?.get(delta.sessionKey);
+  if (actor) {
+    actor.entry = entry;
+  }
+  if (delta.returnEntry) {
+    candidate.entry = { ...freezeTrustedJsonSnapshot(entry) };
+  }
+  delete candidate.entryDelta;
+  return entry;
+}
+
+export function decodeAndRegisterSessionEntryPatchCandidate(
+  candidate: Pick<SessionEntryPatchCommitted, "entry" | "entryDelta">,
+  publication: SessionEntryReplacementPublication | undefined,
+  retainedEntry: SessionEntry | undefined,
+  selection: SessionEntryPatchSelection,
+  standaloneCensus: ReturnType<typeof registerSessionPatchEntry>,
+): ReturnType<typeof registerSessionPatchEntry> {
+  const decoded = decodeSessionEntryPatchDelta(candidate, publication, retainedEntry);
+  if (decoded) {
+    return registerSessionPatchEntry(decoded, standaloneCensus);
+  }
+  const key = normalizeStoreSessionKey(
+    selection.kind === "entry" ? selection.sessionKey : selection.target.canonicalKey,
+  );
+  return registerSessionPatchEntry(
+    publication?.fullEntries?.get(key) ?? candidate.entry ?? undefined,
+    standaloneCensus,
+  );
+}
+
 export async function patchSessionEntryInWorker(params: {
   database: OpenClawAgentDatabaseOptions & { path: string };
   databaseIdentity?: string;
@@ -111,45 +226,13 @@ export async function patchSessionEntryInWorker(params: {
     releaseSource,
     candidateKind: "session-entry-patch",
     decodeCandidate(candidate) {
-      const delta = candidate.entryDelta;
-      if (!delta) {
-        const key = normalizeStoreSessionKey(
-          params.selection.kind === "entry"
-            ? params.selection.sessionKey
-            : params.selection.target.canonicalKey,
-        );
-        standaloneCensus = registerSessionPatchEntry(
-          candidate.publication?.fullEntries?.get(key) ?? candidate.entry ?? undefined,
-          standaloneCensus,
-        );
-        return;
-      }
-      if (!retainedEntry) {
-        throw new Error("Session patch delta omitted its retained preimage");
-      }
-      const entry = { ...retainedEntry, ...Object.fromEntries(delta.values) };
-      standaloneCensus = registerSessionPatchEntry(entry, standaloneCensus);
-      for (const key of delta.removed) {
-        Reflect.deleteProperty(entry, key);
-      }
-      candidate.publication?.current.set(
-        delta.sessionKey,
-        attachSessionEntrySnapshots({ ...entry }, {}, "list"),
+      standaloneCensus = decodeAndRegisterSessionEntryPatchCandidate(
+        candidate,
+        candidate.publication,
+        retainedEntry,
+        params.selection,
+        standaloneCensus,
       );
-      if (candidate.publication?.fullEntries) {
-        candidate.publication.fullEntries = new Map(candidate.publication.fullEntries).set(
-          delta.sessionKey,
-          entry,
-        );
-      }
-      const actor = candidate.publication?.actorPostimages?.get(delta.sessionKey);
-      if (actor) {
-        actor.entry = entry;
-      }
-      if (delta.returnEntry) {
-        candidate.entry = { ...freezeTrustedJsonSnapshot(entry) };
-      }
-      delete candidate.entryDelta;
     },
     assertPrepared: () => {
       params.guard?.assertCurrent?.();
@@ -257,54 +340,37 @@ export async function patchSessionEntryInWorker(params: {
         prepared.sources = sourceChecks.map((check) => check.predicate);
         source.assertCurrent();
       }
-      const resident = readSessionActorEntryFacts({
-        database: identity,
-        sessionKey: prepared.sessionKey,
-      });
-      retainedEntry = resident?.snapshots === "full" ? resident.entry : undefined;
-      if (
-        retainedEntry &&
-        "operation" in prepared &&
-        prepared.preserveActivity &&
-        prepared.operation.kind !== "public-fields" &&
-        prepared.selection.kind === "entry" &&
-        collectSessionEntryLookupKeys(prepared.sessionKey).length === 1 &&
-        !prepared.consumePendingReset &&
-        !prepared.providerReviewMutation &&
-        !prepared.shouldCommitIf &&
-        !prepared.conversation &&
-        !prepared.ensureIdentitySource &&
-        !sourceChecks.length &&
-        !source?.workspaceEvidence?.length &&
-        !source?.readCustody?.length &&
-        !source?.nativeSource &&
-        !params.onCommitted &&
-        !params.onCommittedSource
-      ) {
-        const writeIntent: SessionEntryPatchWriteIntent = {};
-        const next = projectSessionEntryPatch({
-          ...prepared,
-          writeIntent,
-          existing: retainedEntry,
-          writeBase: retainedEntry,
+      let resident: ReturnType<typeof readSessionActorEntryFacts>;
+      if ("operation" in prepared) {
+        const fastPath = tryResolveResidentNoopSessionEntryPatch({
+          identity,
+          reduction: prepared,
+          assertCurrent: params.assertCurrent,
+          assertCommitAllowed: () => {
+            params.assertCommitAllowed?.();
+            source?.assertCurrent();
+          },
+          shouldCommit: params.shouldCommit,
+          guard: params.guard,
+          hasSource: Boolean(
+            sourceChecks.length ||
+            source?.workspaceEvidence?.length ||
+            source?.readCustody?.length ||
+            source?.nativeSource,
+          ),
+          hasObservers: Boolean(params.onCommitted || params.onCommittedSource),
         });
-        if (
-          !writeIntent.invalidateArchiveUndo &&
-          !writeIntent.shellCallMutation &&
-          (!next || sqliteSessionEntriesEqual(next, retainedEntry))
-        ) {
-          params.assertCurrent();
-          params.assertCommitAllowed?.();
-          params.guard?.assertCurrent?.();
-          source?.assertCurrent();
-          params.guard?.assertMutationAllowed?.();
-          if (params.shouldCommit?.() === false) {
-            return { entry: null };
-          }
-          return {
-            entry: prepared.returnEntry === false ? null : structuredClone(retainedEntry),
-          };
+        if (fastPath.resolved) {
+          return { entry: fastPath.entry };
         }
+        resident = fastPath.resident;
+        retainedEntry = fastPath.retainedEntry;
+      } else {
+        resident = readSessionActorEntryFacts({
+          database: identity,
+          sessionKey: prepared.sessionKey,
+        });
+        retainedEntry = resident?.snapshots === "full" ? resident.entry : undefined;
       }
       if (retainedEntry && resident) {
         prepared.retainedEntry = {

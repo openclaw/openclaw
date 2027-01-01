@@ -49,6 +49,7 @@ import type { SessionEntryListScope } from "./session-accessor.types.js";
 import { patchSessionActorEntryInScope } from "./session-actor-entry-adapter.js";
 import { getSessionActorStorageBinding } from "./session-actor-storage-binding.js";
 import { assertCanonicalSessionKeyWrite } from "./session-canonical-row.js";
+import { commitSessionEntryPatchInGroup } from "./session-entry-patch-group.js";
 import { readSessionEntryPatchPredicate } from "./session-entry-patch-guard.js";
 import {
   mergeSessionEntryPatch,
@@ -66,6 +67,7 @@ import { patchSessionEntryInWorker } from "./session-entry-patch.js";
 import type {
   SessionEntryPatchGuard,
   SessionEntryPatchCommitted,
+  SessionEntryPatchReduction,
 } from "./session-entry-patch.types.js";
 import { buildInboundSessionCreationStamp } from "./session-entry-provenance.js";
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
@@ -433,6 +435,28 @@ async function patchSqliteSessionEntrySnapshot(
           (error: unknown) => ({ error }),
         )
       : undefined;
+  const reduction: SessionEntryPatchReduction | undefined =
+    typeof params.update === "function"
+      ? undefined
+      : {
+          operation: params.update,
+          selection: params.selection,
+          sessionKey,
+          operationLabel: params.operationLabel,
+          validateCanonicalKeys: params.validateCanonicalKeys,
+          returnEntry:
+            options.result === "none" && !options.onCommitted && !options.onCommittedSource
+              ? false
+              : undefined,
+          fallbackEntry: options.fallbackEntry,
+          replaceEntry: options.replaceEntry,
+          preserveActivity: options.preserveActivity,
+          consumePendingReset: options.consumePendingReset,
+          providerReviewMutation: options.providerReviewMutation,
+          shouldCommitIf: options.workerGuard?.shouldCommitIf,
+          conversation: options.workerGuard?.conversation,
+          ensureIdentitySource,
+        };
   let queuedExecution = creatingExecution;
   const workerPatch = (source: PreparedSessionSourceAuthority, assertSource?: () => void) =>
     patchSessionEntryInWorker({
@@ -451,28 +475,7 @@ async function patchSqliteSessionEntrySnapshot(
       shouldCommit: options.shouldCommit,
       preparedSource: source,
       retainedExecution: options.retainedExecution ?? queuedExecution,
-      reduction:
-        typeof params.update === "function"
-          ? undefined
-          : {
-              operation: params.update,
-              selection: params.selection,
-              sessionKey,
-              operationLabel: params.operationLabel,
-              validateCanonicalKeys: params.validateCanonicalKeys,
-              returnEntry:
-                options.result === "none" && !options.onCommitted && !options.onCommittedSource
-                  ? false
-                  : undefined,
-              fallbackEntry: options.fallbackEntry,
-              replaceEntry: options.replaceEntry,
-              preserveActivity: options.preserveActivity,
-              consumePendingReset: options.consumePendingReset,
-              providerReviewMutation: options.providerReviewMutation,
-              shouldCommitIf: options.workerGuard?.shouldCommitIf,
-              conversation: options.workerGuard?.conversation,
-              ensureIdentitySource,
-            },
+      reduction,
       prepare,
       onCommitted: options.onCommitted,
       onCommittedSource: options.onCommittedSource,
@@ -481,7 +484,52 @@ async function patchSqliteSessionEntrySnapshot(
       return result.entry;
     });
   const sourceAssertion = options.workerGuard?.source;
-  const pendingCommit = runExclusiveSqliteSessionWrite(
+  const reentrantWrite = Boolean(
+    params.sharedWriteReserved || options.retainedExecution || (useWorker && !sourceAssertion),
+  );
+  const groupReduction =
+    reduction &&
+    useWorker &&
+    !options.signal &&
+    !options.onCommitted &&
+    !options.onCommittedSource &&
+    !options.assertCommitAllowed &&
+    !options.shouldCommit &&
+    !options.workerGuard?.assertCurrent &&
+    !options.workerGuard?.assertMutationAllowed &&
+    !params.sharedWriteReserved &&
+    !options.retainedExecution &&
+    !creatingExecution &&
+    !shutdownCapture &&
+    !sourceAssertion &&
+    !ensureIdentitySource
+      ? reduction
+      : undefined;
+  let pendingCommit: Promise<SessionEntry | null> | undefined;
+  if (groupReduction) {
+    pendingCommit = commitSessionEntryPatchInGroup({
+      scope: resolved,
+      database: { ...databaseOptions, path: databasePath },
+      expectedCreationIdentity: targetIdentity,
+      databaseIdentity:
+        typeof captured?.databaseIdentity === "string" ? captured.databaseIdentity : undefined,
+      agentId: resolved.agentId,
+      operationLabel: params.operationLabel,
+      caller: params.caller,
+      reentrant: reentrantWrite,
+      reduction: groupReduction,
+      assertCurrent: () => assertCurrent?.(),
+      runAlone: () =>
+        workerPatch({ assertCurrent: () => {}, checks: [] }).then((entry) => ({
+          entry,
+          writtenSource,
+        })),
+    }).then((result) => {
+      writtenSource = result.writtenSource;
+      return result.entry;
+    });
+  }
+  pendingCommit ??= runExclusiveSqliteSessionWrite(
     resolved,
     async () => {
       if (useWorker) {

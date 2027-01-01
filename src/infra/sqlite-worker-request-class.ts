@@ -279,6 +279,7 @@ const coreCommands = new Set([
   "session.entries.replace",
   "session.entry.acp",
   "session.entry.patch.commit",
+  "session.entry.patch.commitGroup",
   "session.entry.patch.prepare",
   "session.entry.read",
   "session.entry.readResult",
