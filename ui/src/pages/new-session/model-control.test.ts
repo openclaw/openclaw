@@ -1479,7 +1479,27 @@ describe("Effort edits and the remembered model", () => {
         await draft.publish(complete);
         draft.effort("xhigh");
       },
-      { model: "a", thinkingLevel: "xhigh" },
+      { model: "remembered/a", thinkingLevel: "xhigh" },
+    ],
+    [
+      "saves Effort on a provider name in another case after a rejected refresh",
+      { model: "Remembered/a", thinkingLevel: "high" },
+      async (draft) => {
+        await draft.open(complete);
+        await draft.publish(new Error("refresh failed"));
+        expect(draft.control.selected).toBe("Remembered/a");
+        draft.effort("low");
+      },
+      { model: "Remembered/a", thinkingLevel: "low" },
+    ],
+    [
+      "saves Effort on a provider name in another case while a provider is pending",
+      { model: "Remembered/a", thinkingLevel: "high" },
+      async (draft) => {
+        await draft.open({ ...complete, pendingProviders: ["late"] });
+        draft.effort("low");
+      },
+      { model: "Remembered/a", thinkingLevel: "low" },
     ],
     [
       "saves Effort on the remembered model",

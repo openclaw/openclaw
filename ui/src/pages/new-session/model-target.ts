@@ -12,6 +12,7 @@ import { registerModelControlsEnglish } from "../../i18n/locales/en-model-contro
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import { resolveDaybreakModelSwitch } from "../../lib/chat/daybreak-access-program.ts";
 import {
+  chatModelKey,
   buildQualifiedChatModelValue,
   normalizeChatModelProviderId,
   resolvePreferredServerChatModelValue,
@@ -216,7 +217,7 @@ export function isDraftModelListed(
     entry !== undefined &&
     entry.available !== false &&
     entry.manualSelectionAllowed !== false &&
-    buildQualifiedChatModelValue(entry.id, entry.provider) === model
+    chatModelKey(entry) === chatModelKey(model)
   );
 }
 

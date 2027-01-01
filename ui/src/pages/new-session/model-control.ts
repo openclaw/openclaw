@@ -12,7 +12,7 @@ import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { findSelectableAgent } from "../../lib/agents/display.ts";
 import type { DurableDraftModelSelection } from "../../lib/chat/composer-draft-store.runtime.ts";
-import { buildQualifiedChatModelValue } from "../../lib/chat/model-ref.ts";
+import { chatModelKey, buildQualifiedChatModelValue } from "../../lib/chat/model-ref.ts";
 import {
   hasUnrestrictedModelCatalogSnapshot,
   invalidateModelCatalogCache,
@@ -593,13 +593,17 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     }
     const shown = this.sharedCatalog()();
     return (saved) => {
-      const savedModel =
-        model && saved?.model && saved.model !== model && shown?.confirmed
-          ? reconcilePreference({ model: saved.model, agentRuntime }, shown.options).model
-          : (saved?.model ?? "");
-      return savedModel === model &&
-        (!model || (saved?.agentRuntime ?? "") === (agentRuntime ?? ""))
-        ? { thinkingLevel }
+      const savedModel = saved?.model ?? "";
+      if (!savedModel || !model) {
+        return savedModel === model ? { thinkingLevel } : undefined;
+      }
+      const sameModel = chatModelKey(savedModel) === chatModelKey(model);
+      const resolved =
+        sameModel ||
+        (shown?.confirmed &&
+          reconcilePreference({ model: savedModel, agentRuntime }, shown.options).model === model);
+      return resolved && (saved?.agentRuntime ?? "") === (agentRuntime ?? "")
+        ? { ...(sameModel ? {} : { model }), thinkingLevel }
         : undefined;
     };
   }

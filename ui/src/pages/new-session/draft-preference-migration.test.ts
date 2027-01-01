@@ -420,7 +420,12 @@ describe("a preference write that waits while the catalog changes", () => {
         expect({ saved, save, stored: await draft.settle() }).toEqual({
           saved,
           save,
-          stored: { ...saved, thinkingLevel: "low", fastMode: true },
+          stored: {
+            ...saved,
+            ...(saved.model === "a" ? { model: "remembered/a" } : {}),
+            thinkingLevel: "low",
+            fastMode: true,
+          },
         });
       }
     }
