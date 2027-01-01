@@ -378,6 +378,9 @@ function resolveConversationToolPolicy(
   params: RequesterToolPolicyParams,
 ): SandboxToolPolicy | undefined {
   const requester = params.requesterOrigin ?? params;
+  const operatorInSameSession =
+    params.requesterOrigin?.operatorProfileId !== undefined &&
+    params.requesterOrigin.sessionKey === params.sessionKey;
   const senderPolicyMode = params.senderPolicyMode ?? "always";
   const channel = normalizeMessageChannel(requester.messageProvider);
   const direct = normalizeChatType(requester.chatType) === "direct";
@@ -404,7 +407,8 @@ function resolveConversationToolPolicy(
           config: params.config,
           sessionKey:
             params.requesterOrigin?.sessionKey ?? params.groupPolicySessionKey ?? params.sessionKey,
-          spawnedBy: params.requesterOrigin ? undefined : params.spawnedBy,
+          spawnedBy:
+            params.requesterOrigin && !operatorInSameSession ? undefined : params.spawnedBy,
           messageProvider: requester.messageProvider ?? undefined,
           groupId: params.requesterOrigin?.groupId,
           groupParentId: params.requesterOrigin?.groupParentId,

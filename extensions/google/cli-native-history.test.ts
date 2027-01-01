@@ -1,10 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type {
-  CliBackendForkHistoryMessage,
-  CliBackendForkHistoryTurn,
-} from "openclaw/plugin-sdk/cli-backend";
-import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CliBackendForkHistoryTurn } from "openclaw/plugin-sdk/cli-backend";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { expect, it, vi } from "vitest";
 import { visitGeminiCliForkHistory } from "./cli-native-history.js";
@@ -47,26 +43,22 @@ async function withRecording(
         ),
       append: (...rows) => fs.appendFile(file, serialize(rows)),
       read: async (turns = selected, id = nativeId) => {
-        const messages: CliBackendForkHistoryMessage[] = [];
+        const texts: string[] = [];
+        const replies: number[] = [];
         const complete = await visitGeminiCliForkHistory(
           { nativeId: id, env: { GEMINI_CLI_HOME: homeDir }, turns },
-          (message) => messages.push(message),
+          (replyIndex, result) => {
+            texts.push(result.text);
+            replies.push(replyIndex);
+          },
         );
-        return {
-          complete,
-          texts: messages.flatMap(({ content }) =>
-            Array.isArray(content) ? content.map((block) => asOptionalRecord(block)?.content) : [],
-          ),
-          replies: messages.flatMap(({ replyIndex }) =>
-            replyIndex === undefined ? [] : [replyIndex],
-          ),
-        };
+        return { complete, texts, replies };
       },
     });
   });
 }
 
-it("recovers selected completed turns across growth, rewinds and replacement checkpoints", async () =>
+it("recovers selected completed turns across continuations, growth, rewinds and checkpoints", async () =>
   withRecording(async ({ write, append, read }) => {
     const user = { id: "user", type: "user", content: "Read the file.", timestamp: timestamp(10) };
     const tool = (output: string) => ({
@@ -84,11 +76,17 @@ it("recovers selected completed turns across growth, rewinds and replacement che
         },
       ],
     });
+    const continuation = {
+      id: "continuation",
+      type: "user",
+      content: [{ text: "System: Please continue." }],
+      timestamp: timestamp(12),
+    };
     const reply = {
       id: "reply",
       type: "gemini",
       content: "\u001b[32mRecorded.\u001b[0m",
-      timestamp: timestamp(12),
+      timestamp: timestamp(13),
     };
     await write([
       {
@@ -103,6 +101,7 @@ it("recovers selected completed turns across growth, rewinds and replacement che
       },
       user,
       tool("CURRENT"),
+      continuation,
       reply,
       { id: "future-user", type: "user", content: "Next task", timestamp: timestamp(21) },
       { ...tool("FUTURE"), id: "future-read", timestamp: timestamp(22) },
@@ -113,11 +112,11 @@ it("recovers selected completed turns across growth, rewinds and replacement che
     expect((await read()).texts).toEqual(['{"output":"UPDATED"}']);
     await append({ $rewindTo: "future-user" });
     expect((await read()).texts).toEqual(['{"output":"UPDATED"}']);
-    await append({ $set: { messages: [user, tool("CHECKPOINT"), reply] } });
+    await append({ $set: { messages: [user, tool("CHECKPOINT"), continuation, reply] } });
     expect((await read()).texts).toEqual(['{"output":"CHECKPOINT"}']);
     await append({ $rewindTo: "missing" });
     expect(await read()).toEqual({ complete: false, texts: [], replies: [] });
-    await append({ $set: { messages: [user, tool("RESTORED"), reply] } });
+    await append({ $set: { messages: [user, tool("RESTORED"), continuation, reply] } });
     await append({ $set: { messages: [] } });
     expect((await read()).texts).toEqual([]);
   }));
@@ -168,7 +167,10 @@ it("applies native amendments without dropping or duplicating response batches",
     expect((await read()).texts).toEqual(['{"output":"NEW-B"}']);
     await append(calls);
     expect((await read()).texts).toEqual(original);
-    await append({ $patch: { id: "responses", content: "A new user request." } });
+    await append({ $patch: { id: "reply", content: "" } });
+    expect(await read()).toEqual({ complete: false, texts: [], replies: [] });
+    await append({ $patch: { id: "reply", content: "Recorded." } });
+    await append({ $patch: { orderIds: ["user", "responses", "reply", "calls"] } });
     expect((await read()).texts).toEqual([]);
     await append({ $patch: { orderIds: ["user", "responses", "calls", "reply"] } });
     expect((await read()).texts).toEqual(original);

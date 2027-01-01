@@ -10,7 +10,6 @@ type NativeMessage = RecordRange & {
   id: string;
   type: unknown;
   timestamp: number;
-  userPrompt: boolean;
   hasText: boolean;
   amendments: (RecordRange & { update: number })[];
   inMessages?: number;
@@ -20,12 +19,10 @@ function hasFunctionResponse(content: unknown): boolean {
   return Array.isArray(content) && content.some((part) => asOptionalRecord(part)?.functionResponse);
 }
 
-function setMessageContent(message: NativeMessage, content: unknown) {
-  message.userPrompt = message.type === "user" && !hasFunctionResponse(content);
-  message.hasText =
-    typeof content === "string"
-      ? Boolean(content.trim())
-      : Array.isArray(content) &&
+function hasText(content: unknown): boolean {
+  return typeof content === "string"
+    ? Boolean(content.trim())
+    : Array.isArray(content) &&
         content.some((part) => {
           const text = asOptionalRecord(part)?.text;
           return typeof text === "string" && Boolean(text.trim());
@@ -41,18 +38,15 @@ function messageRecord(
   if (!record || typeof record.id !== "string" || "$patch" in record) {
     return undefined;
   }
-  const message: NativeMessage = {
+  return {
     ...range,
     id: record.id,
     type: record.type,
     timestamp: typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN,
-    userPrompt: false,
-    hasText: false,
+    hasText: hasText(record.content),
     amendments: [],
     inMessages,
   };
-  setMessageContent(message, record.content);
-  return message;
 }
 
 async function readValue(
@@ -100,7 +94,7 @@ async function indexConversation(handle: FileHandle, signal?: AbortSignal) {
       return;
     }
     if (patch.content !== undefined) {
-      setMessageContent(message, patch.content);
+      message.hasText = hasText(patch.content);
     }
     if (message.type === "gemini" && Array.isArray(patch.toolCalls)) {
       message.amendments.push({ ...range, update });
@@ -248,36 +242,31 @@ async function visitConversation(
   if (conversation?.nativeId !== context.nativeId) {
     return false;
   }
-  let turnId: string | undefined;
-  const turns = conversation.messages.map((message) => {
-    if (message.userPrompt || !turnId) {
-      turnId = message.id;
-    }
-    return turnId;
-  });
-  const selected = new Map<number, number>();
-  const ends = new Map<string, number>();
-  for (const turn of context.turns) {
-    const index = conversation.messages.findLastIndex(
+  const turns = context.turns.flatMap((turn) => {
+    const end = conversation.messages.findLastIndex(
       (message) =>
         message.type === "gemini" &&
         message.hasText &&
         message.timestamp >= turn.startedAt &&
         message.timestamp <= turn.completedAt,
     );
-    if (index >= 0) {
-      selected.set(index, turn.index);
-      const id = turns[index]!;
-      ends.set(id, Math.max(ends.get(id) ?? -1, index));
-    }
-  }
-  if (!selected.size) {
+    return end < 0 ? [] : [{ ...turn, end }];
+  });
+  if (!turns.length) {
     return false;
   }
   let checkpoint: (RecordRange & { record: unknown }) | undefined;
   for (const [index, source] of conversation.messages.entries()) {
-    const id = turns[index]!;
-    if (source.type !== "gemini" || index > (ends.get(id) ?? -1)) {
+    if (source.type !== "gemini") {
+      continue;
+    }
+    const turn = turns.find(
+      (candidate) =>
+        index <= candidate.end &&
+        source.timestamp >= candidate.startedAt &&
+        source.timestamp <= candidate.completedAt,
+    );
+    if (!turn) {
       continue;
     }
     if (
@@ -287,7 +276,6 @@ async function visitConversation(
       checkpoint = { ...source, record: await readValue(handle, source, context.abortSignal) };
     }
     const record = await readMessage(handle, source, context.abortSignal, checkpoint?.record);
-    const content: Record<string, unknown>[] = [];
     for (const value of Array.isArray(record?.toolCalls) ? record.toolCalls : []) {
       const call = asOptionalRecord(value);
       if (!call || typeof call.id !== "string" || !Array.isArray(call.result)) {
@@ -311,21 +299,15 @@ async function visitConversation(
         })
         .join("\n");
       if (text) {
-        content.push({
-          type: "tool_result",
-          tool_use_id: call.id,
-          name: typeof call.name === "string" ? call.name : "tool",
-          content: text,
-          is_error: call.status === "error",
+        visit(turn.index, {
+          toolCallId: call.id,
+          toolName: typeof call.name === "string" ? call.name : "tool",
+          text,
+          isError: call.status === "error",
+          timestamp: source.timestamp,
         });
       }
     }
-    visit({
-      turnId: id,
-      replyIndex: selected.get(index),
-      content,
-      timestamp: Number.isFinite(source.timestamp) ? source.timestamp : undefined,
-    });
   }
   return true;
 }

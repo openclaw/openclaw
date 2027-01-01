@@ -1,4 +1,4 @@
-import type { ModelThinkingLevel } from "@openclaw/llm-core/types";
+import type { ModelThinkingLevel, ToolResultMessage } from "@openclaw/llm-core/types";
 import type { NormalizedUsage } from "../agents/usage.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ContextEngineHostCapability } from "../context-engine/types.js";
@@ -359,12 +359,10 @@ export type CliBackendForkHistoryTurn = {
   completedAt: number;
 };
 
-export type CliBackendForkHistoryMessage = {
-  turnId?: string;
-  replyIndex?: number;
-  content: unknown;
-  timestamp?: number;
-};
+export type CliBackendForkToolResult = Pick<
+  ToolResultMessage,
+  "toolCallId" | "toolName" | "isError" | "timestamp"
+> & { text: string };
 
 export type CliBackendVisitForkHistory = (
   context: {
@@ -373,7 +371,7 @@ export type CliBackendVisitForkHistory = (
     turns: readonly CliBackendForkHistoryTurn[];
     abortSignal?: AbortSignal;
   },
-  visit: (message: CliBackendForkHistoryMessage) => void,
+  visit: (replyIndex: number, result: CliBackendForkToolResult) => void,
 ) => Promise<boolean>;
 
 type CliBackendExactToolAvailabilityVersionPolicy = Readonly<{
