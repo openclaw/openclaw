@@ -47,7 +47,7 @@ it.for<{
   messages?: OpenClawConfig["messages"];
   toolsBySender?: NonNullable<OpenClawConfig["tools"]>["toolsBySender"];
   reads?: boolean;
-  sends?: boolean;
+  sends?: { target?: string; message: string }[];
   spawn?: Record<string, unknown>;
   report?: string;
   yields?: boolean;
@@ -55,12 +55,22 @@ it.for<{
   thread?: string;
   movedTo?: string;
 }>([
+  ...(["automatic", "message_tool"] as const).map((visibleReplies) => ({
+    parent: `also writes to another chat with ${visibleReplies} replies`,
+    answer: "NO_REPLY",
+    shown: ["The build is done.", parentAnswer],
+    messages: { visibleReplies },
+    sends: [
+      { target: "telegram:200", message: "The build is done." },
+      { target: "telegram:100", message: parentAnswer },
+    ],
+  })),
   { parent: "answers in plain text", answer: parentAnswer, shown: [parentAnswer] },
   {
     parent: "answers with the message tool",
     answer: "NO_REPLY",
     shown: [parentAnswer],
-    sends: true,
+    sends: [{ message: parentAnswer }],
   },
   {
     parent: "skips the message tool and answers in plain text",
@@ -128,7 +138,7 @@ it.for<{
       shown,
       toolsBySender,
       reads,
-      sends = false,
+      sends = [],
       spawn,
       messages: messageSettings,
       report = childResult,
@@ -161,7 +171,7 @@ it.for<{
                     },
                   },
                 }),
-                ...(sends
+                ...(sends.length
                   ? {
                       config: { listAccountIds: () => ["default"], resolveAccount: () => ({}) },
                       messaging: { targetResolver: { looksLikeId: () => true } },
@@ -196,8 +206,9 @@ it.for<{
               writeToolCall(response, "read", { path: path.resolve("LICENSE") });
               return;
             }
-            if (sends && resultTurns === 1) {
-              writeToolCall(response, "message", { action: "send", message: parentAnswer });
+            const send = sends[resultTurns - 1];
+            if (send) {
+              writeToolCall(response, "message", { action: "send", ...send });
               return;
             }
             didRead = reads === undefined ? undefined : body.includes("MIT License");
@@ -267,13 +278,18 @@ it.for<{
             ),
           { inheritRequestScope: false },
         );
-        expect(replies).toEqual(messageSettings || yields ? [] : ["Started."]);
+        expect(replies).toEqual(
+          messageSettings?.visibleReplies === "message_tool" || yields ? [] : ["Started."],
+        );
         parentPaused.resolve();
         await vi.waitFor(() => expect(resultTurns).toBeGreaterThan(0), { timeout: 60_000 });
         await vi
           .waitFor(() => expect(messages.length).toBeGreaterThan(shown.length), { timeout: 15_000 })
           .catch(() => undefined);
         expect(messages).toEqual(shown);
+        for (const [index, { target }] of sends.entries()) {
+          expect(places[index]).toMatchObject({ to: target ?? "telegram:100" });
+        }
         if (thread) {
           expect(places).toEqual([{ to: "telegram:100", threadId: movedTo ?? thread }]);
         }

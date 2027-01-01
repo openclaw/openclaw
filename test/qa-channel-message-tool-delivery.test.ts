@@ -42,7 +42,6 @@ async function withQaMessageTool(
     kind: QaBusConversationKind;
     threadId?: string;
     trusted?: boolean;
-    sourceReplyOnly?: boolean;
     accountId?: string;
   },
   exercise: (fixture: {
@@ -118,7 +117,6 @@ async function withQaMessageTool(
               ...toolContext,
               messageActionTurnCapability: capability,
               runId: source.trusted ? "qa-resource-run" : undefined,
-              sourceReplyOnly: source.sourceReplyOnly,
               sourceReplyDeliveryMode: "message_tool_only",
               workspaceDir: state.workspaceDir,
             });
@@ -179,31 +177,13 @@ describe("QA message-tool current conversation delivery", () => {
     });
   });
 
-  it.each([
-    { sourceReplyOnly: true, trusted: false },
-    { sourceReplyOnly: false, trusted: true },
-    { sourceReplyOnly: true, trusted: true },
-  ])("bounds source replies with %j", async (authority) => {
+  it("keeps a trusted turn on its own channel account", async () => {
     await withQaMessageTool(
-      { ...authority, kind: "direct", threadId: "topic", accountId: "secondary" },
+      { trusted: true, kind: "direct", threadId: "topic", accountId: "secondary" },
       async ({ tool, inbound, baseUrl }) => {
         const send = (args: Record<string, unknown>) =>
           tool.execute("source-send", { action: "send", message: nonce, ...args });
-        await expect(send({ accountId: "default" })).rejects.toThrow(
-          authority.sourceReplyOnly ? "another channel account" : "trusted current account",
-        );
-        if (authority.sourceReplyOnly) {
-          for (const args of [
-            { target: `dm:${conversationId}-other` },
-            { target: `group:${conversationId}` },
-            { target: `thread:/v1/dm/${conversationId}/other` },
-            { threadId: "other" },
-            { replyTo: "foreign-message" },
-            { topLevel: true },
-          ]) {
-            await expect(send(args)).rejects.toThrow("Completion source replies");
-          }
-        }
+        await expect(send({ accountId: "default" })).rejects.toThrow("trusted current account");
         await send({});
         await send({ target: `dm:${conversationId}`, accountId: "SECONDARY", replyTo: inbound.id });
         const snapshot = await getQaBusState(baseUrl);
