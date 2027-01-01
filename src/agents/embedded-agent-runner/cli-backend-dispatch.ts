@@ -208,9 +208,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       : createCliDispatchTranscriptRecorder({
           ...params,
           storePath,
-          sessionFile,
           provider: eligibility.provider,
-          cwd: params.cwd ?? params.workspaceDir,
           expectedLifecycleRevision,
           expectedWriterRunId,
         });

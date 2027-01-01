@@ -1123,6 +1123,7 @@ src/infra/agent-run-usage.ts
 src/infra/approval-resolution-ref.ts
 src/infra/backoff.ts
 src/infra/backup-audit-paths.ts
+src/infra/backup-scratch-listing.ts
 src/infra/backup-scratch.ts
 src/infra/backup-volatile-filter.ts
 src/infra/boundary-file-read.ts
