@@ -1319,6 +1319,22 @@ async function resumeRestartStore(
       }
       return true;
     };
+    const settleWaitingTurn = async (
+      sessionKey: string,
+      turn: PendingRestartTurn | undefined,
+      result: Awaited<ReturnType<typeof resumeEntry>>,
+    ) => {
+      let cleared = false;
+      if (turn?.clearQueued && result && "queueSessionId" in result) {
+        // A clear also suppresses unstaged wakes. A saved queue belonging to a
+        // different occurrence still needs normal recovery, even on access retry.
+        cleared =
+          (await clearSavedInputs(sessionKey, result.queueSessionId)) ||
+          !queuedByKey.has(sessionKey);
+      }
+      turn?.finish();
+      return cleared;
+    };
     const replayQueuedInputs = async (
       session: PreparedRestartStore["orphaned"][number],
       { ownsInput }: RestartCompletionCustody,
@@ -1394,18 +1410,17 @@ async function resumeRestartStore(
           throw result.accessUnavailable;
         }
         waiting = false;
-        turn.finish();
         try {
+          if (await settleWaitingTurn(sessionKey, turn, result)) {
+            return;
+          }
           const queued = queuedByKey.get(sessionKey);
-          const cleared =
-            turn.clearQueued &&
-            result &&
-            (await clearSavedInputs(sessionKey, result.queueSessionId));
-          if (queued && !cleared) {
+          if (queued) {
             await replayQueuedInputs(queued, custody, isHuman);
           }
           await own.resume();
         } catch (error) {
+          turn.finish(error);
           deferred.incomplete = true;
           throw error;
         } finally {
@@ -1549,21 +1564,11 @@ async function resumeRestartStore(
               retryWhenAccessReturns(planned, selection, result.accessUnavailable);
               return;
             }
-            const queued = queuedByKey.get(sessionKey);
-            if (
-              pendingTurn?.clearQueued &&
-              result &&
-              "queueSessionId" in result &&
-              (await clearSavedInputs(sessionKey, result.queueSessionId))
-            ) {
-              pendingTurn.finish();
+            if (await settleWaitingTurn(sessionKey, pendingTurn, result)) {
               return;
             }
-            pendingTurn?.finish();
-            if (
-              queued ||
-              (pendingTurn?.stop.signal.aborted && (!result || !pendingTurn.clearQueued))
-            ) {
+            const queued = queuedByKey.get(sessionKey);
+            if (queued || pendingTurn?.stop.signal.aborted) {
               // A completed helper can owe an earlier turn a result before it stages
               // a queued input. Restore its custody after acknowledging Stop, even
               // when the preserved queue has no row to replay.

@@ -34,6 +34,7 @@ import * as restartRecovery from "../config/sessions/session-restart-recovery.js
 import { resolvePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { captureWaitingRestartTurns } from "../sessions/session-restart-waiting-turns.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -65,6 +66,7 @@ import * as admission from "./session-restart-resume-admission-queue.js";
 import { prepareRestartCompletionCustody } from "./session-restart-resume-custody.js";
 import { prepareRestartStores } from "./session-restart-resume-discovery.js";
 import { resumeMarkedSessions } from "./session-restart-resume.js";
+import * as systemTurnAuthority from "./session-sharing-authorization-async.js";
 
 function revokePairedDevice(stateDir: string, device: ReturnType<typeof pairedOperator>) {
   persistDevices(
@@ -82,6 +84,8 @@ const MISSING_SOURCE_NOTICE =
 it.each([
   { requester: "preserved", ended: false, correction: false },
   { requester: "preserved without a row", ended: false, correction: false },
+  { requester: "retry preserves unstaged", ended: false, correction: false },
+  { requester: "retry clears unstaged", ended: false, correction: false },
   { requester: "generic marker", ended: false, correction: false },
   { requester: "replaced terminal run", ended: false, correction: false },
   { requester: "missed during discovery", ended: false, correction: false },
@@ -149,12 +153,14 @@ it.each([
           ...(current ? { createdActor: current.entry.createdActor } : {}),
         };
         replaceSessionEntrySync(target, entry);
-        const unstaged = requester === "preserved without a row";
+        const retryClear = requester === "retry clears unstaged";
+        const accessRetry = retryClear || requester === "retry preserves unstaged";
+        const unstaged = requester === "preserved without a row" || accessRetry;
         const withoutRow = unstaged || requester === "replaced without a row";
         const replacedTerminal = requester === "replaced terminal run";
         const generic = requester === "generic marker" || replacedTerminal;
         const missed = requester === "missed during discovery";
-        const clear = requester === "generic marker" || missed;
+        const clear = requester === "generic marker" || missed || retryClear;
         const replaced =
           requester === "replaced without a row" ||
           requester === "replaced before selection" ||
@@ -354,7 +360,8 @@ it.each([
             expect(child.requesterSettleWake?.privateInput).toEqual({ runId, message: raw });
           }
           expect(subagentRuns.isCompletionAuthorityRetired(child)).toBe(true);
-          const restart = { context, signal: new AbortController().signal, log: { warn: vi.fn() } };
+          const lifetime = new AbortController();
+          const restart = { context, signal: lifetime.signal, log: { warn: vi.fn() } };
           if (stopped) {
             const before = (await readSessionQueuedInputPage(target)).rows;
             expect(before).toHaveLength(withoutRow ? 0 : 1);
@@ -440,6 +447,13 @@ it.each([
                 expect(scan).toHaveBeenCalledTimes(4);
                 scan.mockImplementation(readOrphans);
               }
+              using authority = vi.spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority");
+              if (accessRetry) {
+                authority.mockRejectedValue(new GatewayOperatorAccessUnavailableError());
+                release.resolve();
+                await recovery;
+                expect(authority).toHaveBeenCalled();
+              }
               expect(stop.stop(clear || replaced ? "clear" : undefined)).toBe(true);
               await stop.settle();
               if (clear || unstaged) {
@@ -452,7 +466,7 @@ it.each([
                 if (missed) {
                   expect(scan).toHaveBeenCalledTimes(5);
                 }
-                if (clear) {
+                if (clear && !withoutRow) {
                   expect(
                     await readSessionSubmittedInput(target, `${runId}:user`, {
                       includeSource: true,
@@ -498,9 +512,14 @@ it.each([
                 await expect(peer.settle()).rejects.toThrow("Queue storage unavailable");
                 expect(write).toHaveBeenCalledTimes(1);
               }
-              expect(resume).not.toHaveBeenCalled();
+              if (!accessRetry) {
+                expect(resume).not.toHaveBeenCalled();
+              }
             } finally {
               release.resolve();
+              if (accessRetry) {
+                lifetime.abort();
+              }
               if (failedPeer) {
                 await expect(recovery).rejects.toThrow("Queue storage unavailable");
               } else {
