@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasClickAction
@@ -65,7 +66,6 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowContentResolver
-import org.robolectric.shadows.ShadowToast
 import org.robolectric.util.ReflectionHelpers
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -76,7 +76,7 @@ import java.util.concurrent.atomic.AtomicInteger
 private const val FILE_NAME = "notes.txt"
 private const val FIRST_BODY = "First workspace export.\n"
 private const val SECOND_BODY = "Second workspace export.\n"
-private const val SHARE_FAILURE = "Could not share file"
+private const val SHARE_FAILURE = "Couldn’t share file"
 private const val READY_TIMEOUT_MS = 10_000L
 
 @RunWith(RobolectricTestRunner::class)
@@ -124,7 +124,6 @@ class WorkspaceFilesShareLayoutTest {
     exportSnapshotReady = true
     // Load the manifest provider, not a registered byte-stream substitute.
     assertTrue(ShadowContentResolver.getProvider(Uri.parse("content://${app.packageName}.fileprovider")) is FileProvider)
-    ShadowToast.reset()
     gateway = WorkspaceFilesGateway()
     val prefs = SecurePrefs(app, app.getSharedPreferences("workspace-share-${UUID.randomUUID()}", Context.MODE_PRIVATE))
     prefs.setManualTls(false)
@@ -224,10 +223,10 @@ class WorkspaceFilesShareLayoutTest {
   }
 
   @Test
-  fun cacheFailureReportsOutcomeWithoutLaunchingChooserOrLosingPreview() {
+  fun failedShareKeepsTheFileOpenAndRetriesWithoutDownloadingAgain() {
     assertTrue(blockedCache.isFile)
+    val requests = gateway.fileRequests.get()
     blockCache = true
-    ShadowToast.reset()
 
     share()
 
@@ -235,7 +234,13 @@ class WorkspaceFilesShareLayoutTest {
     assertTrue(blockedCache.isFile)
     assertNull(shadowOf(activity).nextStartedActivity)
     composeRule.onNodeWithText(FIRST_BODY.trimEnd()).assertIsDisplayed()
-    composeRule.onNode(shareAction).assertIsEnabled()
+
+    blockCache = false
+    gateway.body = SECOND_BODY
+    val retried = shareUri(action = hasText("Try again"))
+    assertArrayEquals(FIRST_BODY.toByteArray(), readExport(retried))
+    assertEquals(requests, gateway.fileRequests.get())
+    composeRule.onNodeWithText(SHARE_FAILURE).assertDoesNotExist()
     leavePreview()
     awaitFileRow()
   }
@@ -324,27 +329,24 @@ class WorkspaceFilesShareLayoutTest {
     }
   }
 
-  private fun share() {
+  private fun share(action: SemanticsMatcher = shareAction) {
     composeRule
-      .onNode(shareAction)
+      .onNode(action)
       .assertIsDisplayed()
       .assertIsEnabled()
       .performClick()
   }
 
   private fun awaitShareFailure() {
-    // The outcome may be a shown Toast or visible screen text; the test does not require a layout.
-    composeRule.waitUntil(READY_TIMEOUT_MS) {
-      ShadowToast.getTextOfLatestToast() == SHARE_FAILURE ||
-        composeRule.onAllNodesWithText(SHARE_FAILURE).fetchSemanticsNodes().isNotEmpty()
-    }
-    if (ShadowToast.getTextOfLatestToast() != SHARE_FAILURE) {
-      composeRule.onNodeWithText(SHARE_FAILURE).assertIsDisplayed()
-    }
+    composeRule.waitUntil(READY_TIMEOUT_MS) { composeRule.onAllNodesWithText(SHARE_FAILURE).fetchSemanticsNodes().isNotEmpty() }
+    composeRule.onNodeWithText(SHARE_FAILURE).assertIsDisplayed()
   }
 
-  private fun shareUri(mimeType: String = "text/plain"): Uri {
-    share()
+  private fun shareUri(
+    mimeType: String = "text/plain",
+    action: SemanticsMatcher = shareAction,
+  ): Uri {
+    share(action)
     var chooser: Intent? = null
     composeRule.waitUntil(READY_TIMEOUT_MS) {
       chooser = shadowOf(activity).nextStartedActivity
