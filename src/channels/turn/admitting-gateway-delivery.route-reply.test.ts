@@ -17,7 +17,6 @@ import {
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
-import { setPluginRuntimeLoadContext } from "../../plugins/runtime/load-context.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -27,18 +26,6 @@ import type { ChannelMessageSendTextContext } from "../message/types.js";
 const channel = "fixturechat";
 const cfg: OpenClawConfig = { channels: { [channel]: { enabled: true } } };
 const borrowerError = "Channel runtime borrower is no longer active";
-
-function setConfig(registry: ReturnType<typeof createTestRegistry>, config: OpenClawConfig) {
-  setPluginRuntimeLoadContext(registry, {
-    rawConfig: config,
-    config,
-    activationSourceConfig: config,
-    autoEnabledReasons: {},
-    workspaceDir: undefined,
-    env: {},
-    logger: { info() {}, warn() {}, error() {}, debug() {} },
-  });
-}
 
 function retiredTurnFixture(cleanup: AsyncDisposableStack) {
   const sendText = vi.fn(async (_ctx: ChannelMessageSendTextContext) => ({
@@ -56,7 +43,6 @@ function retiredTurnFixture(cleanup: AsyncDisposableStack) {
   const current = createTestRegistry([{ pluginId: channel, source: "test", plugin }], {
     config: cfg,
   });
-  setConfig(current, cfg);
   const gateway = createPluginRegistryOwner(current);
   cleanup.defer(async () => {
     await gateway.close();

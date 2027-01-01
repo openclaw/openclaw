@@ -14,6 +14,10 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import {
+  rewindSessionToMessage,
+  switchSessionBranch,
+} from "./session-accessor.sqlite-message-cut.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { runWithSessionActorStorage } from "./session-actor-storage-binding.js";
 import { createSessionTurnHistory } from "./session-turn-history.js";
@@ -232,10 +236,13 @@ it("prepares only unsaved messages and keeps saved ones as they are", async () =
   });
 });
 
-it("rejects a half-saved tool group before preparing its missing part", async () => {
+it.each([
+  ["worker", undefined],
+  ["direct", () => {}],
+])("rejects a half-saved tool group before preparing it on the %s path", async (_path, source) => {
   const [call, result] = toolGroup();
   await createSessionTurnHistory(scope).append([call!]);
-  const history = createSessionTurnHistory({ ...scope, runId: "run-1" });
+  const history = createSessionTurnHistory({ ...scope, runId: "run-1", source });
   const prepare = vi.fn(() => undefined);
   await expect(history.append([call!, result!], { prepare })).rejects.toThrow(
     "not wholly inserted or replayed",
@@ -243,6 +250,26 @@ it("rejects a half-saved tool group before preparing its missing part", async ()
   expect(prepare).not.toHaveBeenCalled();
   await expect(history.append([answer("later", "a1")])).rejects.toThrow("not wholly inserted");
   expect(await savedKeys()).toEqual(["t1:call"]);
+});
+
+it("never splits a saved tool group between two branches", async () => {
+  const history = createSessionTurnHistory({ ...scope, runId: "run-1" });
+  await history.append([answer("before", "a1")]);
+  const group = await history.append(toolGroup());
+  const entry = {
+    sessionKey: scope.sessionKey,
+    agentId: scope.agentId,
+    storePath: scope.storePath,
+  };
+  for (const { messageId } of group) {
+    expect(await rewindSessionToMessage({ ...entry, entryId: messageId })).toEqual({
+      status: "not-user-message",
+    });
+  }
+  expect(await switchSessionBranch({ ...entry, leafEntryId: group[0]!.messageId })).toEqual({
+    status: "not-branch-tip",
+  });
+  expect(await savedKeys()).toEqual(["a1", "t1:call", "t1:result"]);
 });
 
 it("skips saved rows and fills gaps when only unsaved rows are wanted", async () => {

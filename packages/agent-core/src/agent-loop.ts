@@ -6,6 +6,7 @@ import {
   createStreamedSteeringConfig,
   getSteeringAtCheckpoint,
   getSteeringBetweenTools,
+  hasUndeliveredSteering,
 } from "./agent-loop-steering.js";
 import {
   prepareToolCallExecution,
@@ -34,6 +35,7 @@ import {
   getInternalBeforeNextModel,
   getInternalToolTurnInputScope,
   getInternalSteeringQueueObserver,
+  runsAfterOtherCalls,
   type InternalBeforeRequestHook,
 } from "./internal-hooks.js";
 import { isOpenClawSystemUpdateMessage } from "./operator-messages.js";
@@ -522,14 +524,17 @@ async function executeToolCalls(
       }
     }
   }
-  const sequential =
-    config.toolExecution === "sequential" ||
-    hasSequentialToolCall ||
-    getInternalSteeringQueueObserver(config.getSteeringMessages)?.hasPendingInput?.() === true;
+  const pendingInput = hasUndeliveredSteering(config);
+  const sequential = config.toolExecution === "sequential" || hasSequentialToolCall || pendingInput;
+  const lastTools = new Set(
+    pendingInput ? [] : currentContext.tools?.filter(runsAfterOtherCalls).map(({ name }) => name),
+  );
+  const lastCalls = toolCalls.filter(({ name }) => lastTools.has(name));
+  const otherCalls = toolCalls.filter(({ name }) => !lastTools.has(name));
   if (sequential && scheduling) {
     await scheduling.waitForPrevious();
   }
-  return executeToolCallGroups(batch, toolCalls, sequential);
+  return executeToolCallGroups(batch, [...otherCalls, ...lastCalls], sequential, otherCalls.length);
 }
 
 export type ToolBatchContext = {
@@ -553,6 +558,7 @@ async function executeToolCallGroups(
   batch: ToolBatchContext,
   toolCalls: AgentToolCall[],
   sequential: boolean,
+  lastGroup: number,
 ): Promise<ExecutedToolCallBatch> {
   const finalizedCalls: FinalizedToolCallOutcome[] = [];
   const messages: ToolResultMessage[] = [];
@@ -561,7 +567,12 @@ async function executeToolCallGroups(
   let fatal: ExecutedToolCallBatch["fatal"];
 
   while (cursor < toolCalls.length) {
-    if (sequential && batch.toolPlan.executionStarted && !batch.signal?.aborted) {
+    const beforeLastGroup = cursor > 0 && cursor === lastGroup;
+    const checksSteering = () =>
+      !batch.signal?.aborted &&
+      ((sequential && batch.toolPlan.executionStarted) ||
+        (beforeLastGroup && hasUndeliveredSteering(batch.config)));
+    if (checksSteering()) {
       const steering = getSteeringBetweenTools(batch.config);
       steeringMessages = Array.isArray(steering) ? steering : await steering;
     }
@@ -594,7 +605,7 @@ async function executeToolCallGroups(
           if (!("kind" in entry)) {
             await emitToolExecutionEnd(entry, batch);
           }
-          if (sequential || batch.signal?.aborted) {
+          if (sequential || batch.signal?.aborted || cursor === lastGroup) {
             break;
           }
         }
@@ -604,7 +615,7 @@ async function executeToolCallGroups(
       }
 
       const hasReady = entries.some((entry) => "kind" in entry);
-      if (sequential && batch.toolPlan.executionStarted && hasReady && !batch.signal?.aborted) {
+      if (hasReady && checksSteering()) {
         const steering = getSteeringBetweenTools(batch.config);
         steeringMessages = Array.isArray(steering) ? steering : await steering;
       }

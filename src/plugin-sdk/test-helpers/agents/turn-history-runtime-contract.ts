@@ -125,8 +125,10 @@ export function registerTurnHistoryContract<T extends object>(
       { terminal: { kind: string }; assistantTexts: string[] }
     >
   >,
-  { steering = true }: { steering?: boolean } = {},
+  { steering = true, toolRows = true }: { steering?: boolean; toolRows?: boolean } = {},
 ) {
+  const saved = (rows: string[]) =>
+    toolRows ? rows : rows.filter((row) => !/^(?:call|result):/u.test(row));
   it("saves every answer, tool call and steer once, in the order they happened", async () => {
     const beforeSteer = [
       "user:PROMPT",
@@ -143,17 +145,14 @@ export function registerTurnHistoryContract<T extends object>(
       if (steering) {
         await steer("STEER");
       }
-      expect(await harness.rows()).toEqual(beforeSteer);
+      expect(await harness.rows()).toEqual(saved(beforeSteer));
       await tool("t2");
       await say("SHORT ANSWER");
     });
     expect(result.terminal).toEqual({ kind: "ok" });
-    expect(await harness.rows()).toEqual([
-      ...beforeSteer,
-      "call:2",
-      "result:2",
-      "assistant:SHORT ANSWER",
-    ]);
+    expect(await harness.rows()).toEqual(
+      saved([...beforeSteer, "call:2", "result:2", "assistant:SHORT ANSWER"]),
+    );
     expect(result.assistantTexts.at(-1)).toMatch(/SHORT ANSWER$/u);
   });
 
@@ -162,7 +161,9 @@ export function registerTurnHistoryContract<T extends object>(
       await say("ANSWER");
       await tool("t1");
     });
-    expect(await harness.rows()).toEqual(["user:PROMPT", "assistant:ANSWER", "call:1", "result:1"]);
+    expect(await harness.rows()).toEqual(
+      saved(["user:PROMPT", "assistant:ANSWER", "call:1", "result:1"]),
+    );
     expect(await harness.modelTexts()).toEqual(["ANSWER"]);
   });
 
@@ -179,14 +180,16 @@ export function registerTurnHistoryContract<T extends object>(
       { abortSignal: stop.signal },
     );
     expect(result.terminal.kind).toBe("aborted");
-    expect(await harness.rows()).toEqual([
-      "user:PROMPT",
-      "assistant:LOOKING",
-      "call:1",
-      "result:1",
-      "assistant:ANSWER",
-      "call:2",
-      "result:2",
-    ]);
+    expect(await harness.rows()).toEqual(
+      saved([
+        "user:PROMPT",
+        "assistant:LOOKING",
+        "call:1",
+        "result:1",
+        "assistant:ANSWER",
+        "call:2",
+        "result:2",
+      ]),
+    );
   });
 }

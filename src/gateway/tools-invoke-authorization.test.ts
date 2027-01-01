@@ -406,10 +406,20 @@ it.each([
     ok: false,
   },
   { parent: "telegram:group:-100123", profile: bob, senderIsOwner: true, ok: false },
+  { parent: "telegram:group:-100123", profile: bob, saved: ["exec"], ok: false },
+  { parent: "telegram:group:-100123", profile: undefined, saved: ["exec"], ok: false },
+  {
+    parent: "telegram:group:-100123",
+    profile: bob,
+    senderIsOwner: true,
+    saved: ["exec"],
+    ok: false,
+  },
+  { parent: "telegram:direct:42", profile: undefined, saved: ["plugin_doctor"], ok: false },
   { parent: "telegram:direct:42", profile: bob, ok: true },
 ])(
   "applies the parent room's tool rules to a direct call in a child of $parent",
-  async ({ parent, profile, senderIsOwner, ok }) => {
+  async ({ parent, profile, senderIsOwner, saved, ok }) => {
     await withToolsInvokeTestState({ label: "parent-room" }, async () => {
       const sessionKey = "agent:main:subagent:older-helper";
       await upsertSessionEntryCore(
@@ -419,6 +429,7 @@ it.each([
           updatedAt: 1,
           spawnedBy: `agent:main:${parent}`,
           spawnDepth: 1,
+          ...(saved && { inheritedToolPolicyVersion: 1, inheritedToolDeny: saved }),
         },
       );
       const outcome = await invokeGatewayTool({

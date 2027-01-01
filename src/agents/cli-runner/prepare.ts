@@ -1592,7 +1592,11 @@ async function prepareCliRunContextWithinReadFence(
     const cliHistoryAdmission = !isSideQuestion
       ? await admitCliHistoryAccount(historyParams, historyIdentity, forkSource)
       : undefined;
-    if (forkSource && !cliHistoryAdmission?.replaysHistory && params.controlOperation !== "fork") {
+    if (
+      forkSource &&
+      !cliHistoryAdmission?.replaysHistory &&
+      (params.controlOperation !== "fork" || params.enforceKnownForkAccount)
+    ) {
       throw new Error(CLI_FORK_HISTORY_REFUSAL);
     }
     const rawTranscriptReseedReason = !(params.sessionManager || cliHistoryAdmission?.target)
