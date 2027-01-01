@@ -235,11 +235,14 @@ enum ExecLoginApproval {
     {
         if self.applies(to: command) {
             let outer = self.resolveLaunchers(command: command, cwd: cwd, env: env)
-            guard let shell = outer.last?.argv,
-                  let script = ExecCommandResolution.literalShellScriptArgv(shell, allowDispatch: depth > 0)
-            else { return outer }
-            let inner = self.resolveLaunchers(command: script, cwd: cwd, env: env)
-            return inner.isEmpty ? [] : outer + inner
+            guard let shell = outer.last?.argv else { return [] }
+            if let script = ExecCommandResolution.literalShellScriptArgv(shell, allowDispatch: depth > 0) {
+                let inner = self.resolveLaunchers(command: script, cwd: cwd, env: env)
+                return inner.isEmpty ? [] : outer + inner
+            }
+            guard depth == 0 else { return outer }
+            guard let payload = self.payloadLaunchers(shell, cwd: cwd, env: env) else { return [] }
+            return outer + payload
         }
         let nested = ExecCommandResolution.allowlistCommands(command: command, rawCommand: nil)
         for step in nested where step != command {
@@ -251,15 +254,31 @@ enum ExecLoginApproval {
             let outer = self.resolveLaunchers(command: command, cwd: cwd, env: env)
             guard !outer.isEmpty else { return [] }
             guard depth == 0, let login = target.last?.argv, self.applies(to: login) else { return outer + target }
-            var payload: [ExecCommandResolution] = []
-            for words in ExecCommandResolution.loginPayloadCommands(login) {
-                let executables = self.resolveLaunchers(command: words, cwd: cwd, env: env)
-                guard !executables.isEmpty else { return [] }
-                payload.append(contentsOf: executables.filter { $0.resolvedPath != nil })
-            }
+            guard let payload = self.payloadLaunchers(login, cwd: cwd, env: env) else { return [] }
             return outer + payload + target
         }
         return nil
+    }
+
+    private static func payloadLaunchers(
+        _ login: [String],
+        cwd: String,
+        env: [String: String],
+        depth: Int = 0) -> [ExecCommandResolution]?
+    {
+        guard depth < ExecEnvInvocationUnwrapper.maxWrapperDepth else { return nil }
+        var payload: [ExecCommandResolution] = []
+        for words in ExecCommandResolution.loginPayloadCommands(login) {
+            let executables = self.resolveLaunchers(command: words, cwd: cwd, env: env)
+            guard let target = executables.last?.argv else { return nil }
+            if self.applies(to: target) {
+                guard let inner = self.payloadLaunchers(target, cwd: cwd, env: env, depth: depth + 1)
+                else { return nil }
+                payload.append(contentsOf: inner)
+            }
+            payload.append(contentsOf: executables.filter { $0.resolvedPath != nil })
+        }
+        return payload
     }
 
     private static func resolveLaunchers(
@@ -334,6 +353,8 @@ enum ExecLoginApproval {
             identities.append([path, real, hash])
         }
         if let inner = launchers.last?.argv,
+           let executable = inner.first,
+           ExecShellMultiplexer.posixShellNames.contains(ExecShellMultiplexer.normalizedExecutable(executable)),
            let script = ExecInlineCommandParser.posixLoginStartup(
                inner, flags: ExecShellWrapperParser.posixInlineFlags).script
         {

@@ -655,7 +655,12 @@ describe("hardenApprovedExecutionPaths", () => {
       shell.loginStartup = { binding: bare.binding };
       const script = path.join(tmp, "report.sh");
       fs.writeFileSync(script, "echo report\n");
-      allowlist.push({ id: "script", pattern: shell.pattern, argPattern: "^.*report[.]sh$" });
+      const rule: ExecAllowlistEntry = {
+        id: "script",
+        pattern: shell.pattern,
+        argPattern: "^.*report[.]sh( [a-z]+)?$",
+      };
+      allowlist.push(rule);
       for (let i = 0; i < 2; i++) {
         allowlist.reverse();
         expect.soft(await prepare(`/bin/sh ${script}`)).toMatchObject({
@@ -665,6 +670,17 @@ describe("hardenApprovedExecutionPaths", () => {
           unique: true,
         });
       }
+      const enrollment = await prepare(`/bin/sh ${script} one`);
+      if (!enrollment) {
+        throw new Error("missing script preview");
+      }
+      rule.loginStartup = { binding: enrollment.binding };
+      const alias = path.join(tmp, "other", "report.sh");
+      fs.mkdirSync(path.dirname(alias));
+      fs.symlinkSync(script, alias);
+      expect((await prepare(`/bin/sh ${script} two`))?.active).toBe(true);
+      expect((await prepare(`/bin/sh ${alias} two`))?.active).toBe(false);
+      expect((await prepare(`/bin/sh -e ${script} two`))?.active).toBe(false);
     },
   );
 
@@ -721,7 +737,7 @@ describe("hardenApprovedExecutionPaths", () => {
     },
   );
 
-  it.runIf(process.platform === "linux").each(["report ok", "/bin/bash -lc 'report ok'"])(
+  it.skipIf(process.platform === "win32").each(["report ok", "/bin/bash -lc 'report ok'"])(
     "binds a login helper selected on PATH outside the working directory before review for %s",
     async (rawCommand) => {
       const cwd = createFixtureDir("login-work-");
@@ -744,6 +760,11 @@ describe("hardenApprovedExecutionPaths", () => {
         expect(await prepare()).toBe(first);
         fs.writeFileSync(helper, "#!/bin/sh\necho two\n");
         expect(await prepare()).not.toBe(first);
+        fs.unlinkSync(helper);
+        const absent = await prepare();
+        expect(absent).not.toBe(first);
+        fs.writeFileSync(helper, "#!/bin/sh\necho one\n", { mode: 0o755 });
+        expect(await prepare()).toBe(first);
       });
     },
   );

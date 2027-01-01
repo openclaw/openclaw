@@ -42,6 +42,7 @@ import { captureApprovedCwdSnapshot, type ApprovedCwdSnapshot } from "./system-r
 import { snapshotFileOperandAtPath } from "./system-run-file-snapshot.js";
 import {
   APPROVAL_UNBOUND_LAUNCHER_MESSAGE,
+  interpreterReadsTerminalInput,
   isSystemRunCommandTextBoundInterpreterInvocation,
   PROGRAM_SEARCH_DENIED,
   UNBOUND_INTERPRETER,
@@ -135,6 +136,7 @@ async function prepareLoginRule(params: {
   cwd: string;
   env: NodeJS.ProcessEnv;
   context: string;
+  operands: SystemRunMutableFileBinding["operands"];
   allowlist: readonly ExecAllowlistEntry[];
 }) {
   const { argv, cwd, env } = params;
@@ -196,6 +198,10 @@ async function prepareLoginRule(params: {
         entry.id,
         entry.pattern,
         entry.argPattern ?? null,
+        ...params.operands.flatMap((operand) => {
+          const index = operand.snapshot.argvIndex;
+          return operand.executable ? [] : [[index, operand.argv[index]]];
+        }),
       ]),
     );
   const select = async (allowlist: ExecAllowlistEntry[]) => {
@@ -263,6 +269,9 @@ async function readsTerminalInput(
   for (const segment of pending) {
     const { argv, executable } = resolveMutableShellStep(segment.argv);
     if (!POSIX_SHELL_WRAPPERS.has(executable)) {
+      if (interpreterReadsTerminalInput(argv, executable)) {
+        return true;
+      }
       continue;
     }
     const operand = isPosixScriptShell(executable)
@@ -356,7 +365,7 @@ export async function prepareLoginOperation(params: {
           segments: [{ argv: script, raw: inline, resolution }],
           shellCommand: false,
         };
-      } else if (process.platform === "linux") {
+      } else if (process.platform === "linux" || process.platform === "darwin") {
         if (!params.authorizationPlan) {
           const file = await resolveMutableFileOperandSnapshot({
             argv,
@@ -464,7 +473,14 @@ export async function prepareLoginOperation(params: {
       : undefined;
   const rule =
     process.platform === "linux" && !oneShotDirectory && params.nodeId && allowlist?.length
-      ? await prepareLoginRule({ argv, cwd, env, context, allowlist })
+      ? await prepareLoginRule({
+          argv,
+          cwd,
+          env,
+          context,
+          operands: prepared.binding.operands,
+          allowlist,
+        })
       : undefined;
   return {
     ok: true as const,

@@ -561,6 +561,22 @@ export async function processGatewayAllowlist(
           reason,
           decision: "standing-grant",
         });
+      const checkLogin = async () => {
+        if (!login) {
+          return undefined;
+        }
+        const denied = await revalidateGatewayExecApprovalBinding({
+          binding: login.binding,
+          cwdSnapshot: approvedCwdSnapshot,
+          command: params.command,
+          cwd: params.workdir,
+          env: params.env,
+        });
+        if (denied) {
+          consumeGrant.releaseSpawn();
+        }
+        return denied;
+      };
       return {
         execCommandOverride: enforcedCommand,
         ...launch,
@@ -568,18 +584,9 @@ export async function processGatewayAllowlist(
         initiateSpawn: consumeGrant.initiateSpawn,
         releaseSpawn: consumeGrant.releaseSpawn,
         revalidateBeforeExecution: async () => {
-          if (login) {
-            const denied = await revalidateGatewayExecApprovalBinding({
-              binding: login.binding,
-              cwdSnapshot: approvedCwdSnapshot,
-              command: params.command,
-              cwd: params.workdir,
-              env: params.env,
-            });
-            if (denied) {
-              consumeGrant.releaseSpawn();
-              return denied;
-            }
+          const denied = await checkLogin();
+          if (denied) {
+            return denied;
           }
           let grantUse: Awaited<ReturnType<typeof consume>> | undefined;
           try {
@@ -588,6 +595,10 @@ export async function processGatewayAllowlist(
             grantUse = undefined;
           }
           const grant = grantUse?.outcome === "consumed" ? grantUse.grant : undefined;
+          const drift = grant && (await checkLogin());
+          if (drift) {
+            return drift;
+          }
           if (grant && (grant.expiresAtMs === null || grant.expiresAtMs > Date.now())) {
             emitGrantEvent(
               true,
@@ -596,6 +607,9 @@ export async function processGatewayAllowlist(
             return undefined;
           }
           const reason = grant ? "expired" : (grantUse?.outcome ?? "grant-store-unavailable");
+          if (grant) {
+            consumeGrant.releaseSpawn();
+          }
           emitGrantEvent(false, `standing-grant-invalidated ${reason}`);
           return buildGatewayExecApprovalDeniedToolResult({
             policyDenied: grantUse !== undefined,

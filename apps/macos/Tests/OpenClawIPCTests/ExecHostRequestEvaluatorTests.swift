@@ -60,7 +60,9 @@ struct ExecHostRequestEvaluatorTests {
                 agentId: "main",
                 nodeId: node)
         }
-        #expect(operation(command) == "a375fee10c51000297ce5ad1083387cbb015d40e81120216adcb3db86145cb4e")
+        #expect(operation(command) == "48b261f4f8f6752081eb58be97864bc7ad82c641438031698ec3b92947a3ad5c")
+        #expect(operation(["/bin/sh", "-lc", "/bin/bash -lc '/bin/echo ok'"]) ==
+            "447d06a35e0ada012d722abb449f011d2ef6f00cdad544e8461a2d095b9641f5")
         #expect(operation(["/bin/sh", "-c", "/bin/bash -lc '/bin/echo ok'"]) ==
             "14d206bdecebcacea77a18991aa9b4f654665e0a53365f05f5408b1113a7c588")
         #expect(operation(["/bin/sh", "-c", "/bin/bash -lc 'echo ok'"]) ==
@@ -78,9 +80,9 @@ struct ExecHostRequestEvaluatorTests {
         #expect(operation(["/bin/sh", "-c", "/bin/sh -c '/bin/echo ok'"]) == nil)
         #expect(operation(["/bin/sh", "-c", "/bin/echo ok"]) == nil)
         let wrapped = ["/usr/bin/env"] + command
-        #expect(operation(wrapped) == "f184b86d94f2adcd47fe9680172332640fad6dcd8a7567cdf95b5728f3c3f09d")
+        #expect(operation(wrapped) == "31d7c5e0415c22aac14245e14bc63138a375ceff2bd30fcb0084b801c1da8b9b")
         #expect(operation(["/usr/bin/env"] + wrapped) ==
-            "a1af76d5e3b9e24abfcaa2d61afd05bd367580da160554bb2c55646aeeea6f54")
+            "5f0cf7b4b8a3077a71a9ec77344a74fd909c471276f9df689f945e3fd31905c7")
         #expect(operation(command) != operation(command, birthtimeNs: 1_731_000_000_987_654_322))
         #expect(operation(command) != operation(command, inode: 9_007_199_254_740_992))
         #expect(operation(command) != operation(command, node: "node-2"))

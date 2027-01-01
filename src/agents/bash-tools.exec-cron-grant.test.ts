@@ -201,6 +201,7 @@ async function mintStandingGrant(
   expiresAtMs: number | null,
   env?: Record<string, string>,
   command = grantCommand,
+  loginOperation?: string,
 ): Promise<void> {
   await insertOperatorApproval({
     approval: {
@@ -232,6 +233,7 @@ async function mintStandingGrant(
       jobConfigRevision: revision,
       operationBinding: buildCronExecOperationBinding({
         command,
+        loginOperation,
         cwd: workdir,
         env,
       }),
@@ -582,6 +584,44 @@ it.each([
       expect(order).toEqual(["revoked", "launch"]);
     }
     expect(await readGrantUseCounts()).toEqual([1]);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "releases a consumed login grant when the directory changes during consumption",
+  async () => {
+    const command = "/bin/sh -lc '/bin/echo ok'";
+    allowlistSegment.argv = ["/bin/sh", "-lc", "/bin/echo ok"];
+    const { job } = await prepareCronRun(false);
+    const prepare = vi.spyOn(cronGrant, "prepareCronStandingGrantConsumption");
+    approvalDecisionMock.mockResolvedValue("deny");
+    await runCron(command);
+    const operation = prepare.mock.calls[0]?.[3];
+    prepare.mockRestore();
+    expect(operation).toBeDefined();
+    await mintStandingGrant(resolveCronJobConfigRevision(job), null, undefined, command, operation);
+    const result = await runCron(command);
+    expectApproved(result);
+    const store = await import("../gateway/operator-approval-store.js");
+    const consume = store.consumeCronStandingGrant;
+    const original = path.join(grantTempDirs.make("cron-before-"), "original");
+    const replacement = vi
+      .spyOn(store, "consumeCronStandingGrant")
+      .mockImplementationOnce(async (...args) => {
+        const receipt = await consume(...args);
+        fs.renameSync(workdir, original);
+        fs.mkdirSync(workdir);
+        return receipt;
+      });
+    try {
+      expect((await result.revalidateBeforeExecution?.())?.details.status).toBe("failed");
+      const launch = vi.fn();
+      expect(() => result.initiateSpawn?.(launch)).toThrow();
+      expect(launch).not.toHaveBeenCalled();
+      expect(await readGrantUseCounts()).toEqual([1]);
+    } finally {
+      replacement.mockRestore();
+    }
   },
 );
 

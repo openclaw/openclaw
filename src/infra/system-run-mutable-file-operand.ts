@@ -210,6 +210,7 @@ function resolveOptionFilteredPositionalIndex(params: {
   argv: string[];
   startIndex: number;
   optionsWithValue?: ReadonlySet<string>;
+  options?: string[];
 }): number | null {
   let afterDoubleDash = false;
   for (let i = params.startIndex; i < params.argv.length; i += 1) {
@@ -225,7 +226,11 @@ function resolveOptionFilteredPositionalIndex(params: {
       return null;
     }
     if (token.startsWith("-")) {
-      if (!token.includes("=") && params.optionsWithValue?.has(token)) {
+      params.options?.push(token);
+      if (
+        (!token.includes("=") && params.optionsWithValue?.has(token)) ||
+        (params.optionsWithValue === PYTHON_VALUE_OPTIONS && /^-[^WmXc-]+[WX]$/u.test(token))
+      ) {
         i += 1;
       }
       continue;
@@ -399,6 +404,43 @@ export function isSystemRunCommandTextBoundInterpreterInvocation(argv: string[])
     return true;
   }
   return isInformationalInvocation(unwrapped.argv);
+}
+
+export function interpreterReadsTerminalInput(argv: string[], executable: string): boolean {
+  if (!isInterpreterLikeSafeBin(executable)) {
+    return false;
+  }
+  const python = PYTHON_EXECUTABLE.test(executable) || executable.startsWith("pypy");
+  const options: string[] = [];
+  const index = resolveOptionFilteredPositionalIndex({
+    argv,
+    startIndex: 1,
+    options,
+    optionsWithValue: python ? PYTHON_VALUE_OPTIONS : undefined,
+  });
+  if (python) {
+    for (const option of options) {
+      if (/^-[^WmXc-]*i/u.test(option)) {
+        return true;
+      }
+      if (option === "-V" || option.startsWith("-m")) {
+        return false;
+      }
+    }
+  } else if (
+    options.includes("--interactive") ||
+    (options.includes("-i") && (executable === "node" || executable === "nodejs"))
+  ) {
+    return true;
+  }
+  return (
+    (index === null || argv[index] === "-") &&
+    (python || !options.includes("-v")) &&
+    !options.includes("--version") &&
+    !options.includes("--help") &&
+    !options.includes("-h") &&
+    !detectInlineEvalArgv([executable, ...options])
+  );
 }
 
 function isMutableScriptRunner(executable: string): boolean {
