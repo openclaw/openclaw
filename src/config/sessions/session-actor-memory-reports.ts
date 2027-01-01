@@ -90,6 +90,7 @@ export function executeSessionActorMemoryReportCommand(
     new TranscriptReportNavigation(
       state.events.map((row) => ({
         seq: row.rawSeq,
+        event: row.event,
         facts: projectSessionTranscriptReportFacts(row.event),
       })),
     ).facts();
@@ -206,7 +207,11 @@ export function executeSessionActorMemoryReportCommand(
       if (settled) {
         return commit(false, { abortedPartial: { skipped: true } });
       }
-      if (entry.activeWriterRunId !== undefined && entry.activeWriterRunId !== partial.runId) {
+      if (
+        entry.activeWriterRunId !== undefined &&
+        entry.activeWriterRunId !== partial.runId &&
+        entry.activeWriterRunId !== partial.previousWriterRunId
+      ) {
         throw new SessionTranscriptWriterClaimReboundError();
       }
       const append = appendMessage({

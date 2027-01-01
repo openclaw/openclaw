@@ -221,7 +221,7 @@ it("restores the scoped predecessor without discarding unrelated later writes", 
   );
 });
 
-it("checks pending-input mutation integrity before crossing from v38 to the current schema", async () => {
+it("scopes a requested pending-input mutation check before crossing from v38 to the current schema", async () => {
   await withFixture("integrity-scope.sqlite", async ({ database }) => {
     const observer = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
     try {
@@ -229,6 +229,7 @@ it("checks pending-input mutation integrity before crossing from v38 to the curr
         database,
         "main",
         database.location()!,
+        { integrityCheck: "quick" },
       )) {
         runSqliteIntegrityCheckSync(check);
       }

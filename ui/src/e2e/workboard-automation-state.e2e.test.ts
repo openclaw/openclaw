@@ -52,7 +52,6 @@ suite.define(() => {
           "cron.get": job,
           "cron.list": { jobs: [job], total: 1, hasMore: false, nextOffset: null },
         });
-        // The bookmarked board route and its normal card controls consume the same owner.
         await page.goto(suite.server.baseUrl + "workboard/ops");
         await gateway.waitForRequest("cron.get");
         const heading = page.locator(".workboard-heading__automation");

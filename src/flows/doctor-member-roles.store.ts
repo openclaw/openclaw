@@ -6,7 +6,6 @@ import { prepareCorePluginStateReplacement } from "../plugin-state/plugin-state-
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import { readOpenClawIdUserProfiles } from "../state/user-profile-openclaw-id.js";
 
-/** Read raw stored membership for Doctor without normalizing or writing any claw rows. */
 export async function readDoctorMemberRoles(
   cfg: OpenClawConfig,
   env?: NodeJS.ProcessEnv,
@@ -67,7 +66,6 @@ export async function readDoctorMemberRoles(
   const initialized = isRecord(record.member_profile_roles) ? record.member_profile_roles : {};
   for (const [accountId, label] of members) {
     const profile = catalog.get(profiles[accountId]?.id ?? "");
-    // Offline upgrades preview the one-time import without writing either store.
     const assigned = profile?.role ?? (initialized[accountId] ? null : label);
     const selected = resolveOperatorRoleSelection(
       profile?.id ?? accountId,

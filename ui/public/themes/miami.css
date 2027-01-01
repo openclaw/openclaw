@@ -1,9 +1,4 @@
-/* Miami palette; selected by index.html and app/theme.ts. */
-
 :root[data-theme="miami"] {
-  /*
-   * Accent — hot magenta and cyan on violet-black.
-   */
   --ring: #f472b6;
   --accent: #f472b6;
   --accent-hover: #f78fc5;
@@ -54,9 +49,6 @@
 }
 
 :root[data-theme="miami-light"] {
-  /*
-   * Accent — deep magenta on lightly tinted daylight.
-   */
   --ring: #b0246f;
   --accent: #b0246f;
   --accent-hover: #971d5e;

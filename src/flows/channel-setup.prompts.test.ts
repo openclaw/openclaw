@@ -1,7 +1,9 @@
-// Channel setup prompt tests cover prompt choices and validation.
 import { describe, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
-import type { ChannelSetupDmPolicy } from "../channels/plugins/setup-wizard-types.js";
+import type {
+  ChannelSetupDmPolicy,
+  ChannelSetupPlugin,
+} from "../channels/plugins/setup-wizard-types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
@@ -96,4 +98,31 @@ it("does not offer a link without a signed-in person profile", async () => {
     prompter,
   });
   expect(prompter.confirm).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { name: "fills in the only allowed account", allowFrom: ["42"], expected: "42" },
+  { name: "does not guess between accounts", allowFrom: ["42", "43"], expected: undefined },
+  { name: "does not fill in a wildcard", allowFrom: ["*"], expected: undefined },
+  {
+    name: "does not fill in an access group",
+    allowFrom: ["accessGroup:operators"],
+    expected: undefined,
+  },
+  { name: "does not fill in a prefixed ID", allowFrom: ["tg:42"], expected: undefined },
+])("$name for the operator ID", async ({ allowFrom, expected }) => {
+  const plugin = {
+    config: { resolveAllowFrom: () => allowFrom },
+  } as unknown as ChannelSetupPlugin;
+  const text = vi.fn<WizardPrompter["text"]>(async () => "42");
+  await maybeConfigureCommandOwner({
+    cfg: {},
+    channels: [{ id: "telegram", label: "Telegram", accountId: "default", plugin }],
+    prompter: createWizardPrompter({
+      select: vi.fn(async () => "setup") as WizardPrompter["select"],
+      text,
+      confirm: vi.fn(async () => false),
+    }),
+  });
+  expect(text.mock.calls[0]?.[0].initialValue).toBe(expected);
 });

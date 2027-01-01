@@ -16,6 +16,7 @@ import {
   readSqliteWriterAppVersion,
   type SqliteSchemaErrorContext,
 } from "../infra/sqlite-user-version.js";
+import { WITHDRAWN_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import {
   getStateSchemaVersionAdmission,
   rememberStateSchemaVersionAdmission,
@@ -133,7 +134,10 @@ function readStateSchemaVersionFacts(
     writerVersion > OPENCLAW_STATE_SCHEMA_VERSION && readRow !== readStateSchemaContentVersionRow
       ? readStateSchemaContentVersionRow(db)?.min_reader
       : row?.min_reader;
-  const minReader = storedFloor ?? writerVersion;
+  const floor =
+    storedFloor ??
+    (writerVersion === WITHDRAWN_STATE_SCHEMA_VERSION ? OPENCLAW_STATE_SCHEMA_VERSION : undefined);
+  const minReader = floor ?? writerVersion;
   if (typeof minReader !== "number" || !isValidSchemaMinReader(writerVersion, minReader)) {
     throw new SqliteSchemaMismatchError(
       `Invalid shared state min_reader in ${CONTENT_VERSION_KEY}.`,
@@ -142,7 +146,7 @@ function readStateSchemaVersionFacts(
   const facts = {
     userVersion: version,
     contentVersion,
-    ...(storedFloor == null ? {} : { minReader }),
+    ...(floor === undefined ? {} : { minReader }),
   };
   rememberStateSchemaVersionAdmission(db, facts);
   return facts;

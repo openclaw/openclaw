@@ -1,11 +1,4 @@
-/**
- * Shared ARIA role classification sets used by both the Playwright and Chrome MCP
- * snapshot paths. Keep these in sync — divergence causes the two drivers to produce
- * different snapshot output for the same page.
- */
-
-/** Roles that represent user-interactive elements and always get a ref. */
-export const INTERACTIVE_ROLES = new Set([
+export const ARIA_INTERACTIVE_ROLES = new Set([
   "button",
   "checkbox",
   "combobox",
@@ -25,7 +18,9 @@ export const INTERACTIVE_ROLES = new Set([
   "treeitem",
 ]);
 
-/** Roles that carry meaningful content and get a ref when named. */
+const NATIVE_AX_ROLES = ["colorwell", "disclosuretriangle"];
+export const INTERACTIVE_ROLES = new Set([...ARIA_INTERACTIVE_ROLES, ...NATIVE_AX_ROLES]);
+
 export const CONTENT_ROLES = new Set([
   "article",
   "cell",
@@ -39,7 +34,6 @@ export const CONTENT_ROLES = new Set([
   "rowheader",
 ]);
 
-/** Structural/container roles — typically skipped in compact mode. */
 export const STRUCTURAL_ROLES = new Set([
   "application",
   "directory",

@@ -21,7 +21,6 @@ afterEach(async () => {
     if (vi.isFakeTimers()) {
       await vi.runOnlyPendingTimersAsync();
     } else {
-      // Join the zero-delay releases queued by disconnect on the real clock.
       await new Promise<void>((resolve) => {
         setTimeout(resolve, 0);
       });
@@ -269,7 +268,6 @@ it.each([401, 403])("recovers auth %s before cleanup", async (status) => {
   } finally {
     cancellation.resolve();
     loader.disconnect();
-    // Join deferred release before the next credential row replaces the URL mocks.
     const signal = fetchMock.mock.calls[0]?.[1]?.signal;
     await vi.advanceTimersByTimeAsync(0);
     expect(signal?.aborted).toBe(true);

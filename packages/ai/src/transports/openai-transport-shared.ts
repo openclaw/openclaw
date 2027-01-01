@@ -8,16 +8,22 @@ import type {
   Usage,
 } from "@openclaw/llm-core";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { APIError } from "openai/core/error";
 import type { ChatCompletionChunk } from "openai/resources/chat/completions.js";
 import { getAiTransportHost } from "../host.js";
 import { applyProviderReportedUsageCost, calculateCost } from "../model-utils.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
+import { resolveOpenAICacheSplit } from "../providers/openai-cache-split.js";
 import { clampOpenAIPromptCacheKey } from "../providers/openai-prompt-cache.js";
 import { headersToRecord } from "../utils/headers.js";
 import { notifyProviderHttpResponse } from "./transport-stream-shared.js";
 
 export { sortPromptCacheToolsByName as sortTransportToolsByName } from "../utils/prompt-cache-stability.js";
+
+export function readStreamErrorPayload(error: unknown): unknown {
+  return error instanceof APIError ? error.error : undefined;
+}
 
 const OPENAI_RESPONSE_MODEL_HEADER_NAMES = new Set(["openai-model", "x-openai-model"]);
 const OPENAI_RESPONSE_MODEL_EVENT_TYPES = new Set([
@@ -165,8 +171,9 @@ export function resolveOpenAIClientBaseUrl(
   model: Pick<Model, "provider" | "baseUrl">,
   baseUrl: string | undefined = model.baseUrl,
 ): string | undefined {
-  if (baseUrl?.trim()) {
-    return baseUrl;
+  const trimmedBaseUrl = baseUrl?.trim();
+  if (trimmedBaseUrl) {
+    return trimmedBaseUrl;
   }
   if (model.provider.trim().toLowerCase() === "openai") {
     return undefined;
@@ -230,6 +237,7 @@ function appendOpenAICompletionsReasoningDelta(
 export function readOpenAICompletionsReasoningBatch(
   delta: Record<string, unknown>,
   visibleReasoningDetailTypes: ReadonlySet<string>,
+  keepEveryAlias = false,
 ): OpenAICompletionsReasoningBatch {
   let deltas: OpenAICompletionsContentDelta[] | undefined;
   const mirroredThinking: string[] = [];
@@ -272,7 +280,9 @@ export function readOpenAICompletionsReasoningBatch(
           signature: field,
           text: value,
         });
-        break;
+        if (!keepEveryAlias) {
+          break;
+        }
       }
     }
   }
@@ -291,6 +301,7 @@ type OpenAIModeCompatInput = Omit<OpenAICompletionsCompat, "thinkingFormat"> & {
   thinkingFormat?: string;
   requiresStringContent?: boolean;
   strictMessageKeys?: boolean;
+  toolSchemaProfile?: string;
   unsupportedToolSchemaKeywords?: unknown;
   omitEmptyArrayItems?: unknown;
   visibleReasoningDetailTypes?: string[];
@@ -336,18 +347,23 @@ export function parseOpenAICompletionsUsage(
     prompt_tokens_details?: { cache_creation_input_tokens?: number };
   },
   model: Model,
-  options?: { includeReasoningTokens?: boolean },
+  options?: {
+    includeReasoningTokens?: boolean;
+    /** The lifetime the request's Anthropic cache markers asked for; labels the cache write. */
+    cacheWriteTtl?: "5m" | "1h";
+  },
 ): MutableAssistantOutput["usage"] {
-  const reportedCacheRead =
-    rawUsage.prompt_tokens_details?.cached_tokens ??
-    rawUsage.prompt_cache_hit_tokens ??
-    rawUsage.cached_tokens;
-  const reportedCacheWrite =
-    rawUsage.prompt_tokens_details?.cache_write_tokens ??
-    rawUsage.prompt_tokens_details?.cache_creation_input_tokens ??
-    rawUsage.cache_creation_input_tokens;
-  const cacheRead = reportedCacheRead ?? 0;
-  const cacheWrite = reportedCacheWrite ?? 0;
+  const { cacheRead, cacheWrite, cacheTelemetry } = resolveOpenAICacheSplit({
+    read:
+      rawUsage.prompt_tokens_details?.cached_tokens ??
+      rawUsage.prompt_cache_hit_tokens ??
+      rawUsage.cached_tokens,
+    write:
+      rawUsage.prompt_tokens_details?.cache_write_tokens ??
+      rawUsage.prompt_tokens_details?.cache_creation_input_tokens ??
+      rawUsage.cache_creation_input_tokens,
+    prompt: rawUsage.prompt_tokens,
+  });
   const input = Math.max(0, (rawUsage.prompt_tokens || 0) - cacheRead - cacheWrite);
   const output = rawUsage.completion_tokens || 0;
   const reasoningTokens = asFiniteNumber(rawUsage.completion_tokens_details?.reasoning_tokens);
@@ -366,12 +382,9 @@ export function parseOpenAICompletionsUsage(
     output,
     cacheRead,
     cacheWrite,
-    cacheTelemetry: {
-      state:
-        reportedCacheRead !== undefined || reportedCacheWrite !== undefined
-          ? "available"
-          : "unavailable",
-    },
+    ...(cacheWrite > 0 && options?.cacheWriteTtl === "5m" ? { cacheWrite5m: cacheWrite } : {}),
+    ...(cacheWrite > 0 && options?.cacheWriteTtl === "1h" ? { cacheWrite1h: cacheWrite } : {}),
+    ...(cacheTelemetry ? { cacheTelemetry } : {}),
     ...(options?.includeReasoningTokens !== false && reasoningTokens !== undefined
       ? { reasoningTokens }
       : {}),
@@ -540,4 +553,35 @@ function readOpenAICompletionsContentPartDeltas(content: unknown): OpenAIComplet
     return [{ kind: "text", text }];
   }
   return [];
+}
+
+export function inlineOpenAIResponsesAudio(payload: unknown, replacement: unknown): unknown {
+  const body = asOptionalObjectRecord(replacement ?? payload);
+  if (!Array.isArray(body?.input)) {
+    return replacement;
+  }
+  let input: unknown[] | undefined;
+  for (const [index, item] of body.input.entries()) {
+    const message = asOptionalObjectRecord(item);
+    if (message?.role !== "user" || !Array.isArray(message.content)) {
+      continue;
+    }
+    let content: unknown[] | undefined;
+    for (const [offset, part] of message.content.entries()) {
+      const block = asOptionalObjectRecord(part);
+      const audio =
+        block?.type === "input_audio" ? asOptionalObjectRecord(block.input_audio) : undefined;
+      if (typeof audio?.data !== "string" || (audio.format !== "wav" && audio.format !== "mp3")) {
+        continue;
+      }
+      content ??= [...message.content];
+      const mime = audio.format === "wav" ? "audio/wav" : "audio/mpeg";
+      content[offset] = { type: "input_audio", audio_url: `data:${mime};base64,${audio.data}` };
+    }
+    if (content) {
+      input ??= [...body.input];
+      input[index] = { ...message, content };
+    }
+  }
+  return input ? { ...body, input } : replacement;
 }

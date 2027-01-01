@@ -3,6 +3,10 @@ import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inb
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
+  clearPluginInteractiveHandlers,
+  registerPluginInteractiveHandler,
+} from "openclaw/plugin-sdk/plugin-runtime";
+import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
@@ -15,7 +19,6 @@ import { createMonitorTestContext } from "../monitor-context.test-support.js";
 import type { SlackBlockActionHandlerArgs } from "./interactions.block-actions.context.js";
 import { registerSlackInteractionEvents } from "./interactions.js";
 
-// The real dispatch adopts the turn when its session run starts; the replay claim commits there.
 const dispatched = vi.hoisted(() =>
   vi.fn(async (prepared: PreparedSlackMessage) => {
     await prepared.turnAdoptionLifecycle?.onAdopted();
@@ -32,21 +35,39 @@ vi.mock("openclaw/plugin-sdk/system-event-runtime", async (importOriginal) => ({
 
 const store = createSlackSessionStoreFixture("slack-agent-button-");
 const OWNER = "U0OWNER";
+const AGENT_BUTTON = { action_id: "openclaw:callback_button:1:1", value: "::pick:a" };
+const PLUGIN_BUTTON = { action_id: "openclaw:callback_button:1:1", value: "::probe:go" };
 afterEach(() => {
+  clearPluginInteractiveHandlers();
   clearRuntimeConfigSnapshot();
   dispatched.mockClear();
 });
 
 let tapId = 0;
-function setup({ debounceMs = 0, agentView = false } = {}) {
+function registerProbePlugin() {
+  const handler = vi.fn(async () => ({ handled: true }));
+  registerPluginInteractiveHandler("probe", { channel: "slack", namespace: "probe", handler });
+  return handler;
+}
+function setup({
+  debounceMs = 0,
+  agentView = false,
+  channelLookupFails = false,
+  groupPolicy = "open" as "open" | "allowlist",
+} = {}) {
+  const lookup = {
+    fails: channelLookupFails,
+    category: "rate_limited" as "rate_limited" | "permission" | "not_found" | "other",
+  };
   const cfg: OpenClawConfig = {
     session: { store: store.makeTmpStorePath().storePath },
     messages: { inbound: { debounceMs } },
     channels: {
       slack: {
         enabled: true,
-        groupPolicy: "open",
+        groupPolicy,
         channels: {
+          "#c0named": {},
           C0OPEN: { requireMention: true },
           C0OWNERS: { users: [OWNER] },
           C0THREADS: { replyToMode: "all" },
@@ -77,13 +98,17 @@ function setup({ debounceMs = 0, agentView = false } = {}) {
     app,
     channelRuntime: runtime.channel,
     allowFrom: [OWNER],
-    groupPolicy: "open",
+    allowNameMatching: true,
+    groupPolicy,
     channelsConfig: cfg.channels?.slack?.channels,
   });
   ctx.readRuntimeContext = async () => ctx;
   ctx.isRuntimePolicyCurrent = () => true;
   ctx.resolveUserName = async (id) => ({ name: `name-${id}` });
-  ctx.resolveChannelName = async (id) => ({ name: id.toLowerCase(), type: "channel" });
+  ctx.resolveChannelName = async (id) =>
+    lookup.fails
+      ? { lookupFailureCategory: lookup.category }
+      : { name: id.toLowerCase(), type: "channel" };
   ctx.isSlackAgentView = async () => agentView;
   const account = new AbortController();
   registerSlackInteractionEvents({
@@ -91,7 +116,7 @@ function setup({ debounceMs = 0, agentView = false } = {}) {
     handleSlackMessage: createSlackMessageHandler({ ctx, abortSignal: account.signal }),
   });
   const actionTs = `1700000000.${String(++tapId).padStart(6, "0")}`;
-  const tap = (userId: string, channelId: string, tapTs = actionTs) =>
+  const tap = (userId: string, channelId: string, tapTs = actionTs, control = AGENT_BUTTON) =>
     handler!({
       ack: async () => {},
       respond,
@@ -115,15 +140,15 @@ function setup({ debounceMs = 0, agentView = false } = {}) {
       },
       action: {
         type: "button",
-        action_id: "openclaw:callback_button:1:1",
+        ...control,
         block_id: "choices",
         action_ts: tapTs,
-        value: "::pick:a",
         text: { type: "plain_text", text: "A" },
       },
     } as unknown as SlackBlockActionHandlerArgs);
   return {
     tap,
+    lookup,
     respond,
     update: vi.mocked(app.client.chat.update),
     stopAccount: () => account.abort(),
@@ -230,6 +255,88 @@ it("refuses a tap from someone the channel does not admit, and tells them", asyn
       text: "You are not authorized to use this control.",
     }),
   );
+});
+
+it.each([
+  ["an agent button", AGENT_BUTTON],
+  [
+    "an agent reply button that only looks like a plugin's",
+    { action_id: "openclaw:reply_button:1:1", value: "::probe:go" },
+  ],
+])("runs %s in an ID-allowed channel when the lookup fails", async (_name, control) => {
+  const handler = registerProbePlugin();
+  const { tap, respond, update } = setup({ channelLookupFails: true, groupPolicy: "allowlist" });
+  await tap(OWNER, "C0OPEN", undefined, control);
+  expect(dispatched).toHaveBeenCalledOnce();
+  expect(update).toHaveBeenCalledOnce();
+  expect(handler).not.toHaveBeenCalled();
+  expect(respond).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["ID", "C0OPEN"],
+  ["name", "C0NAMED"],
+])(
+  "keeps a plugin's agent-stamped button for the plugin in a channel allowed by %s",
+  async (_by, channelId) => {
+    const handler = registerProbePlugin();
+    const { tap, lookup, respond, update } = setup({
+      channelLookupFails: true,
+      groupPolicy: "allowlist",
+    });
+    await tap(OWNER, channelId, "1700000003.000001", PLUGIN_BUTTON);
+    expect(handler).not.toHaveBeenCalled();
+    expect(respond).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        response_type: "ephemeral",
+        text: "Couldn't verify this conversation right now. Try again.",
+      }),
+    );
+
+    lookup.fails = false;
+    await tap(OWNER, channelId, "1700000003.000002", PLUGIN_BUTTON);
+    expect(handler).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ auth: { isAuthorizedSender: true } }),
+    );
+    expect(respond).toHaveBeenCalledOnce();
+    expect(dispatched).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["permission", "not_found", "other"] as const)(
+  "does not ask for a retry when the lookup failure is not known to be temporary: %s",
+  async (category) => {
+    const handler = registerProbePlugin();
+    const { tap, lookup, respond } = setup({ channelLookupFails: true, groupPolicy: "allowlist" });
+    lookup.category = category;
+    await tap(OWNER, "C0OPEN", undefined, PLUGIN_BUTTON);
+    expect(dispatched).toHaveBeenCalledOnce();
+    expect(respond).not.toHaveBeenCalled();
+
+    await tap(OWNER, "C0NAMED", "1700000004.000001", PLUGIN_BUTTON);
+    expect(dispatched).toHaveBeenCalledOnce();
+    expect(handler).not.toHaveBeenCalled();
+    expect(respond).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ text: "You are not authorized to use this control." }),
+    );
+  },
+);
+
+it("asks for a retry of an agent button when the room name cannot be looked up", async () => {
+  const { tap, respond } = setup({ channelLookupFails: true, groupPolicy: "allowlist" });
+  await tap(OWNER, "C0NAMED");
+  expect(dispatched).not.toHaveBeenCalled();
+  expect(respond).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ text: "Couldn't verify this conversation right now. Try again." }),
+  );
+});
+
+it("runs a DM tap even when the conversation lookup fails", async () => {
+  const { tap, respond } = setup({ channelLookupFails: true });
+  await tap(OWNER, "D0OWNER");
+  expect(dispatched).toHaveBeenCalledOnce();
+  expect(respond).not.toHaveBeenCalled();
 });
 
 it("runs one turn when Slack redelivers the same action", async () => {

@@ -5,8 +5,8 @@ import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import * as directives from "../../tts/directive-facts.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
@@ -28,6 +28,13 @@ beforeEach(() => {
   describe0BeforeEach0();
   setNoAbort();
 });
+
+function blockPipeline(options?: GetReplyOptions) {
+  return createBlockReplyPipeline({
+    onBlockReply: (payload, context) => options?.onBlockReply?.(payload, context),
+    timeoutMs: 0,
+  });
+}
 
 const fencedDirective = "~~~\n[[tts:sample]]\n~~~";
 
@@ -68,10 +75,7 @@ it.each([
     cfg: emptyConfig,
     dispatcher,
     replyResolver: async (_ctx, opts) => {
-      const pipeline = createBlockReplyPipeline({
-        onBlockReply: (block, context) => opts?.onBlockReply?.(block, context),
-        timeoutMs: 0,
-      });
+      const pipeline = blockPipeline(opts);
       try {
         for (const text of chunks) {
           pipeline.enqueue({ text, replyToId: "source-message" });
@@ -160,7 +164,24 @@ it("settles retained followup streams before external cleanup", async () => {
 
 describe("source completion", () => {
   afterEach(() => vi.restoreAllMocks());
-  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  const tempDirs = useSessionStoreTempDirs(afterEach, "openclaw-source-completion-");
+
+  // Hold parser output fixed to isolate source accounting.
+  function mockBufferedBracket(onSuffix?: () => void) {
+    let buffered = false;
+    vi.spyOn(directives, "createTtsDirectiveTextStreamCleaner").mockReturnValue({
+      push: (text) => {
+        buffered = text === "See [";
+        if (!buffered) {
+          onSuffix?.();
+        }
+        return buffered ? "See " : text;
+      },
+      hasBufferedDirectiveText: () => buffered,
+      pendingFenceLine: () => undefined,
+      flush: () => "[",
+    });
+  }
 
   const fencedFirst = "```ts\nconst x = \n```";
   const fencedSecond = "```ts\n1;\n```";
@@ -207,7 +228,7 @@ describe("source completion", () => {
             "../../config/sessions/session-accessor.js",
           )
         : undefined;
-      const storePath = path.join(tempDirs.make("openclaw-source-completion-"), "sessions.json");
+      const storePath = path.join(tempDirs.make(), "sessions.json");
       const preparedScope = actualSessions
         ? { storePath, sessionKey: "agent:main:discord:direct:source-completion" }
         : undefined;
@@ -233,16 +254,7 @@ describe("source completion", () => {
           actualSqliteEntries.applySessionEntryOperation,
         );
       }
-      let buffered = false;
-      vi.spyOn(directives, "createTtsDirectiveTextStreamCleaner").mockReturnValue({
-        push: (text) => {
-          buffered = text === "See [";
-          return buffered ? "See " : text;
-        },
-        hasBufferedDirectiveText: () => buffered,
-        pendingFenceLine: () => undefined,
-        flush: () => "[",
-      });
+      mockBufferedBracket();
       const delivered: ReplyPayload[] = [];
       let suffixCalls = 0;
       let sourceStarted = false;
@@ -293,10 +305,7 @@ describe("source completion", () => {
             await dispatcher.waitForIdle();
           }
           sourceStarted = true;
-          const pipeline = createBlockReplyPipeline({
-            onBlockReply: (payload, context) => options?.onBlockReply?.(payload, context),
-            timeoutMs: 0,
-          });
+          const pipeline = blockPipeline(options);
           try {
             if (scenario.fenced) {
               pipeline.enqueue(
@@ -405,19 +414,7 @@ describe("source completion", () => {
     const prefixPreparing = createDeferred();
     const suffixParsed = createDeferred();
     const releasePrefix = createDeferred();
-    let buffered = false;
-    vi.spyOn(directives, "createTtsDirectiveTextStreamCleaner").mockReturnValue({
-      push: (text) => {
-        buffered = text === "See [";
-        if (!buffered) {
-          suffixParsed.resolve();
-        }
-        return buffered ? "See " : text;
-      },
-      hasBufferedDirectiveText: () => buffered,
-      pendingFenceLine: () => undefined,
-      flush: () => "[",
-    });
+    mockBufferedBracket(() => suffixParsed.resolve());
     ttsMocks.maybeApplyTtsToPayload.mockImplementation(async (input: unknown) => {
       const { payload, kind } = input as { payload: ReplyPayload; kind: string };
       if (kind === "block" && payload.text === "See ") {
@@ -446,10 +443,7 @@ describe("source completion", () => {
       cfg: emptyConfig,
       dispatcher,
       replyResolver: async (_ctx, options) => {
-        const pipeline = createBlockReplyPipeline({
-          onBlockReply: (payload, context) => options?.onBlockReply?.(payload, context),
-          timeoutMs: 0,
-        });
+        const pipeline = blockPipeline(options);
         try {
           pipeline.enqueue({ text: "See [" });
           const prefix = pipeline.flush({ force: true });

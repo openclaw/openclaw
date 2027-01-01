@@ -1,9 +1,11 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { sqliteSessionIdWriteScope } from "../../infra/sqlite-database-write-receipts.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import type { SessionAccessScope } from "./session-accessor.sqlite-contract.js";
 import {
   listLiveSessionPendingInputs,
   preserveSessionQueuedInputOwnersForRestart,
+  projectLivePendingInputMedia,
   type SessionPendingInputPage,
   type SessionPendingInput,
 } from "./session-accessor.sqlite-pending-inputs.js";
@@ -53,10 +55,23 @@ async function readPendingInputRows(
   options: Omit<PendingInputHistoryQuery, "sessionKey" | "sessionId">,
   onRead?: (snapshot: PendingInputHistorySnapshot) => void,
 ): Promise<PendingInputHistorySnapshot> {
-  const currentWindow = (snapshot: PendingInputHistorySnapshot): PendingInputHistorySnapshot =>
-    snapshot.rows.length > 0 && snapshot.currentSessionId !== scope.sessionId
-      ? { rows: [], total: 0 }
-      : snapshot;
+  const currentWindow = (
+    snapshot: PendingInputHistorySnapshot,
+    databasePath: string,
+  ): PendingInputHistorySnapshot => {
+    if (!snapshot.rows.length) {
+      return snapshot;
+    }
+    if (snapshot.currentSessionId !== scope.sessionId) {
+      return { rows: [], total: 0 };
+    }
+    return options.queuedOnly
+      ? snapshot
+      : {
+          ...snapshot,
+          rows: snapshot.rows.map((row) => projectLivePendingInputMedia(databasePath, row)),
+        };
+  };
   const authority = { assertCurrent() {}, authorize() {} };
   const memory = captureSessionActorStorageOwner(scope, authority);
   if (memory) {
@@ -84,6 +99,7 @@ async function readPendingInputRows(
                 { type: "session.pendingInput.history", input: query },
                 binding.authority,
               ),
+              binding.path,
             );
             onRead(snapshot);
             return snapshot;
@@ -93,7 +109,7 @@ async function readPendingInputRows(
               { type: "session.pendingInput.history", input: query },
               binding.authority,
             )
-            .then(currentWindow);
+            .then((snapshot) => currentWindow(snapshot, binding.path));
         },
       )) ?? { rows: [], total: 0 }
     );
@@ -140,15 +156,17 @@ async function readPendingInputRows(
       return runOpenClawAgentWriteAdmission(
         databaseOptions,
         async (_identity, assertOwner) => {
-          const assertNative = captureSessionEntryNativeMutationWitness([
-            { ...databaseOptions, env: captured.env },
-          ]);
+          const assertNative = captureSessionEntryNativeMutationWitness(
+            [{ ...databaseOptions, env: captured.env }],
+            [resolved.sessionKey, sqliteSessionIdWriteScope(scope.sessionId)],
+          );
           const snapshot = currentWindow(
             await owner.readPendingInputHistory({
               query: { ...query, sessionKey: resolved.sessionKey },
               env: captured.env,
               source: readSource,
             }),
+            identity.canonicalPath,
           );
           assertReadCurrent();
           owner.assertCurrent();
@@ -166,7 +184,7 @@ async function readPendingInputRows(
       source: readSource,
     });
     assertReadCurrent();
-    return currentWindow(snapshot);
+    return currentWindow(snapshot, identity.canonicalPath);
   });
 }
 
@@ -198,11 +216,14 @@ export async function listSessionPendingInputs(
   };
 }
 
-export async function readSessionQueuedInputPage(scope: Scope, options: { before?: number } = {}) {
+export async function readSessionQueuedInputPage(
+  scope: Scope,
+  options: { before?: number; id?: string } = {},
+) {
   return readPendingInputRows(scope, {
     ...options,
     queuedOnly: true,
-    limit: 20,
+    limit: options.id === undefined ? 20 : 1,
     includeTotal: false,
   });
 }

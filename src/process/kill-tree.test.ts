@@ -265,7 +265,6 @@ describe("killProcessTree", () => {
     await vi.advanceTimersByTimeAsync(10);
     expect(killSpy).toHaveBeenCalledWith(-3333, "SIGTERM");
     expect(killSpy).not.toHaveBeenCalledWith(-3333, "SIGKILL");
-    expect(killSpy).not.toHaveBeenCalledWith(3333, "SIGKILL");
     expect(killSpy.mock.calls.every((call: unknown[]) => call[0] === -3333)).toBe(true);
   });
 
@@ -371,6 +370,17 @@ describe("killProcessTree", () => {
 
     expect(termination?.exited()).toBe(false);
     nodes[foreignPid] = { pgid: foreignPid, starttime: "103" };
+    expect(termination?.exited()).toBe(true);
+  });
+
+  it("confirms a denied group exited when procfs lists kernel threads in process group 0", () => {
+    denyGroupSignals();
+    mockProcTree({
+      [grandchildPid]: { pgid: 0, ppid: 2, starttime: "102" },
+      [foreignPid]: { pgid: foreignPid, starttime: "103" },
+    });
+    const termination = killProcessTree(rootPid, { graceMs: 10, detached: true });
+
     expect(termination?.exited()).toBe(true);
   });
 

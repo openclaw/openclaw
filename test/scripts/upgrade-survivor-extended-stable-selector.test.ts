@@ -11,7 +11,6 @@ const source = readFileSync("scripts/e2e/lib/upgrade-survivor/run.sh", "utf8");
 const slice = (start: string, end: string) =>
   source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 
-// The real registry and update owners; only process boundaries are inert.
 const harness = [
   slice("configure_plugin_registry() {", "\nseed_legacy_runtime_deps_symlink()"),
   slice("prepare_candidate_tarball() {", "\nassert_root_managed_vps_cli_usable()"),

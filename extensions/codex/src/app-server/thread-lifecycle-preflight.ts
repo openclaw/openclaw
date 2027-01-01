@@ -53,6 +53,7 @@ import {
   type CodexServiceTier,
   type JsonObject,
 } from "./protocol.js";
+import { isCodexResponsesOAuthRun } from "./responses-oauth.js";
 import { readScheduledCodexAppManagedRequirementsFingerprint } from "./scheduled-app-authority.js";
 import { resolveCodexUltrafastServiceTier } from "./service-tier.js";
 import {
@@ -101,10 +102,15 @@ function assertCodexThreadInferenceAuthority(
     return;
   }
   const host = params.params.hostCapabilities;
-  const unavailable = () =>
-    new AgentHarnessPreflightError(
-      "This Codex connection cannot enforce your operator role's model policy. Use an OpenClaw-managed connection with an owned inference route; no turn was sent.",
+  const unavailable = (accessOnly = false) => {
+    const message = accessOnly
+      ? "This Codex connection can't enforce your role's Access limits. Ask an admin to change the Access programs allowed for your role or choose a compatible connection. No turn was sent. Learn more: https://docs.openclaw.ai/gateway/operator-scopes#access-program-grants"
+      : "This Codex connection cannot enforce your operator role's model policy. Use an OpenClaw-managed connection with an owned inference route; no turn was sent.";
+    return new AgentHarnessPreflightError(
+      message,
+      accessOnly ? { userMessage: message, summaryAsTitle: true } : undefined,
     );
+  };
   if (!host.retainSourceAuthority) {
     throw unavailable();
   }
@@ -115,14 +121,13 @@ function assertCodexThreadInferenceAuthority(
   try {
     source.assertCurrent();
     if (source.modelPolicyRequired !== false) {
-      throw unavailable();
+      throw unavailable(source.modelPolicyConfigured === false);
     }
   } finally {
     source.release();
   }
 }
 
-/** Preserve the selected provider when only its physical thread must be replaced. */
 export async function prepareCodexThreadRequestContext(
   params: CodexStartOrResumeThreadParams,
   options: {
@@ -228,7 +233,6 @@ export async function prepareCodexThreadRequestContext(
   } finally {
     source?.release();
   }
-  // Each retry starts from caller configuration, never a previously injected private URL.
   params.config = inference?.config ?? options.config;
   const contextTokenCap = resolveModelServiceTierContextTokens("openai", serviceTier ?? undefined);
   if (contextTokenCap !== undefined) {
@@ -241,7 +245,6 @@ export async function prepareCodexThreadRequestContext(
         typeof configuredLimit === "number"
           ? Math.min(configuredLimit, contextTokenCap)
           : contextTokenCap,
-      // Body-only limits exclude the initial prefix, which can exceed the serving ceiling.
       model_auto_compact_token_limit_scope: "total",
     };
   }
@@ -253,12 +256,10 @@ export async function prepareCodexThreadRequestContext(
     assertCodexThreadInferenceAuthority(params, modelPolicyEnforced);
   };
   params.assertCurrent();
-  // Supervision threads render for the native model they resume on, not the outer route's.
   const resumeAttempt = (binding: CodexAppServerThreadBinding) =>
     binding.connectionScope === "supervision" && binding.model
       ? { ...params.params, modelId: binding.model }
       : params.params;
-  // Rendering and request construction reuse one preparation per selected native identity.
   const preparedPrompts = new Map<string, PreparedCodexThreadPrompt>();
   const carriedPrompt = params.preparedRuntimePrompt;
   const carriedContext = carriedPrompt?.modelProfile?.resolved.context;
@@ -283,7 +284,6 @@ export async function prepareCodexThreadRequestContext(
       selectedBinding?.pendingSupervisionBranch ||
       (attempt.provider === "codex" && !preservesNativeModel)
     ) {
-      // A fresh supervised branch learns its identity from its native probe response.
       return undefined;
     }
     const provider = preservesNativeModel
@@ -303,7 +303,6 @@ export async function prepareCodexThreadRequestContext(
     if (!prepared) {
       prepared = prepareCodexThreadPrompt(attempt, { provider, modelId });
       if (!attempt.runtimePlan && selectedBinding?.connectionScope !== "supervision") {
-        // A model profile does not grant prompt ownership to an adopted native thread.
         prepared = Object.freeze({ modelProfile: prepared.modelProfile });
       }
       preparedPrompts.set(key, prepared);
@@ -361,7 +360,6 @@ export async function prepareCodexThreadRequestContext(
         authProfileId,
         config,
       }),
-    // Start requests take their prompt options from `params`, as this omitted binding does.
     resolveOpenClawBaseInstructions: (binding?: CodexAppServerThreadBinding) =>
       resolveCodexOpenClawBaseInstructions(
         binding ? resumeAttempt(binding) : params.params,
@@ -400,6 +398,7 @@ export async function publishCodexThreadInferenceBinding(
         params.inferenceProviderRoutes,
       );
     }
+    params.mcpOAuthProjection?.commit(binding.threadId);
     return {
       ...binding,
       preparedServiceTier: params.appServer.serviceTier,
@@ -407,7 +406,6 @@ export async function publishCodexThreadInferenceBinding(
         params.client,
         binding.threadId,
       ),
-      // Preflight stored its effective config here; reporting reuses it instead of re-reading.
       ...(params.nativeConfig ? { preparedEffectiveConfig: params.nativeConfig } : {}),
     };
   };
@@ -422,7 +420,6 @@ function codexThreadAgentId(params: CodexStartOrResumeThreadParams): string {
   }).sessionAgentId;
 }
 
-/** A run's own prompt-cache key, scoped to its agent: equal keys never share a route across agents. */
 function codexRunCacheKey(params: CodexStartOrResumeThreadParams): string | undefined {
   const key = params.params.promptCacheKey?.trim();
   return key ? JSON.stringify([codexThreadAgentId(params), key]) : undefined;
@@ -445,6 +442,7 @@ export function buildCodexThreadBindingPolicy(
     | "dynamicToolsContainDeferred"
     | "nativeSkillIsolationFingerprint"
     | "userMcpServersFingerprint"
+    | "mcpOAuthFingerprint"
     | "networkProxyConfigFingerprint"
     | "contextEngineBinding"
     | "environmentSelectionFingerprint"
@@ -455,6 +453,8 @@ export function buildCodexThreadBindingPolicy(
     dynamicToolsContainDeferred: preflight.dynamicToolsContainDeferred,
     nativeSkillIsolationFingerprint: preflight.nativeSkillIsolationFingerprint,
     userMcpServersFingerprint: preflight.userMcpServersFingerprint,
+    mcpOAuthIdentityVersion: params.mcpOAuthProjection?.hasRoutes ? 1 : undefined,
+    mcpOAuthFingerprint: preflight.mcpOAuthFingerprint,
     configuredMcpOwnershipVersion: params.configuredMcpOwnershipVersion,
     networkProxyProfileName: params.appServer.networkProxy?.profileName,
     networkProxyConfigFingerprint: preflight.networkProxyConfigFingerprint,
@@ -484,8 +484,9 @@ export function buildCodexThreadRequestConfig(
   context: Pick<CodexThreadRequestContext, "userMcpServersConfigPatch" | "nativeSkillIsolation">,
   pluginConfigPatch: JsonObject | undefined,
   finalConfigPatch: JsonObject | undefined,
+  resumeThreadId?: string,
 ): JsonObject | undefined {
-  return applyCodexNativeSkillIsolation(
+  const config = applyCodexNativeSkillIsolation(
     mergeCodexThreadConfigs(
       params.config,
       context.userMcpServersConfigPatch,
@@ -494,9 +495,14 @@ export function buildCodexThreadRequestConfig(
     ),
     context.nativeSkillIsolation,
   );
+  params.mcpOAuthProjection?.select(config, resumeThreadId);
+  return config;
 }
 
-export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrResumeThreadParams) {
+export async function prepareCodexThreadLifecyclePreflight(
+  params: CodexStartOrResumeThreadParams,
+  migrateOAuth = false,
+) {
   let effectiveConfig = await assertCodexModelBackedReviewerEffectiveConfig({
     client: params.client,
     approvalsReviewer: params.appServer.approvalsReviewer,
@@ -518,7 +524,6 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
       modelAdmissionAvailable = false;
     }
   }
-  // Slow resumes must be diagnosable without enabling a profiler beforehand.
   const lifecycleTiming = createCodexThreadLifecycleTimingTracker(
     isCodexAppServerProfilerEnabled(params.params.config),
   );
@@ -542,7 +547,9 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     resolveCodexWebSearchPlan({
       config: params.params.config,
       disableTools: params.params.disableTools,
-      nativeToolSurfaceEnabled: params.nativeCodeModeEnabled,
+      nativeToolSurfaceEnabled:
+        params.hostedWebSearchSurfaceEnabled ??
+        (isCodexResponsesOAuthRun(params.params) || params.nativeCodeModeEnabled),
       nativeProviderWebSearchSupport: params.nativeProviderWebSearchSupport,
       webSearchAllowed: webSearchDenied ? false : params.webSearchAllowed,
     }),
@@ -552,6 +559,8 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
   const contextEngineBinding = lifecycleTiming.measureSync("context-engine-binding", () =>
     buildContextEngineBinding(params.params, params.contextEngineProjection),
   );
+  let originalConfig: JsonObject | undefined;
+  let migrationFingerprint: string | undefined;
   const userMcpServersConfigPatch =
     params.userMcpServersEnabled === false
       ? undefined
@@ -560,6 +569,17 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
           cwd: params.cwd,
           agentId: params.agentId ?? params.params.agentId,
           allowLiteralOAuthProjection: params.appServer.connectionClass !== "remote",
+          localCodex:
+            params.appServer.connectionClass === "local-loopback"
+              ? params.mcpOAuthProjection?.connection
+              : undefined,
+          migrateOAuth,
+          onOriginalConfig: (config, previousHeaders) => {
+            originalConfig = config;
+            if (previousHeaders) {
+              migrationFingerprint = fingerprintUserMcpServersConfigPatch(config, previousHeaders);
+            }
+          },
           warn: (message) => embeddedAgentLog.warn(message),
           onServerUnavailable: (serverName, error) =>
             embeddedAgentLog.warn("skipping unavailable MCP OAuth server", {
@@ -567,6 +587,14 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
               error: formatErrorMessage(error),
             }),
         });
+  if (params.mcpOAuthProjection?.hasRoutes) {
+    await params.mcpOAuthProjection.register(async (registration) => {
+      await params.client.request("environment/add", registration, {
+        signal: params.signal,
+        timeoutMs: params.appServer.requestTimeoutMs,
+      });
+    });
+  }
   const nativeSkillIsolation = await lifecycleTiming.measure("native-skill-isolation", () =>
     resolveCodexNativeSkillIsolation({
       client: params.client,
@@ -583,9 +611,18 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
         disabledUserSkillPaths: nativeSkillIsolation.disabledUserSkillPaths,
       })
     : undefined;
-  const legacyUserMcpServersFingerprint =
-    legacyFingerprintUserMcpServersConfigPatch(userMcpServersConfigPatch);
-  const userMcpServersFingerprint = fingerprintUserMcpServersConfigPatch(userMcpServersConfigPatch);
+  const legacyUserMcpServersFingerprint = legacyFingerprintUserMcpServersConfigPatch(
+    originalConfig ?? userMcpServersConfigPatch,
+  );
+  const identityPatch = params.mcpOAuthProjection?.identity(userMcpServersConfigPatch);
+  const userMcpServersFingerprint = fingerprintUserMcpServersConfigPatch(
+    originalConfig ?? userMcpServersConfigPatch,
+  );
+  const mcpOAuthFingerprint = params.mcpOAuthProjection?.hasRoutes
+    ? fingerprintUserMcpServersConfigPatch(
+        isJsonObject(identityPatch) ? identityPatch : userMcpServersConfigPatch,
+      )
+    : undefined;
   const environmentSelectionFingerprint = fingerprintEnvironmentSelection(
     params.environmentSelection,
   );
@@ -605,9 +642,7 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     !ringZeroActive &&
     !messageOnlySourceReply &&
     params.params.scheduledRuntimeAuthority === undefined;
-  // A hidden child at its current depth cap cannot delegate through Codex either.
   const leafSubagent = params.nativeExecutionPolicy?.subagentControlScope === "none";
-  // Kept apart so conflict errors name the depth cap rather than a tools.deny entry.
   const depthLimitedFeatures = leafSubagent ? ["multi_agent", "multi_agent_v2"] : [];
   const additionalDeniedFeatures = [
     ...collectCodexSafeDenyRequiredDisabledFeatures(
@@ -658,8 +693,6 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
               : readScheduledCodexAppManagedRequirementsFingerprint(
                   params.params.scheduledRuntimeAuthority,
                 ),
-          // Plugin policy restricts model-visible tools, while configured hooks are
-          // administrator policy. Stricter and detached surfaces remain fail closed.
           allowConfiguredManagedHooks,
         },
         params.signal,
@@ -667,8 +700,6 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     );
   }
   const features = effectiveConfig?.config.features;
-  // Legacy managed layers outrank session flags without appearing in requirements.
-  // Their effective shell denial must fence native capture before thread startup.
   if (
     params.nativeCodeModeEnabled !== false &&
     isJsonObject(features) &&
@@ -681,11 +712,6 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
       "Codex native code mode requires shell_tool, but the effective shell setting cannot be overridden. Ask your administrator to allow the shell, or select a tool policy that disables native code mode; no automation authority was captured.",
     );
   }
-  // Legacy managed layers can also pin denied features or settings on outside requirements,
-  // as a boolean, an alias such as collab, a table such as [features.multi_agent_v2],
-  // or a top-level setting such as web_search or tools.experimental_request_user_input.enabled.
-  // The same holds for plugins this thread disables, such as Computer Use under a
-  // `computer` deny.
   const threadPlugins = params.config?.plugins;
   const deniedPluginIds = isJsonObject(threadPlugins)
     ? Object.keys(threadPlugins).filter((id) => {
@@ -736,6 +762,7 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     hostSystemAgentActive,
     legacyDynamicToolsFingerprint,
     legacyUserMcpServersFingerprint,
+    migrationFingerprint,
     lifecycleTiming,
     nativeSkillIsolation,
     nativeSkillIsolationFingerprint,
@@ -747,11 +774,11 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     restrictedToolSurfaceInheritedMcpServerNames,
     userMcpServersConfigPatch,
     userMcpServersFingerprint,
+    mcpOAuthFingerprint,
     webSearchThreadConfigFingerprint,
   };
 }
 
-/** Refresh async requester facts after lifecycle preparation, before binding write admission. */
 export async function withCodexThreadWriteCurrent(
   params: CodexStartOrResumeThreadParams,
   write: () => void,

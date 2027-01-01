@@ -99,7 +99,7 @@ function persisted(message: ReturnType<typeof makeUserMessage>, messageId: strin
 }
 
 function createRecorder(
-  overrides: Partial<UserTurnTranscriptRecorder> = {},
+  overrides: Partial<UserTurnTranscriptRecorder>,
 ): UserTurnTranscriptRecorder {
   let pendingPersistence: Promise<void> | undefined;
   return {
@@ -402,7 +402,6 @@ describe("embedded run session prompt state", () => {
               expect(ordinary).toMatchObject({ exited: true, exitReason: "manual-cancel" });
               expect(ordinary.finalizationFailed).not.toBe(true);
             }
-            // An older request sharing the original session is not this run's successor.
             expect(unrelated.exited).toBe(false);
             expect(unrelated.cancellationRequested).not.toBe(true);
           });
@@ -520,6 +519,28 @@ describe("embedded run session prompt state", () => {
     }
   });
 
+  it("restores a shortened chat only for the model after tool compaction", async () => {
+    const question = "Which shipment?";
+    const prompt = "Assistant: Shipment 812\nUser: Which shipment?";
+    const saved = { ...makeUserMessage(question), idempotencyKey: "chat" };
+    await using state = await createState({
+      prompt,
+      clientConversation: [
+        { role: "assistant", entry: { sender: "Assistant", body: "Shipment 812" } },
+        { role: "user", entry: { sender: "User", body: question } },
+      ],
+      userTurnTranscriptRecorder: createRecorder({
+        hasPersisted: () => true,
+        getPersistedMessage: () => saved,
+      }),
+    });
+
+    state.activePrompt.persisted = true;
+    state.continueFromCurrentTranscript();
+
+    expectInternalPrompt(state, `${prompt}\n\n${CONTINUE_FROM_TRANSCRIPT_PROMPT}`);
+  });
+
   it("keeps failed-tool guidance and clears the pending repetition hint on compaction", async () => {
     await using state = await createState();
     state.continueFromCurrentTranscript({
@@ -592,14 +613,12 @@ describe("embedded run session prompt state", () => {
     async (_case, key, unsettledTail, replays) => {
       const runId = `run-handoff-${randomUUID()}`;
       registerAgentRunContext(runId, {});
-      // The handing-off candidate records the fact on the run's live context.
       expectDefined(getAgentRunContext(runId), "run context").transcriptContinuation = {
         unsettledTail,
         includeToolFailureInstruction: replays === "with_tool_failure_instruction",
       };
       try {
         const message = { ...makeUserMessage(), ...(key ? { idempotencyKey: key } : {}) };
-        // The earlier candidate persisted the user turn, so this candidate suppresses it.
         await using state = await createState({
           runId,
           suppressNextUserMessagePersistence: true,
@@ -645,7 +664,6 @@ describe("embedded run session prompt state", () => {
 
     state.continueFromCurrentTranscript();
 
-    // Raw runs load no transcript history, so a continuation prompt would drop the task.
     expect(state.activePrompt.override).toBeUndefined();
     expect(state.activePrompt.internal).toBe(false);
   });

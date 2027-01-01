@@ -6,12 +6,10 @@ import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { QuestionPrompt } from "../../../app/question-prompt.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
-import { scheduleTextareaHeightAdjustment } from "./chat-composer-dom.ts";
 import { QuestionFreeText } from "./chat-question-answer-controls.tsx";
 import { createGatewayQuestionPanelProps } from "./chat-question-card.ts";
 import type { QuestionPanelProps } from "./chat-question-card.ts";
 import { ChatQuestionPanel } from "./chat-question-panel.tsx";
-import { subscribeTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 
 function gatewayPrompt(overrides: Partial<QuestionPrompt> = {}): QuestionPrompt {
   return {
@@ -120,70 +118,42 @@ describe("shared question panel", () => {
     return onSubmit;
   }
 
+  function drawFreeText(overrides: Parameters<typeof freeTextQuestion>[0]) {
+    drawGateway(gatewayPrompt({ questions: [freeTextQuestion(overrides)] }));
+    return panelIn(container);
+  }
+
   function drawUncontrolled(options: Parameters<typeof createGatewayQuestionPanelProps>[1]) {
     drawPanel(createGatewayQuestionPanelProps(gatewayPrompt(), options));
     return panelIn(container);
   }
 
-  it("keeps answer sizing on the live transcript without disturbing native editing", async () => {
-    const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const first = document.createElement("div");
-    const second = document.createElement("div");
-    const replacement = document.createElement("div");
-    const observed = [vi.fn(), vi.fn(), vi.fn()];
-    const stops = [first, second, replacement].map((element, index) =>
-      subscribeTranscriptScroll(element, observed[index]!),
-    );
-    let transcript = first;
-    let replaceGetter!: () => void;
+  it("keeps the caret and focus while an answer grows", () => {
     mounted = mountSolid(
       () => {
         const [value, setValue] = createSignal("alpha");
-        const [source, setSource] = createSignal({ get: () => transcript });
-        replaceGetter = () => setSource({ get: () => replacement });
         return (
           <QuestionFreeText
             question={freeTextQuestion()}
             value={value()}
             selected={false}
             disabled={false}
-            getTranscriptElement={source().get}
             onInput={setValue}
           />
         );
       },
       { container },
     );
-    try {
-      flush();
-      const textarea = container.querySelector("textarea")!;
-      textarea.focus();
-      textarea.value = "alpha beta";
-      textarea.setSelectionRange(2, 2);
-      observed.forEach((observer) => observer.mockClear());
-      textarea.dispatchEvent(new InputEvent("input", { bubbles: true }));
-      flush();
-      expect(observed[0]).toHaveBeenCalledWith({ type: "before-resize" });
-      expect(document.activeElement).toBe(textarea);
-      expect(textarea.selectionStart).toBe(2);
-      expect(textarea.selectionEnd).toBe(2);
-      expect(container.querySelector("textarea")).toBe(textarea);
-
-      transcript = second;
-      scheduleTextareaHeightAdjustment(textarea);
-      await Promise.resolve();
-      expect(observed[1]).toHaveBeenCalledWith({ type: "before-resize" });
-      replaceGetter();
-      flush();
-      expect(observed[2]).toHaveBeenCalledWith({ type: "before-resize" });
-      expect(container.querySelector("textarea")).toBe(textarea);
-      expect(
-        warnings.mock.calls.filter(([text]) => String(text).includes("STRICT_READ_UNTRACKED")),
-      ).toEqual([]);
-    } finally {
-      stops.forEach((stop) => stop());
-      warnings.mockRestore();
-    }
+    flush();
+    const textarea = container.querySelector("textarea")!;
+    textarea.focus();
+    textarea.value = "alpha beta";
+    textarea.setSelectionRange(2, 2);
+    textarea.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    flush();
+    expect(container.querySelector("textarea")).toBe(textarea);
+    expect(document.activeElement).toBe(textarea);
+    expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([2, 2]);
   });
 
   it("steps from single-select to multi-select and preserves array answers", async () => {
@@ -492,12 +462,7 @@ describe("shared question panel", () => {
   );
 
   it("labels optionless answers when the compact header is empty", async () => {
-    drawGateway(
-      gatewayPrompt({
-        questions: [freeTextQuestion({ header: "" })],
-      }),
-    );
-    await panelIn(container);
+    await drawFreeText({ header: "" });
 
     const input = container.querySelector<HTMLInputElement | HTMLTextAreaElement>(
       "input, textarea",
@@ -544,6 +509,29 @@ describe("shared question panel", () => {
     expect(onSubmit).toHaveBeenCalledWith({ format: ["Detailed"] });
   });
 
+  it("requires another press to answer or submit the next question", async () => {
+    const first = gatewayPrompt().questions[0]!;
+    const onSubmit = await mountSubmission(
+      gatewayPrompt({ questions: [first, { ...first, questionId: "next", allowEmpty: true }] }),
+    );
+    const press = (key: string, repeat = false) => {
+      container
+        .querySelector(".chat-question-panel")!
+        .dispatchEvent(
+          new KeyboardEvent("keydown", { key, repeat, bubbles: true, cancelable: true }),
+        );
+      flush();
+    };
+    press("1");
+    press("1", true);
+    expect.soft(container.querySelector('[aria-checked="true"]')).toBeNull();
+    press("Enter", true);
+    expect(onSubmit).not.toHaveBeenCalled();
+    press("2");
+    press("Enter");
+    expect(onSubmit).toHaveBeenCalledWith({ format: ["Compact"], next: ["Detailed"] });
+  });
+
   it("leaves modified numeric shortcuts to the browser", async () => {
     const onSubmit = await mountSubmission();
     const group = container.querySelector<HTMLElement>(".chat-question-panel")!;
@@ -556,12 +544,7 @@ describe("shared question panel", () => {
   });
 
   it("does not expose an Other shortcut for optionless free text", async () => {
-    drawGateway(
-      gatewayPrompt({
-        questions: [freeTextQuestion({ isOther: true })],
-      }),
-    );
-    await panelIn(container);
+    await drawFreeText({ isOther: true });
     const group = container.querySelector<HTMLElement>(".chat-question-panel")!;
     const event = new KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true });
 

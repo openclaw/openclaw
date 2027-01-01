@@ -3,8 +3,6 @@ import { GUARD_RULES_MAX_CHARS } from "../protocol/guard.js";
 import type { ReefAutonomy } from "./friend-types.js";
 
 const HandleSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/);
-// No trim transform: the raw text is hashed into the policy identity, and the
-// manifest JSON Schemas must express identical validity (non-blank via \S).
 const GuardRuleTextSchema = z
   .string()
   .max(GUARD_RULES_MAX_CHARS)
@@ -36,9 +34,6 @@ const GuardSchema = z.union([
     .object({
       provider: z.literal("openai"),
       authMode: z.literal("oauth"),
-      // Direct plugin completions encode the profile as a trailing model-ref
-      // suffix, whose grammar deliberately excludes '/'. Reject values that
-      // cannot round-trip through that host boundary.
       authProfileId: OpenAiOAuthProfileIdSchema,
       ...GuardCommonSchema,
     })
@@ -63,7 +58,6 @@ export const ReefChannelConfigSchema = z
     guard: GuardSchema.optional(),
     stateDir: z.string().min(1).optional(),
     requestPolicy: z.enum(["code-only", "friends-of-friends", "open"]).default("code-only"),
-    // Upgrade-only snapshot. Runtime trust is SQLite-backed; doctor imports valid rows.
     friends: z.unknown().optional(),
   })
   .strict();

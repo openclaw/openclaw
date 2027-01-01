@@ -27,7 +27,6 @@ export function createAgentScopeChoice(params: AgentScopeParams) {
     const requestedId = requestedSelected();
     const selectedId = requestedId ? normalizeAgentId(requestedId) : "";
     const allowAll = includeAll();
-    // Do not let historical or selected IDs reintroduce a typed system row.
     const systemAgentIds = new Set(
       configuredAgents
         .filter((agent) => agent.kind === "system")

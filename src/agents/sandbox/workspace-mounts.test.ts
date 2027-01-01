@@ -14,6 +14,7 @@ import { createLocalRemoteShellScriptRunner } from "./remote-fs-bridge.test-help
 import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 import {
   ensureReadOnlyWorkspaceSkillMountSources,
+  resolveReadOnlyWorkspaceSkillMounts,
   resolveWorkspaceMounts,
   resolveSandboxMountSelection,
 } from "./workspace-mounts.js";
@@ -161,6 +162,80 @@ describe("resolveWorkspaceMounts", () => {
     );
   });
 
+  it("mounts prepared skills at /openclaw/skills when a read-only workdir is the agent mount", async () => {
+    const workspaceDir = makeTempWorkspace("skills");
+    const agentWorkspaceDir = makeTempWorkspace();
+    const params = {
+      workspaceDir,
+      agentWorkspaceDir,
+      workdir: "/agent",
+      workspaceAccess: "ro" as const,
+    };
+    expect(await ensureReadOnlyWorkspaceSkillMountSources(params)).toEqual([]);
+    expect(fs.readdirSync(agentWorkspaceDir)).toEqual([]);
+    expect(
+      resolveSandboxMountSelection(params).mounts.map(
+        (mount) => `${mount.hostPath}:${mount.containerPath}:${mount.readOnly ? "ro" : "rw"}`,
+      ),
+    ).toEqual([
+      `${agentWorkspaceDir}:/agent:ro`,
+      `${path.join(workspaceDir, "skills")}:/openclaw/skills:ro`,
+    ]);
+    const resolve = (filePath: string) =>
+      resolveSandboxFsPathWithMounts({
+        filePath,
+        cwd: workspaceDir,
+        defaultWorkspaceRoot: workspaceDir,
+        defaultContainerRoot: "/agent",
+        mounts: buildSandboxFsMounts(
+          createSandbox({
+            workspaceDir,
+            agentWorkspaceDir,
+            workspaceAccess: "ro",
+            containerWorkdir: "/agent",
+          }),
+        ),
+      });
+    expect(resolve("/openclaw/skills/demo/SKILL.md")).toMatchObject({
+      hostPath: path.join(workspaceDir, "skills", "demo", "SKILL.md"),
+      writable: false,
+    });
+    expect(resolve("/agent/skills/demo/SKILL.md")).toMatchObject({
+      hostPath: path.join(agentWorkspaceDir, "skills", "demo", "SKILL.md"),
+      writable: false,
+    });
+  });
+
+  it("skips a custom bind at the prepared skills destination", () => {
+    const workspaceDir = makeTempWorkspace("skills");
+    const bind = `${makeTempWorkspace()}:/openclaw/skills:rw`;
+    const selection = resolveSandboxMountSelection({
+      workspaceDir,
+      agentWorkspaceDir: makeTempWorkspace(),
+      workdir: "/agent",
+      workspaceAccess: "ro",
+      binds: [bind],
+    });
+    expect(selection.skippedBinds).toEqual([bind]);
+    expect(selection.mounts.find((mount) => mount.containerPath === "/openclaw/skills")).toEqual({
+      hostPath: path.join(workspaceDir, "skills"),
+      containerPath: "/openclaw/skills",
+      readOnly: true,
+      source: "protectedSkill",
+    });
+  });
+
+  it("keeps OpenShell-style /agent skill lookups on the agent workspace", () => {
+    expect(
+      resolveReadOnlyWorkspaceSkillMounts({
+        workspaceDir: makeTempWorkspace("skills"),
+        agentWorkspaceDir: makeTempWorkspace("skills"),
+        workdir: "/agent",
+        workspaceAccess: "ro",
+      }),
+    ).toEqual([]);
+  });
+
   it.skipIf(process.platform === "win32").each(["symlink", "file"] as const)(
     "does not materialize skill sources through a %s parent",
     async (kind) => {
@@ -284,7 +359,6 @@ describe.runIf(process.platform !== "win32")("remote skill mount enforcement", (
   });
 });
 
-// Canonical path checks execute the real GNU readlink/stat scripts.
 describe.runIf(process.platform === "linux")("remote skill canonical paths", () => {
   it("allows writes under absent skill roots", async () => {
     const { bridge, remoteRoot } = remoteBridge(makeTempWorkspace());

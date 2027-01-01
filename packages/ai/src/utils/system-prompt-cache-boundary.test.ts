@@ -101,8 +101,6 @@ describe("relocatable region splitting", () => {
     const stripped = stripSystemPromptCacheBoundary(
       `Behavioral guidance${SYSTEM_PROMPT_CACHE_BOUNDARY}Dynamic suffix${marked("Runtime: session=alpha")}`,
     );
-    expect(stripped).not.toContain("OPENCLAW-RELOCATABLE-BOUNDARY");
-    expect(stripped).toContain("Runtime: session=alpha");
     expect(stripped).toBe("Behavioral guidance\nDynamic suffix\nRuntime: session=alpha");
   });
 

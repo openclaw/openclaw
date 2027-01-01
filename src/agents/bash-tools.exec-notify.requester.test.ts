@@ -43,8 +43,6 @@ it.each([
         agentId: "main",
         sessionKey,
         notifyOnExit: true,
-        notifyOnExitEmptySuccess: true,
-        exitCode: 0,
       });
       await withGatewayToolCallerIdentity(
         {
@@ -79,7 +77,6 @@ it("retains the producing DM policy key for threaded exec continuations", async 
       sessionId: "exec-policy-key",
       updatedAt: Date.now(),
       chatType: "direct",
-      // The stored DM route has no thread; the exit notice below carries one.
       delivery: {
         kind: "external",
         route: { channel: "slack", target: { to: "user:U123" } },

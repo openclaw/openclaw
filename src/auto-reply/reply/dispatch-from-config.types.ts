@@ -33,6 +33,7 @@ export type DispatchFromConfigResult = {
   sendPolicyDenied?: boolean;
   observedReplyDelivery?: boolean;
   deferredToActiveRun?: "steer" | "followup";
+  sessionEventFinalDispatchRefusal?: "busy" | "aborted";
   noVisibleReplyFallbackEligible?: boolean;
   noVisibleReplyFallbackDelivered?: boolean;
   deliberateSilentTerminalReply?: true;
@@ -73,6 +74,7 @@ export type DispatchReplyOperationCoordinatorParams = {
   initialDispatchReplyOperation?: ReplyOperation;
   messageAuditTerminal?: InboundMessageAuditTerminalRecorder;
   operationSessionStoreEntry: {
+    routedSessionKey?: string;
     entry?: SessionEntry;
     storePath?: string;
   };

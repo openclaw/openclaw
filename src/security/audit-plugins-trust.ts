@@ -16,6 +16,7 @@ import {
 } from "../infra/package-update-utils.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plugin-index-record-reader.js";
+import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
 import {
   createPluginRegistryIdNormalizer,
   loadPluginRegistrySnapshot,
@@ -148,8 +149,6 @@ async function collectNpmInstallFindings(
     if (!recordedVersion) {
       continue;
     }
-    // Installed package.json is the local truth; registry metadata drift means
-    // update/reinstall should refresh the recorded supply-chain evidence.
     const installPath = record.installPath ?? path.join(stateDir, directory, id);
     const installedVersion = await readInstalledPackageVersion(installPath);
     if (!installedVersion || installedVersion === recordedVersion) {
@@ -193,12 +192,13 @@ async function collectNpmInstallFindings(
       ? "Plugin index records drift from installed package versions"
       : "Hook install records drift from installed package versions",
     detail: `Detected ${plugins ? "plugin" : "hook"} install metadata drift`,
-    remediation: `Run \`openclaw ${owner} update --all\` (or reinstall affected ${owner}) to refresh install metadata.`,
+    remediation: plugins
+      ? `${formatOfflinePluginUpdateHint(["--all"], { purpose: "to refresh install metadata" })} Or reinstall the affected plugins.`
+      : `Run \`openclaw ${owner} update --all\` (or reinstall affected ${owner}) to refresh install metadata.`,
   });
   return findings;
 }
 
-/** Collect supply-chain and reachable-tool findings for installed plugins and hook packs. */
 export async function collectPluginsTrustFindings(params: {
   cfg: OpenClawConfig;
   stateDir: string;
@@ -218,8 +218,6 @@ export async function collectPluginsTrustFindings(params: {
 
     if (allowConfigured) {
       const installedPluginIds = new Set(pluginDirs.map((dir) => path.basename(dir).toLowerCase()));
-      // Allowlist entries may use aliases/canonical ids. Normalize against the
-      // current registry before treating an entry as phantom.
       const indexedPluginIds = new Set(
         pluginIndex.plugins.map((plugin) => plugin.pluginId.toLowerCase()),
       );
@@ -317,8 +315,6 @@ export async function collectPluginsTrustFindings(params: {
       const pluginGroups = buildPluginToolGroups({
         tools: enabledExtensionPluginIds.flatMap((id) => {
           const pluginId = normalizePluginId(id).toLowerCase();
-          // Older installed indexes can lack tool contracts. Include their probes
-          // in the groups so explicit plugin grants still reach the audit.
           return (declaredTools.get(pluginId) ?? [`__openclaw_plugin_probe_${pluginId}__`]).map(
             (name) => ({ name, pluginId }),
           );
@@ -350,7 +346,6 @@ export async function collectPluginsTrustFindings(params: {
           sandboxMode,
           agentId: context.agentId,
         }).map((policy) => expandPolicyWithPluginGroups(policy, pluginGroups));
-        // Provider policies only narrow these base layers at runtime.
         if (pluginGroups.all.some((tool) => isToolAllowedByPolicies(tool, policies))) {
           permissiveContexts.push(context.label);
         }

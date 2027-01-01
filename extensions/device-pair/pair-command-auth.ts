@@ -1,3 +1,4 @@
+import { resolveGatewayAuth } from "openclaw/plugin-sdk/gateway-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
@@ -27,13 +28,18 @@ export function resolveAuthLabel(cfg: OpenClawPluginApi["config"]): ResolveAuthL
   if (mode === "token" || mode === "password") {
     return resolveRequiredAuthLabel(mode, { token, password });
   }
+  if (mode === undefined && (token || password)) {
+    const resolved = resolveGatewayAuth({ authConfig: cfg.gateway?.auth });
+    if (resolved.mode === "token" || resolved.mode === "password") {
+      return { label: resolved.mode };
+    }
+  }
   if (token) {
     return { label: "token" };
   }
   if (password) {
     return { label: "password" };
   }
-  // Issuer authorization and bootstrap grants stay separate from ingress auth.
   if (mode === "trusted-proxy") {
     return { label: "trusted-proxy" };
   }

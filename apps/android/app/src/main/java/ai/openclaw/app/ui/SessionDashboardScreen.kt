@@ -68,6 +68,7 @@ internal fun SessionDashboardScreen(
           page = page,
           url = dashboardUrl,
           modifier = Modifier.fillMaxSize(),
+          onUnhandledBack = onBack,
         )
       }
     } else {

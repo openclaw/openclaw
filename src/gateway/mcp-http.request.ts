@@ -1,4 +1,3 @@
-// Authenticates local MCP POST requests and extracts scoped Gateway context.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type {
@@ -84,12 +83,9 @@ function normalizeMcpBooleanHeader(value: string | undefined): boolean | undefin
 function rejectsBrowserLoopbackRequest(req: IncomingMessage): boolean {
   const origin = getHeader(req, "origin");
   if (!origin) {
-    // Native MCP clients use bearer authentication without a browser Origin.
     return false;
   }
 
-  // The origin owner accepts localhost ↔ 127.0.0.1 only for loopback peers,
-  // including when the browser describes those names as cross-site.
   return !checkBrowserOrigin({
     requestHost: getHeader(req, "host"),
     origin,
@@ -103,7 +99,6 @@ function resolveMcpSender(params: {
 }): McpLoopbackRequestAuth | undefined {
   const authHeader = getHeader(params.req, "authorization") ?? "";
   if (safeEqualSecret(authHeader, `Bearer ${params.ownerToken}`)) {
-    // The raw owner token never leaves this process: it names the local host.
     return { senderIsOwner: LOCAL_HOST.grant.owner };
   }
   const grantToken = authHeader.startsWith("Bearer ") ? authHeader.slice("Bearer ".length) : "";
@@ -179,7 +174,6 @@ export function validateMcpLoopbackRequest(params: {
     return null;
   }
 
-  // Check browser origin before bearer authentication for every supported method.
   if (rejectsBrowserLoopbackRequest(params.req)) {
     if (params.req.method === "POST") {
       logMcpLoopbackTraffic("reject", {
@@ -220,13 +214,11 @@ export function validateMcpLoopbackRequest(params: {
     return null;
   }
   if (params.req.method === "DELETE") {
-    // This stateless listener owns no session lifecycle; authenticated teardown is a no-op.
     logMcpLoopbackTraffic("session-delete", { method: "DELETE", path: url.pathname });
     return reply(200, { ok: true });
   }
 
   const contentType = getHeader(params.req, "content-type") ?? "";
-  // Media types are case-insensitive (RFC 9110 §8.3.1).
   if (contentType.slice(0, "application/json".length).toLowerCase() !== "application/json") {
     logMcpLoopbackTraffic("reject", {
       reason: "unsupported_media_type",
@@ -266,16 +258,11 @@ export function resolveMcpRequestContext(
   auth: McpLoopbackRequestAuth,
 ): McpLoopbackRequestContext {
   if (auth.boundClientGrant) {
-    // Gateway-launched CLI clients receive an immutable context grant. The
-    // child process can replay the token, but cannot scope-shop by rewriting
-    // session, channel, capability, or ownership headers.
     return {
       ...structuredClone(auth.boundClientGrant.context),
       currentConversationOrigin: "run-bound-grant",
     };
   }
-  // Grant-authenticated callers get only their server-bound session and optional
-  // global-session agent owner; spoofable delivery/action headers stay reserved.
   if (auth.boundSessionKey) {
     return {
       sessionKey: auth.boundSessionKey,
@@ -301,13 +288,10 @@ export function resolveMcpRequestContext(
     sessionId: normalizeOptionalString(getHeader(req, "x-openclaw-session-id")),
     messageProvider:
       normalizeMessageChannel(getHeader(req, "x-openclaw-message-channel")) ?? undefined,
-    // The token-authenticated loopback client is gateway-spawned on 127.0.0.1. Caps only
-    // widen tool availability; sender ownership remains derived from the bearer token.
     clientCaps: normalizeMcpClientCapsHeader(getHeader(req, "x-openclaw-client-caps")),
     currentChannelId: normalizeOptionalString(getHeader(req, "x-openclaw-current-channel-id")),
     currentThreadTs: normalizeOptionalString(getHeader(req, "x-openclaw-current-thread-ts")),
     currentMessageId: normalizeOptionalString(getHeader(req, "x-openclaw-current-message-id")),
-    // Caller-writable generic-token headers are not authority for thread binding.
     currentConversationOrigin: "caller-token",
     currentInboundAudio: normalizeMcpBooleanHeader(
       getHeader(req, "x-openclaw-current-inbound-audio"),

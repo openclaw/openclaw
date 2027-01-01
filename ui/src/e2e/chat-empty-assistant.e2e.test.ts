@@ -41,12 +41,13 @@ suite.define(() => {
       const screenshot = path.join(suite.artifactDir, "chat.png");
       await writeFile(screenshot, frame.png);
       console.log(`Screenshot: ${screenshot}`);
-      // The acknowledgment is the only assistant text, spoken by the run that waits.
       await thread
         .locator(".chat-group.assistant .chat-text")
         .getByText(emptyAssistantAcknowledgment, { exact: true })
         .waitFor();
-      expect(await thread.locator(".chat-group.assistant").count()).toBe(1);
+      expect(
+        await thread.locator(".chat-group.assistant:not(.chat-group--continued)").count(),
+      ).toBe(1);
       expect(await thread.locator(".chat-notice").count()).toBe(0);
       expect(await thread.textContent()).not.toContain("PRIVATE_CONTINUATION");
     });

@@ -14,7 +14,6 @@ import { createServiceGatewayKey } from "./service-gateway-key.js";
 import { createServiceRebind } from "./service-rebind.js";
 import * as tunnelRuntime from "./tunnel-runtime.js";
 
-// A re-bind starts only once the claw's registration at Discovery is settled.
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -34,7 +33,6 @@ describe("re-bind before the registration receipt is settled", () => {
       ok: false,
       code: "registration_unsettled",
     });
-    // Nothing was staged.
     expect(fs.readdirSync(path.join(claw.stateDir, "openclaw-id"))).toEqual(["gateway.key"]);
   });
 

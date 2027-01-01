@@ -146,7 +146,7 @@ type AgentWorkerPublicationOptions = {
   onAdmitted?: (request: SqliteWorkerAdmissionRequest) => void;
 };
 
-/** @deprecated Use openOpenClawAgentSqliteWorkerStoreV2 without a native handle; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use openOpenClawAgentSqliteWorkerStoreV2 without a native handle; removal is pending until published plugins have migrated. */
 export function openOpenClawAgentSqliteWorkerStore<Operations extends SqliteWorkerOperations>(
   inputOptions: OpenClawAgentDatabaseOptions,
   publicationSource: EngineConnection,
@@ -678,11 +678,12 @@ async function createOpenClawAgentSqliteWorkerStore<Operations extends SqliteWor
               { retireNativeOnFailure: true },
             );
           } catch (error) {
-            if (error instanceof AgentDatabaseExecutionAdmissionClosedError) {
-            } else if (outcome.ok && failures.length === 0) {
-              reportCompletedPublicationCleanupFailure(error);
-            } else {
-              failures.push(error);
+            if (!(error instanceof AgentDatabaseExecutionAdmissionClosedError)) {
+              if (outcome.ok && failures.length === 0) {
+                reportCompletedPublicationCleanupFailure(error);
+              } else {
+                failures.push(error);
+              }
             }
           }
         }

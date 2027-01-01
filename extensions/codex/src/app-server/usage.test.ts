@@ -1,5 +1,4 @@
 import { CODEX_APP_SERVER_AUTH_MARKER } from "openclaw/plugin-sdk/agent-runtime";
-// Codex usage tests cover the harness-owned provider-usage contribution.
 import type { ProviderFetchUsageSnapshotContext } from "openclaw/plugin-sdk/plugin-entry";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readCodexAppServerUsage } from "./request.js";
@@ -13,7 +12,7 @@ const readUsage = vi.mocked(readCodexAppServerUsage);
 beforeEach(() => readUsage.mockReset());
 
 function usageContext(
-  overrides: Partial<ProviderFetchUsageSnapshotContext> = {},
+  overrides: Partial<ProviderFetchUsageSnapshotContext>,
 ): ProviderFetchUsageSnapshotContext {
   return {
     config: {},
@@ -43,14 +42,18 @@ describe("Codex app-server provider usage", () => {
         },
       },
       accountEmail: "codex-account@example.com",
+      updatedAt: 1_699_999_990_000,
     });
 
     await expect(fetchCodexAppServerUsageSnapshot(usageContext({ signal }))).resolves.toEqual({
       provider: "openai",
       displayName: "OpenAI",
-      windows: [{ label: "5h", usedPercent: 9, resetAt: 1_700_003_600_000 }],
+      windows: [
+        { label: "5h", usedPercent: 9, resetAt: 1_700_003_600_000, durationMs: 18_000_000 },
+      ],
       plan: undefined,
       accountEmail: "codex-account@example.com",
+      updatedAt: 1_699_999_990_000,
     });
     expect(readUsage).toHaveBeenCalledWith({
       timeoutMs: 3_500,

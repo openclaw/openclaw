@@ -8,7 +8,6 @@ import { createCrabboxWindowsDesktopNodeLauncher } from "./crabbox-worker-deskto
 import type { CrabboxOperatingSystem } from "./crabbox-worker-profile.js";
 import { wrapCrabboxNodeScript } from "./crabbox-worker-script.js";
 
-/** The enrollment script and native desktop host share one process receipt contract. */
 export function createCrabboxNodeProcessRuntime(
   desktopTarget: CrabboxOperatingSystem | undefined,
   leaseId: string,
@@ -303,7 +302,6 @@ ${desktopTarget === "windows/normal" ? createCrabboxWindowsDesktopNodeLauncher()
 
 type ResumeRequest = Parameters<NonNullable<WorkerProvider["resumeNode"]>>[0];
 
-/** No setup, artifact download, enrollment credential, or repository command enters recovery. */
 export function createCrabboxNodeResumeScript(
   request: ResumeRequest,
   phase: "inspect" | "launch",

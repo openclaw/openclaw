@@ -111,7 +111,6 @@ export async function installPluginFromNpmSpec(
             resolvedPrereleaseVersion: npmResolution.version,
             timeoutMs,
             signal: params.signal,
-            killProcessTree: true,
           })
       : null;
     if (trustedResolution) {
@@ -121,8 +120,7 @@ export async function installPluginFromNpmSpec(
       Object.assign(npmResolution, trustedResolution.resolution, {
         resolvedAt: npmResolution.resolvedAt,
       });
-    } else if (trustedResolution?.kind === "allow-prerelease-only") {
-    } else {
+    } else if (trustedResolution?.kind !== "allow-prerelease-only") {
       return {
         ok: false,
         error: formatPrereleaseResolutionError({

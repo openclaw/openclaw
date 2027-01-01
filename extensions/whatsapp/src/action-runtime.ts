@@ -46,7 +46,6 @@ export async function handleWhatsAppAction(
     });
     const participant = readStringParam(params, "participant");
 
-    // Resolve account + allowFrom via shared account logic so auth and routing stay aligned.
     const resolved = whatsAppActionRuntime.resolveAuthorizedWhatsAppOutboundTarget({
       cfg,
       chatJid,

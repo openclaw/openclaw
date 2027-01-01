@@ -1,4 +1,3 @@
-// Browser tests cover dispatcher path normalization.
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { BrowserRouteContext } from "../server-context.js";
 

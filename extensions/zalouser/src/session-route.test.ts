@@ -34,7 +34,6 @@ describe("resolveZalouserOutboundSessionRoute", () => {
     if (!route) {
       throw new Error("expected a route");
     }
-    // Later deliveries from this session read the stored address, not the original target.
     expect(parseZalouserOutboundTarget(route.to)).toEqual(chat);
     expect(parseZalouserOutboundTarget(route.from)).toEqual(chat);
   });

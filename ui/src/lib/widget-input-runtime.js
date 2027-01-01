@@ -1,4 +1,3 @@
-// This import-free classic asset executes only in the opaque widget frame.
 /** @typedef {import("./widget-input-document.ts").WidgetInputNode} WidgetInputNode */
 (() => {
   const themeTokens = document.currentScript?.getAttribute("data-theme-tokens")?.split(" ") ?? [];
@@ -67,7 +66,6 @@
     scheduled = true;
     requestAnimationFrame(() => {
       scheduled = false;
-      // Empty script-generated containers and styles alone are not a preview.
       const hasContent = () => {
         const walker = document.createTreeWalker(
           root,
@@ -79,9 +77,6 @@
                 return NodeFilter.FILTER_ACCEPT;
               }
               const { contentVisibility, display } = getComputedStyle(parent);
-              // Measuring a Range can force layout inside a hidden subtree.
-              // Some boxes ignore content-visibility, including Chromium tables
-              // (except table cells) and non-atomic inline boxes.
               return contentVisibility === "hidden" &&
                 display !== "contents" &&
                 display !== "inline" &&
@@ -99,7 +94,6 @@
         for (let element = walker.nextNode(); element; element = walker.nextNode()) {
           if (element instanceof Text) {
             const parent = element.parentElement;
-            // Raw text includes styles and hidden labels. Only laid-out text counts.
             if (
               element.data.trim() &&
               parent &&
@@ -126,7 +120,6 @@
             continue;
           }
           const rect = element.getBoundingClientRect();
-          // Dimensions alone may be a script placeholder. A generated bar can paint its box.
           const paints = [null, "::before", "::after"].some((pseudo) => {
             if (!pseudo && (!rect.width || !rect.height)) {
               return false;
@@ -170,8 +163,6 @@
     });
   };
   new ResizeObserver(reportSize).observe(document.body);
-  // This opaque document owns its sole handler for the document lifetime.
-  // It cannot import the host UI listener primitive; generated scripts never run here.
   window.addEventListener("message", (event) => {
     if (event.source !== host) {
       return;

@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   SessionsPatchManyParams,
   SessionsPatchManyResult,
@@ -18,6 +18,7 @@ import {
   gatewayHelloForMethods,
   SESSION_MUTATION_TEST_METHODS,
 } from "../../test-helpers/gateway-methods.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import {
   answerConfirmDialog,
   createModalDialogTestFixture,
@@ -106,10 +107,7 @@ function attachDeferredOwner(fixture: Awaited<ReturnType<typeof setup>>) {
   return owner;
 }
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 describe("Sessions archive outcome lifetime", () => {
   it("holds a page archive behind Undo and restores its row without a write", async () => {
@@ -126,7 +124,7 @@ describe("Sessions archive outcome lifetime", () => {
     expect(patches()).toHaveLength(0);
   });
 
-  it.each(["archive", "unarchive", "delete"] as const)(
+  it.each(["archive", "unarchive", "delete", "delete-linked"] as const)(
     "queues offline page %s without issuing an RPC until reconnect",
     async (action) => {
       const initial = { ...target, pinned: false, archived: action === "unarchive" };
@@ -137,6 +135,10 @@ describe("Sessions archive outcome lifetime", () => {
       request.mockImplementation(
         mockSessionRequests({
           "sessions.list": () => sessionsResult(serverRow ? [serverRow] : []),
+          "cron.list": () =>
+            action === "delete-linked"
+              ? { jobs: [{ id: "new" }], total: 1 }
+              : { jobs: [], total: 0 },
           "sessions.patch": (params) => {
             serverRow = { ...initial, ...(params as Partial<GatewaySessionRow>) };
             return { ...patched, entry: serverRow };
@@ -148,7 +150,12 @@ describe("Sessions archive outcome lifetime", () => {
         }),
       );
       const before = request.mock.calls.length;
-      gateway.emit({ phase: "reconnecting" });
+      gateway.emit({
+        phase: "reconnecting",
+        ...(action === "delete" || action === "delete-linked"
+          ? { hello: gatewayHelloForMethods([...SESSION_MUTATION_TEST_METHODS, "cron.list"]) }
+          : {}),
+      });
       if (action === "archive") {
         await page.archive(initial);
         await closeArchiveUndoToast();
@@ -182,6 +189,12 @@ describe("Sessions archive outcome lifetime", () => {
       const writes = request.mock.calls.filter(
         ([method]) => method === "sessions.patch" || method === "sessions.delete",
       );
+      if (action === "delete-linked") {
+        expect(writes).toEqual([]);
+        expect(serverRow).toEqual(initial);
+        expect(request.mock.calls.some(([method]) => method === "cron.list")).toBe(true);
+        return;
+      }
       expect(writes).toHaveLength(1);
       expect(writes[0]?.[1]).toMatchObject({
         key: initial.key,
@@ -190,6 +203,12 @@ describe("Sessions archive outcome lifetime", () => {
       expect(serverRow).toEqual(
         action === "delete" ? null : expect.objectContaining({ archived: action === "archive" }),
       );
+      if (action === "unarchive") {
+        await waitForSolid(() =>
+          expect(fixture.undo()?.textContent).toContain("Review paused jobs"),
+        );
+        expect(request.mock.calls.some(([method]) => method === "cron.update")).toBe(false);
+      }
     },
   );
 
@@ -259,7 +278,6 @@ describe("Sessions archive outcome lifetime", () => {
       }
       await closeArchiveUndoToast();
       if (event === "reconnect") {
-        // Accepted edge: a retired connection drops the held archive and the row returns.
         await waitForSolid(() =>
           expect(page.result?.sessions.map((row) => row.key)).toEqual([target.key]),
         );

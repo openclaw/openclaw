@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { parseAgentProfileV2Yaml } from "agentprofiles";
+import {
+  parseAgentProfileV2Yaml,
+  prepareAgentProfileRegistryV2,
+  resolveAgentProfileV2,
+} from "agentprofiles";
 import { describe, expect, it } from "vitest";
 import {
   GPT5_BEHAVIOR_CONTRACT,
@@ -60,8 +64,6 @@ describe("model profile prompt projection", () => {
   });
 
   it("owns the exact legacy prompt bytes in the YAML profile", () => {
-    const yaml = readFileSync(new URL("./model-profiles/gpt-5.yml", import.meta.url), "utf8");
-    expect(parseAgentProfileV2Yaml(yaml)).toEqual(GPT5_MODEL_PROFILE);
     for (const [text, bytes, digest] of [
       [
         GPT5_BEHAVIOR_CONTRACT,
@@ -77,6 +79,40 @@ describe("model profile prompt projection", () => {
       expect(Buffer.byteLength(text)).toBe(bytes);
       expect(createHash("sha256").update(text).digest("hex")).toBe(digest);
     }
+  });
+
+  it("resolves the authored GPT prompt in a foreign harness without an OpenClaw owner adapter", () => {
+    const profiles = ["base", "gpt-5"].map((name) =>
+      parseAgentProfileV2Yaml(
+        readFileSync(new URL(`./model-profiles/${name}.yml`, import.meta.url), "utf8"),
+      ),
+    );
+    const original = structuredClone(profiles);
+    const resolved = resolveAgentProfileV2(
+      prepareAgentProfileRegistryV2({ schemaVersion: 2, profiles, bindings: [] }),
+      { ...context, runtime: "foreign" },
+      {
+        fallbackProfileId: "openclaw/base",
+        explicit: { profileId: "openclaw/gpt-5", source: "agent-explicit" },
+      },
+    );
+    expect(resolved.ancestry.map(({ profileId }) => profileId)).toEqual([
+      "openclaw/base",
+      "openclaw/gpt-5",
+    ]);
+    expect(resolved.requiredOwners).toEqual([]);
+    expect(resolved.ownerSections).toMatchObject([
+      { profileId: "openclaw/base", namespace: "openclaw.ai", origin: { kind: "base" } },
+    ]);
+    expect(resolved.common?.behavior?.chat?.prompt).toEqual({
+      instructions: { text: GPT5_BEHAVIOR_CONTRACT },
+      sectionReplacements: { interaction_style: { text: GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY } },
+    });
+    expect(resolved.origins["/behavior/chat/prompt/instructions"]).toMatchObject({
+      profileId: "openclaw/gpt-5",
+      inherited: false,
+    });
+    expect(profiles).toEqual(original);
   });
 
   it.each([

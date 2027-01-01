@@ -1,7 +1,11 @@
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { listAgentWorkspaceDirs } from "../agents/workspace-dirs.js";
 import { prepareBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
 import { getCompatibleProcessGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
+import { isConfiguredPluginPathDiagnosticCode } from "../plugins/discovery-availability.js";
+import { adoptSharedPluginDiscovery } from "../plugins/discovery.js";
+import { hashStableJson } from "../plugins/installed-plugin-index-hash.js";
 import { loadInstalledPluginIndexInstallRecordsSync } from "../plugins/installed-plugin-index-record-reader.js";
 import {
   preparePluginMetadataMachineState,
@@ -11,7 +15,12 @@ import {
   loadPluginManifestRegistryCore,
   type PluginManifestRegistry,
 } from "../plugins/manifest-registry.js";
-import { createPluginCache, getPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
+import {
+  createPluginCache,
+  getPluginCache,
+  getPluginMetadataSnapshotCache,
+  withPluginCache,
+} from "../plugins/plugin-cache.js";
 import {
   buildPluginMetadataSnapshot,
   cachePluginMetadataSnapshot,
@@ -30,12 +39,29 @@ import { cloneEnvWithPlatformSemantics } from "./config-env-vars.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 import type { PluginInstallRecord } from "./types.plugins.js";
 
+function dedupeConfiguredPathDiagnostics(diagnostics: PluginManifestRegistry["diagnostics"]) {
+  const seen = new Set<string>();
+  return diagnostics.filter((diagnostic) => {
+    if (!isConfiguredPluginPathDiagnosticCode(diagnostic.code)) {
+      return true;
+    }
+    const key = stableStringify(diagnostic);
+    if (seen.has(key)) {
+      return false;
+    }
+    seen.add(key);
+    return true;
+  });
+}
+
 function mergeRegistries(registries: readonly PluginManifestRegistry[]): PluginManifestRegistry {
   const grouped = new Map<
     string,
     { plugin: PluginManifestRegistry["plugins"][number]; sources: Set<string> }
   >();
-  const diagnostics = registries.flatMap((registry) => registry.diagnostics);
+  const diagnostics = dedupeConfiguredPathDiagnostics(
+    registries.flatMap((registry) => registry.diagnostics),
+  );
   for (const registry of registries) {
     for (const plugin of registry.plugins) {
       const id = normalizePluginPolicyId(plugin.id);
@@ -89,7 +115,24 @@ type ResolveConfigWidePluginMetadataParams = {
   stateDir?: string;
   allowCurrent?: boolean;
   installRecords?: Record<string, PluginInstallRecord>;
+  resolved?: PluginMetadataSnapshot;
 };
+
+const configWideSnapshotInputs = new WeakMap<PluginMetadataSnapshot, string>();
+
+function resolveConfigWideSnapshotInput(
+  key: string,
+  params: ResolveConfigWidePluginMetadataParams,
+): string {
+  if (params.installRecords !== undefined) {
+    return key;
+  }
+  const records = loadInstalledPluginIndexInstallRecordsSync({
+    env: params.env ?? process.env,
+    ...(params.stateDir !== undefined ? { stateDir: params.stateDir } : {}),
+  });
+  return `${key}\0${hashStableJson(records)}`;
+}
 
 function resolveReusableGatewayPluginMetadataSnapshot(
   params: ResolveConfigWidePluginMetadataParams,
@@ -178,10 +221,23 @@ export function resolveConfigWidePluginMetadataSnapshot(
     if (cached) {
       return cached;
     }
-    const snapshot = resolveConfigWidePluginMetadataSnapshotImpl(params, workspaceDirs);
+    const input = resolveConfigWideSnapshotInput(key, params);
+    const snapshot =
+      params.resolved && configWideSnapshotInputs.get(params.resolved) === input
+        ? adoptConfigWidePluginMetadataSnapshot(params.resolved, params)
+        : resolveConfigWidePluginMetadataSnapshotImpl(params, workspaceDirs);
+    configWideSnapshotInputs.set(snapshot, input);
     cachePluginMetadataSnapshot(key, snapshot);
     return snapshot;
   });
+}
+
+function adoptConfigWidePluginMetadataSnapshot(
+  resolved: PluginMetadataSnapshot,
+  params: ResolveConfigWidePluginMetadataParams,
+): PluginMetadataSnapshot {
+  adoptSharedPluginDiscovery(getPluginMetadataSnapshotCache(resolved));
+  return restorePluginMetadataSnapshot(buildPluginMetadataSnapshot(resolved, params));
 }
 
 function resolveConfigWidePluginMetadataSnapshotImpl(
@@ -258,7 +314,9 @@ function resolveConfigWidePluginMetadataSnapshotImpl(
             ),
           ).values(),
         ],
-        diagnostics: snapshots.flatMap((snapshot) => snapshot.discovery?.diagnostics ?? []),
+        diagnostics: dedupeConfiguredPathDiagnostics(
+          snapshots.flatMap((snapshot) => snapshot.discovery?.diagnostics ?? []),
+        ),
       }
     : undefined;
   const sumMetric = (key: keyof PluginMetadataSnapshot["metrics"]) =>

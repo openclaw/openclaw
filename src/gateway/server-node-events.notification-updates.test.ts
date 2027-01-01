@@ -12,12 +12,22 @@ const {
   enqueueSystemEventEntry: enqueue,
   enqueueSessionEventForHost: handoff,
   loadSessionEntry: lookupSession,
+  getRuntimeConfig,
 } = runtimeMocks;
 const realQueue = await vi.importActual<typeof import("../infra/system-events.js")>(
   "../infra/system-events.js",
 );
 
 const sessionKey = "agent:ops:main";
+
+function pendingLines() {
+  return peekSystemEvents(sessionKey).map((line) =>
+    line.replace(
+      /:\n[\s\S]*?<<<EXTERNAL_UNTRUSTED_CONTENT id="([0-9a-f]+)">>>\nSource: Device notification\n---\n([\s\S]*)\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>$/,
+      ": $2",
+    ),
+  );
+}
 const cancelled = { status: "cancelled", executionStarted: false, delivered: false } as const;
 
 function phone(nodeId: string) {
@@ -59,23 +69,52 @@ describe("posted notification updates", () => {
     await a.notify({ key: "Alert", text: "Upper" });
     await a.notify({ key: "alert", text: "Lower" });
 
-    expect(peekSystemEvents(sessionKey)).toEqual([
-      "Notification posted (node=phone-a key=ongoing): Received 39 KB",
-      "Notification posted (node=phone-b key=ongoing): B 1",
-      "Notification posted (node=phone-a key=Alert): Upper",
-      "Notification posted (node=phone-a key=alert): Lower",
+    expect(pendingLines()).toEqual([
+      'Notification posted (node=phone-a): key="ongoing": Received 39 KB',
+      'Notification posted (node=phone-b): key="ongoing": B 1',
+      'Notification posted (node=phone-a): key="Alert": Upper',
+      'Notification posted (node=phone-a): key="alert": Lower',
     ]);
+  });
+
+  it("keep an identical repost deduplicated although each boundary id differs", async () => {
+    const { notify } = phone("phone-a");
+    await notify({ text: "Received 13 KB" });
+    const [first] = peekSystemEvents(sessionKey);
+    await notify({ text: "Received 13 KB" });
+
+    expect(peekSystemEvents(sessionKey)).toEqual([first]);
+    expect(handoff).toHaveBeenCalledTimes(1);
+  });
+
+  it("show when the phone posted a late notification without affecting deduplication", async () => {
+    const { notify } = phone("phone-a");
+    const postTimeMs = Date.UTC(2026, 11, 24, 12);
+    const cfg = {
+      session: { mainKey: "main" },
+      agents: { defaults: { userTimezone: "Asia/Tokyo" } },
+    };
+    getRuntimeConfig.mockReturnValueOnce(cfg);
+    await notify({ text: "Sign-in", postTimeMs });
+    await notify({ text: "Sign-in", postTimeMs: postTimeMs + 60_000 });
+    await notify({ key: "invalid", text: "No time", postTimeMs: "yesterday" });
+
+    expect(pendingLines()).toEqual([
+      'Notification posted (node=phone-a, posted=Thu 2026-12-24 21:00:00 GMT+9): key="ongoing": Sign-in',
+      'Notification posted (node=phone-a): key="invalid": No time',
+    ]);
+    expect(handoff).toHaveBeenCalledTimes(2);
   });
 
   it("never replace a pending removal", async () => {
     const { notify } = phone("phone-a");
     await notify({ text: "Received 13 KB" });
-    await notify({ change: "removed" });
+    await notify({ change: "removed", postTimeMs: Date.UTC(2026, 11, 24, 12) });
     await notify({ text: "Received 26 KB" });
 
-    expect(peekSystemEvents(sessionKey)).toEqual([
-      "Notification removed (node=phone-a key=ongoing)",
-      "Notification posted (node=phone-a key=ongoing): Received 26 KB",
+    expect(pendingLines()).toEqual([
+      'Notification removed (node=phone-a): key="ongoing"',
+      'Notification posted (node=phone-a): key="ongoing": Received 26 KB',
     ]);
   });
 

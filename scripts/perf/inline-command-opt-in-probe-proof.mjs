@@ -1,5 +1,3 @@
-// Native browser lifecycle proof for qualification observations, not Gateway qualification.
-// Run: node --import ./scripts/tsx.mjs scripts/perf/inline-command-opt-in-probe-proof.mjs
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -16,8 +14,6 @@ import { installInlineCommandOptInProbe } from "./inline-command-opt-in-probe.mj
 
 const artifacts = createControlUiE2eArtifactDir("inline-consumer-observation");
 const fixtureId = "virtual:inline-command-production-socket-fixture";
-// The production socket reaches lazy locale adapters. Use their canonical build
-// owner rather than replacing or externalizing those transitive dependencies.
 const fixture = await build({
   configFile: false,
   publicDir: false,
@@ -220,7 +216,6 @@ try {
       socket.removeEventListener("message", objectListener);
       // oxlint-disable-next-line unicorn/prefer-add-event-listener -- Retire the native property listener through the same onmessage contract under test.
       socket.onmessage = null;
-      // Null removal is accepted by native EventTarget and must remain harmless.
       socket.removeEventListener("message", null);
       await echo();
       const expectedError = new Error("fixture native listener error");

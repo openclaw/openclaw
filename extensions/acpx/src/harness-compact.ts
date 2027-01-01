@@ -6,10 +6,19 @@ import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 const COMPACT_REQUEST_MARK = ":acp-compact:";
+const RETRY_REQUEST_MARK = ":acp-retry";
+
+export const retryRequestId = (requestId: string) => `${requestId}${RETRY_REQUEST_MARK}`;
+
+export const compactedSinceLastRequest = (requestId: string | undefined) =>
+  requestId?.includes(COMPACT_REQUEST_MARK) === true;
 
 export function lastRecordedRequestId(requestId: string | undefined): string | undefined {
   const index = requestId?.indexOf(COMPACT_REQUEST_MARK) ?? -1;
-  return index < 0 ? requestId : requestId?.slice(0, index);
+  const recorded = index < 0 ? requestId : requestId?.slice(0, index);
+  return recorded?.endsWith(RETRY_REQUEST_MARK)
+    ? recorded.slice(0, -RETRY_REQUEST_MARK.length)
+    : recorded;
 }
 
 export async function sendAcpCompact(params: {

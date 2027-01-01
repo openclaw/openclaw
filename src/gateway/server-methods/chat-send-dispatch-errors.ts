@@ -8,7 +8,10 @@ import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-ou
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import { describeFailoverError } from "../../agents/failover-error.js";
 import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
-import { resolveAgentRunErrorLifecycleFields } from "../../agents/run-termination.js";
+import {
+  isAgentRunResetAbortReason,
+  resolveAgentRunErrorLifecycleFields,
+} from "../../agents/run-termination.js";
 import { isReplyPayloadStatusNotice, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { COLLABORATIVE_STEERING_DISABLED_TEXT } from "../../auto-reply/reply/dispatch-from-config.payloads.js";
 import { DispatchSessionRefreshRequiredError } from "../../auto-reply/reply/dispatch-session-refresh-error.js";
@@ -23,8 +26,10 @@ import {
   type SessionPendingInputReceipt,
 } from "../../config/sessions/session-accessor.js";
 import { clearAgentRunContext, getAgentRunContext } from "../../infra/agent-run-registry.js";
+import { readOperatorAuthorityFailure } from "../../infra/operator-authority-error.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { ProjectCloneError } from "../../projects/project-clone-runtime.js";
+import { SessionMutationPreemptTimeoutError } from "../../sessions/session-controller.mutation-preemption.js";
 import {
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
@@ -47,7 +52,11 @@ import { WORKSPACE_RESULT_LIMIT_ERROR_CODE } from "../worker-environments/worksp
 import { formatForLog } from "../ws-log.js";
 import { buildAbortedChatSendPayload } from "./chat-abort-authorization.js";
 import { broadcastChatError, broadcastChatTerminal } from "./chat-broadcast.js";
-import { resolveChatSendStorageErrorMessage } from "./chat-send-admission-errors.js";
+import { ACTIVE_LEAF_CHANGED_ERROR_REASON } from "./chat-send-active-leaf.js";
+import {
+  resolveChatSendStorageErrorMessage,
+  respondChatSendAdmissionError,
+} from "./chat-send-admission-errors.js";
 import type { AdmittedChatSend } from "./chat-send-admission.js";
 import {
   readChatSendReplyPayload,
@@ -67,9 +76,10 @@ function formatReturnedAgentErrors(params: {
   runtimeError?: string;
   fallbackError?: string;
   collaborativeSteeringRefused?: boolean;
+  collaborativeSteeringRefusalNotice?: string;
 }): string | undefined {
   if (params.collaborativeSteeringRefused) {
-    return COLLABORATIVE_STEERING_DISABLED_TEXT;
+    return params.collaborativeSteeringRefusalNotice ?? COLLABORATIVE_STEERING_DISABLED_TEXT;
   }
   if (params.runtimeError !== undefined) {
     return params.runtimeError;
@@ -94,6 +104,7 @@ export function resolveChatSendReturnedOutcome(params: {
   agentRunStarted: boolean;
   isInternalTextSlashCommandTurn: boolean;
   collaborativeSteeringRefused?: boolean;
+  collaborativeSteeringRefusalNotice?: string;
 }) {
   const { runtimeOutcome, deliveredReplies, agentRunStarted, isInternalTextSlashCommandTurn } =
     params;
@@ -127,6 +138,7 @@ export function resolveChatSendReturnedOutcome(params: {
       ? (readAgentRunTerminalError(params.dispatchResult) ?? "agent run failed")
       : undefined,
     collaborativeSteeringRefused: params.collaborativeSteeringRefused,
+    collaborativeSteeringRefusalNotice: params.collaborativeSteeringRefusalNotice,
   });
   return {
     runtimeClassification,
@@ -146,21 +158,46 @@ type PendingDispatchLifecycleError = {
   endedAt: number;
   error: string;
   errorKind?: "state_contention";
+  sessionRefreshRequired?: true;
   notice?: string;
+  summaryAsTitle?: true;
   desktopNotice?: string;
   sessionId: string;
   lifecycleRevision?: string;
   startedAt: number;
 };
 
-function resolveDesktopChatSendErrorNotice(error: unknown): string | undefined {
+function resolveChatSendErrorNotices(error: unknown) {
+  const causes = collectNestedErrorCandidates(error);
+  // Rollover wraps the preemption error. Record the reset cause before source completion
+  // flattens it into a string that looks like a provider timeout.
   if (
-    collectNestedErrorCandidates(error).some(
-      (candidate) => extractErrorCode(candidate) === WORKSPACE_RESULT_LIMIT_ERROR_CODE,
+    causes.some(
+      (cause) =>
+        cause instanceof SessionMutationPreemptTimeoutError && cause.mutationKind === "reset",
     )
   ) {
-    return "This workspace exceeds OpenClaw's file or size limits.";
+    const desktopNotice =
+      "This conversation couldn't reset because earlier work didn't finish in time.";
+    return {
+      desktopNotice,
+      notice: `${desktopNotice} Check for completed work before trying again.`,
+      summaryAsTitle: true as const,
+    };
   }
+  return {
+    notice: error instanceof ProjectCloneError ? error.message : undefined,
+    sessionRefreshRequired:
+      error instanceof DispatchSessionRefreshRequiredError ? (true as const) : undefined,
+    desktopNotice: causes.some(
+      (cause) => extractErrorCode(cause) === WORKSPACE_RESULT_LIMIT_ERROR_CODE,
+    )
+      ? "This workspace exceeds OpenClaw's file or size limits."
+      : resolveDesktopChatSendErrorNotice(error),
+  };
+}
+
+function resolveDesktopChatSendErrorNotice(error: unknown): string | undefined {
   const storageFailure = classifyGatewayStorageFailure(error);
   const failover = describeFailoverError(error);
   const notice =
@@ -234,6 +271,7 @@ function captureChatFailureGuard(
 
 export async function handleChatSendSetupError(params: {
   cacheResult?: boolean;
+  recording?: boolean;
   committedInput?: {
     sessionId: string;
     lifecycleRevision?: string;
@@ -291,6 +329,9 @@ export async function handleChatSendSetupError(params: {
             endedAt,
             error: errorMessage,
             errorKind,
+            ...(params.error instanceof DispatchSessionRefreshRequiredError
+              ? { sessionRefreshRequired: true }
+              : {}),
           },
         },
       });
@@ -304,6 +345,18 @@ export async function handleChatSendSetupError(params: {
   cleanupAdmittedRun();
   clearAgentRunContext(clientRunId, lifecycleGeneration);
   params.context.removeChatRun(clientRunId, clientRunId, sessionKey);
+  if (params.recording && !params.committedInput) {
+    if (
+      params.error instanceof Error &&
+      params.error.message === ACTIVE_LEAF_CHANGED_ERROR_REASON
+    ) {
+      return respondChatSendAdmissionError(params.error, params.respond);
+    }
+    if (classifyGatewayStorageFailure(params.error) === "session_actor_reconciliation") {
+      params.respond(false, undefined, errorShapeFromError(ErrorCodes.UNAVAILABLE, params.error));
+      return;
+    }
+  }
   const error =
     params.error instanceof SessionMutationAuthorizationChangedError
       ? params.error.error
@@ -408,8 +461,9 @@ export function createChatSendDispatchErrorLifecycle(params: {
   const broadcastError = (
     error: Pick<
       Parameters<typeof broadcastChatError>[0],
-      "errorMessage" | "errorKind" | "stopReason"
+      "errorMessage" | "errorDetail" | "errorKind" | "stopReason"
     >,
+    cancelled = error.stopReason === "restart",
   ) => {
     if (
       !hidden &&
@@ -417,7 +471,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
         activeRunAbort.entry.adapter.chatErrorDispatchOwned === true ||
         activeRunAbort.entry.adapter.terminalOutcomeObserved !== true)
     ) {
-      if (error.stopReason === "restart") {
+      if (cancelled) {
         broadcastChatTerminal({
           terminalEntry: activeRunAbort.entry,
           context,
@@ -425,7 +479,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
           sessionKey,
           agentId,
           state: "aborted",
-          stopReason: "restart",
+          stopReason: error.stopReason,
         });
       } else {
         broadcastChatError({
@@ -434,6 +488,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
           runId: clientRunId,
           sessionKey,
           agentId,
+          errorDetail: activeRunAbort.entry.adapter.terminalErrorDetail,
           ...error,
         });
       }
@@ -448,14 +503,17 @@ export function createChatSendDispatchErrorLifecycle(params: {
 
   const handleError = async (dispatchError: unknown) => {
     let err = dispatchError;
+    const signal = activeRunAbort.controller.signal;
     try {
       await params.injectionDisposition?.settleRefusal();
     } catch (settlementError) {
-      err = new AggregateError([err, settlementError], "Refused input custody could not settle");
+      if (settlementError !== signal.reason || !isAgentRunResetAbortReason(settlementError)) {
+        err = new AggregateError([err, settlementError], "Refused input custody could not settle");
+      }
     }
-    const errorMessage = formatChatSendError(err);
+    const notices = resolveChatSendErrorNotices(err);
+    const errorMessage = notices.summaryAsTitle ? notices.notice : formatChatSendError(err);
     const errorKind = resolveStateContentionPresentation(err)?.errorKind;
-    const desktopNotice = resolveDesktopChatSendErrorNotice(err);
     const queuedFollowupEnqueued = isQueuedFollowupEnqueued();
     if (queuedFollowupEnqueued) {
       context.logGateway.warn(
@@ -472,14 +530,19 @@ export function createChatSendDispatchErrorLifecycle(params: {
       });
     }
 
-    const signalTermination = resolveAgentRunErrorLifecycleFields(
-      activeRunAbort.controller.signal.reason,
-      undefined,
-    );
-    const terminationFields = signalTermination.stopReason
-      ? signalTermination
-      : resolveAgentRunErrorLifecycleFields(err, undefined);
-    const abortedAtDispatchReject = activeRunAbort.controller.signal.aborted;
+    const signalTermination = resolveAgentRunErrorLifecycleFields(signal.reason, undefined);
+    const reset = isAgentRunResetAbortReason(signal.reason);
+    const resetInterruptedDispatch =
+      isAgentRunResetAbortReason(err) ||
+      (reset &&
+        !(err instanceof AggregateError) &&
+        ((err instanceof Error && err.name === "AbortError" && err.cause === signal.reason) ||
+          readOperatorAuthorityFailure(err)?.operatorAuthorityReason === "closure-released"));
+    const terminationFields =
+      signalTermination.stopReason && (!reset || resetInterruptedDispatch)
+        ? signalTermination
+        : resolveAgentRunErrorLifecycleFields(err, undefined);
+    const abortedAtDispatchReject = signal.aborted;
     const abortMarkerAtDispatchReject = context.chatRunState.runs.get(clientRunId)?.abortMarker;
     const agentTerminalOwnedAtDispatchReject =
       activeRunAbort.entry.adapter.terminalOutcomeObserved === true;
@@ -529,10 +592,9 @@ export function createChatSendDispatchErrorLifecycle(params: {
         allowUnstartedFailure: !params.isAgentRunStarted() ? true : undefined,
         terminationFields,
         endedAt: Date.now(),
-        error: errorMessage,
+        error: notices.summaryAsTitle ? String(err) : errorMessage,
         errorKind,
-        notice: err instanceof ProjectCloneError ? err.message : undefined,
-        desktopNotice,
+        ...notices,
         sessionId: getRpcSourceIdentity(activeRunAbort.entry).sessionId,
         lifecycleRevision:
           session.entry?.lifecycleRevision ?? admission.initialSessionEntry?.lifecycleRevision,
@@ -544,8 +606,10 @@ export function createChatSendDispatchErrorLifecycle(params: {
       params.isReplyDispatchRun?.() ||
       activeRunAbort.entry.adapter.chatErrorDispatchOwned === true
     ) {
-      const restart = terminationFields.stopReason === "restart";
-      if (agentTerminalOwnedAtDispatchReject && !restart && !terminationFields.aborted) {
+      const cancelled =
+        terminationFields.stopReason === "restart" ||
+        (terminationFields.stopReason === "aborted" && resetInterruptedDispatch);
+      if (agentTerminalOwnedAtDispatchReject && !cancelled && !terminationFields.aborted) {
         await recordCommittedFailure();
       }
       const publish = () => {
@@ -559,11 +623,11 @@ export function createChatSendDispatchErrorLifecycle(params: {
           session: captureJobSession(),
           entry: {
             ts: Date.now(),
-            ok: restart,
-            payload: restart
+            ok: cancelled,
+            payload: cancelled
               ? buildAbortedChatSendPayload({
                   runId: clientRunId,
-                  stopReason: "restart",
+                  stopReason: terminationFields.stopReason,
                   endedAt: pendingDispatchLifecycleError?.endedAt ?? Date.now(),
                 })
               : {
@@ -572,10 +636,13 @@ export function createChatSendDispatchErrorLifecycle(params: {
                   summary: errorMessage,
                   ...terminationFields,
                 },
-            ...(restart ? {} : { error }),
+            ...(cancelled ? {} : { error }),
           },
         });
-        broadcastError({ errorMessage, errorKind, stopReason: terminationFields.stopReason });
+        broadcastError(
+          { errorMessage, errorKind, stopReason: terminationFields.stopReason },
+          cancelled,
+        );
       };
       if (pendingDispatchLifecycleError || params.isReplyDispatchRun?.()) {
         publishDispatchError = publish;
@@ -616,11 +683,17 @@ export function createChatSendDispatchErrorLifecycle(params: {
             endedAt: dispatchError.endedAt,
             error: dispatchError.error,
             errorKind: dispatchError.errorKind,
+            ...(dispatchError.sessionRefreshRequired ? { sessionRefreshRequired: true } : {}),
             ...(dispatchError.notice ? { errorNotice: dispatchError.notice } : {}),
+            ...(dispatchError.summaryAsTitle ? { summaryAsTitle: true } : {}),
             ...(dispatchError.desktopNotice
               ? { desktopErrorNotice: dispatchError.desktopNotice }
               : {}),
             ...dispatchError.terminationFields,
+            ...(dispatchError.allowUnstartedFailure &&
+            dispatchError.terminationFields.stopReason === "aborted"
+              ? { executionStarted: false }
+              : {}),
           },
         },
       });
@@ -634,7 +707,10 @@ export function createChatSendDispatchErrorLifecycle(params: {
           runId: clientRunId,
           error: dispatchError.error,
           errorKind: dispatchError.errorKind,
+          sessionRefreshRequired: dispatchError.sessionRefreshRequired,
           notice: dispatchError.notice,
+          summaryAsTitle: dispatchError.summaryAsTitle,
+          desktopNotice: dispatchError.desktopNotice,
         });
       }
       emitSessionsChanged(context, {
@@ -649,11 +725,9 @@ export function createChatSendDispatchErrorLifecycle(params: {
     }
   };
 
-  let unstartedNotice: string | undefined;
-  let unstartedDesktopNotice: string | undefined;
+  let unstarted: ReturnType<typeof resolveChatSendErrorNotices> | undefined;
   const captureUnstartedFailure = (error: unknown): never => {
-    unstartedNotice = error instanceof ProjectCloneError ? error.message : undefined;
-    unstartedDesktopNotice = resolveDesktopChatSendErrorNotice(error);
+    unstarted = resolveChatSendErrorNotices(error);
     throw error;
   };
 
@@ -665,7 +739,10 @@ export function createChatSendDispatchErrorLifecycle(params: {
     if (suppressLifecycle) {
       return;
     }
-    if (params.isAgentRunStarted()) {
+    if (
+      params.isAgentRunStarted() ||
+      activeRunAbort.entry.adapter.projectSessionTerminalPersisted
+    ) {
       return recordCommittedFailure();
     }
     await persistLifecycleError({
@@ -674,8 +751,8 @@ export function createChatSendDispatchErrorLifecycle(params: {
       endedAt: Date.now(),
       ...failure,
       errorKind: resolveStateContentionPresentation(failure.error)?.errorKind,
-      notice: failure.notice ?? unstartedNotice,
-      desktopNotice: unstartedDesktopNotice,
+      ...unstarted,
+      notice: unstarted?.summaryAsTitle ? unstarted.notice : (failure.notice ?? unstarted?.notice),
       sessionId: getRpcSourceIdentity(activeRunAbort.entry).sessionId,
       lifecycleRevision:
         session.entry?.lifecycleRevision ?? admission.initialSessionEntry?.lifecycleRevision,

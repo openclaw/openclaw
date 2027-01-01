@@ -1,11 +1,12 @@
 /* @vitest-environment jsdom */
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
 import type { CronJob } from "../../../api/types.ts";
 import type { AutomationCreationRow } from "../../../lib/chat/automation-creation-card.ts";
 import { showToast } from "../../../lib/toast.ts";
 import { createCronJob } from "../../../test-helpers/cron.ts";
+import { gatewayRequestError } from "../../../test-helpers/gateway-errors.test-support.ts";
+import { gatewayEventFrame } from "../../../test-helpers/gateway-frames.test-support.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { mountPlan } from "./chat-created-automations.test-support.tsx";
 
@@ -24,7 +25,6 @@ const triggers = (card: Card) => [
 ];
 const subtitle = (card: Card) =>
   card.container.querySelector(".chat-created-automations__link small")?.textContent;
-/** Opens the job's menu and returns one action, rendered while the menu is open. */
 async function action(card: Card, value: "toggle" | "run" | "open", index = 0) {
   triggers(card)[index]!.click();
   return waitForSolid(() => {
@@ -71,7 +71,8 @@ it("restores current automation names, schedules and menus without rereading on 
   card.unmount();
   const history = card.render();
   expect(history.queryAllByRole("status")).toHaveLength(0);
-  expect(history.getByRole("button", { name: "More actions for Evening digest" })).toBeDefined();
+  const actions = history.getByRole("button", { name: "More actions for Evening digest" });
+  expect(actions.hasAttribute("title")).toBe(false);
   expect(history.getByRole("link", { name: /Saved job/ }).textContent).toContain("Paused");
   expect(card.request).toHaveBeenCalledTimes(2);
 });
@@ -85,11 +86,7 @@ it("rechecks visibility after changes while the card is offscreen", async () => 
   );
   await waitForSolid(() => expect(triggers(card)).toHaveLength(1));
   card.unmount();
-  card.source.publishEvent({
-    type: "event",
-    event: "sessions.changed",
-    payload: { reason: "sharing" },
-  });
+  card.source.publishEvent(gatewayEventFrame("sessions.changed", { reason: "sharing" }));
   const history = card.render();
   expect(history.queryByRole("link")).toBeNull();
   expect(history.queryByText(job.name)).toBeNull();
@@ -199,6 +196,23 @@ it("runs the job now once and reports the Gateway's answer", async () => {
   expect(card.request.mock.calls.filter(([method]) => method === "cron.run")).toHaveLength(1);
 });
 
+it.each([true, false])(
+  "lets a write-scoped owner pause a command without running or enabling it (enabled=%s)",
+  async (enabled) => {
+    const job = createCronJob("notes", "Weekly notes", {
+      enabled,
+      ownerProfileId: "gateway-owner",
+      canManage: true,
+      payload: { kind: "command", argv: ["fixture"] },
+    });
+    const card = mountPlan([createdSlot(job.id)], async () => job, ["operator.write"]);
+    await waitForSolid(() => expect(triggers(card)).toHaveLength(1));
+    const toggle = await action(card, "toggle");
+    expect(toggle.hasAttribute("disabled")).toBe(!enabled);
+    expect(card.container.querySelector('[data-value="run"]')?.hasAttribute("disabled")).toBe(true);
+  },
+);
+
 it("does not offer Run now for a paused script copy", async () => {
   const job = createCronJob("copy", "Copied script", {
     enabled: false,
@@ -222,9 +236,7 @@ it("keeps a removed job in the group without actions and reconciles later visibi
           ? jobs.get(params.id)
           : undefined;
       if (!job) {
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "Job not found",
+        throw gatewayRequestError("INVALID_REQUEST", "Job not found", {
           details: { code: "CRON_JOB_NOT_FOUND", jobId: alpha.id },
         });
       }

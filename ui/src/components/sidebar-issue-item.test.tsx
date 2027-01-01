@@ -137,7 +137,7 @@ describe("renderSidebarMentionItem", () => {
     expect(open.closest(".sidebar-issues-panel__body")).not.toBeNull();
     const nativeClick = vi.fn((event: MouseEvent) => {
       const preserved = !event.defaultPrevented;
-      event.preventDefault(); // Avoid jsdom navigation after verifying the native-link behavior.
+      event.preventDefault();
       return preserved;
     });
     open.addEventListener("click", nativeClick, { once: true });
@@ -371,9 +371,6 @@ describe("renderSidebarUpdateSurface", () => {
   it("leads with the restart that finishes the plugin updates its last run owes", async () => {
     const now = Date.parse("2026-11-18T12:00:00Z");
     vi.useFakeTimers({ now, toFake: ["Date"] });
-    // The update.status reply shape a live Gateway sent during an owed-plugin retry countdown
-    // (installed-package owed-plugin-retry Docker cell): the installing run succeeded but owes
-    // plugin convergence, nothing newer is available, and the campaign has no target.
     const lastRun = createUpdateRunFixture({
       status: "succeeded",
       phase: "finished",
@@ -414,7 +411,6 @@ describe("renderSidebarUpdateSurface", () => {
     await overlays.refreshUpdateStatus();
     expect(overlays.snapshot.updateRun?.runId).toBe(lastRun.runId);
 
-    // The run's outcome dismissal would otherwise hide the restart with it.
     expect(resolveSidebarUpdateAttention(context)?.dismissal).toBeNull();
     const card = renderUpdate(context);
     expect(card.querySelector(".sidebar-issues-panel__entity")?.textContent).toBe(

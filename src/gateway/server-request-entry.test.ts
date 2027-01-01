@@ -5,6 +5,7 @@ import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
+  runWithGatewayShutdownCleanupAdmission,
 } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createInternalAgentTurnFacade } from "./agent-turn/internal-facade.js";
@@ -333,6 +334,42 @@ describe("Gateway request entry lifetime", { concurrent: false }, () => {
     } finally {
       registry.unregister(node.connId);
       await outcome;
+      resetGatewayWorkAdmission();
+    }
+  });
+
+  it("admits shutdown-owned cleanup RPCs through request entry after the close prelude", async () => {
+    const handler = vi.fn<GatewayRequestHandler>(({ respond }) => respond(true, { cleaned: true }));
+    const methodRegistry = createGatewayMethodRegistry([
+      {
+        name: "test.cleanup",
+        owner: { kind: "aux", area: "entry-test" },
+        scope: "operator.admin",
+        handler,
+      },
+    ]);
+    const options = {
+      client: createOperatorWsClient(),
+      context: kernel.gatewayRequestContext,
+      methodRegistry,
+    };
+    await kernel.prepareClose();
+    markGatewayRestartDraining();
+    try {
+      await expect(dispatchGatewayRequestInProcessRaw("test.cleanup", {}, options)).rejects.toThrow(
+        /closed|draining/i,
+      );
+      expect(handler).not.toHaveBeenCalled();
+      const result = await runWithGatewayShutdownCleanupAdmission(() =>
+        dispatchGatewayRequestInProcessRaw("test.cleanup", {}, options),
+      );
+      expect(result).toMatchObject({ ok: true, payload: { cleaned: true } });
+      expect(handler).toHaveBeenCalledOnce();
+      await expect(dispatchGatewayRequestInProcessRaw("test.cleanup", {}, options)).rejects.toThrow(
+        /closed|draining/i,
+      );
+      expect(handler).toHaveBeenCalledOnce();
+    } finally {
       resetGatewayWorkAdmission();
     }
   });

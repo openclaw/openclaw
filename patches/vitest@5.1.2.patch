@@ -1,0 +1,878 @@
+diff --git a/dist/chunks/cac.DnNTZKhD.js b/dist/chunks/cac.DnNTZKhD.js
+index 6b708c792c1e9f7c2394f4b4b60ebf39de3dde0a..8cea77d7638c0d71f1d7c72137c52ff5864ae475 100644
+--- a/dist/chunks/cac.DnNTZKhD.js
++++ b/dist/chunks/cac.DnNTZKhD.js
+@@ -2335,7 +2335,12 @@ function parseCLI(argv, config = {}) {
+ 	if (arrayArgs[0] !== "vitest") throw new Error(`Expected "vitest" as the first argument, received "${arrayArgs[0]}"`);
+ 	arrayArgs[0] = "/index.js";
+ 	arrayArgs.unshift("node");
+-	let { args, options } = createCLI(config).parse(arrayArgs, { run: false });
++	const cli = createCLI(config);
++	let { args, options } = cli.parse(arrayArgs, { run: false });
++	// Validate without executing; help/version clear the matched command in parse().
++	cli.matchedCommand?.checkUnknownOptions();
++	cli.matchedCommand?.checkOptionValue();
++	cli.matchedCommand?.checkRequiredArgs();
+ 	if (arrayArgs[2] === "watch" || arrayArgs[2] === "dev") options.watch = true;
+ 	if (arrayArgs[2] === "run" && !options.watch) options.run = true;
+ 	if (arrayArgs[2] === "related") {
+diff --git a/dist/chunks/cli-api.9v9AxcPO.js b/dist/chunks/cli-api.9v9AxcPO.js
+index 69fcc12a1e00e69afa8eb421a4d69f21929d2c7d..8ca968b2b5570a00bff5127199d475473da89227 100644
+--- a/dist/chunks/cli-api.9v9AxcPO.js
++++ b/dist/chunks/cli-api.9v9AxcPO.js
+@@ -6033,6 +6033,7 @@ class FileSystemModuleCache {
+ 	rootCache;
+ 	metadataFilePath;
+ 	version = "1.0.0-beta.10";
++	lockfileHash;
+ 	fsCacheRoots = /* @__PURE__ */ new WeakMap();
+ 	fsEnvironmentHashMap = /* @__PURE__ */ new WeakMap();
+ 	fsCacheKeyGenerators = /* @__PURE__ */ new WeakMap();
+@@ -6069,6 +6070,11 @@ class FileSystemModuleCache {
+ 		return false;
+ 	}
+ 	async clearCache(log = true) {
++		// Disk deletion also retires paths retained by live module graphs.
++		this.fsCacheRoots = /* @__PURE__ */ new WeakMap();
++		this.manifests.clear();
++		this.manifestEntries = /* @__PURE__ */ new WeakMap();
++		this.vitest.clearAllCachePaths();
+ 		const fsCachePaths = [this.rootCache, ...this.vitest.projects.map((r) => r.config.fsModuleCachePath || this.rootCache)];
+ 		const uniquePaths = Array.from(new Set(fsCachePaths));
+ 		uniquePaths.forEach(forgetCacheDirTag);
+@@ -6170,6 +6176,11 @@ class FileSystemModuleCache {
+ 	invalidateAllCachePaths(environment) {
+ 		debugFs?.(`the ${environment.name} environment cache is invalidated`);
+ 		this.fsCacheKeys.get(environment)?.clear();
++		for (const module of environment.moduleGraph.idToModuleMap.values()) {
++			for (const transform of [module.transformResult, module.invalidationState]) {
++				if (transform && typeof transform !== "string") delete transform.__vitestTmp;
++			}
++		}
+ 	}
+ 	getMemoryCachePath(environment, id) {
+ 		const result = this.fsCacheKeys.get(environment)?.get(id);
+@@ -6245,7 +6256,7 @@ class FileSystemModuleCache {
+ 				return value;
+ 			});
+ 			// everything in the key that does not depend on the module, as one digest
+-			environmentHash = hash("sha1", (process.env.NODE_ENV ?? "") + this.version + cacheConfig, "hex");
++			environmentHash = hash("sha1", (process.env.NODE_ENV ?? "") + this.version + this.lockfileHash + cacheConfig, "hex");
+ 			this.fsEnvironmentHashMap.set(environment, environmentHash);
+ 		}
+ 		// cached code imports optimized deps from `cacheDir` with `?v=<browserHash>`;
+@@ -6381,25 +6392,23 @@ class FileSystemModuleCache {
+ 	// or a new version of vite/vitest is installed
+ 	// for the same reason we also cache config file content, but that won't catch changes made in external plugins
+ 	async ensureCacheIntegrity() {
+-		if (![this.vitest.getRootProject(), ...this.vitest.projects].some((p) => p.config.fsModuleCache)) return;
+-		const metadata = await this.readMetadata();
+-		const currentLockfileHash = getLockfileHash(this.vitest.vite.config.root);
+-		// no metadata found, just store a new one, don't reset the cache
+-		if (!metadata) {
+-			debugFs?.(`fs metadata file was created with hash ${currentLockfileHash}`);
+-			await this.writeMetadata(currentLockfileHash);
+-			return;
++		if ([this.vitest.getRootProject(), ...this.vitest.projects].some((p) => p.config.fsModuleCache)) {
++			const metadata = await this.readMetadata();
++			const currentLockfileHash = getLockfileHash(this.vitest.vite.config.root);
++			if (metadata?.lockfileHash !== currentLockfileHash) {
++				if (metadata) {
++					await this.clearCache(false);
++					this.vitest.vite.config.logger.info(`fs cache was cleared because lockfile has changed`, {
++						timestamp: true,
++						environment: $.yellow("[vitest]")
++					});
++					debugFs?.(`fs cache was cleared because lockfile has changed`);
++				}
++				debugFs?.(`fs metadata file was created with hash ${currentLockfileHash}`);
++				await this.writeMetadata(currentLockfileHash);
++			}
++			this.lockfileHash = currentLockfileHash;
+ 		}
+-		// if lockfile didn't change, don't do anything
+-		if (metadata.lockfileHash === currentLockfileHash) return;
+-		// lockfile changed, let's clear all caches
+-		await this.clearCache(false);
+-		await this.writeMetadata(currentLockfileHash);
+-		this.vitest.vite.config.logger.info(`fs cache was cleared because lockfile has changed`, {
+-			timestamp: true,
+-			environment: $.yellow("[vitest]")
+-		});
+-		debugFs?.(`fs cache was cleared because lockfile has changed`);
+ 	}
+ }
+ async function readManifestContent(path) {
+@@ -13228,6 +13237,7 @@ class Vitest {
+ 		// populate will merge all configs into every project,
+ 		// we don't want that when just listing tags
+ 		if (!resolved.listTags) populateProjectsTags(this.coreWorkspaceProject, this.projects);
++		await this.cache._load();
+ 		this.reporters = await createReporters(resolved.reporters, this);
+ 		// API setup (watch mode only). Must run after the reporters array is built
+ 		// above, since `setup()` appends the UI/API WebSocket reporter to it. For a
+@@ -13244,7 +13254,6 @@ class Vitest {
+ 				setup(this, browserServer);
+ 			}
+ 		}
+-		await this.cache._load();
+ 		await Promise.all([...this._onSetServer.map((fn) => fn()), this._traces.waitInit()]);
+ 	}
+ 	/** @internal */
+@@ -13286,7 +13295,7 @@ class Vitest {
+ 		if (this.coverageProvider?.onFileTransform) this.clearAllCachePaths();
+ 	}
+ 	clearAllCachePaths() {
+-		this.projects.forEach(({ vite }) => {
++		new Set([this.getRootProject(), ...this.projects]).forEach(({ vite }) => {
+ 			Object.values(vite.environments).forEach((environment) => this.cache._modules.invalidateAllCachePaths(environment));
+ 		});
+ 	}
+diff --git a/dist/chunks/index.6pLw0FLK.js b/dist/chunks/index.6pLw0FLK.js
+index 9d3cebdca220b524b371f1d1674f69647f8eccf0..8388327020e8abea6a57d39ad059b93e8921777c 100644
+--- a/dist/chunks/index.6pLw0FLK.js
++++ b/dist/chunks/index.6pLw0FLK.js
+@@ -1037,7 +1037,9 @@ class ModuleTransformService {
+ 		if ("code" in result) trace.setAttribute("vitest.fetched_module.code_length", result.code.length);
+ 	}
+ 	async getCachePath(environment, moduleGraphModule) {
+-		if (!this.fsCacheEnabled || this.fsCache.getCacheRoot(this.config) == null) return null;
++		// VCS and configureVitest imports precede project/cache-key initialization.
++		// Use normal Vite transforms until persistent cache integrity is established.
++		if (!this.fsCacheEnabled || this.fsCache.lockfileHash === void 0 || this.fsCache.getCacheRoot(this.config) == null) return null;
+ 		const moduleId = moduleGraphModule.id;
+ 		const memoryCacheKey = this.fsCache.getMemoryCachePath(environment, moduleId);
+ 		// undefined means there is no key in memory
+@@ -5195,6 +5197,7 @@ var RunnerState = /* @__PURE__ */ function(RunnerState) {
+ 	RunnerState["STARTING"] = "starting";
+ 	RunnerState["STARTED"] = "started";
+ 	RunnerState["START_FAILURE"] = "start_failure";
++	RunnerState["EXITED"] = "exited";
+ 	RunnerState["STOPPING"] = "stopping";
+ 	RunnerState["STOPPED"] = "stopped";
+ 	return RunnerState;
+@@ -5252,7 +5255,7 @@ class PoolRunner {
+ 		}), {
+ 			eventNames: ["onCancel"],
+ 			post: (request) => {
+-				if (this._state !== RunnerState.STOPPING && this._state !== RunnerState.STOPPED) this.postMessage(request);
++				if (this._state !== RunnerState.STOPPING && this._state !== RunnerState.STOPPED && this._state !== RunnerState.EXITED) this.postMessage(request);
+ 			},
+ 			on: (callback) => this._eventEmitter.on("rpc", callback),
+ 			timeout: -1
+@@ -5270,7 +5273,7 @@ class PoolRunner {
+ 	postMessage(message) {
+ 		// Only send messages when runner is active (not fully stopped)
+ 		// Allow sending during STOPPING state for the 'stop' message itself
+-		if (this._state !== RunnerState.STOPPED) return this.worker.send(message);
++		if (this._state !== RunnerState.STOPPED && this._state !== RunnerState.EXITED) return this.worker.send(message);
+ 	}
+ 	startTracesSpan(name) {
+ 		const traces = this._traces;
+@@ -5302,7 +5305,7 @@ class PoolRunner {
+ 		// Wait for any ongoing operation to complete
+ 		if (this._operationLock) await this._operationLock;
+ 		if (this._state === RunnerState.STARTED || this._state === RunnerState.STARTING) return;
+-		if (this._state === RunnerState.STOPPED) throw new Error("[vitest-pool-runner]: Cannot start a stopped runner");
++		if (this._state === RunnerState.STOPPED || this._state === RunnerState.EXITED) throw new Error("[vitest-pool-runner]: Cannot start a stopped runner");
+ 		// Create operation lock to prevent concurrent start/stop
+ 		this._operationLock = createDefer();
+ 		let startSpan;
+@@ -5342,14 +5345,14 @@ class PoolRunner {
+ 				}
+ 			});
+ 			await startPromise;
+-			this._state = RunnerState.STARTED;
++			if (this._state !== RunnerState.EXITED) this._state = RunnerState.STARTED;
+ 			// record how long it took to spawn this worker, load its bundle and set up the
+ 			// environment, so the reporter can surface the cost of `isolate: true`
+ 			const { state } = this.project.vitest;
+ 			state.startupTime += performance.now() - startedAt;
+ 			state.workersSpawned += 1;
+ 		} catch (error) {
+-			this._state = RunnerState.START_FAILURE;
++			if (this._state !== RunnerState.EXITED) this._state = RunnerState.START_FAILURE;
+ 			startSpan?.recordException(error);
+ 			throw error;
+ 		} finally {
+@@ -5361,7 +5364,9 @@ class PoolRunner {
+ 	async stop(options) {
+ 		// Wait for any ongoing operation to complete
+ 		if (this._operationLock) await this._operationLock;
+-		if (this._state === RunnerState.STOPPED || this._state === RunnerState.STOPPING) return;
++		if (this._state === RunnerState.STOPPED) return;
++		if (this._state === RunnerState.STOPPING) return this.waitForTerminated();
++		const exited = this._state === RunnerState.EXITED;
+ 		this._otel?.span.setAttribute("vitest.worker.files", this._otel.files);
+ 		if (this._state === RunnerState.IDLE) {
+ 			this._otel?.span.end();
+@@ -5384,12 +5389,13 @@ class PoolRunner {
+ 							stopSpan.recordException(response.error);
+ 							this.project.vitest.state.catchError(response.error, "Teardown Error");
+ 						}
+-						resolve();
++						// Only the responding transport can promise an explicit graceful exit.
++						resolve(response.willExit ? Promise.resolve().then(() => this.worker.waitForExit?.()) : undefined);
+ 						this.off("message", onStop);
+ 					}
+ 				};
+-				// Don't wait for graceful exit's response when force exiting
+-				if (options?.force) return onStop({
++				// A dead worker cannot acknowledge stop; still join its transport cleanup.
++				if (options?.force || exited) return onStop({
+ 					type: "stopped",
+ 					__vitest_worker_response__: true
+ 				});
+@@ -5399,21 +5405,21 @@ class PoolRunner {
+ 					__vitest_worker_request__: true,
+ 					otelCarrier: this.getOTELCarrier()
+ 				});
+-			}), STOP_TIMEOUT).finally(() => {
++			}), STOP_TIMEOUT).finally(async () => {
+ 				stopSpan.end();
++				// Deadline/error paths must also terminate and join the worker.
++				await this._traces.$(`vitest.${this.worker.name}.stop`, { context: this._otel?.workerContext }, () => this.worker.stop());
+ 			});
+-			this._eventEmitter.removeAllListeners();
+-			this._offCancel();
+-			this._rpc.$close(/* @__PURE__ */ new Error("[vitest-pool-runner]: Pending methods while closing rpc"));
+-			// Stop the worker process (this sets _fork/_thread to undefined)
+-			// Worker's event listeners (error, message) are implicitly removed when worker terminates
+-			await this._traces.$(`vitest.${this.worker.name}.stop`, { context: this._otel?.workerContext }, () => this.worker.stop());
+ 			this._state = RunnerState.STOPPED;
+ 		} catch (error) {
+-			// Ensure we transition to stopped state even on error
++			// Ensure failed graceful shutdown cannot report a successful test run.
++			this.project.vitest.state.catchError(error, "Teardown Error");
+ 			this._state = RunnerState.STOPPED;
+ 			throw error;
+ 		} finally {
++			this._eventEmitter.removeAllListeners();
++			this._offCancel();
++			this._rpc.$close(/* @__PURE__ */ new Error("[vitest-pool-runner]: Pending methods while closing rpc"));
+ 			this._lastTestFiles = [];
+ 			this._operationLock.resolve();
+ 			this._operationLock = null;
+@@ -5445,7 +5451,8 @@ class PoolRunner {
+ 		const errorDetails = hasCode || signal ? `with ${hasCode ? `exit code ${code} ` : ""}${signal ? `signal ${signal} ` : ""}` : "";
+ 		const testFileDetails = this._lastTestFiles.length ? ` while running test file${this._lastTestFiles.length === 1 ? "" : "s"} ${this._lastTestFiles.join(", ")}` : "";
+ 		const error = /* @__PURE__ */ new Error(`Worker exited unexpectedly ${errorDetails}during ${this._state} state${testFileDetails}`);
+-		this._state = RunnerState.STOPPED;
++		// Process exit is terminal for reuse, but stop still owns cleanup and settlement.
++		this._state = RunnerState.EXITED;
+ 		this._eventEmitter.emit("error", error);
+ 	};
+ 	waitForStart() {
+@@ -5612,10 +5619,22 @@ class ForksPoolWorker {
+ 		}
+ 		watchProcess(this._fork, this.distPath);
+ 	}
+-	async stop() {
++	waitForExit() {
+ 		const fork = this.fork;
++		return new Promise((resolve, reject) => {
++			const onExit = (code, signal) => {
++				if (code === 0 && signal == null) resolve();
++				else reject(new Error(`Worker exited during graceful shutdown (code: ${code}, signal: ${signal})`));
++			};
++			if (fork.exitCode != null || fork.signalCode != null) onExit(fork.exitCode, fork.signalCode);
++			else fork.once("exit", onExit);
++		});
++	}
++	async stop() {
++		const fork = this._fork;
++		if (!fork) return;
+ 		const waitForExit = new Promise((resolve) => {
+-			if (fork.exitCode != null) resolve();
++			if (fork.exitCode != null || fork.signalCode != null) resolve();
+ 			else fork.once("exit", resolve);
+ 		});
+ 		/*
+@@ -5624,10 +5643,12 @@ class ForksPoolWorker {
+ 		* - https://github.com/jestjs/jest/blob/25a8785584c9d54a05887001ee7f498d489a5441/packages/jest-worker/src/workers/ChildProcessWorker.ts#L463-L477
+ 		* - https://github.com/tinylibs/tinypool/blob/40b4b3eb926dabfbfd3d0a7e3d1222d4dd1c0d2d/src/runtime/process-worker.ts#L56
+ 		*/
+-		const sigkillTimeout = setTimeout(() => fork.kill("SIGKILL"), SIGKILL_TIMEOUT);
+-		fork.kill();
+-		await waitForExit;
+-		clearTimeout(sigkillTimeout);
++		if (fork.exitCode == null && fork.signalCode == null) {
++			const sigkillTimeout = setTimeout(() => fork.kill("SIGKILL"), SIGKILL_TIMEOUT);
++			fork.kill();
++			await waitForExit;
++			clearTimeout(sigkillTimeout);
++		}
+ 		if (fork.stdout) {
+ 			await streamFlushed(fork.stdout);
+ 			fork.stdout.unpipe(this.stdout);
+@@ -6047,7 +6068,7 @@ class Pool {
+ 			await resolver.promise.catch((error) => span?.recordException(error)).finally(() => span?.end());
+ 			const index = this.activeTasks.indexOf(activeTask);
+ 			if (index !== -1) this.activeTasks.splice(index, 1);
+-			if (!task.isolate && runner.isStarted && !isMemoryLimitReached && this.queue[0]?.task.isolate === false && isEqualRunner(runner, this.queue[0].task)) {
++			if (!task.isolate && runner.isStarted && !resolver.isRejected && !isMemoryLimitReached && this.queue[0]?.task.isolate === false && isEqualRunner(runner, this.queue[0].task)) {
+ 				this.sharedRunners.push(runner);
+ 				return this.schedule();
+ 			}
+@@ -6292,6 +6313,8 @@ function createPool(ctx) {
+ 			const groupResults = await Promise.allSettled(promises);
+ 			results.push(...groupResults);
+ 		}
++		// Join worker teardown before reporters and the CLI compute the run result.
++		await pool.close();
+ 		const errors = results.filter((result) => result.status === "rejected").map((result) => result.reason);
+ 		if (errors.length > 0) throw new AggregateError(errors, "Errors occurred while running tests. For more information, see serialized error.");
+ 	}
+@@ -6595,6 +6618,7 @@ class TestProject {
+ 	config;
+ 	viteConfig;
+ 	vite;
++	namePrefix;
+ 	hash;
+ 	/** @internal */ typechecker;
+ 	/** @internal */ _resolver;
+@@ -6608,13 +6632,18 @@ class TestProject {
+ 	typecheckFilesList = null;
+ 	_globalSetups;
+ 	_provided = {};
+-	constructor(vitest, server, viteConfig, projectConfig) {
++	constructor(vitest, server, viteConfig, projectConfig, namePrefix = "") {
+ 		this.vitest = vitest;
+ 		this.globalConfig = vitest.config;
+ 		this.tmpDir = join(tmpdir(), nanoid());
+ 		this.vite = server;
+ 		this.viteConfig = viteConfig;
+ 		this.config = projectConfig;
++		// Container identity is fixed when the entry resolves and must survive sibling attachment.
++		Object.defineProperty(this, "namePrefix", {
++			value: namePrefix,
++			enumerable: true
++		});
+ 		this.hash = generateHash(this.config.root + this.config.name);
+ 		this._provideObject(projectConfig.provide);
+ 	}
+@@ -6786,12 +6815,17 @@ class TestProject {
+ 	matchesTestGlob(moduleId, source) {
+ 		if (this._isCachedTestFile(moduleId)) return true;
+ 		const relativeId = relative(this.config.dir || this.config.root, moduleId);
+-		if (pm.isMatch(relativeId, this.config.exclude, { dot: true })) return false;
+-		if (pm.isMatch(relativeId, this.config.include, { dot: true })) {
++		const absoluteId = slash(moduleId);
++		// New-file admission must use the same pattern origins as initial discovery.
++		// Preserve drive-letter case; normalize() uppercases Windows drives.
++		// Picomatch arrays are a disjunction; each pattern keeps its native semantics.
++		const matches = (patterns) => patterns.some((pattern) => pm.isMatch(isAbsolute(pattern) ? absoluteId : relativeId, pattern, { dot: true }));
++		if (matches(this.config.exclude)) return false;
++		if (matches(this.config.include)) {
+ 			this.markTestFile(moduleId);
+ 			return true;
+ 		}
+-		if (this.config.includeSource?.length && pm.isMatch(relativeId, this.config.includeSource, { dot: true })) {
++		if (this.config.includeSource?.length && matches(this.config.includeSource)) {
+ 			const code = source?.() || readFileSync(moduleId, "utf-8");
+ 			if (isInSourceTestCode(code)) {
+ 				this.markTestFile(moduleId);
+@@ -6915,8 +6949,8 @@ class TestProject {
+ 	*
+ 	* @internal
+ 	*/
+-	static _spawnSibling(parent, config) {
+-		const sibling = new TestProject(parent.vitest, parent.vite, parent.viteConfig, config);
++	static _spawnSibling(parent, config, namePrefix = parent.namePrefix) {
++		const sibling = new TestProject(parent.vitest, parent.vite, parent.viteConfig, config, namePrefix);
+ 		sibling.runner = parent.runner;
+ 		sibling._resolver = parent._resolver;
+ 		sibling._transformService = parent._transformService;
+@@ -7032,7 +7066,8 @@ async function resolveProjectEntries(harness, globalViteConfig, globalConfig, de
+ 		debug?.(`no projects declared, the root config is the only project`);
+ 		baseEntries = [{
+ 			viteConfig: globalViteConfig,
+-			projectConfig: globalConfig
++			projectConfig: globalConfig,
++			namePrefix: ""
+ 		}];
+ 	}
+ 	// Ensure project names are unique across declared projects (and any
+@@ -7136,6 +7171,28 @@ async function resolveDeclaredProjectEntries(context, definitions) {
+ 	const fileProjects = [...configFiles, ...nonConfigDirectories];
+ 	const promises = [];
+ 	projectConfigs.forEach((options, index) => {
++		if (typeof options.config === "string") {
++			const configRoot = parentConfig.root;
++			const configFile = resolve(configRoot, options.config);
++			const { config: _, root: optionRoot, test: testOptions, namePrefix, ...restOptions } = options;
++			if (namePrefix !== void 0 && typeof namePrefix !== "string") throw new TypeError("The file-backed project namePrefix must be a string.");
++			const customRoot = testOptions?.root ?? optionRoot;
++			const root = customRoot === void 0 ? dirname(configFile) : resolve(configRoot, customRoot);
++			const test = customRoot === void 0 ? testOptions : {
++				...testOptions,
++				root
++			};
++			debug?.(`project at ${configFile} resolves its own Vite config with root ${root}`);
++			promises.push(concurrent(() => resolveSingleProjectEntry(context, {
++				...restOptions,
++				test,
++				root,
++				configFile,
++				namePrefix,
++				replayExecutedProject: namePrefix !== void 0
++			}, configFile)));
++			return;
++		}
+ 		const ownServerReason = getOwnServerReason(context, options);
+ 		if (ownServerReason === void 0) {
+ 			debug?.(`inline project ${inlineProjectLabel(options, index)} shares the Vite server of ${parentViteConfig.configFile ?? parentConfig.root}`);
+@@ -7165,10 +7222,12 @@ async function resolveDeclaredProjectEntries(context, definitions) {
+ 		// resolved pair: the root (or the container) also runs as a regular project
+ 		if (parentViteConfig.configFile === path) {
+ 			debug?.(`project at ${path} is the declaring config itself, reusing its resolved config`);
++			const ancestors = context.ancestors.length > 1 ? context.ancestors.slice(0, -1) : void 0;
+ 			promises.push(Promise.resolve({
+ 				viteConfig: parentViteConfig,
+ 				projectConfig: parentConfig,
+-				ancestors: context.ancestors.length > 1 ? context.ancestors.slice(0, -1) : void 0
++				ancestors,
++				namePrefix: ancestors?.at(-1) ?? ""
+ 			}));
+ 			continue;
+ 		}
+@@ -7206,7 +7265,7 @@ async function flattenContainerEntries(context, entries) {
+ 		// inline projects cannot declare `projects`; the declaring config's own
+ 		// entry (emitted when it references its own config file) is kept as-is —
+ 		// its `projects` are the definitions currently being resolved
+-		if (entry.inline || definitions === void 0 || entry.projectConfig === context.parentConfig) {
++		if (entry.replayExecutedProject || entry.inline || definitions === void 0 || entry.projectConfig === context.parentConfig) {
+ 			result.push(entry);
+ 			continue;
+ 		}
+@@ -7418,18 +7477,21 @@ function resolveSharedServerEntry(context, options, index) {
+ 			moduleRunnerOptions: parentConfig._moduleRunnerOptions
+ 		}
+ 	});
+-	mergedOptions.name = resolveProjectName(mergedOptions.name, index, context.ancestors.at(-1));
++	const namePrefix = context.ancestors.at(-1) ?? "";
++	mergedOptions.name = resolveProjectName(mergedOptions.name, index, namePrefix);
+ 	return {
+ 		viteConfig: parentViteConfig,
+ 		projectConfig: resolveTestConfig(harness.logger, mergedOptions, parentViteConfig, parentConfig),
+ 		inline: true,
+ 		sharedServer: true,
++		namePrefix,
+ 		ancestors: context.ancestors.length ? [...context.ancestors] : void 0
+ 	};
+ }
+ async function resolveSingleProjectEntry(context, options, workspacePath) {
+ 	const { harness, rootViteConfig, rootConfig, parentViteConfig, parentConfig, cliOverrides } = context;
+-	const { configFile, ...restOptions } = options;
++	const { configFile, namePrefix: explicitNamePrefix, replayExecutedProject, ...restOptions } = options;
++	const namePrefix = explicitNamePrefix ?? context.ancestors.at(-1) ?? "";
+ 	const captures = {};
+ 	// only inline entries (keyed by their index) extend another config;
+ 	// file-based projects own all of their values
+@@ -7463,7 +7525,7 @@ async function resolveSingleProjectEntry(context, options, workspacePath) {
+ 	for (const key in parentViteConfig.env) projectViteConfig.env[key] ??= parentViteConfig.env[key];
+ 	const mergedOptions = projectViteConfig.test ?? {};
+ 	// resolved after `viteResolveConfig` so a plugin can still set `test.name`
+-	mergedOptions.name = resolveProjectName(mergedOptions.name, workspacePath, context.ancestors.at(-1));
++	mergedOptions.name = resolveProjectName(mergedOptions.name, workspacePath, namePrefix);
+ 	const projectConfig = resolveTestConfig(harness.logger, mergedOptions, projectViteConfig, parentConfig);
+ 	projectViteConfig.test = projectConfig;
+ 	if (inheritsParentConfig && options.extends === void 0 && configFile) warnDuplicateInheritedPlugins(harness.logger, projectConfig, projectViteConfig, parentViteConfig, configFile, rootConfig.root);
+@@ -7481,6 +7543,8 @@ async function resolveSingleProjectEntry(context, options, workspacePath) {
+ 		viteConfig: projectViteConfig,
+ 		projectConfig,
+ 		inline: isInlineEntry,
++		namePrefix,
++		replayExecutedProject,
+ 		ancestors: context.ancestors.length ? [...context.ancestors] : void 0
+ 	};
+ }
+@@ -7573,6 +7637,7 @@ function expandBrowserInstancesInEntries(globalConfig, entries, names) {
+ 			result.push({
+ 				viteConfig,
+ 				projectConfig: clonedConfig,
++				namePrefix: entry.namePrefix,
+ 				ancestors: entry.ancestors
+ 			});
+ 		});
+@@ -7634,6 +7699,7 @@ function expandBenchmarksInEntries(entries, names, benchmarkOnly) {
+ 		result.push({
+ 			viteConfig: entry.viteConfig,
+ 			projectConfig: benchmarkConfig,
++			namePrefix: entry.namePrefix,
+ 			ancestors: entry.ancestors,
+ 			sharedServer: entry.sharedServer
+ 		});
+@@ -7826,7 +7892,7 @@ async function attachProjectsFromEntries(vitest, entries) {
+ 	}
+ 	const projects = [];
+ 	for (const entry of entries) {
+-		const { viteConfig, projectConfig, hidden } = entry;
++		const { viteConfig, projectConfig, hidden, namePrefix } = entry;
+ 		const primary = primaryByViteConfig.get(viteConfig);
+ 		if (primary) {
+ 			if (hidden) continue;
+@@ -7839,14 +7905,14 @@ async function attachProjectsFromEntries(vitest, entries) {
+ 			// a shared-server project reuses only the Vite server
+ 			if (entry.sharedServer) {
+ 				debug?.(`project ${projectLabel(projectConfig.name)} reuses the Vite server of ${projectLabel(primary.name)} with its own module runner`);
+-				const project = new TestProject(vitest, primary.vite, viteConfig, projectConfig);
++				const project = new TestProject(vitest, primary.vite, viteConfig, projectConfig, namePrefix);
+ 				project._sharedViteServer = true;
+ 				project._initializeRunners(primary.vite);
+ 				projects.push(project);
+ 				continue;
+ 			}
+ 			debug?.(`project ${projectLabel(projectConfig.name)} shares the Vite server and module runner of ${projectLabel(primary.name)}`);
+-			const sibling = TestProject._spawnSibling(primary, projectConfig);
++			const sibling = TestProject._spawnSibling(primary, projectConfig, namePrefix);
+ 			// Browser-instance siblings share the primary's single (browser) Vite
+ 			// server; each gets its own `ProjectBrowser` view onto it.
+ 			if (primary._parentBrowser) sibling.browser = primary._parentBrowser.spawn(sibling);
+@@ -7859,7 +7925,7 @@ async function attachProjectsFromEntries(vitest, entries) {
+ 		debug?.(`creating a Vite server for project ${projectLabel(projectConfig.name)}`);
+ 		const children = childrenByViteConfig.get(viteConfig) ?? [];
+ 		const { server, parent } = await createClusterServer(vitest, viteConfig, projectConfig, children);
+-		const project = new TestProject(vitest, server, viteConfig, projectConfig);
++		const project = new TestProject(vitest, server, viteConfig, projectConfig, namePrefix);
+ 		// a shared entry can create the container's server on first use,
+ 		// but the server still belongs to the declaring config
+ 		project._sharedViteServer = !!entry.sharedServer;
+diff --git a/dist/chunks/index.C7Nn66Gy.js b/dist/chunks/index.C7Nn66Gy.js
+index c1f16ae09126e00f7183957867ff0d38d0aa6bbb..1275978775cbc81eada68f5a2f3c92536d8e2c5c 100644
+--- a/dist/chunks/index.C7Nn66Gy.js
++++ b/dist/chunks/index.C7Nn66Gy.js
+@@ -108,24 +108,27 @@ class BareModuleMocker {
+ 	}
+ 	registeringMocks;
+ 	async resolveMocks() {
+-		if (BareModuleMocker.pendingIds.length) {
+-			const pendingIds = BareModuleMocker.pendingIds;
+-			BareModuleMocker.pendingIds = [];
+-			const registration = this.registerMocks(pendingIds, this.registeringMocks).finally(() => {
+-				if (this.registeringMocks === registration) this.registeringMocks = void 0;
+-			});
+-			this.registeringMocks = registration;
++		await this.flushMocks();
++		const failures = this.getMockerRegistry().failures;
++		if (!failures?.size) return;
++		const errors = Array.from(failures.values(), (failure) => failure.error);
++		if (errors.length === 1) throw errors[0];
++		throw new AggregateError(errors, "Mock registration failed");
++	}
++	async flushMocks() {
++		while (BareModuleMocker.pendingIds.length || this.registeringMocks) {
++			if (!this.registeringMocks) {
++				const pendingIds = BareModuleMocker.pendingIds;
++				BareModuleMocker.pendingIds = [];
++				this.registeringMocks = this.registerMocks(pendingIds).finally(() => {
++					this.registeringMocks = void 0;
++				});
++			}
++			await this.registeringMocks;
+ 		}
+-		await this.registeringMocks;
+ 	}
+-	async registerMocks(pendingIds, previous) {
+-		await previous?.catch(() => {});
+-		const resolveMock = async (mock) => {
+-			return {
+-				mock,
+-				...await this.resolveId(mock.id, mock.importer)
+-			};
+-		};
++	async registerMocks(pendingIds) {
++		const registry = this.getMockerRegistry();
+ 		// group consecutive mocks of the same action type together,
+ 		// resolve in parallel inside each group, but run groups sequentially
+ 		// to preserve mock/unmock ordering
+@@ -133,13 +136,39 @@ class BareModuleMocker {
+ 		for (const group of groups) {
+ 			// apply in queue order: two mocks of the same path can resolve out of
+ 			// order, and the last queued one must win
+-			const resolvedGroup = await Promise.all(group.map(resolveMock));
+-			for (const { mock, id, url, external } of resolvedGroup) {
+-				if (mock.action === "unmock") this.unmockPath(id);
+-				if (mock.action === "mock") this.mockPath(mock.id, id, url, external, mock.type, mock.factory);
++			const resolvedGroup = await Promise.allSettled(group.map((mock) => this.resolveId(mock.id, mock.importer)));
++			for (const [index, result] of resolvedGroup.entries()) {
++				const mock = group[index];
++				try {
++					if (result.status === "rejected") throw result.reason;
++					const { id, url, external } = result.value;
++					if (mock.action === "unmock") this.unmockPath(id);
++					if (mock.action === "mock") this.mockPath(mock.id, id, url, external, mock.type, mock.factory);
++					if (registry.failures?.size) {
++						const request = mockRequestId(mock.id, mock.importer);
++						for (const [key, failure] of registry.failures) {
++							const target = await this.resolveMockFailure(failure);
++							const targetId = target && ("file" in target ? target.id : mockRequestId(target.id, failure.importer));
++							const resolvedId = "file" in result.value ? id : mockRequestId(id, mock.importer);
++							if ((!target && key === request) || targetId === resolvedId) registry.failures.delete(key);
++						}
++					}
++				} catch (error) {
++					const target = result.value ?? await this.resolveId(mock.id, mock.importer).catch(() => null);
++					registry.failures ??= new Map();
++					registry.failures.set(mockRequestId(mock.id, mock.importer), {
++						specifier: mock.id,
++						importer: mock.importer,
++						target,
++						error
++					});
++				}
+ 			}
+ 		}
+ 	}
++	async resolveMockFailure(failure) {
++		return failure.target ??= await this.resolveId(failure.specifier, failure.importer).catch(() => null);
++	}
+ 	// public method to avoid circular dependency
+ 	getMockContext() {
+ 		return this.mockContext;
+@@ -149,10 +178,28 @@ class BareModuleMocker {
+ 		return `mock:${dep}`;
+ 	}
+ 	getDependencyMock(id) {
+-		return this.getMockerRegistry().getById(fixLeadingSlashes(id));
+-	}
+-	getDependencyMockByUrl(url) {
+-		return this.getMockerRegistry().get(url);
++		const registry = this.getMockerRegistry();
++		const moduleId = fixLeadingSlashes(id);
++		if (registry.failures?.size) {
++			for (const [key, failure] of registry.failures) {
++				if ((failure.target?.id ?? key) === moduleId) throw failure.error;
++			}
++		}
++		return registry.getById(moduleId);
++	}
++	async checkMockFailures(failures, url, importer) {
++		const request = mockRequestId(url, importer);
++		const direct = failures.get(request);
++		if (direct) throw direct.error;
++		const raw = unwrapId(url);
++		const bare = isBareImport(raw) && !isBuiltin(raw);
++		const file = url.startsWith("/") ? join(this.root, url) : request;
++		for (const [key, failure] of failures) {
++			const target = await this.resolveMockFailure(failure);
++			const id = target?.id ?? key;
++			if (id === request || id === file || (!bare && target && mockRequestId(target.url, failure.importer) === request)) throw failure.error;
++			if (bare && failure.specifier === raw && target && (await this.resolveId(raw, importer).catch(() => null))?.id === target.id) throw failure.error;
++		}
+ 	}
+ 	findMockRedirect(mockPath, external, rawId) {
+ 		return findMockRedirect(this.root, mockPath, external, rawId);
+@@ -243,6 +290,11 @@ const windowsSlashRE = /\\/g;
+ function slash(p) {
+ 	return p.replace(windowsSlashRE, "/");
+ }
++function mockRequestId(id, importer) {
++	const raw = normalizeModuleId(unwrapId(id));
++	if (isBareImport(raw) && !isBuiltin(raw)) return `${normalizeModuleId(importer ?? "")}\0${raw}`;
++	return importer && /^\.{1,2}\//.test(raw) ? join(normalizeModuleId(importer), "..", raw) : raw;
++}
+ function groupByConsecutiveAction(mocks) {
+ 	const groups = [];
+ 	for (const mock of mocks) {
+@@ -477,6 +529,9 @@ If you need to partially mock a module, you can use "importOriginal" helper insi
+ 		return await this.moduleRunner.cachedRequest(node.url, node, callstack || [importer], void 0, true);
+ 	}
+ 	async importMock(rawId, importer) {
++		await this.flushMocks();
++		const failures = this.getMockerRegistry().failures;
++		if (failures?.size) await this.checkMockFailures(failures, rawId, importer);
+ 		const { id, url, external } = await this.resolveId(rawId, importer);
+ 		let mock = this.getDependencyMock(id);
+ 		if (!mock) {
+@@ -660,6 +715,14 @@ class VitestModuleRunner extends viteModuleRunner.ModuleRunner {
+ 		}
+ 		return super.import(url);
+ 	}
++	async cachedModule(url, importer) {
++		const rawId = unwrapId(url);
++		if (importer && isBareImport(rawId) && !isBuiltin(rawId)) {
++			const resolved = await this.vitestOptions.transport.resolveId(rawId, importer);
++			if (resolved) url = resolved.url;
++		}
++		return super.cachedModule(url, importer);
++	}
+ 	async fetchModule(url, importer) {
+ 		return await this.cachedModule(url, importer);
+ 	}
+@@ -868,9 +931,11 @@ function startVitestModuleRunner(options) {
+ 				const rawId = unwrapId(id);
+ 				resolvingModules.add(rawId);
+ 				try {
+-					if (VitestMocker.pendingIds.length || moduleRunner.mocker.registeringMocks) await moduleRunner.mocker.resolveMocks();
++					if (VitestMocker.pendingIds.length || moduleRunner.mocker.registeringMocks) await moduleRunner.mocker.flushMocks();
+ 					if (!isImportActual) {
+-						const resolvedMock = moduleRunner.mocker.getDependencyMockByUrl(id);
++						const registry = moduleRunner.mocker.getMockerRegistry();
++						if (registry.failures?.size) await moduleRunner.mocker.checkMockFailures(registry.failures, id, importer);
++						const resolvedMock = registry.get(id);
+ 						if (resolvedMock?.type === "manual" || resolvedMock?.type === "redirect") return {
+ 							code: "",
+ 							file: null,
+diff --git a/dist/chunks/index.D5jWOaqm.js b/dist/chunks/index.D5jWOaqm.js
+index 46a610ef47ad7372444a0f281235584138d07926..da6e71f0f8924d42446647668ec185c714db6256 100644
+--- a/dist/chunks/index.D5jWOaqm.js
++++ b/dist/chunks/index.D5jWOaqm.js
+@@ -4775,12 +4775,12 @@ function requireFakeTimersSrc () {
+ 	                    return this.refed;
+ 	                },
+ 	                refresh: function () {
++	                    clock.timerHeap.remove(timer);
+ 	                    timer.callAt =
+ 	                        clock.now +
+ 	                        (parseInt(String(timer.delay)) ||
+ 	                            (clock.duringTick ? 1 : 0));
+ 
+-	                    clock.timerHeap.remove(timer);
+ 	                    timer.order = uniqueTimerOrder++;
+ 	                    setTimer(clock, timer);
+ 	                    clock.timerHeap.push(timer);
+diff --git a/dist/chunks/init-forks.q4IoGYZe.js b/dist/chunks/init-forks.q4IoGYZe.js
+index 56017c7f1f1da2243e6c424efc2efaf9dd1848d3..364357772c235a8f011bfc6c3de04dfea0d8edba 100644
+--- a/dist/chunks/init-forks.q4IoGYZe.js
++++ b/dist/chunks/init-forks.q4IoGYZe.js
+@@ -14,7 +14,12 @@ processOn("disconnect", onDisconnect);
+ function workerInit(options) {
+ 	const { runTests } = options;
+ 	init({
+-		post: (v) => processSend(v),
++		// Flush the response, then exit explicitly while native profiler signal handlers
++		// are still installed. The parent joins actual exit within its stop deadline.
++		post: (v) => {
++			if (v.__vitest_worker_response__ && v.type === "stopped") return processSend({ ...v, willExit: true }, (error) => processExit(error ? 1 : process.exitCode));
++			return processSend(v);
++		},
+ 		on: (cb) => processOn("message", cb),
+ 		off: (cb) => processOff("message", cb),
+ 		teardown: () => {
+diff --git a/dist/chunks/init.dGO4K2C0.js b/dist/chunks/init.dGO4K2C0.js
+index df231ef8c34ced6455853c7ddf2ac7aeeab1369a..2bd64686effa2ddc76528ce70ffeb6d3b9b1532d 100644
+--- a/dist/chunks/init.dGO4K2C0.js
++++ b/dist/chunks/init.dGO4K2C0.js
+@@ -222,6 +222,14 @@ function createImportMetaEnvProxy() {
+ 			if (booleanKeys.includes(key)) return !!process.env[key];
+ 			return process.env[key];
+ 		},
++		deleteProperty(_, key) {
++			if (typeof key !== "string") return true;
++			return delete process.env[key];
++		},
++		has(_, key) {
++			if (typeof key !== "string") return false;
++			return key in process.env;
++		},
+ 		set(_, key, value) {
+ 			if (typeof key !== "string") return true;
+ 			if (booleanKeys.includes(key)) process.env[key] = value ? "1" : "";
+diff --git a/dist/chunks/plugin.d.Bx2wJglX.d.ts b/dist/chunks/plugin.d.Bx2wJglX.d.ts
+index 9285166ae809610dba186e71bd3dbe6bdc8d92ff..df39c1b9ec8d42ea8bc9b2c7aecd6e6f0f57a9ec 100644
+--- a/dist/chunks/plugin.d.Bx2wJglX.d.ts
++++ b/dist/chunks/plugin.d.Bx2wJglX.d.ts
+@@ -1101,13 +1101,14 @@ declare class TestProject {
+ 	config: ResolvedConfig;
+ 	viteConfig: ResolvedConfig$1;
+ 	vite: ViteDevServer;
++	readonly namePrefix: string;
+ 	hash: string;
+ 	private runner;
+ 	private closingPromise;
+ 	private typecheckFilesList;
+ 	private _globalSetups?;
+ 	private _provided;
+-	constructor(vitest: Vitest, server: ViteDevServer, viteConfig: ResolvedConfig$1, projectConfig: ResolvedConfig);
++	constructor(vitest: Vitest, server: ViteDevServer, viteConfig: ResolvedConfig$1, projectConfig: ResolvedConfig, namePrefix?: string);
+ 	/**
+ 	* Provide a value to the test context. This value will be available to all tests with `inject`.
+ 	*/
+@@ -2839,6 +2840,8 @@ interface PoolWorker {
+ 	send: (message: WorkerRequest) => void;
+ 	deserialize: (data: unknown) => unknown;
+ 	start: () => Promise<void>;
++	/** Observe exit when a stopped response declares willExit; reject abnormal termination. */
++	waitForExit?: () => Promise<void>;
+ 	stop: () => Promise<void>;
+ 	/**
+ 	* This is called on workers that already satisfy certain constraints:
+@@ -2904,6 +2907,8 @@ type WorkerResponse = {
+ 	error?: unknown;
+ } | {
+ 	type: "stopped";
++	/** The transport will exit itself after sending this response. */
++	willExit?: true;
+ 	error?: unknown;
+ } | {
+ 	type: "testfileFinished";
+@@ -4617,6 +4622,7 @@ interface ResolvedConfig extends Omit<Required<UserConfig>, "project" | "config"
+ interface ResolvedProjectEntry {
+ 	viteConfig: ResolvedConfig$1;
+ 	projectConfig: ResolvedConfig;
++	namePrefix: string;
+ 	/**
+ 	* When set, this entry exists only so browser-instance siblings can attach
+ 	* to a parent that owns the Vite server and (later) the browser provider.
+@@ -4674,6 +4680,16 @@ interface UserWorkspaceConfig extends UserConfig$1 {
+ type UserProjectConfigFn = (env: ConfigEnv) => UserWorkspaceConfig | Promise<UserWorkspaceConfig>;
+ type UserProjectConfigExport = UserWorkspaceConfig | Promise<UserWorkspaceConfig> | UserProjectConfigFn;
+ type TestProjectInlineConfiguration = UserWorkspaceConfig & {
++	/**
++	* Load a file-backed project while allowing explicit project options such as `root`.
++	* Unlike `extends`, the file owns its complete project config and is evaluated once.
++	*/
++	config?: string;
++	/**
++	* Preserve the resolved container prefix when replaying an executed file project.
++	* When present, the file is treated as a standalone project.
++	*/
++	namePrefix?: string;
+ 	/**
+ 	* Relative path to the extendable config. All other options will be merged with this config.
+ 	* If `true`, the project will inherit all options from the root config.
+diff --git a/dist/chunks/run.zBhXlcZQ.js b/dist/chunks/run.zBhXlcZQ.js
+index 25caa1090cd23b930c863b2f42b4cfd5c1675713..222de8602406c3aa7eb7324f3a526e6a7c44b6d3 100644
+--- a/dist/chunks/run.zBhXlcZQ.js
++++ b/dist/chunks/run.zBhXlcZQ.js
+@@ -3873,7 +3873,7 @@ function throttle(fn, ms) {
+ 	let pendingCall;
+ 	return function call(...args) {
+ 		const now = unixNow();
+-		if (now - last > ms) {
++		if (now - last >= ms) {
+ 			last = now;
+ 			clearTimeout(pendingCall);
+ 			pendingCall = void 0;
+diff --git a/dist/module-evaluator.js b/dist/module-evaluator.js
+index 544c04d379fc1feb923949f44137ae905440c690..ff57a3c02fe5bfcc9f45092a7b3969c9467c7cdf 100644
+--- a/dist/module-evaluator.js
++++ b/dist/module-evaluator.js
+@@ -298,6 +298,14 @@ function createImportMetaEnvProxy() {
+ 			if (booleanKeys.includes(key)) return !!process.env[key];
+ 			return process.env[key];
+ 		},
++		deleteProperty(_, key) {
++			if (typeof key !== "string") return true;
++			return delete process.env[key];
++		},
++		has(_, key) {
++			if (typeof key !== "string") return false;
++			return key in process.env;
++		},
+ 		set(_, key, value) {
+ 			if (typeof key !== "string") return true;
+ 			if (booleanKeys.includes(key)) process.env[key] = value ? "1" : "";
+diff --git a/dist/node.d.ts b/dist/node.d.ts
+index 2043992b59ca8fc219288c2906f120f0004c3c5b..cb17a266a5710fd33ae4effb1e60c78642590bc7 100644
+--- a/dist/node.d.ts
++++ b/dist/node.d.ts
+@@ -443,6 +443,7 @@ declare class ForksPoolWorker implements PoolWorker {
+ 	stop(): Promise<void>;
+ 	deserialize(data: unknown): unknown;
+ 	private emitError;
++	waitForExit(): Promise<void>;
+ 	private get fork();
+ }
+ 

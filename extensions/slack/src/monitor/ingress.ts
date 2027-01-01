@@ -1,4 +1,5 @@
 import type { App, Receiver, ReceiverEvent } from "@slack/bolt";
+import { WebAPIPlatformError } from "@slack/web-api";
 import {
   createChannelIngressError,
   createChannelIngressMonitor,
@@ -28,8 +29,6 @@ const SLACK_INGRESS_POLL_INTERVAL_MS = 1_000;
 const SLACK_BOLT_AUTHORIZATION_ERROR = "slack_bolt_authorization_error";
 
 const SLACK_INGRESS_LIFECYCLE_CONTEXT_KEY = "openclawIngressLifecycle";
-// Socket/HTTP receivers authenticate before admission; the durable kind preserves
-// that provenance across restarts, independently of the current configured mode.
 const SLACK_NATIVE_INGRESS_CONTEXT_KEY = "openclawSlackNativeIngress";
 const nativeIngress = Symbol("slack-native-ingress");
 
@@ -69,8 +68,6 @@ type SlackRelayIngressDispatch = (
   lifecycle: SlackIngressTurnLifecycle,
 ) => Promise<void>;
 
-// Relay frames have no Events API envelope. Keep the shipped logical identity
-// (team:channel:ts); router delivery IDs have no documented redelivery stability.
 function resolveSlackRelayIngressEventId(event: SlackRelayIngressEvent): string {
   const ts = event.message.ts?.trim();
   if (!event.message.channel?.trim() || !ts) {
@@ -91,9 +88,7 @@ type SlackDurableIngressOptions = {
 
 type SlackDurableIngress = {
   wrapReceiver: (receiver: Receiver) => Receiver;
-  /** Durable-before-ack accept for relay frames; caller acks after this resolves. */
   acceptRelayEvent: (event: SlackRelayIngressEvent) => Promise<void>;
-  /** Relay-mode dispatcher; claimed relay events retry until one is attached. */
   attachRelayDispatch: (dispatch: SlackRelayIngressDispatch) => void;
   start: () => void;
   stop: () => Promise<void>;
@@ -115,8 +110,6 @@ function resolveSlackIngressLane(body: unknown, eventId: string): string {
   const teamId =
     [envelope?.team_id, team?.id, event?.team].map(normalizeOptionalString).find(Boolean) ??
     "workspace";
-  // New-channel traffic must stay behind channel_id_changed migration work.
-  // The new ID owns the post-change conversation lane, not the retired old ID.
   const channelId = [
     event?.channel,
     event?.channel_id,
@@ -181,8 +174,6 @@ function resolveSlackIngressNonRetryableFailure(error: unknown) {
     current.error,
     current.original,
   ]);
-  // Bolt wraps auth.test outages in AuthorizationError too. Keep the durable
-  // event retryable for those failures; dispatch still requires authorization.
   const transientAuthorizationFailure = candidates.some(isTransientSlackApiError);
   for (const candidate of candidates) {
     if (candidate instanceof SlackIngressPayloadError || candidate instanceof SyntaxError) {
@@ -194,6 +185,12 @@ function resolveSlackIngressNonRetryableFailure(error: unknown) {
       isNonRecoverableSlackAuthError(candidate)
     ) {
       return { reason: "slack-auth", message: formatErrorMessage(candidate) };
+    }
+    if (
+      candidate instanceof WebAPIPlatformError &&
+      (candidate.data.error === "not_enabled" || candidate.data.error === "not_allowed_token_type")
+    ) {
+      return { reason: "slack-api", message: formatErrorMessage(candidate) };
     }
   }
   return null;
@@ -225,7 +222,10 @@ export function createSlackDurableIngress(
   let relayDispatch: SlackRelayIngressDispatch | undefined;
   const activeSessionTurns = new Map<string, Promise<void>>();
   const activeChannelTurns = new Map<string, Set<Promise<void>>>();
-  const bufferedDms = new Map<string, { key: string; routed: Promise<boolean>; failed: boolean }>();
+  const bufferedMessages = new Map<
+    string,
+    { key: string; routed: Promise<boolean>; failed: boolean }
+  >();
   const monitor = createChannelIngressMonitor<
     SlackIngressRawEvent,
     SlackIngressBody,
@@ -268,8 +268,6 @@ export function createSlackDurableIngress(
       createClaimError: (_kind, claim) =>
         new SlackIngressPayloadError(`Slack ingress payload ${claim.id} was invalid.`),
     },
-    // Slack's HTTP acknowledgement is transport-private and must complete after
-    // durable append but before the shared monitor makes the row drainable.
     onDurableAdmission: async (raw) => {
       if (raw.kind === "events-api") {
         await raw.afterDurableAdmission?.();
@@ -277,34 +275,32 @@ export function createSlackDurableIngress(
     },
     deliver: async (raw, lifecycle, claim) => {
       const laneKey = claim.laneKey ?? inspectSlackIngress(raw).laneKey;
-      const predecessor = bufferedDms.get(laneKey);
-      // A drain pass can already be claiming a successor when the buffered head fails.
-      // Return it for fresh lane selection, just like a successor waiting below.
+      const predecessor = bufferedMessages.get(laneKey);
       if (predecessor?.failed) {
-        bufferedDms.delete(laneKey);
+        bufferedMessages.delete(laneKey);
         return { kind: "pending" };
       }
       const event = raw.kind === "events-api" ? asOptionalRecord(raw.body)?.event : undefined;
       const message = parseSlackMessageEvent(event);
-      const dmKey =
-        message?.channel.startsWith("D") && !message.subtype && !message.bot_id && message.user
+      const debounceKey =
+        message && !message.subtype && !message.bot_id && message.user
           ? buildSlackDebounceKey(message, options.accountId)
           : null;
       let releaseBuffer: ((ready: boolean) => void) | undefined;
       let releaseSession: (() => void) | undefined;
       let releaseChannel: (() => void) | undefined;
       let routedSession: string | undefined;
+      let retainedAbortSignal = lifecycle.abortSignal;
       let adoptOnCompletion = false;
       const settleSession = () => {
         adoptOnCompletion = false;
         releaseSession?.();
       };
       const settleTurn = () => {
-        // Failure or abort before routing does not grant the tail permission to dispatch.
         releaseBuffer?.(false);
         settleSession();
         releaseChannel?.();
-        lifecycle.abortSignal.removeEventListener("abort", settleTurn);
+        retainedAbortSignal.removeEventListener("abort", settleTurn);
       };
       const settleRoutedTurn = async (settle: () => void | Promise<void>) => {
         try {
@@ -328,7 +324,7 @@ export function createSlackDurableIngress(
             activeChannelTurns.delete(laneKey);
           }
         });
-        lifecycle.abortSignal.addEventListener("abort", settleTurn, { once: true });
+        retainedAbortSignal.addEventListener("abort", settleTurn, { once: true });
       };
       const deferBeforeRouting = () => {
         lifecycle.abortSignal.throwIfAborted();
@@ -340,38 +336,54 @@ export function createSlackDurableIngress(
       const routedLifecycle: SlackIngressTurnLifecycle & ChannelIngressMonitorLifecycle = {
         ...lifecycle,
         debouncePredecessor: predecessor?.routed,
-        onDebounceBuffered: dmKey
+        onDebounceBuffered: debounceKey
           ? () => {
               deferBeforeRouting();
               const routed = createDeferred<boolean>();
-              const buffer = { key: dmKey, routed: routed.promise, failed: false };
-              bufferedDms.set(laneKey, buffer);
-              releaseBuffer = (ready) => {
-                releaseBuffer = undefined;
+              const buffer = { key: debounceKey, routed: routed.promise, failed: false };
+              bufferedMessages.set(laneKey, buffer);
+              const settleBuffer = (ready: boolean) => {
                 buffer.failed = !ready;
-                if (ready && bufferedDms.get(laneKey) === buffer) {
-                  bufferedDms.delete(laneKey);
+                if (ready && bufferedMessages.get(laneKey) === buffer) {
+                  bufferedMessages.delete(laneKey);
                 }
                 routed.resolve(ready);
+              };
+              releaseBuffer = (ready) => {
+                releaseBuffer = undefined;
+                if (
+                  !ready &&
+                  extractErrorCode(lifecycle.abortSignal.reason) === "superseded" &&
+                  predecessor?.key === debounceKey
+                ) {
+                  void predecessor.routed.then(settleBuffer);
+                } else {
+                  settleBuffer(ready);
+                }
               };
               return { laneKey, lifecycle: routedLifecycle };
             }
           : undefined,
         onDispatchWaiting: () => {
-          // Waiting for a twin's durable adoption must not occupy the channel
-          // lane. Retain the migration fence until this event settles, though.
           deferBeforeRouting();
           releaseBuffer?.(true);
           lifecycle.onAdoptionFinalizing();
         },
-        onSessionRouted: async (sessionKey, onWaiting) => {
+        onSessionRouted: async (sessionKey, onWaiting, abortSignal = lifecycle.abortSignal) => {
           if (routedSession !== undefined) {
             if (routedSession !== sessionKey) {
               throw new Error("Slack ingress session ownership changed after routing.");
             }
             return;
           }
-          lifecycle.abortSignal.throwIfAborted();
+          abortSignal.throwIfAborted();
+          if (retainedAbortSignal !== abortSignal) {
+            retainedAbortSignal.removeEventListener("abort", settleTurn);
+            retainedAbortSignal = abortSignal;
+            if (releaseChannel) {
+              retainedAbortSignal.addEventListener("abort", settleTurn, { once: true });
+            }
+          }
           routedSession = sessionKey;
           adoptOnCompletion = true;
           const previousTurn = activeSessionTurns.get(sessionKey);
@@ -390,13 +402,11 @@ export function createSlackDurableIngress(
           releaseBuffer?.(true);
           lifecycle.onDeferred();
           if (previousTurn) {
-            // A queued session turn owns its durable claim; its predecessor may
-            // legitimately outlive the pre-adoption watchdog.
             (onWaiting ?? lifecycle.onAdoptionFinalizing)();
           }
           monitor.requestDrain();
           await previousTurn;
-          lifecycle.abortSignal.throwIfAborted();
+          abortSignal.throwIfAborted();
         },
         onAdopted: () =>
           settleRoutedTurn(async () => {
@@ -407,8 +417,6 @@ export function createSlackDurableIngress(
         onCancelled: () => settleRoutedTurn(() => lifecycle.onCancelled?.()),
         onDeferred: () => {
           lifecycle.onDeferred();
-          // Reply handoff releases session order; migration remains fenced
-          // until the durable turn is adopted, abandoned, or dropped.
           settleSession();
           monitor.requestDrain();
         },
@@ -419,11 +427,8 @@ export function createSlackDurableIngress(
           ),
       };
       try {
-        if (predecessor && predecessor.key !== dmKey) {
-          // Only consecutive messages for the same buffer may pass before its
-          // prepared route reserves session order. Migration also waits for adoption below.
+        if (predecessor && predecessor.key !== debounceKey) {
           if (!(await predecessor.routed)) {
-            // Re-select the durable lane head after failure; this waiter did not attempt delivery.
             return { kind: "pending" };
           }
           lifecycle.abortSignal.throwIfAborted();
@@ -431,8 +436,6 @@ export function createSlackDurableIngress(
         if (asOptionalRecord(event)?.type === "channel_id_changed") {
           const channelTurns = activeChannelTurns.get(laneKey);
           if (channelTurns && channelTurns.size > 0) {
-            // A migration owns the channel lane while earlier routed sessions
-            // settle; later channel traffic cannot overtake the config change.
             adoptOnCompletion = true;
             lifecycle.onAdoptionFinalizing();
             await Promise.all(channelTurns);
@@ -441,8 +444,6 @@ export function createSlackDurableIngress(
         }
         if (raw.kind === "relay") {
           if (!relayDispatch) {
-            // Transient by design: a claim recovered before the relay source
-            // reattaches must retry, not dead-letter, or restart recovery loses it.
             throw new Error("Slack relay ingress dispatcher is not attached.");
           }
           await relayDispatch(raw.message, routedLifecycle);
@@ -477,17 +478,37 @@ export function createSlackDurableIngress(
     deferredClaims: "wait-on-stop",
     onActivityChange: (active) => {
       if (!active) {
-        // No selection from before a pre-route failure can still enter delivery.
-        bufferedDms.clear();
+        bufferedMessages.clear();
       }
     },
     pollIntervalMs: options.pollIntervalMs ?? SLACK_INGRESS_POLL_INTERVAL_MS,
     retention: "standard",
     appendRetryDelaysMs: [0],
     drain: {
+      shouldSupersedePending: (candidate, pending) => {
+        if (candidate.payload.kind !== "events-api" || pending.payload.kind !== "events-api") {
+          return false;
+        }
+        const deletionBody = asOptionalRecord(candidate.payload.body);
+        const originalBody = asOptionalRecord(pending.payload.body);
+        const deletion = asOptionalRecord(deletionBody?.event);
+        const original = asOptionalRecord(originalBody?.event);
+        const deletedTs = normalizeOptionalString(deletion?.deleted_ts);
+        return Boolean(
+          deletion?.type === "message" &&
+          deletion.subtype === "message_deleted" &&
+          deletedTs &&
+          deletedTs === original?.ts &&
+          deletion.channel === original?.channel &&
+          (original?.type === "message" || original?.type === "app_mention") &&
+          normalizeOptionalString(deletionBody?.team_id) &&
+          deletionBody?.team_id === originalBody?.team_id &&
+          normalizeOptionalString(deletionBody?.api_app_id) &&
+          deletionBody?.api_app_id === originalBody?.api_app_id,
+        );
+      },
       resolveNonRetryableFailure: resolveSlackIngressNonRetryableFailure,
       deferredLaneOccupancy: "release",
-      // Shipped Slack rows did not store lanes, so replay still derives them from payloads.
       deriveLaneKey: (record) =>
         record.payload.kind === "relay"
           ? resolveSlackIngressLane({ event: record.payload.message }, record.id)
@@ -505,8 +526,6 @@ export function createSlackDurableIngress(
       if (!receiverApp) {
         throw new Error("Slack ingress receiver is not attached to a Bolt app.");
       }
-      // Bolt listeners acknowledge before awaiting policy, routing, or dispatch.
-      // Hold the receiver's work until Bolt has joined all matching listeners.
       await monitor.dispatchDirect(() =>
         receiverApp.processEvent({
           ...event,

@@ -6,12 +6,18 @@ import type {
 } from "./service-contract.js";
 import { acceptsCronScriptPayload } from "./service/jobs.js";
 import type { CronListPageOptions } from "./service/list-page-types.js";
+import {
+  countOpenClawIdJobs,
+  selectOpenClawIdJobs,
+  type OpenClawIdScheduleLineage,
+} from "./service/openclaw-id-impact.js";
 import * as eventOps from "./service/ops-event.js";
 import * as lifecycleOps from "./service/ops-lifecycle.js";
 import * as mutationOps from "./service/ops-mutations.js";
 import * as readOps from "./service/ops-read.js";
 import * as runOps from "./service/ops-run.js";
 import * as streamOps from "./service/ops-stream.js";
+import { reauthorizeOpenClawIdJobs } from "./service/reauthorize-openclaw-id.js";
 import type { OnExitRunOptions } from "./service/run-options.js";
 import {
   type CronAddOptions,
@@ -23,7 +29,20 @@ import {
   createCronServiceState,
   prepareCronServiceStore,
 } from "./service/state.js";
-import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "./types.js";
+import {
+  captureCronServiceMutationSource,
+  hasCurrentCronStore,
+  confirmCronCreatorChannels,
+} from "./service/store.js";
+import type { CronReauthorization } from "./store/job-mutations.types.js";
+import type { CronCreatorChannelCheck } from "./tools-allow.js";
+import type {
+  CronFailureNotificationDetail,
+  CronJob,
+  CronJobCreate,
+  CronJobPatch,
+  CronStoredJob,
+} from "./types.js";
 import type { DeferredHookWake } from "./wake-contract.js";
 
 export type { CronEvent } from "./types.js";
@@ -162,6 +181,10 @@ export class CronService implements CronServiceContract {
     return await mutationOps.removeAgentJobsTransactional(this.state, agentId, commit);
   }
 
+  async reauthorizeOpenClawIdJobs(jobs: CronReauthorization[], assertCurrent: () => void) {
+    return reauthorizeOpenClawIdJobs(this.state, jobs, assertCurrent);
+  }
+
   async quiesceJobs(
     jobs: readonly { id: string; revision: string }[],
     commitGuard: (cancel: () => void) => void | Promise<void>,
@@ -218,8 +241,40 @@ export class CronService implements CronServiceContract {
     return this.state.deps.storeKey;
   }
 
+  async suspendOpenClawIdJobs(lineage: OpenClawIdScheduleLineage, assertCurrent: () => void) {
+    return await mutationOps.suspendOpenClawIdJobs(this.state, lineage, assertCurrent);
+  }
+
+  async stopOpenClawIdRuns() {
+    const { stopScheduledWorkAndWait } = await import("../gateway/chat-abort-stop-work.js");
+    const { store, stopped } = this.state;
+    if (!store || stopped || !hasCurrentCronStore(this.state)) {
+      return undefined;
+    }
+    const scheduledJobs = selectOpenClawIdJobs(store.jobs);
+    const source = captureCronServiceMutationSource(this.state);
+    source.assertCurrent();
+    return await stopScheduledWorkAndWait({
+      stateIdentityKey: source.context.admission.identity.key,
+      storeKey: source.storeKey,
+      scheduledJobs,
+      reason: "OpenClaw ID access removed.",
+    });
+  }
+
+  openClawIdResetImpact() {
+    const { store, stopped } = this.state;
+    return store && !stopped && hasCurrentCronStore(this.state)
+      ? countOpenClawIdJobs(store.jobs)
+      : null;
+  }
+
   getLoadedJobs(): readonly CronStoredJob[] | undefined {
     return this.state.store?.jobs;
+  }
+
+  async readCreatorChannels(jobId: string, check: CronCreatorChannelCheck) {
+    return (await confirmCronCreatorChannels(this.state, new Map([[jobId, check]]))).get(jobId);
   }
 
   async readJob(id: string): Promise<CronStoredJob | undefined> {
@@ -247,8 +302,9 @@ export class CronService implements CronServiceContract {
     error: string,
     statePatch: Partial<CronJob["state"]>,
     source?: { scheduleKey: string; identity: string },
+    detail?: CronFailureNotificationDetail,
   ): Promise<void> {
-    await streamOps.recordExternalFailure(this.state, id, error, statePatch, source);
+    await streamOps.recordExternalFailure(this.state, id, error, statePatch, source, detail);
   }
 
   async updateExternalState(
@@ -279,11 +335,20 @@ export class CronService implements CronServiceContract {
     );
   }
 
+  /** Records an automation review; an offer survives only while the job keeps that definition. */
+  async recordReview(id: string, review: NonNullable<CronJob["state"]["review"]>): Promise<void> {
+    await streamOps.recordReview(this.state, id, review);
+  }
+
   async updateExternalCounters(
     id: string,
     counters: Pick<CronJob["state"], "streamDroppedBatches" | "streamCoalescedBatches">,
   ): Promise<void> {
     await streamOps.updateExternalCounters(this.state, id, counters);
+  }
+
+  resolveLastDeliveryChannel(job: CronStoredJob, patch: CronJobPatch) {
+    return mutationOps.resolveLastCronChannel(this.state, job, patch);
   }
 
   getDefaultAgentId(): string | undefined {

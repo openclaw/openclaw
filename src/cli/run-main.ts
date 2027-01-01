@@ -14,9 +14,11 @@ import { normalizeWebSocketProtocol } from "../gateway/websocket-protocol.js";
 import { normalizeEnv } from "../infra/env.js";
 import {
   withGatewayServiceInstallation,
+  type GatewayServiceInstallation,
   type GatewayServiceInstallationContext,
 } from "../infra/gateway-service-installation-context.js";
 import type { ProxyHandle } from "../infra/net/proxy/proxy-lifecycle.js";
+import { holdPackageReleaseLeaseForModule } from "../infra/package-release-lease.js";
 import type { PluginCliLoadSession } from "../plugins/cli-registry-loader.js";
 import { getPluginCache } from "../plugins/plugin-cache.js";
 import { reportLauncherUsageError } from "../update/launcher-usage-error.js";
@@ -26,6 +28,7 @@ import {
   resolveCliArgvInvocation,
 } from "./argv-invocation.js";
 import {
+  hasFlag,
   normalizeRootLogLevelArgv,
   normalizeRootNoColorArgv,
   rewriteUpdateFlagArgv,
@@ -65,7 +68,6 @@ import {
 } from "./run-main-options.js";
 import { withCliPluginInvocation } from "./run-main-plugin-cache.js";
 import {
-  isAgentExecInvocation,
   isGatewayRunFastPathArgv,
   loadCliStartupDotEnv,
   resolveBareRootLaunchPolicy,
@@ -73,12 +75,12 @@ import {
   shouldHandleBareRoot,
   shouldBootstrapCliProxyBeforeFastPath,
   shouldEnsureCliPath,
-  shouldLoadCliDotEnv,
+  shouldLoadCliStartupDotEnv,
   shouldStartProxyForCli,
   shouldUseRootHelpFastPath,
   shouldUseSetupOnboardConfigureHelpFastPath,
   requireInteractiveTty,
-  TUI_REQUIRES_TTY,
+  formatTuiRequiresTty,
 } from "./run-main-policy.js";
 import {
   bootstrapCliProxyBeforeDispatch,
@@ -97,8 +99,8 @@ import type {
 } from "./run-main.gateway-types.js";
 import type { CliHarnessCleanup } from "./runtime-cleanup-scope.js";
 import {
-  closeCliResources,
-  pauseNonTtyStdinForCliExit,
+  closeCliInvocationResources,
+  parseCliCommandWithRegistrations,
   runCliDisposer,
 } from "./runtime-cleanup.js";
 import { exitAfterSignalExitBarriers, registerSignalExitBarrier } from "./signal-exit-barrier.js";
@@ -588,6 +590,7 @@ export async function runCli(
   } = {},
 ) {
   delete process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED;
+  holdPackageReleaseLeaseForModule(import.meta.url);
   const runtimeRecoveryEnv = options.runtimeRecoveryEnv ?? { ...process.env };
   const originalArgv = normalizeWindowsArgv(argv);
   const originalInvocation = resolveCliArgvInvocation(originalArgv);
@@ -605,7 +608,7 @@ export async function runCli(
           try {
             const invokeCommand = () =>
               withGatewayServiceInstallation(serviceInstallation, () =>
-                withSnapshotReuseForMaintenance(originalInvocation.primary, () =>
+                withCliStateReadScope(originalInvocation.primary, () =>
                   runCliWithPreparedOutputMode(originalArgv, {
                     ...options,
                     runtimeRecoveryEnv,
@@ -631,17 +634,7 @@ export async function runCli(
             }
             throw error;
           } finally {
-            const resources = harnessCleanup?.pluginResources;
-            try {
-              if (gatewayCleanup === undefined) {
-                await closeCliResources(harnessCleanup);
-              }
-            } finally {
-              if (resources) {
-                await runCliDisposer("plugin-registration-resources", () => resources.release());
-              }
-              pauseNonTtyStdinForCliExit();
-            }
+            await closeCliInvocationResources(harnessCleanup, gatewayCleanup === undefined);
           }
         };
         const gatewayRun = isGatewayRunInvocationArgv(originalArgv);
@@ -656,10 +649,14 @@ export async function runCli(
   return withCliFailureContext(() => withCliCaptureDeferral(originalArgv, invoke));
 }
 
-async function withSnapshotReuseForMaintenance<T>(
+async function withCliStateReadScope<T>(
   primary: string | null | undefined,
   run: () => Promise<T>,
 ): Promise<T> {
+  if (primary === "status") {
+    const { withLiveStateReads } = await import("../state/artifact-preserving-state-reads.js");
+    return withLiveStateReads(run);
+  }
   if (primary !== "doctor" && primary !== "update") {
     return run();
   }
@@ -776,6 +773,11 @@ async function runCliWithPreparedOutputMode(
     return;
   }
 
+  if (isGatewayRunInvocation && !isHelpOrVersionInvocation && !process.versions.bun) {
+    const { enableGatewayExternalMemoryAccounting } = await import("../../worker-heap-flag.mjs");
+    enableGatewayExternalMemoryAccounting();
+  }
+
   if (
     !isHelpOrVersionInvocation &&
     (isGatewayRunInvocation ||
@@ -788,23 +790,35 @@ async function runCliWithPreparedOutputMode(
     await initializeSqliteRuntime();
   }
 
-  if (
-    !isHelpOrVersionInvocation &&
-    !isDatabaseInvocation &&
-    !offlineSetup &&
-    !isAgentExecInvocation(normalizedInvocation.commandPath) &&
-    shouldLoadCliDotEnv(loadGlobalEnv)
-  ) {
+  if (shouldLoadCliStartupDotEnv(normalizedInvocation, { loadGlobalEnv, offlineSetup })) {
     await startupTrace.measure("dotenv", () =>
       loadCliStartupDotEnv(normalizedInvocation, loadGlobalEnv),
     );
   }
   if (!offlineSetup) {
     if (!isHelpOrVersionInvocation) {
-      const service = await import("./run-main-service-installation.js");
-      options.serviceInstallation.installation = await service.inspectCliGatewayServiceInstallation(
-        process.env,
-      );
+      const deferServiceInspection =
+        normalizedInvocation.primary === "tui" && !hasFlag(normalizedArgv, "--local");
+      if (deferServiceInspection) {
+        let pendingInspection: Promise<GatewayServiceInstallation | undefined> | undefined;
+        options.serviceInstallation.ensureReady = () => {
+          pendingInspection ??= import("./run-main-service-installation.js")
+            .then((service) => service.inspectCliGatewayServiceInstallation(process.env))
+            .then((installation) => {
+              options.serviceInstallation.installation = installation;
+              return installation;
+            })
+            .catch((error: unknown) => {
+              pendingInspection = undefined;
+              throw error;
+            });
+          return pendingInspection;
+        };
+      } else {
+        const service = await import("./run-main-service-installation.js");
+        options.serviceInstallation.installation =
+          await service.inspectCliGatewayServiceInstallation(process.env);
+      }
     }
     const db = await import("./database-engine-selection.js");
     if (
@@ -1036,7 +1050,7 @@ async function runCliWithPreparedOutputMode(
     await installConsoleCapture();
 
     if (bareSessionInvocation) {
-      if (!requireInteractiveTty(TUI_REQUIRES_TTY)) {
+      if (!requireInteractiveTty(formatTuiRequiresTty())) {
         return;
       }
       const { runTuiCliAction } = await import("./tui-cli.js");
@@ -1238,8 +1252,7 @@ async function runCliWithPreparedOutputMode(
           startupTrace.measure("parse", () => program.parseAsync(parseArgv), {
             timeline: false,
           });
-        await (resources ? resources.run(parse) : parse());
-        await resources?.waitForRegistrations();
+        await parseCliCommandWithRegistrations(options.harnessCleanup, parse);
         completedHelpOrVersion = isHelpOrVersionInvocation;
       } catch (error) {
         if (!isCommanderParseExit(error)) {

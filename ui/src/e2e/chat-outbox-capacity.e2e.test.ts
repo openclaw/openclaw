@@ -33,7 +33,6 @@ async function expectImages(images: Locator, count: number) {
 function expectExactImageBytes(actual: string[] | null, expected: string[]) {
   assert(actual, "Expected attachment bytes");
   expect(actual).toHaveLength(expected.length);
-  // Compare every byte without sending multi-megabyte Base64 diffs to the reporter.
   expected.forEach((bytes, index) => {
     expect(actual[index] === bytes, `Attachment ${index + 1} exact bytes`).toBe(true);
   });
@@ -62,8 +61,6 @@ async function observeMockSends(page: Page) {
       [];
     // oxlint-disable-next-line typescript/unbound-method -- Preserve the mock method for call(this, raw) and restore it on teardown.
     const send = WebSocket.prototype.send;
-    // Observe the existing mock transport synchronously; storage and admission
-    // remain native. Reading after chat.send alone cannot prove admission order.
     WebSocket.prototype.send = function (raw) {
       if (typeof raw === "string") {
         const frame = JSON.parse(raw) as {
@@ -177,8 +174,8 @@ suite.define(() => {
             await gateway.waitForRequest("chat.send");
             const sends = await observation.evaluate((proof) => proof.sends);
             const requests = await gateway.getRequests("chat.send");
-            const captureImages = pane.locator(".chat-attachment-thumb img, .chat-message-image");
-            await expectImages(captureImages, files.length);
+            const waiting = pane.locator(".chat-queue__item", { hasText: message });
+            await waiting.waitFor();
             await history.waitFor();
             await active.waitFor();
 
@@ -225,8 +222,8 @@ suite.define(() => {
             ]);
             await expect.poll(() => composer.inputValue()).toBe("");
             await expect.poll(() => previews.count()).toBe(0);
-            await pane.locator(".chat-group.user", { hasText: message }).waitFor();
-            expect(await pane.locator(".chat-queue__item").count()).toBe(0);
+            expect(await waiting.count()).toBe(1);
+            expect(await pane.locator(".chat-group.user", { hasText: message }).count()).toBe(0);
             await stop.waitFor();
             await expectRequestCountStable(gateway, "chat.send", 1);
             const sent = sends[0];

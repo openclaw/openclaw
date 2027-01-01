@@ -52,7 +52,6 @@ async function loadFreshFsBridgeModuleForTest(beforeRead?: BeforeAsyncRead) {
   const descriptor = Object.getOwnPropertyDescriptor(fsSync.readFile, promisify.custom);
   if (beforeRead) {
     const readFileAsync = promisify(fsSync.readFile);
-    // Gate only the promise captured by the fresh bridge; keep native fs APIs intact.
     Object.defineProperty(fsSync.readFile, promisify.custom, {
       configurable: true,
       value: async (...args: Parameters<typeof readFileAsync>) => {
@@ -93,6 +92,7 @@ export function createSandboxFsBridge(
       { input: stdin, allowFailure, signal },
     );
   return createSandboxFsBridgeImpl({
+    assertCurrent: () => {},
     ...params,
     sandbox: { ...sandbox, backend: sandbox.backend ?? { runShellCommand } },
   });
@@ -100,7 +100,6 @@ export function createSandboxFsBridge(
 
 export const mockedExecDockerRaw = hoisted.execDockerRaw;
 export const mockedOpenRootFile = hoisted.openRootFile;
-// docker exec -i <name> sh -c <script> <argv0> <script arguments...>
 export const getDockerScript = (args: string[]): string => args[5] ?? "";
 export const getDockerArg = (args: string[], position: number): string => args[6 + position] ?? "";
 export const getScriptsFromCalls = (): string[] =>

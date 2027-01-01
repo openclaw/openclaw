@@ -114,7 +114,6 @@ function accountTitleFixture(preview?: ReturnType<typeof createDeferred<ModelCat
     confirmed,
     titleRequest,
     useAutomatic: async () => {
-      // A pending account catalog has no provider rows; exercise the live account action.
       const section = place.modelControl
         .renderProps({ context, agentId: "main", agent: place.selectedAgent(), sending: false })
         .renderAccountSection?.("test/primary");

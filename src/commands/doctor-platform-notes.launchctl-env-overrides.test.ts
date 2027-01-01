@@ -233,7 +233,6 @@ describe("macOS Gateway environment warnings", () => {
     expect(title).toBe("Gateway (macOS)");
     expect(message).toContain("Host-wide launchctl gateway auth overrides detected");
     expect(message).toContain("Current managed Gateway installs do not need these values");
-    expect(message).toContain("OPENCLAW_GATEWAY_TOKEN");
     expect(message).toContain("launchctl unsetenv OPENCLAW_GATEWAY_TOKEN");
     expect(message).not.toContain("OPENCLAW_GATEWAY_PASSWORD");
     expect(message).not.toContain("launchctl-token");
@@ -408,8 +407,6 @@ describe("macOS stale updater warnings", () => {
       expect(message).toBe(
         `Could not inspect stale OpenClaw updater launchd jobs: ${failure === "exit" ? "launchctl list failed (exit 1): " : ""}Operation not permitted: [redacted-path]; interrupted-update leftovers were NOT checked. Check launchctl availability and rerun openclaw doctor.`,
       );
-      expect(message).not.toContain(privatePath);
-      expect(message).not.toContain("private owner");
     },
   );
 });

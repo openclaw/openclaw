@@ -111,7 +111,6 @@ export function createPluginsConsent(host: {
   let catalogInstallGeneration = 0;
   let inspectionCompletion: PromiseWithResolvers<string | null> | null = null;
   const mutationTokens = new Map<string, number>();
-  // Warning acknowledgement belongs to the connection that admitted the install.
   const installPolicyScopes = new Map<string, GatewayConnectionScope>();
 
   function getActiveInstall(rowKey: string): PluginInstallProgress | undefined {
@@ -119,9 +118,6 @@ export function createPluginsConsent(host: {
     if (direct && direct.finishedAt === undefined) {
       return direct;
     }
-    // Inventory can publish the installed identity before the install RPC settles.
-    // Reuse its catalog relation so presentation and mutation admission keep one owner.
-    // A persisted receipt already knows its runtime target even before inventory catches up.
     for (const entry of state.installProgress.values()) {
       if (
         entry.finishedAt === undefined &&
@@ -176,7 +172,6 @@ export function createPluginsConsent(host: {
     ) {
       return;
     }
-    // Confirmation, config queue, and request share the captured Gateway epoch and client.
     host.clearPageNotice();
     const mutationToken = ++nextMutationToken;
     mutationTokens.set(rowKey, mutationToken);
@@ -229,7 +224,6 @@ export function createPluginsConsent(host: {
   }
 
   function retireInspection(): void {
-    // Closing or replacing the modal releases presentation before its RPC settles.
     inspectionCompletion?.resolve(null);
     inspectionCompletion = null;
     state.inspectionRead = null;
@@ -346,7 +340,6 @@ export function createPluginsConsent(host: {
           text: pluginRuntimeFailureText(details, formatUiError(error)),
         };
         if (runtime?.committed === true) {
-          // A published generation survives this failure even when its event was missed.
           await reconcileCommittedFailure([rowKey], message, scope.client, isCurrent);
         } else {
           host.setMessage(rowKey, message);
@@ -400,7 +393,6 @@ export function createPluginsConsent(host: {
       });
       return;
     }
-    // The Gateway owns artifact acceptance and validation within this install request.
     await runMutation(
       installIdentity,
       async (client) => {
@@ -426,7 +418,6 @@ export function createPluginsConsent(host: {
         preserveMessageWhilePending: request.acknowledgeInstallPolicyWarning === true,
       },
       async (error, scope, isCurrent) => {
-        // The updater interlock refused the write before any install request was sent.
         if (error instanceof ConfigMutationRefusedError && error.reason === "suspended") {
           host.setMessage(installIdentity, {
             kind: "error",
@@ -458,8 +449,6 @@ export function createPluginsConsent(host: {
               ),
             ),
           };
-          // Persistence is independent of runtime publication. Do not offer an install retry
-          // while the authoritative reads catch up or fail after this saved outcome.
           await reconcileCommittedFailure([installIdentity, key], message, scope.client, isCurrent);
           return;
         }
@@ -505,7 +494,6 @@ export function createPluginsConsent(host: {
           },
           refreshError,
         );
-        // A reload result has no inventory row: don't synthesize enablement or activation.
         const savedMessage: PluginRowMessage = {
           ...(message ?? { kind: "info", text: t("pluginsPage.installProgress.saved.title") }),
           savedInstall: pluginId,
@@ -553,7 +541,6 @@ export function createPluginsConsent(host: {
     if (!scope || !host.canMutate() || host.isBusy(key)) {
       return;
     }
-    // Detail's existing install action may retry an unsaved attempt, never reinstall a saved one.
     const receipt = state.installProgress.get(key);
     if (receipt) {
       if (receipt.retry?.kind === "install") {
@@ -604,8 +591,6 @@ export function createPluginsConsent(host: {
     reconcileInstallMessages(result: PluginListResult | null): Record<string, PluginRowMessage> {
       const messages = { ...host.getMessages() };
       const previous = host.getResult();
-      // Page-local messages may be gone after navigation; the application-scoped
-      // receipt must still retire when inventory confirms a later removal.
       if (result && previous) {
         for (const [key, progress] of state.installProgress) {
           const id = progress.savedPluginId;
@@ -625,15 +610,11 @@ export function createPluginsConsent(host: {
           continue;
         }
         const installed = result?.plugins.some((plugin) => plugin.id === id && plugin.installed);
-        // Inventory takes ownership of a saved install and its later removal. Retire only
-        // finished attempts; an active install still owns progress until its final response.
         if (
           installed ||
           (result && previous?.plugins.some((plugin) => plugin.id === id && plugin.installed))
         ) {
           const progress = state.installProgress.get(key);
-          // Presence confirms persistence, not a successful activation. Keep this recovery
-          // across inventory publication, but never across the plugin's known removal.
           if (
             installed &&
             (progress?.retry?.kind === "reload" || progress?.operation === "reload")

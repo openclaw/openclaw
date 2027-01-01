@@ -9,7 +9,6 @@ import { getSlackInstallationTeamId } from "./installation-identity-state.js";
 const SLACK_CONVERSATION_LIST_DEFAULT_LIMIT = 200;
 const SLACK_CONVERSATION_LIST_MAX_LIMIT = 1000;
 
-/** readAs makes the owner's token choice explicit; omitted keeps the account default. */
 export function resolveSlackReadAsToken(
   account: ResolvedSlackAccount,
   params: Record<string, unknown>,
@@ -30,10 +29,6 @@ export function resolveSlackReadAsToken(
   return token;
 }
 
-/**
- * Workspace whose policy applies to conversations read with the selected token: the
- * requested one, the monitor's when it authenticated this same credential, else auth.test.
- */
 export async function resolveSlackTokenPolicyTeamId(params: {
   account: ResolvedSlackAccount;
   selectedToken?: string;
@@ -41,7 +36,6 @@ export async function resolveSlackTokenPolicyTeamId(params: {
   lookup: () => Promise<SlackTokenWorkspace>;
 }): Promise<string | undefined> {
   const { account, requestedTeamId } = params;
-  // The monitor authenticates the user token for user identity and the bot token otherwise.
   const monitorToken = account.identity === "user" ? account.userToken : account.botToken;
   const installTeamId =
     params.selectedToken && params.selectedToken === monitorToken?.trim()
@@ -63,7 +57,6 @@ export async function resolveSlackTokenPolicyTeamId(params: {
   return requestedTeamId ?? workspace.teamId;
 }
 
-/** Policy workspace for a read target the caller left unqualified. */
 export async function resolveSlackReadPolicyTeamId(params: {
   account: ResolvedSlackAccount;
   targetTeamId?: string;

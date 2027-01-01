@@ -56,7 +56,6 @@ export async function spawnCommand() {
   child.exitCode = 0;
   completedHelpers++;
   if (failure) throw new Error('fixture helper failure');
-  return { exitCode: 0 };
 }
 `,
     "driver.mjs": `

@@ -29,7 +29,6 @@ registerSessionOrganizationEnglish();
 
 export type TranscriptSearchProps = TranscriptSearchState & {
   transcriptSearchAvailable: boolean;
-  /** Beside the phone toolbar's search field the trigger needs its own icon. */
   phoneLayout?: boolean;
   onTranscriptSearchChange: (query: string) => void;
   onTranscriptSearch: () => void;
@@ -50,7 +49,6 @@ export function TranscriptSearchForm(props: TranscriptSearchProps) {
   const query = createMemo(() => props.transcriptSearchQuery);
   const queryLength = createMemo(() => query().trim().length);
   const tooLong = () => queryLength() > TRANSCRIPT_SEARCH_QUERY_MAX_LENGTH;
-  // The retained controls observe pending work without holding the results boundary.
   const search = createDeferred(() => props.transcriptSearch, { loadingValue: null });
   const loading = () => isPending(search);
   return (
@@ -166,7 +164,7 @@ export function TranscriptSearchResults(props: TranscriptSearchViewProps) {
           </div>
         )}
       >
-        {/* Query and scope changes unmount this slot; repeating the same search does not. */}
+        {}
         <Loading
           fallback={
             <div class="sessions-transcript-search__status" aria-live="polite" aria-busy="true">
@@ -268,29 +266,74 @@ function TranscriptSearchContent(props: TranscriptSearchViewProps) {
                 const timestampTitle = createMemo(() =>
                   hit.timestamp > 0 ? formatMs(hit.timestamp) : timestamp(),
                 );
+                const forks = createMemo(() =>
+                  (hit.otherForks ?? []).map((fork) => ({
+                    label: naming().titles.get(fork.sessionKey) ?? fork.sessionKey,
+                    target: messageSearchDestination(
+                      { ...hit, ...fork },
+                      {
+                        basePath: props.basePath,
+                        fallbackAgentId: props.agentId,
+                        mainKey: props.mainKey,
+                      },
+                    ),
+                  })),
+                );
                 return (
-                  <a
-                    class="sessions-transcript-search__result"
-                    href={target().href}
-                    onClick={(event: MouseEvent) =>
-                      handleNavigationClick(event, () =>
-                        props.onNavigateToMessage(target().options),
-                      )
-                    }
-                  >
-                    <span class="sessions-transcript-search__result-header">
-                      <strong>{label()}</strong>
-                      <span class="muted" title={timestampTitle()}>
-                        {t(`sessionsView.${hit.role}`)} · {timestamp()}
-                      </span>
-                    </span>
-                    <span class="sessions-transcript-search__snippet">{hit.snippet}</span>
-                    <Show
-                      when={label() !== hit.sessionKey && naming().duplicateTitles.has(label())}
+                  <div>
+                    <a
+                      class="sessions-transcript-search__result"
+                      href={target().href}
+                      onClick={(event: MouseEvent) =>
+                        handleNavigationClick(event, () =>
+                          props.onNavigateToMessage(target().options),
+                        )
+                      }
                     >
-                      <span class="sessions-transcript-search__key">{hit.sessionKey}</span>
+                      <span class="sessions-transcript-search__result-header">
+                        <strong>{label()}</strong>
+                        <span class="muted" title={timestampTitle()}>
+                          {t(`sessionsView.${hit.role}`)} · {timestamp()}
+                        </span>
+                      </span>
+                      <span class="sessions-transcript-search__snippet">{hit.snippet}</span>
+                      <Show
+                        when={label() !== hit.sessionKey && naming().duplicateTitles.has(label())}
+                      >
+                        <span class="sessions-transcript-search__key">{hit.sessionKey}</span>
+                      </Show>
+                    </a>
+                    <Show when={forks().length > 0}>
+                      <details>
+                        <summary class="muted">
+                          {t("sessionsView.transcriptSearchOtherForks", {
+                            count: String(forks().length),
+                          })}
+                        </summary>
+                        <div role="list">
+                          <For each={forks()}>
+                            {(fork) => (
+                              <div role="listitem">
+                                <a
+                                  class="sessions-transcript-search__result"
+                                  href={fork.target.href}
+                                  onClick={(event: MouseEvent) =>
+                                    handleNavigationClick(event, () =>
+                                      props.onNavigateToMessage(fork.target.options),
+                                    )
+                                  }
+                                >
+                                  <span class="sessions-transcript-search__snippet">
+                                    {fork.label}
+                                  </span>
+                                </a>
+                              </div>
+                            )}
+                          </For>
+                        </div>
+                      </details>
                     </Show>
-                  </a>
+                  </div>
                 );
               }}
             </For>

@@ -8,12 +8,17 @@ export function readTranscriptViewport(element: HTMLElement) {
   };
 }
 
-/** Shared semantic boundary for treating the transcript as settled at its end. */
+export function transcriptEndDistance(viewport: TranscriptViewportMeasurement): number {
+  return viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+}
+
 export const CHAT_TRANSCRIPT_END_THRESHOLD_PX = 8;
 
 export type ChatSessionScrollPosition = {
   scrollTop: number;
   anchorToEnd: boolean;
+  rowKey?: string;
+  rowTop?: number;
 };
 
 export function captureChatSessionScrollPosition(
@@ -28,15 +33,7 @@ export function captureChatSessionScrollPosition(
 }
 
 export type TranscriptScrollObservation =
-  | { type: "composer-input" }
-  | { type: "composer-layout"; changed: boolean }
-  | { type: "before-resize" }
-  | {
-      type: "resize";
-      viewport: TranscriptViewportMeasurement;
-      scrollCorrection?: { before: number; after: number };
-      resumeFollow?: boolean;
-    }
+  | { type: "resize"; viewport: TranscriptViewportMeasurement }
   | { type: "input"; event: Event; touching: boolean }
   | {
       type: "offset";
@@ -50,6 +47,8 @@ const transcriptObservers = new WeakMap<
   HTMLElement,
   Set<(event: TranscriptScrollObservation) => void>
 >();
+
+export const ownTranscriptScrolls = new WeakMap<EventTarget, () => boolean>();
 
 export function subscribeTranscriptScroll(
   element: HTMLElement,
@@ -72,18 +71,5 @@ export function publishTranscriptScroll(
 ): void {
   for (const observer of transcriptObservers.get(element) ?? []) {
     observer(event);
-  }
-}
-
-/** The only writer of a transcript scrollTop. */
-export function writeTranscriptScroll(
-  element: HTMLElement,
-  top: number,
-  behavior?: ScrollBehavior,
-) {
-  if (behavior) {
-    element.scrollTo({ top, behavior });
-  } else {
-    element.scrollTop = top;
   }
 }

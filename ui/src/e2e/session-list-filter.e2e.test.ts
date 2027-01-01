@@ -91,8 +91,6 @@ suite.define(() => {
     await page.goto(`${suite.server?.baseUrl ?? ""}sessions`);
     const visibleRow = page.getByText(visibleLabel, { exact: true }).first();
     await visibleRow.waitFor({ timeout: 10_000 });
-    // An agent-scoped list can ignore another agent; this query must exercise
-    // the Gateway's configured-agent membership filter across all agents.
     const pageScope = page.locator(".agent-scope-control openclaw-agent-select");
     await pageScope.locator(".agent-select__trigger").click();
     await pageScope
@@ -120,7 +118,6 @@ suite.define(() => {
       archived: false,
     });
 
-    // Cross the full event window while keeping the response explicitly deferred.
     await page.clock.runFor(5_000);
     const refresh = await gateway.waitForRequest("sessions.list", {
       after: requestsBeforeEvent.length,

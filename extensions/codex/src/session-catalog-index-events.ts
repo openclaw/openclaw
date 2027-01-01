@@ -34,7 +34,6 @@ type PendingRefresh = {
   promise: Promise<void>;
 };
 
-/** Coalesces metadata refreshes while the index owns row publication. */
 export class CodexCatalogIndexEvents {
   private closed = false;
   private readonly pending = new Map<string, PendingRefresh>();
@@ -173,7 +172,6 @@ export class CodexCatalogIndexEvents {
               pending.sourceOrder = undefined;
             }
           } catch (error) {
-            // Metadata is best effort; preserve any newer queued activity.
             this.owner.report(error);
           }
         }

@@ -129,13 +129,13 @@ const WikiApplySchema = Type.Object(
 );
 
 type WikiToolMemoryContext = {
+  assertCompleteResult?: OpenClawPluginToolContext["assertCompleteResult"];
   agentId?: string;
   agentSessionKey?: string;
   sandboxed?: boolean;
   conversationRecall?: OpenClawPluginToolContext["conversationRecall"];
   signal?: AbortSignal;
   memoryContext?: MemoryCallerContext;
-  /** Present while the service runs; it owns import and compile after the search. */
   refreshSources?: () => void;
 };
 
@@ -192,7 +192,6 @@ export function createWikiSearchTool(
         return await racePromiseWithAbortSignal(
           async () => {
             if (!memoryContext.refreshSources) {
-              // One-shot callers have no service to own background work.
               await syncMemoryWikiImportedSources({
                 config,
                 appConfig,
@@ -200,7 +199,6 @@ export function createWikiSearchTool(
               });
             }
             signal.throwIfAborted();
-            // Refresh after the search: a cold read owner activates through the vault queue.
             const results = await searchMemoryWiki({
               config,
               appConfig,
@@ -326,7 +324,17 @@ export function createWikiGetTool(
       if (!result) {
         return textResult(`Wiki page not found: ${lookup}`, { found: false });
       }
-      return textResult(result.content, { found: true, ...result });
+      let content = result.content;
+      if (result.corpus === "wiki" && result.truncated && memoryContext.assertCompleteResult) {
+        const hinted = `${content}\n\n[More content available. Use fromLine=${result.fromLine + result.lineCount} to continue.]`;
+        try {
+          memoryContext.assertCompleteResult(hinted);
+          content = hinted;
+        } catch {
+          memoryContext.memoryContext?.assertCurrent();
+        }
+      }
+      return textResult(content, { found: true, ...result });
     },
   };
 }

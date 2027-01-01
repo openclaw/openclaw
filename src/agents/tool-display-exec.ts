@@ -86,7 +86,7 @@ function summarizeKnownExec(words: string[], hereInput?: ShellWords["hereInput"]
       stash: "stash git changes",
     };
 
-    const mappedSummary = sub ? map[sub] : undefined;
+    const mappedSummary = sub && Object.hasOwn(map, sub) ? map[sub] : undefined;
     if (mappedSummary) {
       return mappedSummary;
     }
@@ -272,7 +272,8 @@ function summarizeKnownExec(words: string[], hereInput?: ShellWords["hereInput"]
       lint: "run lint",
       run: positional[1] ? `run ${positional[1]}` : "run script",
     };
-    return map[sub] ?? `run ${bin} ${sub}`;
+    const mappedSummary = Object.hasOwn(map, sub) ? map[sub] : undefined;
+    return mappedSummary ?? `run ${bin} ${sub}`;
   }
 
   if (bin === "node" || bin === "python" || bin === "python3" || bin === "ruby" || bin === "php") {
@@ -335,7 +336,6 @@ function isUnsafeSearchSummaryPattern(pattern: string): boolean {
   );
 }
 
-// Match the two labels this formatter emits, without hiding normal prose such as
 const GENERATED_SEARCH_SUMMARY_FRAGMENT_RE = /^search\s+(?:["']|text(?:\s+in(?:\s|$)|$))/iu;
 
 function containsGeneratedSearchSummary(pattern: string): boolean {

@@ -43,7 +43,6 @@ type StructuredInputExecutionParams = {
   };
 };
 
-/** Executes one compiled form or URL with shared batching, secret, and fencing semantics. */
 export async function runStructuredInput(
   params: StructuredInputExecutionParams,
 ): Promise<StructuredInputExecutionResult> {
@@ -214,7 +213,5 @@ async function showStatus(params: StructuredInputExecutionParams, message: strin
       ...params.promptOptions,
       intro: params.promptOptions?.unsupportedIntro ?? "Input request could not be shown:",
     });
-  } catch {
-    // The protocol response still reports the closed unsupported/declined outcome.
-  }
+  } catch {}
 }

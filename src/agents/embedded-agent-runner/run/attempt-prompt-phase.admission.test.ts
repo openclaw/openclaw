@@ -5,12 +5,12 @@ import { upsertSessionEntryCore } from "../../../config/sessions/session-accesso
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { runOpenClawAgentWorkerWrite } from "../../../state/openclaw-agent-write-admission.js";
 import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { runEmbeddedAttemptPromptPhase } from "./attempt-prompt-phase.js";
 import type { PromptSubmissionCall } from "./attempt-prompt-phase.test-support.js";
 
-// Register the shared module mocks before importing any runtime dependency.
 const { createFixture, mocks } = await vi.hoisted(
   async () => await import("./attempt-prompt-phase.test-support.js"),
 );
@@ -38,17 +38,13 @@ it.each([false, true])(
     projection.frozen.add("tool-result");
     projection.sourceHashByKey.set("tool-result", "source");
     projection.replacements.set("tool-result", {
-      content: [{ type: "text", text: "bounded result" }],
+      texts: ["bounded result"],
     });
     input.prepared.sessionRuntime.toolResultPromptProjectionState = projection;
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     const requested = createDeferredCore();
-    const worker = runOpenClawAgentWorkerWrite({ agentId: scope.agentId }, async () => {
-      entered.resolve();
-      await release.promise;
-    });
-    await entered.promise;
+    const worker = runOpenClawAgentWorkerWrite({ agentId: scope.agentId }, gate.wait);
+    await gate.entered;
     let dispatched = false;
     mocks.submitPrompt.mockImplementation(async (submission: PromptSubmissionCall) => {
       requested.resolve();
@@ -65,7 +61,7 @@ it.each([false, true])(
       if (abort) {
         input.runAbortController.abort(reason);
       }
-      release.resolve();
+      gate.release();
       await Promise.all([worker, phase]);
       expect(dispatched).toBe(!abort);
       expect(markers()).toMatchObject(abort ? [] : [{ customType: "openclaw.cache-ttl" }]);
@@ -77,7 +73,7 @@ it.each([false, true])(
         expect(mocks.handlePromptError).not.toHaveBeenCalled();
       }
     } finally {
-      release.resolve();
+      gate.release();
       await Promise.allSettled([worker, phase]);
     }
   },

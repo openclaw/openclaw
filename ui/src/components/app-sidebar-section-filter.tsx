@@ -15,10 +15,6 @@ export type SidebarSectionFilterPicker = {
   onChange: (value: string) => void;
 };
 
-/**
- * A section sidebar's filter popover, built like the Users filter: one submenu picker per
- * choice, and Reset while anything differs from the defaults.
- */
 export function renderSidebarSectionFilterMenu(
   menus: SidebarMenus,
   menu: "automationsFilter" | "peopleFilter",

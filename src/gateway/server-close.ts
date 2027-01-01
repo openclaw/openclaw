@@ -19,7 +19,8 @@ import type { GatewayPluginMetadataOwner } from "../plugins/plugin-metadata-life
 import { hasRetainedPluginRuntimeCloseError } from "../plugins/runtime-close-error.js";
 import type { createPluginRegistryOwner } from "../plugins/runtime.js";
 import { getCanonicalGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
-import type { PluginServicesHandle } from "../plugins/services.js";
+import type { PluginServiceStop, PluginServicesHandle } from "../plugins/services.js";
+import { runWithGatewayShutdownCleanupAdmission } from "../process/gateway-work-admission.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "../process/supervisor/cancellation-policy.js";
 import { shutdownProcessSupervisor } from "../process/supervisor/index.js";
 import { finalizeActiveDebugProxyCaptures } from "../proxy-capture/runtime-cleanup.js";
@@ -337,6 +338,29 @@ async function closeGatewayResources(
     cleanupWork,
     preparation.exitAfterClose,
   );
+  let stopExporters: PluginServiceStop | undefined;
+  const stopPluginServices = async (stop: PluginServiceStop) => {
+    const result = await runWithGatewayShutdownCleanupAdmission(stop);
+    if (result?.errors.length) {
+      recordShutdownWarning(warnings, "plugin-services");
+    }
+  };
+  const closeAgentAndExporters = () => {
+    const finish = stopExporters;
+    stopExporters = undefined;
+    return shutdownStep("agent-unsub", async () => {
+      try {
+        await params.agentUnsub?.();
+      } finally {
+        if (finish) {
+          await stopPluginServices(finish).catch((error: unknown) => {
+            recordShutdownWarning(warnings, "plugin-services");
+            resourceCleanupErrors.push(error);
+          });
+        }
+      }
+    });
+  };
   const disposeRuntime = async (
     label:
       | "plugin-services"
@@ -382,16 +406,21 @@ async function closeGatewayResources(
     if (params.bonjourStop) {
       await shutdownStep("bonjour", () => params.bonjourStop!());
     }
-    if (params.pluginServices) {
-      const cleanup = cleanupWork.track(() =>
-        Promise.resolve().then(async () => {
-          const result = await params.pluginServices!.stop();
-          if (result?.errors.length) {
-            recordShutdownWarning(warnings, "plugin-services");
-          }
-        }),
+    const services = params.pluginServices;
+    if (services) {
+      await disposeRuntime("plugin-services", () =>
+        stopPluginServices(() =>
+          services.stop(
+            params.agentUnsub
+              ? {
+                  deferDiagnosticsExporters: (finish) => {
+                    stopExporters = finish;
+                  },
+                }
+              : undefined,
+          ),
+        ),
       );
-      await disposeRuntime("plugin-services", () => cleanup);
     }
     await measureGatewayCloseStep("restart.close.channels", async () => {
       const channelIds = params.channelIds ?? listChannelPlugins().map((plugin) => plugin.id);
@@ -429,7 +458,7 @@ async function closeGatewayResources(
     );
     await shutdownStep("cron-maintenance", () => params.stopCronMaintenance?.());
     if (params.agentUnsub) {
-      await shutdownStep("agent-unsub", () => params.agentUnsub!());
+      await closeAgentAndExporters();
     }
     heartbeatNotifications.onEvent = () => {};
     if (params.transcriptUnsub) {
@@ -524,6 +553,9 @@ async function closeGatewayResources(
     await disposeRuntime("embedding-providers", params.drainRetainedOpenAiEmbeddingProviders);
   } catch (error) {
     closeFailure = { error };
+    if (stopExporters) {
+      await closeAgentAndExporters();
+    }
   }
   try {
     await measureGatewayCloseStep("restart.close.cleanup-work", () =>

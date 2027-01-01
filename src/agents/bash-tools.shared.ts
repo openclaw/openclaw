@@ -3,6 +3,7 @@ import { parseEnvValue as stripQuotes } from "../secrets/shared.js";
 import { sliceUtf16Safe } from "../utils.js";
 import type { SandboxBackendHandle } from "./sandbox/backend-handle.types.js";
 import type { ReadOnlyWorkspaceSkillMount } from "./sandbox/fs-bridge.types.js";
+import { getSandboxStart } from "./sandbox/starting-context.js";
 import type { SandboxContext } from "./sandbox/types.js";
 
 const CHUNK_LIMIT = 8 * 1024;
@@ -15,15 +16,17 @@ export type BashSandboxConfig = {
   validateWorkdir?: SandboxBackendHandle["validateWorkdir"];
   discardPreparedWorkdir?: SandboxBackendHandle["discardPreparedWorkdir"];
   workdirRoots?: readonly string[];
-  /** Approved read-only skill mounts that may be selected as an exec workdir. */
   readOnlyWorkspaceSkillMounts?: readonly ReadOnlyWorkspaceSkillMount[];
   env?: Record<string, string>;
+  ready?: ReturnType<typeof getSandboxStart>;
   prepareProcessCleanup?: SandboxBackendHandle["prepareProcessCleanup"];
   buildExecSpec?: SandboxBackendHandle["buildExecSpec"];
   finalizeExec?: SandboxBackendHandle["finalizeExec"];
+  settleWorkspace?: () => Promise<void>;
+  placement?: true;
+  placementNodeId?: string;
 };
 
-/** Exec placement inside a provisioned session sandbox. */
 export function createBashSandboxConfig(
   sandbox: SandboxContext,
   readOnlyWorkspaceSkillMounts?: readonly ReadOnlyWorkspaceSkillMount[],
@@ -39,9 +42,13 @@ export function createBashSandboxConfig(
     workdirRoots: backend?.workdirRoots,
     readOnlyWorkspaceSkillMounts,
     env: backend?.env ?? sandbox.docker.env,
+    ready: backend && getSandboxStart(backend),
     prepareProcessCleanup: backend?.prepareProcessCleanup?.bind(backend),
     buildExecSpec: backend?.buildExecSpec.bind(backend),
     finalizeExec: backend?.finalizeExec?.bind(backend),
+    settleWorkspace: sandbox.workspaceSync?.settle,
+    ...(sandbox.placement ? { placement: true as const } : {}),
+    ...(sandbox.placementNodeId ? { placementNodeId: sandbox.placementNodeId } : {}),
   };
 }
 
@@ -58,7 +65,6 @@ export function buildSandboxEnv(params: {
   );
 }
 
-/** Coerces process/env-like records to string-only environment variables. */
 export function coerceEnv(env?: NodeJS.ProcessEnv | Record<string, string>) {
   const record: Record<string, string> = {};
   if (!env) {
@@ -72,9 +78,6 @@ export function coerceEnv(env?: NodeJS.ProcessEnv | Record<string, string>) {
   return record;
 }
 
-/**
- * Clamp a number within min/max bounds, using defaultValue if undefined or NaN.
- */
 export function clampWithDefault(
   value: number | undefined,
   defaultValue: number,
@@ -87,13 +90,20 @@ export function clampWithDefault(
   return Math.min(Math.max(value, min), max);
 }
 
-/** Reads a strict integer from the preferred env var or one legacy alias. */
 export function readEnvInt(key: string, legacyKey?: string) {
   const raw = process.env[key] || (legacyKey ? process.env[legacyKey] : undefined);
   return parseStrictInteger(raw);
 }
 
-/** Splits output into bounded chunks without splitting UTF-16 surrogate pairs. */
+export function resolvePendingMaxOutputChars() {
+  return clampWithDefault(
+    readEnvInt("OPENCLAW_BASH_PENDING_MAX_OUTPUT_CHARS"),
+    30_000,
+    1_000,
+    200_000,
+  );
+}
+
 export function chunkString(input: string) {
   const chunks: string[] = [];
   let i = 0;
@@ -141,8 +151,12 @@ export function sliceLogLines(
   return { slice: lines.slice(start, end).join("\n"), totalLines, totalChars };
 }
 
-/** Derives a compact human label from a shell command. */
-export function deriveSessionName(command: string): string | undefined {
+type ProcessNameSource = { title?: string; mcpTask?: true };
+
+export function deriveSessionName(command: string, source?: ProcessNameSource): string | undefined {
+  if (!source?.mcpTask && source?.title) {
+    return source.title;
+  }
   const tokens = tokenizeCommand(command);
   const verb = tokens[0];
   if (!verb) {
@@ -159,10 +173,10 @@ export function deriveSessionName(command: string): string | undefined {
   return `${stripQuotes(verb)} ${cleaned}`;
 }
 
-export function formatProcessListLabel(command: string): string {
+export function formatProcessListLabel(command: string, source?: ProcessNameSource): string {
   const oneLine = command.replace(/\s+/g, " ").trim();
-  const name = deriveSessionName(oneLine);
-  return name ? truncateMiddle(name, 80) : truncateMiddle(oneLine, 120);
+  const label = deriveSessionName(oneLine, source);
+  return label ? truncateMiddle(label, 80) : truncateMiddle(oneLine, 120);
 }
 
 function tokenizeCommand(command: string): string[] {

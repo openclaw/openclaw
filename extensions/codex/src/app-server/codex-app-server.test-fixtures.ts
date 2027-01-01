@@ -55,8 +55,6 @@ export function createCodexRequestRecorder() {
 export function createCronAuthorityCapabilityFixture(
   runId: string,
 ): NonNullable<EmbeddedRunAttemptParams["cronCreatorAuthorityCapability"]> {
-  // Mirror the gateway-minted capability instead of casting a partial fixture;
-  // transcript tools consume callerOrigin and future contract drift must type-fail.
   const abortController = new AbortController();
   return {
     active: true,
@@ -93,16 +91,17 @@ export function buildConnectorPluginApprovalElicitation(overrides: Record<string
   };
 }
 
-export function mockClientRuntimeMethods() {
+export function mockClientRuntimeMethods(disconnect = new AbortController()) {
   const getServerVersion = () => CODEX_APP_SERVER_VERSION;
   const waitForCloseWork: CodexAppServerClient["waitForCloseWork"] = async () => {};
-  const closeAndWait: CodexAppServerClient["closeAndWait"] = async () => ({
-    exited: true,
-    cleanup: "closed",
-  });
+  const closeAndWait: CodexAppServerClient["closeAndWait"] = async () => {
+    disconnect.abort();
+    return { exited: true, cleanup: "closed" };
+  };
   const protectPrivateTransportSecret =
     vi.fn<CodexAppServerClient["protectPrivateTransportSecret"]>();
   return {
+    disconnectSignal: disconnect.signal,
     closeAndWait,
     waitForCloseWork,
     protectPrivateTransportSecret,
@@ -170,6 +169,7 @@ export function createFakeCodexAppServerClient(
     options?: NonNullable<Parameters<CodexAppServerClient["request"]>[2]>,
   ) => unknown = async () => undefined,
 ) {
+  const disconnect = new AbortController();
   const notificationHandlers = new Set<NotificationHandler>();
   const requestHandlers = new Set<ServerRequestHandler>();
   const closeHandlers = new Set<(client: CodexAppServerClient) => void>();
@@ -181,7 +181,7 @@ export function createFakeCodexAppServerClient(
   let modelCatalogRevision = 0;
   const request = vi.fn(requestImpl);
   const client = {
-    ...mockClientRuntimeMethods(),
+    ...mockClientRuntimeMethods(disconnect),
     request,
     addNotificationHandler(handler: NotificationHandler) {
       notificationHandlers.add(handler);
@@ -239,6 +239,7 @@ export function createFakeCodexAppServerClient(
     },
     close(this: void, error?: Error) {
       closeError = error;
+      disconnect.abort();
       for (const handler of closeHandlers) {
         handler(client);
       }

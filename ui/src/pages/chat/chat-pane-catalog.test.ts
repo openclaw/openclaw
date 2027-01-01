@@ -18,6 +18,7 @@ import {
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { buildCatalogSessionKey, type CatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
+import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import {
   createGatewayBrowserClientFixture,
@@ -27,6 +28,7 @@ import { catalogList } from "./chat-pane-catalog.test-support.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
 import { consumePaneSessionHandoff } from "./chat-pane-shared.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
+import { beginChatSending } from "./chat-send-state.ts";
 import * as chatThreadBuild from "./chat-thread-build.ts";
 import { renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import {
@@ -135,6 +137,25 @@ describe("chat pane catalog", () => {
     pane.history.catalogSession.canContinue = true;
     pane.render();
     expect(pane.chatProps?.disabledReason).toBeNull();
+  });
+
+  it("shows provider-neutral English for an external source handoff", () => {
+    const { pane, state } = createRefreshChatPane(createGatewayBrowserClientFixture());
+    Object.defineProperty(pane, "isConnected", { configurable: true, value: false });
+    const key = { catalogId: "fictional-notebook", hostId: "fixture-gateway", threadId: "fixture" };
+    pane.sessionKey = state.sessionKey = buildCatalogSessionKey(key, "main");
+    pane.history.catalogSession = {
+      ...catalogSession,
+      threadId: key.threadId,
+      canContinue: false,
+      canArchive: false,
+      continuationUnavailableReasonCode: "source-handoff-required",
+      continuationUnavailableReason: "This fictional source has its own explanation.",
+    };
+
+    pane.render();
+
+    expect(pane.chatProps?.disabledReason).toBe("Read-only until the source hands off this chat.");
   });
 
   it("preserves provider explanations without a known localization code", () => {
@@ -422,7 +443,6 @@ describe("chat pane catalog", () => {
     pane.presented = true;
     await expect(pane.loadCatalogSession(key, true)).resolves.toBe(true);
     expect(pane.history.catalogCursor).toBe("cursor-2");
-    // A fresh presentation read must not invalidate the in-flight adopted-send owner.
     await pane.loadCatalogSession(key, false);
     continued.resolve({ sessionKey: "agent:main:continued" });
     await continuing;
@@ -605,19 +625,42 @@ describe("chat pane catalog", () => {
     },
   );
 
+  it("does not keep another conversation busy while a catalog continuation is pending", async () => {
+    const { pane, state, continued, pending } = await startContinuation();
+    onTestFinished(async () => {
+      continued.resolve({ sessionKey: "agent:main:stale-continuation" });
+      await pending;
+    });
+    expect(state.chatSending).toBe(true);
+    pane.sessionKey = "agent:main:different-conversation";
+    pane.synchronizeInputs({ sessionKey: true });
+    expect(state.sessionKey).toBe("agent:main:different-conversation");
+    expect(state.chatSending).toBe(false);
+    continued.resolve({ sessionKey: "agent:main:stale-continuation" });
+    await pending;
+    expect(state.chatSending).toBe(false);
+  });
+
   it("does not clear a newer scoped send when a stale catalog continuation resolves", async () => {
     const { pane, state, continued, pending } = await startContinuation();
     state.sessionKey = "agent:main:different-conversation";
     pane.sessionKey = state.sessionKey;
     pane.catalogLoadGeneration += 1;
-    state.chatSendingScopeKey = "newer-conversation-send";
-    state.chatSending = true;
+    const sendingSessionKey = state.sessionKey;
+    const finishSending = beginChatSending(
+      state,
+      () => visibleSessionMatches(state, sendingSessionKey, undefined),
+      { sessionKey: sendingSessionKey },
+    );
+    const sendingScope = state.chatSendingScopeKey;
     continued.resolve({ sessionKey: "agent:main:stale-continuation" });
     await pending;
 
     expect(state.handleSendChat).not.toHaveBeenCalled();
-    expect(state.chatSendingScopeKey).toBe("newer-conversation-send");
+    expect(state.chatSendingScopeKey).toBe(sendingScope);
     expect(state.chatSending).toBe(true);
+    finishSending();
+    expect(state.chatSending).toBe(false);
   });
 
   it("allows only the latest overlapping catalog continuation to adopt and send", async () => {

@@ -1,11 +1,13 @@
 import { request as httpRequest, type ServerResponse } from "node:http";
-import { describe, expect, it, vi } from "vitest";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { PROTOCOL_VERSION, type ConnectParams } from "../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   issueDeviceBootstrapToken,
   issueDevicePairSetupBootstrapToken,
@@ -24,6 +26,11 @@ import { listNodePairing, requestNodePairing } from "../infra/device-pairing-nod
 import { loadDevicePairSetupCompletionRecord } from "../infra/device-pairing-store.js";
 import { revokeDeviceToken, verifyDeviceToken } from "../infra/device-pairing-tokens.js";
 import { getPairedDevice, requestDevicePairing } from "../infra/device-pairing.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import {
   FULL_ACCESS_PAIRING_SETUP_BOOTSTRAP_PROFILE,
   NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
@@ -223,13 +230,9 @@ describe("watch node HTTP transport", () => {
         observedAtMs: 1_250,
       }),
     ).toEqual({ ...hostStats, updatedAtMs: 1_250 });
-    const pairingLockReady = createDeferred();
-    const pairingLockPending = createDeferred();
-    const pairingLock = withDevicePairingLock(async () => {
-      pairingLockReady.resolve();
-      await pairingLockPending.promise;
-    });
-    await pairingLockReady.promise;
+    const pairingLockReadyGate = createEnteredGate();
+    const pairingLock = withDevicePairingLock(pairingLockReadyGate.wait);
+    await pairingLockReadyGate.entered;
     let closing: Promise<void> | undefined;
     try {
       const disconnectResponse = await fetch(`${baseUrl}/disconnect`, {
@@ -239,7 +242,6 @@ describe("watch node HTTP transport", () => {
       expect(disconnectResponse.status).toBe(200);
       await expect(readJson(disconnectResponse)).resolves.toEqual({ ok: true });
       expect(nodeRegistry.get(identity.deviceId)).toBeUndefined();
-      // Presence/subscription retirement must not wait for the unrelated history write.
       expect(disconnectedNodes).toEqual([
         { nodeId: identity.deviceId, reason: "watch disconnected" },
       ]);
@@ -255,7 +257,7 @@ describe("watch node HTTP transport", () => {
       await Promise.resolve();
       expect(closed).toBe(false);
     } finally {
-      pairingLockPending.resolve();
+      pairingLockReadyGate.release();
       await pairingLock;
       await closing;
     }
@@ -269,76 +271,63 @@ describe("watch node HTTP transport", () => {
     expect(disconnectedNodes).toHaveLength(1);
   });
 
-  it.each([{ destroyTarget: "socket", delivery: "raw" }] as const)(
-    "rejects $delivery delivery when the active watch poll $destroyTarget is destroyed",
-    async ({ destroyTarget, delivery }) => {
-      const pollReady = createDeferred<ServerResponse>();
-      const { identity, issued, nodeRegistry, disconnectedNodes, runtime, baseUrl } =
-        await createWatchNodeFixture("openclaw-watch-node-destroyed-poll-", {
-          onPollReady: pollReady.resolve,
-        });
-      const connectResponse = await connectWatchNode({
-        baseUrl,
-        identity,
-        bootstrapToken: issued.token,
+  it("rejects raw delivery when the active watch poll socket is destroyed", async () => {
+    const pollReady = createDeferred<ServerResponse>();
+    const { identity, issued, nodeRegistry, disconnectedNodes, runtime, baseUrl } =
+      await createWatchNodeFixture("openclaw-watch-node-destroyed-poll-", {
+        onPollReady: pollReady.resolve,
       });
-      expect(connectResponse.status).toBe(200);
-      const { sessionToken } = await readJson(connectResponse);
-      const authorization = `Bearer ${String(sessionToken)}`;
-      const pollFailure = new Promise<string>((resolve, reject) => {
-        const request = httpRequest(
-          `${baseUrl}/poll`,
-          { method: "POST", headers: { authorization } },
-          (response) => {
-            response.resume();
-            reject(new Error(`unexpected poll response: ${response.statusCode}`));
-          },
-        );
-        request.once("error", (error: NodeJS.ErrnoException) => {
-          resolve(error.code ?? error.message);
-        });
-        request.end();
+    const connectResponse = await connectWatchNode({
+      baseUrl,
+      identity,
+      bootstrapToken: issued.token,
+    });
+    expect(connectResponse.status).toBe(200);
+    const { sessionToken } = await readJson(connectResponse);
+    const authorization = `Bearer ${String(sessionToken)}`;
+    const pollFailure = new Promise<string>((resolve, reject) => {
+      const request = httpRequest(
+        `${baseUrl}/poll`,
+        { method: "POST", headers: { authorization } },
+        (response) => {
+          response.resume();
+          reject(new Error(`unexpected poll response: ${response.statusCode}`));
+        },
+      );
+      request.once("error", (error: NodeJS.ErrnoException) => {
+        resolve(error.code ?? error.message);
       });
-      try {
-        const response = await pollReady.promise;
-        const socket = response.socket;
-        expect(socket).not.toBeNull();
-        if (destroyTarget === "socket") {
-          socket!.destroy();
-          expect(response.destroyed).toBe(false);
-        } else {
-          response.destroy();
-          expect(response.destroyed).toBe(true);
-        }
-        expect(socket!.destroyed).toBe(true);
-        expect(response.writableEnded).toBe(false);
+      request.end();
+    });
+    try {
+      const response = await pollReady.promise;
+      const socket = response.socket;
+      expect(socket).not.toBeNull();
+      socket!.destroy();
+      expect(response.destroyed).toBe(false);
+      expect(socket!.destroyed).toBe(true);
+      expect(response.writableEnded).toBe(false);
 
-        const payload = { id: "lost" };
-        const delivered =
-          delivery === "raw"
-            ? nodeRegistry.sendEventRaw(
-                identity.deviceId,
-                "node.invoke.request",
-                serializeEventPayload(payload),
-              )
-            : nodeRegistry.sendEvent(identity.deviceId, "node.invoke.request", payload);
-        expect(delivered).toBe(false);
-        expect(nodeRegistry.get(identity.deviceId)).toBeUndefined();
-        await vi.waitFor(() =>
-          expect(disconnectedNodes).toEqual([
-            { nodeId: identity.deviceId, reason: "event delivery failed" },
-          ]),
-        );
-        await expect(pollFailure).resolves.toBe("ECONNRESET");
-        expect(nodeRegistry.sendEvent(identity.deviceId, "node.invoke.request", payload)).toBe(
-          false,
-        );
-      } finally {
-        await runtime.close();
-      }
-      expect(disconnectedNodes).toHaveLength(1);
-    },
-  );
+      const payload = { id: "lost" };
+      const delivered = nodeRegistry.sendEventRaw(
+        identity.deviceId,
+        "node.invoke.request",
+        serializeEventPayload(payload),
+      );
+      expect(delivered).toBe(false);
+      expect(nodeRegistry.get(identity.deviceId)).toBeUndefined();
+      await vi.waitFor(() =>
+        expect(disconnectedNodes).toEqual([
+          { nodeId: identity.deviceId, reason: "event delivery failed" },
+        ]),
+      );
+      await expect(pollFailure).resolves.toBe("ECONNRESET");
+      expect(nodeRegistry.sendEvent(identity.deviceId, "node.invoke.request", payload)).toBe(false);
+    } finally {
+      await runtime.close();
+    }
+    expect(disconnectedNodes).toHaveLength(1);
+  });
 
   it("rejects an HTTP node session after an external reapproval changes its generation", async () => {
     const { baseDir, identity, issued, nodeRegistry, disconnectedNodes, runtime, baseUrl } =
@@ -390,8 +379,6 @@ describe("watch node HTTP transport", () => {
       ).toBe(true);
 
       const checkCurrentPairing = nodeRegistry.isConnectionCurrentPairingState.bind(nodeRegistry);
-      // A concurrent revoke can retire the connection after a real pairing
-      // verdict resolves but before the awaiting HTTP handler uses it.
       vi.spyOn(nodeRegistry, "isConnectionCurrentPairingState").mockImplementationOnce(
         async (connId) => {
           const wasCurrent = await checkCurrentPairing(connId);
@@ -425,6 +412,55 @@ describe("watch node HTTP transport", () => {
     }
   });
 
+  it("delivers a full 64 KiB Watch notification without WebSocket trace metadata", async () => {
+    const { identity, issued, baseUrl, nodeRegistry } =
+      await createWatchNodeFixture("openclaw-watch-trace-");
+    const connected = await readJson(
+      await connectWatchNode({ baseUrl, identity, bootstrapToken: issued.token }),
+    );
+    const headers = {
+      authorization: `Bearer ${String(connected.sessionToken)}`,
+      "content-type": "application/json",
+    };
+    const command = "system.notify";
+    const nodeId = identity.deviceId;
+    const empty = {
+      event: "node.invoke.request",
+      payload: {
+        id: crypto.randomUUID(),
+        nodeId,
+        command,
+        paramsJSON: JSON.stringify({ body: "" }),
+        timeoutMs: 0,
+      },
+    };
+    const body = "x".repeat(64 * 1024 - Buffer.byteLength(JSON.stringify(empty)));
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({ resolveTraceContext: (trace) => trace }),
+    );
+    const invoked = runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
+      nodeRegistry.invoke({ nodeId, command, params: { body }, timeoutMs: 0 }),
+    );
+    const poll = await fetch(`${baseUrl}/poll`, { method: "POST", headers });
+    expect(poll.status).toBe(200);
+    const { event } = await readJson(poll);
+    expect(Buffer.byteLength(JSON.stringify(event))).toBe(64 * 1024);
+    expect(event).toMatchObject({
+      event: empty.event,
+      payload: { command, paramsJSON: JSON.stringify({ body }) },
+    });
+    if (!isRecord(event) || !isRecord(event.payload)) {
+      throw new Error("Missing Watch invocation payload");
+    }
+    const result = await fetch(`${baseUrl}/result`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ id: event.payload.id, ok: true }),
+    });
+    expect(result.status).toBe(200);
+    await expect(invoked).resolves.toMatchObject({ ok: true });
+  });
+
   it("rejects an invoke result when pairing changes during body upload", async () => {
     const { baseDir, identity, issued, nodeRegistry, disconnectedNodes, runtime, baseUrl } =
       await createWatchNodeFixture("openclaw-watch-node-result-generation-");
@@ -434,7 +470,6 @@ describe("watch node HTTP transport", () => {
       bootstrapToken: issued.token,
     });
     const connected = await readJson(connectResponse);
-    // Prepare the pending pairing request before dispatching the invocation.
     const paired = await getPairedDevice(identity.deviceId, baseDir);
     const repair = await requestDevicePairing(
       {
@@ -449,8 +484,6 @@ describe("watch node HTTP transport", () => {
     const invoke = nodeRegistry.invoke({
       nodeId: identity.deviceId,
       command: "device.info",
-      // Pairing revocation must settle this call; an unrelated wall-clock
-      // deadline can win while the real database and HTTP operations finish.
       timeoutMs: 0,
     });
     const pollResponse = await fetch(`${baseUrl}/poll`, {
@@ -861,11 +894,17 @@ describe("watch node HTTP transport", () => {
       baseUrl,
       identity,
       deviceToken: String(connected.deviceToken),
+      client: { version: "1.0.1" },
       commands: ["device.info", "system.notify"],
     });
     expect(reconnectResponse.status).toBe(200);
     const reconnected = await readJson(reconnectResponse);
     expect(reconnected.deviceToken).toBe(connected.deviceToken);
+    await vi.waitFor(async () =>
+      expect(
+        (await listNodePairing(baseDir)).paired.find((entry) => entry.nodeId === identity.deviceId),
+      ).toMatchObject({ version: "1.0.1" }),
+    );
     expect(connectedNodes).toEqual([identity.deviceId, identity.deviceId]);
     expect(disconnectedNodes).toEqual([]);
     expect(nodeRegistry.get(identity.deviceId)?.commands).toEqual([]);
@@ -890,7 +929,6 @@ describe("watch node HTTP transport", () => {
     });
     expect(stalePollResponse.status).toBe(401);
 
-    // Keep real pairing-worker latency out of this delivery assertion.
     const invokeNow = performance.now();
     using _ = vi.spyOn(performance, "now").mockReturnValue(invokeNow);
     const invoke = nodeRegistry.invoke({

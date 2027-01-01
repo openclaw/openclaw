@@ -41,6 +41,7 @@ import { shouldFlagCompactionTimeout } from "./compaction-timeout.js";
 import type { EmbeddedAttemptDeferredLifecycleOwner } from "./deferred-lifecycle-owner.js";
 import { resolveFinalAssistantVisibleText } from "./helpers.js";
 import {
+  canYieldSilentTurn,
   isEmbeddedRunTerminalInterrupted,
   resolveEmbeddedRunAttemptTerminalOutcome,
 } from "./terminal-outcome.js";
@@ -70,7 +71,6 @@ export function finalizeEmbeddedAttempt(
     return result;
   }
   const terminalState = projectAgentRunAttemptTerminal(result.terminal);
-  // Yield ends before message_end, so its lastAssistant—not an earlier cycle—owns visible text.
   const assistant = terminalState.cleanupYieldAborted
     ? result.lastAssistant
     : (result.currentAttemptCompletedAssistant ?? result.currentAttemptAssistant);
@@ -83,7 +83,6 @@ export function finalizeEmbeddedAttempt(
       ? "end_turn"
       : completionOutcome.stopReason;
   let assistantTexts = result.assistantTexts;
-  // Error and abort text can describe interrupted generation, not a completed reply.
   if (!hasAnyNonEmptyString(assistantTexts) && stopReason !== "error" && stopReason !== "aborted") {
     const fallbackText = resolveFinalAssistantVisibleText(assistant)?.trim();
     if (fallbackText) {
@@ -92,7 +91,6 @@ export function finalizeEmbeddedAttempt(
   }
   const interrupted = isEmbeddedRunTerminalInterrupted(completionOutcome);
   const failed = completionOutcome.status === "error";
-  // Tool-use turns need explicit delivery; length stops also accept visible partial output.
   const hasDeliverableOrProgress =
     !interrupted &&
     !failed &&
@@ -217,14 +215,10 @@ export async function completeEmbeddedAttemptAfterTurn(
   const { lastCallUsage, promptCache, compactionOccurredThisAttempt } = settled;
   const { beforeAgentFinalizeRevisionReason } = prompt;
 
-  // Context-engine hooks may call runtime LLM capabilities. Only the transcript
-  // rewrite callback reacquires the synchronous session write boundary.
   if (activeContextEngine && !beforeAgentFinalizeRevisionReason) {
     const lifecycleState = projectAgentRunAttemptTerminal(executionState.terminal);
     let terminalEntryId: string | null | undefined;
     if (attempt.onContextEngineTurnCandidate) {
-      // Cache-TTL bookkeeping advances the leaf without adding a message anchor.
-      // Other entry kinds retain their terminal semantics.
       terminalEntryId = null;
       let entryId = sessionManager.getLeafId();
       while (entryId) {
@@ -313,7 +307,6 @@ export async function completeEmbeddedAttemptAfterTurn(
   if (!beforeAgentFinalizeRevisionReason && shouldPersistBootstrapCompletion()) {
     await withOwnedTranscriptWrite(() =>
       withSessionManagerAppend(sessionManager, async () => {
-        // Cancellation can arrive while an eligible completion waits for its writer.
         if (!shouldPersistBootstrapCompletion()) {
           return;
         }
@@ -341,30 +334,22 @@ export async function completeEmbeddedAttemptAfterTurn(
   });
   anthropicPayloadLogger?.recordUsage(messagesSnapshot, promptError);
 
-  // A detached run (such as skill experience review) writes no transcript or session record.
-  // Firing agent_end would expose maintenance as a normal turn and schedule successor work.
   if (
     attempt.operation !== "settled-tool-finalization" &&
     attempt.sessionPersistence !== "detached" &&
     !beforeAgentFinalizeRevisionReason &&
     !prompt.deferCompletionHooks &&
-    // A refresh continues this logical turn; agent_end fires once, after its final attempt.
     !(
       executionState.terminal.kind === "ok" &&
       captureAgentPluginRuntimeRefresh().continuesAfterAttempt()
     )
   ) {
     const lifecycleForAgentEnd = projectAgentRunAttemptTerminal(executionState.terminal);
-    // Abort outranks failure in terminal-outcome precedence: teardown races can
-    // stamp an AbortError into promptError, and surfacing it as `error` would
-    // make agent_end consumers treat a user abort as an errored completion.
     const agentEndError =
       promptError && !lifecycleForAgentEnd.aborted ? formatErrorMessage(promptError) : undefined;
     const sourceTarget = sessionManager.getSessionTarget();
     let terminalEntry: SessionMessageEntry | undefined;
     let entry = sessionManager.getLeafEntry();
-    // Suppressed writes can leave the previous turn as the tail. Partial current
-    // turns remain useful, but review must never cross the pre-prompt boundary.
     while (entry && entry.id !== transcriptLeafId) {
       if (!terminalEntry && entry.type === "message") {
         terminalEntry = entry;
@@ -408,13 +393,13 @@ export async function completeEmbeddedAttemptAfterTurn(
         ),
         modelProviderId: attempt.provider,
         modelId: attempt.modelId,
+        agentHarnessId: "openclaw",
         modelContextWindowTokens: attempt.contextTokenBudget ?? attempt.model.contextWindow,
         foregroundPromptContext: buildEmbeddedForegroundPromptContext(
           { ...attempt, agentId: sessionAgentId },
           agentDir,
         ),
         authProfileId: attempt.authProfileId,
-        // Prompt hooks can narrow the bundle; report the surface the model could call.
         toolNames: promptToolPolicy.current.uncompactedEffectiveTools
           .filter(isAgentToolExecutionAvailable)
           .map((tool) => tool.name),
@@ -473,7 +458,6 @@ function recordAttemptAbort(
   }
 }
 
-/** Owns the external AbortSignal listener and its handoff to the live session. */
 export function createEmbeddedAttemptExternalAbortController(input: {
   abortSignal?: AbortSignal;
   cleanupAfterEarlyAbort: () => Promise<void>;
@@ -493,8 +477,6 @@ export function createEmbeddedAttemptExternalAbortController(input: {
     if (!signal || abortHandled) {
       return;
     }
-    // Preparation checkpoints and the listener share classification and side effects.
-    // Mark before handoff because aborting live work can synchronously re-enter.
     abortHandled = true;
     input.state.terminal = mergeAgentRunAttemptTerminal(input.state.terminal, {
       kind: "aborted",
@@ -556,7 +538,6 @@ export function createEmbeddedAttemptExternalAbortController(input: {
     },
     dispose: () => {
       removeListener?.();
-      // Retained abort reasons can keep this controller after its attempt ends.
       abortActiveSession = undefined;
       abortRun = undefined;
       isCompactionPendingOrRetrying = undefined;
@@ -589,7 +570,6 @@ export function createEmbeddedAttemptExternalAbortController(input: {
   };
 }
 
-/** Interrupts an owned idle request without cancelling the enclosing reply or lane. */
 export function createEmbeddedAttemptIdleInterruption(input: {
   runAbortController: AbortController;
   activeSession: Pick<AgentSession, "isCompacting">;
@@ -610,13 +590,18 @@ export function createEmbeddedAttemptIdleInterruption(input: {
   };
 }
 
-/** Builds the live-session abort handler shared by timeouts and explicit cancellation. */
 export function createEmbeddedAttemptRunAbort(input: {
   abortActiveSession: ActiveSessionAbort;
   activeSession: Pick<AgentSession, "abortCompaction" | "isCompacting">;
   attempt: Pick<
     EmbeddedRunAttemptParams,
-    "onAttemptTimeout" | "runId" | "sessionFile" | "sessionId" | "sessionKey"
+    | "jobId"
+    | "onAttemptTimeout"
+    | "oneShotCliRun"
+    | "runId"
+    | "sessionFile"
+    | "sessionId"
+    | "sessionKey"
   >;
   getQueueHandle: () => EmbeddedAgentQueueHandle | undefined;
   isProbeSession: boolean;
@@ -626,8 +611,6 @@ export function createEmbeddedAttemptRunAbort(input: {
 }): RunAbort {
   let abortAccepted = false;
   return (isTimeout = false, reason?: unknown) => {
-    // Reply-operation cancellation can synchronously re-enter through its abort signal.
-    // The attempt owner accepts the first reason so session and lock cleanup run once.
     if (abortAccepted) {
       return;
     }
@@ -658,7 +641,7 @@ export function createEmbeddedAttemptRunAbort(input: {
     }
     void input.abortActiveSession(input.runAbortController.signal.reason);
     const queueHandle = input.getQueueHandle();
-    if (isTimeout && queueHandle) {
+    if (isTimeout && queueHandle && !canYieldSilentTurn(input.state.terminal, input.attempt)) {
       markActiveEmbeddedRunAbandoned({
         sessionId: input.attempt.sessionId,
         handle: queueHandle,

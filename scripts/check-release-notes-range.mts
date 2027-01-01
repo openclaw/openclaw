@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
 import { isCodeFile } from "./check-file-utils.ts";
 import { getChangedPathFacts } from "./lib/changed-path-facts.mjs";
@@ -22,19 +22,62 @@ export function checkCandidateNotesCoverage(input: ReleaseNotesRange) {
   checkNotesCoverage(input, loadReleaseNotesForTag({ rootDir, ref: targetSha, tag }));
 }
 
-export function checkFinalReleaseNotes(input: ReleaseNotesRange & { toolingRoot?: string }) {
+export function checkFinalReleaseNotes(
+  input: ReleaseNotesRange & { toolingRoot?: string; deepenFromOrigin?: boolean },
+) {
   const release = parseReleaseVersion(input.tag.slice(1));
   if (!release) {
     throw new Error("Invalid release tag: " + input.tag);
   }
   if (classifyReleaseTrain(release) === "stable") {
-    checkNotesCoverage(input, loadPublicationReleaseNotes(input));
+    checkNotesCoverage(input, loadPublicationReleaseNotes(input), input.deepenFromOrigin);
   }
+}
+
+function provePublicationAncestry(rootDir: string, recordedTarget: string, targetSha: string) {
+  if (!/^[0-9a-f]{40}$/u.test(targetSha)) {
+    throw new Error("Expected the exact release commit SHA for publication history fetch.");
+  }
+  const provesAncestry = () =>
+    spawnSync(
+      "git",
+      ["merge-base", "--is-ancestor", recordedTarget + "^{commit}", targetSha + "^{commit}"],
+      { cwd: rootDir, env: { ...process.env, GIT_NO_LAZY_FETCH: "1" }, stdio: "ignore" },
+    ).status === 0;
+  // Fetch only the pinned release's history, not the SHA named by its notes.
+  for (const deepen of [50, 100, 200, 400]) {
+    if (provesAncestry()) {
+      return true;
+    }
+    const shallow = execFileSync("git", ["rev-parse", "--is-shallow-repository"], {
+      cwd: rootDir,
+      encoding: "utf8",
+    }).trim();
+    if (shallow !== "true") {
+      return false;
+    }
+    execFileSync(
+      "git",
+      [
+        "fetch",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "--no-write-fetch-head",
+        "--filter=blob:none",
+        "--deepen=" + deepen,
+        "origin",
+        targetSha,
+      ],
+      { cwd: rootDir, stdio: "inherit" },
+    );
+  }
+  return provesAncestry();
 }
 
 function checkNotesCoverage(
   { rootDir, repository, tag, targetSha }: ReleaseNotesRange,
   notes: ReturnType<typeof loadReleaseNotesForTag>,
+  deepenFromOrigin = false,
 ) {
   const release = parseReleaseVersion(tag.slice(1));
   if (!release) {
@@ -45,7 +88,9 @@ function checkNotesCoverage(
   if (
     !recordedTarget ||
     !/^[0-9a-f]{40}$/u.test(recordedTarget) ||
-    !gitIsAncestor(recordedTarget, targetSha, rootDir)
+    !(deepenFromOrigin
+      ? provePublicationAncestry(rootDir, recordedTarget, targetSha)
+      : gitIsAncestor(recordedTarget, targetSha, rootDir))
   ) {
     throw new Error("The release notes need an audited record on the final release's history.");
   }
@@ -147,7 +192,6 @@ function checkNotesCoverage(
   const other: string[] = [];
   const range = recordedTarget + ".." + targetSha;
   let before = recordedTarget;
-  // Attribute the actual delta introduced on the release line, including merge resolutions.
   for (const line of git(
     "log",
     "--first-parent",
@@ -236,13 +280,23 @@ function checkNotesCoverage(
 }
 
 if (import.meta.main) {
-  const [tag, targetSha, repository, toolingRoot] = process.argv.slice(2);
-  if (!tag || !targetSha || !repository) {
+  const [tag, targetSha, repository, toolingRoot, historyMode, ...extra] = process.argv.slice(2);
+  if (
+    !tag ||
+    !targetSha ||
+    !repository ||
+    extra.length ||
+    (historyMode && historyMode !== "--deepen-from-origin")
+  ) {
     throw new Error("Expected tag, release SHA and repository.");
   }
   const candidate = { rootDir: process.cwd(), tag, targetSha, repository };
   if (toolingRoot) {
-    checkFinalReleaseNotes({ ...candidate, toolingRoot });
+    checkFinalReleaseNotes({
+      ...candidate,
+      toolingRoot,
+      deepenFromOrigin: historyMode === "--deepen-from-origin",
+    });
   } else {
     checkCandidateNotesCoverage(candidate);
   }

@@ -1,12 +1,6 @@
-import { escapeMarkdownText } from "../../../../src/shared/text/escape-markdown.ts";
+import { escapeChatMarkdownText } from "@openclaw/normalization-core/markdown-escape";
 import type { ChatSelectionAnnotation } from "./chat-types.ts";
 
-export function escapeChatSelectionText(text: string): string {
-  // Backslash-escaped opening brackets and parentheses start math in the transcript.
-  return escapeMarkdownText(text).replaceAll("\\[", "&#91;").replaceAll("\\(", "&#40;");
-}
-
-/** Quotes a transcript selection, followed by its comment, as message text. */
 export function formatChatSelectionQuote(annotation: ChatSelectionAnnotation): string {
   let paragraph = false;
   let literal = false;
@@ -28,7 +22,7 @@ export function formatChatSelectionQuote(annotation: ChatSelectionAnnotation): s
       }
       literal = false;
       paragraph = true;
-      return `> ${prepared?.[index] ?? escapeChatSelectionText(line)}`;
+      return `> ${prepared?.[index] ?? escapeChatMarkdownText(line)}`;
     })
     .join("\n");
   const comment = annotation.comment.trim();

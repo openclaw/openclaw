@@ -25,7 +25,6 @@ type AppendValue =
   | SessionActorPhaseResults["appendToolResult"];
 type CommittedAppend = Extract<SessionActorOutcome<AppendValue>, { kind: "committed" }>;
 
-/** One prepared append, with native commit evidence retained before caller publication. */
 export async function appendSessionManagerActor(input: {
   actor: SessionActor;
   toolUsageRecorder?: RunToolUsageRecorder;
@@ -82,8 +81,6 @@ export async function appendSessionManagerActor(input: {
         }
       },
     };
-    // The worker selects the current actor version under its writer FIFO;
-    // the prepared append carries its own transcript and live-authority predicates.
     const command = { commandId: randomUUID(), phaseId: "session-manager.append", append };
     outcome = input.toolResult
       ? await actor.appendToolResult(command, authority, observer)

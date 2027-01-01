@@ -1,12 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
-import type { CliBackendExecute } from "../../plugins/cli-backend.types.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import type { CliBackendExecuteV2 } from "../../plugins/cli-backend.types.js";
 import { PluginInstanceDrainTimeoutError } from "../../plugins/plugin-instance-error.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import {
   closePluginTestAdmissions,
   createExecution,
@@ -21,11 +18,10 @@ afterEach(() => {
 });
 
 it("delivers a turn that outlives its backend instance's retirement", async ({ signal }) => {
-  // A retained CLI turn and its cleanup outlive plugin retirement.
   const owner = new PluginInstance("anthropic");
   const finish = createDeferred();
-  const started = createDeferred();
-  const execute = owner.wrap<CliBackendExecute>(async function* () {
+  const started = createTestCheckpoint();
+  const execute = owner.wrap<CliBackendExecuteV2>(async function* () {
     yield { type: "system", subtype: "init", session_id: "sdk-session" };
     started.resolve();
     await finish.promise;
@@ -52,10 +48,7 @@ it("delivers a turn that outlives its backend instance's retirement", async ({ s
   let disposal: ReturnType<typeof owner.dispose> | undefined;
   let settlement: Promise<void> | undefined;
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(started.promise, run, "CLI turn settled before its stream started"),
-      signal,
-    );
+    await started.waitBefore(run, "CLI turn settled before its stream started", signal);
 
     vi.useFakeTimers({ shouldClearNativeTimers: true });
     disposal = owner.dispose();
@@ -70,20 +63,17 @@ it("delivers a turn that outlives its backend instance's retirement", async ({ s
     expect(owner.acceptingCalls).toBe(false);
     finish.resolve();
 
-    // Settle under fake timers so a regression fails on its own error instead of hanging.
     await vi.waitFor(() => expect(outcome).toBeDefined(), { timeout: 30_000, interval: 100 });
     expect(outcome, "CLI run did not settle after its plugin instance retired").toEqual({
       ok: true,
       text: "completed",
     });
-    // Prepared cleanup runs inside the same retained scope before releasing it.
     await consumer!.run(cleanup);
     expect(cleaned).toHaveBeenCalledOnce();
     consumer!.release();
     expect(() => consumer!.run(cleanup)).toThrow("consumer is closed");
     await settlement;
   } finally {
-    // A failed assertion must not strand the iterator or its retained owner.
     finish.resolve();
     consumer?.release();
     admission.close();

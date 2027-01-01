@@ -59,6 +59,26 @@ describe("ollama provider models", () => {
     },
   );
 
+  it("retains mixed completion and embedding models in chat discovery", async () => {
+    stubDiscovery([{ name: "mixed" }], { capabilities: ["embedding", "completion"] });
+    const { model } = await discoverModel();
+    expect(model.id).toBe("mixed");
+  });
+
+  it("keeps remote non-chat tasks out of chat when show omits capabilities", async () => {
+    const tasks = ["embedding", "decision", "image", "speech", "reranking"];
+    stubDiscovery([
+      ...tasks.map((task) => ({
+        name: task,
+        remote_model: "upstream",
+        capabilities: [task, "tools"],
+      })),
+      { name: "mixed", remote_model: "upstream", capabilities: [...tasks, "completion"] },
+    ]);
+    const provider = await buildOllamaProvider(localUrl);
+    expect(provider.models.map((model) => model.id)).toEqual(["mixed"]);
+  });
+
   it("keeps incomplete cloud metadata discoverable with remote host metadata", async () => {
     const listed = {
       name: "acme-chat-r1:671b",
@@ -158,7 +178,6 @@ describe("ollama provider models", () => {
   });
 
   it.each<[name: string, url: string, maxTokens: number, remote?: Partial<OllamaTagModel>]>([
-    // Local output defaults keep half of the 32k local num_ctx cap for the prompt.
     ["local-model", localUrl, 16_384],
     ["minimax-m3", localUrl, 16_384],
     ["kimi-k3", localUrl, 16_384],
@@ -209,7 +228,6 @@ describe("ollama provider models", () => {
           }),
         );
         response.writeHead(503, { "content-type": "text/plain" });
-        // Leave the body open so only real client cancellation can close its socket.
         response.write("ollama unavailable");
         return;
       }
@@ -297,7 +315,6 @@ describe("ollama provider models", () => {
   it.each(["tags", "show"] as const)(
     "bounds %s discovery JSON and cancels oversized streams",
     async (endpoint) => {
-      // Advertise 32 MiB, twice the shared JSON cap, and observe early cancellation.
       const oversized = oversizedJsonResponse({ chunkCount: 32, chunkSize: 1024 * 1024 });
       vi.stubGlobal(
         "fetch",

@@ -99,7 +99,6 @@ describe("prepareWorkerGitHubEnvironment", () => {
     vi.stubEnv("GIT_CONFIG_COUNT", "0");
     await fs.mkdir(cwd);
     await git(root, "init", "--quiet", "--bare", "origin.git");
-    // The binding rewrites origin to the verified GitHub URL; route it to the local bare repo.
     await git(root, "config", "--global", `url.${origin}.insteadOf`, remoteUrl);
     await git(cwd, "init", "--quiet", `--initial-branch=${binding.branch}`);
     initialHead = await commit(cwd, "Initial commit");
@@ -212,7 +211,6 @@ describe("prepareWorkerGitHubEnvironment", () => {
     vi.spyOn(exec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
       if (argv.includes("fetch")) {
         fetchAttempts += 1;
-        // The claim closes after the pre-check and before the process starts.
         controller.abort(new Error("worker fenced: credential-replaced"));
       }
       return await runCommand(argv, options);
@@ -338,7 +336,6 @@ describe("prepareWorkerGitHubEnvironment", () => {
       throw new Error("Expected options for Git fetch");
     }
     expect(options.timeoutMs).toBe(60_000);
-    // Project only fixture-owned keys so a failed assertion cannot dump the host environment.
     const expectedEnv = {
       ...prepared?.localIdentityEnv,
       GH_TOKEN: "",

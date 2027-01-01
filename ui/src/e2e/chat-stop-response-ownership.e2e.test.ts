@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { advancePastPointerSendGuard } from "./chat-run-lifecycle.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI Stop response ownership" });
@@ -11,6 +12,9 @@ const scenarios = ["current", "replacement", "button", "command"] as const;
 async function verifyStopResponse(page: Page, scenario: (typeof scenarios)[number]) {
   const saveWarning = scenario === "button" || scenario === "command";
   const sessionKey = "agent:main:main";
+  if (scenario !== "command") {
+    await page.clock.install();
+  }
   const gateway = await installMockGateway(page, { sessionKey });
   const emitReply = (runId: string, state: "delta" | "aborted", text: string) =>
     gateway.emitGatewayEvent("chat", {
@@ -41,6 +45,7 @@ async function verifyStopResponse(page: Page, scenario: (typeof scenarios)[numbe
     await composer.fill("/stop");
     await composer.press("Enter");
   } else {
+    await advancePastPointerSendGuard(page);
     await stop.click();
   }
   const abort = await gateway.waitForRequest("sessions.abort");
@@ -61,20 +66,26 @@ async function verifyStopResponse(page: Page, scenario: (typeof scenarios)[numbe
   const notice = saveWarning
     ? "Stopped, but a reply could not be saved to history. Copy any visible text before leaving this chat."
     : "The original Stop acknowledgement failed.";
+  const search = page.getByRole("textbox", { name: "Search loaded messages" });
+  if (scenario === "command") {
+    await composer.press("ControlOrMeta+f");
+    await search.fill(progress);
+  }
   if (saveWarning) {
     await gateway.resolveDeferred("sessions.abort", { status: "aborted", abortedRunId: runId });
-    // The stopped run's producer reports a failed partial save as a chat error event.
     await gateway.emitGatewayEvent("chat", {
       sessionKey,
       runId,
       state: "error",
-      errorMessage: notice,
+      errorMessage:
+        scenario === "button"
+          ? `${notice}\n\nWorker cleanup failed. password=synthetic-stop-secret`
+          : notice,
       stopReason: "aborted-partial-persistence-failed",
     });
   } else {
     await gateway.rejectDeferred("sessions.abort", { code: "UNAVAILABLE", message: notice });
   }
-  // A replacement must remain unchanged after the old response's promise handlers.
   await page.evaluate(
     () =>
       new Promise<void>((resolve) => {
@@ -86,6 +97,39 @@ async function verifyStopResponse(page: Page, scenario: (typeof scenarios)[numbe
   } else {
     await page.getByText(notice, { exact: true }).waitFor();
   }
+  if (saveWarning) {
+    const row = page.locator(".chat-run-failure-row");
+    const details = row.locator("details");
+    const copy = row.getByRole("button", { name: "Copy error", exact: true });
+    expect(
+      await row.getByRole("button", { name: "Copy message text", includeHidden: true }).count(),
+    ).toBe(0);
+    expect(await copy.count()).toBe(0);
+    if (scenario === "button") {
+      await details.locator("summary").click();
+      const safe = notice + "\n\nWorker cleanup failed. password=[redacted]";
+      expect(await details.locator("code").textContent()).toBe(safe);
+      await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+        origin: new URL(page.url()).origin,
+      });
+      await copy.click();
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(safe);
+      await details.locator("summary").click();
+      expect(await copy.count()).toBe(0);
+    } else {
+      expect(await details.count()).toBe(0);
+      expect(await page.locator(".chat-conversation-notices .chat-run-failure-row").count()).toBe(
+        1,
+      );
+      expect(await page.locator(".chat-thread .chat-run-failure-row").count()).toBe(0);
+      expect(await search.evaluate((input) => input === document.activeElement)).toBe(true);
+      await row.getByRole("button", { name: "Refresh", exact: true }).waitFor();
+      await search.press("Escape");
+      expect(
+        await row.getByRole("button", { name: "Copy error", includeHidden: true }).count(),
+      ).toBe(0);
+    }
+  }
   expect(await reply.isVisible()).toBe(true);
   expect(await composer.inputValue()).toBe("Keep this next-message draft.");
   await composer.fill("");
@@ -96,8 +140,13 @@ async function verifyStopResponse(page: Page, scenario: (typeof scenarios)[numbe
 
 suite.define(() => {
   it.each(scenarios)("keeps a delayed Stop response with its original run (%s)", (scenario) =>
-    suite.withPage({ viewport: { width: 1200, height: 800 } }, ({ page }) =>
-      verifyStopResponse(page, scenario),
+    suite.withPage(
+      {
+        viewport: { width: scenario === "button" ? 390 : 1200, height: 800 },
+        isMobile: scenario === "button",
+        hasTouch: scenario === "button",
+      },
+      ({ page }) => verifyStopResponse(page, scenario),
     ),
   );
 });

@@ -41,6 +41,7 @@ it("remeasures fades when content grows or shrinks without resizing the scrollpo
   });
   const view = createRoot((dispose) => {
     const scroll = createSidebarScroll({
+      effectiveSessionSortMode: () => "updated",
       isConnected: true,
       navigationView: "customize",
       contextualSidebar: undefined,
@@ -103,7 +104,6 @@ it("restores destination offsets and updates fades after content commits", async
   };
   sidebar.router = router;
   await navigate("systems", 0);
-  // Navigation must also capture an offset whose native scroll event has not arrived yet.
   scroller.scrollTop = 35;
   await navigate("cron", 140);
   await navigate("systems", 35);

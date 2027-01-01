@@ -1,4 +1,3 @@
-// Shared stdio transport and response builders for fake Codex App Server E2E processes.
 import fs from "node:fs";
 import readline from "node:readline";
 
@@ -113,7 +112,6 @@ export function runFakeCodexAppServer({ handlers, logMode = "requests", requestL
             durationMs: null,
           },
         });
-        // Read fixture state when completion runs, after the response has been sent.
         setImmediate(() => {
           const item = {
             type: "agentMessage",

@@ -18,7 +18,6 @@ const SURFACE_PATTERNS = [
   ["app", /^(?:apps\/|Swabble\/|appcast(?:-(?:arm64|x86_64))?\.xml$)/u],
   ["rootTest", /^test\//u],
   ["testFixture", /^test-fixtures\//u],
-  // Match reviewed skill owners so other hidden executables still fail safe.
   [
     "rootTooling",
     /^\.agents\/skills\/(?:openclaw-pr-maintainer\/scripts\/github-activity\.sh|openclaw-changelog-update\/scripts\/verify-release-notes\.mjs)$/u,
@@ -83,7 +82,57 @@ export function isTestSupportFileTarget(arg) {
   return /(?:^|[._-])(?:suite|test-(?:helpers|support))(?:[._-]|$)/u.test(basename);
 }
 
-// Artifact and Docker gates retain narrower target-ownership rules than the isTestOnly fact.
+const ANDROID_SCREENSHOT_HARNESS_PATHS = new Set([
+  "apps/android/scripts/capture-session-snooze.mjs",
+  "apps/android/scripts/diagnose-session-snooze.sh",
+  "apps/android/scripts/verify-snooze-emulator-exit.mjs",
+  "scripts/android-screenshots.sh",
+  "scripts/android-sips-linux.sh",
+  "scripts/lib/android-screenshot-diagnostics.sh",
+]);
+
+/** @param {string} file */
+export function isTimeoutTestHarness(file) {
+  const name = posix.basename(file);
+  return (
+    TEST_ONLY_PATH_RE.test(file) ||
+    /(?:^|\/)(?:__tests__|__fixtures__|fixtures|test-fixtures|test-helpers|test-support|test-utils|e2e|androidTest|testFixtures)\//u.test(
+      file,
+    ) ||
+    /(?:^|[._-])test-(?:helpers?|support|fixtures|mocks)(?:[._-]|$)|\.(?:e2e(?:-(?:[\w-]+-)?(?:harness|helpers|mocks))?|suite-helpers|fixtures?)\./u.test(
+      name,
+    ) ||
+    /(?:Tests?\/|(?:Tests?|_test)\.(?:swift|kt|rs|py|go)$|\/test_[^/]+\.py$)/u.test(file) ||
+    /^(?:apps\/android\/benchmark|apps\/shared\/OpenClawKit\/Benchmarks|extensions\/[^/]+\/bench(?:marks)?|scripts\/docker\/[^/]+-(?:smoke|e2e))\//u.test(
+      file,
+    ) ||
+    /^extensions\/[^/]+\/test-api\.ts$/u.test(file) ||
+    (/^(?:(?:apps|extensions)\/[^/]+\/|ui\/)?scripts\//u.test(file) &&
+      /^(?:test-|vitest[.-]|docker-e2e[.-])|(?:^|[-.])bench(?:mark)?[.-]|-(?:e2e|smoke|suite|fixtures?)\./u.test(
+        name,
+      )) ||
+    ANDROID_SCREENSHOT_HARNESS_PATHS.has(file) ||
+    file === "src/gateway/live-agent-probes.ts" ||
+    /^src\/gateway\/[^/]+\.live-(?:probe-)?helpers\.ts$/u.test(file) ||
+    /^scripts\/(?:lib\/)?(?:[^/]+-)?live-docker[.-]/u.test(file)
+  );
+}
+
+/** @param {string} file */
+export function isConfigurableTimeoutSource(file) {
+  return (
+    (/^(?:src|packages|extensions|ui\/src|scripts|skills|apps|crates)\/.+\.(?:[cm]?[jt]s|[jt]sx|swift|kt|rs|py|sh|ps1)$/u.test(
+      file,
+    ) ||
+      /^(?:openclaw|node-host-launcher|node-runtime-[a-z-]+|gateway-shutdown-budget|cli-parent-lifetime)\.mjs$/u.test(
+        file,
+      ) ||
+      file === "Dockerfile") &&
+    !isTimeoutTestHarness(file) &&
+    !/\.(?:generated|d)\./u.test(file)
+  );
+}
+
 /** @param {string} changedPath */
 export function isTestOnlyPath(changedPath) {
   return (

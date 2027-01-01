@@ -46,7 +46,6 @@ it(
           verifyCleanup,
           stopTimeoutMs: 10_000,
           env: {
-            // The deterministic provider is loopback, never the host's outbound proxy.
             NO_PROXY: "127.0.0.1,localhost,::1",
             no_proxy: "127.0.0.1,localhost,::1",
             VITEST: undefined,

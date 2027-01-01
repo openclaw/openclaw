@@ -37,7 +37,6 @@ export type ResolvedFeishuAccount = {
   encryptKey?: string;
   verificationToken?: string;
   domain: FeishuDomain;
-  /** Merged config (top-level defaults + account-specific overrides) */
   config: FeishuConfig;
 };
 
@@ -62,7 +61,6 @@ export type FeishuMessageContext = {
   content: string;
   commandSource?: ChannelCommandSource;
   contentType: string;
-  /** Mention forward targets (excluding the bot itself) */
   mentionTargets?: MentionTarget[];
 };
 
@@ -94,9 +92,7 @@ export type FeishuMessageInfo = {
   content: string;
   contentType: string;
   createTime?: number;
-  /** Root message ID for replies inside Feishu topics. */
   rootId?: string;
-  /** Feishu thread ID (omt_xxx) — present when the message belongs to a topic thread. */
   threadId?: string;
 };
 

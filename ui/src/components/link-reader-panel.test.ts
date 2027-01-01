@@ -6,10 +6,12 @@ import type {
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
 import { waitForSolid as waitForFast } from "../test-helpers/solid-settle.ts";
 import {
   deferredDetail,
   type DetailRequest,
+  type Panel,
   item,
   itemUrl,
   reader,
@@ -22,6 +24,13 @@ import {
   setupLinkReaderPanelTests,
 } from "./link-reader-panel.test-support.ts";
 import { LINK_READER_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
+
+const presentedPanel = { embedded: true, presented: true };
+
+function openItem(panel: Panel, number: number) {
+  open(panel, itemUrl(number));
+  return expectTitle(panel, "Item " + number);
+}
 
 function itemRequest() {
   return vi.fn(async (_method: string, params?: unknown) => requestedItem(params));
@@ -85,7 +94,6 @@ describe("Plugin link reader panel", () => {
     const loadedFiles = panel.querySelector(".lr-files");
     expect(scrollPorts.has(panel.querySelector(".lr-content")!)).toBe(true);
     expect(scrollPorts.has(panel.querySelector(".lr-diff")!)).toBe(true);
-    // The section keeps its place and heading; only its body was waiting.
     expect(loadedFiles).toBe(deferredFiles);
     filesButton.click();
     expect(document.activeElement).toBe(loadedFiles);
@@ -183,13 +191,7 @@ describe("Plugin link reader panel", () => {
     await waitForFast(() => expect(request).toHaveBeenCalledTimes(2));
     expect(panel.querySelector(".lr-document")).toBe(document);
     expect(panel.textContent).toContain("Showing previous details");
-    reject(
-      new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "Temporary failure",
-        retryable: true,
-      }),
-    );
+    reject(gatewayRequestError("UNAVAILABLE", "Temporary failure", { retryable: true }));
     await waitForFast(() =>
       expect(panel.querySelector(".lr-document-header .lr-notice")?.textContent).toContain(
         "Temporary failure",
@@ -197,7 +199,6 @@ describe("Plugin link reader panel", () => {
     );
     expect(panel.querySelector(".lr-document-header time")).toBeNull();
     expect(panel.querySelector(".lr-document")).toBe(document);
-    // A changed identity or denied repository must never keep admitted pixels.
     request.mockRejectedValueOnce(
       new GatewayRequestError({ code: "UNAVAILABLE", message: "Access denied", retryable: false }),
     );
@@ -283,16 +284,8 @@ describe("Plugin link reader panel", () => {
 
   it("receives embedded intents only from its owner and never writes standalone geometry", async () => {
     const request = itemRequest();
-    const first = await mount(request, {
-      embedded: true,
-      presented: true,
-      sessionKey: "session-a",
-    });
-    const second = await mount(request, {
-      embedded: true,
-      presented: true,
-      sessionKey: "session-b",
-    });
+    const first = await mount(request, { ...presentedPanel, sessionKey: "session-a" });
+    const second = await mount(request, { ...presentedPanel, sessionKey: "session-b" });
     const broadcast = new CustomEvent(LINK_READER_PANEL_TOGGLE_EVENT, {
       detail: { url: itemUrl(1), open: true },
       cancelable: true,
@@ -302,16 +295,14 @@ describe("Plugin link reader panel", () => {
     expect(broadcast.defaultPrevented).toBe(false);
     expect(request).not.toHaveBeenCalled();
 
-    open(first);
-    await expectTitle(first, "Item 1");
+    await openItem(first, 1);
     expect(second.querySelector("h1")).toBeNull();
     expect(first.querySelector(".bp--embedded")).not.toBeNull();
     expect(first.querySelector("resizable-divider")).toBeNull();
     expect(localStorage.getItem(storageKey)).toBeNull();
 
     const standalone = await mount(request);
-    open(standalone, itemUrl(2));
-    await expectTitle(standalone, "Item 2");
+    await openItem(standalone, 2);
     first.tabsInHeader = !first.tabsInHeader;
     await first.updateComplete;
     second.remove();
@@ -323,15 +314,9 @@ describe("Plugin link reader panel", () => {
   it("retains embedded tabs while hidden, and fences work from a previous session", async () => {
     const stale = deferredDetail();
     const request = itemRequest();
-    const panel = await mount(request, {
-      embedded: true,
-      presented: true,
-      sessionKey: "session-a",
-    });
-    open(panel, itemUrl(1));
-    await expectTitle(panel, "Item 1");
-    open(panel, itemUrl(2));
-    await expectTitle(panel, "Item 2");
+    const panel = await mount(request, { ...presentedPanel, sessionKey: "session-a" });
+    await openItem(panel, 1);
+    await openItem(panel, 2);
     const content = panel.querySelector(".lr-content");
     panel.presented = false;
     await panel.updateComplete;
@@ -363,20 +348,17 @@ describe("Plugin link reader panel", () => {
     const panel = await mount(
       vi.fn(async () => item()),
       {
-        embedded: true,
-        presented: true,
+        ...presentedPanel,
         tabsInHeader: true,
         sessionKey: "session-a",
         onClose,
       },
     );
-    open(panel);
-    await expectTitle(panel, "Item 1");
+    await openItem(panel, 1);
     expect(panel.querySelector(".lr-tab-header")).toBeNull();
     expect(panel.hostedTabs).toMatchObject([{ label: "Item 1", url: itemUrl(1) }]);
     expect(panel.hostedActions).toBeUndefined();
     const originalTabId = panel.activeHostedTabId;
-    // The region's header owns "+" here; the panel adds no second one.
     expect(panel.querySelector('button[aria-label="New reader tab"]')).toBeNull();
     open(panel, null);
     await panel.updateComplete;
@@ -461,17 +443,14 @@ describe("Plugin link reader panel", () => {
   it("opens another item in its own tab and refreshes the selected one in place", async () => {
     const request = itemRequest();
     const panel = await mount(request);
-    open(panel);
-    await expectTitle(panel, "Item 1");
-    open(panel, itemUrl(2));
-    await expectTitle(panel, "Item 2");
+    await openItem(panel, 1);
+    await openItem(panel, 2);
     expect(panel.hostedTabs.map((tab) => tab.url)).toEqual([itemUrl(1), itemUrl(2)]);
     expect(panel.querySelector(".lr-url")).toBeNull();
     button(panel, "Refresh item").click();
     await waitForFast(() => expect(request).toHaveBeenCalledTimes(3));
     await expectTitle(panel, "Item 2");
     expect(panel.hostedTabs).toHaveLength(2);
-    // The same item with another fragment stays in its tab.
     open(panel, itemUrl(1) + "#comment-1");
     await expectTitle(panel, "Item 1");
     expect(panel.hostedTabs.map((tab) => tab.url)).toEqual([itemUrl(1) + "#comment-1", itemUrl(2)]);
@@ -483,20 +462,17 @@ describe("Plugin link reader panel", () => {
       files: [{ path: "src/example.ts", additions: 1, deletions: 1, patch: "-old\n+new" }],
     }));
     const panel = await mount(request);
-    open(panel, itemUrl(1));
-    await expectTitle(panel, "Item 1");
+    await openItem(panel, 1);
     const firstContent = panel.querySelector(".lr-content");
     const firstFile = firstContent!.querySelector<HTMLDetailsElement>(".lr-file")!;
     firstFile.open = true;
-    open(panel, itemUrl(2));
-    await expectTitle(panel, "Item 2");
+    await openItem(panel, 2);
     expect(panel.querySelectorAll(".tabstrip-tab")).toHaveLength(2);
     expect(panel.querySelectorAll(".tabstrip-tab__icon svg")).toHaveLength(2);
     const hostedTabs = panel.hostedTabs;
     expect(hostedTabs.every((tab) => tab.icon instanceof SVGSVGElement)).toBe(true);
     expect(hostedTabs[0]!.icon).not.toBe(panel.hostedTabs[0]!.icon);
-    open(panel, itemUrl(1));
-    await expectTitle(panel, "Item 1");
+    await openItem(panel, 1);
     expect(panel.querySelectorAll(".tabstrip-tab")).toHaveLength(2);
     expect(panel.querySelector(".lr-content:not([hidden])")).toBe(firstContent);
     expect(firstContent!.querySelector(".lr-file")).toBe(firstFile);
@@ -519,8 +495,7 @@ describe("Plugin link reader panel", () => {
     const request = itemRequest();
     const panel = await mount(request);
     for (let number = 1; number <= 10; number++) {
-      open(panel, itemUrl(number));
-      await expectTitle(panel, "Item " + number);
+      await openItem(panel, number);
     }
     const calls = request.mock.calls.length;
     open(panel, itemUrl(11));
@@ -537,8 +512,7 @@ describe("Plugin link reader panel", () => {
   it("validates the new-tab address bar before requesting a document", async () => {
     const request = itemRequest();
     const panel = await mount(request);
-    open(panel);
-    await expectTitle(panel, "Item 1");
+    await openItem(panel, 1);
     button(panel, "New reader tab").click();
     panel.mobile = true;
     await panel.updateComplete;
@@ -567,14 +541,9 @@ describe("Plugin link reader panel", () => {
   it("keeps the original one click away in the document header", async () => {
     const panel = await mount(
       vi.fn(async (_method, params) => requestedItem(params)),
-      {
-        embedded: true,
-        presented: true,
-        mobile: true,
-      },
+      { ...presentedPanel, mobile: true },
     );
-    open(panel);
-    await expectTitle(panel, "Item 1");
+    await openItem(panel, 1);
     const original = panel.querySelector<HTMLAnchorElement>(
       ".lr-document-header .lr-actions a.lr-external",
     )!;
@@ -661,10 +630,10 @@ describe("Plugin link reader panel", () => {
       message: "Try again or open the original",
     },
     {
-      error: new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "GitHub API rate limit exceeded (HTTP 403). Wait 120 seconds and retry.",
-      }),
+      error: gatewayRequestError(
+        "UNAVAILABLE",
+        "GitHub API rate limit exceeded (HTTP 403). Wait 120 seconds and retry.",
+      ),
       message: "GitHub API rate limit exceeded (HTTP 403). Wait 120 seconds and retry.",
     },
   ])("keeps failure and disconnect states actionable: $message", async ({ error, message }) => {

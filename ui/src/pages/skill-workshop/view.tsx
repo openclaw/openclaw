@@ -52,25 +52,20 @@ export function SkillWorkshopView(props: { view: WorkshopView; reads: WorkshopRe
       },
     },
   );
-  // The list is the start page; a skill or draft opens as its own page, named in the URL so
-  // Back returns to the list and a reload keeps the page.
   let panel: HTMLElement | undefined;
   const page: WorkshopPage = {
-    // A row low in a long list opens its page from the top; the breadcrumb back is already there.
     open: () => {
       props.view().onOpenPage();
       panel?.scrollIntoView({ block: "start", behavior: resolveScrollBehavior("auto") });
     },
     close: () => props.view().onClosePage(),
   };
-  // Keep the search on detail navigation, scoped to the agent's own skill library.
   const [search, setSearch] = createSignal<{ agentId: string | null; query: string } | null>(null);
   const query = () => {
     const current = search();
     return current && current.agentId === props.view().agentId ? current.query : "";
   };
   const setQuery = (value: string) => setSearch({ agentId: props.view().agentId, query: value });
-  // A named page without a viewer is unavailable, not a request for the start page.
   const target = () => props.view().pageTarget;
   const pageRequested = () => Boolean(target().skill || target().draft);
   const detail = () =>
@@ -195,7 +190,6 @@ function ConfigReadError(props: { view: WorkshopView }) {
   );
 }
 
-/** The Gateway serves no Workshop methods: explain why, and turn the plugin on when allowed. */
 function PluginUnavailable(props: { view: WorkshopView }) {
   const state = () => props.view().plugin;
   const off = () => {
@@ -232,7 +226,7 @@ function PluginUnavailable(props: { view: WorkshopView }) {
             <Show when={off()}>
               {(current) => (
                 <Show when={props.view().access.canEnablePlugin && !props.view().pluginsDisabled}>
-                  {/* aria-disabled keeps focus on the button while the Gateway works. */}
+                  {}
                   <button
                     type="button"
                     class="btn primary"
