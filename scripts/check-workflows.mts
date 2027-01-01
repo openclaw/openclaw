@@ -88,23 +88,33 @@ function hookPattern(source: string) {
   const flags = /^\(\?([imsx]+)\)/u.exec(source);
   const mode = flags?.[1] ?? "";
   const pattern = source.slice(flags?.[0].length ?? 0);
-  if (!mode.includes("x")) {
-    return new RegExp(pattern, mode + "u");
-  }
+  const verbose = mode.includes("x");
   let compact = "";
   let inClass = false;
   for (let i = 0; i < pattern.length; i++) {
     const char = pattern[i]!;
     if (char === "\\" && i + 1 < pattern.length) {
       const next = pattern[++i]!;
-      compact += /[ \t\v\f\r\n#]/u.test(next) ? next : char + next;
-    } else if (!inClass && char === "#") {
+      // Pre-commit matches Unicode words and decimal digits. JavaScript's
+      // \w and \d omit non-ASCII names even in Unicode mode.
+      if (next === "w" || next === "W") {
+        if (inClass && next === "W") {
+          throw new Error("Use a negated word class instead of nested \\W");
+        }
+        const word = "\\p{L}\\p{N}_";
+        compact += inClass ? word : `[${next === "W" ? "^" : ""}${word}]`;
+      } else if (next === "d" || next === "D") {
+        compact += next === "d" ? "\\p{Nd}" : "\\P{Nd}";
+      } else {
+        compact += /[ \t\v\f\r\n#]/u.test(next) ? next : char + next;
+      }
+    } else if (verbose && !inClass && char === "#") {
       const end = pattern.indexOf("\n", i);
       if (end < 0) {
         break;
       }
       i = end;
-    } else if (inClass || !/[ \t\v\f\r\n]/u.test(char)) {
+    } else if (!verbose || inClass || !/[ \t\v\f\r\n]/u.test(char)) {
       if (char === "[" || char === "]") {
         inClass = char === "[";
       }

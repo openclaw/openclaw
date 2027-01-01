@@ -300,12 +300,15 @@ On Unix, new Go and Cargo builds use private
 permissions even with a shared umask. A mismatched cached build stops the run.
 Go can append `+dirty` when it builds inside that cache. The checker accepts
 this suffix only for a completed hook with the pinned Git revision and no
-changes to tracked files.
+changes to tracked files. This check leaves the restored Git index untouched.
 
 If a hook needs to be set up, the checker looks for prek 0.6.2 on PATH. On
 Windows this includes a global npm installation of `@j178/prek`. Both the
 plain Cargo version and the official release build with its Git revision
 are accepted. The checker validates the hook filters and arguments first.
+The repository filters support verbose patterns and Unicode word and decimal
+digit matching. Use `[^\w]` for a non-word character instead of nesting `\W`
+inside a character class.
 It applies `SKIP` to exact hook IDs before looking for any executable.
 For example, `SKIP=actionlint pnpm check:workflows` still runs zizmor and
 the repository checks with either a cold or a warm cache.

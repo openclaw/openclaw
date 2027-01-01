@@ -396,7 +396,9 @@ function hookGit(checkout: string, args: string[]) {
   const trust = process.getuid ? ["-c", `safe.directory=${checkout}`] : [];
   return spawnSync("git", [...trust, "-C", checkout, ...args], {
     encoding: "utf8",
-    env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+    // A restored hook can have new file timestamps. A read-only diff must not
+    // refresh its index just to verify the tracked source of a +dirty build.
+    env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" },
   });
 }
 

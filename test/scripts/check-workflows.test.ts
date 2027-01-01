@@ -7,6 +7,7 @@ import {
   renameSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -267,6 +268,7 @@ describe("check-workflows", () => {
       expect(afterSkip.match(/^node /gmu)).toHaveLength(3);
     }
     if (scenario.go === "pass" || scenario.actionlint === "hook-build") {
+      writeFileSync(path.join(workflowDir, "東京_１２.yml"), "");
       writeFileSync(
         configPath,
         config.replace(
@@ -277,6 +279,7 @@ describe("check-workflows", () => {
             "          (?ix)^\\.github/workflows/ (",
             "            [T#]wo\\ & [ ]words # literal whitespace",
             "            |other\\#file",
+            "            |\\w[\\w-]+\\d",
             "          )\\.yml$",
             "        args: ['-verbose']",
             "",
@@ -286,7 +289,7 @@ describe("check-workflows", () => {
       const filtered = run();
       expect(filtered.status, filtered.stderr).toBe(0);
       expect(readFileSync(marker + ".args", "utf8")).toBe(
-        "-verbose\n.github/workflows/two & words.yml\n",
+        "-verbose\n.github/workflows/two & words.yml\n.github/workflows/東京_１２.yml\n",
       );
     }
   });
@@ -516,9 +519,13 @@ describe("check-workflows", () => {
           pinnedActionlintBuild(dirty, revision, dir);
         expect(pinnedActionlintBuild(dirty, revision)).toBe(false);
         const checkTrackedSource = () => {
+          const index = path.join(checkout, ".git/index");
+          const original = readFileSync(index);
+          utimesSync(source, 1, 1);
           expect(cachedHookExecutable(repo, revision, tool, acceptBuild, home)).toBe(
             realpathSync(exe),
           );
+          expect(readFileSync(index)).toEqual(original);
           writeFileSync(source, "package modified\n");
           expect(cachedHookExecutable(repo, revision, tool, acceptBuild, home)).toBeUndefined();
           writeFileSync(source, "package main\n");
