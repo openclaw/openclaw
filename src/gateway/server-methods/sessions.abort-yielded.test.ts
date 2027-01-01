@@ -301,19 +301,35 @@ function registerDormantRestart(runId: string) {
   return { stop, unregister };
 }
 
-it("leaves saved follow-ups intact for a run-specific dormant Stop", async () => {
-  await seedDormantChild();
-  const { stop, unregister } = registerDormantRestart(childRunId);
-  const respond = vi.fn();
-  try {
-    await stopSession(childKey, respond, abortContext(), { runId: childRunId }, stopAdmin);
-    await fixture.settle();
-    expect(respond.mock.calls[0]?.[1]).toMatchObject({ ok: true, status: "aborted" });
-    expect(stop).toHaveBeenCalledExactlyOnceWith("preserve");
-  } finally {
-    unregister();
-  }
-});
+it.each([false, true])(
+  "preserves the queue on a run-specific dormant Stop (pause requested: %s)",
+  async (pause) => {
+    await seedDormantChild();
+    const { stop, unregister } = registerDormantRestart(childRunId);
+    const respond = vi.fn();
+    try {
+      await stopSession(
+        childKey,
+        respond,
+        abortContext(),
+        pause ? { runId: childRunId, pauseQueued: true } : { runId: childRunId },
+        stopAdmin,
+      );
+      await fixture.settle();
+      expect(respond.mock.calls[0]?.[1]).toMatchObject({ ok: true, status: "aborted" });
+      expect(stop).toHaveBeenCalledExactlyOnceWith("preserve");
+      if (pause) {
+        expect(respond.mock.calls[0]?.[1]).toMatchObject({ queuePaused: false });
+      }
+      const session = loadSessionEntry({ agentId: "main", sessionKey: childKey });
+      expect(session).toBeDefined();
+      expect(session?.queuePausedAt).toBeUndefined();
+      expect(Object.keys(session?.queuePausedFor ?? {})).toEqual([]);
+    } finally {
+      unregister();
+    }
+  },
+);
 
 it("refuses a run-specific dormant Stop while a different run is waiting for restart", async () => {
   await seedDormantChild();

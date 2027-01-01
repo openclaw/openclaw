@@ -517,7 +517,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
     };
     let pausePersistence: Promise<unknown> | undefined;
     const pauseQueued =
-      p.pauseQueued && loadedSession
+      p.pauseQueued && !requestedRunId && loadedSession
         ? (queued: readonly SessionControllerInput[], senders?: readonly string[]) => {
             const queuePausedAt = Date.now();
             const held = queued.filter((input) => !input.paused);
