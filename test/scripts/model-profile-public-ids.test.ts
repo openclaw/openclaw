@@ -1,11 +1,11 @@
 import { expect, it } from "vitest";
 import { generateModelProfileModules } from "../../scripts/generate-model-profile-base.mjs";
-import { builtInProfileRegistry } from "../../src/agents/model-profiles/built-in.js";
+import { resolvePreparedBuiltInProfile } from "../../src/agents/model-profiles/built-in-registry.js";
 import { BUILT_IN_MODEL_PROFILE_IDS } from "../../src/agents/model-profiles/public-ids.generated.js";
 
 it("publishes every registered built-in profile exactly once", () => {
   expect(BUILT_IN_MODEL_PROFILE_IDS.toSorted()).toEqual(
-    Object.keys(builtInProfileRegistry.data.profiles).toSorted(),
+    Object.keys(resolvePreparedBuiltInProfile.prepared.data.profiles).toSorted(),
   );
 });
 

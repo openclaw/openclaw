@@ -122,6 +122,7 @@ export type ExecExitDelivery = Readonly<{
 }>;
 
 export type SessionEventOptions = {
+  visibleGatewayOwners?: readonly ReadonlySet<object>[];
   agentId: string;
   sessionKey: string;
   source:
@@ -186,6 +187,7 @@ export type SessionEventOptions = {
   };
   recoverQueuedInput?: SessionPendingInputRow;
   recoveredInputProvenance?: InputProvenance;
+  isInputPaused?: () => boolean;
 };
 
 export type SessionEventSourcePolicy = Readonly<
@@ -242,6 +244,7 @@ export type ScheduledSessionAutomation = {
 };
 
 export type SessionEventExecution = {
+  isInputPaused?: () => boolean;
   handoffLane?: ReplyRunLane;
   execCompletion?: true;
   privateParentCompletion?: true;

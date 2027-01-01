@@ -12,6 +12,7 @@ import { readMessageClientSources } from "../chat/message-client-source.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
+import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
 import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input-legacy-output.js";
@@ -59,7 +60,7 @@ import { INTERNAL_MESSAGE_CHANNEL, isBrowserCopilotClient } from "../utils/messa
 import { UNDELIVERED_SEND_NOTICE_SOURCE } from "./chat-display-projection.sanitize.js";
 import { decodeQueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
-import { queuedChatInputAdmission } from "./queued-chat-input-admission.js";
+import { isInputPaused, queuedChatInputAdmission } from "./queued-chat-input-admission.js";
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
@@ -176,6 +177,23 @@ export async function noticeUndeliveredSend(
   if (!result.ok) {
     throw new Error(`Undelivered message notice could not be appended: ${result.error.code}`);
   }
+}
+
+function isQueuedInputPaused(
+  context: GatewayRequestContext,
+  target: Target,
+  row: SessionPendingInputRow,
+  profileId: string | undefined,
+): boolean {
+  const entry = runWithoutSessionActorStorage(
+    () =>
+      getSessionRowProjection(context)?.readCapabilityEntry({
+        agentId: target.agentId,
+        storePath: target.storePath,
+        key: target.sessionKey,
+      })?.entry,
+  );
+  return isInputPaused(entry, row.accepted_at, profileId);
 }
 
 export async function deliverUnreadSend(
@@ -370,6 +388,8 @@ async function recoverSessionSend(
           expectedTarget,
           recoverQueuedInput: row,
           recoveredInputProvenance: message.provenance,
+          isInputPaused: () =>
+            isQueuedInputPaused(context, target, row, authority?.authority.profileId),
           assertCurrent,
           abortSignal: signal,
         },
