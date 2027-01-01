@@ -476,22 +476,57 @@ it.for(["config.set", "config.apply"] as const)(
       methodResponses: { "config.get": seed },
     });
     gatewayPage.execute(script);
-    const { request } = gatewayPage.connect();
+    const { request, frames } = gatewayPage.connect();
     await flushMockTimers();
     const raw = JSON.stringify({ logging: { level: "debug" } });
     const saved = await request("save", method, { raw, baseHash: seed.hash });
     expect(saved).toMatchObject({ ok: true, hash: "mock-config-hash-1" });
-    getGateway(gatewayPage.window).setMethodResponse("config.get", seed);
+    const gateway = getGateway(gatewayPage.window);
+    gateway.setMethodResponse("config.get", seed);
     expect(await request("repeat", "config.get", {})).toMatchObject({
       raw,
       hash: saved.hash,
     });
+    const error = { code: "UNAVAILABLE", message: "Read failed" };
+    gateway.setMethodResponse("config.get", { __mockError: error });
+    await request("unavailable", "config.get", {});
+    expect(frames.find((frame) => frame.id === "unavailable")).toMatchObject({ ok: false, error });
+    gateway.setMethodResponse("config.get", seed);
+    expect(await request("recovered", "config.get", {})).toMatchObject({ raw, hash: saved.hash });
     gatewayPage.execute(script);
     const reloaded = gatewayPage.connect();
     await flushMockTimers();
     expect(
       await reloaded.request("save-again", method, { raw: seed.raw, baseHash: saved.hash }),
     ).toMatchObject({ ok: true, config: seed.config, hash: "mock-config-hash-2" });
+  },
+);
+
+it.for(["config.set", "config.apply"] as const)(
+  "returns scripted %s replies when the scenario starts with a read sequence",
+  async (method, { gatewayPage }) => {
+    const initial = { raw: "{}", hash: "initial", config: {} };
+    const first = { ok: true, hash: "scripted" };
+    const second = { ok: true, hash: "next" };
+    gatewayPage.execute(
+      createControlUiMockGatewayInitScript({
+        methodResponses: {
+          "config.get": { sequence: [initial] },
+          [method]: {
+            cases: [
+              { match: { baseHash: initial.hash }, response: first },
+              { match: { baseHash: first.hash }, response: second },
+            ],
+          },
+        },
+      }),
+    );
+    const { request } = gatewayPage.connect();
+    await flushMockTimers();
+    expect(await request("before", "config.get", {})).toEqual(initial);
+    expect(await request("one", method, { baseHash: initial.hash, raw: "{}" })).toEqual(first);
+    expect(await request("two", method, { baseHash: first.hash, raw: "{}" })).toEqual(second);
+    expect(await request("after", "config.get", {})).toEqual(initial);
   },
 );
 

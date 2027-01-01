@@ -800,13 +800,14 @@ function installControlUiMockGateway(
   };
   let configRevision = 0;
   let configFixture = scenario.methodResponses["config.get"];
+  const scriptedReadsOnLoad = isConfigScript(configFixture);
   let configState: MockConfigSnapshot | null = null;
   try {
     const raw = window.sessionStorage.getItem(configStateKey);
     const stored: unknown = raw ? JSON.parse(raw) : null;
     if (isRecord(stored) && typeof stored.revision === "number") {
       configRevision = stored.revision;
-      if (!isConfigScript(configFixture)) {
+      if (!scriptedReadsOnLoad) {
         configState = readMockSnapshot(stored.snapshot, true);
       }
     }
@@ -1440,7 +1441,8 @@ function installControlUiMockGateway(
           ? readMockSnapshot(configFixture, true)
           : null);
       if (snapshot) {
-        const scripted = fileFixture ? undefined : responseFixtures.select(method, params);
+        const scripted =
+          fileFixture && !scriptedReadsOnLoad ? undefined : responseFixtures.select(method, params);
         if (scripted?.found) {
           return scripted.value;
         }
@@ -1476,10 +1478,10 @@ function installControlUiMockGateway(
     }
     const configured = responseFixtures.select(method, params);
     if (method === "config.get") {
+      if (fixtureRejected(configured.value)) {
+        return configured.value;
+      }
       if (configured.found && isConfigScript(scenario.methodResponses[method])) {
-        if (fixtureRejected(configured.value)) {
-          return configured.value;
-        }
         selectConfigFixture(configured.value);
         return configState ?? configured.value;
       }
@@ -2433,7 +2435,7 @@ function installControlUiMockGateway(
       scenario.methodResponses[method] = payload;
       responseFixtures.resetSequence(method);
       methodResponseOverrides[method] = payload;
-      if (method === "config.get" && !isConfigScript(payload)) {
+      if (method === "config.get" && !isConfigScript(payload) && !fixtureRejected(payload)) {
         selectConfigFixture(payload);
       }
       try {
