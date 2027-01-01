@@ -50,7 +50,11 @@ export interface PluginInstanceHandle extends PluginInvocationInstance, PluginIn
     factory: (...args: never[]) => unknown,
     resultCallbacks?: "tool" | readonly PropertyKey[],
   ): void;
-  retainWork(reason?: PluginRetentionReason, canHandOver?: () => boolean): PluginWorkRelease;
+  retainWork(
+    reason?: PluginRetentionReason,
+    canHandOver?: () => boolean,
+    canYield?: () => boolean,
+  ): PluginWorkRelease;
   retentionSnapshot(options?: { limit?: number; includeOwners?: boolean }): PluginRetentionSnapshot;
   readonly retainedWorkCount: number;
   readonly ordinaryCallCount: number;
@@ -62,7 +66,7 @@ export interface PluginInstanceHandle extends PluginInvocationInstance, PluginIn
     options?: { includeConsumers?: boolean; includeCalls?: boolean },
   ): Promise<void>;
   waitForIdle(signal: AbortSignal): Promise<void>;
-  waitForCurrentWork(signal: AbortSignal): Promise<void>;
+  waitForCurrentWork(signal: AbortSignal, options?: { beforeReservation: boolean }): Promise<void>;
   reserveReplacement(operation?: PluginReplacementOperation): () => void;
   retainConsumer(
     invoke?: <T>(run: () => T) => T,
@@ -91,6 +95,7 @@ export type PluginInvocationBinding = {
 
 export type PluginInvocationContext = {
   readonly canHandOver?: () => boolean;
+  readonly canYieldPreparedWork?: (instance: PluginInstanceHandle) => boolean;
   readonly admitTurn?: (canHandOver: () => boolean) => (() => void) | undefined;
   readonly retainedInstances?: readonly PluginInstanceHandle[];
   readonly holdsPendingReplacement?: boolean;

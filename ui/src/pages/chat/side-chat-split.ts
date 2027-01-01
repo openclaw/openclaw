@@ -5,7 +5,7 @@ import {
   type SplitPanePage,
   type SplitPaneRestore,
 } from "./chat-pane-shared.ts";
-import { findPane, panesOf, setActivePane } from "./split-layout.ts";
+import { findPane, panesOf, setActivePane, setPaneSession } from "./split-layout.ts";
 
 export function openSplitPane(draft: string, restore?: SplitPaneRestore) {
   return (page: SplitPanePage): boolean => {
@@ -22,6 +22,41 @@ export function openSplitPane(draft: string, restore?: SplitPaneRestore) {
   };
 }
 
+export function reopenSplitPane(keys: readonly string[], focus: boolean, foreground: boolean) {
+  return (page: SplitPanePage): boolean => {
+    const layout = page.layout();
+    const panes = layout ? panesOf(layout) : [];
+    const shown = (page.narrow() ? keys.slice(0, 1) : keys)
+      .map((key) => panes.find((pane) => areUiSessionKeysEquivalent(key, pane.sessionKey)))
+      .find((pane) => pane !== undefined);
+    if (!foreground) {
+      if (!shown && !page.narrow()) {
+        page.persist(setActivePane(page.next, page.paneId));
+      }
+      return true;
+    }
+    if (layout && shown) {
+      page.persist(setActivePane(layout, shown.id));
+      page.navigate(shown.sessionKey);
+      if (focus) {
+        page.focus(shown.id, shown.sessionKey);
+      }
+      return true;
+    }
+    if (focus) {
+      preparePaneSessionHandoff(page.context(), page.next.activePaneId, page.sessionKey, {
+        draft: "",
+        attachments: [],
+        focus,
+        keepComposer: true,
+      });
+    }
+    page.persist(page.next);
+    page.navigate(page.sessionKey);
+    return true;
+  };
+}
+
 export function openPendingSplitPane(pending: (pane: PendingSplitPane) => void) {
   return (page: SplitPanePage): boolean => {
     const { next, paneId, sessionKey } = page;
@@ -31,12 +66,25 @@ export function openPendingSplitPane(pending: (pane: PendingSplitPane) => void) 
       const located = layout && findPane(layout, newPaneId)?.pane;
       return layout && located?.sessionKey === sessionKey ? layout : undefined;
     };
-    page.sources.set(newPaneId, {
-      paneId,
-      columnId: findPane(next, paneId)?.column.id ?? "",
-    });
+    if (newPaneId !== paneId) {
+      page.sources.set(newPaneId, {
+        paneId,
+        columnId: findPane(next, paneId)?.column.id ?? "",
+      });
+    } else {
+      page.sources.set(paneId, {
+        paneId,
+        columnId: findPane(next, paneId)?.column.id ?? "",
+        replacedSessionKey: page.sourceSessionKey,
+      });
+    }
     page.persist(setActivePane(next, paneId));
     pending({
+      id: newPaneId,
+      hasPane: (id) => {
+        const layout = page.layout();
+        return layout !== undefined && findPane(layout, id) !== undefined;
+      },
       visible: () => !page.narrow() || page.layout()?.activePaneId === newPaneId,
       selected: () => {
         const active = page.layout()?.activePaneId;
@@ -82,6 +130,14 @@ export function openPendingSplitPane(pending: (pane: PendingSplitPane) => void) 
           page.persist(routed ? setActivePane(layout, routed.id) : layout);
         } else {
           page.persist(layout);
+        }
+      },
+      select: (key) => {
+        const layout = ownsPane();
+        if (layout) {
+          page.forget(newPaneId, sessionKey);
+          page.persist(setActivePane(setPaneSession(layout, newPaneId, key), newPaneId));
+          page.navigate(key);
         }
       },
       close: () => {
