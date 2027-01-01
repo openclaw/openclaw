@@ -90,7 +90,6 @@ async function isBrowserFileGone(
   return (await send("Runtime.callFunctionOn", request)).result.value === true;
 }
 
-// A caller's timeout raises these defaults. A tab switch gets a third of it, so that all three tries fit.
 function readerLimits(callerTimeoutMs = 0) {
   return {
     setupMs: Math.max(SETUP_TIMEOUT_MS, Math.floor(callerTimeoutMs / 3)),
