@@ -10,33 +10,125 @@ const HISTORY_GUIDANCE =
 const OMISSION =
   "[Older history omitted to fit the context budget; do not infer missing outcomes.]";
 type HistoryRecord = { role: string; text: string };
+export type AgentsApiHistoryCheckpoint = {
+  key: string;
+  /** Fingerprints of the active-branch messages strictly after this checkpoint. */
+  after: readonly string[];
+};
+
+function savedKey(message: unknown): string {
+  const key: unknown = isRecord(message) ? message.idempotencyKey : undefined;
+  return typeof key === "string" ? key : "";
+}
+
+function isCompletedAssistantCheckpoint(message: unknown, prefix: string): boolean {
+  const record = isRecord(message) ? message : undefined;
+  if (record?.role !== "assistant") {
+    return false;
+  }
+  const key = savedKey(record);
+  return (
+    key.startsWith(prefix) &&
+    (key.endsWith(":answer") ||
+      (record.stopReason === "stop" &&
+        key.length > prefix.length &&
+        !key.slice(prefix.length).includes(":")))
+  );
+}
+
+function messageAliases(message: unknown): string[] {
+  const record = isRecord(message) ? message : undefined;
+  if (!record) {
+    return [];
+  }
+  const key = savedKey(record);
+  if (key) {
+    return [`key:${key}`];
+  }
+  const role = typeof record.role === "string" ? record.role : "";
+  try {
+    return [`body:${role}:${JSON.stringify(record.content ?? null)}`];
+  } catch {
+    // A cyclic or otherwise unserializable body cannot identify a transcript row.
+    return [];
+  }
+}
+
+export function findAgentsApiCompletedCheckpoint(
+  entries: readonly unknown[],
+  nativeSessionId: string | undefined,
+): AgentsApiHistoryCheckpoint | undefined {
+  if (!nativeSessionId) {
+    return undefined;
+  }
+  const prefix = `agentsapi:${nativeSessionId}:`;
+  let checkpointIndex = -1;
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    const record = isRecord(entry) ? entry : undefined;
+    if (record?.type !== "message") {
+      continue;
+    }
+    const message = isRecord(record.message) ? record.message : undefined;
+    if (message && isCompletedAssistantCheckpoint(message, prefix)) {
+      checkpointIndex = index;
+    }
+  }
+  if (checkpointIndex < 0) {
+    return undefined;
+  }
+  const checkpointEntryValue = entries[checkpointIndex];
+  const checkpointEntry = isRecord(checkpointEntryValue) ? checkpointEntryValue : undefined;
+  const checkpointMessage = isRecord(checkpointEntry?.message)
+    ? checkpointEntry.message
+    : undefined;
+  if (!checkpointMessage) {
+    return undefined;
+  }
+  const after: string[] = [];
+  for (let index = checkpointIndex + 1; index < entries.length; index += 1) {
+    const entry = entries[index];
+    const record = isRecord(entry) ? entry : undefined;
+    if (record?.type !== "message") {
+      continue;
+    }
+    after.push(...messageAliases(record.message));
+  }
+  return { key: savedKey(checkpointMessage), after };
+}
 
 export function buildAgentsApiHistoryContext(
   transcript: readonly AgentMessage[],
   nativeSessionId: string | undefined,
   contextTokens: number,
   currentTurn?: unknown,
+  completedCheckpoint?: AgentsApiHistoryCheckpoint,
 ): string {
   const messages = projectTranscriptForModel(transcript, currentTurn);
   const prefix = nativeSessionId && `agentsapi:${nativeSessionId}:`;
-  const savedKey = (message: unknown) => {
-    const key: unknown = isRecord(message) ? message.idempotencyKey : undefined;
-    return typeof key === "string" ? key : "";
-  };
-  const checkpoint = prefix
-    ? messages.findLastIndex((message) => {
-        const key = savedKey(message);
-        return (
-          message.role === "assistant" &&
-          key.startsWith(prefix) &&
-          (key.endsWith(":answer") ||
-            (message.stopReason === "stop" &&
-              key.length > prefix.length &&
-              !key.slice(prefix.length).includes(":")))
-        );
-      })
-    : -1;
-  let start = checkpoint + 1;
+  let start = -1;
+  if (prefix && completedCheckpoint) {
+    const exact = messages.findLastIndex(
+      (message) => savedKey(message) === completedCheckpoint.key,
+    );
+    if (exact >= 0) {
+      start = exact + 1;
+    } else {
+      // The completed checkpoint can be hidden from model context, so locate
+      // its branch suffix by identity instead of assuming timestamp order.
+      const after = new Set(completedCheckpoint.after);
+      const firstAfter = messages.findIndex((message) =>
+        messageAliases(message).some((alias) => after.has(alias)),
+      );
+      start = firstAfter >= 0 ? firstAfter : messages.length;
+    }
+  }
+  if (start < 0) {
+    const checkpoint = prefix
+      ? messages.findLastIndex((message) => isCompletedAssistantCheckpoint(message, prefix))
+      : -1;
+    start = checkpoint + 1;
+  }
   if (prefix && start > 0) {
     while ([prefix, "agentsapi:tool:"].some((own) => savedKey(messages[start]).startsWith(own))) {
       start += 1;

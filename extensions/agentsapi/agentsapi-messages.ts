@@ -407,6 +407,7 @@ export class AgentsApiMessageProjection {
             ? {}
             : {
                 stopReason: "toolUse",
+                endTurn: false,
                 openclawStreamFallback: { replacementText: text, source: "segment", itemId: id },
               }),
           idempotencyKey: `${id}:${commentary ? "commentary" : "answer"}`,

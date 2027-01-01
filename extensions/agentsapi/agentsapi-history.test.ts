@@ -4,7 +4,10 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { expect, it } from "vitest";
-import { buildAgentsApiHistoryContext } from "./agentsapi-history.js";
+import {
+  buildAgentsApiHistoryContext,
+  findAgentsApiCompletedCheckpoint,
+} from "./agentsapi-history.js";
 
 it("quotes prior outcomes and summaries without exposing reasoning or image payloads", () => {
   const messages: AgentMessage[] = [
@@ -111,4 +114,52 @@ it("quotes the scheduler notice before the user's reply and drops other transcri
   expect(history.indexOf("PAUSED_FLEET_JOB")).toBeLessThan(history.indexOf("Fix it"));
   expect(history).not.toContain("DUPLICATE_CHANNEL_REPLY");
   expect(history).not.toContain('"role":"assistant"');
+});
+
+it("resumes after a hidden completed checkpoint independently of projected messages", () => {
+  const checkpoint = findAgentsApiCompletedCheckpoint(
+    [
+      {
+        type: "message",
+        message: { role: "user", content: "Consumed request", timestamp: 10 },
+      },
+      {
+        type: "message",
+        message: { role: "assistant", content: "Private progress", timestamp: 15 },
+      },
+      {
+        type: "message",
+        timestamp: "2027-01-01T00:00:01.000Z",
+        message: {
+          role: "assistant",
+          idempotencyKey: "agentsapi:session-1:turn-1:item-1:answer",
+          stopReason: "stop",
+          timestamp: 20,
+        },
+      },
+      {
+        type: "message",
+        message: { role: "user", content: "New request", timestamp: 5 },
+      },
+    ],
+    "session-1",
+  );
+  expect(checkpoint).toEqual({
+    key: "agentsapi:session-1:turn-1:item-1:answer",
+    after: ['body:user:"New request"'],
+  });
+  const history = buildAgentsApiHistoryContext(
+    [
+      { role: "user", content: "Consumed request", timestamp: 10 },
+      { role: "assistant", content: "Private progress", timestamp: 15 },
+      { role: "user", content: "New request", timestamp: 5 },
+    ],
+    "session-1",
+    8192,
+    undefined,
+    checkpoint,
+  );
+  expect(history).toContain("New request");
+  expect(history).not.toContain("Consumed request");
+  expect(history).not.toContain("Private progress");
 });

@@ -28,7 +28,10 @@ import type { AgentsApiBinding } from "./agentsapi-bindings.js";
 import { AgentsApiClient } from "./agentsapi-client.js";
 import { resolveAgentsApiSessionAccessError } from "./agentsapi-errors.js";
 import * as files from "./agentsapi-files.js";
-import { buildAgentsApiHistoryContext } from "./agentsapi-history.js";
+import {
+  buildAgentsApiHistoryContext,
+  findAgentsApiCompletedCheckpoint,
+} from "./agentsapi-history.js";
 import { buildAgentsApiMcpTools } from "./agentsapi-mcp.js";
 import { AgentsApiMessageProjection } from "./agentsapi-messages.js";
 import {
@@ -340,15 +343,38 @@ export async function runAgentsApiAttempt(
         assertActive: assertCurrent,
       },
     });
-    const historyContext = buildAgentsApiHistoryContext(
-      await readHistory(),
-      remoteSessionId,
+    const historyTranscript = await readHistory();
+    const historyTokens =
       params.contextWindowInfo?.tokens ??
-        params.contextTokenBudget ??
-        params.model.contextWindow ??
-        128_000,
+      params.contextTokenBudget ??
+      params.model.contextWindow ??
+      128_000;
+    let historyContext = buildAgentsApiHistoryContext(
+      historyTranscript,
+      remoteSessionId,
+      historyTokens,
       admittedMessage,
     );
+    if (historyContext && remoteSessionId) {
+      const raw = await SessionManager.openAsync(
+        target,
+        params.workspaceDir,
+        undefined,
+        controller.signal,
+      );
+      assertCurrent();
+      const branch = typeof raw?.getBranch === "function" ? raw.getBranch() : [];
+      const checkpoint = findAgentsApiCompletedCheckpoint(branch, remoteSessionId);
+      if (checkpoint) {
+        historyContext = buildAgentsApiHistoryContext(
+          historyTranscript,
+          remoteSessionId,
+          historyTokens,
+          admittedMessage,
+          checkpoint,
+        );
+      }
+    }
     assertCurrent();
     firstProgressDeadline = createAgentHarnessAttemptDeadlineController({
       startedAtMs: Date.now(),
