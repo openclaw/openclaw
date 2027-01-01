@@ -385,6 +385,58 @@ async function createFixture() {
 describe.runIf(process.platform === "linux" || process.platform === "darwin")(
   "remote workspace initialization",
   () => {
+    it.each(["cancel", "lost acknowledgement", "collision"] as const)(
+      "settles an interrupted bootstrap mkdir without touching another stage (%s)",
+      async (mode) => {
+        const root = await fs.realpath(tempDirs.make("remote-create-"));
+        const workspace = path.join(root, "source");
+        const remote = path.join(root, "remote");
+        await writeFile(path.join(workspace, "seed"), "seeded");
+        const session = sessionFor(root);
+        const upload = vi.spyOn(session, "uploadDirectory");
+        const dispose = vi.spyOn(session, "dispose");
+        const command = session.runCommand;
+        const controller = new AbortController();
+        const interrupted = new Error(mode);
+        let staged = "";
+        const backend = await createBackend(workspace, async () => session, {
+          cfg: sandboxConfig(remote),
+          skillsWorkspaceDir: undefined,
+        });
+        session.runCommand = async (input) => {
+          if (staged || !input.remoteCommand.includes("openclaw-sandbox-stage")) {
+            return command(input);
+          }
+          const suffix = /\.bootstrap-[a-f0-9-]+/u.exec(input.remoteCommand)?.[0];
+          expect(suffix).toBeDefined();
+          staged = path.dirname(backend.workdir) + suffix;
+          if (mode === "collision") {
+            await fs.mkdir(staged);
+          }
+          const result = await command(input);
+          if (mode === "lost acknowledgement") {
+            throw interrupted;
+          }
+          controller.abort(interrupted);
+          expect(input.signal).toBeUndefined();
+          return result;
+        };
+        const operation = backend.runShellCommand({ script: "true", signal: controller.signal });
+        if (mode === "collision") {
+          await expect(operation).rejects.toThrow("Could not confirm remote workspace creation");
+          expect(await fs.readdir(staged)).toEqual([]);
+        } else {
+          await expect(operation).rejects.toBe(interrupted);
+          expect(await fs.readdir(remote)).toEqual([]);
+        }
+        expect(upload).not.toHaveBeenCalled();
+        expect(dispose).toHaveBeenCalledOnce();
+        await run(backend);
+        await expectText(path.join(backend.workdir, "seed"), "seeded");
+        expect(await fs.readdir(path.dirname(backend.workdir))).toEqual(["workspace"]);
+      },
+    );
+
     it.each(["workspace", "agent"])(
       "retries incomplete %s uploads without publishing a partial workspace",
       async (interrupted) => {

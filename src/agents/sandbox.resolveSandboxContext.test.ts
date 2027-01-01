@@ -300,12 +300,18 @@ describe("resolveSandboxContext", () => {
       scope = scopeKey;
       return backend;
     });
-    const contexts = new Set<string>();
-    for (const target of ["a.example", "b.example"]) {
+    const contexts: string[] = [];
+    for (const [target, workspaceRoot, bin] of [
+      ["a.example", "/remote", "/opt/node-a"],
+      ["a.example", "/remote", "/opt/node-b"],
+      ["b.example", "/remote", "/opt/node-b"],
+      ["a.example", "/other", "/opt/node-b"],
+    ] as const) {
       const config = sandboxConfig("ssh", {
         workspaceRoot: path.join(workspaceDir, "sandboxes"),
         workspaceAccess: "rw",
-        ssh: { target },
+        ssh: { target, workspaceRoot },
+        docker: { env: { PATH: bin } },
       });
       syncSkillsToWorkspaceMock.mockClear().mockImplementationOnce(async ({ sandboxRuntime }) => {
         sandboxRuntime?.onSelection("qualify");
@@ -325,13 +331,14 @@ describe("resolveSandboxContext", () => {
         expect(after.sandboxRuntime?.backend).toBe(context?.backend);
         expect(after.sandboxRuntime?.contextKey).toBe(before.sandboxRuntime?.contextKey);
         expect(isSandboxContainerInUse(scope)).toBe(true);
-        contexts.add(after.sandboxRuntime!.contextKey);
+        contexts.push(after.sandboxRuntime!.contextKey);
       } finally {
         context?.[Symbol.dispose]?.();
       }
       expect(isSandboxContainerInUse(scope)).toBe(false);
     }
-    expect(contexts.size).toBe(2);
+    expect(contexts[0]).toBe(contexts[1]);
+    expect(new Set(contexts).size).toBe(3);
   });
 
   it("bypasses the selected main session in global scope", async () => {
