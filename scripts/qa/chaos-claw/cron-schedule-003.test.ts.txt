@@ -1,0 +1,313 @@
+// src/cron/service.cron-schedule-003.test.ts
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+import { isMainThread } from "node:worker_threads";
+import { it, vi } from "vitest";
+import { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { CronService } from "./service.js";
+import * as runQueue from "./service/run-queue.js";
+import {
+  loadCronJobsStoreWithConfigJobsReadOnly,
+  saveCronStore,
+} from "./store.js";
+import { resolveCronStoreKeyAsync } from "./store/paths.js";
+import { createCronScheduledRunId, parseCronScheduledRunId } from "./store/run-request-id.js";
+import type { CronStoredJob } from "./types.js";
+
+const JOB = "folio-retry-003";
+const BODY = "Read the violet folio.";
+const MIN = 60_000;
+const PRODUCT = "ee71eef59b083a85b6ff064d050ad26522fa05b3";
+const TREE = "f708f2aae406022ebf96d89f16a52289c5570fc7";
+const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+
+function text(v: unknown): string {
+  assert.equal(typeof v, "string");
+  return v as string;
+}
+function time(v: unknown): number {
+  assert.ok(typeof v === "number" && Number.isSafeInteger(v) && v > 0);
+  return v;
+}
+function bindings() {
+  const e = process.env;
+  const b = {
+    validation: text(e.CASE_HEAD), product: text(e.CASE_PRODUCT),
+    tree: text(e.CASE_TREE), run: text(e.CASE_RUN), attempt: text(e.CASE_ATTEMPT),
+  };
+  assert.match(b.validation, /^[a-f0-9]{40}$/u);
+  assert.equal(b.product, PRODUCT);
+  assert.equal(b.tree, TREE);
+  assert.match(b.run, /^[1-9]\d{0,18}$/u);
+  assert.equal(b.attempt, "1");
+  return b;
+}
+
+// Read only the task-owned partition, using a new connection and transaction
+// snapshot for each SELECT. Never publish the store path or encoded receipt ID.
+function ledger(file: string, storeKey: string) {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const rows = db.prepare(`
+      SELECT receipt_id, store_key, job_id, agent_id, config_revision,
+             started_at_ms, finished_at_ms, status
+        FROM cron_run_receipts
+       WHERE store_key = ?
+       ORDER BY cursor_id LIMIT 3
+    `).all(storeKey);
+    assert.ok(rows.length < 3, "unexpected receipt multiplicity");
+    return rows.map(r => {
+      const id = text(r.receipt_id);
+      const parsed = parseCronScheduledRunId(id);
+      assert.ok(parsed, "receipt is not a scheduled slot");
+      assert.equal(r.store_key, storeKey);
+      assert.equal(parsed.storeKey, storeKey);
+      assert.equal(parsed.jobId, r.job_id);
+      // Excludes a suffix-bearing retry/replacement receipt.
+      assert.equal(id, createCronScheduledRunId(storeKey, parsed.jobId, parsed.scheduledSlotMs));
+      return {
+        receipt: sha(id), job: text(r.job_id), agent: text(r.agent_id),
+        revision: sha(text(r.config_revision)), slot: time(parsed.scheduledSlotMs),
+        at: time(r.started_at_ms), end: r.finished_at_ms === null ? null : time(r.finished_at_ms),
+        status: text(r.status),
+      };
+    });
+  } finally {
+    db.close();
+  }
+}
+
+type Event = {
+  job: string; at: number | null; seen: number;
+  status: string | null; duration: number | null; summary: string | null;
+};
+
+it("honors a persisted rate limit floor before running the exact scheduled slot",
+  { timeout: 150_000, retry: 0 }, async () => {
+    const bind = bindings();
+    let stage = "setup";
+    try {
+      assert.ok(isMainThread, "requires the forked database-worker route");
+      assert.equal(vi.isFakeTimers(), false);
+
+      const observation = await withOpenClawTestState(
+        { label: "folio-cron-floor", applyEnv: true },
+        async box => {
+          const storePath = box.statePath("cron", "jobs.json");
+          const file = resolveOpenClawStateSqlitePath(box.env);
+          const seedAt = Date.now();
+          const missed = Math.floor((seedAt - 1) / MIN) * MIN;
+          const last = missed - MIN;
+          // At least 16 s of startup headroom; 50 s from F to the next UTC minute.
+          const F = Math.ceil((seedAt + 16_000 - 10_000) / MIN) * MIN + 10_000;
+          const next = F + 50_000;
+          const job: CronStoredJob = {
+            id: JOB, name: JOB, enabled: true, agentId: "main",
+            createdAtMs: last - MIN, updatedAtMs: last,
+            schedule: { kind: "cron", expr: "* * * * *", tz: "UTC", staggerMs: 0 },
+            sessionTarget: "isolated", wakeMode: "next-heartbeat",
+            payload: { kind: "agentTurn", message: BODY }, delivery: { mode: "none" },
+            state: {
+              scheduleActivatedAtMs: last - MIN, lastRunAtMs: last,
+              lastRunStatus: "error", lastErrorReason: "rate_limit",
+              nextRunAtMs: F, forcePreservedNextRunAtMs: F,
+            },
+          };
+
+          stage = "seed";
+          await saveCronStore(storePath, { version: 1, jobs: [job] });
+          const storeKey = await resolveCronStoreKeyAsync(storePath, box.env);
+          const expectedReceipt = sha(createCronScheduledRunId(storeKey, JOB, F));
+          async function readJob() {
+            const { store } = await loadCronJobsStoreWithConfigJobsReadOnly(storePath, box.env);
+            assert.equal(store.jobs.length, 1);
+            const j = store.jobs[0];
+            assert.equal(j.id, JOB);
+            assert.equal(j.agentId, "main");
+            assert.equal(j.enabled, true);
+            assert.equal(j.schedule.kind, "cron");
+            assert.ok(j.schedule.kind === "cron");
+            assert.equal(j.schedule.expr, "* * * * *");
+            assert.equal(j.schedule.tz, "UTC");
+            assert.equal(j.schedule.staggerMs, 0);
+            return {
+              job: j.id, enabled: j.enabled, expr: j.schedule.expr, tz: j.schedule.tz,
+              stagger: j.schedule.staggerMs, activated: time(j.state.scheduleActivatedAtMs),
+              last: time(j.state.lastRunAtMs), status: j.state.lastRunStatus ?? null,
+              reason: j.state.lastErrorReason ?? null, next: time(j.state.nextRunAtMs),
+              floor: j.state.forcePreservedNextRunAtMs ?? null,
+              active: j.state.runningReceiptId !== undefined || j.state.runningAtMs !== undefined,
+            };
+          }
+          const seed = await readJob();
+          assert.equal(seed.last, last);
+          assert.ok(seed.activated <= last && last < missed && missed < seedAt);
+          assert.equal(seed.status, "error");
+          assert.equal(seed.reason, "rate_limit");
+          assert.equal(seed.floor, F);
+          assert.equal(seed.next, F);
+          assert.equal(seed.active, false);
+          const seedReceipts = ledger(file, storeKey).length;
+          assert.equal(seedReceipts, 0);
+
+          const starts: Event[] = [], finishes: Event[] = [];
+          const inbox: {
+            job: string; body: string; ack: string; seen: number; manual: boolean;
+            live: ReturnType<typeof ledger> | null;
+          }[] = [];
+          const order: string[] = [];
+          // Original function, no implementation override. At this pin startup
+          // passes source:"startup"; the natural worker tick passes "scheduled".
+          const adopted = vi.spyOn(runQueue, "adoptCronRunRequests");
+          const accepts = () => adopted.mock.calls.flatMap(([, entries, options]) =>
+            entries.map(({ job: j, runReceipt: r }) => {
+              assert.equal(r.storeKey, storeKey);
+              assert.equal(r.jobId, j.id);
+              return {
+                job: j.id, source: options.source, receipt: sha(r.receiptId),
+                revision: sha(r.configRevision), at: time(r.startedAtMs),
+              };
+            }));
+          const scheduler = new GatewayScheduler();
+          let extraRoutes = 0;
+          const service = new CronService({
+            scheduler, storePath, cronEnabled: true, defaultAgentId: "main",
+            log: { debug() {}, info() {}, warn() {}, error() {} },
+            enqueueSystemEvent: () => { extraRoutes++; return false; },
+            onEvent: e => {
+              if (e.action !== "started" && e.action !== "finished") return;
+              const seen = Date.now();
+              const sample = {
+                job: e.jobId, at: e.runAtMs ?? null, seen,
+                status: e.status ?? null, duration: e.durationMs ?? null,
+                summary: typeof e.summary === "string" ? sha(e.summary) : null,
+              };
+              (e.action === "started" ? starts : finishes).push(sample);
+              order.push(e.action);
+            },
+            // Sole synthetic boundary: the in-process recipient for isolated
+            // execution. It accepts the actual supplied message and issues its
+            // own acknowledgement. It does not create any scheduler outcome row.
+            runIsolatedAgentJob: async ({ job: incoming, message, manualRun }) => {
+              const seen = Date.now();
+              const ack = randomUUID();
+              let live: ReturnType<typeof ledger> | null = null;
+              try { live = ledger(file, storeKey); } catch { /* missing proof cannot pass */ }
+              inbox.push({
+                job: incoming.id, body: sha(message), ack: sha(ack), seen,
+                manual: manualRun === true, live,
+              });
+              order.push("received");
+              return { status: "ok", summary: ack };
+            },
+          });
+          let closed = false;
+          async function close() {
+            if (closed) return;
+            closed = true;
+            try {
+              service.stop();
+              await service.waitForIdle();
+            } finally {
+              await scheduler.stop();
+            }
+          }
+          try {
+            stage = "start";
+            const startCall = Date.now();
+            assert.ok(startCall < F);
+            await service.start();
+            const startedService = Date.now();
+
+            stage = "early";
+            const earlyJob = await readJob();
+            const early = {
+              seen: Date.now(), job: earlyJob, receipts: ledger(file, storeKey).length,
+              accepts: accepts().length, starts: starts.length, inbox: inbox.length,
+              finishes: finishes.length,
+            };
+            // Timestamp the *completed* set of early reads/counts.
+            early.seen = Date.now();
+            assert.ok(startedService <= early.seen && early.seen < F);
+            assert.deepEqual(early.job, seed);
+            assert.deepEqual([early.receipts, early.accepts, early.starts, early.inbox, early.finishes],
+              [0, 0, 0, 0, 0]);
+
+            stage = "due";
+            // Observer-only wait. No onTimer, clock advancement, refresh,
+            // manual run, or second start. Stop before the next ordinary slot.
+            const budget = performance.now() + Math.max(0, next - Date.now());
+            while (!finishes.length && Date.now() < next && performance.now() < budget) {
+              await delay(20);
+            }
+            stage = "settled";
+            assert.equal(finishes.length, 1);
+            assert.equal(starts.length, 1);
+            assert.equal(inbox.length, 1);
+            assert.deepEqual(order, ["started", "received", "finished"]);
+
+            stage = "readback";
+            const finalJob = await readJob();
+            const rows = ledger(file, storeKey);
+            const readAt = Date.now();
+            assert.ok(readAt < next);
+            await close();
+            const accepted = accepts();
+            assert.equal(accepted.length, 1);
+            assert.equal(accepted[0].source, "scheduled");
+            assert.deepEqual(order, ["started", "received", "finished"]);
+            assert.equal(extraRoutes, 0);
+            assert.equal(rows.length, 1);
+            const row = rows[0], entry = inbox[0], start = starts[0], finish = finishes[0];
+            assert.equal(row.job, JOB);
+            assert.equal(row.agent, "main");
+            assert.equal(row.receipt, expectedReceipt);
+            assert.equal(row.slot, F);
+            assert.equal(row.status, "ok");
+            assert.ok(row.end !== null);
+            assert.deepEqual(entry.live, [{ ...row, end: null, status: "running" }]);
+            assert.deepEqual(accepted[0], {
+              job: JOB, source: "scheduled", receipt: row.receipt,
+              revision: row.revision, at: row.at,
+            });
+            assert.ok([start.job, entry.job, finish.job].every(id => id === JOB));
+            assert.equal(entry.body, sha(BODY));
+            assert.equal(entry.manual, false);
+            assert.equal(finish.summary, entry.ack);
+            assert.equal(finish.status, "ok");
+            assert.equal(start.at, row.at);
+            assert.equal(finish.at, row.at);
+            assert.equal(finish.duration, row.end - row.at);
+            assert.ok(F <= row.at && row.at <= start.seen && start.seen <= entry.seen);
+            assert.ok(entry.seen <= row.end && row.end <= finish.seen && finish.seen <= readAt);
+            assert.equal(finalJob.status, "ok");
+            assert.equal(finalJob.last, row.at);
+            assert.equal(finalJob.reason, null);
+            assert.equal(finalJob.active, false);
+            assert.equal(finalJob.floor, null);
+            assert.equal(finalJob.next, next);
+            return {
+              seedAt, missed, F, next, startCall, startedService, seed, seedReceipts, early,
+              expectedReceipt, accepted, starts, inbox, finishes, order, rows, finalJob, readAt,
+              reservationLateMs: row.at - F, callbackLateMs: start.seen - F, extraRoutes,
+            };
+          } finally {
+            try { await close(); } finally { adopted.mockRestore(); }
+          }
+        },
+      );
+      const bytes = JSON.stringify({ ...bind, observation });
+      assert.ok(Buffer.byteLength(bytes) <= 5500);
+      await writeFile("/evidence/observation.json", bytes, { flag: "wx" });
+      stage = "complete";
+    } finally {
+      const diag = JSON.stringify({ ...bind, stage });
+      assert.ok(Buffer.byteLength(diag) <= 1024);
+      await writeFile("/evidence/diagnostic.json", diag, { flag: "wx" });
+    }
+  });
