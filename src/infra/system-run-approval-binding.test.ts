@@ -1223,6 +1223,15 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'node --check ./report.js >lint.txt'", "report.js"],
           ["bash -lc 'node --test ./report.test.js > report.tap'", "report.test.js"],
           [
+            "bash -lc 'node --test --no-warnings=true ./report.test.js >report.log'",
+            "report.test.js",
+          ],
+          [
+            "bash -lc 'node --trace_warnings=false --test --test-force-exit=true -- report.js >out'",
+            "report.js",
+          ],
+          ["bash -lc 'node --no-warnings=input.txt ./report.js input.txt >out'", "report.js"],
+          [
             "bash -lc 'node --test --experimental-test-snapshots ./report.test.js >report.log'",
             "report.test.js",
           ],
@@ -2699,6 +2708,10 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'node - < app.js >out'", interpreter],
           ["bash -lc 'node --no-experimental-quic-other app.ts >out'", interpreter],
           ["bash -lc 'node --test --no-experimental-test-snapshots app.ts >out'", interpreter],
+          ["bash -lc 'node --test --no-warnings-other=true app.ts >out'", interpreter],
+          ["bash -lc 'node --test --trace-opt=false app.ts >out'", interpreter],
+          ["bash -lc 'node --test --prof=true app.ts >out'", interpreter],
+          ["bash -lc 'node --test --no-warnings=true loader.js app.ts >out'", interpreter],
           ["bash -lc 'node --experimental-quic --require loader.js app.ts >out'", interpreter],
           ["bash -lc 'node --test >out'", interpreter],
           ["bash -lc 'node --test -- loader.js app.ts >out'", interpreter],

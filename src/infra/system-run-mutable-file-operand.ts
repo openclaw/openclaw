@@ -131,26 +131,10 @@ const NODE_RUNTIME_VALUE_OPTIONS = new Set([
   "--use-largepages",
   "--v8-pool-size",
 ]);
-const NODE_INSPECT_OPTIONS = new Set([
-  "inspect",
-  "inspect-brk",
-  "inspect-brk-node",
-  "inspect-wait",
-]);
-const NODE_RUNTIME_FLAGS = new Set([
+const NODE_BARE_FLAGS = new Set([
   "-c",
-  "--experimental-abortcontroller",
-  "--experimental-fetch",
-  "--experimental-global-customevent",
-  "--experimental-global-webcrypto",
-  "--experimental-json-modules",
-  "--experimental-modules",
-  "--experimental-report",
-  "--experimental-top-level-await",
-  "--experimental-wasm-modules",
-  "--experimental-worker",
-  "--node-memory-debug",
-  "--trace-events-enabled",
+  "--prof",
+  "--no-prof",
   ...[
     "abort-on-uncaught-exception",
     "disallow-code-generation-from-strings",
@@ -186,6 +170,21 @@ const NODE_RUNTIME_FLAGS = new Set([
     "use-strict",
     "wasm-lazy-compilation",
   ].flatMap((name) => ["--" + name, "--no-" + name, "--no" + name]),
+]);
+const NODE_RUNTIME_FLAGS = new Set([
+  "--experimental-abortcontroller",
+  "--experimental-fetch",
+  "--experimental-global-customevent",
+  "--experimental-global-webcrypto",
+  "--experimental-json-modules",
+  "--experimental-modules",
+  "--experimental-report",
+  "--experimental-test-snapshots",
+  "--experimental-top-level-await",
+  "--experimental-wasm-modules",
+  "--experimental-worker",
+  "--node-memory-debug",
+  "--trace-events-enabled",
   ...[
     "addons",
     "allow-addons",
@@ -215,6 +214,7 @@ const NODE_RUNTIME_FLAGS = new Set([
     "experimental-inspector-network-resource",
     "experimental-network-inspection",
     "experimental-print-required-tla",
+    "experimental-quic",
     "experimental-repl-await",
     "experimental-require-module",
     "experimental-shadow-realm",
@@ -237,7 +237,10 @@ const NODE_RUNTIME_FLAGS = new Set([
     "frozen-intrinsics",
     "global-search-paths",
     "heap-prof",
-    ...NODE_INSPECT_OPTIONS,
+    "inspect",
+    "inspect-brk",
+    "inspect-brk-node",
+    "inspect-wait",
     "network-family-autoselection",
     "node-snapshot",
     "openssl-legacy-provider",
@@ -246,7 +249,6 @@ const NODE_RUNTIME_FLAGS = new Set([
     "permission-audit",
     "preserve-symlinks",
     "preserve-symlinks-main",
-    "prof",
     "report-compact",
     "report-exclude-env",
     "report-exclude-network",
@@ -484,13 +486,10 @@ function readNodeOptions(argv: string[], startIndex: number) {
       }
       index += option.hasInlineValue ? 1 : 2;
     } else if (
-      name === "--experimental-quic" ||
-      name === "--no-experimental-quic" ||
-      name === "--experimental-test-snapshots" ||
+      NODE_RUNTIME_FLAGS.has(name) ||
       (option.hasInlineValue
-        ? NODE_INSPECT_OPTIONS.has(name.slice(2)) ||
-          (NODE_V8_INLINE_LIMITS.has(name) && /^\d+$/u.test(option.inlineValue))
-        : NODE_RUNTIME_FLAGS.has(name))
+        ? NODE_V8_INLINE_LIMITS.has(name) && /^\d+$/u.test(option.inlineValue)
+        : NODE_BARE_FLAGS.has(name))
     ) {
       if (name === "-c" || name === "--check" || name === "--no-check") {
         check = name !== "--no-check";
