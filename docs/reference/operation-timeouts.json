@@ -392,7 +392,7 @@
     {"surface":"operation","key":"plugin.browser.client.read-page","unit":"ms","fallback":20000,"locations":["extensions/browser/src/browser/client-actions.ts:187"]},
     {"surface":"operation","key":"plugin.browser.client.status","unit":"ms","fallback":7500,"locations":["extensions/browser/src/browser/client.ts:119"]},
     {"surface":"operation","key":"plugin.browser.client.tab-control","unit":"ms","fallback":5000,"locations":["extensions/browser/src/browser/client-tab-close.runtime.ts:20","extensions/browser/src/browser/client.ts:302","extensions/browser/src/browser/client.ts:320"]},
-    {"surface":"operation","key":"plugin.browser.download","unit":"ms","fallback":"sentinel: 0 (caller-defined behavior)","locations":["extensions/browser/src/browser/pw-download-capture.ts:206","extensions/browser/src/browser/pw-tools-core.downloads.ts:72"]},
+    {"surface":"operation","key":"plugin.browser.download","unit":"ms","fallback":"sentinel: 0 (caller-defined behavior)","locations":["extensions/browser/src/browser/pw-download-capture.ts:207","extensions/browser/src/browser/pw-tools-core.downloads.ts:72"]},
     {"surface":"operation","key":"plugin.browser.download","unit":"ms","fallback":120000,"locations":["extensions/browser/src/browser/act-policy.ts:62"]},
     {"surface":"operation","key":"plugin.browser.download.drain","unit":"ms","fallback":1000,"locations":["extensions/browser/src/browser/pw-session-downloads.ts:65"]},
     {"surface":"operation","key":"plugin.browser.evaluate","unit":"ms","fallback":"symbol: actionMs","locations":["extensions/browser/src/browser/act-policy.ts:140"]},
