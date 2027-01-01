@@ -335,9 +335,11 @@ it.each([undefined, "desktop"] as const)(
     expect(state.sessionWorkspaceState!.browserSearch).toBe("");
     expect(state.sessionWorkspaceState!.tree!.searchOpen).toBe(false);
     expect(mounted.queryByRole("button", { name: "Browse files" })).toBeNull();
-    expect(listFiles.mock.calls.map(([, options]) => options?.search ?? "")).toEqual(
-      presentation === "desktop" ? ["", "absent", "absent", ""] : ["", "absent", ""],
-    );
+    expect(
+      listFiles.mock.calls
+        .filter(([, options]) => !options?.contents)
+        .map(([, options]) => options?.search ?? ""),
+    ).toEqual(["", "absent", ""]);
   },
 );
 

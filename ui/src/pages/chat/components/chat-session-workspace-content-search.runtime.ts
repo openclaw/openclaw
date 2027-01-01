@@ -1,6 +1,9 @@
 import type { SessionWorkspaceListResult } from "../../../api/types.ts";
 import { requestWorkspaceFiles, sessionWorkspaceForHost } from "./chat-session-workspace-state.ts";
-import type { SessionWorkspaceHost, SessionWorkspaceState } from "./chat-session-workspace-types.ts";
+import type {
+  SessionWorkspaceHost,
+  SessionWorkspaceState,
+} from "./chat-session-workspace-types.ts";
 
 type WorkspaceBrowser = NonNullable<SessionWorkspaceListResult["browser"]>;
 
@@ -35,7 +38,10 @@ export function searchSessionWorkspaceContents(
       browser: withContentMatches(current.browser, carried, current.browser.truncated),
     };
   }
-  const contentSearch = { search, request: requestWorkspaceFiles(state, workspace, "", search, true) };
+  const contentSearch = {
+    search,
+    request: requestWorkspaceFiles(state, workspace, "", search, true),
+  };
   workspace.contentSearch = contentSearch;
   const finish = (browser?: WorkspaceBrowser) => {
     const list = workspace.list;

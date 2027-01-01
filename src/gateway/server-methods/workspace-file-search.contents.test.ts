@@ -48,9 +48,15 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     write(root, "locked/notes.md", `${SENTENCE}\n`);
     fs.chmodSync(path.join(root, "locked"), 0);
     try {
-      const [contents] = await searchWorkspaceEntries(root, ["launch review"], undefined, undefined, {
-        contents: true,
-      });
+      const [contents] = await searchWorkspaceEntries(
+        root,
+        ["launch review"],
+        undefined,
+        undefined,
+        {
+          contents: true,
+        },
+      );
       expect(contents).toEqual({ entries: [], truncated: true });
     } finally {
       fs.chmodSync(path.join(root, "locked"), 0o755);
