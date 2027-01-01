@@ -135,12 +135,7 @@ export function createReplyInputAdmission(params: {
               authority,
               permissionCeiling: input?.sourceAdapter?.permissionCeiling,
               sourcePolicy: captureRunSourcePolicy(followupRun),
-              route: {
-                channel: followupRun.originatingChannel,
-                to: followupRun.originatingTo,
-                accountId: followupRun.originatingAccountId,
-                threadId: followupRun.originatingThreadId,
-              },
+              route: followupRun.recoveryRoute,
               memoryImport: followupRun.run.toolBindings?.knowledge_scribe,
             })
           : undefined;

@@ -228,6 +228,7 @@ it.each([
     name: "channel",
     route: { channel: "telegram", to: "telegram:123", accountId: "default", threadId: 42 },
     expected: {
+      deliver: undefined,
       deliveryContext: {
         channel: "telegram",
         to: "telegram:123",
@@ -253,7 +254,12 @@ it.each([
         updatedAt: 110,
         startedAt: 110,
         lifecycleRunId: "crashed-run",
-        deliveryContext: { channel: "telegram", to: "telegram:456", accountId: "default" },
+        delivery: {
+          kind: "external",
+          context: { channel: "telegram", to: "telegram:456", accountId: "default" },
+          origin: { provider: "telegram" },
+          route: { channel: "telegram", target: { to: "telegram:456" } },
+        },
       });
       replaceSessionEntrySync(target, {
         ...loadExactSessionEntry(target)!.entry,
@@ -274,7 +280,11 @@ it.each([
           log: { warn },
         });
         expect(resume, JSON.stringify(warn.mock.calls)).toHaveBeenCalledOnce();
-        expect(resume.mock.calls[0]![1]).toMatchObject(expected);
+        const options = resume.mock.calls[0]![1];
+        expect(options.expectedTarget?.deliveryContext).toMatchObject({ to: "telegram:456" });
+        expect({ deliver: options.deliver, deliveryContext: options.deliveryContext }).toEqual(
+          expected,
+        );
       } finally {
         resume.mockRestore();
       }
