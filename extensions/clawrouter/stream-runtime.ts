@@ -13,7 +13,9 @@ import {
   createAnthropicThinkingPrefillPayloadWrapper,
   createOpenAIHostedWebSearchWrapper,
   inlineOpenAIResponsesAudio,
+  mapAssistantMessageStream,
   streamWithPayloadPatch,
+  transformProviderStreamMessages,
   wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
@@ -284,10 +286,34 @@ export function wrapClawRouterStream(
     routedStream,
     (input) => ctx.nativeWebSearchAllowedByToolPolicy !== false && canSearch(input),
   );
-  return (model, context, options) =>
-    (model.api === "anthropic-messages" ? messagesSearch : responsesSearch)(
-      model,
-      context,
-      options,
+  return (model, context, options) => {
+    if (model.api !== "anthropic-messages") {
+      return responsesSearch(model, context, options);
+    }
+    let denial: { status: string; code: string } | undefined;
+    const response = messagesSearch(model, context, {
+      ...options,
+      onResponse(received, requestModel) {
+        const { status, headers } = received;
+        const code = headers["x-clawrouter-error-code"];
+        denial =
+          (status === 402 && code === "provider_budget_exhausted") ||
+          (status === 403 && code === "model_not_allowed")
+            ? { status: String(status), code }
+            : undefined;
+        return options?.onResponse?.(received, requestModel);
+      },
+    });
+    return mapAssistantMessageStream(response, (output) =>
+      transformProviderStreamMessages(
+        output,
+        (message) => {
+          if (denial && message.stopReason === "error" && message.errorCode === denial.status) {
+            message.errorCode = denial.code;
+          }
+        },
+        { includeError: true },
+      ),
     );
+  };
 }

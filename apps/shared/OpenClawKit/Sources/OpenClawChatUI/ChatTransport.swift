@@ -979,6 +979,7 @@ public protocol OpenClawChatTransport: Sendable {
     /// Captures the current route for a durable outbox flush. Implementations
     /// backed by a mutable gateway must override this with route-checked calls.
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult
+    func supportsLocalOutboxCapture() async -> Bool
     /// Whether the current Gateway refuses a queued message whose last read entry left the chat.
     /// Nil means the route is not available.
     func gatewayChecksExpectedLeaf() async -> Bool?
@@ -1074,6 +1075,7 @@ public protocol OpenClawChatTransport: Sendable {
     func loadSourceContext() async -> OpenClawChatSourceContext?
     func loadEmbedScriptsPermission() async -> Bool
     func loadSourceFavicon(host: String) async -> CGImage?
+    func loadProfileAvatar(id: String, revision: String) async -> CGImage?
     #if os(iOS)
     func loadMCPPluginIcons(serverNames: [String]) async -> [String: Data]
     #endif
@@ -1113,6 +1115,10 @@ extension OpenClawChatTransport {
 
     public func loadEmbedScriptsPermission() async -> Bool {
         false
+    }
+
+    public func loadProfileAvatar(id _: String, revision _: String) async -> CGImage? {
+        nil
     }
 
     public func loadSourceFavicon(host _: String) async -> CGImage? {
@@ -1239,6 +1245,10 @@ extension OpenClawChatTransport {
     }
 
     public func gatewayChecksExpectedLeaf() async -> Bool? {
+        false
+    }
+
+    public func supportsLocalOutboxCapture() async -> Bool {
         false
     }
 

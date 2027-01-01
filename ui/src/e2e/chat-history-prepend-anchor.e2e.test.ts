@@ -6,6 +6,7 @@ import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import type { MockGatewayWindow } from "../test-helpers/control-ui-e2e-contract.ts";
 import {
   captureUiProofEnabled,
+  chatThreadDistanceFromBottom,
   controlUiSessionUrl,
   createChatFlowE2eSuite,
   installMockGateway,
@@ -376,6 +377,7 @@ suite.define(() => {
         const probe = await sampleHistoryAnchor(anchor);
         const scrollTop = () => thread.evaluate((element) => element.scrollTop);
         const heldOffset = await scrollTop();
+        const heldDistance = await chatThreadDistanceFromBottom(page);
         if (activeTouch) {
           await thread.evaluate(touchGesture, { start: true, momentum });
         }
@@ -384,9 +386,11 @@ suite.define(() => {
         if (activeTouch) {
           await twoFrames(page);
           expect(
-            await scrollTop(),
+            Math.abs(
+              (await chatThreadDistanceFromBottom(page)) - heldDistance + (momentum ? 20 : 0),
+            ),
             "a history prepend must not write the scroll offset during an active touch",
-          ).toBe(heldOffset + (momentum ? 20 : 0));
+          ).toBeLessThanOrEqual(1);
           await thread.evaluate(touchGesture, { start: false, momentum });
         }
         await waitForChatScrollIdle(page);

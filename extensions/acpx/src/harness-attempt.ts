@@ -20,6 +20,9 @@ import {
 import {
   buildCurrentInboundPrompt,
   createAgentHarnessAttemptLifecycle,
+  isAgentHarnessThinkLevelClampAllowed,
+  normalizeThinkLevel,
+  selectSupportedThinkingLevel,
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessPreflightError,
@@ -84,6 +87,7 @@ import {
 import { readAcpSelectOption } from "./harness-config-option.js";
 import { harnessSessionKey } from "./harness-session-key.js";
 import { createAcpToolCallProjection } from "./harness-tool-calls.js";
+import { nativeBindingResource, type NativeSessionBindings } from "./native-session-binding.js";
 import {
   denyPermissionOnce,
   hostCapabilityApprovals,
@@ -572,6 +576,8 @@ export async function runAcpHarnessAttempt(params: {
   runtime: CompleteAcpRuntime;
   agent: string;
   harnessId: string;
+  bindings?: NativeSessionBindings;
+  assertRefreshLaunchCurrent?: () => void;
   label: string;
   command: string[];
   generationSignal: AbortSignal;
@@ -582,6 +588,7 @@ export async function runAcpHarnessAttempt(params: {
   };
   logger?: { warn: (message: string) => void };
   promptTextLimitBytes?: number;
+  allowThinkLevelClamp?: boolean;
 }): Promise<EmbeddedRunAttemptResult> {
   const { input, runtime } = params;
   const { agentId, sessionKey } = input;
@@ -589,6 +596,12 @@ export async function runAcpHarnessAttempt(params: {
     throw new Error("ACP chat requires an owned OpenClaw session");
   }
   const ownerAgentId: string = agentId;
+  const bindingKey = harnessSessionKey(ownerAgentId, params.harnessId, input.sessionId);
+  let bindingResource = bindingKey;
+  let refresh: Awaited<ReturnType<NativeSessionBindings["read"]>>["pending"];
+  let refreshHandle: AcpRuntimeTurnInput["handle"] | undefined;
+  let publicationStarted = false;
+  let publicationCommitted = false;
   const startedAtMs = Date.now();
   const exec = input.execOverrides;
   const fullAccess =
@@ -951,7 +964,7 @@ export async function runAcpHarnessAttempt(params: {
   async function retryStaleHandle<A, T>(
     operation: (arg: A) => Promise<T>,
     arg: A,
-    refresh: () => Promise<unknown> | undefined,
+    refreshStaleHandle: () => Promise<unknown> | undefined,
   ): Promise<T> {
     try {
       return await operation(arg);
@@ -967,7 +980,7 @@ export async function runAcpHarnessAttempt(params: {
       assertActive();
       staleRetried = true;
       await abandonPreflight();
-      await refresh();
+      await refreshStaleHandle();
       assertActive();
       return await operation(arg);
     }
@@ -989,6 +1002,7 @@ export async function runAcpHarnessAttempt(params: {
       loopback = await input.hostCapabilities.openToolLoopback?.({
         ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
         excludedTools: ["sessions_yield"],
+        ...(refresh && { toolCallsAllowed: () => publicationCommitted }),
       });
       assertActive();
       mcpServers = loopback
@@ -1006,13 +1020,12 @@ export async function runAcpHarnessAttempt(params: {
     if (toolsAtCreation) {
       await attachTools();
     }
-    const harnessKey = harnessSessionKey(ownerAgentId, params.harnessId, input.sessionId);
     const target = () => ({
       onPreflightRelease(release: () => Promise<void>) {
         releasePreflight = release;
       },
       agentId,
-      sessionKey: contained ? `${harnessKey}:contained` : harnessKey,
+      sessionKey: contained ? `${bindingResource}:contained` : bindingResource,
       agent: params.agent,
       agentCommand: contained?.command ?? params.command,
       mode: "persistent" as const,
@@ -1029,6 +1042,9 @@ export async function runAcpHarnessAttempt(params: {
       }),
     });
     let handle = await runtime.ensureSession(target());
+    if (refresh && !publicationStarted) {
+      refreshHandle = handle;
+    }
     assertActive();
     const supportsToolAttachment =
       (params.agent === "antigravity" && isNativeAgyLaunch(params.command)) ||
@@ -1075,21 +1091,33 @@ export async function runAcpHarnessAttempt(params: {
       compat.thinkingLevels.includes(catalogDefault)
         ? catalogDefault
         : undefined;
-    const effort = input.requestedThinkLevel ?? inheritedEffort;
-    if (effort !== undefined) {
+    const requestedEffort = input.requestedThinkLevel ?? inheritedEffort;
+    if (requestedEffort !== undefined) {
       const selected = modelChanged ? await runtime.getStatus({ handle, signal }) : status;
       assertActive();
       const option = readAcpSelectOption(selected.details?.configOptions, "thought_level");
       const levels = selected.models?.currentModelId === nativeModelId ? option?.values : undefined;
-      if ((option || inheritedEffort !== undefined) && !levels?.includes(effort)) {
-        const hint = levels?.length
-          ? `Choose one of: ${levels.join(", ")}.`
-          : "Choose a supported effort.";
-        throw new Error(
-          `${params.label} does not offer thinking level ${effort} for this model. ${hint} Then retry your message.`,
-        );
+      const canClamp =
+        (params.allowThinkLevelClamp ?? isAgentHarnessThinkLevelClampAllowed()) ||
+        input.requestedThinkLevel === undefined;
+      let effort: string | undefined = requestedEffort;
+      if ((option || inheritedEffort !== undefined) && !levels?.includes(requestedEffort)) {
+        if (canClamp) {
+          effort = resolveAcpSupportedThinkingLevel({
+            requested: requestedEffort,
+            offeredLevels: levels,
+            currentValue: option?.currentValue,
+          });
+        } else {
+          const hint = levels?.length
+            ? `Choose one of: ${levels.join(", ")}.`
+            : "Choose a supported effort.";
+          throw new Error(
+            `${params.label} does not offer thinking level ${requestedEffort} for this model. ${hint} Then retry your message.`,
+          );
+        }
       }
-      if (option && option.currentValue !== effort) {
+      if (effort !== undefined && option && option.currentValue !== effort) {
         const accepted = await runtime.setConfigOption({
           handle,
           key: option.id,
@@ -1118,14 +1146,56 @@ export async function runAcpHarnessAttempt(params: {
       await abandonPreflight();
       assertActive();
       handle = await runtime.ensureSession(target());
+      if (refresh && !publicationStarted) {
+        refreshHandle = handle;
+      }
       assertActive();
     }
     const advertisesAntigravity = await runtime.advertisesAntigravity({ handle });
     assertActive();
     return { handle, status, lastRequestId, mcpServers, advertisesAntigravity };
   }
+  async function retirePreviousBinding(revision: string) {
+    const resource = nativeBindingResource(bindingKey, revision);
+    for (const variant of params.containment ? ["", ":contained"] : [""]) {
+      try {
+        const handle = await runtime.findSession({
+          sessionKey: `${resource}${variant}`,
+          agentId: ownerAgentId,
+          agent: params.agent,
+        });
+        if (handle) {
+          const predecessor = {
+            ...handle,
+            bridgeSession: {
+              agentId: ownerAgentId,
+              sessionKey,
+              native: true,
+              ...(variant ? { contained: true } : {}),
+            },
+          };
+          await runtime.close({
+            handle: predecessor,
+            reason: "native-session-refreshed",
+            discardPersistentState: false,
+          });
+        }
+      } catch {
+        log.warn("Could not release the previous ACP session", { runId: input.runId });
+      }
+    }
+  }
   try {
     assertActive();
+    const binding = await params.bindings?.read(bindingKey);
+    assertActive();
+    refresh = binding?.pending;
+    if (binding) {
+      bindingResource = nativeBindingResource(
+        bindingKey,
+        refresh?.candidateRevision ?? binding.revision,
+      );
+    }
     activeAttachment = setActiveEmbeddedRun(
       input.sessionId,
       activeRun,
@@ -2106,6 +2176,21 @@ export async function runAcpHarnessAttempt(params: {
         ),
       };
     };
+    if (refresh) {
+      if (prepared.lastRequestId || prepared.status.sessionOrigin === "resume") {
+        throw new Error("Native session refresh candidate already has conversation state.");
+      }
+      const assertRefreshCurrent = () => {
+        assertActive();
+        params.assertRefreshLaunchCurrent?.();
+      };
+      assertRefreshCurrent();
+      publicationStarted = true;
+      await params.bindings?.publish(bindingKey, refresh, assertRefreshCurrent);
+      publicationCommitted = true;
+      void retirePreviousBinding(refresh.expectedRevision);
+      assertRefreshCurrent();
+    }
     let outcome = await retryStaleHandle(consumeAcpTurnStream, stream, async () => {
       const refreshed = await prepareSession(contained, systemPromptAppend, prepared);
       turn.handle = refreshed.handle;
@@ -2390,6 +2475,21 @@ export async function runAcpHarnessAttempt(params: {
     decideSteerGate("closed");
     clearTimeout(timer);
     if (failure || signal.aborted) {
+      if (refresh) {
+        try {
+          if (
+            await params.bindings?.abandon(bindingKey, refresh, () =>
+              params.generationSignal.throwIfAborted(),
+            )
+          ) {
+            if (refreshHandle) {
+              await runtime.close({ handle: refreshHandle, reason: "abandoned-session-refresh" });
+            }
+          }
+        } catch {
+          log.warn("Could not release an uncommitted ACP refresh", { runId: input.runId });
+        }
+      }
       await abandonPreflight();
     }
     toolFacts = (await closeLoopback()?.catch(() => undefined)) ?? toolFacts;
@@ -2486,4 +2586,49 @@ export async function runAcpHarnessAttempt(params: {
     await runAgentEndSideEffectsAsync(agentEnd);
   }
   return result;
+}
+
+function resolveAcpSupportedThinkingLevel(params: {
+  requested: string;
+  offeredLevels: readonly string[] | undefined;
+  currentValue?: string;
+}): string | undefined {
+  const { offeredLevels } = params;
+  if (!offeredLevels?.length) {
+    return undefined;
+  }
+  if (offeredLevels.includes(params.requested)) {
+    return params.requested;
+  }
+  const normalizedRequested = normalizeThinkLevel(params.requested);
+  const rawByNormalized = new Map<NonNullable<typeof normalizedRequested>, string>();
+  for (const level of offeredLevels) {
+    const normalized = normalizeThinkLevel(level);
+    if (normalized && !rawByNormalized.has(normalized)) {
+      rawByNormalized.set(normalized, level);
+    }
+  }
+  if (normalizedRequested && rawByNormalized.size > 0) {
+    const exact = rawByNormalized.get(normalizedRequested);
+    if (exact !== undefined) {
+      return exact;
+    }
+    const normalizedCurrent = params.currentValue
+      ? normalizeThinkLevel(params.currentValue)
+      : undefined;
+    const defaultLevel =
+      normalizedCurrent && rawByNormalized.has(normalizedCurrent) ? normalizedCurrent : undefined;
+    const resolved = selectSupportedThinkingLevel({
+      offeredLevels: [...rawByNormalized.keys()],
+      level: normalizedRequested,
+      defaultLevel,
+    });
+    const matched = rawByNormalized.get(resolved);
+    if (matched !== undefined) {
+      return matched;
+    }
+  }
+  return params.currentValue && offeredLevels.includes(params.currentValue)
+    ? params.currentValue
+    : offeredLevels[0];
 }

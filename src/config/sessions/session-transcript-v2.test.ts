@@ -33,9 +33,11 @@ import { appendSharedFork } from "./transcript-v2-fork.test-support.js";
 import { shareTranscriptRuns } from "./transcript-v2-ranges.js";
 import { isTranscriptV2 } from "./transcript-v2-read.js";
 
+const sessionHeader = (id: string) => ({ type: "session", version: 3, id });
+
 function initialEvents(sessionId: string) {
   return [
-    { type: "session", version: 3, id: sessionId },
+    sessionHeader(sessionId),
     messageEvent("question", null, { role: "user", content: "What color?" }),
     messageEvent("answer", "question", { role: "assistant", content: "Blue." }),
   ];
@@ -52,13 +54,18 @@ function append(
   );
 }
 
+function seedFork(database: OpenClawAgentDatabase, parent: ReturnType<typeof transcriptScope>) {
+  const child = transcriptScope(parent.env, "child", database.path);
+  const events = initialEvents(parent.sessionId);
+  const fork = initialEvents(child.sessionId);
+  append(database, parent, events, { transcriptStorage: "v2" });
+  appendSharedFork(database, parent.sessionId, child, fork[0]!, fork.length - 1);
+  return { child, events, fork };
+}
+
 it("shares V2 fork messages, isolates later appends and keeps the child readable after parent purge", () =>
   withTranscriptDatabase("parent", async ({ database, scope: parent }) => {
-    const child = transcriptScope(parent.env, "child", database.path);
-    const parentEvents = initialEvents(parent.sessionId);
-    const childEvents = initialEvents(child.sessionId);
-    append(database, parent, parentEvents, { transcriptStorage: "v2" });
-    appendSharedFork(database, parent.sessionId, child, childEvents[0]!, childEvents.length - 1);
+    const { child, events: parentEvents, fork: childEvents } = seedFork(database, parent);
     const parentTail = messageEvent("next", "answer", { role: "user", content: "Parent only" });
     const childTail = messageEvent("next", "answer", { role: "user", content: "Child only" });
     append(database, parent, [parentTail]);
@@ -119,11 +126,7 @@ it("keeps unconfigured transcripts on V1 even when the database contains a V2 se
 
 it("rewrites one V2 history without changing the fork and can append after replacement", () =>
   withTranscriptDatabase("parent", async ({ database, scope: parent }) => {
-    const child = transcriptScope(parent.env, "child", database.path);
-    const before = initialEvents(parent.sessionId);
-    const fork = initialEvents(child.sessionId);
-    append(database, parent, before, { transcriptStorage: "v2" });
-    appendSharedFork(database, parent.sessionId, child, fork[0]!, fork.length - 1);
+    const { child, events: before, fork } = seedFork(database, parent);
     const rewritten = [
       before[0]!,
       messageEvent("replacement", null, { role: "user", content: "Different history" }),
@@ -152,11 +155,7 @@ it("does not advance V2 ownership when a duplicate event is rejected", () =>
 
 it("replaces a bounded V2 suffix without changing a sibling's shared messages", () =>
   withTranscriptDatabase("parent", async ({ database, scope: parent }) => {
-    const child = transcriptScope(parent.env, "child", database.path);
-    const events = initialEvents(parent.sessionId);
-    const fork = initialEvents(child.sessionId);
-    append(database, parent, events, { transcriptStorage: "v2" });
-    appendSharedFork(database, parent.sessionId, child, fork[0]!, fork.length - 1);
+    const { child, events, fork } = seedFork(database, parent);
     runSqliteImmediateTransactionSync(database.db, () =>
       replaceSqliteTranscriptSuffixInTransaction(
         database,
@@ -172,10 +171,7 @@ it("replaces a bounded V2 suffix without changing a sibling's shared messages", 
 
 it("copies a shared fork to another database with its whole history", () =>
   withTranscriptDatabase("parent", async ({ database, scope: parent }) => {
-    const child = transcriptScope(parent.env, "child", database.path);
-    const inherited = initialEvents(child.sessionId);
-    append(database, parent, initialEvents(parent.sessionId), { transcriptStorage: "v2" });
-    appendSharedFork(database, parent.sessionId, child, inherited[0]!, inherited.length - 1);
+    const { child, fork: inherited } = seedFork(database, parent);
     const tail = messageEvent("tail", "answer", { role: "user", content: "Why blue?" });
     append(database, child, [tail]);
 
@@ -220,7 +216,7 @@ it("trims a fork of a branched chat after moving it to another database", () =>
       database,
       parent,
       [
-        { type: "session", version: 3, id: parent.sessionId },
+        sessionHeader(parent.sessionId),
         root,
         say("abandoned", "root", "assistant"),
         say("abandoned-reply", "abandoned", "user"),
@@ -228,7 +224,7 @@ it("trims a fork of a branched chat after moving it to another database", () =>
       ],
       { transcriptStorage: "v2" },
     );
-    append(database, child, [{ type: "session", version: 3, id: child.sessionId }], {
+    append(database, child, [sessionHeader(child.sessionId)], {
       transcriptStorage: "v2",
     });
     runSqliteImmediateTransactionSync(database.db, () =>
@@ -277,11 +273,7 @@ it("trims a fork of a branched chat after moving it to another database", () =>
 
 it("rewrites a shared message with logical conflict detection and releases only its owner", () =>
   withTranscriptDatabase("parent", async ({ database, scope: parent }) => {
-    const child = transcriptScope(parent.env, "child", database.path);
-    const events = initialEvents(parent.sessionId);
-    const fork = initialEvents(child.sessionId);
-    append(database, parent, events, { transcriptStorage: "v2" });
-    appendSharedFork(database, parent.sessionId, child, fork[0]!, fork.length - 1);
+    const { child, events, fork } = seedFork(database, parent);
     const changed = messageEvent("question", null, { role: "user", content: "What time?" });
     const rewrite = () =>
       runSqliteImmediateTransactionSync(database.db, () =>
@@ -299,11 +291,7 @@ it("rewrites a shared message with logical conflict detection and releases only 
       deleteSqliteSessionStateRows(database, child.sessionId),
     );
     const nextFork = transcriptScope(parent.env, "next-fork", database.path);
-    const nextEvents = [
-      { type: "session", version: 3, id: nextFork.sessionId },
-      changed,
-      events[2]!,
-    ];
+    const nextEvents = [sessionHeader(nextFork.sessionId), changed, events[2]!];
     appendSharedFork(database, parent.sessionId, nextFork, nextEvents[0]!, nextEvents.length - 1);
     expect(await loadTranscriptEvents(nextFork)).toEqual(nextEvents);
     expect(await loadTranscriptEvents(parent)).toEqual([events[0], changed, events[2]]);
@@ -318,10 +306,10 @@ it("reads a fork's newest messages without sorting it or walking its parent's la
         content: prefix + String(index),
       });
     const history = Array.from({ length: 40 }, (_, index) => message(index + 1));
-    append(database, parent, [initialEvents(parent.sessionId)[0]!, ...history], {
+    append(database, parent, [sessionHeader(parent.sessionId), ...history], {
       transcriptStorage: "v2",
     });
-    appendSharedFork(database, parent.sessionId, child, initialEvents(child.sessionId)[0]!, 6);
+    appendSharedFork(database, parent.sessionId, child, sessionHeader(child.sessionId), 6);
     append(database, child, [message(7, "own")]);
 
     const reads: Array<[string, readonly unknown[]]> = [];
@@ -374,7 +362,7 @@ it("rejects a fork when shared history is missing from its owner", () =>
   withTranscriptDatabase("owner", async ({ database, scope: parent }) => {
     const child = transcriptScope(parent.env, "child", database.path);
     append(database, parent, initialEvents(parent.sessionId), { transcriptStorage: "v2" });
-    appendSharedFork(database, parent.sessionId, child, initialEvents(child.sessionId)[0]!, 2);
+    appendSharedFork(database, parent.sessionId, child, sessionHeader(child.sessionId), 2);
     database.db
       .prepare("DELETE FROM transcript_events WHERE session_id = ? AND seq = 1")
       .run(parent.sessionId);
