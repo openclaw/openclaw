@@ -1,0 +1,373 @@
+// extensions/discord/src/monitor/threading.discord-001.test.ts
+// Boundary: stock planner and durable sender, with a loopback title model and
+// an in-process receiver at RequestClient.fetch. No Discord connection is opened.
+import assert from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { rename, writeFile } from "node:fs/promises";
+import type { ServerResponse } from "node:http";
+import { text as readText } from "node:stream/consumers";
+import { setTimeout as delay } from "node:timers/promises";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import {
+  createTestRegistry,
+  getActivePluginRegistry,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { withServer } from "openclaw/plugin-sdk/test-env";
+import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
+import { it, vi } from "vitest";
+import { modelDefinition } from "../../../../src/agents/model-auth.fixtures.test-support.js";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../../../src/config/runtime-snapshot.js";
+import { discordPlugin } from "../channel.js";
+import {
+  ChannelType,
+  Message,
+  MessageType,
+  RequestClient,
+  type APIMessage,
+} from "../internal/discord.js";
+import { deliverDiscordReply } from "./reply-delivery.js";
+import { resolveDiscordAutoThreadReplyPlan } from "./threading.auto-thread.js";
+
+const TITLE = "delivers the reply to the new thread before its generated title arrives";
+const PRODUCT = "49217f7f8a7f92176d84cec989fb96b956acc6a6";
+const TREE = "baf10afcafa261cd74af3e53e2efcbca1852cfa6";
+const SOURCE = "Please sort the blue folio cards";
+const REPLY = "The blue cards are sorted.";
+const GENERATED = "Sorting the blue cards";
+const ROOM = "folio";
+const LABEL_SOURCE = `Channel: ${ROOM}\n\nMessage:\n${SOURCE}`;
+const PROVIDER = "folio-title";
+const MODEL = "folio-title-model";
+const REF = `${PROVIDER}/${MODEL}`;
+
+type Obj = Record<string, unknown>;
+const tag = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+function object(x: unknown): Obj {
+  assert.ok(x !== null && typeof x === "object" && !Array.isArray(x));
+  return x as Obj;
+}
+function string(x: unknown): string {
+  assert.ok(typeof x === "string" && x.length > 0);
+  return x;
+}
+function snowflake(): string {
+  return (300000000000000000n + BigInt(`0x${randomBytes(7).toString("hex")}`)).toString();
+}
+function response(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status, headers: { "content-type": "application/json" },
+  });
+}
+function finalUserText(body: Obj): string {
+  assert.ok(Array.isArray(body.messages));
+  const m = object(body.messages.at(-1));
+  assert.equal(m.role, "user");
+  if (typeof m.content === "string") return m.content;
+  assert.ok(Array.isArray(m.content) && m.content.length === 1);
+  const block = object(m.content[0]);
+  assert.equal(block.type, "text");
+  return string(block.text);
+}
+
+it(TITLE, { timeout: 90_000, retry: 0 }, async ({ signal }) => {
+  const bind = {
+    validation: process.env.CASE_HEAD, product: process.env.CASE_PRODUCT,
+    tree: process.env.CASE_TREE, run: process.env.CASE_RUN, attempt: process.env.CASE_ATTEMPT,
+  };
+  assert.equal(bind.product, PRODUCT);
+  assert.equal(bind.tree, TREE);
+  assert.equal(bind.attempt, "1");
+
+  let stage = "setup";
+  let fetches = 0, modelCalls = 0, badRest = false, badModel = false;
+  try {
+    await withOpenClawTestState({ label: "folio-discord-thread" }, async state => {
+      const parent = snowflake(), original = snowflake(), human = snowflake(), guild = snowflake();
+      assert.equal(new Set([parent, original, human, guild]).size, 4);
+      const author = {
+        id: human, username: "folio-reader", discriminator: "0", avatar: null, bot: false,
+      };
+      const originalMessage = {
+        id: original, channel_id: parent, guild_id: guild, author, content: SOURCE,
+        type: MessageType.Default, timestamp: new Date().toISOString(), edited_timestamp: null,
+        tts: false, mention_everyone: false, mentions: [], mention_roles: [],
+        attachments: [], embeds: [], pinned: false,
+      } as APIMessage & { guild_id: string };
+
+      let clock = 0;
+      const next = () => ++clock;
+      let thread = "", delivered = "";
+      let held: ServerResponse | undefined;
+      let labelInput = "", labelModel = "", modelAt = 0, releaseAt = 0;
+      let planAt = 0, receiptAt = 0, patchSettledAt = 0;
+      let threadIssuedAt = 0, messageIssuedAt = 0;
+      const calls: {
+        kind: "lookup" | "create" | "channel" | "message" | "rename";
+        method: string; channel: string; source: string | null;
+        value: string | null; returned: string; at: number;
+      }[] = [];
+      const messagePosts: string[] = [];
+      const patches: string[] = [];
+      const key = (id: string) => `channel:${id}`;
+      const liveHold = () =>
+        held !== undefined && !held.destroyed && !held.writableEnded && releaseAt === 0;
+      async function until(predicate: () => boolean) {
+        const end = Date.now() + 25_000;
+        while (!predicate()) {
+          signal.throwIfAborted();
+          assert.ok(!badRest && !badModel, "unexpected transport request");
+          assert.ok(Date.now() < end, "required observation unavailable");
+          await delay(5);
+        }
+      }
+
+      // Observe every request, including unexpected requests whose errors a stock
+      // lookup or background rename might catch. Never inspect or retain headers.
+      const receive: typeof fetch = async (input, init) => {
+        fetches++;
+        try {
+          const u = new URL(input instanceof Request ? input.url : String(input));
+          assert.equal(u.origin, "https://discord.com");
+          assert.equal(u.search, "");
+          const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+          const p = u.pathname;
+          const at = next();
+          const body = (): Obj => {
+            assert.equal(typeof init?.body, "string");
+            return object(JSON.parse(init!.body as string));
+          };
+
+          const postMatch = /^\/api\/v10\/channels\/(\d+)\/messages$/u.exec(p);
+          if (method === "POST" && postMatch) messagePosts.push(postMatch[1]);
+          if (method === "PATCH") patches.push(p);
+
+          if (method === "GET" && p === `/api/v10/channels/${parent}/messages/${original}`) {
+            assert.equal(calls.length, 0);
+            calls.push({kind:"lookup",method,channel:tag(parent),source:tag(original),
+              value:tag(originalMessage.content),returned:tag(originalMessage.id),at});
+            return response(originalMessage); // Existing human message, no existing thread.
+          }
+          if (method === "POST" && p === `/api/v10/channels/${parent}/messages/${original}/threads`) {
+            assert.deepEqual(calls.map(x => x.kind), ["lookup"]);
+            const b = body();
+            assert.deepEqual(b, {name:SOURCE, auto_archive_duration:60});
+            thread = originalMessage.id; // A thread created from a message shares its starter's ID.
+            assert.notEqual(thread, parent);
+            const result = {id:thread, parent_id:parent, guild_id:guild, type:ChannelType.PublicThread, name:SOURCE};
+            calls.push({kind:"create",method,channel:tag(parent),source:tag(original),
+              value:tag(string(b.name)),returned:tag(result.id),at});
+            threadIssuedAt = next();
+            return response(result, 201);
+          }
+          if (thread && method === "GET" && p === `/api/v10/channels/${thread}`) {
+            assert.ok(liveHold());
+            const result = {id:thread, parent_id:parent, guild_id:guild, type:ChannelType.PublicThread, name:SOURCE};
+            calls.push({kind:"channel",method,channel:tag(thread),source:null,value:null,returned:tag(result.id),at});
+            return response(result);
+          }
+          if (postMatch && method === "POST") {
+            assert.ok(liveHold());
+            assert.equal(postMatch[1], thread);
+            assert.equal(messagePosts.length, 1);
+            assert.equal(patches.length, 0);
+            const b = body();
+            assert.equal(b.content, REPLY);
+            assert.equal(b.message_reference, undefined);
+            assert.ok(b.components == null || (Array.isArray(b.components) && !b.components.length));
+            assert.ok(b.embeds == null || (Array.isArray(b.embeds) && !b.embeds.length));
+            delivered = snowflake();
+            assert.ok(![parent, original, human, guild, thread].includes(delivered));
+            const result = {id:delivered, channel_id:postMatch[1], content:b.content};
+            calls.push({kind:"message",method,channel:tag(result.channel_id),source:null,
+              value:tag(string(b.content)),returned:tag(result.id),at});
+            messageIssuedAt = next();
+            return response(result, 201);
+          }
+          if (method === "PATCH" && thread && p === `/api/v10/channels/${thread}`) {
+            assert.ok(receiptAt > 0 && releaseAt > receiptAt && releaseAt < at);
+            assert.equal(patches.length, 1);
+            assert.deepEqual(messagePosts, [thread]);
+            const b = body();
+            assert.deepEqual(b, {name:GENERATED});
+            const result = {id:thread, parent_id:parent, guild_id:guild, type:ChannelType.PublicThread, name:b.name};
+            calls.push({kind:"rename",method,channel:tag(thread),source:null,
+              value:tag(string(b.name)),returned:tag(result.id),at});
+            return response(result);
+          }
+          assert.fail("unexpected Discord REST route");
+        } catch (e) {
+          badRest = true;
+          throw e;
+        }
+      };
+
+      // Ephemeral interface placeholders, not real credentials. Only the title
+      // server binds a socket; Discord traffic terminates in receive().
+      const placeholder = randomUUID();
+      const rest = new RequestClient(placeholder, {fetch:receive, queueRequests:false});
+      assert.equal(rest.options.fetch, receive);
+      assert.equal(rest.options.apiBaseUrl, "https://discord.com/api/v10");
+      const patchObserver = vi.spyOn(rest, "patch"); // Call-through; join its original promise.
+      const previousRegistry = getActivePluginRegistry();
+      const previousConfig = getRuntimeConfigSnapshot();
+      try {
+        await withServer((req, res) => {
+          void (async () => {
+            assert.equal(++modelCalls, 1);
+            assert.equal(req.method, "POST");
+            assert.equal(req.url, "/v1/chat/completions");
+            const b = object(JSON.parse(await readText(req)));
+            assert.equal(b.stream, true);
+            labelModel = string(b.model);
+            assert.equal(labelModel, MODEL);
+            const source = object(JSON.parse(finalUserText(b)));
+            assert.deepEqual(source, {conversationLabelSource:LABEL_SOURCE});
+            labelInput = string(source.conversationLabelSource);
+            assert.ok(threadIssuedAt > 0);
+            modelAt = next();
+            held = res; // No headers, chunk, or title sent yet.
+          })().catch(() => {
+            badModel = true;
+            res.destroy();
+          });
+        }, async baseUrl => {
+          assert.equal(new URL(baseUrl).hostname, "127.0.0.1");
+          const cfg: OpenClawConfig = {
+            session: {store:state.statePath("sessions.json")},
+            agents: {defaults:{workspace:state.workspaceDir, skipBootstrap:true,
+              model:{primary:REF}, utilityModel:REF}},
+            models: {mode:"replace",providers:{[PROVIDER]:{
+              baseUrl:baseUrl + "/v1", api:"openai-completions", apiKey:randomUUID(),
+              agentRuntime:{id:"openclaw"},
+              models:[modelDefinition(MODEL,{api:"openai-completions",reasoning:false,contextWindow:16000})],
+            }}},
+          };
+          setRuntimeConfigSnapshot(cfg);
+          setActivePluginRegistry(createTestRegistry([
+            {pluginId:"discord",source:"test",plugin:discordPlugin},
+          ]));
+
+          const message = new Message({rest}, originalMessage);
+          assert.equal(message.author?.bot, false);
+          assert.equal(message.author.id, human);
+          assert.equal(message.channelId, parent);
+          assert.equal(message.guild_id, guild);
+          assert.equal(message.content, SOURCE);
+
+          stage = "plan";
+          const plan = await resolveDiscordAutoThreadReplyPlan({
+            client:{rest} as Parameters<typeof resolveDiscordAutoThreadReplyPlan>[0]["client"],
+            message, messageChannelId:message.channelId, channel:"discord", agentId:"main",
+            isGuildMessage:message.guild_id === guild, channelType:ChannelType.GuildText,
+            channelConfig:{allowed:true,autoThread:true,autoThreadName:"generated"},
+            channelName:ROOM, baseText:message.content, combinedBody:message.content, cfg,
+            replyToMode:"off", parentSessionKey:`agent:main:discord:channel:${parent}`,
+          });
+          planAt = next();
+          assert.ok(thread && plan.autoThreadContext);
+          assert.equal(plan.autoThreadContext.createdThreadId, thread);
+          assert.equal(plan.deliverTarget, key(thread));
+          assert.notEqual(plan.deliverTarget, key(parent));
+
+          stage = "held-title";
+          await until(() => liveHold());
+          assert.ok(!badModel && !badRest);
+          assert.equal(patchObserver.mock.calls.length, 0);
+          assert.deepEqual(messagePosts, []);
+
+          stage = "delivery";
+          const deliveredReply = await deliverDiscordReply({
+            cfg, token:placeholder, rest, replies:[{text:REPLY}],
+            target:plan.deliverTarget, // The actual planner output, not a reconstructed destination.
+            textLimit:2000, kind:"final",
+          });
+          assert.equal(deliveredReply.visibleReplySent, true);
+          assert.ok("receipt" in deliveredReply && deliveredReply.receipt);
+          const receipt = deliveredReply.receipt;
+          assert.ok(delivered);
+          assert.deepEqual(deliveredReply.messageIds, [delivered]);
+          assert.equal(receipt.primaryPlatformMessageId, delivered);
+          assert.deepEqual(receipt.platformMessageIds, [delivered]);
+          assert.deepEqual(receipt.parts.map(part => part.platformMessageId), [delivered]);
+          const zeroBefore = patches.length;
+          const heldAtReceipt = liveHold();
+          assert.equal(heldAtReceipt, true);
+          assert.equal(zeroBefore, 0);
+          assert.equal(patchObserver.mock.calls.length, 0);
+          assert.deepEqual(messagePosts, [thread]);
+          receiptAt = next();
+
+          stage = "title-release";
+          const answer = held;
+          assert.ok(answer && !answer.destroyed && !answer.writableEnded);
+          const chunk = {
+            id:`chatcmpl-${randomUUID()}`, object:"chat.completion.chunk", created:0, model:MODEL,
+            choices:[{index:0,delta:{role:"assistant",content:GENERATED},finish_reason:"stop"}],
+            usage:{prompt_tokens:12,completion_tokens:5,total_tokens:17},
+          };
+          releaseAt = next();
+          answer.writeHead(200, {"content-type":"text/event-stream"});
+          answer.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
+
+          stage = "rename";
+          await until(() => calls.some(x => x.kind === "rename"));
+          assert.equal(patchObserver.mock.calls.length, 1);
+          const observed = patchObserver.mock.results[0];
+          assert.equal(observed.type, "return");
+          const renamed = object(await observed.value);
+          assert.equal(renamed.id, thread);
+          assert.equal(renamed.name, GENERATED);
+          patchSettledAt = next();
+
+          // Both the original durable send and the detached title task's final
+          // REST operation have settled. Count all receiver traffic, not just hits.
+          assert.ok(!badRest && !badModel);
+          assert.equal(modelCalls, 1);
+          assert.deepEqual(messagePosts, [thread]);
+          assert.deepEqual(patches, [`/api/v10/channels/${thread}`]);
+          assert.deepEqual(calls.map(x => x.kind), ["lookup","create","channel","message","rename"]);
+          assert.equal(fetches, calls.length);
+
+          const data = JSON.stringify({
+            ...bind,
+            input:{parent:tag(message.channelId), original:tag(message.id), human:tag(message.author.id),
+              bot:message.author.bot, guild:tag(string(message.guild_id)), channelType:ChannelType.GuildText,
+              source:tag(message.content)},
+            calls, fetches, threadIssuedAt, messageIssuedAt, planAt,
+            plan:{thread:tag(plan.autoThreadContext.createdThreadId), target:tag(plan.deliverTarget),
+              matchesReturnedThread:plan.deliverTarget === key(thread)},
+            model:{count:modelCalls,model:tag(labelModel),source:tag(labelInput),at:modelAt,
+              output:tag(chunk.choices[0].delta.content),releaseAt},
+            receipt:{visible:deliveredReply.visibleReplySent, ids:deliveredReply.messageIds.map(tag),
+              primary:tag(receipt.primaryPlatformMessageId), platform:receipt.platformMessageIds.map(tag),
+              parts:receipt.parts.map(part => tag(part.platformMessageId)),held:heldAtReceipt,
+              renames:zeroBefore,at:receiptAt},
+            final:{thread:tag(string(renamed.id)),name:tag(string(renamed.name)),at:patchSettledAt,
+              replyPosts:messagePosts.length,parentPosts:messagePosts.filter(id=>id===parent).length,
+              patches:patches.length},
+          });
+          assert.ok(Buffer.byteLength(data) <= 6000);
+          await writeFile("/evidence/case.tmp", data, {flag:"wx"});
+          await rename("/evidence/case.tmp", "/evidence/case.json");
+          stage = "complete";
+        });
+      } finally {
+        patchObserver.mockRestore();
+        if (previousRegistry) setActivePluginRegistry(previousRegistry);
+        else resetPluginRuntimeStateForTest();
+        if (previousConfig) setRuntimeConfigSnapshot(previousConfig);
+        else clearRuntimeConfigSnapshot();
+      }
+    });
+  } finally {
+    const diag = JSON.stringify({...bind,stage});
+    assert.ok(Buffer.byteLength(diag) <= 1024);
+    await writeFile("/evidence/diagnostic.json", diag, {flag:"wx"});
+  }
+});
