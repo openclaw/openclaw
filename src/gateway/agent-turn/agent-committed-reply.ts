@@ -6,6 +6,7 @@ import type { RpcSourceIdentity } from "../../sessions/session-controller.rpc-so
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import { isAssistantResultEventForRun } from "../../sessions/transcript-visible-record.js";
 import { isSilentAssistantTranscriptMessage } from "../../shared/chat-message-content.js";
+import { isStoppedPartialMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import { hasAssistantDisplayableNonTextContent } from "../chat-display-projection.helpers.js";
 import { readChatHistoryMessageId } from "../session-history-tail.js";
 import { readSessionMessagesAroundIdWithStatsAsync } from "../session-transcript-readers.js";
@@ -40,7 +41,7 @@ export async function readCommittedAgentReply(
         turn.replyRunId ??= readSessionTranscriptRunId(message);
         const silent = reply?.stopReason === "stop" && isSilentAssistantTranscriptMessage(message);
         const isReply = isAssistantResultEventForRun({ message }, turn.replyRunId ?? "");
-        reply = isReply && !silent ? message : reply;
+        reply = isReply && !silent && !isStoppedPartialMessage(message) ? message : reply;
       }
     }
     chatEnded = page.found && page.offset === 0;

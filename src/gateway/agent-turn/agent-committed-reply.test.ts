@@ -107,6 +107,16 @@ it.each([
   ["nothing", [sent]],
   ["only another message", [sent, answer("injected")]],
   ["only an aborted reply", [sent, answer("cut", "run-1", "aborted")]],
+  [
+    "only the text streamed before a stop",
+    [
+      sent,
+      {
+        ...answer("cut", "run-1"),
+        openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
+      },
+    ],
+  ],
 ])("says the turn was interrupted when it left %s", async (_label, messages) => {
   await expect(readReply(messages)).rejects.toThrow(
     "Your message already arrived in agent:main:main, but its turn was interrupted",
