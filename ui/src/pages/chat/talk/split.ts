@@ -204,7 +204,7 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
         if (clip) {
           const spokenAsCue =
             this.options.speechMethod === "talk.speak" && isCodeHeavySpeechText(clip);
-          if (!spokenAsCue && !normalizeSpeechText(clip)) {
+          if (!spokenAsCue && !/[\p{L}\p{N}]/u.test(normalizeSpeechText(clip))) {
             queued.push({ paragraph, text: clip });
             continue;
           }
@@ -223,7 +223,7 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
       }
       if (
         committed &&
-        (/\p{Nd}[.:．：]$/u.test(committed) ||
+        (/(?:\p{Nd}[.:．：]|(?:^|\s)\p{L}[.．])$/u.test(committed) ||
           !/[\p{Sentence_Terminal}…:：]["'_*~`\p{Pe}\p{Pf}\s\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\uFE0F\u200D]*$/u.test(
             committed,
           ))

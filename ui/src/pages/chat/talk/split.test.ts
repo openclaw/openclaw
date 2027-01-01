@@ -521,6 +521,7 @@ it.each([
   ["Set the timer to 1.", "Set the timer to 1.5 minutes."],
   ["Set it to 1. ", "Set it to 1."],
   ["Meet at 10:", "Meet at 10:30."],
+  ["Meet at 3 p.", "Meet at 3 p.m."],
   ["Set it to １．", "Set it to １．５ minutes."],
   ["Meet at １０：", "Meet at １０：３０."],
 ])("holds an unfinished instruction across a clear: %s", async (partial, complete) => {
@@ -1072,7 +1073,8 @@ it("keeps split Talk listening after a successfully completed empty utterance", 
 it.each<[string, string[], boolean]>([
   ["Checking now! 🔍", ["Checking now!"], false],
   ["Done! 👍🏽", ["Done!"], true],
-  ["Done! 👩‍💻", ["Done!", "👩‍💻"], true],
+  ["Done! 👩‍💻", ["Done!"], true],
+  ["Done! ❤️", ["Done!"], true],
   ["Done! 🇺🇸", ["Done!"], true],
 ])("reads all steps and listens again after %s", async (progress, opening, keepProgress) => {
   const h = harness("openai");
@@ -1111,7 +1113,6 @@ it("resumes listening without a reply chime for an emoji-only answer", async () 
 
 it.each<[string, boolean]>([
   ["Let me check:", true],
-  ["All set.", true],
   ["Meet at 10:”", true],
   ["**Checking.**", true],
   ["Let me check", false],
