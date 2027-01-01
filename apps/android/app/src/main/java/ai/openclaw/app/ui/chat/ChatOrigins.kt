@@ -223,9 +223,11 @@ internal fun ChatIncomingMessages(
   item: ChatTimelineItem.IncomingMessages,
   origins: ChatOriginNavigation,
   returnPoint: () -> ChatReturnPoint,
+  found: Boolean,
   message: @Composable (ChatTimelineItem.Message) -> Unit,
 ) {
   var expanded by rememberSaveable(item.key) { mutableStateOf(true) }
+  LaunchedEffect(found) { if (found) expanded = true }
   val name = origins.name(item.origin) ?: nativeString("Forwarded messages")
   val count = nativeString("\$count messages", item.messages.size)
   Column {

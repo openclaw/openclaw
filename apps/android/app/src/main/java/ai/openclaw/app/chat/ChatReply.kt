@@ -25,8 +25,11 @@ internal data class ChatReplyTarget(
   /** A passage travels in the text, because an ID can only point at a whole message. */
   val replyToId: String? get() = entryId.takeUnless { excerpt }
 
+  /** A command has to start the message, so a quoted passage waits for the next one. */
+  fun goesWith(draft: String): Boolean = replyToId != null || !draft.startsWith("/")
+
   fun messageFor(draft: String): String {
-    if (replyToId != null || draft.startsWith("/")) return draft
+    if (replyToId != null) return draft
     val quoted = text.trim().lineSequence().joinToString("\n") { if (it.isEmpty()) ">" else "> $it" }
     val name = if (own) "User" else author.replace(markdownPunctuation) { "\\${it.value}" }
     return listOf("> **$name:**\n$quoted", draft).filter(String::isNotEmpty).joinToString("\n\n")

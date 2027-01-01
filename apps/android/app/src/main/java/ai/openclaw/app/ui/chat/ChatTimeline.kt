@@ -284,6 +284,14 @@ private fun List<ChatTimelineItem>.withLiveActivity(): List<ChatTimelineItem> {
   }
 }
 
+/** Whether this row shows the saved message, alone or among messages from the same chat. */
+internal fun ChatTimelineItem.holds(entryId: String): Boolean =
+  when (this) {
+    is ChatTimelineItem.Message -> message.entryId == entryId
+    is ChatTimelineItem.IncomingMessages -> messages.any { it.message.entryId == entryId }
+    else -> false
+  }
+
 /** Only the source session joins messages: two chats can share one title. */
 private fun List<ChatTimelineItem>.withIncomingGroups(): List<ChatTimelineItem> {
   fun source(item: ChatTimelineItem?) =

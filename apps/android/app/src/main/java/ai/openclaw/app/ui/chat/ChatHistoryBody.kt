@@ -234,7 +234,7 @@ internal fun ChatMessageList(
       val scope = rememberCoroutineScope()
       var original by remember(fullMessageOwner) { mutableStateOf<String?>(null) }
       val openOriginal: (String) -> Unit = { entryId ->
-        val index = timeline.items.indexOfFirst { (it as? ChatTimelineItem.Message)?.message?.entryId == entryId }
+        val index = timeline.items.indexOfFirst { it.holds(entryId) }
         if (index < 0) {
           Toast.makeText(context, nativeString("Original message unavailable"), Toast.LENGTH_SHORT).show()
         } else {
@@ -383,7 +383,7 @@ internal fun ChatMessageList(
                     }
 
                     is ChatTimelineItem.IncomingMessages -> {
-                      key(fullMessageOwner, selectionGeneration) { ChatIncomingMessages(item, origins, { returnPoint(item) }, messageBubble) }
+                      key(fullMessageOwner, selectionGeneration) { ChatIncomingMessages(item, origins, { returnPoint(item) }, found = original?.let(item::holds) == true, messageBubble) }
                     }
 
                     is ChatTimelineItem.OutboxCommand -> {

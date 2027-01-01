@@ -1979,6 +1979,7 @@ class MainViewModel internal constructor(
   }
 
   fun createSessionCatalogEntry(catalogId: String) {
+    newChatReply = null
     viewModelScope.launch { ensureRuntime().createSessionCatalogEntry(catalogId) }
   }
 

@@ -92,7 +92,8 @@ internal class ChatComposerStateStore(
       val pending = textDrafts.resolveAdmission(commandId, admitted)
       val resolvedOwner = pending?.owner ?: fallbackOwner
       // A voice note has no text, and it never carries the reply waiting in the draft.
-      if (admitted && !pending?.inputSnapshot.isNullOrBlank()) replies[resolvedOwner] = null
+      val sent = pending?.inputSnapshot.orEmpty().trim()
+      if (admitted && sent.isNotEmpty() && replies[resolvedOwner]?.goesWith(sent) == true) replies[resolvedOwner] = null
       finishActiveSendLocked(fallbackOwner, resolvedOwner, commandId)
     }
   }
@@ -139,8 +140,9 @@ internal class ChatComposerStateStore(
       if (inputSnapshot.isBlank() && attachments.isEmpty()) {
         return@synchronized ChatComposerSendStart(ChatComposerSendStartResult.Unavailable)
       }
-      val reply = replies[owner]
-      val message = inputSnapshot.trim().let { reply?.messageFor(it) ?: it }
+      val text = inputSnapshot.trim()
+      val reply = replies[owner]?.takeIf { it.goesWith(text) }
+      val message = reply?.messageFor(text) ?: text
       if (maxOf(inputSnapshot.length, message.length) > CHAT_COMPOSER_MAX_SEND_CHARS) {
         return@synchronized ChatComposerSendStart(ChatComposerSendStartResult.MessageTooLong)
       }

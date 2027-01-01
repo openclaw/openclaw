@@ -129,6 +129,14 @@ class ChatComposerDraftTest {
     state.acknowledgeSendAdmission(owner, note.commandId)
     assertEquals(passage, ChatReplyDrafts(saved)[owner])
 
+    state.textDrafts[owner] = "/status"
+    val command = requireNotNull(state.beginSend(owner).request)
+    assertEquals("/status", command.message)
+    state.completeSend(command, accepted = true)
+    state.acknowledgeSendAdmission(owner, command.commandId)
+    assertEquals(passage, state.replies[owner])
+
+    state.textDrafts[owner] = "Why?"
     state.completeSend(requireNotNull(state.beginSend(owner).request), accepted = true)
     assertNull(state.replies[owner])
     assertNull(saved)
