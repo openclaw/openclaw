@@ -1165,12 +1165,18 @@ function onCheckoutDrive(path: string) {
   return process.platform !== "win32" || sameWindowsVolume(process.cwd(), path);
 }
 
+type ConfiguredHook = Omit<HookCache, "languageVersion"> & {
+  requirement: "checkout" | "script" | "environment";
+  languageVersion?: unknown;
+};
+
 export function withConfiguredHook<T>(
   contents: string,
-  warmed: string | undefined,
+  preCommit: readonly ConfiguredHook[] | undefined,
   run: (location: { home: string; file: string }) => T,
 ) {
   const bytes = Buffer.from(contents);
+  const warmed = preCommit && configuredPreCommitHome(preCommit);
   const file = tryToolInstall(() => {
     const root =
       warmed && onCheckoutDrive(warmed)
@@ -1179,7 +1185,10 @@ export function withConfiguredHook<T>(
     return writeHookConfig(root, bytes);
   });
   if (file !== undefined) {
-    const home = warmed ?? (file ? ownCacheDirectory(dirname(file)) : undefined);
+    let home = warmed ?? (file ? ownCacheDirectory(dirname(file)) : undefined);
+    if (!warmed && preCommit && home && lstatSync(join(home, "db.db"), { throwIfNoEntry: false })) {
+      home = configuredPreCommitHome(preCommit, home);
+    }
     if (home && file && onCheckoutDrive(file)) {
       return run({ home, file });
     }
@@ -1403,14 +1412,20 @@ function indexedCheckout(
 }
 
 /** Check all cloned repositories and require environments only for hooks pre-commit installs. */
-export function configuredPreCommitHome(
-  hooks: readonly (HookCache & { requirement: "checkout" | "script" | "environment" })[],
-) {
+function configuredPreCommitHome(hooks: readonly ConfiguredHook[], home?: string) {
+  if (
+    !hooks.every(
+      (hook): hook is ConfiguredHook & HookCache =>
+        hook.languageVersion === undefined || typeof hook.languageVersion === "string",
+    )
+  ) {
+    return undefined;
+  }
   const first = hooks[0];
   if (!first) {
     return undefined;
   }
-  return withHookIndex(first, "execute", (db, root) => {
+  return withHookIndex({ ...first, home }, "execute", (db, root) => {
     const base = indexedCheckout(db, root, first.repo, first.revision, "execute");
     if (!base) {
       return undefined;

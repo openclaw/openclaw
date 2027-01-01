@@ -460,7 +460,7 @@ describe("check-workflows", () => {
         },
         {
           id: tool,
-          ...(runner === "prek" ? { alias: null, stages: null } : {}),
+          ...(runner === "prek" ? { alias: null, stages: null, language_version: null } : {}),
           ...(runner === "prek" && tool === "zizmor"
             ? {
                 language_version: { request: "3.12", preference: "system" },
@@ -1252,7 +1252,15 @@ describe("check-workflows", () => {
       };
       expect(run()).toBe("warmed " + realpathSync(home));
       expect(run(dependencies, language, undefined, selector)).toBe("warmed " + realpathSync(home));
-      expect(run(dependencies, "uninstalled")).toMatch(/^private /u);
+      const cold = () => run(dependencies, "uninstalled").replace(/^private /u, "");
+      const fallback = cold();
+      expect(fallback).not.toContain("warmed ");
+      expect(cold()).toBe(fallback);
+      writeFileSync(path.join(fallback, "db.db"), readFileSync(path.join(home, "db.db")));
+      const fresh = cold();
+      expect(fresh).not.toBe(fallback);
+      expect(existsSync(fresh)).toBe(false);
+      expect(existsSync(path.join(fallback, "db.db"))).toBe(true);
       if (!go && extras) {
         const repeat = (extra: Record<string, unknown>) => run(dependencies, language, extra);
         const inactive = { alias: "skipped-alias", additional_dependencies: ["other"] };

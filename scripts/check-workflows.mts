@@ -18,7 +18,6 @@ import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
 import { parseStrictIntegerOption } from "./lib/strict-integer-option.ts";
 import {
   type HookCache,
-  configuredPreCommitHome,
   probeCachedZizmor,
   resolveCachedHook,
   runCachedHook,
@@ -142,7 +141,7 @@ const hookSettings = z.looseObject({
   stages: z.array(z.string()).nullish(),
   args: z.array(z.string()).optional(),
   language: z.string().optional(),
-  language_version: languageVersion.optional(),
+  language_version: languageVersion.nullish(),
   additional_dependencies: z.array(z.string()).optional(),
 });
 
@@ -482,15 +481,7 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
         `Configured ${tool} hooks need installed prek ${PREK_VERSION} or pre-commit.`,
       );
     }
-    const warmed =
-      runner &&
-      plan.caches.every(
-        (hook): hook is typeof hook & { languageVersion: string | undefined } =>
-          hook.languageVersion === undefined || typeof hook.languageVersion === "string",
-      )
-        ? configuredPreCommitHome(plan.caches)
-        : undefined;
-    return withConfiguredHook(configText, warmed, ({ home, file }) => {
+    return withConfiguredHook(configText, runner ? plan.caches : undefined, ({ home, file }) => {
       const args = ["run", "--config", file, tool];
       if (runner) {
         env.PRE_COMMIT_HOME = home;

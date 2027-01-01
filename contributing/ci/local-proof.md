@@ -414,8 +414,9 @@ environment need only the checkouts. This includes `unsupported` and
 For hooks with extra dependencies, the recorded list must also match in order.
 This distinguishes [cache keys that join packages with commas](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/store.py#L115-L129).
 If the store does not qualify, the checker uses a private store for this
-configuration. When the cache is read-only, the checker uses a private temporary
-directory and removes it after the command. On Windows, the hook configuration
+configuration. It checks the indexed checkouts there before reusing them.
+If you moved that store or the cache is read-only, the checker uses a private
+temporary directory and removes it after the command. On Windows, the hook configuration
 stays on the checkout drive so [pre-commit can resolve its relative path](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/main.py#L170-L185)
 even when the hook store is on another drive. Custom hooks may need additional runtimes.
 
