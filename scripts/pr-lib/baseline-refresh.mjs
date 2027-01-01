@@ -1670,6 +1670,9 @@ function gitCommitUtf8(bytes) {
 }
 
 async function baselineSigningPayload(treeOid, source, baseline, message) {
+  if (text("cat-file", "-t", baseline) !== "commit") {
+    throw new Error("Baseline parent must be a commit object.");
+  }
   const author = git(["var", "GIT_AUTHOR_IDENT"]);
   const env = { ...process.env };
   if (!env.GIT_AUTHOR_DATE && !env.GIT_COMMITTER_DATE) {
