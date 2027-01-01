@@ -1000,31 +1000,46 @@ it.each([1000, 1012])(
   },
 );
 
-it("stops the turn when interrupted while waiting for the Gateway to return", async () => {
-  vi.useFakeTimers();
-  const signals = captureAgentCliSignals();
-  callGateway.mockImplementation(async (request) => {
-    if (request.method === "chat.abort") {
-      return { ok: true, aborted: true, runIds: ["run-1"] };
-    }
-    if (request.signal?.aborted) {
-      throw Object.assign(new Error("gateway request aborted for agent"), { name: "AbortError" });
-    }
-    request.onAccepted?.({ status: "accepted", runId: "run-1", sessionKey: "agent:main:restart" });
-    throw Object.assign(createGatewayNormalCloseError(), { code: 1012, requestDispatched: true });
-  });
+it.each([true, false])(
+  "handles an interrupt while waiting for the Gateway to return (reachable: %s)",
+  async (reachable) => {
+    vi.useFakeTimers();
+    const signals = captureAgentCliSignals();
+    callGateway.mockImplementation(async (request) => {
+      if (request.method === "chat.abort") {
+        if (!reachable) {
+          throw createGatewayRefusedError();
+        }
+        return { ok: true, aborted: true, runIds: ["run-1"] };
+      }
+      if (request.signal?.aborted) {
+        throw Object.assign(new Error("gateway request aborted for agent"), { name: "AbortError" });
+      }
+      request.onAccepted?.({
+        status: "accepted",
+        runId: "run-1",
+        sessionKey: "agent:main:restart",
+      });
+      throw Object.assign(createGatewayNormalCloseError(), { code: 1012, requestDispatched: true });
+    });
 
-  const run = runText({ sessionKey: "agent:main:restart" });
-  await vi.waitFor(() => expect(mockMessages(runtime.error).join("\n")).toContain("waiting up to"));
-  signals.emit("SIGINT");
-  await run;
+    const run = runText({ sessionKey: "agent:main:restart" });
+    await vi.waitFor(() =>
+      expect(mockMessages(runtime.error).join("\n")).toContain("waiting up to"),
+    );
+    signals.emit("SIGINT");
+    await run;
 
-  const aborts = callGateway.mock.calls.filter(([request]) => request.method === "chat.abort");
-  expect(aborts.map(([request]) => request.params)).toEqual([
-    { sessionKey: "agent:main:restart", runId: "run-1" },
-  ]);
-  expect(runtime.exit).toHaveBeenCalledWith(130);
-});
+    const aborts = callGateway.mock.calls.filter(([request]) => request.method === "chat.abort");
+    expect(aborts.map(([request]) => request.params)).toEqual([
+      { sessionKey: "agent:main:restart", runId: "run-1" },
+    ]);
+    expect(mockMessages(runtime.error).join("\n").includes("may still be running")).toBe(
+      !reachable,
+    );
+    expect(runtime.exit).toHaveBeenCalledWith(130);
+  },
+);
 
 it.each([
   { timeout: undefined, secondLossAt: undefined, limit: 600 },

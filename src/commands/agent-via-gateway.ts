@@ -587,6 +587,13 @@ async function agentViaGatewayCommand(
             );
           }
         } catch (err) {
+          const unreachable = shouldLogFailure && isGatewayRpcUnavailableError(err);
+          if (unreachable) {
+            runtime.error?.(
+              `Interrupted by ${abortSignal}; the Gateway is not reachable, so run ${abortRunId} may still be running.`,
+            );
+            return false;
+          }
           if (logFailure) {
             runtime.error?.(
               `Interrupted by ${abortSignal}; failed to abort Gateway run ${abortRunId}: ${String(
