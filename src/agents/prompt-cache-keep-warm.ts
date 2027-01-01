@@ -1817,11 +1817,6 @@ export async function startEarlySummary(
   if (isIdleSummaryDisabled(cfg) || !isPromptCacheKeepWarmSessionKey(candidate.sessionKey)) {
     return undefined;
   }
-  const unclaimed = turn || compacting ? undefined : state.summaries.get(key);
-  if (unclaimed?.notesUnclaimed) {
-    delete unclaimed.notesUnclaimed;
-    await racePromiseWithAbortSignal(unclaimed.done, signal);
-  }
   for (const [paused, until] of state.earlyPausedUntil) {
     if (until <= Date.now()) {
       state.earlyPausedUntil.delete(paused);
@@ -1830,6 +1825,12 @@ export async function startEarlySummary(
   const session = await readCandidateSession({ ...candidate, dueAtMs: 0 }, signal);
   if (!session) {
     return undefined;
+  }
+  const unclaimed = turn || compacting ? undefined : state.summaries.get(key);
+  if (unclaimed?.notesUnclaimed) {
+    delete unclaimed.notesUnclaimed;
+    await racePromiseWithAbortSignal(unclaimed.done, signal);
+    return startEarlySummary(candidate, signal);
   }
   let nearHistoryGuard =
     !compacting && (turn ? state.nearHistoryGuard.has(key) : state.nearHistoryGuard.delete(key));
