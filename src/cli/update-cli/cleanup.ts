@@ -1,7 +1,6 @@
-/** Local recovery retirement. This handler never invokes update or Doctor repair. */
 import { confirm } from "@clack/prompts";
 import {
-  collectUpdateCleanupInventory,
+  collectUpdateCleanupInventoryAsync,
   inspectSessionSqliteRecovery,
   type RecoveryCleanupReport,
 } from "../../commands/doctor-session-sqlite-recovery-inventory.js";
@@ -10,6 +9,7 @@ import { selectUnmanifestedRecovery } from "../../commands/update-cleanup-unmani
 import { readConfigFileSnapshot, readSourceConfigBestEffort } from "../../config/io.js";
 import { formatDurationHuman } from "../../infra/format-time/format-duration.js";
 import { defaultRuntime, ExitError, writeRuntimeJson } from "../../runtime.js";
+import { formatRecoveryCommand } from "../command-format.js";
 import { formatCliJsonFailure } from "../failure-output.js";
 import { updateMaintenanceError } from "./update-maintenance-error.js";
 
@@ -81,7 +81,11 @@ export async function updateCleanupCommand(options: {
       : readSourceConfigBestEffort;
     const cfg = await readConfig();
     if (options.includeUnmanifested?.length) {
-      const inventory = collectUpdateCleanupInventory({ cfg, env: process.env });
+      const inventory = await collectUpdateCleanupInventoryAsync({
+        cfg,
+        env: process.env,
+        current: true,
+      });
       selectUnmanifestedRecovery({
         inventory,
         cfg,
@@ -90,7 +94,7 @@ export async function updateCleanupCommand(options: {
       });
       report = inventory.report;
     } else {
-      report = inspectSessionSqliteRecovery({ cfg, env: process.env });
+      report = await inspectSessionSqliteRecovery({ cfg, env: process.env });
     }
     if (!options.dryRun) {
       if (report.artifacts.length === 0 && !options.yes) {
@@ -142,14 +146,13 @@ export async function updateCleanupCommand(options: {
     }
     if (report.status === "refused") {
       defaultRuntime.error(
-        "Nothing removed. Review with `openclaw update cleanup --dry-run`; use --yes to acknowledge permanent rollback loss.",
+        `Nothing removed. Review with \`${formatRecoveryCommand("openclaw update cleanup --dry-run")}\`; use --yes to acknowledge permanent rollback loss.`,
       );
       defaultRuntime.exit(1);
     } else if (report.status === "blocked") {
       defaultRuntime.exit(1);
     }
   } catch (error) {
-    // Refusal and blocked outcomes were already rendered above.
     if (error instanceof ExitError) {
       throw error;
     }

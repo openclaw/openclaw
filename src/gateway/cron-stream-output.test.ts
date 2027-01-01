@@ -1,4 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// mock-isolation: this suite exercises process lifecycle/output; requester admission is covered
+
+vi.mock("./cron-stream-source-authority.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./cron-stream-source-authority.js")>()),
+  prepareCronStreamSourceAuthority: async () => ({ isCurrent: () => true, release: () => {} }),
+}));
+
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { ProcessSupervisor, SpawnInput } from "../process/supervisor/types.js";
 import {
@@ -46,7 +54,6 @@ describe("cron stream output", () => {
     const { fake, fireBatch, watchers } = fixture();
     await watchers.start(createCronStreamMatchingJob("^keep"));
 
-    // Delivery truncation must not be confused with incomplete intake.
     fake.inputs[0]?.onStdout?.(`keep ${"x".repeat(2_000)}\n`);
     await flush();
     expect(fireBatch).toHaveBeenCalledOnce();
@@ -63,7 +70,6 @@ describe("cron stream output", () => {
     const { fake, fireBatch, watchers } = fixture();
     await watchers.start(createCronStreamMatchingJob("^keep"));
 
-    // Individually bounded fragments still exceed the assembled-line intake cap.
     fake.inputs[0]?.onStdout?.(`keep ${"x".repeat(1_500)}`);
     await settle();
     fake.inputs[0]?.onStdout?.("x".repeat(1_500));
@@ -72,7 +78,6 @@ describe("cron stream output", () => {
     await flush();
     expect(fireBatch).not.toHaveBeenCalled();
 
-    // The oversized line consumed through its newline; the next line is clean.
     fake.inputs[0]?.onStdout?.("keep after\n");
     await flush();
     expect(fireBatch).toHaveBeenCalledOnce();
@@ -84,7 +89,6 @@ describe("cron stream output", () => {
     const { fake, fireBatch, watchers } = fixture();
     await watchers.start(createCronStreamMatchingJob("^keep$"));
 
-    // Exhaust intake between "kee" and "p": joining them would fabricate "keep".
     fake.inputs[0]?.onStdout?.("kee");
     fake.inputs[0]?.onStderr?.("Z".repeat(4_093));
     fake.inputs[0]?.onStdout?.("DROPPED\n");
@@ -104,8 +108,6 @@ describe("cron stream output", () => {
     const { fake, fireBatch, watchers } = fixture();
     await watchers.start(createCronStreamMatchingJob("^keep$"));
 
-    // The retained prefix looks like a complete match, but the dropped chunk
-    // continued that source line. EOF cannot prove where the real line ended.
     fake.inputs[0]?.onStdout?.("keep");
     fake.inputs[0]?.onStderr?.("Z".repeat(4_092));
     fake.inputs[0]?.onStdout?.("-not-the-end");
@@ -226,7 +228,6 @@ describe("cron stream output", () => {
   });
 
   it("retries a batch whose fire was rejected by a locked state database", async () => {
-    // node:sqlite reports SQLITE_BUSY as ERR_SQLITE_ERROR with errcode 5.
     const locked = Object.assign(new Error("database is locked"), {
       code: "ERR_SQLITE_ERROR",
       errcode: 5,
@@ -262,7 +263,6 @@ describe("cron stream output", () => {
       code: "ERR_SQLITE_ERROR",
       errcode: 5,
     });
-    // A busy job between lock rejections must not refill the same batch's retry budget.
     const fireBatch = vi
       .fn<() => Promise<"fired" | "busy">>()
       .mockRejectedValueOnce(locked)
@@ -286,7 +286,6 @@ describe("cron stream output", () => {
     }
     await settle();
 
-    // Four lock rejections and two busy settlements, then the batch is counted.
     expect(fireBatch).toHaveBeenCalledTimes(6);
     expect(updateState).toHaveBeenCalledWith(...stateArgs({ streamDroppedBatches: 1 }));
     await watchers.stopAll("shutdown");

@@ -1,11 +1,10 @@
-// Tests compile-cache child-process spawning and environment propagation.
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { constants } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Mock, MockInstance } from "vitest";
 import { CLI_PARENT_BOUND_PRELOAD } from "../cli-parent-lifetime.mjs";
 import { awaitGateBeforeSettlement } from "../test/helpers/promise.js";
@@ -29,18 +28,16 @@ const { enableCompileCache, getCompileCacheDir, spawn, attachChildProcessBridge 
   }),
 );
 
-// Node's enabled cache survives subsequent calls in the same instance. Observe the
-// API boundary without enabling a real cache in the shared Vitest worker.
 vi.mock("node:module", async (importOriginal) => {
   const { mockNodeBuiltinModule } = await import("./plugin-sdk/test-helpers/node-builtin-mocks.js");
-  return mockNodeBuiltinModule(() => importOriginal<typeof import("node:module")>(), {
-    enableCompileCache,
-    getCompileCacheDir,
-  });
+  return mockNodeBuiltinModule(
+    () => importOriginal<typeof import("node:module")>(),
+    { enableCompileCache, getCompileCacheDir },
+    { mirrorToDefault: true },
+  );
 });
 vi.mock("node:child_process", async (importOriginal) => {
   const { mockNodeBuiltinModule } = await import("./plugin-sdk/test-helpers/node-builtin-mocks.js");
-  // The fixture covers the three-argument spawn call used with inherited stdio.
   return mockNodeBuiltinModule<{ spawn: Spawn }>(
     () => importOriginal<typeof import("node:child_process")>(),
     { spawn },
@@ -93,7 +90,6 @@ describe("entry compile cache", () => {
     vi.spyOn(process, "execArgv", "get").mockReturnValue(["--no-warnings"]);
     processKill = vi.spyOn(process, "kill").mockReturnValue(true);
     originalExitCode = process.exitCode;
-    // A nondefault status proves settlement has not published either success or failure.
     process.exitCode = 17;
     writeStderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
   });
@@ -125,7 +121,6 @@ describe("entry compile cache", () => {
   }
 
   function useSourceEntry() {
-    // The respawn policy classifies the entry extension; it never reads this file.
     entryFile = path.join(root, "src", "entry.ts");
     argv[1] = entryFile;
   }
@@ -338,4 +333,47 @@ describe("entry compile cache", () => {
     await expect(diagnosticCompletion).resolves.toBe(true);
     expect(process.exitCode).toBe(1);
   });
+});
+
+it("loads packaged startup without the optional compile-cache export", async () => {
+  const { mockNodeBuiltinModule } = await import("./plugin-sdk/test-helpers/node-builtin-mocks.js");
+  const legacy = await mockNodeBuiltinModule(
+    () => vi.importActual<typeof import("node:module")>("node:module"),
+    { getCompileCacheDir: undefined },
+    { mirrorToDefault: true },
+  );
+  Reflect.deleteProperty(legacy, "getCompileCacheDir");
+  vi.doMock("node:module", () => legacy);
+  vi.resetModules();
+  onTestFinished(() => {
+    vi.doUnmock("node:module");
+    vi.resetModules();
+  });
+  const entry = await import("./entry.compile-cache.js");
+  await expect(
+    entry.respawnWithoutOpenClawCompileCacheIfNeeded({
+      currentFile: "/fixture/dist/entry.js",
+      env: {},
+    }),
+  ).resolves.toBe(false);
+});
+
+it("leaves the file thread setting to the operator's environment", async () => {
+  const { execFileSync } =
+    await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  const { UV_THREADPOOL_SIZE: _, ...env } = process.env;
+  const readSetting = (override: NodeJS.ProcessEnv) =>
+    execFileSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--eval",
+        'await import("./node-compile-cache.mjs"); console.log(process.env.UV_THREADPOOL_SIZE ?? "unset");',
+        "openclaw",
+        "gateway",
+      ],
+      { encoding: "utf8", env: { ...env, ...override } },
+    ).trim();
+  expect(readSetting({})).toBe("unset");
+  expect(readSetting({ UV_THREADPOOL_SIZE: "2" })).toBe("2");
 });

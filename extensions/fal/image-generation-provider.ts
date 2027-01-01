@@ -5,19 +5,20 @@ import type {
 } from "openclaw/plugin-sdk/image-generation";
 import {
   imageFileExtensionForMimeType,
+  sniffImageMimeType,
   toImageDataUrl,
 } from "openclaw/plugin-sdk/image-generation";
 import { resolveGeneratedImageDownloadMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
+import { normalizeMimeType } from "openclaw/plugin-sdk/media-mime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   assertOkOrThrowHttpError,
   assertOkOrThrowProviderError,
   createProviderOperationDeadline,
+  readProviderBinaryResponse,
   readProviderJsonResponse,
   resolveProviderOperationTimeoutMs,
-  type ProviderOperationDeadline,
 } from "openclaw/plugin-sdk/provider-http";
-import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   isRecord,
@@ -32,8 +33,18 @@ const FAL_KREA_2_MODEL_PREFIX = "krea/v2/";
 const FAL_KREA_2_MEDIUM_MODEL = "krea/v2/medium/text-to-image";
 const FAL_KREA_2_LARGE_MODEL = "krea/v2/large/text-to-image";
 const FAL_NANO_BANANA_MODEL = "fal-ai/nano-banana";
+const FAL_NANO_BANANA_2_MODELS: readonly string[] = [
+  `${FAL_NANO_BANANA_MODEL}-2`,
+  `${FAL_NANO_BANANA_MODEL}-2/edit`,
+];
 const FAL_NANO_BANANA_2_LITE_MODEL = "google/nano-banana-2-lite";
 const FAL_GROK_IMAGINE_MODEL = "xai/grok-imagine-image";
+const FAL_GPT_IMAGE_2_MODELS = ["openai/gpt-image-2", "openai/gpt-image-2/edit"] as const;
+const GPT_IMAGE_SIZE_STEP = 16;
+const GPT_IMAGE_MAX_EDGE = 3840;
+const GPT_IMAGE_MIN_PIXELS = 655_360;
+const GPT_IMAGE_MAX_PIXELS = 8_294_400;
+const GPT_IMAGE_MAX_ASPECT_RATIO = 3;
 const FAL_GPT_IMAGE_25_MODELS = [
   "openai/gpt-image-2.5/flare/text-to-image",
   "openai/gpt-image-2.5/flare/edit",
@@ -150,6 +161,23 @@ function parseFalImageGenerationResponse(payload: unknown) {
   return { images, prompt: normalizeOptionalString(payload.prompt) };
 }
 
+function resolveFalImageMimeType(
+  buffer: Buffer,
+  header: string | null,
+  contentType: unknown,
+): string {
+  const type = normalizeMimeType(header);
+  if (header && type && type !== "application/octet-stream" && type !== "binary/octet-stream") {
+    return header.trim();
+  }
+  // The CDN can omit the type, and the requested format need not match the returned image.
+  const hint = normalizeMimeType(normalizeOptionalString(contentType));
+  return sniffImageMimeType(
+    buffer,
+    hint === "image/jpeg" || hint === "image/webp" ? hint : "image/png",
+  ).mimeType;
+}
+
 function ensureFalModelPath(
   model: string,
   hasInputImages: boolean,
@@ -186,6 +214,7 @@ function resolveFalImageModelSchema(model: string): FalImageModelSchema {
       ...editDefaults,
       geometry: "image_size",
       maxInputImages: GPT_IMAGE_25_EDIT_MAX_INPUT_IMAGES,
+      aspectRatios: [...FAL_SUPPORTED_ASPECT_RATIOS, "1:3"],
       referenceLimitLabel: "fal GPT Image 2.5 edit",
     };
   }
@@ -224,9 +253,6 @@ function resolveFalImageModelSchema(model: string): FalImageModelSchema {
       referenceLimitLabel: isNanoBanana ? "fal Nano Banana 2" : "fal GPT Image edit",
     };
   }
-  // Nano Banana 2 Lite (Gemini 3.1 Flash Lite Image) uses /edit and the same
-  // aspect_ratio/image_urls contracts as Nano Banana 2. Its published schema
-  // has no resolution field, so explicit resolution overrides fail locally.
   if (model.startsWith(FAL_NANO_BANANA_2_LITE_MODEL)) {
     return {
       ...editDefaults,
@@ -237,9 +263,6 @@ function resolveFalImageModelSchema(model: string): FalImageModelSchema {
       referenceLimitLabel: "fal Nano Banana 2 Lite",
     };
   }
-  // Grok Imagine (xAI) — text-to-image at /xai/grok-imagine-image, standard
-  // edits at /xai/grok-imagine-image/edit. Explicit quality/edit model paths
-  // remain unchanged. Accepts up to 3 reference images via image_urls.
   if (model.startsWith(FAL_GROK_IMAGINE_MODEL)) {
     return {
       ...editDefaults,
@@ -263,18 +286,21 @@ function resolveFalImageModelSchema(model: string): FalImageModelSchema {
   };
 }
 
-function parseSize(raw: string | undefined): { width: number; height: number } | null {
+function parseSize(
+  raw: string | undefined,
+  pattern = /^(\d{2,5})x(\d{2,5})$/iu,
+): { width: number; height: number } | null {
   const trimmed = raw?.trim();
   if (!trimmed) {
     return null;
   }
-  const match = /^(\d{2,5})x(\d{2,5})$/iu.exec(trimmed);
+  const match = pattern.exec(trimmed);
   if (!match) {
     return null;
   }
   const width = Number.parseInt(match[1] ?? "", 10);
   const height = Number.parseInt(match[2] ?? "", 10);
-  if (width <= 0 || height <= 0) {
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) {
     return null;
   }
   return { width, height };
@@ -323,6 +349,41 @@ function aspectRatioToDimensions(
   };
 }
 
+function resolveFalGptImageEditSize(aspectRatio: string, edge: number): FalImageSize {
+  const { widthRatio, heightRatio } = parseAspectRatioParts(aspectRatio);
+  const landscape = widthRatio >= heightRatio;
+  const ratio = landscape ? widthRatio / heightRatio : heightRatio / widthRatio;
+  if (ratio > GPT_IMAGE_MAX_ASPECT_RATIO) {
+    return aspectRatioToDimensions(aspectRatio, 1024);
+  }
+  const requestedPixels = (edge * edge) / ratio;
+  const pixels = Math.min(GPT_IMAGE_MAX_PIXELS, Math.max(GPT_IMAGE_MIN_PIXELS, requestedPixels));
+  const edgeSteps = Math.sqrt(pixels * ratio) / GPT_IMAGE_SIZE_STEP;
+  const longEdge = Math.min(
+    GPT_IMAGE_MAX_EDGE,
+    (requestedPixels < GPT_IMAGE_MIN_PIXELS ? Math.ceil(edgeSteps) : Math.floor(edgeSteps)) *
+      GPT_IMAGE_SIZE_STEP,
+  );
+  const minShortEdge =
+    Math.ceil(
+      Math.max(GPT_IMAGE_MIN_PIXELS / longEdge, longEdge / GPT_IMAGE_MAX_ASPECT_RATIO) /
+        GPT_IMAGE_SIZE_STEP,
+    ) * GPT_IMAGE_SIZE_STEP;
+  const maxShortEdge =
+    Math.floor(Math.min(GPT_IMAGE_MAX_PIXELS / longEdge, longEdge) / GPT_IMAGE_SIZE_STEP) *
+    GPT_IMAGE_SIZE_STEP;
+  const shortEdge = Math.min(
+    maxShortEdge,
+    Math.max(
+      minShortEdge,
+      Math.round(longEdge / ratio / GPT_IMAGE_SIZE_STEP) * GPT_IMAGE_SIZE_STEP,
+    ),
+  );
+  return landscape
+    ? { width: longEdge, height: shortEdge }
+    : { width: shortEdge, height: longEdge };
+}
+
 function resolveFalImageSize(
   req: ImageGenerationRequest,
   hasInputImages: boolean,
@@ -344,6 +405,9 @@ function resolveFalImageSize(
     if (edge && !hasInputImages) {
       return aspectRatioToDimensions(normalizedAspectRatio, edge);
     }
+    if (edge && FAL_GPT_IMAGE_2_MODELS.some((model) => model === req.model?.trim())) {
+      return resolveFalGptImageEditSize(normalizedAspectRatio, edge);
+    }
     return (
       FAL_ASPECT_RATIO_SIZES.get(normalizedAspectRatio) ??
       aspectRatioToDimensions(normalizedAspectRatio, 1024)
@@ -359,13 +423,13 @@ function validateFalGptImage25Size(size: FalImageSize | undefined): void {
   const { width, height } = size;
   const pixels = width * height;
   if (
-    width % 16 !== 0 ||
-    height % 16 !== 0 ||
-    Math.max(width, height) > 3840 ||
-    pixels < 655_360 ||
-    pixels > 8_294_400 ||
-    width > height * 3 ||
-    height > width * 3
+    width % GPT_IMAGE_SIZE_STEP !== 0 ||
+    height % GPT_IMAGE_SIZE_STEP !== 0 ||
+    Math.max(width, height) > GPT_IMAGE_MAX_EDGE ||
+    pixels < GPT_IMAGE_MIN_PIXELS ||
+    pixels > GPT_IMAGE_MAX_PIXELS ||
+    width > height * GPT_IMAGE_MAX_ASPECT_RATIO ||
+    height > width * GPT_IMAGE_MAX_ASPECT_RATIO
   ) {
     throw new Error(
       "fal GPT Image 2.5 requires size dimensions divisible by 16, edges up to 3840, " +
@@ -378,34 +442,6 @@ function validateFalGptImage25Size(size: FalImageSize | undefined): void {
 function aspectRatioScore(aspectRatio: string, targetRatio: number): number {
   const { widthRatio, heightRatio } = parseAspectRatioParts(aspectRatio);
   return Math.abs(Math.log(widthRatio / heightRatio) - Math.log(targetRatio));
-}
-
-async function fetchImageBuffer(
-  url: string,
-  deadline: ProviderOperationDeadline,
-  maxBytes: number,
-): Promise<{ buffer: Buffer; mimeType: string }> {
-  const { response, release } = await fetchWithSsrFGuard({
-    url,
-    timeoutMs: resolveProviderOperationTimeoutMs({
-      deadline,
-      defaultTimeoutMs: deadline.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
-    }),
-    auditContext: "fal-image-download",
-  });
-  try {
-    await assertOkOrThrowProviderError(response, "fal image download failed");
-    const mimeType = response.headers.get("content-type")?.trim() || "image/png";
-    return {
-      buffer: await readResponseWithLimit(response, maxBytes, {
-        onOverflow: ({ maxBytes: maxBytesLocal }) =>
-          new Error(`fal generated image download exceeds ${maxBytesLocal} bytes`),
-      }),
-      mimeType,
-    };
-  } finally {
-    await release();
-  }
 }
 
 function mapGptImage25Models<T>(value: () => T): Record<string, T> {
@@ -431,6 +467,9 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         supportsSize: true,
         supportsAspectRatio: true,
         supportsResolution: true,
+        supportsGeometryByModel: {
+          [`${DEFAULT_FAL_IMAGE_MODEL}/${DEFAULT_FAL_EDIT_SUBPATH}`]: false,
+        },
       },
       edit: {
         enabled: true,
@@ -451,11 +490,18 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         supportsSize: true,
         supportsAspectRatio: true,
         supportsResolution: true,
+        supportsGeometryByModel: {
+          [DEFAULT_FAL_IMAGE_MODEL]: false,
+          [`${DEFAULT_FAL_IMAGE_MODEL}/${DEFAULT_FAL_EDIT_SUBPATH}`]: false,
+        },
       },
       geometry: {
         sizes: [...FAL_SUPPORTED_SIZES],
         sizesByModel: {
           ...mapGptImage25Models(() => []),
+          ...Object.fromEntries(
+            FAL_NANO_BANANA_2_MODELS.map<[string, string[]]>((model) => [model, []]),
+          ),
           [FAL_KREA_2_MEDIUM_MODEL]: [],
           [FAL_KREA_2_LARGE_MODEL]: [],
         },
@@ -472,8 +518,8 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
             `${FAL_GROK_IMAGINE_MODEL}/quality/edit`,
             FAL_KREA_2_MEDIUM_MODEL,
             FAL_KREA_2_LARGE_MODEL,
-            `${FAL_NANO_BANANA_MODEL}-2`,
-            `${FAL_NANO_BANANA_MODEL}-2/edit`,
+            ...FAL_NANO_BANANA_2_MODELS,
+            ...FAL_GPT_IMAGE_25_MODELS,
           ].flatMap((model) => {
             const aspectRatios = resolveFalImageModelSchema(model).aspectRatios;
             return aspectRatios ? [[model, [...aspectRatios]] as const] : [];
@@ -496,7 +542,11 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       },
       output: {
         formats: [...FAL_OUTPUT_FORMATS],
-        formatsByModel: mapGptImage25Models(() => [...GPT_IMAGE_25_OUTPUT_FORMATS]),
+        formatsByModel: {
+          ...mapGptImage25Models(() => [...GPT_IMAGE_25_OUTPUT_FORMATS]),
+          [FAL_KREA_2_MEDIUM_MODEL]: [],
+          [FAL_KREA_2_LARGE_MODEL]: [],
+        },
         qualitiesByModel: mapGptImage25Models(() => [...GPT_IMAGE_25_QUALITIES]),
         backgroundsByModel: mapGptImage25Models(() => [...GPT_IMAGE_25_BACKGROUNDS]),
       },
@@ -509,6 +559,17 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       const inputImageCount = req.inputImages?.length ?? 0;
       const hasInputImages = inputImageCount > 0;
       const requestedModel = req.model?.trim() || DEFAULT_FAL_IMAGE_MODEL;
+      const isFluxEdit =
+        requestedModel === `${DEFAULT_FAL_IMAGE_MODEL}/${DEFAULT_FAL_EDIT_SUBPATH}` ||
+        (requestedModel === DEFAULT_FAL_IMAGE_MODEL && hasInputImages);
+      if (
+        isFluxEdit &&
+        (req.size !== undefined || req.aspectRatio !== undefined || req.resolution !== undefined)
+      ) {
+        throw new Error(
+          "fal FLUX dev edit does not support size, aspectRatio, or resolution overrides",
+        );
+      }
       const schema = resolveFalImageModelSchema(requestedModel);
       const isGptImage25 = isFalGptImage25Model(requestedModel);
       if (isGptImage25 && req.resolution) {
@@ -519,11 +580,13 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       if (isGptImage25 && req.size && req.size !== "auto" && !parseSize(req.size)) {
         throw new Error("fal GPT Image 2.5 size must be WIDTHxHEIGHT or auto");
       }
+      const isNanoBanana2 = FAL_NANO_BANANA_2_MODELS.includes(requestedModel);
       let imageSize: FalImageSize | undefined;
-      if (isGptImage25 && req.size === "auto") {
+      if (isNanoBanana2) {
+        imageSize = parseSize(req.size, /^(\d+)\s*x\s*(\d+)$/iu) ?? undefined;
+      } else if (isGptImage25 && req.size === "auto") {
         imageSize = "auto";
       } else if (isGptImage25 && req.aspectRatio && !req.size) {
-        // Keep ratios through 3:1 above the pixel minimum and on the API's 16px grid.
         const { width, height } = aspectRatioToDimensions(req.aspectRatio, 1536);
         imageSize = { width: Math.round(width / 16) * 16, height: Math.round(height / 16) * 16 };
       } else {
@@ -543,7 +606,6 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         );
       }
 
-      // Flux/custom edit endpoints use the singular image_url contract.
       if (hasInputImages && schema.referenceImages === "image_url" && req.aspectRatio) {
         throw new Error("fal flux image edit endpoint does not support aspectRatio overrides");
       }
@@ -574,6 +636,7 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
           ? normalized
           : "medium";
       }
+      let sizeHintRatio: string | undefined;
       if (schema.geometry === "native_aspect_ratio") {
         if (req.resolution && schema.referenceImages === "image_style_references") {
           throw new Error("fal Krea 2 supports aspectRatio but not resolution overrides");
@@ -604,9 +667,11 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         }
         if (nativeAspectRatio) {
           requestBody.aspect_ratio = nativeAspectRatio;
+          if (isNanoBanana2 && sizeForAspectRatio) {
+            sizeHintRatio = nativeAspectRatio;
+          }
         }
         if (req.resolution && schema.referenceImages === "image_urls") {
-          // An absent allowlist forwards resolutions; an empty one rejects all overrides.
           const allowedResolutions = schema.resolutions;
           if (allowedResolutions === undefined) {
             requestBody.resolution = req.resolution;
@@ -621,7 +686,7 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
               schema.resolutionCase === "lower" ? req.resolution.toLowerCase() : req.resolution;
           }
         }
-      } else if (imageSize !== undefined) {
+      } else if (!isFluxEdit && imageSize !== undefined) {
         requestBody.image_size = imageSize;
       }
 
@@ -639,6 +704,7 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       }
       const { response, release } = await fetchWithSsrFGuard({
         url: `${baseUrl}/${model}`,
+        signal: req.signal,
         init: {
           method: "POST",
           headers,
@@ -661,19 +727,46 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
           await readProviderJsonResponse(response, "fal.image-generation"),
         );
         const images: GeneratedImageAsset[] = [];
-        let imageIndex = 0;
         for (const entry of payload.images) {
           const url = normalizeOptionalString(entry.url);
           if (!url) {
             throw new Error(FAL_IMAGE_MALFORMED_RESPONSE);
           }
-          const downloaded = await fetchImageBuffer(url, deadline, maxImageBytes);
-          imageIndex += 1;
-          images.push({
-            buffer: downloaded.buffer,
-            mimeType: downloaded.mimeType,
-            fileName: `image-${imageIndex}.${imageFileExtensionForMimeType(downloaded.mimeType)}`,
+          const { response: download, release: releaseDownload } = await fetchWithSsrFGuard({
+            url,
+            signal: req.signal,
+            timeoutMs: resolveProviderOperationTimeoutMs({
+              deadline,
+              defaultTimeoutMs: deadline.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS,
+            }),
+            auditContext: "fal-image-download",
           });
+          try {
+            await assertOkOrThrowProviderError(download, "fal image download failed");
+            const buffer = await readProviderBinaryResponse(
+              download,
+              "fal generated image download",
+              "image",
+              {
+                maxBytes: maxImageBytes,
+                chunkTimeoutMs: 0,
+                onOverflow: ({ maxBytes }) =>
+                  new Error(`fal generated image download exceeds ${maxBytes} bytes`),
+              },
+            );
+            const mimeType = resolveFalImageMimeType(
+              buffer,
+              download.headers.get("content-type"),
+              entry.content_type,
+            );
+            images.push({
+              buffer,
+              mimeType,
+              fileName: `image-${images.length + 1}.${imageFileExtensionForMimeType(mimeType)}`,
+            });
+          } finally {
+            await releaseDownload();
+          }
         }
 
         if (images.length === 0) {
@@ -683,7 +776,19 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         return {
           images,
           model,
-          metadata: payload.prompt ? { prompt: payload.prompt } : undefined,
+          metadata:
+            payload.prompt || sizeHintRatio
+              ? {
+                  ...(payload.prompt ? { prompt: payload.prompt } : {}),
+                  ...(sizeHintRatio
+                    ? {
+                        requestedSize: req.size,
+                        normalizedAspectRatio: sizeHintRatio,
+                        ...(req.aspectRatio ? {} : { aspectRatioDerivedFromSize: true }),
+                      }
+                    : {}),
+                }
+              : undefined,
         };
       } finally {
         await release();

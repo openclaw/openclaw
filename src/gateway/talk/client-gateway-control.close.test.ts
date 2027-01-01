@@ -1,6 +1,7 @@
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import {
   activate,
@@ -16,6 +17,62 @@ import { sessionTarget, controlContext } from "./client-gateway-control.test-sup
 import { cleanupTalkConnection } from "./session-registry.js";
 
 describe("Talk client Gateway control teardown", () => {
+  it.each(["close", "disconnect", "provider-close"] as const)(
+    "detaches accepted tool-call consults on %s without aborting them",
+    async (ending) => {
+      const result = createDeferred<{ text: string }>();
+      const started = createDeferred();
+      let acceptedSignal: AbortSignal | undefined;
+      const runToolAgentConsult = vi.fn(async (_args: unknown, signal: AbortSignal) => {
+        acceptedSignal = signal;
+        started.resolve();
+        signal.addEventListener(
+          "abort",
+          () => result.reject(new DOMException("aborted", "AbortError")),
+          { once: true },
+        );
+        return await result.promise;
+      });
+      const { owner, bridge, closeProvider, closeLogicalSession } = createControlFixture({
+        voiceSessionId: `voice-tool-detach-${ending}`,
+        connId: `conn-tool-detach-${ending}`,
+        runToolAgentConsult,
+        runAgentConsult: runToolAgentConsult,
+      });
+      owner.control.bindBridge(bridge);
+      await activate(owner, closeProvider);
+      owner.control.onToolCall?.({
+        itemId: `item-${ending}`,
+        callId: `call-${ending}`,
+        name: "openclaw_agent_consult",
+        args: { question: "keep running after hangup" },
+      });
+      try {
+        await started.promise;
+        if (ending === "close") {
+          await owner.close();
+        } else if (ending === "disconnect") {
+          cleanupTalkConnection(`conn-tool-detach-${ending}`, { warn: vi.fn() });
+          await vi.waitFor(() => expect(closeLogicalSession).toHaveBeenCalledOnce());
+        } else {
+          owner.control.onClose?.("error");
+          await vi.waitFor(() => expect(closeLogicalSession).toHaveBeenCalledOnce());
+        }
+        expect(acceptedSignal?.aborted).toBe(false);
+        expect(closeLogicalSession).toHaveBeenCalledOnce();
+        if (ending !== "provider-close") {
+          expect(closeProvider).toHaveBeenCalledOnce();
+        }
+        result.resolve({ text: "finished after hangup" });
+        await nextEventLoopTurn();
+        expect(bridge.submitToolResult).not.toHaveBeenCalled();
+      } finally {
+        result.resolve({ text: "test cleanup" });
+        await owner.close();
+      }
+    },
+  );
+
   it("detaches accepted provider consultations without extending admission", async () => {
     const result = createDeferred<{ text: string }>();
     const started = createDeferred();
@@ -62,14 +119,12 @@ describe("Talk client Gateway control teardown", () => {
   ] as const)(
     "joins $transition teardown (provider rejects: $rejectProvider)",
     async ({ transition, rejectProvider }) => {
-      const providerStarted = createDeferred();
-      const finishProvider = createDeferred();
+      const providerGate = createEnteredGate();
       const writeStarted = createDeferred();
       const finishWrite = createDeferred();
       const failure = new Error("provider close failed");
       const closeProvider = vi.fn(async () => {
-        providerStarted.resolve();
-        await finishProvider.promise;
+        await providerGate.hold();
         if (rejectProvider) {
           throw failure;
         }
@@ -99,10 +154,10 @@ describe("Talk client Gateway control teardown", () => {
         void owner.close();
       }
       if (transition !== "disconnect") {
-        await providerStarted.promise;
+        await providerGate.entered;
       }
       cleanupTalkConnection(common.connId, log);
-      await providerStarted.promise;
+      await providerGate.entered;
       let drained = false;
       const draining = drainGlobalSingletonLifecycleState("restart").then(() => {
         drained = true;
@@ -115,7 +170,7 @@ describe("Talk client Gateway control teardown", () => {
         if (transition === "disconnect") {
           expect(common.closeLogicalSession).not.toHaveBeenCalled();
         }
-        finishProvider.resolve();
+        providerGate.release();
         await writeStarted.promise;
         if (transition !== "disconnect") {
           await nextEventLoopTurn();
@@ -146,7 +201,7 @@ describe("Talk client Gateway control teardown", () => {
           }),
         ).resolves.toBe(false);
       } finally {
-        finishProvider.resolve();
+        providerGate.release();
         finishWrite.resolve();
         await Promise.allSettled([owner.close(), replacement?.close(), draining]);
       }

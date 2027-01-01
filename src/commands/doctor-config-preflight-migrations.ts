@@ -59,12 +59,15 @@ export async function assertDoctorPreflightMigrationsComplete(params: {
     throwIfDoctorStateMigrationRefused(params.stepReceipts);
   } catch (error) {
     if (error instanceof DoctorStateMigrationRefusalError) {
-      // A refused owner stops all later repairs. Still diagnose canonical
-      // workspace state read-only before final completion becomes unreachable.
       const { assertConfiguredWorkspaceStateReady } =
         await import("../agents/workspace-state-dirs.js");
       try {
-        await assertConfiguredWorkspaceStateReady({ cfg: params.cfg, operation: "doctor" });
+        await assertConfiguredWorkspaceStateReady({
+          cfg: params.cfg,
+          operation: "doctor",
+          blockedByStepId: params.stepReceipts.find(({ id }) => id === "workspace-state")
+            ?.originatingRefusal?.stepId,
+        });
       } catch (workspaceError) {
         params.report({ changes: [], warnings: [String(workspaceError)] });
       }

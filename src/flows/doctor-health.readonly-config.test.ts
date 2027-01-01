@@ -31,6 +31,8 @@ it.each([false, true])(
       },
       async (state) => {
         mocks.emulateNativeInstall = false;
+        fs.writeFileSync(state.path("package.json"), '{"name":"openclaw"}');
+        mocks.packageRoot.mockReturnValue(state.root);
         await state.writeConfig({
           agents: { ownership: "explicit", entries: { main: { workspace: state.workspaceDir } } },
           gateway: { mode: "local", auth: { mode: "none" } },
@@ -57,7 +59,9 @@ it.each([false, true])(
           await runDoctorHealthFlow(runtime, { repair: true, nonInteractive: true });
           expect(fs.readFileSync(state.configPath)).toEqual(original);
           expect(fs.existsSync(`${state.configPath}.bak`)).toBe(false);
-          expect(runtime.log.mock.calls.flat().join("\n")).toContain('"synthetic-filter": {}');
+          expect(runtime.log.mock.calls.flat().join("\n")).toMatch(
+            /"synthetic-filter": \{\s*"maxPositional": 0\s*\}/u,
+          );
           expect(
             (await readWorkspaceStateSnapshot(state.workspaceDir)).setup.setupCompletedAt,
           ).toBe("2026-07-15T00:00:00.000Z");

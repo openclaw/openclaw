@@ -1,6 +1,5 @@
 import { onSettled } from "solid-js";
 
-/** Keep element identity with its keyed Solid row, including disposal before first commit. */
 export function createElementRefs<Element extends HTMLElement>() {
   const elements = new Map<string, Element>();
   return {

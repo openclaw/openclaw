@@ -18,7 +18,8 @@ import {
 import { createAuthorityGatewayTestEnv } from "./test-helpers.env.js";
 
 const programs = ["daybreak_blue", "daybreak_red"] as const;
-const roleGrants: Record<string, Array<(typeof programs)[number]>> = {
+const roleGrants: Record<string, Array<(typeof programs)[number]> | undefined> = {
+  admin: undefined,
   standard: [],
   blue: ["daybreak_blue"],
   red: ["daybreak_red"],
@@ -38,7 +39,7 @@ const headers = (role: string) => ({
 });
 
 it(
-  "enforces explicit role grants through authenticated session RPCs without model restrictions",
+  "honors admin authority and explicit ceilings through authenticated session RPCs",
   { timeout: 90_000 },
   () =>
     withOpenClawTestState(
@@ -84,7 +85,7 @@ it(
                     agents: "*",
                     sessions: { others: "none" },
                     scopes,
-                    ...(cyber.length ? { accessPrograms: { cyber } } : {}),
+                    ...(cyber !== undefined ? { accessPrograms: { cyber } } : {}),
                   },
                 ]),
               ),
@@ -141,7 +142,6 @@ it(
                 clients.push(client);
               }
               const key = "agent:main:dashboard:access-" + role;
-              // Match the New Session UI contract: an unselected draft submits Standard.
               const created = await client.request<{ key: string }>("sessions.create", {
                 key,
                 agentId: "main",
@@ -162,16 +162,14 @@ it(
               for (const program of programs) {
                 const patch = () =>
                   client.request("sessions.patch", { key, cyberAccessProgram: program });
-                if (grants.includes(program)) {
+                if (grants === undefined || grants.includes(program)) {
                   await patch();
                   expect(await selected()).toBe(program);
                   await client.request("sessions.reset", { key, reason: "new" });
                   expect(await selected()).toBe(program);
                 } else {
                   const before = await selected();
-                  await expect(patch()).rejects.toThrow(
-                    "operator role cannot use this Access level",
-                  );
+                  await expect(patch()).rejects.toThrow("Your role doesn’t allow Daybreak");
                   expect(await selected()).toBe(before);
                   await expect(
                     client.request("sessions.create", {
@@ -179,7 +177,7 @@ it(
                       agentId: "main",
                       cyberAccessProgram: program,
                     }),
-                  ).rejects.toThrow("operator role cannot use this Access level");
+                  ).rejects.toThrow("Your role doesn’t allow Daybreak");
                 }
               }
               await client.request("sessions.patch", { key, cyberAccessProgram: "standard" });

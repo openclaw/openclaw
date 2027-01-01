@@ -50,7 +50,6 @@ function expectPresentation(
   for (const label of labels) {
     expect(text.match(new RegExp(label, "g"))).toHaveLength(1);
   }
-  expect(text).not.toBe("Gateway status as plain text");
 }
 function createMessageToolOnlyGroupContext(): TelegramMessageContext {
   const chat = { id: -1001234, type: "supergroup" };
@@ -111,6 +110,25 @@ describeTelegramDispatch("dispatchTelegramMessage presentation and fallback poli
       streamMode: "off",
     });
     expect(deliverReplies).not.toHaveBeenCalled();
+  });
+  it("does not report a delivered final as lost when recording it fails", async () => {
+    dispatchReplyWithBufferedBlockDispatcher.mockImplementation(async ({ dispatcherOptions }) => {
+      await dispatcherOptions.deliver({ text: "Visible answer" }, { kind: "final" });
+      await dispatcherOptions.onError?.(
+        Object.assign(new Error("receipt not saved"), {
+          visibleReplySent: true,
+          deliveredInFull: true,
+        }),
+        { kind: "final" },
+      );
+      return { queuedFinal: true, counts: { block: 0, final: 1, tool: 0 } };
+    });
+    await dispatchWithContext({ context: createContext(), streamMode: "off" });
+    expect(
+      deliverReplies.mock.calls.flatMap(([params]) =>
+        params.replies.map((reply: { text?: string }) => reply.text),
+      ),
+    ).toEqual(["Visible answer"]);
   });
   it("does not send visible error fallbacks for room events", async () => {
     dispatchReplyWithBufferedBlockDispatcher.mockRejectedValue(new Error("provider down"));

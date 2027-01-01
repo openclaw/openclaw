@@ -22,7 +22,6 @@ export const GATEWAY_CONFIG_SELECTION_ENV_KEYS: ReadonlySet<string> = new Set([
   "USERPROFILE",
 ]);
 
-/** Rejects config.env changes that would retarget a running Gateway process. */
 export function assertGatewayConfigEnvSelectionUnchanged(
   previousConfig: OpenClawConfig,
   nextConfig: OpenClawConfig,

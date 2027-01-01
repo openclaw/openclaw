@@ -1,5 +1,3 @@
-// This file owns the cross-command contracts reused by normal, JSON, and status-all scans.
-
 import { existsSync } from "node:fs";
 import {
   GATEWAY_CLIENT_MODES,
@@ -12,11 +10,14 @@ import { normalizeControlUiBasePath } from "../gateway/control-ui-shared.js";
 import { isLoopbackGatewayUrl } from "../gateway/net.js";
 import { resolveGatewayProbeTarget } from "../gateway/probe-target.js";
 import type { GatewayProbeAuth, GatewayProbeResult } from "../gateway/probe.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import type { MemoryProviderStatus } from "../memory-host-sdk/engine-storage.js";
 import { readMemorySearchManagerStatus } from "../memory-host-sdk/host/types.js";
-import type { ActiveMemoryProviderResult, MemoryHealth } from "../plugins/memory-provider-types.js";
+import type { MemoryHealth } from "../plugins/memory-provider-runtime-types.js";
+import type { ActiveMemoryProviderResult } from "../plugins/memory-provider-types.js";
 import { defaultSlotIdForKey } from "../plugins/slots.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import { resolveTailscalePublishedHost } from "../shared/tailscale-status.js";
 import type { MemoryPluginStatus } from "../status/memory-plugin.js";
@@ -56,7 +57,6 @@ export type GatewayProbeSnapshot = {
   gatewayProbeAuthWarning?: string;
   gatewayProbe: GatewayProbeResult | null;
   gatewayReachable: boolean;
-  /** Fresh local readiness, separate from a successful connection or a remote target. */
   localGatewayHealthy?: boolean;
   gatewaySelf: ReturnType<typeof pickGatewaySelfPresence>;
   gatewayCallOverrides?: GatewayProbeAuth & { url: string };
@@ -74,7 +74,6 @@ function hasExplicitMemorySearchConfig(cfg: OpenClawConfig, agentId: string): bo
   );
 }
 
-/** Resolves gateway connection details, probe result, auth warnings, and call overrides. */
 export async function resolveGatewayProbeSnapshot(params: {
   cfg: OpenClawConfig;
   configPath: string;
@@ -95,6 +94,7 @@ export async function resolveGatewayProbeSnapshot(params: {
   const originScopedDeviceAuth =
     mode === "remote" || Boolean(process.env.OPENCLAW_GATEWAY_URL?.trim());
   const shouldProbe = params.opts.skipProbe !== true && !remoteUrlMissing;
+  const signal = getAsyncWorkSignal();
   const gatewayProbeAuthResolution = shouldProbe
     ? await import("./status.gateway-probe.js").then(({ resolveGatewayProbeAuthResolution }) =>
         resolveGatewayProbeAuthResolution(params.cfg, params.env),
@@ -111,29 +111,33 @@ export async function resolveGatewayProbeSnapshot(params: {
               timeoutMs: remainingTimeoutMs(),
               deadlineMs: params.opts.gatewayProbeDeadlineMs,
               onProgress: params.opts.onProgress,
+              signal,
               ...gatewayProbeAuthResolution.auth,
             }),
         )
       : undefined;
-  const canDiagnose =
-    readiness?.healthy ||
-    readiness?.waitOutcome === "plugin-errors" ||
-    readiness?.waitOutcome === "channel-errors";
+  const canDiagnose = readiness?.healthy || readiness?.waitOutcome === "channel-errors";
   const unavailableProbe = (): GatewayProbeResult => ({
     ok: false,
     url: gatewayConnection.url,
     connectLatencyMs: null,
+    ...(readiness?.operatorScopeWarning ? { gatewayReached: true as const } : {}),
     error:
       readiness?.waitOutcome === "still-starting"
         ? null
-        : (readiness?.probeError ??
+        : (readiness?.operatorScopeWarning ??
+          readiness?.probeError ??
           (remainingTimeoutMs() === 0
             ? "Gateway check budget exhausted."
             : "Gateway is unreachable")),
     ...(readiness?.waitOutcome === "still-starting"
       ? { startupPhase: readiness.startupPhase ?? "startup" }
       : {}),
-    auth: { role: null, scopes: [], capability: "unknown" },
+    auth: {
+      role: null,
+      scopes: [],
+      capability: readiness?.operatorScopeWarning ? "connected_no_operator_scope" : "unknown",
+    },
     close: null,
     health: null,
     status: null,
@@ -158,16 +162,17 @@ export async function resolveGatewayProbeSnapshot(params: {
                     env: params.env,
                     timeoutMs,
                     detailLevel: params.opts.detailLevel ?? "presence",
+                    signal,
                   });
             })
             .catch(() => null)
         : null;
+  signal?.throwIfAborted();
   const fallbackBudget = {
     timeoutMs: remainingTimeoutMs(),
     gatewayProbeDeadlineMs: params.opts.gatewayProbeDeadlineMs,
   };
   let gatewayProbe = initialGatewayProbe;
-  // Only retry ambiguous local loopback probes, never remote or origin-scoped endpoints.
   if (
     !originScopedDeviceAuth &&
     params.opts.localStatusRpcFallback !== false &&
@@ -180,7 +185,6 @@ export async function resolveGatewayProbeSnapshot(params: {
   ) {
     const error = gatewayProbe.error?.toLowerCase() ?? "";
     if (error.includes("timeout") || gatewayProbe.auth?.capability === "unknown") {
-      // Status can succeed after an ambiguous detail-probe handshake, within the same budget.
       const status = await import("../gateway/call.js")
         .then(({ callGateway }) => {
           const timeoutMs = Math.min(2000, resolveStatusGatewayProbeTimeoutMs(fallbackBudget));
@@ -197,9 +201,13 @@ export async function resolveGatewayProbeSnapshot(params: {
             timeoutMs,
             mode: GATEWAY_CLIENT_MODES.BACKEND,
             clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
+            signal,
           });
         })
-        .catch(() => null);
+        .catch(() => {
+          signal?.throwIfAborted();
+          return null;
+        });
       if (status) {
         const auth = gatewayProbe.auth;
         gatewayProbe = {
@@ -235,13 +243,11 @@ export async function resolveGatewayProbeSnapshot(params: {
     gatewayReachable,
     localGatewayHealthy:
       readiness?.healthy === true &&
-      !readiness.activatedPluginErrors?.length &&
       !readiness.channelProbeErrors?.length &&
       gatewayProbe?.ok === true,
     gatewaySelf,
     ...(remoteUrlMissing
       ? {
-          // Remote-url-missing reports use local fallback URL for follow-up diagnostic calls.
           gatewayCallOverrides: {
             url: gatewayConnection.url,
             token: gatewayProbeAuthResolution.auth.token,
@@ -252,7 +258,6 @@ export async function resolveGatewayProbeSnapshot(params: {
   };
 }
 
-/** Builds the published Tailscale HTTPS Control UI URL when exposure is enabled. */
 export function buildTailscaleHttpsUrl(params: {
   tailscaleMode: string;
   tailscaleDns: string | null;
@@ -267,7 +272,6 @@ export function buildTailscaleHttpsUrl(params: {
     : null;
 }
 
-/** Resolves memory provider status without creating default stores just for status output. */
 export async function resolveSharedMemoryStatusSnapshot(params: {
   cfg: OpenClawConfig;
   agentStatus: { defaultId?: string | null };
@@ -276,7 +280,6 @@ export async function resolveSharedMemoryStatusSnapshot(params: {
     cfg: OpenClawConfig,
     agentId: string,
   ) => { store: { databasePath: string } } | null;
-  /** Whether the selected slot owner registers the provider-neutral runtime. */
   isMemoryProviderNative?: (params: { cfg: OpenClawConfig; agentId: string }) => boolean;
   getMemoryProvider?: (params: {
     cfg: OpenClawConfig;
@@ -295,14 +298,10 @@ export async function resolveSharedMemoryStatusSnapshot(params: {
   }
   const agentId = agentStatus.defaultId;
   if (!agentId) {
-    // Memory is agent-scoped. An explicit fleet has no default owner, so status must not
-    // inspect an arbitrary first agent's database merely to populate a read-only summary.
     return null;
   }
 
   if (memoryPlugin.slot !== defaultSlotIdForKey("memory")) {
-    // Non-default memory slots are plugin-owned; a native provider reports its health,
-    // and a legacy runtime's manager reports status instead of checking built-in files.
     if (params.isMemoryProviderNative?.({ cfg, agentId })) {
       return await resolveProviderStatusSnapshot(params, agentId, memoryPlugin.slot);
     }
@@ -316,7 +315,6 @@ export async function resolveSharedMemoryStatusSnapshot(params: {
     !hasExplicitConfig &&
     !(await hasBuiltInMemoryState(defaultDatabasePath, agentId))
   ) {
-    // Avoid instantiating built-in memory for users who never created the default store.
     return null;
   }
   const resolvedMemory = params.resolveMemoryConfig(cfg, agentId);
@@ -384,19 +382,35 @@ async function resolveMemoryManagerStatusSnapshot(
     return null;
   }
   try {
+    let probeFailure: { storeProbe: boolean; error: unknown } | undefined;
     try {
       const currentStatus = await readMemorySearchManagerStatus(manager);
       if (currentStatus.backend === "builtin" && manager.probeVectorStoreAvailability) {
-        // Built-in vector store has a store-level probe that avoids conflating index absence with plugin failure.
-        await manager.probeVectorStoreAvailability();
+        await manager.probeVectorStoreAvailability().catch((error: unknown) => {
+          probeFailure = { storeProbe: true, error };
+        });
       } else {
-        await manager.probeVectorAvailability();
+        await manager.probeVectorAvailability().catch((error: unknown) => {
+          probeFailure = { storeProbe: false, error };
+        });
       }
     } catch {}
     const status = await readMemorySearchManagerStatus(manager);
+    if (probeFailure && status.vector) {
+      return {
+        agentId,
+        ...status,
+        vector: {
+          ...status.vector,
+          ...(probeFailure.storeProbe ? { storeAvailable: false } : {}),
+          semanticAvailable: false,
+          available: false,
+          loadError: formatErrorMessage(probeFailure.error),
+        },
+      };
+    }
     return { agentId, ...status };
   } finally {
-    // Status probes must not leak plugin resources such as SQLite handles.
     await manager.close?.().catch(() => {});
   }
 }

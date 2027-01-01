@@ -4,7 +4,6 @@ import { sessionViewerPresenceForGateway } from "../../lib/session-viewer-presen
 import type { ChatSplitLayout } from "./split-layout-types.ts";
 import { visiblePanesOf } from "./split-layout.ts";
 
-/** Moves a mounted chat page's viewer declaration between gateway lifecycles. */
 export function createChatViewerPresence() {
   const owner = {};
   let current: ApplicationGateway | undefined;

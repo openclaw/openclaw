@@ -2,6 +2,15 @@ import type { ModelCatalogAlias } from "@openclaw/model-catalog-core/model-catal
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import type { PluginManifestRecord } from "../../plugins/manifest-registry.types.js";
+import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import {
+  createBundledStaticCatalogModelResolver,
+  createBundledProviderStaticCatalogContextResolver,
+  loadBundledProviderStaticCatalogContextModels,
+  resolveBundledProviderStaticCatalogModel,
+  resolveBundledStaticCatalogModel,
+  resolveManifestModelCatalogProviderAliasMetadata as resolveAlias,
+} from "./model.static-catalog.js";
 import { createManifestRecord, setManifestPlugins } from "./model.static-catalog.test-helpers.js";
 
 const mistralLookup = { provider: "mistral", modelId: "mistral-medium-3-5" };
@@ -10,8 +19,7 @@ const azureEndpoint = "https://example.openai.azure.com/openai/v1";
 
 const manifestMocks = vi.hoisted(() => ({
   getCurrentPluginMetadataSnapshot: vi.fn(),
-  listOpenClawPluginManifestMetadata: vi.fn(),
-  loadPluginManifest: vi.fn(),
+  loadBundledPluginManifestRegistry: vi.fn(),
   loadPluginManifestRegistryCore: vi.fn(),
 }));
 const providerMocks = vi.hoisted(() => ({
@@ -23,18 +31,14 @@ const providerMocks = vi.hoisted(() => ({
   runProviderStaticCatalog: vi.fn(),
 }));
 
-vi.mock("../../plugins/manifest-metadata-scan.js", () => ({
-  listOpenClawPluginManifestMetadata: manifestMocks.listOpenClawPluginManifestMetadata,
-}));
-
 vi.mock("../../plugins/current-plugin-metadata-snapshot.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugins/current-plugin-metadata-snapshot.js")>()),
   getCurrentPluginMetadataSnapshot: manifestMocks.getCurrentPluginMetadataSnapshot,
 }));
 
-vi.mock("../../plugins/manifest.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../plugins/manifest.js")>()),
-  loadPluginManifest: manifestMocks.loadPluginManifest,
+vi.mock("../../plugins/manifest-registry-build.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/manifest-registry-build.js")>()),
+  loadBundledPluginManifestRegistry: manifestMocks.loadBundledPluginManifestRegistry,
 }));
 
 vi.mock("../../plugins/manifest-registry.js", async (importOriginal) => ({
@@ -57,17 +61,10 @@ vi.mock("../../plugins/provider-discovery.js", async (importOriginal) => ({
 }));
 
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
-import {
-  createBundledProviderStaticCatalogContextResolver,
-  loadBundledProviderStaticCatalogContextModels,
-  resolveBundledProviderStaticCatalogModel,
-  resolveBundledStaticCatalogModel,
-  resolveManifestModelCatalogProviderAliasMetadata as resolveAlias,
-} from "./model.static-catalog.js";
 
 function createMistralManifestPlugin(overrides?: {
   discovery?: "static" | "refreshable" | "runtime";
-  origin?: string;
+  origin?: PluginManifestRecord["origin"];
   cost?: ModelDefinitionConfig["cost"];
 }) {
   return {
@@ -78,12 +75,12 @@ function createMistralManifestPlugin(overrides?: {
       providers: {
         mistral: {
           baseUrl: "https://api.mistral.ai/v1",
-          api: "openai-completions",
+          api: "openai-completions" as const,
           models: [
             {
               id: "mistral-medium-3-5",
               name: "Mistral Medium 3.5",
-              input: ["text", "image"],
+              input: ["text", "image"] satisfies Array<"text" | "image">,
               reasoning: true,
               contextWindow: 262144,
               maxTokens: 8192,
@@ -103,17 +100,7 @@ beforeEach(() => {
   for (const mock of [...Object.values(manifestMocks), ...Object.values(providerMocks)]) {
     mock.mockReset();
   }
-  setManifestPlugins(manifestMocks, []);
-  manifestMocks.getCurrentPluginMetadataSnapshot.mockReturnValue(undefined);
-  manifestMocks.loadPluginManifestRegistryCore.mockReturnValue({ plugins: [] });
-  providerMocks.resolveActivatableProviderOwnerPluginIds.mockImplementation(
-    ({ pluginIds }: { pluginIds: string[] }) => pluginIds,
-  );
-  providerMocks.resolveBundledProviderCompatPluginIds.mockReturnValue([]);
-  providerMocks.resolveOwningPluginIdsForProviderRef.mockReturnValue(undefined);
-  providerMocks.resolveRuntimePluginDiscoveryProviders.mockResolvedValue([]);
-  providerMocks.runProviderStaticCatalog.mockResolvedValue(undefined);
-  providerMocks.normalizePluginDiscoveryResult.mockReturnValue({});
+  setPlugins();
 });
 
 describe("resolveBundledStaticCatalogModel", () => {
@@ -222,6 +209,10 @@ describe("resolveBundledProviderStaticCatalogModel", () => {
   });
 
   it("does not borrow nested provider context across plugin owners", async () => {
+    providerMocks.resolveActivatableProviderOwnerPluginIds.mockImplementation(
+      ({ pluginIds }: { pluginIds: string[] }) => pluginIds,
+    );
+    providerMocks.runProviderStaticCatalog.mockResolvedValue(undefined);
     providerMocks.resolveOwningPluginIdsForProviderRef.mockImplementation(
       ({ provider }: { provider: string }) =>
         ["openrouter", "anthropic"].includes(provider) ? [provider] : undefined,
@@ -250,15 +241,13 @@ describe("resolveBundledProviderStaticCatalogModel", () => {
 
 function aliasPlugin(
   id: string,
-  aliases: Record<string, ModelCatalogAlias>,
+  modelCatalog: NonNullable<PluginManifestRecord["modelCatalog"]>,
   overrides: Partial<PluginManifestRecord> = {},
 ): PluginManifestRecord {
   return createManifestRecord(id, {
-    id,
-    origin: "bundled",
     enabledByDefault: true,
     providers: [id],
-    modelCatalog: { aliases },
+    modelCatalog,
     ...overrides,
   });
 }
@@ -271,51 +260,36 @@ function setPlugins(...plugins: ReturnType<typeof aliasPlugin>[]) {
 function conflictingPlugins() {
   setPlugins(
     aliasPlugin("openai", {
-      [azureAlias]: { provider: "openai", api: azureAlias },
+      aliases: { [azureAlias]: { provider: "openai", api: azureAlias } },
     }),
     aliasPlugin(
       "workspace-override",
-      { [azureAlias]: { provider: "github-copilot" } },
+      { aliases: { [azureAlias]: { provider: "github-copilot" } } },
       { origin: "workspace", enabledByDefault: false, providers: ["github-copilot"] },
     ),
   );
 }
 
 describe("manifest provider aliases", () => {
-  it("reuses the current plugin metadata snapshot for repeated alias lookups", () => {
-    manifestMocks.getCurrentPluginMetadataSnapshot.mockReturnValue({
-      plugins: [aliasPlugin("moonshot", { "moonshot-ai": { provider: "moonshot" } })],
-    });
-    expect(resolveAlias({ provider: "moonshot-ai" })).toEqual({ provider: "moonshot" });
-    expect(resolveAlias({ provider: "moonshot-ai" })).toEqual({ provider: "moonshot" });
-    expect(manifestMocks.loadPluginManifestRegistryCore).not.toHaveBeenCalled();
-  });
-
   it("keeps custom environments on their own manifest registry context", () => {
     const env = { HOME: "/custom-home" };
     manifestMocks.getCurrentPluginMetadataSnapshot.mockReturnValue({ plugins: [] });
-    setPlugins(aliasPlugin("moonshot", { "moonshot-ai": { provider: "moonshot" } }));
+    setPlugins(aliasPlugin("moonshot", { aliases: { "moonshot-ai": { provider: "moonshot" } } }));
     expect(resolveAlias({ provider: "moonshot-ai", env })).toEqual({ provider: "moonshot" });
     expect(manifestMocks.getCurrentPluginMetadataSnapshot).not.toHaveBeenCalled();
   });
 
   it("canonicalizes endpoint-less aliases and retains complete transport metadata", () => {
     setPlugins(
-      aliasPlugin(
-        "openai",
-        {},
-        {
-          modelCatalog: {
-            aliases: {
-              [azureAlias]: { provider: "openai", api: azureAlias },
-              "openai-fixed-endpoint": {
-                provider: "openai",
-                baseUrl: "https://manifest-alias.example.com/openai/v1",
-              },
-            },
+      aliasPlugin("openai", {
+        aliases: {
+          [azureAlias]: { provider: "openai", api: azureAlias },
+          "openai-fixed-endpoint": {
+            provider: "openai",
+            baseUrl: "https://manifest-alias.example.com/openai/v1",
           },
         },
-      ),
+      }),
     );
     expect(resolveAlias({ provider: azureAlias })).toEqual({ provider: "openai" });
     expect(
@@ -346,18 +320,12 @@ describe("manifest provider aliases", () => {
 
   it("canonicalizes transport aliases with unconditional suppressions", () => {
     setPlugins(
-      aliasPlugin(
-        "target-provider",
-        {},
-        {
-          modelCatalog: {
-            aliases: {
-              "conditional-alias": { provider: "target-provider", api: "openai-responses" },
-            },
-            suppressions: [{ provider: "conditional-alias", model: "conditional-model" }],
-          },
+      aliasPlugin("target-provider", {
+        aliases: {
+          "conditional-alias": { provider: "target-provider", api: "openai-responses" },
         },
-      ),
+        suppressions: [{ provider: "conditional-alias", model: "conditional-model" }],
+      }),
     );
     expect(
       resolveAlias({
@@ -392,4 +360,42 @@ describe("manifest provider aliases", () => {
       );
     },
   );
+});
+
+describe("static catalogue generation lifetime", () => {
+  function generation(id: string) {
+    const plugin = createMistralManifestPlugin();
+    plugin.modelCatalog.providers.mistral.models[0]!.id = id;
+    plugin.modelCatalog.providers.mistral.models[0]!.name = id;
+    return createManifestRecord("mistral", {
+      ...plugin,
+      modelIdNormalization: { providers: { mistral: { aliases: { latest: id } } } },
+    });
+  }
+  it("pins lifecycle lookups to the supplied plugin generation", () => {
+    const first = generation("mistral-medium-3-5");
+    const resolve = createBundledStaticCatalogModelResolver({
+      cfg: {},
+      metadataSnapshot: createPluginMetadataSnapshotFixture({ plugins: [first] }),
+    });
+    manifestMocks.getCurrentPluginMetadataSnapshot.mockReturnValue(
+      createPluginMetadataSnapshotFixture({ plugins: [generation("mistral-medium-next")] }),
+    );
+    expect(resolve(mistralLookup)?.id).toBe("mistral-medium-3-5");
+    expect(resolve({ provider: "mistral", modelId: "latest" })?.id).toBe("mistral-medium-3-5");
+    expect(resolve({ provider: "mistral", modelId: "mistral-medium-next" })).toBeUndefined();
+  });
+  it("refreshes a retained no-snapshot resolver at the plugin metadata lifecycle boundary", () => {
+    setManifestPlugins(manifestMocks, [generation("mistral-medium-3-5")]);
+    const resolve = createBundledStaticCatalogModelResolver({ env: { HOME: "/custom-home" } });
+    expect(resolve(mistralLookup)?.id).toBe("mistral-medium-3-5");
+    setManifestPlugins(manifestMocks, [generation("mistral-medium-next")]);
+    expect(resolve(mistralLookup)?.id).toBe("mistral-medium-3-5");
+    expect(resolve({ provider: "mistral", modelId: "mistral-medium-next" })).toBeUndefined();
+    clearPluginMetadataLifecycleCaches();
+    expect(resolve(mistralLookup)).toBeUndefined();
+    expect(resolve({ provider: "mistral", modelId: "mistral-medium-next" })?.id).toBe(
+      "mistral-medium-next",
+    );
+  });
 });

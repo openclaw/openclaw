@@ -7,7 +7,6 @@ import { sqliteReadOnlyCompileCacheParentEntrypoint } from "./sqlite-readonly-wo
 const fixture = createFixtureLifetime();
 afterEach(() => fixture.cleanup());
 
-// The shared cache policy matrix lives in sqlite-worker-store.compile-cache.test.ts.
 it("inherits the owned compile cache and drains retained children before close", async ({
   signal,
 }) => {

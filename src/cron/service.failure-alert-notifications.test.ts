@@ -7,11 +7,26 @@ import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { createGatewayCronTargetResolver } from "../gateway/server-cron-targets.js";
+import {
+  emitTrustedDiagnosticEvent,
+  onInternalDiagnosticEvent,
+  runWithCronJobDiagnostics,
+  waitForDiagnosticEventsDrained,
+} from "../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
+import {
+  noteCronAttemptTrace,
+  registerDiagnosticTracePropagationBridge,
+} from "../infra/diagnostic-trace-propagation.js";
 import { peekSystemEventEntries, resetSystemEventsForTest } from "../infra/system-events.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
+import { CronAgentSelectionRequiredError } from "./agent-id.js";
 import { cronTestDeps, cronTestInput } from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
 import { createNoopLogger } from "./service.test-harness.js";
@@ -34,19 +49,26 @@ const otherConversation = "agent:ops:discord:channel:other";
 const deliveryContext: DeliveryContext = { channel: "telegram", to: "-10042", threadId: 77 };
 
 it.for([
-  ["persistent target", `session:${target}`, otherConversation, "now", true],
-  ["targeted next-heartbeat", "isolated", target, "next-heartbeat", true],
-  ["default owner", "isolated", undefined, "now", false],
-  ["deferred default owner", "isolated", undefined, "next-heartbeat", false],
+  ["persistent target", `session:${target}`, otherConversation, "now", true, false, "off"],
+  ["targeted next-heartbeat", "isolated", target, "next-heartbeat", true, false, "off"],
+  ["default owner", "isolated", undefined, "now", false, false, "harness"],
+  ["failed trigger", "isolated", undefined, "now", false, false, "trigger"],
+  ["unresolved attempt span", "isolated", undefined, "now", false, false, "unresolved"],
+  ["deferred default owner", "isolated", undefined, "next-heartbeat", false, false, "off"],
+  ["owner-targeted session", "isolated", target, "now", true, true, "harness"],
 ] as const)(
   "routes a rejected failure alert to %s with scheduling disabled",
-  async ([_name, sessionTarget, creationSessionKey, wakeMode, carriesOrigin], { signal }) => {
+  async (
+    [_name, sessionTarget, creationSessionKey, wakeMode, carriesOrigin, ownerTarget, traceMode],
+    { signal, onTestFinished },
+  ) => {
     await withOpenClawTestState(
       { label: "cron-failure-notification", env: { OPENCLAW_TEST_FAST: "0" } },
       async (state) => {
         const agentId = carriesOrigin ? "ops" : "main";
         const expectedSessionKey = carriesOrigin ? target : "agent:main:main";
         const cfg = completionConfig(state.workspaceDir);
+        cfg.diagnostics = { enabled: true };
         cfg.agents!.entries!.ops = { workspace: state.workspaceDir };
         setRuntimeConfigSnapshot(cfg);
         await state.writeConfig(cfg);
@@ -62,6 +84,27 @@ it.for([
         );
         const receipts: SessionEventReceipt[] = [];
         const notification = createDeferred();
+        const triggerFailure = traceMode === "trigger" || traceMode === "unresolved";
+        const failedRun = createDiagnosticTraceContext();
+        const recordCronFailure =
+          vi.fn<(trace: DiagnosticTraceContext, startedAtMs: number) => void>();
+        const tracing = traceMode !== "off";
+        if (tracing) {
+          onTestFinished(
+            registerDiagnosticTracePropagationBridge({
+              recordCronFailure,
+              prepareEvent: () => {},
+              resolveTraceContext: (trace) =>
+                traceMode === "unresolved" && trace.spanId === failedRun.spanId ? undefined : trace,
+            }),
+          );
+        }
+        const dispatches: (DiagnosticTraceContext | undefined)[] = [];
+        onTestFinished(
+          onInternalDiagnosticEvent((event) => dispatches.push(event.trace), {
+            include: ["message.dispatch.started"],
+          }),
+        );
         const enqueue = sessionEvents.enqueueSessionEventForHost;
         const observer = vi
           .spyOn(sessionEvents, "enqueueSessionEventForHost")
@@ -77,19 +120,42 @@ it.for([
         });
         const logger = createNoopLogger();
         const adapter = createGatewayCronTargetResolver(state.env, logger);
-        const failRun = async () => ({
-          status: "error" as const,
-          error: "temporary upstream error",
-        });
+        const failRun = async ({ job }: { job: { id: string } }) => {
+          runWithCronJobDiagnostics(
+            { id: job.id },
+            (id) => id === "failed",
+            () => {
+              const harness = { runId: "failed", harnessId: "openclaw", trace: failedRun };
+              emitTrustedDiagnosticEvent({ type: "harness.run.started", ...harness });
+              emitTrustedDiagnosticEvent({
+                type: "harness.run.error",
+                ...harness,
+                phase: "start",
+                durationMs: 1,
+                errorCategory: "other",
+              });
+            },
+          );
+          return { status: "error" as const, error: "temporary upstream error" };
+        };
+        let alertTarget: string | undefined;
         const deps = cronTestDeps({
           storePath: state.statePath("cron", "jobs.json"),
           cronEnabled: false,
-          cronConfig: { failureAlert: { enabled: true, after: 1 } },
+          cronConfig: { triggers: { enabled: true }, failureAlert: { enabled: true, after: 1 } },
+          evaluateCronTrigger: async ({ job }) => {
+            if (traceMode === "unresolved") {
+              noteCronAttemptTrace(failedRun, job.id);
+              throw new Error("exec preparation failed");
+            }
+            throw new CronAgentSelectionRequiredError();
+          },
           defaultAgentId: "main",
           log: logger,
           resolveOriginDeliveryContext: async () => deliveryContext,
           enqueueSessionEvent: adapter.enqueueSessionEvent,
           sendCronFailureAlert: async (params) => {
+            alertTarget = params.target;
             await params.onDeliverySettled({
               delivered: false,
               status: "not-delivered",
@@ -106,9 +172,11 @@ it.for([
           const job = await cron.add({
             ...cronTestInput(),
             name: "Important report",
+            ...(triggerFailure ? { trigger: { script: "return {fire: true}" } } : {}),
             sessionTarget,
             sessionKey: creationSessionKey,
             wakeMode,
+            ...(ownerTarget ? { delivery: { mode: "announce", target: "owner" } } : {}),
           });
 
           await cron.run(job.id, "force");
@@ -125,9 +193,23 @@ it.for([
             sessionKey: expectedSessionKey,
             trigger: "event",
           });
-          expect(turn.prompt).toContain('Automation "Important report" failed 1 times');
-          expect(turn.messageTo).toBe(carriesOrigin ? deliveryContext.to : undefined);
-          expect(turn.messageThreadId).toBe(carriesOrigin ? deliveryContext.threadId : undefined);
+          await waitForDiagnosticEventsDrained();
+          expect(dispatches).toHaveLength(1);
+          const [notice] = dispatches;
+          expect(recordCronFailure).toHaveBeenCalledTimes(triggerFailure ? 1 : 0);
+          if (tracing) {
+            const parent = triggerFailure ? recordCronFailure.mock.calls[0]![0] : failedRun;
+            expect(notice).toMatchObject({ traceId: parent.traceId, parentSpanId: parent.spanId });
+            expect(notice?.spanId).toBeTruthy();
+            expect(notice?.spanId).not.toBe(parent.spanId);
+          } else {
+            expect(notice).toBeUndefined();
+          }
+          expect(turn.prompt).toContain('Automation "Important report" failed');
+          const fallbackOrigin = carriesOrigin && !ownerTarget;
+          expect(alertTarget).toBe(ownerTarget ? "owner" : undefined);
+          expect(turn.messageTo).toBe(fallbackOrigin ? deliveryContext.to : undefined);
+          expect(turn.messageThreadId).toBe(fallbackOrigin ? deliveryContext.threadId : undefined);
           expect(deps.enqueueSystemEvent).not.toHaveBeenCalled();
           expect(peekSystemEventEntries(expectedSessionKey)).toEqual([]);
         } finally {

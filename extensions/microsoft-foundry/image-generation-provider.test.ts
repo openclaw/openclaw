@@ -105,7 +105,7 @@ function requireRequest(mock = http.postJsonRequest) {
 const inputImage = { buffer: Buffer.from("input"), mimeType: "image/png" };
 describe("microsoft foundry image generation provider", () => {
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
     http.postJsonRequest.mockImplementation(async () => imageResponse());
   });
   afterEach(() => {
@@ -187,7 +187,6 @@ describe("microsoft foundry image generation provider", () => {
   });
 
   it("rejects oversized MAI image JSON responses", async () => {
-    // One image result: the bound is the 64 MiB download ceiling as base64.
     http.postJsonRequest.mockResolvedValue(imageResponse("x".repeat(90 * 1024 * 1024)));
 
     await expect(generateImage()).rejects.toThrow(

@@ -1,6 +1,3 @@
-/**
- * Gateway runtime state construction tests.
- */
 import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { connect } from "node:net";
@@ -119,8 +116,6 @@ describe("createGatewayRuntimeState", () => {
             resolve();
           }
         });
-        // Feed both masked text frames as one receive chunk through the real
-        // upgraded socket, independent of TCP packet splitting/coalescing.
         req.socket.pause();
         req.socket.unshift(
           Buffer.from([0x81, 0x81, 1, 2, 3, 4, 0x60, 0x81, 0x81, 1, 2, 3, 4, 0x63]),

@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { SqliteJsonlReadBudgetExceededError } from "../../infra/sqlite-jsonl-budget-error.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -12,7 +13,7 @@ import { loadTranscriptEvents } from "./session-accessor.js";
 import { appendTranscriptEvent } from "./session-accessor.sqlite-transcript-write.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { transcriptScope } from "./session-transcript-fixture.test-support.js";
-import * as targetWorker from "./session-transcript-read-worker-runtime.js";
+import * as preparation from "./session-transcript-worker-resources.js";
 
 function message(id: string, parentId: string | null, role: string, content: string) {
   return { type: "message", id, parentId, message: { role, content } };
@@ -118,30 +119,28 @@ it.each(["scope", "physical store"] as const)(
       );
       await replaceTranscriptEvents(scope, events);
       await closeOpenClawAgentDatabaseByPathAsync(scope.storePath);
-      const held = createDeferred();
+      const held = createTestCheckpoint();
       const release = createDeferred();
-      const resolve = targetWorker.resolveSessionSqliteTargetInWorker;
+      const prepare = preparation.prepareSessionStoreCandidatesInWorker;
       const observation = vi
-        .spyOn(targetWorker, "resolveSessionSqliteTargetInWorker")
+        .spyOn(preparation, "prepareSessionStoreCandidatesInWorker")
         .mockImplementation(async (...args) => {
-          const result = await resolve(...args);
+          const result = await prepare(...args);
           held.resolve();
           await release.promise;
           return result;
         });
       const pending = loadTranscriptEvents(scope);
       try {
-        await awaitGateBeforeSettlement(
-          held.promise,
-          pending,
-          "Transcript read settled without awaiting target discovery",
-        );
+        await held.waitBefore(pending, "Transcript read settled without awaiting target discovery");
         if (change === "physical store") {
           const originalPath = state.statePath("original.sqlite");
           await fs.rename(scope.storePath, originalPath);
           await fs.copyFile(originalPath, scope.storePath);
           release.resolve();
-          await expect(pending).rejects.toThrow("Agent database changed during repair admission");
+          await expect(pending).rejects.toThrow(
+            "SQLite database file identity changed before existing-only open",
+          );
         } else {
           scope.sessionId = "replacement";
           scope.sessionKey = "agent:other:replacement";

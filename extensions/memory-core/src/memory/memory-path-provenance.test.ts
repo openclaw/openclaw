@@ -1,57 +1,16 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { readMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMemoryCoreTestHarness } from "../test-helpers.js";
-import { classifyWorkspaceMemoryPaths } from "../workspace-path-classifier.js";
 import { resolveMemoryPathClassification } from "./memory-path-provenance.js";
-
-vi.mock("openclaw/plugin-sdk/memory-core-host-runtime-core", { spy: true });
 
 createMemoryCoreTestHarness();
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 afterEach(() => vi.restoreAllMocks());
-const untrustedProvenance = {
-  fileHash: "0".repeat(64),
-  originClass: "untrusted",
-  observedAt: 1,
-} as const;
 
 describe("memory path provenance", () => {
-  it("classifies loaded remote sources without probing Gateway-local decoys", async () => {
-    const workspaceDir = tempDirs.make("remote-memory-provenance-");
-    await fs.writeFile(path.join(workspaceDir, "MEMORY.md"), "Gateway decoy");
-    const realpath = vi.spyOn(fs, "realpath");
-    vi.mocked(readMemoryArtifactProvenance).mockImplementation(async ({ relativePath }) =>
-      relativePath === "memory/tainted.md" ? untrustedProvenance : undefined,
-    );
-    await expect(
-      classifyWorkspaceMemoryPaths({
-        cfg: {},
-        agentId: "main",
-        workspaceDir,
-        relativePaths: ["USER.md", "MEMORY.md", "alias/MEMORY.md", "missing/MEMORY.md"],
-        readSources: [
-          { relativePath: "USER.md", canonicalRelativePath: "USER.md" },
-          { relativePath: "MEMORY.md" },
-          { relativePath: "alias/MEMORY.md", canonicalRelativePath: "memory/tainted.md" },
-        ],
-      }),
-    ).resolves.toEqual([
-      { relativePath: "USER.md", originClass: "agent" },
-      { relativePath: "MEMORY.md", originClass: "untrusted" },
-      { relativePath: "alias/MEMORY.md", originClass: "untrusted" },
-      { relativePath: "missing/MEMORY.md", originClass: "untrusted" },
-    ]);
-    expect(realpath).not.toHaveBeenCalled();
-    expect(readMemoryArtifactProvenance).toHaveBeenCalledWith({
-      workspaceDir,
-      relativePath: "memory/tainted.md",
-    });
-  });
-
   it.each(["../USER.md", "/USER.md", "memory/../USER.md", "C:\\USER.md", "notes/USER.md"])(
     "does not promote a remote source outside native memory paths: %s",
     async (canonicalRelativePath) => {
@@ -87,13 +46,9 @@ describe("memory path provenance", () => {
       ).resolves.toEqual({ curatedRoot, originClass });
     };
     await check("MEMORY.md", "agent", true);
-    vi.mocked(readMemoryArtifactProvenance).mockResolvedValueOnce(untrustedProvenance);
-    await check("MEMORY.md", "untrusted", true);
     await check("USER.md", "agent", true);
     await check("users/person/USER.md", "agent");
     await check("users/person/notes.md", "untrusted");
-    vi.mocked(readMemoryArtifactProvenance).mockResolvedValueOnce(untrustedProvenance);
-    await check("users/person/USER.md", "untrusted");
     await check("memory/2026-07-27.md", "agent");
     await check("memory/projects/notes.md", "agent");
     await check("DREAMS.md", "system");

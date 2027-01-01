@@ -31,11 +31,24 @@ function history(text: string) {
   return { messages: [nativeHistoryMessage(1, text)], sessionId: "current-session" };
 }
 
+it("does not restore an automatic retry when a retained chat fails while hidden", () => {
+  const { pane, state } = heldTranscriptPane();
+  const runId = "pending-reply";
+  pane.active = true;
+  state.autoRetryRunId = runId;
+  pane.presented = false;
+  expect(state.autoRetryRunId).toBeUndefined();
+  state.chatRunError = { runId, summary: "Rate limit reached" };
+  pane.presented = true;
+  expect(state.chatRunError?.runId).toBe(runId);
+  expect(state.autoRetryRunId).toBeUndefined();
+});
+
 it("retires hidden startup and resumes authoritative admission without losing draft or viewport intent", async () => {
   const { pane, state, reads } = heldTranscriptPane();
   state.chatMessage = "Unsent draft";
   const attachments = state.chatAttachments;
-  pane.transcriptScrollTop = 240;
+  pane.transcriptEndDistance = 240;
   const pending = loadChatHistory(state, { startup: true, deferBranches: true });
   await vi.waitFor(() => expect(reads).toHaveLength(1));
   expect(isInitialChatHistoryUnavailable(state)).toBe(true);
@@ -52,7 +65,7 @@ it("retires hidden startup and resumes authoritative admission without losing dr
   expect(state.chatError).toBeNull();
   expect(state.chatMessage).toBe("Unsent draft");
   expect(state.chatAttachments).toBe(attachments);
-  expect(pane.transcriptScrollTop).toBe(240);
+  expect(pane.transcriptEndDistance).toBe(240);
   expect(pane.transcriptLoading).toBe(true);
 
   pane.presented = true;
@@ -88,14 +101,10 @@ it("preserves paused startup when a new hidden custody refresh consumes its inte
 it("retires an older read on hide and permits the same cursor again on reveal", async () => {
   const first = createDeferred<{
     messages: ReturnType<typeof nativeHistoryMessage>[];
-    hasMore: boolean;
-    totalMessages: number;
   }>();
   let signal: AbortSignal | undefined;
   const older = {
     messages: [1, 2].map((seq) => nativeHistoryMessage(seq)),
-    hasMore: false,
-    totalMessages: 4,
   };
   let attempts = 0;
   const request = vi.fn((method: string, _params: unknown, options?: { signal?: AbortSignal }) => {
@@ -122,8 +131,13 @@ it("retires an older read on hide and permits the same cursor again on reveal", 
   expect(state.chatError).toBeNull();
   pane.presented = true;
   await expect(pane.loadOlderMessages()).resolves.toBe(true);
-  expect(
-    request.mock.calls.filter(([method]) => method === "chat.history").map(([, params]) => params),
-  ).toEqual([expect.objectContaining({ offset: 2 }), expect.objectContaining({ offset: 2 })]);
+  const selectors = request.mock.calls
+    .filter(([method]) => method === "chat.history")
+    .map(([, params]) => params);
+  expect(selectors).toEqual([
+    expect.objectContaining({ cursor: "older-2" }),
+    expect.objectContaining({ cursor: "older-2" }),
+  ]);
+  selectors.forEach((params) => expect(params).not.toHaveProperty("offset"));
   expect(state.chatMessages).toEqual([...older.messages, ...messages]);
 });

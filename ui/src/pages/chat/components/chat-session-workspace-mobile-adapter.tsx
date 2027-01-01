@@ -8,6 +8,7 @@ import {
   onSettled,
   Show,
 } from "solid-js";
+import { foldSearchCase } from "../../../../../src/shared/search-case.js";
 import type { SessionWorkspaceListResult } from "../../../api/types.ts";
 import { fileKindForPath } from "../../../components/file-kind.ts";
 import { Icon, type IconName } from "../../../components/solid/icon.tsx";
@@ -22,9 +23,13 @@ import { liveValue } from "../../../lib/reactive/live-value.ts";
 import { createScrollPosition } from "../../../lib/reactive/scroll-state.ts";
 import { sessionWorkspaceFileKey } from "../../../lib/sessions/workspace.ts";
 import { WorkspaceTranscriptAttachments } from "./chat-session-workspace-attachments.tsx";
-import { createSessionWorkspaceRead } from "./chat-session-workspace-read.ts";
+import { workspaceFolderTrail } from "./chat-session-workspace-catalog.ts";
+import {
+  createSessionWorkspaceRead,
+  createWorkspaceReveal,
+} from "./chat-session-workspace-read.ts";
 import type { SessionWorkspaceProps } from "./chat-sidebar-view-types.ts";
-import { hasTranscriptAttachments } from "./chat-transcript-attachments.ts";
+import { hasTranscriptAttachments, representedArtifactIds } from "./chat-transcript-attachments.ts";
 import "./chat-session-workspace-mobile.css";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
@@ -34,7 +39,6 @@ type File = SessionWorkspaceListResult["files"][number];
 type Artifact = NonNullable<SessionWorkspaceListResult["artifacts"]>[number];
 type BrowserEntry = NonNullable<SessionWorkspaceListResult["browser"]>["entries"][number];
 
-/** Already filtered by the workspace owner; this view does not search or sort another catalog. */
 type SessionWorkspaceMobileGroup = { expanded: boolean } & (
   | { kind: "changed" | "read"; files: readonly File[] }
   | { kind: "artifacts"; artifacts: readonly Artifact[] }
@@ -45,7 +49,6 @@ type SessionWorkspaceMobileLocation =
   | { kind: "root" }
   | {
       kind: "folder";
-      /** Includes the workspace root; paths are owner-issued navigation targets. */
       breadcrumbs: readonly { path: string; label: string }[];
       backLabel: string;
       searchLabel: string;
@@ -53,7 +56,7 @@ type SessionWorkspaceMobileLocation =
     };
 
 type SessionWorkspaceMobileStatus =
-  | { kind: "ready"; refreshing: boolean }
+  | { kind: "ready" }
   | { kind: "loading" }
   | { kind: "empty"; heading: string; description: string }
   | { kind: "error" | "unavailable"; message: string; onRetry?: () => void };
@@ -111,7 +114,10 @@ function MobileFileName(props: { name: string; directory?: boolean }) {
   );
 }
 
+type MobileReveal = ReturnType<typeof createWorkspaceReveal<HTMLButtonElement>>;
+
 function MobileFileRow(props: {
+  reveal?: MobileReveal;
   name: string;
   path: string;
   directory?: boolean;
@@ -121,11 +127,15 @@ function MobileFileRow(props: {
   icon: IconName;
   onOpen: () => void;
 }) {
+  let row: HTMLButtonElement;
+  onSettled(() => props.reveal?.register(props.path, row));
   return (
     <li class="chat-workspace-mobile__item">
       <button
         type="button"
+        ref={(button) => (row = button)}
         class="chat-workspace-mobile__row"
+        aria-current={props.reveal?.path() === props.path ? "true" : undefined}
         aria-label={props.path || props.name}
         onClick={() => props.onOpen()}
       >
@@ -167,7 +177,6 @@ function MobileFolderHeader(props: {
   onBrowsePath: SessionWorkspaceProps["onBrowsePath"];
 }) {
   const [trail, setTrail] = createSignal<HTMLDivElement>();
-  // Each folder destination reveals its current crumb without scrolling the outer host.
   createScrollPosition(() => ({
     restore: {
       identity: [trail(), props.location.breadcrumbs.at(-1)?.path],
@@ -210,6 +219,7 @@ function MobileFolderHeader(props: {
 }
 
 function MobileGroupRows(props: {
+  reveal: MobileReveal;
   group: SessionWorkspaceMobileGroup;
   folder: boolean;
   search: string;
@@ -258,6 +268,7 @@ function MobileGroupRows(props: {
         <For each={workspace()?.entries} keyed={(entry) => entry.path}>
           {(entry) => (
             <MobileFileRow
+              reveal={props.reveal}
               name={entry().name}
               path={entry().path}
               directory={entry().kind === "directory"}
@@ -298,7 +309,7 @@ export function MobileWorkspaceContents(props: {
     onScrollPortRef?: (element: HTMLElement) => void | (() => void);
   };
 }) {
-  const { read, scope } = createSessionWorkspaceRead(() => props.workspace);
+  const { read, scope, inlineError } = createSessionWorkspaceRead(() => props.workspace);
   const sessionKey = createMemo(() => props.workspace.sessionKey);
   const attachments = createMemo(() => props.workspace.transcriptAttachments);
   const list = createMemo(() => props.workspace.list);
@@ -316,7 +327,6 @@ export function MobileWorkspaceContents(props: {
     workspace: createMemo(() => props.workspace.mobileNavigation?.expandedGroups.workspace ?? true),
   };
   const onRetry = () => props.workspace.onRetry?.();
-  /** Mobile keeps native groups; desktop's tree is a different presentation of the same owner. */
   const model = createMemo(() => {
     const workspace = {
       sessionKey: sessionKey(),
@@ -339,13 +349,12 @@ export function MobileWorkspaceContents(props: {
       },
     };
     const workspaceList = workspace.list;
-    const searchQuery = workspace.browserSearch.trim().toLowerCase();
-    // The server echo check below stays byte-exact; local candidate matching compares NFC.
-    const matchQuery = searchQuery.normalize("NFC");
+    const searchQuery = workspace.browserSearch.trim();
+    const matchQuery = foldSearchCase(searchQuery).normalize("NFC");
     const browserPath = workspace.browserPath;
     const listed = workspaceList?.browser;
     const browser = searchQuery
-      ? listed?.search?.trim().toLowerCase() === searchQuery
+      ? listed?.search?.trim().toLowerCase() === searchQuery.toLowerCase()
         ? listed
         : undefined
       : listed && !listed.search && listed.path === browserPath
@@ -353,7 +362,10 @@ export function MobileWorkspaceContents(props: {
         : workspace.cachedBrowser;
     const matches = (...values: (string | undefined)[]) =>
       !searchQuery ||
-      values.some((value) => value?.toLowerCase().normalize("NFC").includes(matchQuery));
+      values.some(
+        (value) =>
+          value !== undefined && foldSearchCase(value).normalize("NFC").includes(matchQuery),
+      );
     const groups: SessionWorkspaceMobileGroup[] = [];
     const expandedGroups = workspace.mobileNavigation?.expandedGroups;
     if (!browserPath) {
@@ -389,15 +401,19 @@ export function MobileWorkspaceContents(props: {
           });
         }
       }
+      const represented =
+        workspace.filter === "all"
+          ? representedArtifactIds(workspace.transcriptAttachments?.entries, searchQuery)
+          : undefined;
       const artifacts =
-        workspaceList?.artifacts?.filter((artifact) => matches(artifact.title)) ?? [];
+        workspaceList?.artifacts?.filter(
+          (artifact) => matches(artifact.title) && !represented?.has(artifact.id),
+        ) ?? [];
       if (artifacts.length && (workspace.filter === "all" || workspace.filter === "artifacts")) {
         groups.push({ kind: "artifacts", artifacts, expanded: expandedGroups?.artifacts ?? false });
       }
     }
     if (browser && (browserPath || workspace.filter === "all")) {
-      // Native search is bounded and global. Restrict real results to this folder;
-      // retain its truncation warning instead of claiming a complete subtree search.
       const entries =
         browserPath && searchQuery
           ? browser.entries.filter((entry) => entry.path.startsWith(`${browserPath}/`))
@@ -426,7 +442,7 @@ export function MobileWorkspaceContents(props: {
         workspace.filter === "all" &&
         hasTranscriptAttachments(workspace.transcriptAttachments, searchQuery))
     ) {
-      status = { kind: "ready", refreshing: false };
+      status = { kind: "ready" };
     } else if (!browser && (browserPath || workspace.filter === "all")) {
       status = {
         kind: "unavailable",
@@ -449,50 +465,44 @@ export function MobileWorkspaceContents(props: {
     return { groups, status };
   });
   const onBrowsePath = (next: string) => props.workspace.onBrowsePath(next);
-  const onBack = () => onBrowsePath(path().slice(0, Math.max(0, path().lastIndexOf("/"))));
+  const onBack = () => onBrowsePath(workspaceFolderTrail(path()).parent);
   const location = createMemo<SessionWorkspaceMobileLocation>(() => {
     if (!path()) {
       return { kind: "root" };
     }
-    const segments = path().split("/");
+    const { folders } = workspaceFolderTrail(path());
     return {
       kind: "folder",
       backLabel: t("chat.workspaceFiles.parentFolder"),
       onBack,
       searchLabel: t("chat.workspaceFiles.mobile.searchFolder", {
-        folder: segments.at(-1) ?? path(),
+        folder: folders.at(-1)?.label ?? path(),
       }),
-      breadcrumbs: [
-        { path: "", label: t("chat.workspaceFiles.root") },
-        ...segments.map((label, index) => ({
-          path: segments.slice(0, index + 1).join("/"),
-          label,
-        })),
-      ],
+      breadcrumbs: [{ path: "", label: t("chat.workspaceFiles.root") }, ...folders],
     };
   });
-  const [scrollElement, onScrollElement] = createSignal<HTMLDivElement | null>(null);
   const destination = createMemo(() => JSON.stringify([sessionKey(), path(), query()]));
-  createScrollPosition(() => {
-    const element = scrollElement();
-    return {
-      restore:
-        model().status.kind === "ready"
-          ? {
-              identity: [destination(), element],
-              target: element,
-              top: props.workspace.mobileNavigation?.scrollTop ?? 0,
-            }
-          : undefined,
-    };
-  });
   const onScroll = (top: number) => {
     if (model().status.kind === "ready") {
       props.workspace.onMobileScroll?.(top);
     }
   };
-  /** Controlled catalog only. The mobile host mounts the retained reader for a file destination. */
-  function View(view: { status: SessionWorkspaceMobileStatus }) {
+  function View(view: { status: SessionWorkspaceMobileStatus; refreshing?: boolean }) {
+    const [scrollElement, onScrollElement] = createSignal<HTMLDivElement>();
+    const reveal = createWorkspaceReveal<HTMLButtonElement>(() => props.workspace, scrollElement);
+    createScrollPosition(() => {
+      const element = scrollElement();
+      return {
+        restore:
+          model().status.kind === "ready"
+            ? {
+                identity: [destination(), element],
+                target: element,
+                top: props.workspace.mobileNavigation?.scrollTop ?? 0,
+              }
+            : undefined,
+      };
+    });
     let scroll!: HTMLDivElement;
     let content!: HTMLDivElement;
     let searchField: HTMLInputElement | undefined;
@@ -502,8 +512,15 @@ export function MobileWorkspaceContents(props: {
     };
     const folder = () => Boolean(folderLocation());
     const searchLabel = () => folderLocation()?.searchLabel ?? t("chat.workspaceFiles.search");
-    const busy = () =>
-      view.status.kind === "loading" || (view.status.kind === "ready" && view.status.refreshing);
+    const busy = () => view.status.kind === "loading" || view.refreshing;
+    const notice = () => {
+      const status = view.status;
+      if (status.kind === "error" || status.kind === "unavailable") {
+        return status;
+      }
+      const message = inlineError();
+      return message ? { kind: "error" as const, message, onRetry } : undefined;
+    };
     const updateFades = () => {
       scroll.toggleAttribute("data-fade-top", scroll.scrollTop > 1);
       scroll.toggleAttribute(
@@ -521,7 +538,6 @@ export function MobileWorkspaceContents(props: {
       return () => {
         observer.disconnect();
         releaseScrollPort?.();
-        onScrollElement(null);
       };
     });
     return (
@@ -593,11 +609,7 @@ export function MobileWorkspaceContents(props: {
             <Show when={view.status.kind === "loading"}>
               <PanelLoadingSkeleton variant="files" label={t("chat.workspaceFiles.loading")} />
             </Show>
-            <Show
-              when={
-                (view.status.kind === "error" || view.status.kind === "unavailable") && view.status
-              }
-            >
+            <Show when={notice()}>
               {(status) => (
                 <div
                   class="chat-workspace-mobile__state"
@@ -644,6 +656,7 @@ export function MobileWorkspaceContents(props: {
                     </Show>
                     <Show when={folder() || group().expanded}>
                       <MobileGroupRows
+                        reveal={reveal}
                         group={group()}
                         folder={folder()}
                         search={query()}
@@ -694,15 +707,8 @@ export function MobileWorkspaceContents(props: {
     >
       <Loading on={scope()} fallback={<View status={{ kind: "loading" }} />}>
         {read()}
-        <View
-          status={
-            isPending(read)
-              ? model().status.kind === "ready"
-                ? { kind: "ready", refreshing: true }
-                : { kind: "loading" }
-              : model().status
-          }
-        />
+        {}
+        <View status={model().status} refreshing={isPending(read)} />
       </Loading>
     </Errored>
   );

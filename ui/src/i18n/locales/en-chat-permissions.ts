@@ -21,24 +21,25 @@ const catalog = {
       retryMessage: "I granted {permissions}, try again.",
       states: {
         "not-determined": "Choose Grant to review the permission request.",
-        denied: "Open System Settings to allow access for OpenClaw.",
+        denied:
+          "OpenClaw doesn’t have the required access on this Mac. Open System Settings to allow it.",
         "restart-required":
           "If you enabled access in System Settings, relaunch OpenClaw to make it available.",
         "stale-grant":
-          "macOS may be using a stale permission grant. Open System Settings to review it.",
+          "OpenClaw can’t use Accessibility. In System Settings, remove and re-add OpenClaw if it’s already allowed.",
         "disabled-in-openclaw": "Choose Enable to review and enable this capability in OpenClaw.",
       },
       capabilities: {
         notifications: "Notifications",
         accessibility: "Accessibility",
-        eventPosting: "Event Posting",
+        eventPosting: "Event posting",
         screenRecording: "Screen Recording",
         microphone: "Microphone",
         speechRecognition: "Speech Recognition",
         camera: "Camera",
         cameraEnabled: "Camera in OpenClaw",
         location: "Location",
-        computerControl: "Computer Control",
+        computerControl: "Computer control",
         canvas: "Canvas",
         automation: "Automation",
       },

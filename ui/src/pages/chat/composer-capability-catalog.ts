@@ -1,12 +1,38 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { hasOperatorReadAccess } from "../../app/operator-access.ts";
+import { summarizeMcpServers } from "../../lib/config/mcp-servers.ts";
 import type { SessionToolOverrides } from "../../lib/sessions/patch.ts";
 import { readOwnEntry } from "../../lib/sessions/tool-overrides.ts";
 import { loadSkillStatusReport } from "../../lib/skills/status-report.ts";
-import type { ChatComposerMenuSkill } from "./composer-capability-types.ts";
+import type {
+  ChatComposerCapabilityMenuProps,
+  ChatComposerMenuSkill,
+} from "./composer-capability-types.ts";
+
+export function composerMcpServers(
+  config: Record<string, unknown> | null,
+  options: { auth: GatewayBrowserClient["auth"]; loading: boolean },
+): Pick<ChatComposerCapabilityMenuProps, "mcpServers" | "mcpServersReadState"> {
+  const mcpServersReadState = !hasOperatorReadAccess(options.auth)
+    ? "restricted"
+    : config !== null
+      ? "ready"
+      : options.loading
+        ? "loading"
+        : "unavailable";
+  return {
+    mcpServers: mcpServersReadState === "ready" ? (summarizeMcpServers(config) ?? []) : [],
+    mcpServersReadState,
+  };
+}
 
 export function composerWebSearchBaseEnabled(config: Record<string, unknown> | null): boolean {
   return asRecord(asRecord(asRecord(config?.tools)?.web)?.search)?.enabled !== false;
+}
+
+export function isComposerSkillUnavailable(skill: ChatComposerMenuSkill) {
+  return !skill.baseEnabled || Boolean(skill.missingDeps || skill.blocked);
 }
 
 export function resolveComposerSkills(
@@ -16,10 +42,9 @@ export function resolveComposerSkills(
   return (
     skills?.map((skill) => ({
       ...skill,
-      enabled:
-        skill.missingDeps || skill.blocked
-          ? false
-          : (readOwnEntry(toolOverrides?.skills, skill.key) ?? skill.baseEnabled),
+      enabled: isComposerSkillUnavailable(skill)
+        ? false
+        : skill.learned || (readOwnEntry(toolOverrides?.skills, skill.key) ?? true),
     })) ?? null
   );
 }
@@ -51,14 +76,10 @@ export class ComposerSkillCatalog {
     isCurrentConnection: () => boolean,
   ): void {
     this.synchronize(client, connectionEpoch);
-    if (
-      !client ||
-      !isCurrentConnection() ||
-      this.skills.has(agentId) ||
-      this.loading.has(agentId)
-    ) {
+    if (!client || !isCurrentConnection() || this.loading.has(agentId)) {
       return;
     }
+    const refreshing = this.skills.has(agentId);
     const isCurrent = () =>
       this.client === client && this.connectionEpoch === connectionEpoch && isCurrentConnection();
     this.loading.add(agentId);
@@ -81,6 +102,7 @@ export class ComposerSkillCatalog {
                 baseEnabled,
                 ...(missingDeps ? { missingDeps: true } : {}),
                 ...(blocked ? { blocked: true } : {}),
+                ...(skill.source === "openclaw-workshop" ? { learned: true } : {}),
               };
             })
             .toSorted((left, right) => left.name.localeCompare(right.name)) ?? null;
@@ -90,7 +112,7 @@ export class ComposerSkillCatalog {
         return skills;
       })
       .catch((error: unknown) => {
-        if (isCurrent()) {
+        if (isCurrent() && !refreshing) {
           throw error;
         }
         return null;
@@ -101,8 +123,10 @@ export class ComposerSkillCatalog {
           this.notify();
         }
       });
+    if (refreshing) {
+      return;
+    }
     this.reads.set(agentId, read);
-    // The menu opens before a renderer observes this admitted read.
     void read.catch(() => undefined);
     this.notify();
   }

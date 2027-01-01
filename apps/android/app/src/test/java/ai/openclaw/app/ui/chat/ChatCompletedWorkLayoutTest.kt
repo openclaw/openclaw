@@ -2,6 +2,8 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.AndroidScreenshotFixture
 import ai.openclaw.app.AndroidScreenshotScene
+import ai.openclaw.app.GatewayExecApprovalInboxState
+import ai.openclaw.app.GatewayExecApprovalSummary
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
@@ -13,6 +15,7 @@ import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.drainWithMainLooper
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.i18n.verbatimText
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
 import android.content.Context
@@ -50,6 +53,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -178,6 +182,7 @@ class ChatCompletedWorkLayoutTest {
           if (chatVisible.value) {
             ChatScreen(
               viewModel = model,
+              offlineNotice = ChatOfflineNoticeKind.None,
               talkActive = false,
               showSidebarButton = true,
               onOpenSidebar = {},
@@ -224,7 +229,7 @@ class ChatCompletedWorkLayoutTest {
     showToolResults(listOf(original))
     composeRule.onNodeWithText("Agent browser").assertIsDisplayed()
     capture("browser-unavailable")
-    composeRule.onNodeWithText("Browser view unavailable. Update your Gateway and use its bundled Control UI.").assertIsDisplayed()
+    composeRule.onNodeWithText("Browser view unavailable. Update your Gateway and use its bundled web app.").assertIsDisplayed()
     composeRule.onNodeWithContentDescription("Control browser").assertIsNotEnabled()
     val reader = composeRule.onNode(hasScrollToIndexAction())
     val boundsWithBrowser = reader.getUnclippedBoundsInRoot()
@@ -274,19 +279,66 @@ class ChatCompletedWorkLayoutTest {
   }
 
   @Test
-  fun liveToolActivityStartsCollapsed() {
+  fun liveCommandKeepsPermanentApprovalBehindDetailsInTheRequestingChat() {
     showToolResults(emptyList())
+    val inbox = ReflectionHelpers.getField<MutableStateFlow<GatewayExecApprovalInboxState>>(runtime, "mutableExecApprovalInbox")
+    val approval =
+      GatewayExecApprovalSummary(
+        id = "approval",
+        sessionKey = SESSION,
+        commandText = verbatimText("uptime"),
+        allowedDecisions = listOf("allow-once", "allow-always", "deny"),
+        createdAtMs = System.currentTimeMillis(),
+        expiresAtMs = System.currentTimeMillis() + 60_000,
+      )
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"cmd","args":{"command":"uptime"}}}""")
+      inbox.value = GatewayExecApprovalInboxState(listOf(approval))
+    }
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatPendingToolCalls.value.size == 1 && model.execApprovalInbox.value == inbox.value } }
+    val once = composeRule.onNodeWithText(nativeString("Allow once"))
+    val always = composeRule.onNodeWithText(nativeString("Always allow"))
+    once.assertIsDisplayed()
+    composeRule.onNodeWithContentDescription("Expires in ", substring = true).assertIsDisplayed()
+    composeRule.onNodeWithText(nativeString("Deny")).assertIsDisplayed()
+    always.assertDoesNotExist()
+    composeRule.onNodeWithText(nativeString("OpenClaw is working"), useUnmergedTree = true).assertDoesNotExist()
+    composeRule.onNode(hasText("uptime") and hasClickAction()).performClick()
+    always.assertIsDisplayed()
+    composeRule.onNodeWithText("Expires in ", substring = true).assertIsDisplayed()
+
+    composeRule.runOnIdle { inbox.value = GatewayExecApprovalInboxState(listOf(approval.copy(allowedDecisions = listOf("allow-once", "deny")))) }
+    composeRule.waitUntil { composeRule.runOnIdle { model.execApprovalInbox.value == inbox.value } }
+    always.assertDoesNotExist()
+    composeRule.onNodeWithText(nativeString("Command approval")).assertIsDisplayed()
+
+    composeRule.runOnIdle { inbox.value = GatewayExecApprovalInboxState(listOf(approval.copy(id = "other", sessionKey = OTHER_SESSION))) }
+    composeRule.waitUntil { composeRule.runOnIdle { model.execApprovalInbox.value == inbox.value } }
+    once.assertDoesNotExist()
+    composeRule.onNodeWithText(nativeString("OpenClaw is working"), useUnmergedTree = true).assertIsDisplayed()
+  }
+
+  @Test
+  fun liveToolActivityStartsCollapsed() {
+    showToolResults(emptyList(), inFlightRun = "live-run")
     composeRule.runOnIdle {
       controller.handleGatewayEvent(
         "agent",
-        """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"read","toolCallId":"live-read","args":{"path":"README.md"}}}""",
+        """{"sessionKey":"$SESSION","runId":"live-run","stream":"tool","data":{"phase":"start","name":"read","toolCallId":"live-read","args":{"path":"README.md"}}}""",
       )
       controller.handleGatewayEvent(
         "agent",
-        """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"live-exec","args":{"command":"pnpm test"}}}""",
+        """{"sessionKey":"$SESSION","runId":"live-run","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"live-exec","args":{"command":"pnpm test"}}}""",
       )
     }
     composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.size == 2 } }
+    showToolResults(
+      listOf(Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"live-read","name":"read","arguments":{"path":"README.md"}}],"__openclaw":{"id":"running-call"}}""").jsonObject),
+      Json.parseToJsonElement("""[{"messageId":"running-call","items":[{"itemId":"tool:live-read","toolCallId":"live-read","kind":"tool","phase":"end","title":"Read","name":"read"}]}]""") as JsonArray,
+      inFlightRun = "live-run",
+    )
+    composeRule.runOnIdle { assertEquals(2, model.chatPendingToolCalls.value.size) }
+    composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction()).assert(hasText(nativeString("OpenClaw is working")))
     capture("live-tools-collapsed")
     composeRule
       .onNode(hasText(nativeString("Tool activity")) and hasClickAction())
@@ -299,7 +351,7 @@ class ChatCompletedWorkLayoutTest {
     command.performClick()
     capture("live-tools-expanded")
     composeRule.runOnIdle {
-      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"result","name":"exec","toolCallId":"live-exec"}}""")
+      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","runId":"live-run","stream":"tool","data":{"phase":"result","name":"exec","toolCallId":"live-exec"}}""")
     }
     composeRule.waitUntil { composeRule.runOnIdle { model.chatPendingToolCalls.value.size == 1 } }
     group.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Expanded")))
@@ -531,7 +583,7 @@ class ChatCompletedWorkLayoutTest {
         )
       }
       composeRule.waitUntil {
-        composeRule.runOnIdle { model.chatStreamingAssistantText.value == text && model.chatPendingToolCalls.value.size == 1 }
+        composeRule.runOnIdle { model.chatStreamingAssistant.value?.text == text && model.chatPendingToolCalls.value.size == 1 }
       }
       composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(workedMatcher)
       composeRule.onNode(workedMatcher).assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Expanded")))
@@ -634,6 +686,7 @@ class ChatCompletedWorkLayoutTest {
       ),
     )
     val group = composeRule.onNode(hasClickAction() and hasText(nativeString("Tool error")))
+    group.assert(hasText("Read files, commands"))
     capture("failed-group-collapsed")
     group.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
     composeRule.onNodeWithText(nativeString("Failed"), useUnmergedTree = true).assertDoesNotExist()
@@ -658,16 +711,28 @@ class ChatCompletedWorkLayoutTest {
         toolResult("command-ok", "exec", "Command succeeded.", isError = false),
       ),
     )
-    val group = composeRule.onNode(hasClickAction() and hasText(nativeString("Tool details")))
+    val group = composeRule.onNode(hasClickAction() and hasText("Read files, ran commands"))
     group.assertIsDisplayed().assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
     composeRule.onNodeWithText(nativeString("Tool error"), useUnmergedTree = true).assertDoesNotExist()
     group.performClick()
     composeRule.onNodeWithText(nativeString("Failed"), useUnmergedTree = true).assertDoesNotExist()
     composeRule.onNode(hasClickAction() and hasText("Read")).performClick()
     composeRule.onNodeWithText("Read succeeded.").assertIsDisplayed()
+    showToolResults(
+      listOf(toolResult("unknown", "exec", "Retained output", isError = false)),
+      Json.parseToJsonElement("""[{"messageId":"unknown","items":[{"itemId":"tool:unknown","toolCallId":"unknown","kind":"tool","phase":"end","title":"Outcome unknown"}]}]""") as JsonArray,
+    )
+    composeRule
+      .onNode(hasClickAction() and hasText(nativeString("Tool activity")))
+      .assertIsDisplayed()
+      .assert(hasText("Commands"))
   }
 
-  private fun showToolResults(results: List<JsonObject>) {
+  private fun showToolResults(
+    results: List<JsonObject>,
+    activity: JsonArray? = null,
+    inFlightRun: String? = null,
+  ) {
     val history = Json.parseToJsonElement(HISTORY).jsonObject
     val expectedEntryIds =
       results.map {
@@ -679,7 +744,14 @@ class ChatCompletedWorkLayoutTest {
           .content
       }
     // No later answer: exercise the retained failure rows through the real timeline owner.
-    historyResponse = JsonObject(history + ("messages" to JsonArray(results))).toString()
+    val live =
+      inFlightRun?.let { runId ->
+        buildJsonObject {
+          put("runId", runId)
+          put("text", "")
+        }
+      }
+    historyResponse = JsonObject(history + ("messages" to JsonArray(results)) + (activity?.let { mapOf("activity" to it) } ?: emptyMap()) + (live?.let { mapOf("inFlightRun" to it) } ?: emptyMap())).toString()
     composeRule.runOnIdle { model.refreshChat() }
     // History is published from IO, then bridged to the ViewModel on Main.
     val historyRefresh =

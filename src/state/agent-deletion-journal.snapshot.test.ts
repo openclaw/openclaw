@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createGatewayRetainedStoreMatcher } from "../config/sessions/combined-store-paths.js";
+import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import {
   beginAgentDeletionJournal as beginJournal,
   removeAgentDeletionJournal as removeJournal,
@@ -12,7 +14,16 @@ import {
   createRetainedAgentDatabaseMatcherFromSnapshot as retainedMatcher,
   listRetainedDeletedAgentIdsForCleanup,
 } from "./agent-deletion-discovery.js";
-import { reconstructAgentDeletionJournal } from "./agent-deletion-journal-recovery.js";
+import {
+  reconstructAgentDeletionJournal,
+  recordAgentDeletionRecoveryHolds,
+  resolveAgentDeletionRecoveryHolds,
+} from "./agent-deletion-journal-recovery.js";
+import {
+  getPreparedAgentDeletionDiscovery,
+  getPreparedAgentDeletionJournalStatus,
+  invalidateAgentDeletionJournalStatus,
+} from "./agent-deletion-journal-status.js";
 import {
   completeAgentDeletionJournalInDatabase as completeJournal,
   updateAgentDeletionJournalPathsInDatabase as updateJournalPaths,
@@ -20,11 +31,15 @@ import {
 import { prepareAgentDatabaseDeletionSnapshotRead as prepareSnapshot } from "./agent-deletion-journal.read.js";
 import { readAgentDatabaseDeletionWorkerSnapshot } from "./agent-deletion-journal.snapshot.worker.js";
 import { journalInput, withoutHostSql } from "./agent-deletion-journal.test-support.js";
+import * as ownerRead from "./openclaw-agent-db-owner-read.js";
 import {
   registerOpenClawAgentDatabase as registerDatabase,
   unregisterOpenClawAgentDatabase as unregisterDatabase,
 } from "./openclaw-agent-db-registry.js";
-import { openOpenClawAgentDatabase as openAgentDb } from "./openclaw-agent-db.js";
+import {
+  closeOpenClawAgentDatabaseByPathAsync,
+  openOpenClawAgentDatabase as openAgentDb,
+} from "./openclaw-agent-db.js";
 import { createOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { withExistingOpenClawStateSchema } from "./openclaw-state-db-schema-policy.js";
 import {
@@ -98,7 +113,6 @@ it.each(["runtime", "runtime-discovery", "maintenance", "legacy"] as const)(
         expect(reads.textBytes.journal).toBeLessThan(4096);
         expect(reads.counts.journal).toBe(1);
         if (scenario === "legacy") {
-          // A bare bind in the SELECT list has no inferable parameter type on PostgreSQL.
           expect(journalSelects[0]).toContain('null as "phase"');
         }
         writeState((writer) => completeJournal(writer, "retained", "delete-retained"), options);
@@ -120,6 +134,36 @@ it.each(["runtime", "runtime-discovery", "maintenance", "legacy"] as const)(
     });
   },
 );
+
+it("prepares unfinished deletions from a discovery snapshot until a newer status is known", async () => {
+  await withState({ scenario: "minimal" }, async (state) => {
+    const options = { env: state.env };
+    const { path: statePath } = openStateDb(options);
+    const ids = ["completed", "removed", "invalidated", "finished"];
+    for (const id of ids) {
+      beginJournal(journalInput(state, id), options);
+    }
+    writeState((writer) => {
+      completeJournal(writer, "finished", "delete-finished");
+      writer.db.exec("UPDATE agent_deletion_journal SET agent_id = 'earlier-' || agent_id");
+    }, options);
+    const discover = () => prepareSnapshot(options, "runtime-discovery").read();
+    const statuses = () =>
+      ids.map((id) => getPreparedAgentDeletionJournalStatus(statePath, `earlier-${id}`));
+    await discover();
+    expect(statuses()).toEqual(["pending", "pending", "pending", undefined]);
+    writeState((writer) => {
+      completeJournal(writer, "earlier-completed", "delete-completed");
+    }, options);
+    expect(removeJournal("earlier-removed", "delete-removed", options)).toBe(true);
+    await discover();
+    expect(statuses()).toEqual(["complete", "absent", "pending", undefined]);
+    writeState((writer) => {
+      invalidateAgentDeletionJournalStatus(writer.db, "earlier-invalidated");
+    }, options);
+    expect(statuses()).toEqual(["complete", "absent", undefined, undefined]);
+  });
+});
 
 it("reads fresh deletion and surviving-owner facts from its captured source without host SQL", async () => {
   await withState({ scenario: "minimal" }, async (state) => {
@@ -301,17 +345,75 @@ it.each(["runtime", "runtime-discovery", "maintenance"] as const)(
       const prepared = prepareSnapshot({ env: state.env }, purpose);
       await withoutHostSql(async () => {
         const { snapshot, assertCurrent } = await prepared.read();
-        expect(snapshot?.retainedDeletions).toEqual(
-          purpose === "maintenance"
-            ? { status: "present", entries: [], held: [held] }
-            : { status: "empty" },
-        );
+        expect(snapshot?.retainedDeletions).toEqual({
+          status: "present",
+          entries: [],
+          held: [held],
+        });
         const isRetained = retainedMatcher(state.env, () => [], snapshot, "database", purpose);
-        expect(isRetained(held.path, held.agentId)).toBe(
-          purpose === "maintenance" ? "held" : undefined,
-        );
+        expect(isRetained(held.path, held.agentId)).toBe("held");
         expect(assertCurrent).not.toThrow();
       });
     });
   },
 );
+
+it("refreshes held custom-store discovery before inspecting owners and after restoration", async () => {
+  await withState({ scenario: "minimal" }, async (state) => {
+    const options = { env: state.env };
+    const cfg = {
+      agents: { ownership: "explicit" as const, entries: { main: {}, held: {} } },
+      session: { store: state.statePath("custom-{agentId}.sqlite") },
+    };
+    const main = openAgentDb({
+      ...options,
+      agentId: "main",
+      path: state.statePath("custom-main.sqlite"),
+    });
+    const held = openAgentDb({
+      ...options,
+      agentId: "held",
+      path: state.statePath("custom-held.sqlite"),
+    });
+    const heldPath = held.path;
+    runSqliteImmediateTransactionSync(held.db, () => {
+      held.db.exec(
+        "PRAGMA user_version=41; UPDATE schema_meta SET schema_version=41 WHERE meta_key='primary'",
+      );
+    });
+    await closeOpenClawAgentDatabaseByPathAsync(heldPath);
+    unregisterDatabase({ ...options, agentId: "held", path: heldPath });
+    const prepared = prepareSnapshot(options, "runtime-discovery");
+    await prepared.read();
+    const statePath = stateSqlitePath(state.env);
+    expect(getPreparedAgentDeletionDiscovery(statePath)).toEqual({ status: "empty" });
+    writeState(
+      (database) =>
+        recordAgentDeletionRecoveryHolds(database, [{ agentId: "held", path: heldPath }]),
+      options,
+    );
+    expect(getPreparedAgentDeletionDiscovery(statePath)).toBeUndefined();
+    const { snapshot } = await prepared.readWithCurrentAdmission();
+    expect(getPreparedAgentDeletionDiscovery(statePath)).toEqual({
+      status: "present",
+      entries: [],
+      held: [{ agentId: "held", path: heldPath }],
+    });
+    const inspectOwner = vi.spyOn(ownerRead, "inspectOpenClawAgentDatabaseOwner");
+    try {
+      const matches = createGatewayRetainedStoreMatcher(cfg, { env: state.env, snapshot });
+      expect(matches(main.path, "main")).toBeUndefined();
+      expect(matches(heldPath, "held")).toBe("held");
+      expect(inspectOwner.mock.calls.map(([pathname]) => pathname)).not.toContain(heldPath);
+    } finally {
+      inspectOwner.mockRestore();
+    }
+    writeState(
+      (database) => resolveAgentDeletionRecoveryHolds(database, "held", [heldPath]),
+      options,
+    );
+    expect(getPreparedAgentDeletionDiscovery(statePath)).toBeUndefined();
+    await prepared.readWithCurrentAdmission();
+    expect(getPreparedAgentDeletionDiscovery(statePath)).toEqual({ status: "empty" });
+  });
+});

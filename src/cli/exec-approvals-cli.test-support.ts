@@ -1,4 +1,3 @@
-// Suites load this fixture before the CLI so runtime dependencies see the mocks.
 import { Command } from "commander";
 import { vi } from "vitest";
 import type { ClientSocketRecord } from "../infra/client-credential-store.js";
@@ -91,7 +90,10 @@ vi.mock("./local-state-owner.js", () => ({
 
 vi.mock("./nodes-cli/rpc.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./nodes-cli/rpc.js")>()),
-  resolveCliNodeId: vi.fn(async () => "node-1"),
+  resolveCliNode: vi.fn(async (_opts, query) => ({
+    nodeId: "node-1",
+    platform: query === "windows" ? "win32" : "darwin",
+  })),
 }));
 
 vi.mock("../runtime.js", () => ({

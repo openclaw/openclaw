@@ -29,9 +29,11 @@ export function makeCapabilities(
 ): ChatComposerCapabilityMenuSource {
   const capability: ChatComposerCapabilityMenuProps = {
     basePath: "/control",
+    skillsRestricted: false,
     skills: [],
     skillsRead: null,
     mcpServers: [],
+    mcpServersReadState: "ready",
     toolsEffectiveResult: null,
     toolsEffectiveLoading: false,
     toolsEffectiveError: false,

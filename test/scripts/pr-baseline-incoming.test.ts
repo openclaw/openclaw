@@ -1,19 +1,18 @@
 import { appendFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { describe, expect, it } from "vitest";
 import {
   createBaselineFixture,
   failRestore,
+  reuseBaselineFixture,
   signBaselineRequest,
 } from "./pr-baseline-native.test-support.js";
 import { reviewWithFinding } from "./pr-correction-preparation.test-support.js";
 
-const dirs = useAutoCleanupTempDirTracker(afterAll);
 const describePosix = process.platform === "win32" ? describe.skip : describe;
 
-function fixture() {
-  const f = createBaselineFixture(dirs.make("openclaw-pr-incoming-baseline-"), 1);
+const fixture = reuseBaselineFixture((root) => {
+  const f = createBaselineFixture(root, 1);
   const source = f.publish();
   const historicalReview = f.readLocal("correction-review.json");
   f.writeLocal("pr-meta.json", JSON.stringify({ ...f.meta, headRefOid: source }));
@@ -42,7 +41,7 @@ function fixture() {
     expect(f.git(f.repo, "rev-parse", "topic")).toBe(source);
   };
   return { ...f, source, baseline, incomingReview, expectReviews, expectUnreviewed };
-}
+});
 
 function expectUnchanged(f: ReturnType<typeof fixture>) {
   expect(f.prepGit("rev-parse", "HEAD")).toBe(f.source);
@@ -73,6 +72,25 @@ describePosix("first baseline integration from the reviewed incoming head", () =
     f.expectUnreviewed();
     f.approve();
     expect(f.publish()).toBe(candidate);
+  });
+
+  it("rejects an annotated tag as the baseline parent before sealing a signing request", () => {
+    const f = fixture();
+    f.prepGit("tag", "-a", "baseline", "-m", "Upstream baseline", f.baseline);
+    const tag = f.prepGit("rev-parse", "refs/tags/baseline");
+    const signer = f.prepGit("show", "-s", "--format=%GF", "HEAD");
+    const result = f.run("prepare-baseline-signing-request", [
+      ...f.manifest(tag),
+      "--signer",
+      signer,
+    ]);
+    expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    expect(result.stderr).toContain("Baseline parent must be a commit object.");
+    expect(
+      readdirSync(f.local(".")).some((name) => name.startsWith("prepare-baseline-signing.")),
+    ).toBe(false);
+    expectUnchanged(f);
+    f.expectReviews();
   });
 
   it("binds incoming authority across signing and resumes only the same installed candidate", () => {

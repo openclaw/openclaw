@@ -7,7 +7,6 @@ import {
   completeSessionDelivery as complete,
   deferSessionDelivery as defer,
   enqueueClaimedSessionDelivery as enqueueClaimed,
-  enqueueSessionDelivery as enqueue,
   failSessionDelivery as fail,
   loadPendingSessionDelivery as loadPending,
   loadPendingSessionDeliveries as listPending,
@@ -16,12 +15,15 @@ import {
   moveSessionDeliveryToFailed as moveToFailed,
   releaseSessionDeliveryClaim as releaseClaim,
 } from "./session-delivery-queue-storage.js";
-import { withSessionDeliveryQueue } from "./session-delivery-queue.test-helpers.js";
+import {
+  enqueueUnclaimedSessionDeliveryFixture as enqueue,
+  withSessionDeliveryQueue,
+} from "./session-delivery-queue.test-helpers.js";
 
 type Delivery = Parameters<typeof enqueue>[0];
 function agentTurn(
   messageId: string,
-  overrides: Partial<Extract<Delivery, { kind: "agentTurn" }>> = {},
+  overrides: Partial<Extract<Delivery, { kind: "agentTurn" }>>,
 ): Extract<Delivery, { kind: "agentTurn" }> {
   return {
     kind: "agentTurn",
@@ -31,7 +33,7 @@ function agentTurn(
     ...overrides,
   };
 }
-function systemEvent(idempotencyKey: string, permanent = false): Delivery {
+function systemEvent(idempotencyKey: string, permanent: boolean): Delivery {
   return {
     kind: "systemEvent",
     sessionKey: "agent:main:main",
@@ -188,7 +190,6 @@ describe("session-delivery queue storage", () => {
   });
 
   it("preserves prepared media through delivery retries", async () => {
-    // Keep the one-time SQLite capability check outside the queue observation window.
     requireNodeSqlite();
     const sqlCalls = observeMainThreadSql();
     try {

@@ -8,7 +8,6 @@ export function isNewerSessionMention(source: MentionSource, previous: MentionSo
     : source.timestamp > previous.timestamp;
 }
 
-/** Profile merges combine mention evidence independently of the latest personal choice. */
 export function mergeSessionProfileInvolvement(
   states: Iterable<SessionProfileInvolvement | undefined>,
 ): SessionProfileInvolvement | undefined {

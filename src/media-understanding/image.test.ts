@@ -2,10 +2,10 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { attachModelProviderRequestTransport } from "../agents/provider-request-config.js";
-import type { ProviderStreamOptions } from "../llm/types.js";
-import { createEmptyPluginMetadataSnapshot } from "../plugins/plugin-metadata-empty.test-support.js";
+import type { ProviderStreamOptions, StreamFn } from "../llm/types.js";
 import { mintSecretSentinel } from "../secrets/sentinel.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import {
   API_KEY_FIELD,
   imageRuntimeMocks,
@@ -16,11 +16,11 @@ import {
   installImageRuntimeTestHooks,
   preparedAuthStorage,
 } from "./image.test-support.js";
+import { resolveImageRequestEndpoint } from "./resolve.js";
 
 const {
   completeMock,
   acquireAgentRunPreparedModelRuntimeMock,
-  shouldPreferProviderRuntimeResolvedModelMock,
   prepareProviderRuntimeAuthMock,
   releasePreparedModelRuntimeMock,
   getApiKeyForModelMock,
@@ -34,6 +34,12 @@ const {
   registerProviderStreamForModelMock,
 } = imageRuntimeMocks;
 
+vi.mock("../agents/auth-profiles/store-runtime.js", async () => ({
+  ...(await vi.importActual<typeof import("../agents/auth-profiles/store-runtime.js")>(
+    "../agents/auth-profiles/store-runtime.js",
+  )),
+  ensureAuthProfileStoreAsync: async () => ({ version: 1, profiles: {} }),
+}));
 const {
   describeImageWithModelCore,
   describeImagesWithModelCore,
@@ -41,21 +47,21 @@ const {
 } = await import("./image.js");
 const imageModelRuntime = await import("./image-model-runtime.js");
 type ImageRequest = Parameters<typeof describeImageWithModelCore>[0];
-const openai = { provider: "openai", model: "gpt-5.4-mini" };
+const acme = { provider: "acme", model: "gpt-5.4-mini" };
 const minimax = { provider: "minimax-portal", model: "MiniMax-VL-01" };
-function request(ref = openai, overrides: Partial<ImageRequest> = {}): ImageRequest {
+function request(ref = acme, overrides: Partial<ImageRequest> = {}): ImageRequest {
   return { ...imageRequestDefaults(), ...ref, ...overrides };
 }
-function mockOpenAi() {
+function mockAcme() {
   mockImageModel({
-    provider: openai.provider,
-    id: openai.model,
+    provider: acme.provider,
+    id: acme.model,
     api: "openai-responses",
-    baseUrl: "https://api.openai.com/v1",
+    baseUrl: "https://llm.example.com/v1",
   });
 }
-function openAiCompletion(text: string) {
-  return imageCompletion("openai-responses", openai.provider, openai.model, text);
+function acmeCompletion(text: string) {
+  return imageCompletion("openai-responses", acme.provider, acme.model, text);
 }
 const opencode = {
   provider: "opencode-go",
@@ -112,16 +118,23 @@ async function describeCn(providers: Providers, workspaceDir?: string) {
 describe("describeImageWithModelCore", () => {
   installImageRuntimeTestHooks({ apiKey: "test-api-key" });
 
-  it("surfaces provider errors from image-model responses", async () => {
-    mockOpenAi();
-    completeMock.mockResolvedValue({
-      ...openAiCompletion(""),
-      stopReason: "error",
-      errorMessage: "boom",
-    });
-    await expect(describeImageWithModelCore(request())).rejects.toThrow(/boom/i);
-    expect(completeMock).toHaveBeenCalledOnce();
-  });
+  it.each([
+    ["error", "boom", /boom/i],
+    ["aborted", undefined, "Image model failed (acme/gpt-5.4-mini)"],
+  ] as const)(
+    "surfaces %s image-model responses without retrying",
+    async (stopReason, errorMessage, expectedError) => {
+      mockAcme();
+      completeMock.mockResolvedValue({
+        ...acmeCompletion(""),
+        stopReason,
+        errorMessage,
+        content: [{ type: "thinking", thinking: "", thinkingSignature: "reasoning_content" }],
+      });
+      await expect(describeImageWithModelCore(request())).rejects.toThrow(expectedError);
+      expect(completeMock).toHaveBeenCalledOnce();
+    },
+  );
 
   it("returns trimmed text from image-model responses", async () => {
     const ref = { provider: "anthropic", model: "claude-opus-4-6" };
@@ -134,6 +147,120 @@ describe("describeImageWithModelCore", () => {
       model: ref.model,
     });
   });
+
+  it.each([false, true])(
+    "sends named image auth only to inference (managed=%s)",
+    async (managed) => {
+      const baseUrl = "http://127.0.0.1:11434";
+      const visionUrl = managed ? baseUrl : "http://127.0.0.1:11435";
+      const ref = { provider: "ollama", model: "vision-fixture" };
+      const acquire = vi.fn(async () => ({ release: vi.fn() }));
+      const streamConfig = {
+        model: { baseUrl, headers: { "X-Chat-Only": "chat-header" } },
+        providerBaseUrl: baseUrl,
+        localService: { providerId: "ollama", acquire },
+      };
+      const { createConfiguredOllamaStreamFn } = await loadBundledPluginFacade<{
+        createConfiguredOllamaStreamFn: (params: typeof streamConfig) => StreamFn;
+      }>({ pluginId: "ollama", artifactBasename: "runtime-api.js" });
+      registerProviderStreamForModelMock.mockReturnValue(
+        createConfiguredOllamaStreamFn(streamConfig),
+      );
+      const { fetchWithSsrFGuard } = await vi.importActual<
+        typeof import("../infra/net/fetch-guard.js")
+      >("../infra/net/fetch-guard.js");
+      imageTestFetchWithSsrFGuardMock.mockImplementation(fetchWithSsrFGuard);
+      mockImageModel({ provider: ref.provider, id: ref.model, api: "ollama", baseUrl });
+      const requestEndpoint = await resolveImageRequestEndpoint(
+        {
+          baseUrl: visionUrl,
+          headers: { Accept: "health-key", "X-Plain": "plain" },
+          request: { auth: { mode: "authorization-bearer", token: "vision-bearer" } },
+        },
+        undefined,
+        undefined,
+        {
+          provider: "ollama",
+          model: ref.model,
+          request: {
+            auth: { mode: "header", headerName: "Accept", value: "vision-key", prefix: "Vision::" },
+          },
+        },
+      );
+      const requests: Array<{ url: string; method?: string; headers: Record<string, string> }> = [];
+      fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+        requests.push({
+          url,
+          method: init.method,
+          headers: Object.fromEntries(new Headers(init.headers)),
+        });
+        if (!managed && requests.length === 1) {
+          return new Response(null, {
+            status: 302,
+            headers: { Location: "http://127.0.0.1:11436/api/chat" },
+          });
+        }
+        return Response.json({
+          model: ref.model,
+          message: { role: "assistant", content: "image received" },
+          done: true,
+        });
+      });
+      await expect(describeImageWithModelCore(request(ref, { requestEndpoint }))).resolves.toEqual({
+        text: "image received",
+        model: ref.model,
+      });
+      expect(requests).toHaveLength(managed ? 1 : 2);
+      expect(requests[0]).toEqual({
+        url: `${visionUrl}/api/chat`,
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer vision-bearer",
+          accept: "Vision::vision-key",
+          "x-plain": "plain",
+          ...(managed ? { "x-chat-only": "chat-header" } : {}),
+        },
+      });
+      if (managed) {
+        expect(acquire).toHaveBeenCalledExactlyOnceWith(
+          {
+            providerId: "ollama",
+            baseUrl,
+            headers: {
+              "Content-Type": "application/json",
+              "X-Chat-Only": "chat-header",
+              Accept: "health-key",
+              "X-Plain": "plain",
+              Authorization: "Bearer vision-bearer",
+            },
+          },
+          expect.any(AbortSignal),
+        );
+      } else {
+        expect(acquire).not.toHaveBeenCalled();
+        expect(requests[1]).toEqual({
+          url: "http://127.0.0.1:11436/api/chat",
+          method: "GET",
+          headers: {},
+        });
+      }
+      fetchMock.mockImplementation(async () =>
+        Response.json(
+          {
+            error: "safe-context bare=[vision-key] wire=[Vision::vision-key] safe-end",
+            status: 400,
+          },
+          { status: managed ? 200 : 400 },
+        ),
+      );
+      const failed = describeImageWithModelCore(request(ref, { requestEndpoint }));
+      await expect(failed).rejects.toThrow("400");
+      await expect(failed).rejects.toThrow("safe-context");
+      await expect(failed).rejects.toThrow("safe-end");
+      await expect(failed).rejects.not.toThrow("vision-key");
+    },
+  );
 
   it.each([
     ["reasoning_content", "reasoning_content", true, 0],
@@ -153,8 +280,8 @@ describe("describeImageWithModelCore", () => {
   ] as const)(
     "retries image reasoning-only responses: %s",
     async (_name, signature, retry, precedingBlocks) => {
-      mockOpenAi();
-      const completion = openAiCompletion("retry ok");
+      mockAcme();
+      const completion = acmeCompletion("retry ok");
       completeMock
         .mockResolvedValueOnce({
           ...completion,
@@ -173,7 +300,7 @@ describe("describeImageWithModelCore", () => {
         .mockResolvedValueOnce(completion);
       const result = describeImageWithModelCore(request());
       if (retry) {
-        await expect(result).resolves.toEqual({ text: "retry ok", model: openai.model });
+        await expect(result).resolves.toEqual({ text: "retry ok", model: acme.model });
       } else {
         await expect(result).rejects.toThrow(/returned no text/i);
       }
@@ -190,13 +317,13 @@ describe("describeImageWithModelCore", () => {
     "preserves image completion token caps %#",
     async ({ modelMaxTokens, requested, expected }) => {
       mockImageModel({
-        provider: openai.provider,
-        id: openai.model,
+        provider: acme.provider,
+        id: acme.model,
         api: "openai-responses",
         maxTokens: modelMaxTokens,
       });
-      completeMock.mockResolvedValue(openAiCompletion("ok"));
-      await describeImageWithModelCore(request(openai, { maxTokens: requested }));
+      completeMock.mockResolvedValue(acmeCompletion("ok"));
+      await describeImageWithModelCore(request(acme, { maxTokens: requested }));
       expect(completeMock).toHaveBeenCalledOnce();
       const options = expectDefined(completeMock.mock.calls[0], "image cap completion")[2];
       expect(options.maxTokens).toBe(expected);
@@ -310,7 +437,6 @@ describe("describeImageWithModelCore", () => {
       source: "profile:amazon-bedrock:default",
       mode: "aws-sdk",
     });
-    // An empty key must bypass the normal key-required boundary.
     requireApiKeyMock.mockImplementation((auth: { apiKey?: string; mode?: string }) => {
       const key = auth.apiKey?.trim();
       if (!key) {
@@ -384,8 +510,19 @@ describe("image runtime cancellation and retries", () => {
   ])(
     "applies caller transforms after retry stripping ($asyncTransform, $replace)",
     async ({ asyncTransform, replace }) => {
-      mockOpenAi();
-      const completion = openAiCompletion("retry ok");
+      vi.stubEnv("OPENAI_API_KEY", "test-token");
+      getApiKeyForModelMock.mockResolvedValue({
+        apiKey: "test-token",
+        source: "test",
+        mode: "api-key",
+      });
+      mockImageModel({
+        provider: "openai",
+        id: "gpt-5.4-mini",
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+      });
+      const completion = imageCompletion("openai-responses", "openai", "gpt-5.4-mini", "retry ok");
       const stripped = { reasoning: { effort: "none" } };
       const replacement = { custom: "provider option" };
       const transform = vi.fn((payload: unknown) => {
@@ -410,7 +547,10 @@ describe("image runtime cancellation and retries", () => {
         });
 
       await expect(
-        describeImageWithModelPayloadTransformCore(request(), transform),
+        describeImageWithModelPayloadTransformCore(
+          request({ provider: "openai", model: "gpt-5.4-mini" }),
+          transform,
+        ),
       ).resolves.toEqual({ text: "retry ok", model: "gpt-5.4-mini" });
       expect(transform).toHaveBeenCalledOnce();
     },
@@ -418,17 +558,17 @@ describe("image runtime cancellation and retries", () => {
 
   it("does not start the reasoning-only retry after caller cancellation", async () => {
     const controller = new AbortController();
-    mockOpenAi();
+    mockAcme();
     completeMock.mockImplementationOnce(async () => {
       controller.abort(new Error("caller cancelled image description"));
       return {
-        ...openAiCompletion(""),
+        ...acmeCompletion(""),
         content: [{ type: "thinking", thinking: "internal", thinkingSignature: "reasoning" }],
       };
     });
 
     await expect(
-      describeImageWithModelCore(request(openai, { signal: controller.signal })),
+      describeImageWithModelCore(request(acme, { signal: controller.signal })),
     ).rejects.toThrow("caller cancelled image description");
 
     expect(completeMock).toHaveBeenCalledOnce();
@@ -440,7 +580,7 @@ describe("image runtime cancellation and retries", () => {
   });
 
   it("retains the prepared runtime until an aborted provider actually settles", async () => {
-    mockOpenAi();
+    mockAcme();
     const completion = createDeferred();
     completeMock.mockImplementation(async () => {
       await completion.promise;
@@ -448,7 +588,7 @@ describe("image runtime cancellation and retries", () => {
     });
     const controller = new AbortController();
     const result = describeImageWithModelCore(
-      request(openai, { timeoutMs: 60_000, signal: controller.signal }),
+      request(acme, { timeoutMs: 60_000, signal: controller.signal }),
     );
 
     try {
@@ -467,7 +607,7 @@ describe("image runtime cancellation and retries", () => {
   it("keeps the full configured timeout for provider requests after slow setup", async () => {
     vi.useFakeTimers();
     const slowSetupMs = 400;
-    mockOpenAi();
+    mockAcme();
     const resolveModel = expectDefined(
       resolveModelAsyncMock.getMockImplementation(),
       "model resolver",
@@ -501,7 +641,7 @@ describe("image runtime cancellation and retries", () => {
     { mode: "cancellation", stage: "admission", cleanupFails: false },
     { mode: "cancellation", stage: "model", cleanupFails: false },
     { mode: "cancellation", stage: "credential", cleanupFails: false },
-    { mode: "timeout", stage: "credential-model", cleanupFails: true },
+    { mode: "timeout", stage: "prepared-model", cleanupFails: true },
     { mode: "cancellation", stage: "runtime-auth", cleanupFails: false },
   ] as const)(
     "stops image setup after $mode during $stage (cleanup failure: $cleanupFails)",
@@ -528,7 +668,7 @@ describe("image runtime cancellation and retries", () => {
       const resolved = {
         authStorage: preparedAuthStorage,
         model: {
-          provider: "openai",
+          provider: "acme",
           id: "gpt-5.4-mini",
           api: "openai-responses",
           input: ["text", "image"],
@@ -536,18 +676,13 @@ describe("image runtime cancellation and retries", () => {
         modelRegistry: {},
       };
       resolveModelAsyncMock.mockResolvedValue(resolved);
-      shouldPreferProviderRuntimeResolvedModelMock.mockReturnValue(stage === "credential-model");
       if (stage === "admission") {
-        acquireAgentRunPreparedModelRuntimeMock.mockImplementationOnce(() =>
-          delay({
-            snapshot: {
-              agentDir: "/tmp/openclaw-agent",
-              config: {},
-              metadataSnapshot: createEmptyPluginMetadataSnapshot(),
-              createStores: () => ({ authStorage: preparedAuthStorage, modelRegistry: {} }),
-            },
-            [Symbol.asyncDispose]: releasePreparedModelRuntimeMock,
-          }),
+        const acquire = expectDefined(
+          acquireAgentRunPreparedModelRuntimeMock.getMockImplementation(),
+          "prepared image runtime",
+        );
+        acquireAgentRunPreparedModelRuntimeMock.mockImplementationOnce(async (...args) =>
+          delay(await acquire(...args)),
         );
       } else if (stage === "model") {
         resolveModelAsyncMock.mockImplementationOnce(() => delay(resolved));
@@ -555,7 +690,7 @@ describe("image runtime cancellation and retries", () => {
         getApiKeyForModelMock.mockImplementationOnce(() =>
           delay({ apiKey: "test-token", source: "test", mode: "oauth" }),
         );
-      } else if (stage === "credential-model") {
+      } else if (stage === "prepared-model") {
         resolveModelAsyncMock
           .mockResolvedValueOnce(resolved)
           .mockImplementationOnce(() => delay(resolved));
@@ -567,7 +702,7 @@ describe("image runtime cancellation and retries", () => {
       const controller = new AbortController();
       const work = new AsyncWorkScope();
       const pending = work.track(() =>
-        describeImageWithModelCore(request(openai, { timeoutMs: 25, signal: controller.signal })),
+        describeImageWithModelCore(request(acme, { timeoutMs: 25, signal: controller.signal })),
       );
       const rejected = expect(pending).rejects.toThrow(
         mode === "timeout"
@@ -614,10 +749,10 @@ describe("image runtime cancellation and retries", () => {
         await work.drain();
       }
       expect(resolveModelAsyncMock).toHaveBeenCalledTimes(
-        stage === "admission" ? 0 : stage === "credential-model" ? 2 : 1,
+        { admission: 0, model: 1, credential: 2, "prepared-model": 2, "runtime-auth": 2 }[stage],
       );
       expect(getApiKeyForModelMock).toHaveBeenCalledTimes(
-        stage === "admission" || stage === "model" ? 0 : 1,
+        stage === "admission" || stage === "model" || stage === "prepared-model" ? 0 : 1,
       );
       expect(prepareProviderRuntimeAuthMock).toHaveBeenCalledTimes(
         stage === "runtime-auth" ? 1 : 0,

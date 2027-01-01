@@ -1,13 +1,5 @@
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
-import type { RouteLocation } from "@openclaw/uirouter";
-import { sessionRefFromPath } from "../app-session-route-paths.ts";
-import {
-  buildAgentMainSessionKey,
-  isDashboardSessionKey,
-  parseAgentSessionKey,
-} from "../lib/sessions/session-key.ts";
-import { resolveChatSnapshotKey } from "../pages/chat/session-snapshot-key.ts";
-import { prewarmChatSnapshot } from "../pages/chat/session-snapshot-prewarm.ts";
+import { sessionCapRequiresHomeConfirmation } from "../lib/sessions/home-session.ts";
 import {
   clearBootRecords,
   retirePendingBootRecord,
@@ -21,51 +13,14 @@ import {
 } from "./boot-record.ts";
 import type { ApplicationContext } from "./context.ts";
 import type { ApplicationGateway } from "./gateway.ts";
-import { clearWarmBootState } from "./warm-boot-retirement.ts";
+import { clearWarmBootState, evictWarmBootSnapshots } from "./warm-boot-retirement.ts";
 
-export function prewarmBootChat(
-  record: BootRecord,
-  lastSessionKey: string,
-  location: RouteLocation,
-  basePath: string,
-): void {
-  const target = sessionRefFromPath(location.pathname, basePath, record.agents.mainKey);
-  const path = location.pathname.slice(basePath.length).replace(/\/$/u, "");
-  if (!target && path !== "" && path !== "/chat") {
-    return;
-  }
-  // Dashboard names are ambiguous until the roster resolves them. Warm one
-  // same-agent last-viewed candidate; only the route's exact key can consume it.
-  const savedDashboardCandidate =
-    target?.namespace === "dashboard" &&
-    target.kind === "literal" &&
-    target.slugCandidate &&
-    isDashboardSessionKey(lastSessionKey) &&
-    parseAgentSessionKey(lastSessionKey)?.agentId === target.agentId;
-  const sessionKey = savedDashboardCandidate
-    ? lastSessionKey
-    : target?.kind === "main"
-      ? buildAgentMainSessionKey({ agentId: target.agentId, mainKey: record.agents.mainKey })
-      : target?.kind === "literal"
-        ? target.sessionKey
-        : lastSessionKey;
-  if (target?.kind === "short" && parseAgentSessionKey(sessionKey)?.agentId !== target.agentId) {
-    return;
-  }
-  if (parseAgentSessionKey(sessionKey)) {
-    void prewarmChatSnapshot(
-      resolveChatSnapshotKey(
-        {
-          agentsList: record.agents,
-          hello: null,
-          assistantAgentId: null,
-          settings: { gatewayUrl: record.scope },
-          client: { offlineRecoveryScope: record.recoveryScope },
-        },
-        { sessionKey },
-      ),
-    );
-  }
+function canConfirmBootOwner(snapshot: ApplicationGateway["snapshot"]) {
+  return (
+    snapshot.phase === "connected" &&
+    !snapshot.client?.offlineRecoveryRetired &&
+    (snapshot.client?.recoveryScopeReady !== false || Boolean(snapshot.hello?.auth?.recoveryScope))
+  );
 }
 
 export function subscribeWarmBootConnection(
@@ -73,8 +28,8 @@ export function subscribeWarmBootConnection(
   record: BootRecord | null,
   onRejected: () => void,
 ): () => void {
-  const bootConnectionRevision = gateway.connectionRevision;
-  let pendingBootProfileId = record?.profileId;
+  let connectionRevision = gateway.connectionRevision;
+  let pendingBoot = record;
   let retainedScope = record?.recoveryScope;
   let admittedOwner = record ? bootRecordOwner(record) : undefined;
   const stopRetirement = subscribeBootRecordChanges(
@@ -86,27 +41,30 @@ export function subscribeWarmBootConnection(
           liveScope ?? readOfflineStorageScope({ client: snapshot.client }) ?? retainedScope;
         const capturedOwner = admittedOwner;
         const currentOwner = owner ? { recoveryScope: owner } : capturedOwner;
-        if (replacement && !sameBootRecordOwner(replacement, capturedOwner)) {
-          admittedOwner = undefined;
+        if (sameBootRecordOwner(replacement, currentOwner)) {
+          if (
+            !sameBootRecordOwner(replacement, capturedOwner) &&
+            (!external || sameBootRecordOwner(retiredOwner, capturedOwner))
+          ) {
+            admittedOwner = undefined;
+          }
+          return;
         }
         if (
           !currentOwner ||
           (retiredOwner &&
             !sameBootRecordOwner(retiredOwner, currentOwner) &&
-            !sameBootRecordOwner(retiredOwner, capturedOwner)) ||
-          sameBootRecordOwner(replacement, currentOwner)
+            !sameBootRecordOwner(retiredOwner, capturedOwner))
         ) {
           return;
         }
-        pendingBootProfileId = undefined;
+        pendingBoot = null;
         admittedOwner = undefined;
         if (
           external ||
           !liveScope ||
           (retainedScope !== undefined && liveScope === retainedScope)
         ) {
-          // A live successor can still be debounced behind a peer-retired legacy
-          // record. Local old-owner cleanup during a new hello must not cancel it.
           retirePendingBootRecord(
             gatewayCredentialScope(gateway.connection.gatewayUrl),
             currentOwner,
@@ -120,43 +78,52 @@ export function subscribeWarmBootConnection(
       }
     },
   );
-  // Rejected connection receipts retire warm-boot ownership before recovery consumers run.
   const stopConnection = gateway.subscribe((snapshot) => {
-    if (gateway.connectionRevision !== bootConnectionRevision) {
-      pendingBootProfileId = undefined;
+    if (gateway.connectionRevision !== connectionRevision) {
+      if (admittedOwner) {
+        onRejected();
+      }
+      connectionRevision = gateway.connectionRevision;
+      pendingBoot = null;
+      retainedScope = undefined;
       admittedOwner = undefined;
     }
     if (
-      pendingBootProfileId !== undefined &&
+      pendingBoot &&
       (snapshot.lastErrorAuthReason ||
         (snapshot.lastErrorCode !== null && snapshot.lastErrorCode !== "GATEWAY_BUSY"))
     ) {
-      // A later transport failure cannot erase a rejected initial admission.
-      // Retire this boot record, not drafts/outboxes or another Gateway’s cache.
       onRejected();
       if (admittedOwner) {
         clearBootRecords(gatewayCredentialScope(gateway.connection.gatewayUrl), admittedOwner);
       }
-      pendingBootProfileId = undefined;
+      pendingBoot = null;
     }
-    if (snapshot.phase !== "connected" || pendingBootProfileId === undefined) {
+    if (!canConfirmBootOwner(snapshot)) {
       return;
     }
-    const scopeMismatch =
-      retainedScope !== undefined && snapshot.hello?.auth?.recoveryScope !== retainedScope;
-    const profileMismatch =
-      retainedScope === undefined && pendingBootProfileId !== (snapshot.selfUser?.id ?? null);
-    pendingBootProfileId = undefined;
-    if (profileMismatch || scopeMismatch) {
+    const previousScope = retainedScope;
+    retainedScope =
+      snapshot.hello?.auth?.recoveryScope ?? (snapshot.client?.recoveryScope || undefined);
+    const scopeMismatch = previousScope !== undefined && previousScope !== retainedScope;
+    const legacy = pendingBoot?.recoveryScope ? null : pendingBoot;
+    const profile = snapshot.selfUser && snapshot.selfUser.id;
+    if (!scopeMismatch && legacy && profile === undefined && !snapshot.selfProfileFailed) {
+      return;
+    }
+    const captured = pendingBoot;
+    pendingBoot = null;
+    if (scopeMismatch || (legacy && legacy.profileId !== profile)) {
+      admittedOwner = undefined;
       onRejected();
-      if (admittedOwner) {
-        void clearWarmBootState(
-          gatewayCredentialScope(gateway.connection.gatewayUrl),
-          admittedOwner,
-        );
+      const scope = gatewayCredentialScope(gateway.connection.gatewayUrl);
+      if (scopeMismatch && !captured?.recoveryScope) {
+        void evictWarmBootSnapshots(scope, previousScope);
+      }
+      if (captured) {
+        void clearWarmBootState(scope, bootRecordOwner(captured));
       }
     }
-    retainedScope = snapshot.hello?.auth?.recoveryScope;
   });
   return () => {
     stopRetirement();
@@ -168,55 +135,82 @@ export function subscribeBootRecordPersistence(
   { gateway, agents, sessions }: Pick<ApplicationContext, "gateway" | "agents" | "sessions">,
   initialRecord: BootRecord | null,
 ) {
+  type RecordInputs = Omit<BootRecord, "savedAt" | "groups" | "sectionOrder"> & {
+    groups: readonly BootRecord["groups"][number][];
+    sectionOrder: readonly string[];
+  };
+  let lastInputs: RecordInputs | undefined;
   const connectionRevision = gateway.connectionRevision;
   let routingDefaults = initialRecord
     ? {
         gatewayScope: initialRecord.scope,
         recoveryScope: initialRecord.recoveryScope,
+        sessionCap: initialRecord.sessionCap,
         agents: initialRecord.agents,
       }
     : null;
   const persistLiveBootRecord = () => {
-    if (gateway.snapshot.phase !== "connected" || gateway.snapshot.client?.offlineRecoveryRetired) {
+    if (!canConfirmBootOwner(gateway.snapshot)) {
+      lastInputs = undefined;
       return;
     }
     const scope = gatewayCredentialScope(gateway.connection.gatewayUrl);
     const auth = resolveBootRecordAuth(gateway.snapshot.hello?.auth, gateway.connection.token);
     if (!auth) {
+      lastInputs = undefined;
       return;
     }
     const agentsList = agents.state.agentsList;
     if (agentsList) {
-      // Refresh display and routing facts independently of group persistence.
-      // A later disconnect must not revive startup names or defaults.
       routingDefaults = {
         gatewayScope: scope,
         recoveryScope: gateway.snapshot.hello?.auth?.recoveryScope,
+        sessionCap: gateway.snapshot.hello?.auth?.sessionCap,
         agents: agentsList,
       };
     }
-    // Unknown identity must not replace a peer's resolved sidebar cache key.
     if (
       agentsList &&
       sessions.groupsStatus() === "ready" &&
       gateway.snapshot.selfUser !== undefined
     ) {
-      persistBootRecord({
+      const inputs: RecordInputs = {
         version: 2,
         recoveryScope: gateway.snapshot.client?.recoveryScopeReady
           ? gateway.snapshot.client.recoveryScope
           : gateway.snapshot.hello?.auth?.recoveryScope,
         ...auth,
-        savedAt: Date.now(),
         scope,
         profileId: gateway.snapshot.selfUser?.id ?? null,
+        sessionCap: gateway.snapshot.hello?.auth?.sessionCap,
         agents: agentsList,
-        groups: [...sessions.state.groupSettings],
-        sectionOrder: [...sessions.state.sectionOrder],
+        groups: sessions.state.groupSettings,
+        sectionOrder: sessions.state.sectionOrder,
+      };
+      if (
+        lastInputs?.scope === inputs.scope &&
+        lastInputs.recoveryScope === inputs.recoveryScope &&
+        lastInputs.authMethod === inputs.authMethod &&
+        lastInputs.credential === inputs.credential &&
+        lastInputs.profileId === inputs.profileId &&
+        lastInputs.sessionCap === inputs.sessionCap &&
+        lastInputs.agents === inputs.agents &&
+        lastInputs.groups === inputs.groups &&
+        lastInputs.sectionOrder === inputs.sectionOrder
+      ) {
+        return;
+      }
+      lastInputs = inputs;
+      persistBootRecord({
+        ...inputs,
+        savedAt: Date.now(),
+        groups: [...inputs.groups],
+        sectionOrder: [...inputs.sectionOrder],
       });
+    } else {
+      lastInputs = undefined;
     }
   };
-  // Persist admitted owner snapshots independently of mounted views.
   const stops = [gateway, agents, sessions].map((capability) =>
     capability.subscribe(persistLiveBootRecord),
   );
@@ -233,7 +227,15 @@ export function subscribeBootRecordPersistence(
   return {
     readSessionDefaults: () => {
       const roster = readOfflineAgents();
-      return roster ? { mainKey: roster.mainKey, scope: roster.scope } : null;
+      return roster
+        ? {
+            mainKey: roster.mainKey,
+            scope: roster.scope,
+            homeRequiresConfirmation: sessionCapRequiresHomeConfirmation(
+              routingDefaults?.sessionCap,
+            ),
+          }
+        : null;
     },
     readAgentIdentity: (agentId: string) => {
       const agent = readOfflineAgents()?.agents.find((entry) => entry.id === agentId);

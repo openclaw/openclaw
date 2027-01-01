@@ -1,7 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { listAgentEntriesWithSource } from "../agents/agent-scope-config.js";
-import { listReadOnlyChannelPluginsForConfig } from "../channels/plugins/read-only.js";
+import { listReadOnlyChannelPluginsForConfigAsync } from "../channels/plugins/read-only.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig, GatewayBindMode } from "../config/config.js";
 import { hasConfiguredSecretInput, resolveSecretInputRef } from "../config/types.secrets.js";
@@ -18,6 +18,7 @@ import {
 } from "../infra/exec-approvals.js";
 import { findSecretStoreRedactedValueFindings } from "../secrets/audit-store.js";
 import { classifyConfigSecretTarget } from "../secrets/config-secret-target.js";
+import { inspectSingleValueSecretFiles } from "../secrets/single-value-file.js";
 import { discoverConfigSecretTargets } from "../secrets/target-registry.js";
 import { collectChannelSecurityFindingsCore } from "../security/audit-channel.js";
 import type { SecurityAuditFinding } from "../security/audit.types.js";
@@ -203,6 +204,23 @@ function collectPlaintextConfigSecretWarnings(cfg: OpenClawConfig): SecurityAudi
   ];
 }
 
+async function collectSecretFileWarnings(cfg: OpenClawConfig): Promise<SecurityAuditFinding[]> {
+  const uses = discoverConfigSecretTargets(cfg).flatMap(({ path, value, refValue }) => {
+    const { ref } = resolveSecretInputRef({ value, refValue, defaults: cfg.secrets?.defaults });
+    return ref?.source === "file" ? [{ path, provider: ref.provider }] : [];
+  });
+  const issues = await inspectSingleValueSecretFiles(cfg, new Set(uses.map((u) => u.provider)));
+  return issues.map(({ provider, message, readable }) => ({
+    checkId: "doctor.secret_file",
+    severity: "warn",
+    title: readable ? "Credential file" : "Unavailable credential",
+    detail: `${uses.flatMap((u) => (u.provider === provider ? [u.path] : [])).join(", ")}: ${message}`,
+    remediation: readable
+      ? undefined
+      : `Then run ${formatCliCommand("openclaw secrets reload")}, or ${formatCliCommand("openclaw gateway start")} if the Gateway is stopped.`,
+  }));
+}
+
 export async function collectSecurityWarnings(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -230,14 +248,13 @@ export async function collectSecurityWarnings(
     if (!(error instanceof ExecApprovalsMigrationRequiredError)) {
       throw error;
     }
-    // Preflight already reported why it preserved the legacy source.
-    // Skip only approval-dependent checks so the rest of Doctor can continue.
   }
   if (approvals) {
     findings.push(...collectExecPolicyConflictWarnings(cfg, approvals));
   }
   findings.push(...collectExecFilesystemPolicyWarnings(cfg));
   findings.push(...collectPlaintextConfigSecretWarnings(cfg));
+  findings.push(...(await collectSecretFileWarnings(cfg)));
   const gatewayTokenRef = resolveSecretInputRef({
     value: cfg.gateway?.auth?.token,
     defaults: cfg.secrets?.defaults,
@@ -260,7 +277,6 @@ export async function collectSecurityWarnings(
     findings.push(...collectDurableExecApprovalWarnings(approvals));
   }
 
-  // Network exposure needs auth proof before doctor can treat non-loopback bind as intentional.
   const tailscaleMode = cfg.gateway?.tailscale?.mode ?? "off";
   const gatewayBind = (cfg.gateway?.bind ?? "loopback") as string;
   const customBindHost = cfg.gateway?.customBindHost?.trim();
@@ -289,25 +305,42 @@ export async function collectSecurityWarnings(
     (resolvedAuth.mode === "password" && hasPassword);
   const bindDescriptor = `"${gatewayBind}" (${resolvedBindHost})`;
   const saferRemoteAccessLines = [
-    "Safer remote access: keep bind loopback and use Tailscale Serve/Funnel or an SSH tunnel.",
+    "Safer remote access: keep bind loopback and use Tailscale Serve or an SSH tunnel.",
     "Example tunnel: ssh -N -L 18789:127.0.0.1:18789 user@gateway-host",
     "Docs: https://docs.openclaw.ai/gateway/remote",
   ];
 
+  const funnelAuthFix =
+    'Tailscale Funnel requires gateway.auth.mode="password"; set gateway.auth.password or OPENCLAW_GATEWAY_PASSWORD.';
+  if (tailscaleMode === "funnel") {
+    findings.push({
+      checkId: "gateway.tailscale_funnel",
+      severity: "critical",
+      title: "CRITICAL",
+      detail: "Tailscale Funnel exposes the Gateway publicly, even with a loopback bind.",
+      remediation: [
+        'Prefer gateway.tailscale.mode="serve" (tailnet-only) or set gateway.tailscale.mode="off".',
+        ...(resolvedAuth.mode !== "password" || !hasPassword ? [funnelAuthFix] : []),
+      ].join("\n"),
+    });
+  }
+
   if (isExposed) {
     if (!hasSharedSecret && resolvedAuth.mode !== "trusted-proxy") {
       const authFixLines =
-        resolvedAuth.mode === "password"
-          ? [
-              `Fix: ${formatCliCommand("openclaw configure")} to set a password`,
-              `Or switch to token: ${formatCliCommand("openclaw config set gateway.auth.mode token")}`,
-            ]
-          : [
-              `Fix: ${formatCliCommand("openclaw doctor --fix")} to generate a token`,
-              `Or set token directly: ${formatCliCommand(
-                "openclaw config set gateway.auth.mode token",
-              )}`,
-            ];
+        tailscaleMode === "funnel"
+          ? [funnelAuthFix]
+          : resolvedAuth.mode === "password"
+            ? [
+                `Fix: ${formatCliCommand("openclaw configure")} to set a password`,
+                `Or switch to token: ${formatCliCommand("openclaw config set gateway.auth.mode token")}`,
+              ]
+            : [
+                `Fix: ${formatCliCommand("openclaw doctor --fix")} to generate a token`,
+                `Or set token directly: ${formatCliCommand(
+                  "openclaw config set gateway.auth.mode token",
+                )}`,
+              ];
       findings.push({
         checkId: "gateway.bind_no_auth",
         severity: "critical",
@@ -350,7 +383,7 @@ export async function collectSecurityWarnings(
   const channelFindings = await collectChannelSecurityFindingsCore({
     cfg,
     mode: "doctor",
-    plugins: listReadOnlyChannelPluginsForConfig(cfg, {
+    plugins: await listReadOnlyChannelPluginsForConfigAsync(cfg, {
       includePersistedAuthState: true,
       includeSetupFallbackPlugins: true,
     }),

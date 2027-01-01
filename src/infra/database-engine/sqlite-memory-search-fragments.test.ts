@@ -41,7 +41,6 @@ describe("generated memory search fragments", () => {
         tableName: "memory_index_chunks_vec",
         dimensions,
       };
-      // This is the persisted native declaration; the generator uses the engine's builder.
       db.exec(
         `CREATE VIRTUAL TABLE memory_index_chunks_vec USING vec0(\n  id TEXT PRIMARY KEY,\n  embedding FLOAT[${dimensions}]\n)`,
       );

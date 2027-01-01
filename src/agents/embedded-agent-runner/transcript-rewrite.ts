@@ -1,23 +1,19 @@
-/** Rewrites transcript entries by branching and re-appending the active suffix. */
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { stripCompactionReplayCheckpoint } from "@openclaw/ai/transports";
-import { withSessionPendingInputRelocation } from "../../config/sessions/session-accessor.js";
+import { readBackgroundResultPlacement } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { readImageOmissions } from "../../../packages/agent-core/src/harness/session/image-omission.js";
 import type {
   TranscriptRewriteReplacement,
   TranscriptRewriteResult,
 } from "../../context-engine/types.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { getRawSessionAppendMessageAsync } from "../session-raw-append-message.js";
+import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
 import type { SessionManager } from "../sessions/session-manager.js";
 
 type SessionBranchEntry = ReturnType<SessionManager["getBranch"]>[number];
 type RewriteMessageAppender = (
   message: Parameters<SessionManager["appendMessageAsync"]>[0],
 ) => Promise<string>;
-
-function stripStalePrefixReplay(message: AgentMessage): AgentMessage {
-  return message.role === "assistant" ? stripCompactionReplayCheckpoint(message) : message;
-}
 
 function unchangedRewrite(reason: string): TranscriptRewriteResult {
   return { changed: false, bytesFreed: 0, rewrittenEntries: 0, reason };
@@ -67,12 +63,10 @@ async function appendBranchEntry(params: {
   const { sessionManager, entry, rewrittenEntryIds, appendMessage } = params;
   switch (entry.type) {
     case "message": {
-      const message = (
-        params.replacement === undefined
-          ? stripStalePrefixReplay(entry.message)
-          : params.replacement
-      ) as Parameters<typeof sessionManager.appendMessage>[0];
-      return withSessionPendingInputRelocation(entry.id, message, () => appendMessage(message));
+      const message = (params.replacement ?? entry.message) as Parameters<
+        typeof sessionManager.appendMessage
+      >[0];
+      return appendMessage(message);
     }
     case "compaction": {
       const { __openclaw: identity } = entry;
@@ -82,7 +76,6 @@ async function appendBranchEntry(params: {
         entry.tokensBefore,
         entry.details,
         entry.fromHook,
-        // An unknown historical run must not inherit the rewriting run's identity.
         { runId: identity?.runId, ...identity },
         entry.tokensAfter,
       );
@@ -98,8 +91,27 @@ async function appendBranchEntry(params: {
       return sessionManager.appendThinkingLevelChange(entry.thinkingLevel);
     case "model_change":
       return sessionManager.appendModelChange(entry.provider, entry.modelId);
-    case "custom":
-      return sessionManager.appendCustomEntryAsync(entry.customType, entry.data);
+    case "custom": {
+      const placement = readBackgroundResultPlacement(entry);
+      const omissions = readImageOmissions(entry);
+      return sessionManager.appendCustomEntryAsync(
+        entry.customType,
+        placement
+          ? {
+              afterEntryId: remapEntryId(placement.afterEntryId, rewrittenEntryIds),
+              resultEntryIds: placement.resultEntryIds.map((id) => rewrittenEntryIds.get(id) ?? id),
+            }
+          : omissions.length
+            ? {
+                omissions: omissions.map((omission) =>
+                  Object.assign(omission, {
+                    id: rewrittenEntryIds.get(omission.id) ?? omission.id,
+                  }),
+                ),
+              }
+            : entry.data,
+      );
+    }
     case "custom_message":
       return sessionManager.appendCustomMessageEntryAsync(
         entry.customType,
@@ -124,31 +136,20 @@ async function appendBranchEntry(params: {
   }
 }
 
-/**
- * Safely rewrites transcript message entries on the active branch by branching
- * from the first rewritten message's parent and re-appending the suffix.
- */
 export async function rewriteTranscriptEntriesInSessionManager(params: {
   sessionManager: SessionManager;
   replacements: TranscriptRewriteReplacement[];
-  /** Preserve a checkpoint freshly captured on an explicit replacement. */
-  preserveReplacementCompactionReplay?: boolean;
 }): Promise<TranscriptRewriteResult> {
   const replacementsById = new Map(
     params.replacements
       .filter((replacement) => replacement.entryId.trim().length > 0)
-      .map((replacement) => [
-        replacement.entryId,
-        params.preserveReplacementCompactionReplay
-          ? replacement.message
-          : stripStalePrefixReplay(replacement.message),
-      ]),
+      .map((replacement) => [replacement.entryId, replacement.message]),
   );
   if (replacementsById.size === 0) {
     return unchangedRewrite("no replacements requested");
   }
 
-  const activeBranch = params.sessionManager.getBranch();
+  const activeBranch = params.sessionManager[sessionManagerReadTranscriptBranch]();
   if (activeBranch.length === 0) {
     return unchangedRewrite("empty session");
   }
@@ -164,7 +165,7 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
 
   const rewrite = await params.sessionManager.prepareTranscriptRewriteAsync();
   const rewriteManager = rewrite.sessionManager;
-  const branch = rewriteManager.getBranch();
+  const branch = rewriteManager[sessionManagerReadTranscriptBranch]();
   if (
     branch.length !== activeBranch.length ||
     branch.some((entry, index) => entry.id !== activeBranch[index]?.id)
@@ -175,7 +176,6 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
   const firstMatchedIndex = matchedIndices.at(0);
   const firstMatchedEntry =
     firstMatchedIndex === undefined ? undefined : branch.at(firstMatchedIndex);
-  // matchedIndices only contains indices of branch "message" entries.
   if (!firstMatchedEntry || firstMatchedEntry.type !== "message") {
     return unchangedRewrite("invalid first rewrite target");
   }
@@ -186,10 +186,7 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
     await rewriteManager.branchAsync(firstMatchedEntry.parentId);
   }
 
-  // Maintenance rewrites should preserve the exact requested history without
-  // re-running persistence hooks or size truncation on replayed messages.
   const rawAppendMessage = getRawSessionAppendMessageAsync(rewriteManager);
-  // Deliberate copies retain ingress keys without adopting their old branch entries.
   const appendMessage: RewriteMessageAppender = async (message) => {
     const entryId = await rawAppendMessage(message, { idempotencyLookup: "caller-checked" });
     if (entryId === undefined) {
@@ -199,7 +196,6 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
   };
   const rewrittenEntryIds = new Map<string, string>();
   let turnStartedAt = performance.now();
-  // Every re-appended message follows the rewritten prefix, so its prefix-bound checkpoint is stale.
   for (const entry of branch.slice(firstMatchedIndex)) {
     const newEntryId = await appendBranchEntry({
       sessionManager: rewriteManager,
@@ -209,7 +205,6 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
       replacement: entry.type === "message" ? replacementsById.get(entry.id) : undefined,
     });
     rewrittenEntryIds.set(entry.id, newEntryId);
-    // Detached appends settle in microtasks; long rewrites must also admit socket I/O.
     if (performance.now() - turnStartedAt >= 4) {
       await nextTurn();
       turnStartedAt = performance.now();

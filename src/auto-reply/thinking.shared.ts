@@ -9,7 +9,6 @@ import type { ThinkingLevelMap } from "../llm/types.js";
 export { normalizeFastMode };
 export type { FastMode };
 
-/** Canonical thinking level values accepted by chat commands and session state. */
 export const ALL_THINKING_LEVELS = [
   "off",
   "minimal",
@@ -20,14 +19,20 @@ export const ALL_THINKING_LEVELS = [
   "adaptive",
   "max",
   "ultra",
+  "persistent",
 ] as const;
 export type ThinkLevel = (typeof ALL_THINKING_LEVELS)[number];
+export type ProviderThinkLevel = Exclude<ThinkLevel, "ultra" | "persistent">;
+
+export function isProviderThinkLevel(level: ThinkLevel): level is ProviderThinkLevel {
+  return level !== "ultra" && level !== "persistent";
+}
+
 export type VerboseLevel = "off" | "on" | "full";
 export type TraceLevel = "off" | "on" | "raw";
 export type ElevatedLevel = "off" | "on" | "ask" | "full";
 export type ReasoningLevel = "off" | "on" | "stream";
 type UsageDisplayLevel = "off" | "tokens" | "full";
-/** Prepared model catalog fields reused while choosing and dispatching a queued runtime. */
 export type ThinkingCatalogEntry = {
   provider: string;
   id: string;
@@ -36,14 +41,15 @@ export type ThinkingCatalogEntry = {
   baseUrl?: string;
   contextWindow?: number;
   contextTokens?: number;
+  parameterCount?: number;
   contextWindows?: ModelCatalogContextWindowOption[];
   contextWindowDefault?: string;
   contextWindowSource?: "synthetic";
   reasoning?: boolean;
   configuredReasoning?: boolean;
-  /** Concrete runtime owner of thinking policy; internal and never project to clients. */
   thinkingPolicyProvider?: string;
   thinkingLevelMap?: ThinkingLevelMap;
+  catalogReasoningEfforts?: boolean;
   input?: readonly ("text" | "image" | "audio" | "video" | "document")[];
   params?: Record<string, unknown>;
   compat?: {
@@ -51,6 +57,11 @@ export type ThinkingCatalogEntry = {
     supportsReasoningEffort?: boolean;
     supportedReasoningEfforts?: readonly string[] | null;
     reasoningEffortMap?: Record<string, string>;
+    defaultThinkingLevel?: string;
+    thinkingLevels?: readonly string[];
+    adaptiveThinking?: boolean;
+    thinkingRequired?: boolean;
+    thinkingLevelLabels?: Record<string, string>;
   } | null;
 };
 
@@ -66,7 +77,54 @@ export const THINKING_LEVEL_RANKS: Record<ThinkLevel, number> = {
   xhigh: 60,
   max: 70,
   ultra: 80,
+  persistent: 90,
 };
+
+export type RankedThinkingLevelEntry = {
+  id: ThinkLevel;
+  rank: number;
+};
+
+export function selectSupportedThinkingLevelFromRankedLevels(params: {
+  levels: readonly RankedThinkingLevelEntry[];
+  level: ThinkLevel;
+  defaultLevel?: ThinkLevel | null;
+}): ThinkLevel {
+  const { levels, level, defaultLevel } = params;
+  if (levels.some((entry) => entry.id === level)) {
+    return level;
+  }
+  if (level === "persistent") {
+    return (
+      defaultLevel ??
+      selectSupportedThinkingLevelFromRankedLevels({ levels, level: "off", defaultLevel })
+    );
+  }
+  if (level === "adaptive" && defaultLevel && defaultLevel !== "off") {
+    return defaultLevel;
+  }
+  const requestedRank = THINKING_LEVEL_RANKS[level];
+  const ranked = levels
+    .filter((entry) => isProviderThinkLevel(entry.id))
+    .toSorted((a, b) => b.rank - a.rank);
+  return (
+    ranked.find((entry) => entry.id !== "off" && entry.rank <= requestedRank)?.id ??
+    ranked.findLast((entry) => entry.id !== "off")?.id ??
+    "off"
+  );
+}
+
+export function selectSupportedThinkingLevel(params: {
+  offeredLevels: readonly ThinkLevel[];
+  level: ThinkLevel;
+  defaultLevel?: ThinkLevel | null;
+}): ThinkLevel {
+  return selectSupportedThinkingLevelFromRankedLevels({
+    levels: params.offeredLevels.map((id) => ({ id, rank: THINKING_LEVEL_RANKS[id] })),
+    level: params.level,
+    defaultLevel: params.defaultLevel,
+  });
+}
 
 export function formatThinkingLevelClampNotice(params: {
   requested?: ThinkLevel;
@@ -80,19 +138,18 @@ export function formatThinkingLevelClampNotice(params: {
   return `Thinking level clamped to ${params.effective} for ${params.provider}/${params.model} (requested ${params.requested}; preference retained).`;
 }
 
-/** Normalizes user-provided thinking level strings to the canonical enum. */
 export function normalizeThinkLevel(raw?: string | null): ThinkLevel | undefined {
   const key = normalizeOptionalLowercaseString(raw);
   if (!key) {
     return undefined;
   }
   const collapsed = key.replace(/[\s_-]+/g, "");
-  // `none` is a documented provider-native spelling for disabled reasoning; store canonical off.
   return (
     normalizeAliasedLevel<ThinkLevel>(collapsed, [
       ["adaptive", "auto"],
       ["max", "maximum"],
       ["ultra"],
+      ["persistent", "persist"],
       ["xhigh", "extrahigh"],
     ]) ??
     normalizeAliasedLevel<ThinkLevel>(key, [
@@ -105,7 +162,19 @@ export function normalizeThinkLevel(raw?: string | null): ThinkLevel | undefined
   );
 }
 
-/** Returns true for command values that clear an inherited session override. */
+export function resolveThinkingPreference(
+  override: ThinkLevel | "default" | undefined,
+  sessionLevel?: string,
+) {
+  if (override && override !== "default") {
+    return { source: "turn", level: override } as const;
+  }
+  const level = override === "default" ? undefined : normalizeThinkLevel(sessionLevel);
+  return level
+    ? ({ source: "session", level } as const)
+    : ({ source: "default", level: undefined } as const);
+}
+
 export function isSessionDefaultDirectiveValue(raw?: string | null): boolean {
   const key = normalizeOptionalLowercaseString(raw);
   if (!key) {
@@ -122,7 +191,6 @@ function normalizeAliasedLevel<T extends string>(
   return key ? aliases.find((group) => group.includes(key))?.[0] : undefined;
 }
 
-/** Normalizes /verbose values. */
 export function normalizeVerboseLevel(raw?: string | null): VerboseLevel | undefined {
   return normalizeAliasedLevel(raw, [
     ["off", "false", "no", "0"],
@@ -131,7 +199,6 @@ export function normalizeVerboseLevel(raw?: string | null): VerboseLevel | undef
   ]);
 }
 
-/** Normalizes /trace values. */
 export function normalizeTraceLevel(raw?: string | null): TraceLevel | undefined {
   return normalizeAliasedLevel(raw, [
     ["off", "false", "no", "0"],
@@ -140,7 +207,6 @@ export function normalizeTraceLevel(raw?: string | null): TraceLevel | undefined
   ]);
 }
 
-/** Normalizes response usage display values. */
 export function normalizeUsageDisplay(raw?: string | null): UsageDisplayLevel | undefined {
   return normalizeAliasedLevel(raw, [
     ["off", "false", "no", "0", "disable", "disabled"],
@@ -149,7 +215,6 @@ export function normalizeUsageDisplay(raw?: string | null): UsageDisplayLevel | 
   ]);
 }
 
-/** Resolves response usage display mode with the persisted default. */
 export function resolveResponseUsageMode(raw?: string | null): UsageDisplayLevel {
   return normalizeUsageDisplay(raw) ?? "off";
 }
@@ -175,7 +240,6 @@ export function resolveEffectiveResponseUsage(
   return resolveResponseUsageMode(configDefault);
 }
 
-/** Normalizes elevated execution policy values. */
 export function normalizeElevatedLevel(raw?: string | null): ElevatedLevel | undefined {
   return normalizeAliasedLevel(raw, [
     ["off", "false", "no", "0"],
@@ -185,7 +249,6 @@ export function normalizeElevatedLevel(raw?: string | null): ElevatedLevel | und
   ]);
 }
 
-/** Normalizes reasoning visibility values. */
 export function normalizeReasoningLevel(raw?: string | null): ReasoningLevel | undefined {
   return normalizeAliasedLevel(raw, [
     ["off", "false", "no", "0", "hide", "hidden", "disable", "disabled"],

@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createUniqueId, onSettled, Show } from "solid-js";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
+import { bindSheetDismissGesture, slideSheetOut } from "../lib/motion/sheet-dismiss.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { Popover, type PopoverHandle } from "./solid/popover.tsx";
@@ -16,11 +17,22 @@ export function SidebarSessionFilterPopover(props: {
 }) {
   let host!: HTMLElement;
   let handle: PopoverHandle | undefined;
+  let backdrop: HTMLElement | undefined;
+  let grabber: HTMLElement | undefined;
+  let closing = false;
+  const dismiss = () => handle?.overlay.request(false, "return");
+  const slideOutAndDismiss = () => {
+    if (!handle || closing) {
+      return;
+    }
+    closing = true;
+    void slideSheetOut(handle.overlay.surface, backdrop).then(dismiss);
+  };
   let disconnectKeydown: (() => void) | undefined;
+  let disconnectGesture: (() => void) | undefined;
   let focused = false;
   const handleKeydown = (event: KeyboardEvent) => {
     if (event.key === "Tab" && !event.defaultPrevented && isMobileNavLayout() && handle) {
-      // The sheet is modal: Tab and Shift+Tab wrap between its first and last tabbable controls.
       const panel = handle.overlay.surface;
       const targets = props.focusTargets();
       const tabbable = targets
@@ -37,7 +49,6 @@ export function SidebarSessionFilterPopover(props: {
         );
       const boundary = event.shiftKey ? tabbable[0] : tabbable.at(-1);
       const target = event.shiftKey ? tabbable.at(-1) : tabbable[0];
-      // A closing picker page may have handed focus back to its trigger.
       const active = panel.ownerDocument.activeElement;
       if (!target || active === panel || active === boundary) {
         event.preventDefault();
@@ -45,13 +56,15 @@ export function SidebarSessionFilterPopover(props: {
       }
     }
   };
-  onSettled(() => () => disconnectKeydown?.());
+  onSettled(() => () => {
+    disconnectKeydown?.();
+    disconnectGesture?.();
+  });
   const focusInitialControl = () => {
     if (focused) {
       return;
     }
     focused = true;
-    // Opening must not take focus from a control already chosen inside the panel.
     if (!host.contains(host.ownerDocument.activeElement)) {
       props.initialFocus()?.focus({ preventScroll: true });
     }
@@ -66,11 +79,12 @@ export function SidebarSessionFilterPopover(props: {
     >
       <Show when={isMobileNavLayout()}>
         <button
+          ref={(element) => (backdrop = element)}
           type="button"
           class="sidebar-session-filter-panel__backdrop"
           tabindex={-1}
           aria-label={t("common.close")}
-          onClick={() => handle?.overlay.request(false, "return")}
+          onClick={slideOutAndDismiss}
         />
       </Show>
       <Popover
@@ -86,19 +100,30 @@ export function SidebarSessionFilterPopover(props: {
           handle = value;
           if (isMobileNavLayout()) {
             value.overlay.surface.setAttribute("aria-modal", "true");
+            disconnectGesture = grabber
+              ? bindSheetDismissGesture({
+                  surface: value.overlay.surface,
+                  handle: grabber,
+                  backdrop: () => backdrop,
+                  dismiss,
+                })
+              : undefined;
           }
           disconnectKeydown = listen(value.overlay.surface, "keydown", handleKeydown);
         }}
         onOpenChange={(open) => {
           if (open) {
-            // Native picker bridges mount their own roots in the preceding microtask.
             queueMicrotask(focusInitialControl);
           } else {
             props.onClose(false);
           }
         }}
       >
-        <div class="sidebar-session-filter-panel__grabber" aria-hidden="true" />
+        <div
+          ref={(element) => (grabber = element)}
+          class="sidebar-session-filter-panel__grabber"
+          aria-hidden="true"
+        />
         {props.content}
       </Popover>
     </openclaw-sidebar-session-filter-popover>

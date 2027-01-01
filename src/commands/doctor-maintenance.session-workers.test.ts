@@ -1,7 +1,7 @@
 import path from "node:path";
 import { expect, it } from "vitest";
+import { readSessionArchiveText } from "../../test/helpers/session-archive.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { readSessionArchiveContentSync } from "../config/sessions/archive-compression.js";
 import * as sessions from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { markCanonicalSessionValidationPending } from "../config/sessions/session-canonical-key.js";
@@ -16,6 +16,7 @@ import {
   maintenanceConfig,
 } from "../config/sessions/session-cold-storage.test-support.js";
 import { waitForSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
+import { messageEvent } from "../config/sessions/transcript-message.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
@@ -109,12 +110,7 @@ it.each([false, true])(
         destination = scope("ops");
       const events = [
         { type: "session", id: sessionId, version: 3 },
-        {
-          type: "message",
-          id: "history",
-          parentId: null,
-          message: { role: "user", content: "Preserve this history." },
-        },
+        messageEvent("history", null, { role: "user", content: "Preserve this history." }),
       ];
       await withMaintenance(async () => {
         if (sharedStore) {
@@ -147,7 +143,7 @@ it.each([false, true])(
         expect(deleted.deleted).toBe(true);
         expect(sessions.loadExactSessionEntryReadOnly(destination)).toBeUndefined();
         expect(deleted.archivedTranscripts).toHaveLength(1);
-        expect(readSessionArchiveContentSync(deleted.archivedTranscripts[0]!.archivedPath)).toBe(
+        expect(readSessionArchiveText(deleted.archivedTranscripts[0]!.archivedPath)).toBe(
           `${events.map((event) => JSON.stringify(event)).join("\n")}\n`,
         );
       });

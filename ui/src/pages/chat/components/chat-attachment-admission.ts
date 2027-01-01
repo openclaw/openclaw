@@ -1,7 +1,3 @@
-// Per-file ceilings come from policy.attachments; one send's total must also fit a
-// single frame (maxBatchBytes from policy.maxPayload). Checking at intake names the file
-// instead of failing after the whole batch is base64-encoded. Resizable sources reserve
-// their per-file ceiling until preparation completes.
 import { resolveChatAttachmentFrameBudgetBytes } from "../../../../../src/shared/chat-attachment-frame-budget.ts";
 import type { GatewayHelloOk } from "../../../api/gateway.ts";
 import { t } from "../../../i18n/index.ts";
@@ -9,6 +5,7 @@ import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-compo
 import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
 import { showToast } from "../../../lib/toast.ts";
 import { getChatAttachmentDataUrl } from "../attachment-payload-store.ts";
+import { isPastedTextAttachment } from "../pasted-text-card.ts";
 import { canResizeChatAttachment } from "./chat-attachment-image.ts";
 
 registerChatComposerEnglish();
@@ -81,7 +78,7 @@ export function admitAttachmentFiles(
   if (options.notify !== false && (oversized.length > 0 || empty.length > 0)) {
     showToast({
       message: t(
-        oversized.length ? "chat.attachments.tooLargeToast" : "chat.attachments.readFailed",
+        oversized.length ? "chat.attachments.tooLargeToast" : "chat.attachments.emptyFile",
       ),
       placement: "top-center",
       severity: "error",
@@ -108,12 +105,16 @@ function attachmentBytes(attachment: ChatAttachment): number {
   const dataUrl = getChatAttachmentDataUrl(attachment);
   const payload = dataUrl?.match(/^data:[^,]*;base64,([\s\S]*)$/i)?.[1]?.replace(/\s/g, "");
   return payload
-    ? Math.max(0, Math.floor((payload.length * 3) / 4) - (payload.match(/=+$/)?.[0].length ?? 0))
+    ? Math.max(0, Math.floor((payload.length * 3) / 4) - (payload.match(/[=]+$/)?.[0].length ?? 0))
     : 0;
 }
 
 export function chatAttachmentBatchBytes(attachments: readonly ChatAttachment[]): number {
-  return attachments.reduce((total, attachment) => total + attachmentBytes(attachment), 0);
+  return attachments.reduce(
+    (total, attachment) =>
+      isPastedTextAttachment(attachment) ? total : total + attachmentBytes(attachment),
+    0,
+  );
 }
 
 export function attachmentBatchRejection(

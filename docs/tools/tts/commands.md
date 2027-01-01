@@ -9,10 +9,9 @@ read_when:
 
 ## Model-driven directives
 
-By default, the assistant **can** emit `[[tts:...]]` directives to override
-voice, model, or speed for a single reply, plus an optional
-`[[tts:text]]...[[/tts:text]]` block for expressive cues that should appear in
-audio only:
+The assistant can add `[[tts:...]]` directives to change the voice, model, or speed
+for one reply. Text in a `[[tts:text]]...[[/tts:text]]` block is spoken but not
+shown:
 
 ```text
 Here you go.
@@ -21,18 +20,12 @@ Here you go.
 [[tts:text]](laughs) Read the song once more.[[/tts:text]]
 ```
 
-When `tts.auto` is `"tagged"`, **directives are required** to trigger
-audio. Streaming block delivery strips directives from visible text before the
-channel sees them, even when split across adjacent blocks.
+With `tts.auto: "tagged"`, only replies with directives produce audio. Directives are
+removed from the visible text. Examples inside Markdown code stay visible and are not
+spoken.
 
-A reply can consist entirely of a nonempty `[[tts:text]]...[[/tts:text]]`
-block. No visible text prefix is required, including when the model also
-returns reasoning.
-
-`provider=...` is ignored unless `modelOverrides.allowProvider: true`. When a
-reply declares `provider=...`, the other keys in that directive are parsed
-only by that provider; unsupported keys are stripped and reported as TTS
-directive warnings.
+`provider=...` is ignored unless `modelOverrides.allowProvider: true`. Keys that the
+selected provider does not support are ignored and reported as TTS warnings.
 
 **Available directive keys:**
 
@@ -47,13 +40,13 @@ directive warnings.
 - `languageCode` (ISO 639-1)
 - `seed`
 
-**Disable model overrides entirely:**
+To turn directives off:
 
 ```json5
 { tts: { modelOverrides: { enabled: false } } }
 ```
 
-**Allow provider switching while keeping other knobs configurable:**
+To also allow provider switching:
 
 ```json5
 { tts: { modelOverrides: { enabled: true, allowProvider: true, allowSeed: false } } }
@@ -85,29 +78,23 @@ Behavior notes:
 - `/tts on` writes the local TTS preference to `always`; `/tts off` writes it to `off`.
 - `/tts chat on|off|default` writes a session-scoped auto-TTS override for the current chat.
 - `/tts persona <id>` writes the local persona preference; `/tts persona off` clears it.
-- `/tts latest` reads the latest assistant reply from the current session transcript and sends it as audio once. It stores only a hash of that reply on the session entry to suppress duplicate voice sends.
+- `/tts latest` reads the latest assistant reply from the current session transcript and sends it as audio once.
 - `/tts audio` generates a one-off audio reply (does **not** toggle TTS on).
 - `/tts limit <chars>` accepts **100–4096** (4096 is the Telegram caption/message max); values outside that range are rejected.
 - `limit` and `summary` are stored in **local prefs**, not the main config.
-- `/tts status` includes fallback diagnostics for the latest attempt — `Fallback: <primary> -> <used>`, `Attempts: ...`, and per-attempt detail (`provider:outcome(reasonCode) latency`).
-- `/status` shows the active TTS mode plus configured provider, model, voice, and sanitized custom endpoint metadata when TTS is enabled.
+- `/tts status` includes fallback diagnostics for the latest attempt, with the outcome and reason for each attempt.
+- `/status` shows the active TTS mode plus configured provider, model, voice, and custom endpoint when TTS is enabled.
 
 ## Per-user preferences
 
-Slash commands write local overrides to the TTS preferences path. The default is
-`~/.openclaw/settings/tts.json`; override it with `OPENCLAW_TTS_PREFS`. Doctor
-moves the retired global `tts.prefsPath` value into shared machine state.
-Preference updates finish durable persistence before reporting success, while the
-Gateway remains responsive during disk flushes. Concurrent updates retain their
-order and preserve unrelated preferences.
-Legacy synchronous SDK setters use the same queue and wait for earlier updates.
-Advanced multi-agent setups may still set `agents.entries.<id>.tts.prefsPath`
-when agents intentionally use separate preference stores.
+Slash commands save their settings in `~/.openclaw/settings/tts.json`. To move the file,
+set `OPENCLAW_TTS_PREFS`. To give agents separate files, set
+`agents.entries.<id>.tts.prefsPath`. `openclaw doctor --fix` migrates the retired global
+`tts.prefsPath`.
 
-Missing preference files use configured defaults. If a file cannot be read or
-contains malformed JSON, read-only operations warn and use those defaults.
-Preference-changing commands refuse until you repair the file or its permissions,
-so they do not overwrite unread settings.
+If the file is unreadable or contains malformed JSON, OpenClaw warns and uses the
+configured defaults. Commands that change settings refuse until you repair the file or
+its permissions.
 
 | Stored field | Effect                                                                           |
 | ------------ | -------------------------------------------------------------------------------- |
@@ -117,5 +104,4 @@ so they do not overwrite unread settings.
 | `maxLength`  | Summary/truncation threshold (default `1500` chars, `/tts limit` range 100–4096) |
 | `summarize`  | Summary toggle (default `true`)                                                  |
 
-These override the effective config from `tts` plus the active
-`agents.entries.*.tts` block for that host.
+These override `tts` and `agents.entries.*.tts` on that host.

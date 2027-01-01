@@ -12,9 +12,6 @@ export function captureNativeCancellationChildren(
   params: NativeDescendantCancellation,
   matchesOwner: (owner: ParentOwner) => boolean,
 ) {
-  // A reused Codex parent keeps its original persistence locator. Prefer the
-  // live execution owner for later generations, and retain that proof through
-  // interruption because terminal handling releases the owner before settle.
   const selectedOwnerChildren = new Set<ChildState>();
   const matchesGeneration = (child: ChildState) => {
     const owner = child.modelExecution?.owner ?? child.directOwner;
@@ -38,7 +35,6 @@ export function captureNativeCancellationChildren(
   };
 }
 
-/** Capture exact requester selection before reserving or cancelling any descendants. */
 export function captureNativeCancellationSelection(
   parent: ParentState | undefined,
   parentStates: Iterable<ParentState>,
@@ -59,8 +55,6 @@ export function captureNativeCancellationSelection(
   const selectedOwners = new Map<ParentState, ParentOwner>();
   const stableOwners = new Set<ParentOwner>();
   for (const state of states) {
-    // Parent state can outlive the run that created its history locator. A
-    // currently admitted owner is the authoritative generation in that case.
     const owner = [...state.owners.values()].find(matchesOwner);
     if (owner) {
       selectedOwners.set(state, owner);
@@ -104,7 +98,6 @@ export function captureNativeCancellationSelection(
     return state.preparing === true && hasSelectedOwner(state);
   };
   if (!matches(parent)) {
-    // Describe the failed boundary without logging requester identities or authority.
     embeddedAgentLog.warn("Codex descendant cancellation requester generation mismatch", {
       agentMatches: parent.agentId === params.agentId,
       sessionKeyMatches: parent.requesterSessionKey === params.sessionKey,

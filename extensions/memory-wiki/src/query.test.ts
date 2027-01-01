@@ -5,11 +5,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../api.js";
 import { compileMemoryWikiVault } from "./compile.js";
 import type { MemoryWikiPluginConfig } from "./config.js";
-import { renderWikiMarkdown, type WikiClaim } from "./markdown.js";
+import { scanWikiPageSummary, type WikiClaim } from "./markdown.js";
+import { toWikiSearchResult } from "./query-scoring.js";
 import { getMemoryWikiPage, searchMemoryWiki } from "./query.js";
 import { registerSessionlessAgentScopeQueryTests } from "./query.session-scope.test-support.js";
 import { createMemoryWikiTestHarness } from "./test-helpers.js";
-import { createWikiGetTool } from "./tool.js";
+import { createWikiGetTool, createWikiSearchTool } from "./tool.js";
 
 const {
   getActiveMemorySearchManagerMock,
@@ -40,9 +41,14 @@ vi.mock("openclaw/plugin-sdk/agent-scope-runtime", () => ({
   resolveSessionAgentIdStrict: resolveSessionAgentIdMock,
 }));
 
-vi.mock("openclaw/plugin-sdk/memory-host-core", () => ({
-  resolveDefaultAgentId: resolveDefaultAgentIdMock,
-}));
+vi.mock("openclaw/plugin-sdk/memory-core-host-runtime-core", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("openclaw/plugin-sdk/memory-core-host-runtime-core")>();
+  return {
+    ...actual,
+    resolveAgentOperationAgentId: resolveDefaultAgentIdMock,
+  };
+});
 
 vi.mock("openclaw/plugin-sdk/memory-core-host-engine-sessions", async (importOriginal) => {
   const actual =
@@ -63,22 +69,6 @@ function claim(id: string, text: string, overrides: Partial<WikiClaim> = {}) {
 
 function relationship(kind: string, note: string) {
   return { targetId: "entity.alice", targetTitle: "Alice", kind, note };
-}
-
-function writeVaultPage(
-  rootDir: string,
-  relativePath: string,
-  title: string,
-  body: string,
-  fields: Record<string, unknown> = {},
-) {
-  const pageType = relativePath.startsWith("entities/") ? "entity" : "source";
-  const id = pageType + "." + path.basename(relativePath, ".md");
-  return fs.writeFile(
-    path.join(rootDir, relativePath),
-    renderWikiMarkdown({ frontmatter: { pageType, id, title, ...fields }, body }),
-    "utf8",
-  );
 }
 
 const { createVault } = createMemoryWikiTestHarness();
@@ -112,7 +102,6 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ manager: null, error: "unavailable" });
   getActiveMemoryProviderMock.mockReset();
-  // Memory Core owns the slot unless a test selects a native provider.
   isActiveMemoryProviderNativeMock.mockReset().mockResolvedValue(false);
   loadMemorySearchSessionStoreMock
     .mockReset()
@@ -130,14 +119,24 @@ async function createQueryVault(options?: {
     initialize: options?.initialize ?? true,
     config: options?.config,
   });
+  function writePage(
+    relativePath: string,
+    title: string,
+    body: string,
+    fields: Record<string, unknown> = {},
+  ) {
+    const pageType = relativePath.startsWith("entities/") ? "entity" : "source";
+    const id = pageType + "." + path.basename(relativePath, ".md");
+    return vault.page(relativePath, { pageType, id, title, ...fields }, body);
+  }
   return {
     ...vault,
     search: (query: string, opts?: SearchOptions) => searchWiki(vault.config, query, opts),
     searchPaths: async (query: string, opts?: SearchOptions) =>
       (await searchWiki(vault.config, query, opts)).map((result) => result.path),
-    writePage: writeVaultPage.bind(null, vault.rootDir),
+    writePage,
     writeNote: (relativePath: string, title: string, text: string, fields = {}) =>
-      writeVaultPage(vault.rootDir, relativePath, title, `# ${title}\n\n${text}\n`, fields),
+      writePage(relativePath, title, `# ${title}\n\n${text}\n`, fields),
   };
 }
 
@@ -299,21 +298,21 @@ describe("searchMemoryWiki", () => {
     ]);
   });
 
-  it("matches non-ASCII query terms without an exact phrase", async () => {
+  it("matches non-ASCII and sentence-final query terms without an exact phrase", async () => {
     const { searchPaths, writeNote } = await createQueryVault();
     const pages = [
-      ["ru", "Альфа — это новый внутренний проект."],
-      ["ja", "会議は来週東京で開きます。"],
-      ["de", "Die Straße gehört Herrn Müller."],
-      ["controller", "The controller strategy is documented here."],
+      ["ru", "Альфа — это новый внутренний проект.", "проект альфа"],
+      ["ja", "会議は来週東京で開きます。", "東京 会議"],
+      ["de", "Die Straße gehört Herrn Müller.", "Müller Straße"],
+      ["controller", "The controller strategy is in config.yaml.", "config.yaml strategy."],
     ] as const;
     for (const [slug, body] of pages) {
       await writeNote(`entities/${slug}.md`, `Notes ${slug}`, body);
     }
 
-    expect(await searchPaths("проект альфа")).toEqual(["entities/ru.md"]);
-    expect(await searchPaths("東京 会議")).toEqual(["entities/ja.md"]);
-    expect(await searchPaths("Müller Straße")).toEqual(["entities/de.md"]);
+    for (const [slug, , query] of pages) {
+      expect(await searchPaths(query)).toEqual([`entities/${slug}.md`]);
+    }
   });
 
   it("routes people through cards and compiled relationships and exposes claim evidence", async () => {
@@ -391,12 +390,145 @@ describe("searchMemoryWiki", () => {
     expect(relationshipResults[0]?.path).toBe("entities/brad.md");
   });
 
+  it("keeps a nearby repeated term when the first hits are too far apart", async () => {
+    const { search, writeNote } = await createQueryVault();
+    await writeNote(
+      "entities/status.md",
+      "Report",
+      `Silverpine ${"x".repeat(780)} ready for Silverpine`,
+    );
+    expect((await search("Silverpine ready"))[0]?.snippet).toContain("ready for Silverpine");
+  });
+
+  it.each(["cafe\u0301", "café"])("keeps the first complete pair before %s", async (accent) => {
+    const { search, writeNote } = await createQueryVault();
+    const prefix = `alpha ${"x".repeat(690)}beta`;
+    await writeNote(
+      "entities/status.md",
+      "Report",
+      `${prefix}\u0332 ${"x".repeat(800)} beta gamma ${accent}`,
+    );
+    expect((await search("alpha beta gamma"))[0]?.snippet).toBe(prefix);
+  });
+
+  it.each(["\u0315\u0332", "\u0332\u0315"])(
+    "keeps the first pair before marks %s",
+    async (marks) => {
+      const { search, writeNote } = await createQueryVault();
+      const prefix = `alpha ${"x".repeat(690)}beta`;
+      await writeNote(
+        "entities/status.md",
+        "Report",
+        `${prefix}${marks} ${"x".repeat(800)} beta gamma cafe\u0301`,
+      );
+      expect((await search("alpha beta gamma"))[0]?.snippet).toBe(prefix);
+    },
+  );
+
+  it.each(["needle", "needle ready", "needle café ready"])(
+    "skips the decomposed gap when previewing %s",
+    (query) => {
+      const raw = "needle " + "cafe\u0301 ".repeat(2_000) + "separate ready";
+      const relativePath = "entities/status.md";
+      const scan = scanWikiPageSummary({
+        raw,
+        relativePath,
+        absolutePath: path.resolve(relativePath),
+      });
+      if (scan.status !== "valid") {
+        throw new Error("Expected a valid wiki page");
+      }
+      const page = { ...scan.page, raw, parsed: scan.parsed };
+      const normalize = vi.spyOn(String.prototype, "normalize");
+      try {
+        expect(toWikiSearchResult(page, query, "auto").snippet).toBe(raw.slice(0, 700));
+        expect(normalize.mock.calls.filter(([form]) => form === "NFD").length).toBeLessThan(700);
+      } finally {
+        normalize.mockRestore();
+      }
+    },
+  );
+
+  it("keeps a later compact phrase after overlapping hits exceed the preview", async () => {
+    const { search, writeNote } = await createQueryVault();
+    const phrase = Array(140).fill("café").join(" ");
+    await writeNote("entities/status.md", "Report", "cafe\u0301 ".repeat(300) + "gap " + phrase);
+    expect((await search(phrase))[0]?.snippet).toContain(phrase);
+  });
+
+  it("counts decomposed characters against the original preview length", async () => {
+    const { search, writeNote } = await createQueryVault();
+    const line = `alpha cafe\u0301 ${"x".repeat(684)} beta ${"x".repeat(710)} alpha and beta`;
+    await writeNote("entities/status.md", "Report", line);
+    expect((await search("alpha beta"))[0]?.snippet).toContain("alpha and beta");
+  });
+
+  it("shows both terms when a repeat falls outside a centered preview", async () => {
+    const { search, writeNote } = await createQueryVault();
+    const pair = `alpha ${"x".repeat(400)} beta`;
+    await writeNote(
+      "entities/status.md",
+      "Report",
+      `alpha ${"x".repeat(850)} ${pair} ${"x".repeat(800)}`,
+    );
+    expect((await search("alpha beta"))[0]?.snippet).toContain(pair);
+  });
+
+  it("keeps the routing subject visible when stop words occur later", async () => {
+    const { search, writeNote } = await createQueryVault();
+    await writeNote(
+      "entities/bob.md",
+      "Bob",
+      `Bob maintains postgres. ${"x".repeat(900)} Ask for help with onboarding.`,
+      {
+        entityType: "person",
+        bestUsedFor: ["postgres"],
+      },
+    );
+    const results = await search("who can help with postgres?", { mode: "route-question" });
+    expect(results[0]?.snippet).toContain("postgres");
+  });
+
   it.each([
     {
       name: "oversized structured claims",
       source: "claim",
       text: `needle ${"x".repeat(20_000)}`,
       expected: `needle ${"x".repeat(693)}`,
+    },
+    {
+      name: "separated terms beyond the original prefix",
+      query: "needle ready",
+      source: "body",
+      text: `${"x".repeat(780)} Needle is ready.`,
+      expected: `${"x".repeat(683)} Needle is ready.`,
+    },
+    {
+      name: "the original subject when no window can show both terms",
+      query: "needle ready",
+      source: "claim",
+      text: `needle ${"x".repeat(810)} ready`,
+      expected: `needle ${"x".repeat(693)}`,
+    },
+    {
+      name: "reordered combining marks at the cutoff",
+      query: "x\u0300",
+      source: "body",
+      text: `${"z".repeat(698)}x\u0315\u0300`,
+      expected: `${"z".repeat(697)}x\u0315\u0300`,
+    },
+    {
+      name: "a canonically equivalent late claim match",
+      query: "café",
+      source: "claim",
+      text: `${"x".repeat(750)} cafe\u0301`,
+      expected: `${"x".repeat(694)} cafe\u0301`,
+    },
+    {
+      name: "late claim matches with a surrogate pair at the new start",
+      source: "claim",
+      text: `🤖${"x".repeat(692)} needle`,
+      expected: `${"x".repeat(692)} needle`,
     },
     {
       name: "UTF-16 surrogate pairs at the snippet boundary",
@@ -406,7 +538,7 @@ describe("searchMemoryWiki", () => {
     },
   ])(
     "bounds $name before search results reach model context",
-    async ({ source, text, expected }) => {
+    async ({ source, text, expected, query = "needle" }) => {
       const { search, writePage } = await createQueryVault();
       await writePage(
         "entities/bounded-snippet.md",
@@ -415,7 +547,7 @@ describe("searchMemoryWiki", () => {
         source === "claim" ? { claims: [claim("claim.bounded-snippet", text)] } : {},
       );
 
-      expect(await search("needle")).toMatchObject([{ snippet: expected }]);
+      expect(await search(query)).toMatchObject([{ snippet: expected }]);
     },
   );
 
@@ -575,9 +707,9 @@ describe("getMemoryWikiPage", () => {
     },
   );
 
-  it("returns provenance for imported wiki source pages", async () => {
+  it("returns provenance and exact EOF for imported wiki source pages", async () => {
     const { config, writeNote } = await createQueryVault();
-    await writeNote("sources/imported-source-alpha.md", "Unsafe Alpha", "secret alpha", {
+    await writeNote("sources/alpha.md", "Unsafe Alpha", "secret alpha", {
       id: "source.unsafe.alpha",
       sourceType: "memory-unsafe-local",
       provenanceMode: "unsafe-local",
@@ -587,16 +719,16 @@ describe("getMemoryWikiPage", () => {
       updatedAt: "2026-04-05T13:00:00.000Z",
     });
 
-    const result = await readWiki(config, "sources/imported-source-alpha.md");
-
-    expect(result).toMatchObject({
+    expect(await readWiki(config, "sources/alpha.md", { lineCount: 4 })).toMatchObject({
       corpus: "wiki",
-      path: "sources/imported-source-alpha.md",
+      path: "sources/alpha.md",
       sourceType: "memory-unsafe-local",
       provenanceMode: "unsafe-local",
       sourcePath: "/tmp/private/alpha.md",
       provenanceLabel: "unsafe-local: alpha.md",
       updatedAt: "2026-04-05T13:00:00.000Z",
+      totalLines: 4,
+      truncated: false,
     });
   });
 
@@ -674,10 +806,10 @@ describe("getMemoryWikiPage", () => {
 });
 
 describe("wiki corpus bridge page agent scoping", () => {
-  async function createBridgeVisibilityVault() {
+  async function createBridgeVisibilityVault(bridge?: MemoryWikiPluginConfig["bridge"]) {
     const vault = await createQueryVault({
       initialize: true,
-      config: { vault: { scope: "global" } },
+      config: { vault: { scope: "global" }, bridge },
     });
     for (const [owner, title, agentIds] of [
       ["main", "Main", ["Main"]],
@@ -700,6 +832,38 @@ describe("wiki corpus bridge page agent scoping", () => {
     await vault.writeNote("sources/shared-note.md", "Shared Note", "wikiscope marker shared");
     return vault;
   }
+
+  it.each([undefined, "sandboxed-only", "owner"] as const)(
+    "applies bridge ownership %s through wiki tools without widening sandbox reads",
+    async (ownership) => {
+      const { config } = await createBridgeVisibilityVault({ ownership });
+      const appConfig = createAgentSessionVisibilityAppConfig();
+      for (const sandboxed of [false, true]) {
+        const caller = { agentId: "main", sandboxed };
+        const scoped = sandboxed || ownership === "owner";
+        const search = await createWikiSearchTool(config, appConfig, caller).execute("search", {
+          query: "wikiscope marker",
+        });
+        expect(search.details).toMatchObject({
+          results: expect.arrayContaining([
+            expect.objectContaining({ path: "sources/main-daily-note.md" }),
+            expect.objectContaining({ path: "sources/shared-note.md" }),
+          ]),
+        });
+        expect(search.details).toHaveProperty("results.length", scoped ? 2 : 4);
+        for (const lookup of ["secondary-daily-note", "unowned-daily-note"]) {
+          const get = await createWikiGetTool(config, appConfig, caller).execute("get", { lookup });
+          expect(get.details).toMatchObject({ found: !scoped });
+        }
+      }
+      if (ownership === "owner") {
+        expect(await readWiki(config, "secondary-daily-note")).toBeNull();
+        expect(await readWiki(config, "main-daily-note", { appConfig })).toMatchObject({
+          content: expect.stringContaining("wikiscope marker main"),
+        });
+      }
+    },
+  );
 
   it("resolves sandboxed ownership from the session key and fails closed without it", async () => {
     const { config } = await createBridgeVisibilityVault();

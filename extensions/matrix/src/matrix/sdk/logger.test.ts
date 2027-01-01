@@ -1,4 +1,3 @@
-// Matrix tests cover logger plugin behavior.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LogService, setMatrixConsoleLogging } from "./logger.js";
 
@@ -26,7 +25,6 @@ describe("Matrix logging", () => {
 
     const message = spy.mock.calls[0]?.[0];
     expect(message).toContain("[MatrixHttpClient] Authorization: Bearer ");
-    expect(message).not.toContain("123456:abcdefghijklmnopqrstuvwxyzABCDEFG");
     expect(message).not.toContain("abcdefghijklmnopqrstuvwxyzABCDEFG");
   });
 

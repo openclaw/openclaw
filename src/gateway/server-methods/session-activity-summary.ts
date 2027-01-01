@@ -82,7 +82,6 @@ export const sessionActivitySummaryHandlers: GatewayRequestHandlers = {
           return result.value;
         });
         const targets = [];
-        // Authorize the complete batch before enqueueing any model work.
         for (const [index, { requested, agentId }] of requestedTargets.entries()) {
           if (isIncognitoSessionKey(requested.key)) {
             const error = authorizeIncognitoSessionTarget({

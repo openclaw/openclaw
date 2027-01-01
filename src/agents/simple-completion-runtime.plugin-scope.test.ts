@@ -134,12 +134,13 @@ module.exports = {
         const response = await fetch(origin + "/models?reload=1", { signal });
         if (!response.ok) throw new Error("fixture reload failed: HTTP " + response.status);
       },
-      wrapSimpleCompletionStreamFn({ streamFn }) {
+      wrapSimpleCompletionStreamFn({ streamFn, agentDir }) {
         let invocation = 0;
         return (model, context, options) => streamFn(model, context, {
           ...options, headers: {
             ...options?.headers,
             "x-completion-wrapper": owner,
+            "x-completion-agent-dir": agentDir ?? "none",
             "x-completion-sequence": String(++invocation),
             "x-completion-reasoning": options?.reasoning ?? "omitted",
           },
@@ -266,7 +267,6 @@ module.exports = {
             modelRef: `${selected.providerId}/selected-model`,
             modelResolver: (async (...args) => {
               const result = await resolveModelAsync(...args);
-              // Leave model discovery real; poison only the subsequent credential-planning phase.
               const spy = vi
                 .spyOn(authProfileStoreRuntime, "ensureAuthProfileStoreAsync")
                 .mockImplementation(readAgentStore);
@@ -313,7 +313,6 @@ module.exports = {
               dnsRevoked = true;
               return resolved;
             });
-            // Source and loaded plugin SDK transports share the native DNS boundary.
             syncBuiltinESMExports();
             restoreDns = () => {
               spy.mockRestore();
@@ -521,6 +520,7 @@ it.each([
         requestCount,
         request.headers["x-completion-stream"] ?? "none",
         request.headers["x-completion-wrapper"] ?? "none",
+        request.headers["x-completion-agent-dir"] ?? "none",
         request.headers["x-completion-sequence"] ?? "none",
         request.headers["x-completion-reasoning"] ?? "none",
         request.headers.authorization,
@@ -610,7 +610,6 @@ it.each([
             await repeatedPreparation[Symbol.asyncDispose]();
           }
         }
-        // Callers use the logical API before dispatch, including CLI system-prompt selection.
         expect(prepared.model.api).toBe("openai-completions");
         expect(isColdPluginRuntimeLoaded(ambient)).toBe(true);
         const owner = mode === "empty" ? "none" : "A";
@@ -625,12 +624,13 @@ it.each([
             options: { reasoning },
           });
           const wrapperState = mode === "empty" ? "none|none" : `${turn}|${reasoning ?? "omitted"}`;
+          const wrapperAgentDir = mode === "empty" ? "none" : input.agentDir;
           expect(result).toMatchObject({
             stopReason: "stop",
             content: [
               {
                 type: "text",
-                text: `${turn}|${owner}|${owner}|${wrapperState}|Bearer ${auth}`,
+                text: `${turn}|${owner}|${owner}|${wrapperAgentDir}|${wrapperState}|Bearer ${auth}`,
               },
             ],
           });

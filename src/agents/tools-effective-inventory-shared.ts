@@ -2,6 +2,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { supportsModelTools } from "./model-tool-support.js";
 import { normalizeAgentRuntimeTools } from "./runtime-plan/tools.js";
 import { summarizeToolDescriptionText } from "./tool-description-summary.js";
 import { resolveToolDisplay } from "./tool-display.js";
@@ -15,6 +16,13 @@ import type {
   ResolveEffectiveToolInventoryParams,
 } from "./tools-effective-inventory.types.js";
 import type { AnyAgentTool } from "./tools/common.js";
+
+export const CODEX_GITHUB_PREVIEW_UNAVAILABLE_NOTICE = {
+  id: "codex-github-preview-unavailable",
+  severity: "info",
+  message:
+    "Update the Codex plugin to preview GitHub tools. This does not change execution access.",
+} satisfies EffectiveToolInventoryNotice;
 
 function resolveEffectiveToolLabel(tool: AnyAgentTool): string {
   const rawLabel = normalizeOptionalString(tool.label) ?? "";
@@ -59,6 +67,10 @@ export function buildEffectiveToolInventory(
     rawDescriptionFallback?: "summary";
   },
 ): { entries: EffectiveToolInventoryEntry[]; notices: EffectiveToolInventoryNotice[] } {
+  // Warm MCP tools are projected separately from the base inventory.
+  if (params.runtimeModel && !supportsModelTools(params.runtimeModel)) {
+    return { entries: [], notices: [] };
+  }
   const diagnostics: RuntimeToolSchemaDiagnostic[] = [];
   const normalizedTools = normalizeAgentRuntimeTools({
     tools: params.tools,

@@ -50,8 +50,6 @@ async function fixture(
   await fs.chmod(path.join(bin, "ps"), 0o755);
   const clockPath = path.join(root, "probe-clock.cjs");
   if (probeClock) {
-    // Model slow probes on the budget clock; real ps still supplies PIDs and states.
-    // Exhaustion cases retain their real killable timeout, and lease expiry uses wall time.
     await fs.writeFile(
       clockPath,
       `
@@ -193,13 +191,10 @@ function retireWatchdog(pid?: number) {
   watchdogPids.delete(pid);
   try {
     process.kill(pid, "SIGTERM");
-  } catch {
-    /* Already retired. */
-  }
+  } catch {}
 }
 
 async function expireLease(file: string, lease: { expiresAtMs: number }) {
-  // Publish atomically so the watchdog never observes partial JSON.
   const expired = file + ".expired";
   await fs.writeFile(expired, JSON.stringify({ ...lease, expiresAtMs: Date.now() - 1 }));
   await fs.rename(expired, file);
@@ -222,7 +217,6 @@ function leasePath(input: Fixture, nonce: string) {
   return path.join(input.leaseDirectory, `${key}.${nonce}.json`);
 }
 
-// Absolute /bin/ps so the fixture's stubbed PATH entry cannot answer for the real host.
 async function processState(pid: number) {
   const result = await runCommandWithTimeout(["/bin/ps", "-o", "stat=", "-p", String(pid)], {
     timeoutMs: 5_000,
@@ -241,8 +235,6 @@ async function waitForProcessState(pid: number, pattern: RegExp) {
   return state;
 }
 
-// A ps that ignores SIGTERM: execFileSync's timeout signals and then waits for the child, so
-// only a killable probe stays bounded against this shape.
 const STALLED_PS =
   '#!/bin/sh\ntrap \'\' TERM\ncase "$*" in\n  *"lstart= -p"*) while true; do sleep 1; done ;;\n  *) exit 1 ;;\nesac\n';
 
@@ -356,7 +348,6 @@ describe("remote workspace quiescence scripts", () => {
     await expect(acquire(input.workspace)).rejects.toThrow(
       "workspace quiescence process check budget exhausted after 30000 ms",
     );
-    // A renewed budget must not authorize another probe after 30s of simulated delay.
     await expect(fs.readFile(path.join(input.home, "..", "budget-probes"), "utf8")).resolves.toBe(
       "timeout\n",
     );
@@ -401,12 +392,10 @@ require("node:child_process").execFileSync("/bin/ps", process.argv.slice(2), { s
     const child = spawnIdleWorker();
     await fs.writeFile(input.extraProcessPath, `${child.pid}\n`);
 
-    // Omit the host argument to retain coverage of the standalone dedicated default.
     const heartbeat = await standaloneRenew(input, nonce, true);
     expect(heartbeat.code).toBe(0);
 
     try {
-      // Omit all optional renewal arguments to exercise the standalone defaults.
       const result = await standaloneRenew(input, nonce);
 
       expect(result.code).toBe(0);
@@ -484,8 +473,6 @@ esac
       await writePs(input, STALLED_PS);
       const result = await runQuiescence(input, undefined, "shared-host", { timeoutMs: 15_000 });
 
-      // Starting the replacement watchdog still needs ps and fails closed, but the stale
-      // empty lease must already be gone so it cannot block another reconciliation attempt.
       expectProbeFailure(result);
       await expect(fs.access(leaseFile)).rejects.toThrow();
     });
@@ -529,8 +516,6 @@ esac
     expect(lease.processes.some((entry) => entry.pid === pid)).toBe(true);
     const watchdogPid = lease.watchdog.pid;
 
-    // Identity stays answerable for the watchdog but stalls for the frozen worker, so the
-    // sweep aborts exactly where the old order had already retired the last resumer.
     await writePs(
       input,
       `#!/bin/sh\ntrap '' TERM\ncase "$*" in\n  *"lstart= -p ${watchdogPid}") exec /bin/ps "$@" ;;\n  *"lstart= -p"*) while true; do sleep 1; done ;;\n  *) exit 1 ;;\nesac\n`,
@@ -538,7 +523,6 @@ esac
 
     const result = await release(input, nonce, { timeoutMs: 15_000 });
     expectProbeFailure(result);
-    // The watchdog is the only owner left that can still thaw this lease.
     expect(result.stderr).toContain(`workspace quiescence recovery pending PIDs: ${pid}`);
     expect(() => process.kill(watchdogPid, 0)).not.toThrow();
   });
@@ -558,7 +542,6 @@ esac
     for (const pid of pids) {
       expect(await processState(pid)).toMatch(/^T/u);
     }
-    // Drive the watchdog's real identity probes across a virtual shared budget.
     await fs.writeFile(path.join(input.home, "..", "prefix-probes"), "");
     await expireLease(leaseFile, lease);
     const firstPid = lease.processes[0]!.pid;
@@ -568,7 +551,6 @@ esac
     while (Date.now() < deadline && leaseExists) {
       const trace = await fs.readFile(callsPath, "utf8").catch(() => "");
       calls = trace.trim().split(/\s+/u).filter(Boolean).map(Number);
-      // Fail as soon as a later pass spends its budget on an already recovered worker.
       if (calls.filter((pid) => pid === firstPid).length > 1) {
         break;
       }
@@ -610,13 +592,11 @@ esac
       watchdogPids.add(watchdogPid);
       expect(lease.processes).toHaveLength(workers.length);
       await fs.writeFile(stallPath, "");
-      // Publish expiry atomically, like the owner: the watchdog must never see partial JSON.
       await expireLease(leaseFile, lease);
       let probeElapsed = 0;
       await vi.waitFor(async () => {
         const trace = await fs.readFile(probesPath, "utf8").catch(() => "0");
         probeElapsed = Number(trace.trim().split("\n").at(-1));
-        // Stop the pre-fix proof at its first excess pass, without waiting forever.
         expect(probeElapsed > 120_000 || /^(?:Z|$)/u.test(await processState(watchdogPid!))).toBe(
           true,
         );
@@ -678,8 +658,6 @@ esac
       expect(await waitForProcessState(child.pid!, /^T/u)).toMatch(/^T/u);
       await fs.writeFile(path.join(input.home, "watchdog-pid"), String(lease.watchdog.pid));
 
-      // ps stays stalled across the failed resume and past lease expiry, so only a
-      // watchdog that keeps re-probing identity can still thaw this worker.
       await writePs(input, STALLED_PS);
 
       const failed = await release(input, nonce, { timeoutMs: 15_000 });
@@ -689,14 +667,11 @@ esac
       await expireLease(leaseFile, lease);
       await watchdogProbeTimedOut.promise;
       expect(await processState(child.pid!)).toMatch(/^T/u);
-      // An exhausted post-expiry probe must leave the watchdog able to retry recovery.
       expect(() => process.kill(lease.watchdog.pid, 0)).not.toThrow();
 
       await writePs(input, healthyPs);
       connection!.write("retry");
 
-      // SIGCONT precedes lease removal. Wait for the watchdog's terminal state,
-      // including an unreaped zombie, before asserting its completed cleanup.
       expect(await waitForProcessState(lease.watchdog.pid, /^(?:Z|$)/u)).toMatch(/^(?:Z|$)/u);
       expect(await processState(child.pid!)).toMatch(/^[^T]/u);
       await expect(fs.stat(leaseFile)).rejects.toThrow();

@@ -1,7 +1,6 @@
 import Foundation
 import OpenClawNativeState
 
-/// Watch-owned app-crash recovery. The phone's journal, not transport callbacks, owns admission.
 public actor OpenClawWatchChatDeliveryStore {
     public struct Entry: Sendable, Equatable {
         public let command: OpenClawWatchChatDeliveryCommand
@@ -95,7 +94,6 @@ public actor OpenClawWatchChatDeliveryStore {
         return existing.command == command && existing.receipt == nil
     }
 
-    /// Keep command and receipt together so expiry is projected for its saved owner before pruning.
     public func expiredEntries(nowMs: Int64) throws -> [Entry] {
         let query = try self.database().prepare("""
         SELECT command_json, receipt_json FROM watch_chat_delivery
@@ -116,7 +114,6 @@ public actor OpenClawWatchChatDeliveryStore {
         }
     }
 
-    /// Unknown receipts cannot manufacture ownership. A terminal ACK follows the SQLite commit.
     public func record(
         _ receipt: OpenClawWatchChatDeliveryReceipt,
         nowMs: Int64) throws -> OpenClawWatchChatDeliveryReceiptAck?
@@ -130,12 +127,10 @@ public actor OpenClawWatchChatDeliveryStore {
                 throw OpenClawWatchChatDeliveryError(
                     code: "unknown_command", message: "This receipt does not belong to a saved Watch message.")
             }
-            // New submissions use fresh UUIDs; retries preserve the original command and ID.
             guard existing.command.context == receipt.context else { throw Self.conflict() }
             if case let .rejected(code, _) = receipt.state,
                code == OpenClawWatchChatDeliveryCodec.staleRouteCode
             {
-                // Only a receipt for an actually held command can clear its retired generation.
                 let delete = try database.prepare("""
                 DELETE FROM watch_chat_delivery WHERE gateway_id = ? AND route_generation = ?
                 """)
@@ -146,7 +141,6 @@ public actor OpenClawWatchChatDeliveryStore {
             }
             if case .rejected = receipt.state {
                 if let previous = existing.receipt {
-                    // Actual custody outranks a denial of another retransmission, in either arrival order.
                     if case .rejected = previous.state, previous != receipt { throw Self.conflict() }
                     return nil
                 }
@@ -171,7 +165,6 @@ public actor OpenClawWatchChatDeliveryStore {
         }
     }
 
-    /// Includes a still-held expired denial so presentation can precede its immediate cleanup.
     public func receipt(context: OpenClawWatchChatDeliveryContext, commandId: String) throws
         -> OpenClawWatchChatDeliveryReceipt?
     {
@@ -264,7 +257,6 @@ public actor OpenClawWatchChatDeliveryStore {
         guard try database.scalarText("PRAGMA journal_mode = WAL") == "wal" else {
             throw OpenClawNativeStateError("Could not enable the Watch delivery journal")
         }
-        // NORMAL covers app termination; this contract does not promise power-loss durability.
         try database.execute("PRAGMA synchronous = NORMAL; PRAGMA secure_delete = ON;")
         self.connection = database
         return database

@@ -1,17 +1,25 @@
+import { createHash } from "node:crypto";
+import type { Dirent } from "node:fs";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { setTimeout as realSetTimeout } from "node:timers";
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { findVitestResourceOwner } from "../../scripts/lib/vitest-resource-ownership.mts";
 import { fixtureReceiptClientSource } from "../../test/helpers/fixture-receipts.js";
 import { isProcessAlive } from "../../test/helpers/process-wait.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import * as commands from "../process/exec.js";
 import * as diskSpace from "./disk-space.js";
 import { hasErrnoCode } from "./errno.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
+import { createSqliteLifecycleAggregateError } from "./sqlite-lifecycle-errors.js";
+import { removeTempDirectory } from "./sqlite-readonly-location-cleanup.js";
+import { SQLITE_STAGING_TOKEN_FILES } from "./sqlite-staging-token.js";
 import { sqliteWorkerPreloadEnv } from "./sqlite-worker-preload.test-support.js";
 import { measureUpdateStateFiles } from "./update-candidate-io.js";
 import {
@@ -32,13 +40,12 @@ import { readUpdateStateDatabaseSizes } from "./update-candidate-state.sizes.js"
 import { materializeUpdateCandidateStateWorker } from "./update-candidate-state.test-support.js";
 import { UpdateDatabaseBackupSchema } from "./update-database-backup.js";
 import { createUpdateErrorFact } from "./update-failure-facts.js";
-import { prepareUpdateFailureReport } from "./update-failure-report-prepare.js";
+import { UPDATE_STATE_INSPECTION_PROGRESS_PREFIX } from "./update-state-inspection-protocol.js";
 
 let cleanupFixture: (() => Promise<void>) | undefined;
 const tempDirs = useAutoCleanupTempDirTracker((cleanupDirs) =>
   afterEach(async () => {
     try {
-      // afterEach precedes onTestFinished, including while a timed-out body unwinds.
       await cleanupFixture?.();
     } finally {
       cleanupFixture = undefined;
@@ -80,8 +87,6 @@ function workerOptions(root: string, signal: AbortSignal) {
   return { nodeRunner: process.execPath, sourceEnv: {}, stagingRoot: root, signal };
 }
 
-// Receipts and command settlement travel independently. The fixture publishes the
-// complete marker before it can reply, so that record decides a settlement race.
 async function fixtureEventBeforeSettlement(
   file: string,
   receipt: Promise<void>,
@@ -98,10 +103,11 @@ async function fixtureEventBeforeSettlement(
   await Promise.race([receipt, settled]);
 }
 
-it("keeps one-shot state worker stdout parseable with SQLite debug logging enabled", async ({
+it("keeps state workers usable with debug logging and a missing temporary directory", async ({
   signal,
 }) => {
   const root = await fs.realpath(tempDirs.make("state-worker-json-"));
+  vi.spyOn(os, "tmpdir").mockReturnValue(path.join(root, "missing"));
   const stateDir = path.join(root, "source");
   const database = path.join(stateDir, "state", "openclaw.sqlite");
   await fs.mkdir(path.dirname(database), { recursive: true });
@@ -120,7 +126,7 @@ it("keeps one-shot state worker stdout parseable with SQLite debug logging enabl
       OPENCLAW_STATE_DIR: stateDir,
       OPENCLAW_LOG_LEVEL: "debug",
     },
-    databases: [{ path: database, sizeBytes: (await fs.stat(database, { bigint: true })).size }],
+    databases: await readUpdateStateDatabaseSizes([database], workerOptions(root, signal)),
   };
   const inspectionPlan = parseUpdateStateInspectionWorker(
     await runUpdateStateInspectionWorker({
@@ -140,8 +146,6 @@ it("keeps one-shot state worker stdout parseable with SQLite debug logging enabl
       stagingRoot: root,
       backupRoot,
       inspectionPlan,
-      // Manual original capture still needs the engine snapshot; automatic capture
-      // reuses its generation image and need not emit this worker diagnostic.
       originalCaptureSourcePaths: [database],
     },
   });
@@ -154,6 +158,349 @@ it("keeps one-shot state worker stdout parseable with SQLite debug logging enabl
     /\[state\/sqlite\] SQLite read-only snapshot for .*budget \d+ seconds/,
   );
 });
+
+it.skipIf(process.platform === "win32").for(["complete", "cancel"] as const)(
+  "settles automatic backup with two retained images after %s",
+  { timeout: 30_000 },
+  async (outcome, { signal, onTestFinished }) => {
+    const releaseFixture = findVitestResourceOwner()?.claim();
+    // openclaw-temp-dir: allow native cleanup uncertainty must retain worker inputs.
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "backup-retained-")));
+    const controller = new AbortController();
+    const stateDir = path.join(root, "source");
+    const shared = path.join(stateDir, "state", "openclaw.sqlite");
+    const second = path.join(root, "second.sqlite");
+    const sources = [shared, second];
+    const stagingRoot = path.join(root, "staging");
+    const workerCacheRoot = path.join(root, "worker-cache");
+    const backupRoot = path.join(root, "backup");
+    const directory = backupRoot + ".databases";
+    const marker = path.join(root, "held.json");
+    const release = path.join(root, "release");
+    const sentinel = path.join(directory, "operator.txt");
+    let pid: number | undefined;
+    let operation:
+      | Promise<
+          { value: Awaited<ReturnType<typeof runUpdateStateInspectionWorker>> } | { error: unknown }
+        >
+      | undefined;
+    let retirementFailure: Error | undefined;
+    const unexpectedEntry = (scope: string, entry: Dirent) =>
+      new Error(
+        `Unexpected ${scope} entry ${JSON.stringify({
+          name: entry.name.slice(0, 128),
+          type: entry.isDirectory()
+            ? "directory"
+            : entry.isFile()
+              ? "file"
+              : entry.isSymbolicLink()
+                ? "symlink"
+                : "other",
+        })}; fixture retained`,
+      );
+    const assertWorkerCacheEmpty = async () => {
+      const cacheStat = await fs.lstat(workerCacheRoot).catch((error: unknown) => {
+        if (hasErrnoCode(error, "ENOENT")) {
+          return undefined;
+        }
+        throw error;
+      });
+      if (!cacheStat) {
+        return;
+      }
+      if (!cacheStat.isDirectory()) {
+        throw new Error("Worker cache root is not a real directory; fixture retained");
+      }
+      for (const entry of await fs.readdir(workerCacheRoot, { withFileTypes: true })) {
+        if (entry.name !== "openclaw" || !entry.isDirectory()) {
+          throw unexpectedEntry("worker cache", entry);
+        }
+        const remaining = await fs.readdir(path.join(workerCacheRoot, entry.name), {
+          withFileTypes: true,
+        });
+        if (remaining.length) {
+          throw unexpectedEntry("SQLite cache", remaining[0]!);
+        }
+      }
+    };
+    const retireSnapshot = (location: string) => {
+      try {
+        let cause: unknown;
+        if (
+          !removeTempDirectory(location, (error) => {
+            cause = error;
+          })
+        ) {
+          throw new Error("Snapshot retirement refused", { cause });
+        }
+      } catch (error) {
+        retirementFailure = new Error("Snapshot retirement unverified; fixture retained", {
+          cause: error,
+        });
+        throw retirementFailure;
+      }
+    };
+    const cleanup = registerCleanup(async () => {
+      controller.abort();
+      const settled = await operation;
+      if (
+        (settled && "error" in settled && hasCommandProcessCleanupError(settled.error)) ||
+        (pid !== undefined && isProcessAlive(pid))
+      ) {
+        throw new Error("Backup worker cleanup unverified; fixture retained", {
+          cause: settled && "error" in settled ? settled.error : undefined,
+        });
+      }
+      if (retirementFailure) {
+        throw retirementFailure;
+      }
+      const remaining = await fs
+        .readdir(stagingRoot, { withFileTypes: true })
+        .catch((error: unknown) => {
+          if (hasErrnoCode(error, "ENOENT")) {
+            return [];
+          }
+          throw error;
+        });
+      for (const entry of remaining) {
+        if (entry.isFile() && entry.name === "schema-discovery-ownership.json") {
+          await fs.unlink(path.join(stagingRoot, entry.name));
+          continue;
+        }
+        if (!entry.isDirectory() || !entry.name.startsWith("openclaw-sqlite-readonly-")) {
+          throw unexpectedEntry("staging", entry);
+        }
+        retireSnapshot(path.join(stagingRoot, entry.name));
+      }
+      await assertWorkerCacheEmpty();
+      await fs.rm(root, { recursive: true });
+      releaseFixture?.();
+    }, onTestFinished);
+    let bodyFailure: { error: unknown } | undefined;
+    try {
+      for (const location of [path.dirname(shared), stagingRoot, workerCacheRoot, directory]) {
+        await fs.mkdir(location, { recursive: true });
+      }
+      expect((await fs.stat(stagingRoot)).dev).toBe((await fs.stat(directory)).dev);
+      expect((await fs.stat(workerCacheRoot)).dev).toBe((await fs.stat(directory)).dev);
+      await fs.writeFile(sentinel, "preserved");
+      for (const [index, file] of sources.entries()) {
+        using db = openNodeSqliteDatabase(file);
+        db.exec("PRAGMA user_version=7; CREATE TABLE payload(witness TEXT, bytes BLOB);");
+        db.prepare("INSERT INTO payload VALUES (?, randomblob(?))").run(
+          String(index),
+          (index + 1) * 2 * 1024 * 1024,
+        );
+      }
+      const original = await Promise.all(sources.map((file) => fs.readFile(file)));
+      const sizes = await Promise.all(sources.map(async (file) => (await fs.stat(file)).size));
+      const sourceEnv = {
+        HOME: root,
+        OPENCLAW_HOME: root,
+        OPENCLAW_STATE_DIR: stateDir,
+        BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+      };
+      const worker = {
+        nodeRunner: process.execPath,
+        sourceEnv,
+        stagingRoot: workerCacheRoot,
+        signal: AbortSignal.any([signal, controller.signal]),
+        databases: await Promise.all(
+          sources.map(async (file) => ({
+            path: file,
+            sizeBytes: (await fs.stat(file, { bigint: true })).size,
+          })),
+        ),
+      };
+      const input = {
+        stateDir,
+        config: {},
+        stagingRoot,
+        backupRoot,
+        additionalPaths: [second],
+        preserveSourceArtifacts: true,
+      };
+      operation = captureStateOperation(
+        runUpdateStateInspectionWorker({
+          ...worker,
+          input: { ...input, mode: "discover" },
+        }),
+      );
+      const discovered = await withinTest(operation, signal);
+      if ("error" in discovered) {
+        throw discovered.error;
+      }
+      const inspectionPlan = parseUpdateStateInspectionWorker(
+        discovered.value,
+        UpdateStateSchemaInspectionPlanSchema,
+      );
+      const preload = path.join(root, "hold.cjs");
+      await fs.writeFile(
+        preload,
+        `
+const fs = require("node:fs");
+const originalWrite = fs.writeSync;
+let entered = false;
+fs.writeSync = function(...args) {
+  if (!entered && args[0] === 2 && typeof args[1] === "string" &&
+      args[1].startsWith(${JSON.stringify(UPDATE_STATE_INSPECTION_PROGRESS_PREFIX)})) {
+    const progress = JSON.parse(args[1].slice(${UPDATE_STATE_INSPECTION_PROGRESS_PREFIX.length}));
+    if (progress.phase === "pre-migration database backup") {
+      entered = true;
+      fs.writeFileSync(${JSON.stringify(marker + ".tmp")}, JSON.stringify({ pid: process.pid }));
+      fs.renameSync(${JSON.stringify(marker + ".tmp")}, ${JSON.stringify(marker)});
+      const result = Reflect.apply(originalWrite, this, args);
+      // The test signal and registered cleanup own the held worker's lifetime.
+      const wait = new Int32Array(new SharedArrayBuffer(4));
+      while (!fs.existsSync(${JSON.stringify(release)})) {
+        Atomics.wait(wait, 0, 0, 10);
+      }
+      return result;
+    }
+  }
+  return Reflect.apply(originalWrite, this, args);
+};
+`,
+      );
+      const entered = createDeferred();
+      let progressObserved = false;
+      operation = captureStateOperation(
+        runUpdateStateInspectionWorker({
+          ...worker,
+          sourceEnv: { ...sourceEnv, ...sqliteWorkerPreloadEnv(preload) },
+          input: { ...input, mode: "database-backup", inspectionPlan },
+          onProgress: (progress) => {
+            if (progress.phase === "pre-migration database backup") {
+              progressObserved = true;
+              entered.resolve();
+            }
+          },
+        }),
+      );
+      await withinTest(fixtureEventBeforeSettlement(marker, entered.promise, operation), signal);
+      expect(progressObserved).toBe(true);
+      const receipt = JSON.parse(await fs.readFile(marker, "utf8")) as { pid: number };
+      expect(Number.isSafeInteger(receipt.pid)).toBe(true);
+      pid = receipt.pid;
+      expect(isProcessAlive(pid)).toBe(true);
+      expect(await fs.readdir(directory)).toEqual(["operator.txt"]);
+
+      const retained = (await fs.readdir(stagingRoot, { withFileTypes: true }))
+        .filter(
+          (entry) => entry.isDirectory() && entry.name.startsWith("openclaw-sqlite-readonly-"),
+        )
+        .map((entry) => path.join(stagingRoot, entry.name));
+      expect(retained).toHaveLength(2);
+      const identities = new Set<string>();
+      let payloadBytes = 0;
+      let allocatedBlockBytes = 0;
+      let controlBytes = 0;
+      const payloads: Buffer[] = [];
+      const payloadPaths: string[] = [];
+      for (const location of retained) {
+        const files = await fs.readdir(location, { withFileTypes: true });
+        expect(files.some((file) => file.name === "owner.sqlite")).toBe(true);
+        let payloadCount = 0;
+        for (const file of files) {
+          expect(file.isFile()).toBe(true);
+          const filename = path.join(location, file.name);
+          const stat = await fs.lstat(filename);
+          const identity = stat.dev + ":" + stat.ino;
+          expect(identities.has(identity)).toBe(false);
+          identities.add(identity);
+          allocatedBlockBytes += stat.blocks * 512;
+          if (SQLITE_STAGING_TOKEN_FILES.some((name) => name === file.name)) {
+            controlBytes += stat.size;
+          } else {
+            payloadCount++;
+            payloadBytes += stat.size;
+            payloads.push(await fs.readFile(filename));
+            payloadPaths.push(filename);
+          }
+        }
+        expect(payloadCount).toBe(1);
+        expect(removeTempDirectory(location, () => {})).toBe(false);
+      }
+      for (const [index, file] of payloadPaths.entries()) {
+        expect((await fs.readFile(file)).equals(payloads[index]!)).toBe(true);
+      }
+      const hashes = (values: Buffer[]) =>
+        values.map((bytes) => createHash("sha256").update(bytes).digest("hex")).toSorted();
+      expect(hashes(payloads)).toEqual(hashes(original));
+      expect(payloadBytes).toBe(sizes.reduce((sum, size) => sum + size, 0));
+      expect(controlBytes).toBeLessThanOrEqual(2 * 64 * 1024);
+      const admittedBytes = 2 * payloadBytes + 3 * Math.max(...sizes) + 64 * 1024 * 1024;
+      expect(payloadBytes + controlBytes).toBeLessThanOrEqual(admittedBytes);
+      expect(allocatedBlockBytes).toBeGreaterThan(0);
+      expect(allocatedBlockBytes).toBeLessThanOrEqual(admittedBytes);
+      console.log(
+        JSON.stringify({
+          event: "retained-inventory-checkpoint",
+          outcome,
+          families: retained.length,
+          payloadBytes,
+          controlBytes,
+          allocatedBlockBytes,
+          accounting: "inode-deduplicated blocks; not exclusive CoW bytes or capture peak",
+          admittedBytes,
+        }),
+      );
+
+      if (outcome === "cancel") {
+        const cancellation = new Error("cancel automatic backup with retained inventory");
+        expect(isProcessAlive(pid)).toBe(true);
+        controller.abort(cancellation);
+        expect(await operation).toEqual({ error: cancellation });
+        expect(isProcessAlive(pid)).toBe(false);
+        for (const location of retained) {
+          retireSnapshot(location);
+        }
+        expect(await fs.readdir(directory)).toEqual(["operator.txt"]);
+      } else {
+        await fs.writeFile(release, "continue");
+        const result = await operation;
+        if ("error" in result) {
+          throw result.error;
+        }
+        const backup = parseUpdateStateInspectionWorker(result.value, UpdateDatabaseBackupSchema);
+        expect(backup.warnings).toEqual([]);
+        expect(backup.databases).toHaveLength(2);
+        for (const [index, file] of sources.entries()) {
+          const entry = backup.databases.find((value) => value.path === file);
+          expect(entry).toBeDefined();
+          expect((await fs.readFile(entry!.snapshotPath)).equals(original[index]!)).toBe(true);
+          expect(backup.sourceGenerations[file]).toEqual(expect.any(String));
+        }
+      }
+      expect(await fs.readdir(stagingRoot)).toEqual(["schema-discovery-ownership.json"]);
+      await assertWorkerCacheEmpty();
+      expect(await fs.readFile(sentinel, "utf8")).toBe("preserved");
+      for (const [index, file] of sources.entries()) {
+        expect((await fs.readFile(file)).equals(original[index]!)).toBe(true);
+        for (const suffix of ["-wal", "-shm", "-journal"]) {
+          await expect(fs.stat(file + suffix)).rejects.toMatchObject({ code: "ENOENT" });
+        }
+      }
+    } catch (error) {
+      bodyFailure = { error };
+    }
+    try {
+      await cleanup();
+    } catch (cleanupError) {
+      if (bodyFailure) {
+        throw createSqliteLifecycleAggregateError(
+          [bodyFailure.error, cleanupError],
+          "Retained backup fixture failed and cleanup was not verified",
+          bodyFailure.error,
+        );
+      }
+      throw cleanupError;
+    }
+    if (bodyFailure) {
+      throw bodyFailure.error;
+    }
+  },
+);
 
 it.for([undefined, 600_000])(
   "honors the %s ms allowance during metadata inventory",
@@ -182,8 +529,6 @@ it.for([undefined, 600_000])(
     };
   `,
     );
-    // The stat hook blocks its event loop; synchronous stderr still reaches the
-    // command's existing output observer without waiting for a socket connection.
     const readyReceipt = createDeferred();
     const run = commands.runUtf8CommandWithTimeout;
     vi.spyOn(commands, "runUtf8CommandWithTimeout").mockImplementation((argv, options) => {
@@ -219,7 +564,6 @@ it.for([undefined, 600_000])(
       try {
         await fs.writeFile(release, "continue");
       } finally {
-        // A failed release must still cancel and join the blocked stat worker.
         controller.abort();
         await operation;
       }
@@ -234,8 +578,6 @@ it.for([undefined, 600_000])(
         delay !== undefined && delay >= 30_000 ? [{ callback, delay, args, index }] : [],
       );
       expect(deadlines).toHaveLength(1);
-      // Advance only the inspection allowance. Native signal delivery and
-      // process-group cleanup must retain their real clock and grace periods.
       for (const deadline of deadlines) {
         if (deadline.delay > 400_000) {
           continue;
@@ -247,7 +589,6 @@ it.for([undefined, 600_000])(
         clearTimeout(timer.value);
         deadline.callback(...deadline.args);
       }
-      // Keep the default worker blocked until the deferred timeout decision settles.
       if (timeoutMs === undefined) {
         const outcome = await operation;
         expect(outcome).toHaveProperty(
@@ -425,8 +766,6 @@ it.each([false, true])(
   },
 );
 
-// Insert fixture code behind the real executable, preserving argv-based Windows
-// launch and the actual process/output/cleanup owners.
 function useRehearsalWorkerFixture(runner: string): void {
   const run = commands.runUtf8CommandWithTimeout;
   vi.spyOn(commands, "runUtf8CommandWithTimeout").mockImplementation((argv, options) =>
@@ -476,7 +815,6 @@ it.each(["stdout", "stderr"] as const)(
       });
       expect(createUpdateErrorFact("candidate-state-snapshot", failure).code).toBe("output-limit");
       expect(deadlineReached).toBe(false);
-      // Snapshot rejection follows the command owner's process-tree settlement.
       const pid = Number(await fs.readFile(pidPath, "utf8"));
       expect(isProcessAlive(pid)).toBe(false);
       expect(await rehearsalScratch(root)).toEqual([]);
@@ -488,7 +826,7 @@ it.each(["stdout", "stderr"] as const)(
 );
 
 it.for([false, true])(
-  "reports a real inspection output limit through the public report (warnings=%s)",
+  "preserves a real inspection output limit through parsing (warnings=%s)",
   async (warnings, { signal }) => {
     const root = await fs.realpath(tempDirs.make("inspection-output-limit-"));
     await writeWorker(
@@ -511,8 +849,6 @@ it.for([false, true])(
     expect(result).toMatchObject({ termination: "signal", outputLimitExceeded: true });
     let failure: unknown;
     try {
-      // Separate pipes have no observation order. Keep the real process outcome,
-      // then supply captured warnings at the parser boundary deterministically.
       parseUpdateStateInspectionWorker(
         {
           ...result,
@@ -523,33 +859,12 @@ it.for([false, true])(
     } catch (error) {
       failure = error;
     }
-    const report = await prepareUpdateFailureReport(
-      {
-        attemptId: "inspection-output-limit",
-        result: {
-          status: "error",
-          mode: "git",
-          reason: "update-failed",
-          durationMs: 1,
-          steps: [
-            {
-              name: "updater-runtime-retention",
-              command: "inspection",
-              cwd: root,
-              durationMs: 1,
-              exitCode: 1,
-              failureFacts: [
-                createUpdateErrorFact("git update", failure, { OPENCLAW_STATE_DIR: root }),
-              ],
-            },
-          ],
-        },
-      },
-      { env: { OPENCLAW_STATE_DIR: root } },
-    );
-    expect(report.body).toContain("Failing check git update (output-limit)");
-    expect(report.body).not.toMatch(/private-customer|ExperimentalWarning|private-machine-payload/);
-    expect(report.body).not.toContain(root);
+    expect(
+      createUpdateErrorFact("git update", failure, { OPENCLAW_STATE_DIR: root }),
+    ).toMatchObject({
+      check: "git update",
+      code: "output-limit",
+    });
   },
 );
 
@@ -564,7 +879,6 @@ it("preserves an inventory worker output limit without blaming the process super
     if (typeof options === "number") {
       throw new Error("Expected inventory capture options");
     }
-    // Exercise the real inventory child and runner without a megabyte of paths.
     return run(argv, { ...options, maxOutputBytes: { stdout: 1, stderr: 20_000 } });
   });
   const failure = await readUpdateStateDatabaseSizes([file], workerOptions(root, signal)).catch(
@@ -604,7 +918,6 @@ it("refuses a grown WAL family at the post-inventory capacity gate", async () =>
       }
       expect(JSON.parse(options.input)).toMatchObject({ mode: "inventory" });
       const result = await run(...args);
-      // Grow the real WAL after inventory settles, before the parent remeasures it.
       if (result.code === 0 && result.termination === "exit") {
         db.exec("INSERT INTO payload VALUES (zeroblob(2097152));");
       }

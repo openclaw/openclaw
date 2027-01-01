@@ -1,15 +1,28 @@
 package main
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
+func TestPostprocessLocalizedDocsKeepsSourceOutlineForSectionLinks(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "docs.json"), "{}")
+	writeFile(t, filepath.Join(root, "tool-search.md"), "[Modes](#modes)\n\n## Modes\n\n~~~md\n## Example only\n~~~\n\n### Search\n")
+	page := filepath.Join(root, "zh-CN", "tool-search.md")
+	writeFile(t, page, "---\nx-i18n:\n  postprocess_version: locale-links-v1\n---\n\n[模式](#modes)\n\n## 模式\n\n### 搜索\n")
+	if err := postprocessLocalizedDocs(root, "zh-CN", []string{page}); err != nil {
+		t.Fatal(err)
+	}
+	front, body := splitFrontMatter(readFixtureText(t, page))
+	if !strings.Contains(front, "source_headings: [\"## Modes\",\"### Search\"]") || !strings.Contains(body, "[模式](#modes)") {
+		t.Fatalf("missing source outline or changed fragment:\n%s\n%s", front, body)
+	}
+}
+
 func TestPostprocessLocalizedDocsRejectsProtocolMarkerLeak(t *testing.T) {
-	docsRoot := t.TempDir()
-	writeFile(t, filepath.Join(docsRoot, "docs.json"), `{"redirects":[]}`)
+	docsRoot := newTestDocsRoot(t)
 	writeFile(t, filepath.Join(docsRoot, "gateway", "index.md"), "# Gateway\n")
 	pagePath := filepath.Join(docsRoot, "zh-CN", "gateway", "index.md")
 	writeFile(t, pagePath, stringsJoin(
@@ -51,8 +64,7 @@ func TestPostprocessLocalizedDocsRewritesPublishedPageLinksForEachLocale(t *test
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			docsRoot := t.TempDir()
-			writeFile(t, filepath.Join(docsRoot, "docs.json"), `{"redirects":[]}`)
+			docsRoot := newTestDocsRoot(t)
 			writeFile(t, filepath.Join(docsRoot, "gateway", "index.md"), "# Gateway\n")
 			writeFile(t, filepath.Join(docsRoot, "gateway", "troubleshooting.md"), "# Troubleshooting\n")
 			writeFile(t, filepath.Join(docsRoot, "providers", "example-provider.md"), "# Example provider\n")
@@ -79,7 +91,7 @@ func TestPostprocessLocalizedDocsRewritesPublishedPageLinksForEachLocale(t *test
 				t.Fatalf("postprocessLocalizedDocs failed: %v", err)
 			}
 
-			got := mustReadFile(t, pagePath)
+			got := readFixtureText(t, pagePath)
 			if !strings.Contains(got, "---\ntitle: "+tt.title+"\nx-i18n:\n  source_hash: test\n  postprocess_version: "+localizedLinkPostprocessVersion+"\n---\n\n") {
 				t.Fatalf("front matter corrupted after rewrite:\n%s", got)
 			}
@@ -101,8 +113,7 @@ func TestPostprocessLocalizedDocsRewritesPublishedPageLinksForEachLocale(t *test
 func TestPostprocessLocalizedDocsDoesNotTreatThreeLetterSourceDirsAsLocales(t *testing.T) {
 	t.Parallel()
 
-	docsRoot := t.TempDir()
-	writeFile(t, filepath.Join(docsRoot, "docs.json"), `{"redirects":[]}`)
+	docsRoot := newTestDocsRoot(t)
 	writeFile(t, filepath.Join(docsRoot, "cli", "index.md"), "# CLI\n")
 	writeFile(t, filepath.Join(docsRoot, "cli", "AGENTS.md"), "# CLI docs guide\n")
 	writeFile(t, filepath.Join(docsRoot, "web", "index.md"), "# Web\n")
@@ -129,7 +140,7 @@ func TestPostprocessLocalizedDocsDoesNotTreatThreeLetterSourceDirsAsLocales(t *t
 		t.Fatalf("postprocessLocalizedDocs failed: %v", err)
 	}
 
-	got := mustReadFile(t, pagePath)
+	got := readFixtureText(t, pagePath)
 	for _, want := range []string{
 		"See [CLI](/zh-CN/cli).",
 		"See [Web](/zh-CN/web).",
@@ -143,8 +154,7 @@ func TestPostprocessLocalizedDocsDoesNotTreatThreeLetterSourceDirsAsLocales(t *t
 func TestPostprocessLocalizedDocsOnlyTouchesScopedFiles(t *testing.T) {
 	t.Parallel()
 
-	docsRoot := t.TempDir()
-	writeFile(t, filepath.Join(docsRoot, "docs.json"), `{"redirects":[]}`)
+	docsRoot := newTestDocsRoot(t)
 	writeFile(t, filepath.Join(docsRoot, "gateway", "index.md"), "# Gateway\n")
 	writeFile(t, filepath.Join(docsRoot, "gateway", "troubleshooting.md"), "# Troubleshooting\n")
 	writeFile(t, filepath.Join(docsRoot, "zh-CN", "gateway", "troubleshooting.md"), "# 故障排除\n")
@@ -167,17 +177,17 @@ func TestPostprocessLocalizedDocsOnlyTouchesScopedFiles(t *testing.T) {
 		"See [Troubleshooting](/gateway/troubleshooting).",
 	))
 
-	beforeUnscoped := mustReadFile(t, unscopedPath)
+	beforeUnscoped := readFixtureText(t, unscopedPath)
 	if err := postprocessLocalizedDocs(docsRoot, "zh-CN", []string{scopedPath}); err != nil {
 		t.Fatalf("postprocessLocalizedDocs failed: %v", err)
 	}
 
-	gotScoped := mustReadFile(t, scopedPath)
+	gotScoped := readFixtureText(t, scopedPath)
 	if !containsLine(gotScoped, "See [Troubleshooting](/zh-CN/gateway/troubleshooting).") {
 		t.Fatalf("expected scoped file rewrite, got:\n%s", gotScoped)
 	}
 
-	afterUnscoped := mustReadFile(t, unscopedPath)
+	afterUnscoped := readFixtureText(t, unscopedPath)
 	if afterUnscoped != beforeUnscoped {
 		t.Fatalf("expected unscoped file to remain unchanged\nbefore:\n%s\nafter:\n%s", beforeUnscoped, afterUnscoped)
 	}
@@ -186,8 +196,7 @@ func TestPostprocessLocalizedDocsOnlyTouchesScopedFiles(t *testing.T) {
 func TestPostprocessLocalizedDocsContinuesAfterUnchangedFile(t *testing.T) {
 	t.Parallel()
 
-	docsRoot := t.TempDir()
-	writeFile(t, filepath.Join(docsRoot, "docs.json"), `{"redirects":[]}`)
+	docsRoot := newTestDocsRoot(t)
 	writeFile(t, filepath.Join(docsRoot, "gateway", "already-localized.md"), "# Already localized\n")
 	writeFile(t, filepath.Join(docsRoot, "gateway", "index.md"), "# Gateway\n")
 	writeFile(t, filepath.Join(docsRoot, "gateway", "troubleshooting.md"), "# Troubleshooting\n")
@@ -215,7 +224,7 @@ func TestPostprocessLocalizedDocsContinuesAfterUnchangedFile(t *testing.T) {
 		t.Fatalf("postprocessLocalizedDocs failed: %v", err)
 	}
 
-	got := mustReadFile(t, needsRewritePath)
+	got := readFixtureText(t, needsRewritePath)
 	if !containsLine(got, "See [Troubleshooting](/zh-CN/gateway/troubleshooting).") {
 		t.Fatalf("expected later file rewrite after unchanged file, got:\n%s", got)
 	}
@@ -224,9 +233,8 @@ func TestPostprocessLocalizedDocsContinuesAfterUnchangedFile(t *testing.T) {
 func TestPostprocessLocalizedDocsFinalizesPostprocessVersionWithoutBodyRewrite(t *testing.T) {
 	t.Parallel()
 
-	docsRoot := t.TempDir()
+	docsRoot := newTestDocsRoot(t)
 	path := filepath.Join(docsRoot, "zh-CN", "gateway", "index.md")
-	writeFile(t, filepath.Join(docsRoot, "docs.json"), `{"redirects":[]}`)
 	writeFile(t, filepath.Join(docsRoot, "gateway", "index.md"), "# Gateway\n")
 	writeFile(t, path, stringsJoin(
 		"---",
@@ -243,7 +251,7 @@ func TestPostprocessLocalizedDocsFinalizesPostprocessVersionWithoutBodyRewrite(t
 		t.Fatalf("postprocessLocalizedDocs failed: %v", err)
 	}
 
-	got := mustReadFile(t, path)
+	got := readFixtureText(t, path)
 	if !strings.Contains(got, "  postprocess_version: "+localizedLinkPostprocessVersion) {
 		t.Fatalf("expected postprocess version marker to be finalized:\n%s", got)
 	}
@@ -253,23 +261,7 @@ func TestPostprocessLocalizedDocsFinalizesPostprocessVersionWithoutBodyRewrite(t
 }
 
 func stringsJoin(lines ...string) string {
-	result := ""
-	for i, line := range lines {
-		if i > 0 {
-			result += "\n"
-		}
-		result += line
-	}
-	return result
-}
-
-func mustReadFile(t *testing.T, path string) string {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read failed for %s: %v", path, err)
-	}
-	return string(data)
+	return strings.Join(lines, "\n")
 }
 
 func containsLine(text, want string) bool {

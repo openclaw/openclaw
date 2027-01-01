@@ -8,7 +8,11 @@ import {
 } from "../config/sessions/session-accessor.js";
 import * as projection from "../config/sessions/session-accessor.sqlite-active-projection.js";
 import * as archiveWorkers from "../config/sessions/session-accessor.sqlite-archive.js";
-import { runSessionColdStorageMaintenance } from "../config/sessions/session-cold-storage.js";
+import { readSessionColdTranscript } from "../config/sessions/session-cold-storage-state.js";
+import {
+  restoreSessionColdTranscript,
+  runSessionColdStorageMaintenance,
+} from "../config/sessions/session-cold-storage.js";
 import {
   createSessionColdStorageFixture,
   maintenanceConfig,
@@ -24,6 +28,7 @@ import {
 import {
   readSessionMessageByIdAsync,
   readSessionMessageCountAsync,
+  readSessionMessagesByIdsAsync,
   readSessionMessagesMatchingIdAsync,
 } from "./session-transcript-readers.js";
 
@@ -83,11 +88,29 @@ it("keeps empty and reset-archive lookup results without creating a missing data
     });
     expect(await archived("archived", { currentOnly: true, maxBytes: 1024 })).toEqual(absent);
     expect(
+      await readSessionMessagesByIdsAsync(scope, {
+        messageIds: ["archived-announce", "archived", "archived-pair", "missing"],
+        options: { allowResetArchiveFallback: true, historyVisibility: { sessionStartedAt: 2000 } },
+        replyPreview: {},
+      }),
+    ).toMatchObject([
+      { found: false, historyHidden: true },
+      { found: true, message: { content: "Retained reset message" } },
+      { found: false, historyHidden: true },
+      absent,
+    ]);
+    expect(
       await archived("archived-pair", { historyVisibility: { sessionStartedAt: 2000 } }),
     ).toEqual({ ...absent, historyHidden: true });
     expect(
       await archived("archived-pair", { historyVisibility: { sessionStartedAt: 500 } }),
     ).toEqual({ found: true, oversized: true, seq: 3 });
+    for (const sessionStartedAt of [500, 2000]) {
+      const options = { allowResetArchiveFallback: true, historyVisibility: { sessionStartedAt } };
+      const messageIds = ["archived-pair", "missing", "archived", "archived-announce"];
+      const expected = await Promise.all(messageIds.map((id) => archived(id, options)));
+      expect(await readSessionMessagesByIdsAsync(scope, { messageIds, options })).toEqual(expected);
+    }
     expect(await readSessionMessageCountAsync(scope)).toBe(0);
     expect(fs.existsSync(scope.storePath)).toBe(false);
 
@@ -95,6 +118,41 @@ it("keeps empty and reset-archive lookup results without creating a missing data
     await expect(readSessionMessageCountAsync(scope)).rejects.toThrow();
     await expect(readSessionMessageByIdAsync(scope, "archived")).rejects.toThrow();
     expect(fs.readFileSync(scope.storePath, "utf8")).toBe("unreadable database");
+  }));
+
+it("returns bounded previews across large original payloads before worker transfer", () =>
+  withHistoryState(async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "large-replies",
+      sessionKey: "agent:main:large-replies",
+      storePath: resolveOpenClawAgentSqlitePath({ agentId: "main", env: state.env }),
+    };
+    await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const ids = ["a", "b", "c"];
+    for (const [index, id] of ids.entries()) {
+      await appendTranscriptMessage(scope, {
+        eventId: id,
+        parentId: ids[index - 1] ?? null,
+        message: { role: "assistant", content: id.repeat(2 * 1024 * 1024) },
+      });
+    }
+    const messageIds = ids.toReversed();
+    const previews = await readSessionMessagesByIdsAsync(scope, {
+      messageIds,
+      options: { historyVisibility: {} },
+      replyPreview: {},
+    });
+    expect(previews).toMatchObject(
+      messageIds.map((id) => ({
+        found: true,
+        oversized: false,
+        message: { content: `${id.repeat(500)}\n...(truncated)...`, __openclaw: { id } },
+      })),
+    );
+    for (const result of previews) {
+      expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(8192);
+    }
   }));
 
 it("reads process-held incognito history by its key or explicit sentinel path", () =>
@@ -126,7 +184,7 @@ it("reads process-held incognito history by its key or explicit sentinel path", 
     }
   }));
 
-it("restores cold lookup bytes and validates selected payloads off the caller thread", () =>
+it("reads cold lookup bytes without restoring and validates selected payloads off the caller thread", () =>
   withHistoryState(async (state) => {
     const fixture = await createSessionColdStorageFixture(
       resolveOpenClawAgentSqlitePath({ agentId: "main", env: state.env }),
@@ -139,25 +197,21 @@ it("restores cold lookup bytes and validates selected payloads off the caller th
         config: maintenanceConfig(fixture.scope.storePath),
       }),
     ).toMatchObject({ archivedTranscripts: 1 });
+    const archive = readSessionColdTranscript(fixture.database(), fixture.scope.sessionId);
+    expect(archive).toBeDefined();
     const restore = vi.spyOn(archiveWorkers, "runSqliteTranscriptArchiveWorkerOperation");
     const decode = vi.spyOn(zlib, "zstdDecompressSync");
     const snapshot = vi.spyOn(projection, "withCurrentProjectionSnapshot");
     expect(await read()).toEqual(expected);
     expect(await read()).toEqual(expected);
-    expect(restore).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workerData: expect.objectContaining({
-          plan: expect.objectContaining({ kind: "cold-restore" }),
-        }),
-      }),
-    );
+    expect(restore).not.toHaveBeenCalled();
+    expect(readSessionColdTranscript(fixture.database(), fixture.scope.sessionId)).toEqual(archive);
     expect(decode).not.toHaveBeenCalled();
     expect(snapshot).not.toHaveBeenCalled();
 
-    // The fixture's full snapshot deliberately decodes rows on this thread.
+    await restoreSessionColdTranscript(fixture.scope);
     expect(fixture.snapshot()).toEqual(fixture.original);
 
-    // Exact reads still validate their selected payload after an external rewrite.
     fixture
       .database()
       .prepare(

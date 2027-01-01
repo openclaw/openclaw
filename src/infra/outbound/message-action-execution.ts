@@ -1,6 +1,9 @@
 import { asOptionalRecord as asResultRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { GatewayProtocolRequestTimeoutError } from "../../../packages/gateway-client/src/protocol-request.js";
+import {
+  normalizeTrimmedStringList,
+  uniqueStrings,
+} from "@openclaw/normalization-core/string-normalization";
 import { GatewayErrorDetailCodes } from "../../../packages/gateway-protocol/src/gateway-error-details.js";
 import { stripPlainTextToolCallBlocks } from "../../../packages/tool-call-repair/src/index.js";
 import type { AgentToolResult } from "../../agents/runtime/index.js";
@@ -32,6 +35,7 @@ import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citati
 import { formatErrorMessage } from "../errors.js";
 import { throwIfAborted } from "./abort.js";
 import { assertOutboundHandoffCurrent } from "./deliver-handoff.js";
+import { isConcreteDeliveryMessageId } from "./delivery-placement-evidence.js";
 import {
   createChannelActionContext,
   type MessageActionInput,
@@ -41,6 +45,8 @@ import {
 import { annotateSourceDelivery } from "./message-action-result-acceptance.js";
 import { resolveAndApplyOutboundThreadId } from "./message-action-threading.js";
 import {
+  GATEWAY_SEND_RECONCILIATION_TIMEOUT_MS,
+  isUnsettledGatewayRequestTimeout,
   loadMessageGatewayRuntime,
   resolveGatewayIdempotencyKey,
   resolveOutboundMessageGatewayOptions,
@@ -51,7 +57,6 @@ import {
   shouldApplyCrossContextMarker,
 } from "./outbound-policy.js";
 import { executePollAction } from "./outbound-send-service.js";
-const MESSAGE_ACTION_RECONCILIATION_TIMEOUT_MS = 60_000;
 const MESSAGE_ACTION_RECONCILIATION_MAX_MS = 9 * 60_000;
 const MESSAGE_ACTION_INITIAL_SEND_TIMEOUT_MAX_MS = 30_000;
 
@@ -62,7 +67,6 @@ function assertMessageDeliveryCurrent(input: MessageActionInput): void {
   input.messageActionAuthorization?.deliveryAttempt?.assertCurrent();
 }
 
-/** Keep the occurrence's prepared sources through transcript and transport commits. */
 export function captureMessageDeliveryAuthority(input: MessageActionInput): SessionSourceAssertion {
   return composeSessionSourceAssertion(
     [
@@ -77,13 +81,20 @@ export function captureMessageDeliveryAuthority(input: MessageActionInput): Sess
   );
 }
 
-export async function beforeMessageDeliveryAttempt(input: MessageActionInput): Promise<void> {
+export async function beforeMessageDeliveryAttempt(
+  input: MessageActionInput,
+  phase: "send" | "lookup" | "after-lookup" = "send",
+): Promise<void> {
   const deliveryAttempt = input.messageActionAuthorization?.deliveryAttempt;
   if (!deliveryAttempt) {
     return;
   }
   assertMessageDeliveryCurrent(input);
-  await deliveryAttempt.beforeAttempt();
+  if (phase === "lookup" && deliveryAttempt.prepare) {
+    await deliveryAttempt.prepare();
+  } else if (phase !== "after-lookup" || deliveryAttempt.prepare) {
+    await deliveryAttempt.beforeAttempt();
+  }
   assertMessageDeliveryCurrent(input);
 }
 
@@ -105,18 +116,46 @@ export function projectMessageActionPartialDelivery(error: unknown) {
       };
 }
 
+export function describeMessageActionPartialDelivery(error: unknown): unknown {
+  const partial = projectMessageActionPartialDelivery(error);
+  if (!partial || !(error instanceof Error)) {
+    return error;
+  }
+  const delivery = asResultRecord(partial.result);
+  const messageIds = uniqueStrings([
+    ...normalizeTrimmedStringList(delivery?.messageIds),
+    ...normalizeTrimmedStringList(asResultRecord(delivery?.receipt)?.platformMessageIds),
+  ]).filter(isConcreteDeliveryMessageId);
+  const acceptedIds = messageIds.length
+    ? ` (accepted message ids, may be incomplete: ${messageIds.join(", ")})`
+    : "";
+  const prefix = `Delivered some content before the send failed${acceptedIds}. Do not resend what was delivered. Delivery of the rest is unconfirmed. Error: `;
+  if (!error.message.startsWith(prefix)) {
+    error.message = prefix + error.message;
+  }
+  return error;
+}
+
 export function projectGatewayQueuedDeliveryResult(error: unknown) {
   if (!(error instanceof Error) || error.name !== "GatewayClientRequestError") {
     return undefined;
   }
   const details = asResultRecord(asResultRecord(error)?.details);
+  if (details?.reason === "REVIEW_PENDING") {
+    return {
+      status: "review_pending",
+      reviewId: details.reviewId,
+      delivered: false as const,
+      message: "Not sent. Waiting for review in Inbox. Do not resend.",
+    };
+  }
   if (details?.code !== GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED) {
     return undefined;
   }
   return {
     status: "delivery_queued",
     delivered: false as const,
-    message: `Delivery is pending: ${error.message}. The gateway owns retry or reconciliation; delivery is not yet confirmed. Do not resend it.`,
+    message: `Delivery is pending: ${error.message.replace(/\.$/, "")}. Do not resend it.`,
   };
 }
 
@@ -176,19 +215,30 @@ export async function executeGatewayAction(
     return null;
   }
   const channelPlugin = ctx.channelPlugin;
+  const executionMode =
+    channelPlugin.actions?.resolveExecutionMode?.({ action: params.action, args: ctx.params }) ??
+    "local";
+  const sourceSend =
+    params.action === "send" &&
+    ctx.input.actionOrigin === "message-tool" &&
+    ctx.input.messageActionAuthorization?.toolContext?.currentChannelProvider === ctx.channel;
   const supportsCanonicalGatewayDelivery =
-    Boolean(ctx.input.messageActionAuthorization?.scheduled && ctx.gateway.request) &&
-    channelPlugin.outbound?.deliveryMode === "gateway" &&
+    (executionMode === "gateway" ||
+      ((sourceSend ||
+        Boolean(ctx.input.messageActionAuthorization?.scheduled && ctx.gateway.request)) &&
+        channelPlugin.outbound?.deliveryMode === "gateway")) &&
     ((params.action === "send" &&
-      Boolean(channelPlugin.message?.send?.text || channelPlugin.outbound.sendText)) ||
-      (params.action === "poll" && Boolean(channelPlugin.outbound.sendPoll))) &&
+      Boolean(
+        channelPlugin.message?.send?.text ||
+        channelPlugin.outbound?.sendText ||
+        channelPlugin.outbound?.sendPayload,
+      )) ||
+      (params.action === "poll" && Boolean(channelPlugin.outbound?.sendPoll))) &&
     (!channelPlugin.actions?.handleAction ||
       channelPlugin.actions.supportsAction?.({ action: params.action }) === false);
   if (!channelPlugin.actions?.handleAction && !supportsCanonicalGatewayDelivery) {
     return null;
   }
-  const executionMode =
-    channelPlugin.actions?.resolveExecutionMode?.({ action: params.action }) ?? "local";
   if (executionMode !== "gateway" && !supportsCanonicalGatewayDelivery) {
     return null;
   }
@@ -224,11 +274,8 @@ export async function executeGatewayAction(
       ...(conversationReadOrigin === "direct-operator" ? { conversationReadOrigin } : {}),
       idempotencyKey,
     };
-    const { callGatewayLeastPrivilege, isGatewayTransportError } =
-      await loadMessageGatewayRuntime();
+    const { callGatewayLeastPrivilege } = await loadMessageGatewayRuntime();
     const gateway = resolveOutboundMessageGatewayOptions(messageGateway);
-    // A timed-out send is reattached with the same idempotency key. Cap only the
-    // initial wait so the 9-minute join remains inside Codex's 10-minute tool envelope.
     const timeoutMs =
       actionParams.action === "send"
         ? Math.min(gateway.timeoutMs, MESSAGE_ACTION_INITIAL_SEND_TIMEOUT_MAX_MS)
@@ -257,16 +304,9 @@ export async function executeGatewayAction(
         { checkAfter: false },
       );
     } catch (error) {
-      if (
-        !(
-          (isGatewayTransportError(error) && error.kind === "timeout") ||
-          (error instanceof GatewayProtocolRequestTimeoutError && error.requestSent)
-        ) ||
-        actionParams.action !== "send"
-      ) {
+      if (actionParams.action !== "send" || !(await isUnsettledGatewayRequestTimeout(error))) {
         throw error;
       }
-      // The Gateway may still finish the first request after the local timer.
       throwIfAborted(abortSignal);
 
       const reconciliationSignal = abortSignal
@@ -274,16 +314,11 @@ export async function executeGatewayAction(
         : undefined;
       const reconciliationCall = {
         ...call,
-        // `null` keeps startup bounded but removes the per-request timer after
-        // hello. The dedicated signal bounds a joined in-flight action without
-        // reconnecting every minute or inheriting the run's much longer lifetime.
         timeoutMs: abortSignal
           ? null
-          : Math.max(call.timeoutMs, MESSAGE_ACTION_RECONCILIATION_TIMEOUT_MS),
+          : Math.max(call.timeoutMs, GATEWAY_SEND_RECONCILIATION_TIMEOUT_MS),
         signal: reconciliationSignal,
       };
-      // A caller-side timeout does not cancel Gateway work. Reattach once with the
-      // unchanged idempotency key so the live Gateway can join the original work.
       payload = await request<unknown>(reconciliationCall);
     }
   } catch (error) {
@@ -371,8 +406,6 @@ export async function executeMessagePoll(ctx: ResolvedActionContext): Promise<Me
   const poll = await executePollAction({
     ctx: {
       ...ctx,
-      // Poll actions expose requester IDs, turn context, and the same live
-      // provider-call fence as every other scheduled message action.
       mediaAccess: undefined,
       input: {
         cfg,
@@ -382,6 +415,7 @@ export async function executeMessagePoll(ctx: ResolvedActionContext): Promise<Me
         requesterSenderId: input.requesterSenderId,
         conversationReadOrigin: input.conversationReadOrigin,
         sessionKey: input.sessionKey,
+        sourceReplySessionKey: input.sourceReplySessionKey,
         sessionId: input.sessionId,
         inboundEventKind: input.inboundEventKind,
         toolContext: input.toolContext,
@@ -458,6 +492,7 @@ export async function executeMessagePlugin(
     kind: "action" as const,
     channel,
     action,
+    ...(accountId ? { accountId } : {}),
     ...(ctx.resolvedTarget ? { to: ctx.resolvedTarget.to } : {}),
     dryRun,
   };
@@ -473,9 +508,6 @@ export async function executeMessagePlugin(
     throw new Error(`Message action ${action} not supported for channel ${channel}.`);
   }
 
-  // Plugin actions bypass buildSendPayloadParts, so model-authored text here
-  // never crossed the outbound text hygiene sends get: reply/edit deliveries
-  // leaked raw citation control markers to end users.
   const rawActionMessage = params.message;
   if (typeof rawActionMessage === "string" && rawActionMessage) {
     params.message = stripPlainTextToolCallBlocks(
@@ -483,12 +515,8 @@ export async function executeMessagePlugin(
     );
   }
 
-  // Plugin actions bypass send/poll, so inherit thread metadata before either
-  // gateway or local dispatch to keep both execution modes on the same topic.
   const targetForThreading =
     normalizeOptionalString(params.to) ?? normalizeOptionalString(params.channelId) ?? "";
-  // File downloads authorize caller-supplied resource scope. Ambient threading
-  // must not silently narrow a channel-only request to the current thread.
   if (targetForThreading && action !== "download-file") {
     resolveAndApplyOutboundThreadId(params, {
       cfg,
@@ -511,7 +539,6 @@ export async function executeMessagePlugin(
   });
   const replyToIsExplicit = Boolean(readToolStringParam(params, "replyTo"));
   if (gatewayPluginAction) {
-    // Gateway-owned actions must execute where the live channel runtime exists.
     return await annotateSourceDelivery(gatewayPluginAction, ctx, replyToIsExplicit);
   }
 

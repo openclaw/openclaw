@@ -8,7 +8,6 @@ import { trackSolidRoot } from "./solid-cleanup.ts";
 
 export { cleanupSolid } from "./solid-cleanup.ts";
 
-// Testing Library advertises location but does not implement router integration.
 export type MountSolidOptions = Omit<
   NonNullable<Parameters<typeof testingLibraryRender>[1]>,
   "location"

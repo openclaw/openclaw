@@ -230,7 +230,6 @@ describe("codex plugin", () => {
         overflowPolicy: "evict-oldest",
       });
       expect(runtime.state.openSyncKeyedStore).not.toHaveBeenCalled();
-      // The retained sync adapter observes the same rows and preserves the first writer.
       const rows = native.entries();
       expect(rows).toHaveLength(2);
       expect(rows.find((row) => row.value.threadId === "managed")).toMatchObject({
@@ -290,6 +289,7 @@ describe("codex plugin", () => {
       expect(names).toEqual([
         "codex.cli.sessions.list",
         "codex.cli.session.resume",
+        "codex.app-server.stdio.v1",
         "codex.exec-server.stdio.v1",
       ]);
     }
@@ -369,8 +369,6 @@ describe("codex plugin", () => {
       });
 
       const registration = registeredCodexTools(registerTool, "codex_threads");
-      // codex_threads exists only while user-home scope or supervision is live,
-      // so it proves the plugin config survived the enable-state resolution.
       expect(registration.create({ senderIsOwner: true })[0]?.name).toBe("codex_threads");
     },
   );
@@ -494,8 +492,6 @@ describe("codex plugin", () => {
       expect(bindingStore.read(retiredIdentity)).toBeUndefined();
     }
 
-    // Cross-key handoffs and delayed in-place reset events preserve the binding;
-    // physical rollover and an unprovable (keyless) handoff retire it (#106778).
     for (const [sessionId, key, nextSessionId, nextKey, reason, retained] of [
       ["parent", "parent", "child", "dashboard:child", "new", true],
       ["in-place", "in-place", "in-place", undefined, "reset", true],

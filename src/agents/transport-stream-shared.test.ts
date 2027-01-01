@@ -8,7 +8,7 @@ import {
 import OpenAI from "openai";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
-import { normalizeTranscriptJsonValue } from "../config/sessions/transcript-json.js";
+import { normalizeTranscriptJsonValue } from "../config/sessions/transcript-json-normalize.js";
 import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
@@ -38,8 +38,8 @@ describe("transport stream shared helpers", () => {
     expect(Object.isExtensible(transport.usage.cost)).toBe(true);
 
     assignTransportErrorDetails(transport, new Error("fixture failure"));
-    expect(transport.usage.usageReport).toEqual({ state: "unavailable" });
-    expect(transport.usage.contextUsage).toEqual({ state: "unavailable" });
+    expect(transport.usage.usageReport).toBeUndefined();
+    expect(transport.usage.contextUsage).toBeUndefined();
 
     const explicitUsage = createZeroUsageFixture();
     expect(buildMessage(explicitUsage).usage).toBe(explicitUsage);

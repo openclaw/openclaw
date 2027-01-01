@@ -1,4 +1,3 @@
-// Mocks plugin-backed provider usage runtime for tests.
 import { vi } from "vitest";
 
 const resolveProviderUsageSnapshotWithPluginMock = vi.hoisted(() =>
@@ -27,7 +26,6 @@ vi.mock("../plugins/provider-runtime.js", async () => {
   };
 });
 
-/** Resets the plugin-backed provider usage mock to the default no-snapshot behavior. */
 export function resetProviderUsageSnapshotWithPluginMock() {
   resolveProviderUsageAuthWithPluginMock.mockReset();
   resolveProviderUsageAuthWithPluginMock.mockResolvedValue(undefined);

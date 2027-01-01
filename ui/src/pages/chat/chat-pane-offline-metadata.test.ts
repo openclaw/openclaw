@@ -10,6 +10,7 @@ import {
   createTestSessionCapability,
   sessionsResult,
 } from "../../lib/sessions/session-capability.test-support.ts";
+import { closeArchiveUndoToast } from "../../test-helpers/archive-undo-window.ts";
 import {
   gatewayHelloForMethods,
   SESSION_MUTATION_TEST_METHODS,
@@ -24,6 +25,7 @@ import { loadChatHistory } from "./chat-history.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
+import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import { createMessageGroupHarness } from "./components/chat-message-native.test-support.tsx";
 import { createMessageGroup } from "./components/chat-message.test-support.ts";
 import {
@@ -119,12 +121,7 @@ async function setup() {
   const messages = document.createElement("div");
   document.body.append(header, messages);
   const message = createMessageGroup(
-    {
-      role: "assistant",
-      content: [{ type: "text", text: "Synthetic reply" }],
-      timestamp: 1,
-      __openclaw: { id: "message-1" },
-    },
+    nativeMessage("assistant", [{ type: "text", text: "Synthetic reply" }], 1, { id: "message-1" }),
     "assistant",
   );
   const transcript = createMessageGroupHarness(messages);
@@ -304,6 +301,31 @@ it("keeps the observed current title when startup precedes a bounded reconnect l
   expect(selectedChatSessionRow(h.state)?.label).toBe("Original title");
 });
 
+it("shows a remote rename and clear after reconnect with the session drawer closed", async () => {
+  const h = await setup();
+  const session = selectedChatSessionRow(h.state);
+  assert(session);
+  const revision = h.sessions.canonicalListRevision;
+  h.sessions.setNavigationRosterVisible(false);
+  h.disconnect();
+  h.reconnect();
+  await loadChatHistory(h.state, { startup: true });
+  const change = (reason: string, label: string | null, updatedAt: number) => {
+    const row = { ...session, label, displayName: label, derivedTitle: "Trip plan", updatedAt };
+    h.current().testOptions.onEvent?.({
+      type: "event",
+      event: "sessions.changed",
+      payload: { reason, session: row, ancestorSessions: [] },
+    });
+    h.draw();
+  };
+  change("send", "New name", 2);
+  expect(h.header.textContent).toContain("New name");
+  change("patch", null, 3);
+  expect(h.header.textContent).toContain("Trip plan");
+  expect(h.sessions.canonicalListRevision).toBe(revision);
+});
+
 it("queues a header rename and rendered reaction through the shared outbox", async () => {
   const h = await setup();
   h.disconnect();
@@ -336,7 +358,7 @@ it("queues a header rename and rendered reaction through the shared outbox", asy
   emoji.click();
   await waitForSolid(() => expect(h.gateway.snapshot.deferredIntentCount).toBe(2));
   h.draw();
-  expect(h.messages.querySelector(".chat-reaction-chip")?.getAttribute("aria-label")).toBe("👍 1");
+  expect(h.messages.querySelector(".chat-reaction-tab")?.textContent).toBe("👍");
   const reactions = () =>
     h.current().request.mock.calls.filter(([method]) => method === "session.reactions.set");
   expect(reactions()).toHaveLength(0);
@@ -392,6 +414,8 @@ it.each(["toggle-archived", "delete"] as const)(
       const dialog = await waitForConfirmDialogActions();
       expect(h.gateway.snapshot.deferredIntentCount).toBe(0);
       answerConfirmDialog(dialog, "confirm");
+    } else {
+      await closeArchiveUndoToast();
     }
     await waitForSolid(() => expect(h.gateway.snapshot.deferredIntentCount).toBe(1));
     if (action === "delete") {
@@ -440,15 +464,14 @@ it("a queued delete discards and rolls back the open chat's queued reaction and 
   );
   expect(h.gateway.snapshot.deferredIntentCount).toBe(2);
   h.draw();
-  expect(h.messages.querySelector(".chat-reaction-chip")).not.toBeNull();
+  expect(h.messages.querySelector(".chat-reaction-tab")).not.toBeNull();
   await h.sessions.delete("agent:main:current", {
     agentId: "main",
     expectedSessionId: "current-incarnation",
   });
   expect(h.gateway.snapshot.deferredIntentCount).toBe(1);
   h.draw();
-  expect(h.messages.querySelector(".chat-reaction-chip")).toBeNull();
-  // Replacing the delete exposes the rolled-back row, not its abandoned name.
+  expect(h.messages.querySelector(".chat-reaction-tab")).toBeNull();
   await h.sessions.patch(
     "agent:main:current",
     { archived: false },

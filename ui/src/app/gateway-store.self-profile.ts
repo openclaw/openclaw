@@ -1,4 +1,8 @@
-import type { UserProfile, UsersSelfResult } from "../../../packages/gateway-protocol/src/index.js";
+import type {
+  UsersSelfProfile,
+  UsersSelfResult,
+} from "../../../packages/gateway-protocol/src/index.js";
+import { userProfileDisplayName } from "../../../src/shared/user-profile-display-name.js";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { userProfileAvatarUrl } from "../pages/profile/profile-avatar-url.ts";
 import type { ApplicationGatewayConnection, ApplicationGatewaySnapshot } from "./gateway.ts";
@@ -16,30 +20,37 @@ export function createGatewaySelfProfile(options: {
   publish: (selfUser: AuthenticatedUser | null) => void;
   resourceBasePath?: string;
 }) {
-  let selfProfileRequest: Promise<UserProfile | null> | null = null;
+  let selfProfileRequest: Promise<UsersSelfProfile | null> | null = null;
+  let cachedSelfProfile: UsersSelfProfile | null = null;
   let fallbackAvatarUrl: string | undefined;
-  const loadSelfProfile = (): Promise<UserProfile | null> => {
-    const requestClient = options.getSnapshot().client;
-    const hello = options.getSnapshot().hello;
-    if (!requestClient || !hello || options.getSnapshot().phase !== "connected") {
+  const readCachedSelfProfile = (): UsersSelfProfile | null => {
+    const { hello, selfUser } = options.getSnapshot();
+    return cachedSelfProfile &&
+      (!selfUser || selfUser.id === cachedSelfProfile.id) &&
+      hasOperatorSelfReadAccess(hello?.auth ?? null)
+      ? cachedSelfProfile
+      : null;
+  };
+  const loadSelfProfile = (): Promise<UsersSelfProfile | null> => {
+    const { client: requestClient, hello, phase, selfUser: selfAtStart } = options.getSnapshot();
+    if (!requestClient || !hello || phase !== "connected") {
       return Promise.resolve(null);
     }
     if (!hasOperatorSelfReadAccess(hello.auth ?? null)) {
-      if (!options.getSnapshot().selfUser) {
+      if (!selfAtStart) {
         options.publish(null);
       }
       return Promise.resolve(null);
     }
+    const cached = readCachedSelfProfile();
+    if (cached) {
+      return Promise.resolve(cached);
+    }
     if (selfProfileRequest) {
       return selfProfileRequest;
     }
-    const selfAtStart = options.getSnapshot().selfUser;
-    const isCurrent = (): boolean =>
-      options.getSnapshot().client === requestClient &&
-      options.getSnapshot().hello === hello &&
-      options.getSnapshot().phase === "connected" &&
-      selfProfileRequest === request;
-    const request: Promise<UserProfile | null> = requestClient
+    const isCurrent = () => selfProfileRequest === request;
+    const request: Promise<UsersSelfProfile | null> = requestClient
       .request<UsersSelfResult>("users.self", {})
       .then(({ profile }) => {
         if (!isCurrent()) {
@@ -68,21 +79,31 @@ export function createGatewaySelfProfile(options: {
         const selfUser = {
           id: profile.id,
           identity: { type: "profile" as const, id: profile.id },
-          name: newerDisplay ? newerDisplay.name : (profile.displayName ?? undefined),
+          name: newerDisplay
+            ? newerDisplay.name
+            : userProfileDisplayName(
+                profile.id,
+                profile.displayName,
+                profile.githubIdentity?.login,
+              ),
           email: profile.emails[0],
-          // Refresh our timestamp fallback without replacing a precise presence/upload revision.
+          ownerChannelSenders: profile.ownerChannelSenders,
           avatarUrl,
         };
-        if (!sameSelfUser(options.getSnapshot().selfUser, selfUser)) {
+        if (!sameSelfUser(currentSelf, selfUser)) {
           options.publish(selfUser);
         }
-        // Publishing identity can synchronously stop or replace the connection.
-        return isCurrent() ? profile : null;
+        if (!isCurrent()) {
+          return null;
+        }
+        cachedSelfProfile = newerDisplay ? null : profile;
+        return profile;
       })
       .catch((error: unknown) => {
         if (!isCurrent()) {
           return null;
         }
+        cachedSelfProfile = null;
         if (error instanceof GatewayRequestError && error.code === "FORBIDDEN") {
           options.publish(null);
           return null;
@@ -99,6 +120,7 @@ export function createGatewaySelfProfile(options: {
   };
   return {
     load: loadSelfProfile,
+    read: readCachedSelfProfile,
     applyPresence: (payload: unknown) => {
       const snapshot = options.getSnapshot();
       const current = snapshot.selfUser;
@@ -117,24 +139,25 @@ export function createGatewaySelfProfile(options: {
         (presence.id !== current?.id ||
           (presence.identity && presence.identity.id !== current.identity?.id))
       ) {
-        // Broad readers receive live identity attachment changes through their own presence row.
         selfProfileRequest = null;
+        cachedSelfProfile = null;
         fallbackAvatarUrl = undefined;
         options.publish(presence);
       } else if (presence.id === current?.id) {
         const updated = {
           ...current,
-          // An omitted presence name clears the display name; profile facts stay canonical.
           name: presence.name,
           avatarUrl: presence.avatarUrl ?? current.avatarUrl,
         };
         if (!sameSelfUser(current, updated)) {
+          cachedSelfProfile = null;
           options.publish(updated);
         }
       }
     },
     invalidate: () => {
       selfProfileRequest = null;
+      cachedSelfProfile = null;
       if (options.getSnapshot().phase !== "connected") {
         fallbackAvatarUrl = undefined;
       }

@@ -1,20 +1,8 @@
-// Transcript echo tests cover destination resolution, custom formatting,
-// channel filtering, metadata forwarding, and failure swallowing.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.js";
 
 const mockDeliverOutboundPayloads = vi.hoisted(() => vi.fn());
-
-vi.mock("../infra/outbound/deliver-runtime.js", () => ({
-  deliverOutboundPayloads: (...args: unknown[]) => mockDeliverOutboundPayloads(...args),
-  deliverOutboundPayloadsInternal: (...args: unknown[]) => mockDeliverOutboundPayloads(...args),
-}));
-
-vi.mock("../infra/outbound/deliver.js", () => ({
-  deliverOutboundPayloads: (...args: unknown[]) => mockDeliverOutboundPayloads(...args),
-  deliverOutboundPayloadsInternal: (...args: unknown[]) => mockDeliverOutboundPayloads(...args),
-}));
 
 vi.mock("../channels/message/runtime.js", () => ({
   sendDurableMessageBatchCore: (...args: unknown[]) => mockDeliverOutboundPayloads(...args),

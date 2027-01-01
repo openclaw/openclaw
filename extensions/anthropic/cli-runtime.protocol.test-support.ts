@@ -9,6 +9,10 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 writeFileSync("fixture.pid", String(process.pid));
 const scenario = process.env.CLAUDE_FIXTURE_SCENARIO;
+const checkMcp = scenario.startsWith("startup-mcp-");
+const starts = existsSync("mcp.starts") ? Number(readFileSync("mcp.starts", "utf8")) + 1 : 1;
+if (checkMcp) writeFileSync("mcp.starts", String(starts));
+const mcpStatus = starts === 1 || scenario === "startup-mcp-down" ? "failed" : "connected";
 const replayReceipts = process.env.CLAUDE_FIXTURE_REPLAY_RECEIPTS !== "0";
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 const request = (id, request) => send({ type: "control_request", request_id: id, request });
@@ -42,6 +46,7 @@ let firstInputUuid;
 let injectedContext;
 let injectedRerunContext;
 const priorResponses = {};
+const limitResponses = {};
 const hostFrames = [];
 let credentialProof;
 let shutdownDescendant;
@@ -110,12 +115,21 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ type: "control_response", response: {
       subtype: "success", request_id: message.request_id, response: { commands: [], models: [] },
     } });
+  } else if (message.type === "control_request" && message.request.subtype === "mcp_status") {
+    const status = hostFrames.length === 2 ? "pending" : mcpStatus;
+    send({ type: "control_response", response: { subtype: "success", request_id: message.request_id,
+      response: { mcpServers: [{ name: "openclaw", status }] } } });
   } else if (message.type === "user") {
     assert.ok(hooks);
+    if (checkMcp) {
+      writeFileSync("mcp.inputs", String(starts), { flag: "a" });
+      system("init", { mcp_servers: [{ name: "openclaw", status: mcpStatus }] });
+    }
     turn++;
     user = message.message.content;
     synthetic = message.isSynthetic === true;
-    writeFileSync("user.received", user);
+    writeFileSync("user.received", typeof user === "string" ? user : JSON.stringify(user));
+    if (turn === 1 && process.env.CLAUDE_FIXTURE_MCP_SERVERS) system("init", { mcp_servers: JSON.parse(process.env.CLAUDE_FIXTURE_MCP_SERVERS) });
     if (scenario === "revoked-prompt") {
       ready("prompt.ready");
       while (!existsSync("prompt.release")) await delay(5);
@@ -329,6 +343,29 @@ for await (const line of createInterface({ input: process.stdin })) {
       });
       continue;
     }
+    if (scenario === "foreground-error" && turn === 1) {
+      nativeResult(undefined, {
+        result: undefined, subtype: "error_during_execution", is_error: true,
+        errors: ["fixture foreground turn failed"],
+      });
+      continue;
+    }
+    if (scenario === "hook-context-limit") {
+      // Claude Code runs every registered prompt hook and caps each additionalContext string.
+      for (const [index, callback_id] of hooks.UserPromptSubmit[0].hookCallbackIds.entries()) {
+        request("limit-" + index, { subtype: "hook_callback", callback_id,
+          input: { hook_event_name: "UserPromptSubmit", prompt: user } });
+      }
+      continue;
+    }
+    if (scenario === "large-image-tool-result") {
+      const images = Array.from({ length: 13 }, (_, index) => ({ type: "image",
+        source: { type: "base64", media_type: "image/jpeg", data: String(index % 10).repeat(475_000) } }));
+      userRecord([{ type: "tool_result", tool_use_id: "toolu_images", content: images }],
+        { tool_use_result: images });
+      nativeResult("inspected");
+      continue;
+    }
     if (scenario === "large-split-record") {
       const record = JSON.stringify({ type: "assistant", message: { role: "assistant",
         content: [{ type: "text", text: "🦞" + "x".repeat(300_000) + "🦞" }] } });
@@ -453,6 +490,23 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (Object.keys(priorResponses).length === 3) {
         lifecycle("started", pendingInputUuid);
         result({ matchedInputUuid: pendingInputUuid, priorResponses });
+      }
+    } else if (id.startsWith("limit-")) {
+      limitResponses[id] = response.hookSpecificOutput?.additionalContext;
+      const callbackCount = hooks.UserPromptSubmit[0].hookCallbackIds.length;
+      if (Object.keys(limitResponses).length === callbackCount) {
+        const hookContexts = [...Array(callbackCount).keys()]
+          .map((index) => limitResponses["limit-" + index])
+          .filter((value) => value !== undefined);
+        // Native caps values, sanitizes reminder tags, then renders hook-named reminders.
+        const modelContext = hookContexts.map((value) => {
+          const capped = value.length > 10000
+            ? "Output too large. Full output saved to: tool-results/additionalContext.txt\n" + value.slice(0, 2000)
+            : value;
+          const sanitized = capped.replaceAll(/<(?=\s*(?:\/\s*)?system-reminder\b)/gi, "&lt;").replace(/<(?=\s*(?:\/\s*)?$)/, "&lt;");
+          return "<system-reminder>\nUserPromptSubmit hook additional context: " + sanitized + "\n</system-reminder>";
+        }).join("\n");
+        result({ hookContexts, modelContext });
       }
     } else if (id === "late-approval") {
       lateDecision = response;

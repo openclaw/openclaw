@@ -27,7 +27,10 @@ function runTurn(parentToolUseId: string | null, records: number, chars: number)
     push({
       type: "user",
       message: {
-        content: [{ type: "tool_result", tool_use_id: `sub-${index}`, content: "r".repeat(chars) }],
+        content: [
+          { type: "tool_result", tool_use_id: `sub-${index}`, content: "r".repeat(chars) },
+          { type: "text", text: "note" },
+        ],
       },
       parent_tool_use_id: parentToolUseId,
     });
@@ -47,7 +50,6 @@ function runTurn(parentToolUseId: string | null, records: number, chars: number)
 
 describe("Claude subagent output budget", () => {
   it("keeps the parent reply after subagent traffic far beyond the raw limit", () => {
-    // 12 MiB of forwarded subagent tool results, which the parser never keeps.
     const { parser, progress } = runTurn(AGENT_CALL, 300, 40 * 1024);
     expect(parser.getErrorText()).toBeNull();
     expect(parser.getOutput()?.text).toBe("completed");
@@ -80,8 +82,8 @@ describe("Claude subagent output budget", () => {
     expect(parser.getErrorText()).toMatch(/exceeded 8388608 characters/);
   });
 
-  it("still bounds a subagent flood by frames", () => {
-    const { parser } = runTurn(AGENT_CALL, 20_001, 1);
-    expect(parser.getErrorText()).toMatch(/exceeded 20000 lines/);
+  it("still bounds a subagent flood by its fixed per-record charge", () => {
+    const { parser } = runTurn(AGENT_CALL, Math.floor((8 * 1024 * 1024) / 65) + 1, 1);
+    expect(parser.getErrorText()).toMatch(/exceeded 8388608 characters/);
   });
 });

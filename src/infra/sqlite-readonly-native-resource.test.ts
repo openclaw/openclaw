@@ -1,12 +1,12 @@
-import "../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs";
+import "../test-utils/prepare-compiled-subprocesses.js";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { MessageChannel } from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { SqliteSnapshotCleanupError } from "./sqlite-readonly-location-cleanup.js";
+import { SqliteSnapshotCleanupError } from "./sqlite-lifecycle-errors.js";
 import {
   createSqliteReadOnlyNativeResourceClient,
   createSqliteReadOnlyNativeResourceConnection,
@@ -70,7 +70,6 @@ function fixture() {
   operations.copy.mockReset().mockImplementation(async (pathname) => pathname);
   operations.remove.mockReset().mockResolvedValue(undefined);
   const { port1, port2 } = new MessageChannel();
-  // This is the host policy boundary, not physical filesystem or process proof.
   const inventory = new Set<string>();
   const hostMessages: SqliteNativeOwnerRequest[] = [];
   const hostPolicy = vi.fn((_request: SqliteNativeOwnerRequest) => {});
@@ -105,7 +104,6 @@ function fixture() {
     try {
       if (cleanup.expectedFailure) {
         await expect(resource.close()).rejects.toThrow(cleanup.expectedFailure);
-        // A refused resource close still leaves the fixture's native producer to join.
         await cleanup.closeNative();
       } else {
         await resource.close();

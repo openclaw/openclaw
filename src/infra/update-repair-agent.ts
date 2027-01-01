@@ -1,6 +1,11 @@
 import { createAgentCleanupScope } from "../agents/run-cleanup-timeout.js";
 import { renderTriagePrompt } from "../commands/triage-prompt.js";
 import { redactSupportString } from "../logging/diagnostic-support-redaction.js";
+import {
+  monotonicDeadlineAfter,
+  monotonicNow,
+  remainingMonotonicMs,
+} from "../shared/monotonic-time.js";
 import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 import { racePromiseWithAbortSignal } from "./abort-signal.js";
 import {
@@ -10,7 +15,7 @@ import {
   type UpdateRepairResult,
   type UpdateRepairValidation,
 } from "./update-repair-protocol.js";
-import { repairSummary, runLocalUpdateRepairTurn } from "./update-repair-turn.js";
+import { createLocalUpdateRepairTurn, repairSummary } from "./update-repair-turn.js";
 import { UpdateRequesterRevokedError } from "./update-requester-authority.js";
 
 type RepairAttempt = UpdateRepairResult["attempts"][number];
@@ -46,13 +51,10 @@ function repairPrompt(params: UpdateRepairParams, validation: UpdateRepairValida
     .slice(0, 20)
     .map((line) => clean(line, 200))
     .join("\n");
-  // This repair-only prompt needs failure context plus the complete scope contract.
-  // Cap at 8 KiB (~2K tokens); reserve the contract before truncating observations.
   const remaining = 8 * 1024 - Buffer.byteLength(contract);
   return contract + truncateUtf8Prefix(`${evidence}\nSymptoms:\n${symptoms}`, remaining);
 }
 
-/** Bound caller-owned read-only diagnostics outside temporary process paths. Late answers are ignored. */
 async function validateRepair(
   params: UpdateRepairParams,
   signal: AbortSignal,
@@ -67,11 +69,8 @@ async function validateRepair(
   return { ...parsed, summary: repairSummary(parsed.summary, params.target) };
 }
 
-// agent exec temporarily binds process-global config/paths. Reject an
-// overlapping repair slot rather than let one installation inherit another's env.
 let repairActive = false;
 
-/** The caller retains activation, service lifecycle, snapshots, and rollback ownership. */
 export async function runUpdateRepairLoop(params: UpdateRepairParams): Promise<UpdateRepairResult> {
   const attempts: RepairAttempt[] = [];
   let finalValidation: UpdateRepairValidation = {
@@ -93,7 +92,7 @@ export async function runUpdateRepairLoop(params: UpdateRepairParams): Promise<U
     return stop("aborted", "Invalid repair budget.");
   }
   const budget = parsedBudget.data;
-  const deadline = Date.now() + budget.wallClockMs;
+  const deadline = monotonicDeadlineAfter(budget.wallClockMs);
   const wall = new AbortController();
   const timer = setTimeout(() => wall.abort(new Error("wall-clock-budget")), budget.wallClockMs);
   const signal = params.signal ? AbortSignal.any([wall.signal, params.signal]) : wall.signal;
@@ -119,64 +118,38 @@ export async function runUpdateRepairLoop(params: UpdateRepairParams): Promise<U
     if (budget.maxToolCalls === 0) {
       return stop("aborted", "tool-call-budget");
     }
-    const runtime = await import("./update-repair-agent.runtime.js");
-    assertCurrent();
     const baselineScore = finalValidation.score;
-    const selected = await runtime.withUpdateRepairEnvironment(params.target, () =>
-      runtime.prepareUpdateRepairInference(signal, Math.max(1, deadline - Date.now())),
-    );
-    assertCurrent();
-    if (!selected.ok) {
-      return stop("unavailable", repairSummary(selected.reason, params.target));
-    }
-    const { route, modelFallbacks } = selected;
-    params.onEvent?.({ type: "route-selected", model: route.model, provider: route.provider });
-    assertCurrent();
-    const started = Date.now();
-    const timeoutMs = Math.min(budget.perTurnMs, deadline - started);
+    let started = monotonicNow();
+    const timeoutMs = Math.min(budget.perTurnMs, Math.floor(remainingMonotonicMs(deadline)));
     if (timeoutMs <= 0) {
       return stop("aborted", "wall-clock-budget");
     }
-    params.onEvent?.({
-      type: "turn-started",
-      turn: 1,
-      model: route.model,
-      provider: route.provider,
-    });
-    const turnController = new AbortController();
-    const turnTimer = setTimeout(
-      () => turnController.abort(new Error("per-turn-budget")),
-      timeoutMs,
+    const outcome = await cleanup.run(() =>
+      createLocalUpdateRepairTurn(params.target)({
+        wallClockMs: Math.max(1, remainingMonotonicMs(deadline)),
+        prompt: repairPrompt(params, finalValidation),
+        timeoutMs,
+        maxToolCalls: budget.maxToolCalls,
+        signal,
+        onRoute: (route) => {
+          started = monotonicNow();
+          params.onEvent?.({ type: "route-selected", ...route });
+          params.onEvent?.({ type: "turn-started", turn: 1, ...route });
+        },
+        isCurrent: () => {
+          assertCurrent();
+          return true;
+        },
+      }),
     );
-    const turnSignal = AbortSignal.any([signal, turnController.signal]);
-    let outcome;
-    try {
-      outcome = await cleanup.run(() =>
-        runLocalUpdateRepairTurn({
-          target: params.target,
-          route,
-          modelFallbacks,
-          prompt: repairPrompt(params, finalValidation),
-          timeoutMs,
-          maxToolCalls: budget.maxToolCalls,
-          signal: turnSignal,
-          isCurrent: () => {
-            assertCurrent();
-            return true;
-          },
-        }),
-      );
-    } finally {
-      clearTimeout(turnTimer);
-    }
-    if (outcome.status === "unavailable") {
-      return stop("unavailable", outcome.reason);
+    if (outcome.status !== "completed") {
+      return stop(outcome.status, outcome.reason);
     }
     const attempt: RepairAttempt = {
       turn: 1,
       model: outcome.model,
       provider: outcome.provider,
-      durationMs: Date.now() - started,
+      durationMs: monotonicNow() - started,
       toolCalls: outcome.toolCalls,
       summary: outcome.summary,
       validation: {
@@ -187,8 +160,6 @@ export async function runUpdateRepairLoop(params: UpdateRepairParams): Promise<U
     };
     attempts.push(attempt);
     finalValidation = attempt.validation;
-    // Even failed/timed-out turns may have changed files. Validate after the
-    // runner has drained; never infer repair from its self-reported result.
     try {
       assertCurrent();
       if (cleanup.outcome === "uncertain") {
@@ -222,7 +193,7 @@ export async function runUpdateRepairLoop(params: UpdateRepairParams): Promise<U
     if (finalValidation.ok) {
       return stop("repaired");
     }
-    if (turnController.signal.aborted || outcome.timedOut) {
+    if (outcome.timedOut) {
       return stop("aborted", "per-turn-budget");
     }
     if (outcome.toolCalls >= budget.maxToolCalls) {
@@ -239,7 +210,6 @@ export async function runUpdateRepairLoop(params: UpdateRepairParams): Promise<U
     );
   } finally {
     clearTimeout(timer);
-    // Failed cleanup retains the process-local owner; Doctor cannot prove resource closure.
     repairActive = cleanup.outcome === "uncertain";
   }
 }

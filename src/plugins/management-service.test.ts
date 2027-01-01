@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginsReloadParams } from "../../packages/gateway-protocol/src/schema/plugins.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { assertConfigWriteAllowedInCurrentMode } from "../config/config-write-guard.js";
-import { buildPluginCapabilitySummary, computeDeclaredSurfaceHash } from "./capability-summary.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
+import { buildPluginCapabilitySummary } from "./capability-summary.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import { hashStableJson } from "./installed-plugin-index-hash.js";
 import { recordInstalledPluginIndexInstallOwner } from "./installed-plugin-index-install-owner.js";
 import type { PluginLifecycleRuntimeApply } from "./lifecycle.js";
@@ -31,11 +33,13 @@ const mocks = vi.hoisted(() => ({
   slotSelection: vi.fn((config: unknown) => config),
 }));
 
+// mock-isolation: config reads and writes come from per-test fixtures, never the real config file.
 vi.mock("../config/config.js", () => ({
   assertConfigWriteAllowedInCurrentMode: (params?: { env?: NodeJS.ProcessEnv }) => {
     assertConfigWriteAllowedInCurrentMode(params);
   },
   readConfigFileSnapshot: async () => (await mocks.readConfig()).snapshot,
+  readConfigFileSnapshotWithPluginMetadata: () => mocks.readConfig(),
   readConfigFileSnapshotForWrite: () => mocks.readConfig(),
   replaceConfigFile: (params: unknown) => mocks.replaceConfig(params),
 }));
@@ -72,7 +76,6 @@ vi.mock("./plugin-metadata-snapshot.js", () => ({
 }));
 
 vi.mock("./installed-plugin-index-records.js", async (importOriginal) => ({
-  // Keep the pure config/record helpers real; only record IO is stubbed.
   ...(await importOriginal<typeof import("./installed-plugin-index-records.js")>()),
   loadInstalledPluginIndexInstallRecords: (...args: unknown[]) => mocks.installRecords(...args),
   readPersistedInstalledPluginIndexInstallRecordsAsync: (...args: unknown[]) =>
@@ -127,7 +130,26 @@ describe("plugin management service", () => {
     mockHostedOfficialCatalog(mocks.officialCatalog, []);
   });
 
-  it.each(["batch", "cross-owner"] as const)(
+  it("projects third-party manifest recommendations into the cold management catalog", async () => {
+    const metadata = metadataSnapshot({
+      enabled: false,
+      id: "community-planner",
+      origin: "global",
+    });
+    const manifest = metadata.plugins[0]!;
+    manifest.recommendedPrompts = ["Plan my week. Prioritize commitments."];
+    mocks.metadata.mockReturnValue(metadata);
+    const catalog = await listManagedPlugins({
+      config: {},
+      env: {},
+      officialCatalog: { entries: [] },
+    });
+    expect(catalog.plugins[0]?.recommendedPrompts).toEqual([
+      "Plan my week. Prioritize commitments.",
+    ]);
+  });
+
+  it.each(["batch", "cross-owner", "busy", "wait"] as const)(
     "validates current package owners before targeted reload: %s",
     async (mode) => {
       const acceptedSurface = buildPluginCapabilitySummary({
@@ -169,42 +191,57 @@ describe("plugin management service", () => {
         plugins: [...first.plugins, ...second.plugins],
         byPluginId: new Map([...first.byPluginId, ...second.byPluginId]),
       });
+      const pinned = mode === "batch" || mode === "cross-owner";
       const application = {
         operationId: "reload",
         generation: 4,
-        pluginIds: ["first", "second"],
+        pluginIds: mode === "busy" ? ["second"] : ["first", "second"],
       };
       const applyRuntime = vi.fn<PluginLifecycleRuntimeApply>(async (request) => {
         request.assertInvokerOwned?.();
         expect(request.config).toEqual(config);
-        expect(request.pluginIds).toEqual(application.pluginIds);
-        expect(request.expectedSourceDigests).toEqual({
-          first: "a".repeat(64),
-          second: "b".repeat(64),
-        });
+        expect(request.pluginIds).toEqual(["first", "second"]);
+        expect(request.reloadGroups).toEqual(mode === "busy" ? [["first"], ["second"]] : undefined);
+        expect(request.expectedSourceDigests).toEqual(
+          pinned
+            ? {
+                first: "a".repeat(64),
+                second: "b".repeat(64),
+              }
+            : undefined,
+        );
         return application;
       });
       const request: PluginsReloadParams = {
-        plugins: [
-          {
-            pluginId: "first",
-            installHash: hashStableJson(first.index.installRecords.first),
-            sourceDigests:
-              mode === "cross-owner" ? { second: "a".repeat(64) } : { first: "a".repeat(64) },
-          },
-          {
-            pluginId: "second",
-            installHash: hashStableJson(second.index.installRecords.second),
-            sourceDigests: { second: "b".repeat(64) },
-          },
-        ],
+        waitForDrain: mode === "wait",
+        plugins: !pinned
+          ? [{ pluginId: "first" }, { pluginId: "second" }]
+          : [
+              {
+                pluginId: "first",
+                installHash: hashStableJson(first.index.installRecords.first),
+                sourceDigests:
+                  mode === "cross-owner" ? { second: "a".repeat(64) } : { first: "a".repeat(64) },
+              },
+              {
+                pluginId: "second",
+                installHash: hashStableJson(second.index.installRecords.second),
+                sourceDigests: { second: "b".repeat(64) },
+              },
+            ],
       };
       const pending = reloadManagedPlugin({ ...request, applyRuntime, env: {} });
       if (mode === "cross-owner") {
         await expect(pending).rejects.toThrow("different package owner");
         expect(applyRuntime).not.toHaveBeenCalled();
       } else {
-        await expect(pending).resolves.toMatchObject({ application });
+        await expect(pending).resolves.toMatchObject({
+          application,
+          pluginIds: application.pluginIds,
+        });
+        if (mode === "busy") {
+          expect((await pending).application.warnings).toEqual([expect.stringContaining("first")]);
+        }
         expect(applyRuntime).toHaveBeenCalledOnce();
       }
       expect(mocks.replaceConfig).not.toHaveBeenCalled();
@@ -394,16 +431,14 @@ describe("plugin management service", () => {
 
     await setManagedPluginEnabled({ pluginId: "workboard", enabled: true, env: {} });
 
-    expect(mocks.replaceConfig).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sourceConfig: {
-          plugins: {
-            allow: [],
-            entries: { workboard: { enabled: true } },
-          },
+    expectPartialCall(mocks.replaceConfig, {
+      sourceConfig: {
+        plugins: {
+          allow: [],
+          entries: { workboard: { enabled: true } },
         },
-      }),
-    );
+      },
+    });
   });
 
   it("retains files and tracking when authority is revoked during drain", async () => {
@@ -464,13 +499,11 @@ describe("plugin management service", () => {
       ]);
       expect(mocks.applyUninstall).not.toHaveBeenCalled();
       expect(mocks.commitRecords).not.toHaveBeenCalled();
-      expect(mocks.replaceConfig).toHaveBeenCalledWith(
-        expect.objectContaining({
-          writeOptions: expect.objectContaining({
-            afterWrite: { mode: "none", reason: "plugin lifecycle applies runtime" },
-          }),
+      expectPartialCall(mocks.replaceConfig, {
+        writeOptions: expect.objectContaining({
+          afterWrite: { mode: "none", reason: "plugin lifecycle applies runtime" },
         }),
-      );
+      });
     } finally {
       release.resolve();
     }

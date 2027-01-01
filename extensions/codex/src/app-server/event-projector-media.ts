@@ -3,7 +3,10 @@ import {
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   type MessagingToolSend,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import type { AgentHarnessToolResultTelemetry } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import {
+  createDeliveredMediaContentMatcher,
+  type AgentHarnessToolResultTelemetry,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import type { RemoteWorkspaceFileReader } from "openclaw/plugin-sdk/file-access-runtime";
 import { generatedImageAssetFromBase64 } from "openclaw/plugin-sdk/image-generation";
 import { resolveGeneratedMediaMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
@@ -26,7 +29,14 @@ type GeneratedImageResult = {
 
 export class CodexGeneratedMediaProjection {
   private readonly itemIds = new Set<string>();
-  private readonly mediaByItemId = new Map<string, { mediaUrl?: string; savedPath?: string }>();
+  private readonly mediaByItemId = new Map<
+    string,
+    {
+      mediaUrl?: string;
+      savedPath?: string;
+      deliveredBy?: ReturnType<typeof createDeliveredMediaContentMatcher>;
+    }
+  >();
   private readonly gatewayMaterializedItemIds = new Set<string>();
   private readonly pendingMaterializationsByItemId = new Map<string, Promise<void>>();
 
@@ -48,8 +58,6 @@ export class CodexGeneratedMediaProjection {
     if (item?.type !== "imageGeneration") {
       return;
     }
-    // Image generation is already a billable side effect even if its remote
-    // artifact cannot be transferred into this gateway's media store.
     this.itemIds.add(item.id);
     const savedPath = readString(item, "savedPath")?.trim();
     if (savedPath) {
@@ -135,8 +143,6 @@ export class CodexGeneratedMediaProjection {
       if (this.gatewayMaterializedItemIds.has(params.itemId)) {
         return;
       }
-      // A malformed, oversized, or failed sibling event must not suppress a
-      // valid completion carrying the same Codex image item.
       pending = this.pendingMaterializationsByItemId.get(params.itemId);
     }
 
@@ -182,11 +188,10 @@ export class CodexGeneratedMediaProjection {
         asset.fileName,
       );
       this.gatewayMaterializedItemIds.add(params.itemId);
-      // Both Codex event shapes can carry a DevBox-local savedPath; channel
-      // delivery must always use the copy materialized on this gateway.
       this.mediaByItemId.set(params.itemId, {
         ...this.mediaByItemId.get(params.itemId),
         mediaUrl: saved.path,
+        deliveredBy: createDeliveredMediaContentMatcher(asset.buffer),
       });
     } catch (error) {
       embeddedAgentLog.warn(
@@ -207,49 +212,55 @@ export class CodexGeneratedMediaProjection {
       AgentHarnessToolResultTelemetry["confirmedMediaDeliveries"]
     >;
   }) {
-    const generatedUrls = new Set<string>();
-    const generatedUrlBySource = new Map<string, string>();
+    const pendingMedia = new Set<string>();
+    const projectedUrlBySource = new Map<string, string>();
     for (const { mediaUrl, savedPath } of this.mediaByItemId.values()) {
       if (!mediaUrl) {
         continue;
       }
-      generatedUrls.add(mediaUrl);
-      generatedUrlBySource.set(normalizeMediaReferenceForComparison(mediaUrl), mediaUrl);
+      pendingMedia.add(mediaUrl);
+      projectedUrlBySource.set(normalizeMediaReferenceForComparison(mediaUrl), mediaUrl);
       if (savedPath) {
-        generatedUrlBySource.set(normalizeMediaReferenceForComparison(savedPath), mediaUrl);
+        projectedUrlBySource.set(normalizeMediaReferenceForComparison(savedPath), mediaUrl);
       }
     }
     const sentMediaUrls = new Set(params.messagingToolSentMediaUrls);
-    const generatedUrlsByTarget = new Map<MessagingToolSend, Set<string>>();
+    const projectedUrlsByTarget = new Map<MessagingToolSend, Set<string>>();
     for (const delivery of params.confirmedMediaDeliveries ?? []) {
-      for (const sourceUrl of delivery.sourceUrls) {
-        const generatedUrl = generatedUrlBySource.get(
-          normalizeMediaReferenceForComparison(sourceUrl),
-        );
-        if (!generatedUrl) {
+      const projectedUrls = delivery.sourceUrls.map((sourceUrl) =>
+        projectedUrlBySource.get(normalizeMediaReferenceForComparison(sourceUrl)),
+      );
+      if (delivery.kind === "outbound") {
+        for (const { mediaUrl, deliveredBy } of this.mediaByItemId.values()) {
+          if (deliveredBy?.(delivery.target)) {
+            projectedUrls.push(mediaUrl);
+          }
+        }
+      }
+      for (const projectedUrl of projectedUrls) {
+        if (!projectedUrl) {
           continue;
         }
         if (delivery.kind === "sourceReply") {
-          // The source reply already owns its real attachment and transcript mirror.
-          generatedUrls.delete(generatedUrl);
+          pendingMedia.delete(projectedUrl);
         } else {
-          const targetUrls = generatedUrlsByTarget.get(delivery.target) ?? new Set<string>();
-          targetUrls.add(generatedUrl);
-          generatedUrlsByTarget.set(delivery.target, targetUrls);
-          sentMediaUrls.add(generatedUrl);
+          const targetUrls = projectedUrlsByTarget.get(delivery.target) ?? new Set<string>();
+          targetUrls.add(projectedUrl);
+          projectedUrlsByTarget.set(delivery.target, targetUrls);
+          sentMediaUrls.add(projectedUrl);
         }
       }
     }
     const mediaUrls = new Set(params.toolMediaUrls?.map((url) => url.trim()).filter(Boolean) ?? []);
-    for (const mediaUrl of generatedUrls) {
+    for (const mediaUrl of pendingMedia) {
       mediaUrls.add(mediaUrl);
     }
     return {
       toolMediaUrls: mediaUrls.size > 0 ? [...mediaUrls] : params.toolMediaUrls,
-      hostOwnedToolMediaUrls: generatedUrls.size > 0 ? [...generatedUrls] : undefined,
+      hostOwnedToolMediaUrls: pendingMedia.size > 0 ? [...pendingMedia] : undefined,
       messagingToolSentMediaUrls: [...sentMediaUrls],
       messagingToolSentTargets: params.messagingToolSentTargets.map((target) => {
-        const aliases = generatedUrlsByTarget.get(target);
+        const aliases = projectedUrlsByTarget.get(target);
         return aliases
           ? { ...target, mediaUrls: [...new Set([...(target.mediaUrls ?? []), ...aliases])] }
           : target;

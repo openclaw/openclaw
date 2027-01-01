@@ -15,8 +15,8 @@ export function buildGoogleHttpOptions(
   if (fetcher) {
     httpOptions.fetch = fetcher;
   }
+  const baseUrl = typeof model.baseUrl === "string" ? model.baseUrl.trim() : "";
   if (profile === "vertex") {
-    const baseUrl = model.baseUrl.trim();
     if (baseUrl && !baseUrl.includes("{location}")) {
       httpOptions.baseUrl = baseUrl;
       httpOptions.baseUrlResourceScope = ResourceScope.COLLECTION;
@@ -29,9 +29,11 @@ export function buildGoogleHttpOptions(
         httpOptions.apiVersion = "";
       }
     }
-  } else if (model.baseUrl) {
-    httpOptions.baseUrl = model.baseUrl;
-    httpOptions.apiVersion = ""; // baseUrl already includes the version path.
+  } else if (baseUrl) {
+    httpOptions.baseUrl = baseUrl;
+    httpOptions.apiVersion = "";
+  } else {
+    httpOptions.apiVersion = "v1beta";
   }
   const headers =
     profile === "vertex"
@@ -39,7 +41,7 @@ export function buildGoogleHttpOptions(
       : getAiTransportHost().resolveProviderRequestHeaders({
           provider: model.provider,
           api: model.api,
-          baseUrl: model.baseUrl,
+          baseUrl,
           callerHeaders: mergeTransportHeaders(model.headers, optionsHeaders),
           precedence: "caller-wins",
           model,

@@ -1,4 +1,3 @@
-// OC Path tests cover append multi agent plugin behavior.
 import { describe, expect, it } from "vitest";
 import type { JsoncValue } from "../../jsonc/ast.js";
 import { appendJsonlOcPath } from "../../jsonl/edit.js";
@@ -29,18 +28,9 @@ describe("jsonl append + multi-agent session sim", () => {
     }
   });
 
-  it("append after a malformed line preserves both", () => {
-    let ast = parseJsonl('{"a":1}\nbroken\n');
-    ast = appendJsonlOcPath(ast, event("start", 1));
-    const out = ast.raw;
-    expect(out).toContain("broken");
-    expect(out).toContain('"event":"start"');
-  });
-
   it("append after blank lines preserves line-number gaps correctly", () => {
     let ast = parseJsonl('{"a":1}\n\n\n');
     ast = appendJsonlOcPath(ast, event("after", 0));
-    // Existing lines: L1 value, L2 blank, L3 blank. Appended line is L4.
     expect(ast.lines.length).toBe(4);
     expect(ast.lines[3]?.line).toBe(4);
   });

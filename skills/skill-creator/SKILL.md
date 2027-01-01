@@ -7,6 +7,8 @@ description: "Author or review AgentSkills: create, repair, validate, or restruc
 
 ## Workflow
 
+For review or validation only, inspect the existing contract and resources, run the applicable checks in step 5, and report findings without creating a proposal or editing files.
+
 1. Establish the contract.
    - Read the existing skill and its resources, or collect concrete requests for a new skill.
    - Separate actual workflow branches from synonyms for the same branch.
@@ -29,9 +31,11 @@ description: "Author or review AgentSkills: create, repair, validate, or restruc
    - Repository-owned skill source: use the repository's normal edit and review workflow.
    - **Done when:** the proposal or source diff implements every branch from step 1 and contains every resource from step 3.
 
-5. Validate.
-   - Run `python {baseDir}/scripts/quick_validate.py <skill-directory>` and execute every touched helper's focused test.
+5. Validate with Python 3. Substitute `py -3` on Windows or `python` if it runs Python 3.
+   - Run `python3 "{baseDir}/scripts/quick_validate.py" <skill-directory>` and execute every touched helper's focused test.
    - **Done when:** frontmatter passes, resource pointers resolve, and every touched helper passes its focused test.
+
+For a requested distributable archive, run `python3 "{baseDir}/scripts/package_skill.py" <skill-directory> [output-directory]` and check the resulting `.skill` file.
 
 ## Frontmatter
 

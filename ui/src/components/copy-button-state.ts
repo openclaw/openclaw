@@ -3,6 +3,7 @@ import { copyToClipboard } from "../lib/clipboard.ts";
 
 const COPIED_FOR_MS = 1500;
 const ERROR_FOR_MS = 2000;
+let latestCopyFocusAttempt = 0;
 export function copyMarkdownLabel(): string {
   return t("chat.actions.copyAsMarkdown");
 }
@@ -11,6 +12,7 @@ type CopyButtonTargets = {
   label?: HTMLElement;
   feedback?: HTMLElement;
   announcement?: HTMLElement;
+  onFeedback?: (label: string | undefined) => void;
 };
 
 function readButtonLabel(button: HTMLButtonElement, targets: CopyButtonTargets) {
@@ -23,17 +25,15 @@ function setButtonLabel(
   label: string,
   showFeedback = false,
 ) {
-  // Feedback sits beside fixed-size icons; actionable tooltips dismiss on click.
   const feedback = targets.feedback;
   if (feedback) {
     feedback.hidden = !showFeedback;
     feedback.textContent = label;
   }
-  // Keep the live region present while clearing idle and pending announcements.
   if (targets.announcement) {
     targets.announcement.textContent = showFeedback ? label : "";
   }
-  // Preserve renderer-owned text markers while updating visible feedback.
+  targets.onFeedback?.(showFeedback ? label : undefined);
   const visibleLabel = targets.label?.lastChild;
   if (visibleLabel?.nodeType === Node.TEXT_NODE) {
     visibleLabel.nodeValue = label;
@@ -53,8 +53,10 @@ export async function handleCopyButton(
   if (!button || button.dataset.copyState === "copying") {
     return false;
   }
+  const ownerDocument = button.ownerDocument;
+  const restoreFocus = ownerDocument.activeElement === button;
+  const focusAttempt = ++latestCopyFocusAttempt;
 
-  // Older reset timers must not replace feedback from a newer copy attempt.
   const attempt = String(Number(button.dataset.copyAttempt ?? "0") + 1);
   button.dataset.copyAttempt = attempt;
   button.dataset.copyState = "copying";
@@ -62,8 +64,6 @@ export async function handleCopyButton(
   button.disabled = true;
   setButtonLabel(button, targets, idleLabel);
 
-  // Callers key mutable controls by payload, retiring their fallback and feedback
-  // when the text changes. Already-submitted native writes cannot be cancelled.
   const isCurrent = () => button.isConnected && button.dataset.copyAttempt === attempt;
   const copied = await copyToClipboard(text, isCurrent);
   delete button.dataset.copyState;
@@ -72,9 +72,20 @@ export async function handleCopyButton(
   if (!isCurrent()) {
     return false;
   }
+  if (restoreFocus) {
+    window.setTimeout(() => {
+      const { activeElement, body } = ownerDocument;
+      if (
+        isCurrent() &&
+        focusAttempt === latestCopyFocusAttempt &&
+        (!activeElement || activeElement === body)
+      ) {
+        button.focus({ preventScroll: true });
+      }
+    }, 0);
+  }
 
   button.dataset.copyState = copied ? "copied" : "error";
-  // Keep a locale rerender that landed while the clipboard write was pending.
   const resetLabel = readButtonLabel(button, targets) ?? idleLabel;
   const feedbackLabel = t(copied ? "common.copied" : "common.copyFailed");
   setButtonLabel(button, targets, feedbackLabel, true);
@@ -85,7 +96,6 @@ export async function handleCopyButton(
       return;
     }
     delete button.dataset.copyState;
-    // A locale rerender can replace the idle label while feedback is still active.
     const renderedLabel = readButtonLabel(button, targets);
     setButtonLabel(
       button,

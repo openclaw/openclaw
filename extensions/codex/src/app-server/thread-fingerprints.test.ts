@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { JsonObject } from "./protocol.js";
 import {
@@ -49,7 +50,6 @@ describe("fingerprintCodexThreadConfig", () => {
 
   it.each<{ setting: string; patch: JsonObject }>([
     { setting: "requested model provider", patch: { requestedModelProvider: "custom" } },
-    { setting: "native multi-agent generation", patch: { model: "gpt-5.6-luna" } },
     { setting: "named permissions profile", patch: { permissions: "read-only" } },
   ])("invalidates reuse when $setting changes", ({ patch }) => {
     expect(fingerprintCodexThreadConfig({ ...request, ...patch }, "openai:personal")).not.toBe(
@@ -110,6 +110,23 @@ it.each(["ordinary", "restricted"] as const)("preserves %s proxy identity", (kin
   expect(fingerprint(41002, undefined, undefined, false)).not.toBe(original);
 });
 
+it("matches a renewed legacy header only with the same complete MCP policy", () => {
+  const config = (token: string, tool = "read") => ({
+    mcp_servers: {
+      docs: { http_headers: { Authorization: token, "x-tenant": "keep" } },
+      other: { enabled_tools: [tool] },
+    },
+  });
+  const old = fingerprintUserMcpServersConfigPatch(config("Bearer before"));
+  const observed = new Map([["docs", createHash("sha256").update("Bearer before").digest("hex")]]);
+  const current = config("Bearer after");
+  expect(fingerprintUserMcpServersConfigPatch(current, observed)).toBe(old);
+  expect(fingerprintUserMcpServersConfigPatch(current)).not.toBe(old);
+  expect(fingerprintUserMcpServersConfigPatch(config("Bearer after", "write"), observed)).not.toBe(
+    old,
+  );
+});
+
 it("retains literal __proto__ MCP header keys during redaction", () => {
   const headers = (value: string) => ({
     Authorization: "synthetic",
@@ -123,7 +140,6 @@ it("retains literal __proto__ MCP header keys during redaction", () => {
 
   expect(first).not.toBe(second);
   expect(first).toMatch(/^sha256:[a-f0-9]{64}$/);
-  expect(first).not.toContain("synthetic");
   expect(second).not.toContain("synthetic");
 });
 

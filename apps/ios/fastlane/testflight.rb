@@ -40,11 +40,28 @@ def preflight_testflight!(app:, expected_group_id: nil)
   group
 end
 
-def testflight_train_builds(app:, short_version:)
+def testflight_train_builds(app:, short_version: nil)
   Spaceship::ConnectAPI::Build.all(
     app_id: app.id, version: short_version, platform: Spaceship::ConnectAPI::Platform::IOS,
     includes: "preReleaseVersion,buildBetaDetail", limit: 200
   ).select { |build| build.processing_state == "VALID" && build.expired == false }
+end
+
+def saved_testflight_version
+  path = ENV["OPENCLAW_IOS_RELEASE_PLAN"].to_s
+  JSON.parse(File.read(path)).fetch("appStoreVersion") unless path.empty?
+end
+
+def testflight_review_facts(app:, short_versions:, public_version:)
+  open_versions = short_versions.uniq.select { |version| Gem::Version.new(version) > Gem::Version.new(public_version || "0") }
+  facts = open_versions.flat_map { |version| testflight_train_builds(app: app, short_version: version) }.map do |build|
+    { shortVersion: build.app_version, externalState: build.build_beta_detail&.external_build_state }
+  end.uniq
+  FastlaneCore::UI.message("Open TestFlight versions: #{facts.map { |fact| fact.values.join(" ") }.join(", ")}")
+  if open_versions.any? && facts.none? { |fact| fact[:externalState] }
+    warn "#{"::warning::" if ENV["GITHUB_ACTIONS"] == "true"}App Store Connect returned no TestFlight review states for #{open_versions.join(", ")}. Planning from the package version."
+  end
+  facts
 end
 
 def testflight_build_facts(build, group_build_ids, store_build_ids)
@@ -76,13 +93,17 @@ def assert_testflight_upload_ready!(plan)
   unless frozen.fetch("destination") == "testflight" && frozen.fetch("testflight").fetch("groupId") == plan.fetch("testflight").fetch("groupId")
     FastlaneCore::UI.user_error!("TestFlight destination or group changed after planning; start a new release attempt.")
   end
-  pending = plan.fetch("testflight").fetch("pendingBuild")
-  if pending
-    FastlaneCore::UI.user_error!("TestFlight build #{pending.fetch("shortVersion")} (#{pending.fetch("buildNumber")}) is already awaiting review; no new upload was attempted.")
-  end
 end
 
-def stage_ios_testflight_release!(api_key:, short_version:, build_number:, notes:, processing_timeout:)
+def record_testflight_result!(build:, group:, state:, outcome:)
+  result = { "buildId" => build.id, "shortVersion" => build.app_version, "buildNumber" => build.version.to_s, "groupId" => group.id, "externalState" => state, "outcome" => outcome }
+  result_path = ENV["OPENCLAW_TESTFLIGHT_RESULT_FILE"].to_s
+  File.write(result_path, "#{JSON.pretty_generate(result)}\n") unless result_path.empty?
+  FastlaneCore::UI.success("TestFlight build #{build.app_version} (#{build.version}): #{outcome}; external state #{state}.")
+  result
+end
+
+def stage_ios_testflight_release!(api_key:, short_version:, build_number:, notes:, processing_timeout:, after_upload:)
   frozen = JSON.parse(File.read(ENV.fetch("OPENCLAW_IOS_RELEASE_PLAN")))
   unless frozen.fetch("destination") == "testflight" && frozen.fetch("appStoreVersion") == short_version && frozen.fetch("buildNumber").to_s == build_number
     FastlaneCore::UI.user_error!("TestFlight staging requires the exact saved release destination and build identity.")
@@ -96,7 +117,11 @@ def stage_ios_testflight_release!(api_key:, short_version:, build_number:, notes
   state = build.build_beta_detail&.external_build_state
   pending = builds.find { |candidate| candidate.id != build.id && TESTFLIGHT_REVIEW_STATES.include?(candidate.build_beta_detail&.external_build_state) }
   if pending && state == "READY_FOR_BETA_SUBMISSION"
-    FastlaneCore::UI.user_error!("TestFlight build #{pending.version} is already awaiting review in this train; retry staging after its review completes.")
+    unless after_upload
+      FastlaneCore::UI.user_error!("TestFlight build #{pending.version} is already awaiting review in this train; retry staging after its review completes.")
+    end
+    FastlaneCore::UI.important("Build #{build_number} was uploaded but not submitted for external testing, because TestFlight build #{pending.version} is still awaiting review. Internal groups receive it only if they use automatic distribution. After that review completes, a later upload or staging this build from its saved artifacts reaches external testers.")
+    return record_testflight_result!(build: build, group: group, state: state, outcome: "internal-only")
   end
   unless ["READY_FOR_BETA_SUBMISSION", "BETA_APPROVED", *TESTFLIGHT_REVIEW_STATES, *TESTFLIGHT_AVAILABLE_STATES].include?(state)
     FastlaneCore::UI.user_error!("TestFlight build #{short_version} (#{build_number}) cannot be distributed in state #{state || "unknown"}; inspect App Store Connect before retrying staging.")
@@ -136,11 +161,23 @@ def stage_ios_testflight_release!(api_key:, short_version:, build_number:, notes
     expire_previous_builds: false,
     uses_non_exempt_encryption: false
   )
-  saved_build = Spaceship::ConnectAPI::Build.get(build_id: build.id, includes: "preReleaseVersion,buildBetaDetail")
-  saved_notes = saved_build.get_beta_build_localizations.select { |localization| localization.locale == "en-US" }
-  unless group.fetch_builds.any? { |candidate| candidate.id == build.id } && saved_build.build_beta_detail&.auto_notify_enabled == true &&
-      saved_notes.length == 1 && saved_notes.first.whats_new == expected_notes
-    FastlaneCore::UI.user_error!("TestFlight distribution readback did not match the group, automatic notification, and saved notes; retry staging without uploading again.")
+  # Apple's distribution writes can succeed before all read endpoints agree.
+  # Repeat only reads; never resubmit or notify testers again while waiting.
+  saved_build = nil
+  mismatches = []
+  12.times do |attempt|
+    saved_build = Spaceship::ConnectAPI::Build.get(build_id: build.id, includes: "preReleaseVersion,buildBetaDetail")
+    saved_notes = saved_build.get_beta_build_localizations.select { |localization| localization.locale == "en-US" }
+    mismatches = []
+    mismatches << "group membership" unless group.fetch_builds.any? { |candidate| candidate.id == build.id }
+    mismatches << "automatic notification" unless saved_build.build_beta_detail&.auto_notify_enabled == true
+    mismatches << "saved notes" unless saved_notes.length == 1 && saved_notes.first.whats_new == expected_notes
+    break if mismatches.empty?
+    FastlaneCore::UI.message("TestFlight distribution readback #{attempt + 1}/12 is waiting for: #{mismatches.join(', ')}.")
+    sleep(10) if attempt < 11
+  end
+  unless mismatches.empty?
+    FastlaneCore::UI.user_error!("TestFlight distribution readback did not match #{mismatches.join(', ')} after 12 checks; retry staging without uploading again.")
   end
   state = saved_build.build_beta_detail.external_build_state
   outcome = if TESTFLIGHT_REVIEW_STATES.include?(state)
@@ -152,9 +189,5 @@ def stage_ios_testflight_release!(api_key:, short_version:, build_number:, notes
             else
               FastlaneCore::UI.user_error!("TestFlight distribution returned state #{state}; reconcile this build before retrying staging. No new upload is needed.")
             end
-  result = { "buildId" => build.id, "shortVersion" => short_version, "buildNumber" => build_number, "groupId" => group.id, "externalState" => state, "outcome" => outcome }
-  result_path = ENV["OPENCLAW_TESTFLIGHT_RESULT_FILE"].to_s
-  File.write(result_path, "#{JSON.pretty_generate(result)}\n") unless result_path.empty?
-  FastlaneCore::UI.success("TestFlight build #{short_version} (#{build_number}): #{outcome}; external state #{state}.")
-  result
+  record_testflight_result!(build: build, group: group, state: state, outcome: outcome)
 end

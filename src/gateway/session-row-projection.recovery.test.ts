@@ -21,6 +21,7 @@ import {
   seedProjectionRow,
 } from "./session-row-projection.test-support.js";
 import { readSessionMessagesPageWithStatsAsync } from "./session-transcript-readers.js";
+import { listProjectedSessions } from "./session-utils-list.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -28,7 +29,7 @@ const messages = [
   { role: "user", content: "Recovered question" },
   { role: "assistant", content: "Recovered answer" },
 ];
-it("restores previews after cold storage without mutating metadata", ({
+it("serves cold previews without restoring history or mutating metadata", ({
   signal,
   onTestFinished,
 }) => {
@@ -56,6 +57,8 @@ it("restores previews after cold storage without mutating metadata", ({
       ).resolves.toEqual({ archivedTranscripts: 1, externalizedTranscripts: 0 });
     }
     const database = agentDb.openOpenClawAgentDatabase(scope);
+    const archive = readSessionColdTranscript(database.db, scope.sessionId);
+    expect(archive).toBeDefined();
     const originalEntry = sessions.loadSessionEntry(scope);
     const context = reads.requestContext(cfg),
       client = reads.identifiedClient("viewer@example.com");
@@ -63,26 +66,24 @@ it("restores previews after cold storage without mutating metadata", ({
     const list = () => reads.listSessions({ context, client, request: options });
     using cleanup = new DisposableStack();
     cleanup.defer(() => getSessionRowProjection(context)?.dispose());
-    const omitted = backfill.observeSessionRowBackfill([scope.sessionKey]);
+    const populated = backfill.observeSessionRowBackfill([scope.sessionKey]);
     await list();
-    await withinTest(omitted, signal);
+    await withinTest(populated, signal);
     const initial = await list();
     expect(initial.sessions).toEqual([
       expect.objectContaining({ key: scope.sessionKey, sharingRole: "viewer" }),
     ]);
-    expect(readSessionColdTranscript(database.db, scope.sessionId)).toBeDefined();
-    expect(initial.sessions[0]?.lastMessagePreview).toBeUndefined();
+    expect(readSessionColdTranscript(database.db, scope.sessionId)).toEqual(archive);
+    expect(initial.sessions[0]?.lastMessagePreview).toBe("Recovered answer");
     const projection = getSessionRowProjection(context)!;
     const sharingEntry = projection.capture(query)?.sharingEntry;
-    const refreshed = backfill.observeSessionRowBackfill([scope.sessionKey], projection);
     const history = await readSessionMessagesPageWithStatsAsync(scope, {
       maxMessages: 100,
       offset: 0,
     });
     expect(history.messages).toEqual(messages.map((message) => expect.objectContaining(message)));
-    expect(readSessionColdTranscript(database.db, scope.sessionId)).toBeUndefined();
+    expect(readSessionColdTranscript(database.db, scope.sessionId)).toEqual(archive);
     expect(projection.capture(query)?.sharingEntry).toEqual(sharingEntry);
-    await withinTest(refreshed, signal);
     const expected = { key: scope.sessionKey, lastMessagePreview: "Recovered answer" };
     expect(sessions.loadSessionEntry(scope)).toEqual(originalEntry);
     const nativeCalls = observeMainThreadSql();
@@ -110,40 +111,67 @@ it("restores previews after cold storage without mutating metadata", ({
   return run;
 });
 
-it("keeps projection reads outside borrowed startup admission and admits completed recovery", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const cfg = {
-      agents: {
-        entries: { main: {}, worker: {} },
-        defaults: { sessionStore: { agentId: "main" } },
-      },
-    };
-    const { query } = seedProjectionRow("recovering", {}, "worker");
-    const { query: unaffected } = seedProjectionRow("unchanged");
-    const path = agentDb.resolveOpenClawAgentSqlitePath({ agentId: query.agentId });
-    agentDb.closeOpenClawAgentDatabaseByPath(path, query.agentId);
-    const refusal = admission.createAgentDatabaseInspectionRefusal({
-      agentId: query.agentId,
-      paths: [path],
-      pending: true,
-      reason: "Startup preparation is still pending",
-    });
-    admission.recordAgentDatabaseAdmissions([refusal], { source: "startup" });
-    using projection = await rows.createTestProjection({ cfg });
-    expect(projection.snapshot(query).row).toBeNull();
-    let beforeRecovery = 0;
-    await admission.preparePendingAgentDatabase(refusal, { assertCurrent() {} }, async () => {
-      sessionChanges.emit({ all: true, scope: "config" });
-      expect(projection.capture(query)).toBeUndefined();
-      await projection.ensureMaterialized();
+it.each(["recover", "fail"] as const)(
+  "publishes the %s outcome of pending database preparation",
+  async (outcome) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = {
+        agents: {
+          entries: { main: {}, worker: {} },
+          defaults: { sessionStore: { agentId: "main" } },
+        },
+      };
+      const { query } = seedProjectionRow("recovering", {}, "worker");
+      const { query: unaffected } = seedProjectionRow("unchanged");
+      const path = agentDb.resolveOpenClawAgentSqlitePath({ agentId: query.agentId });
+      agentDb.closeOpenClawAgentDatabaseByPath(path, query.agentId);
+      const refusal = admission.createAgentDatabaseInspectionRefusal({
+        agentId: query.agentId,
+        paths: [path],
+        pending: true,
+        reason: "Startup preparation is still pending",
+      });
+      admission.recordAgentDatabaseAdmissions([refusal], { source: "startup" });
+      using projection = await rows.createTestProjection({ cfg });
       expect(projection.snapshot(query).row).toBeNull();
-      expect(listOpenClawAgentDatabasesForTest().some((db) => db.path === path)).toBe(false);
-      projection.snapshot(unaffected);
-      beforeRecovery = projection.materializedCount;
+      if (outcome === "fail") {
+        const list = () => listProjectedSessions({ projection, opts: { agentId: query.agentId } });
+        await expect(list()).rejects.toThrow("Startup preparation is still pending");
+        const failure = new Error("Startup inspection failed");
+        const read = vi.fn(
+          () => admission.readAgentDatabaseReadAdmissionRefusal(query.agentId)?.reason,
+        );
+        const stop = sessionChanges.subscribeProjection(read);
+        try {
+          await expect(
+            admission.preparePendingAgentDatabaseRead(refusal, { assertCurrent() {} }, async () => {
+              admission.failPendingAgentDatabase(refusal, failure, {});
+              throw failure;
+            }),
+          ).rejects.toBe(failure);
+          expect(read).toHaveReturnedWith(failure.message);
+        } finally {
+          stop();
+        }
+        await projection.ensureMaterialized();
+        await expect(list()).rejects.toThrow("Startup inspection failed");
+        expect(projection.snapshot(unaffected).row?.sessionId).toBe("unchanged");
+        return;
+      }
+      let beforeRecovery = 0;
+      await admission.preparePendingAgentDatabase(refusal, { assertCurrent() {} }, async () => {
+        sessionChanges.emit({ all: true, scope: "config" });
+        expect(projection.capture(query)).toBeUndefined();
+        await projection.ensureMaterialized();
+        expect(projection.snapshot(query).row).toBeNull();
+        expect(listOpenClawAgentDatabasesForTest().some((db) => db.path === path)).toBe(false);
+        projection.snapshot(unaffected);
+        beforeRecovery = projection.materializedCount;
+      });
+      await projection.ensureMaterialized();
+      expect(projection.snapshot(query).row?.sessionId).toBe("recovering");
+      expect(projection.snapshot(unaffected).row?.sessionId).toBe("unchanged");
+      expect(projection.materializedCount - beforeRecovery).toBe(1);
     });
-    await projection.ensureMaterialized();
-    expect(projection.snapshot(query).row?.sessionId).toBe("recovering");
-    expect(projection.snapshot(unaffected).row?.sessionId).toBe("unchanged");
-    expect(projection.materializedCount - beforeRecovery).toBe(1);
-  });
-});
+  },
+);

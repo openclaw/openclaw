@@ -1,3 +1,10 @@
+import path from "node:path";
+import { listAgentIds, tryResolveDefaultAgentId } from "../agents/agent-roster.js";
+import {
+  resolveAgentWorkspaceDir,
+  resolveEffectiveAgentDir,
+  tryResolveLegacyCompatibilityAgentId,
+} from "../agents/agent-scope-config.js";
 import { measureCliCommandStartup } from "../cli/command-startup-timing.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { UpdateCheckResult } from "../infra/update-check.js";
@@ -17,16 +24,38 @@ function buildColdStartUpdateResult(): UpdateCheckResult {
   };
 }
 
-function buildColdStartAgentLocalStatuses() {
+function resolveColdStartPaths(cfg: OpenClawConfig, id: string) {
+  try {
+    return {
+      workspaceDir: resolveAgentWorkspaceDir(cfg, id),
+      sessionsPath: path.join(resolveEffectiveAgentDir(cfg, id), "openclaw-agent.sqlite"),
+    };
+  } catch {
+    return { workspaceDir: null, sessionsPath: "" };
+  }
+}
+
+export function buildColdStartAgentLocalStatuses(cfg: OpenClawConfig) {
+  const agentIds = listAgentIds(cfg);
   return {
-    defaultId: "main",
-    agents: [],
+    defaultId: tryResolveDefaultAgentId(cfg) ?? tryResolveLegacyCompatibilityAgentId(cfg) ?? null,
+    agents: agentIds.map((id) => {
+      const { workspaceDir, sessionsPath } = resolveColdStartPaths(cfg, id);
+      return {
+        id,
+        workspaceDir,
+        sessionsPath,
+        bootstrapPending: null,
+        sessionsCount: 0,
+        lastUpdatedAt: null,
+        lastActiveAgeMs: null,
+      };
+    }),
     totalSessions: 0,
     bootstrapPendingCount: 0,
   };
 }
 
-/** Builds an empty summary for cold-start status paths that skip network and session work. */
 export function buildColdStartStatusSummary() {
   return {
     runtimeVersion: null,
@@ -66,7 +95,6 @@ export async function createStatusScanCoreBootstrap<TAgentStatus>(
   params: StatusScanCoreBootstrapParams<TAgentStatus>,
 ) {
   const tailscaleMode = params.cfg.gateway?.tailscale?.mode ?? "off";
-  // First-run users without channels should get instant status instead of waiting on network probes.
   const skipColdStartNetworkChecks =
     params.coldStart && !params.hasConfiguredChannels && params.opts.all !== true;
   const statusTimeoutMs = params.opts.timeoutMs ?? 10_000;
@@ -84,7 +112,6 @@ export async function createStatusScanCoreBootstrap<TAgentStatus>(
             ),
           )
           .catch(() => null);
-  // Update checks can hit git/registry, so cold-start status uses a synthetic unknown result.
   const updatePromise = skipColdStartNetworkChecks
     ? Promise.resolve(buildColdStartUpdateResult())
     : import("./status.update.js").then(({ getUpdateCheckResult }) =>
@@ -96,7 +123,7 @@ export async function createStatusScanCoreBootstrap<TAgentStatus>(
         }),
       );
   const agentStatusPromise = skipColdStartNetworkChecks
-    ? Promise.resolve(buildColdStartAgentLocalStatuses() as TAgentStatus)
+    ? Promise.resolve(buildColdStartAgentLocalStatuses(params.cfg) as TAgentStatus)
     : params.getAgentLocalStatuses(params.cfg);
   const gatewayProbePromise = params.gatewaySnapshot
     ? Promise.resolve(params.gatewaySnapshot)

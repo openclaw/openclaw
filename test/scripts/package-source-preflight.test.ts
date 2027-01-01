@@ -1,8 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { parse } from "yaml";
 import { validateBundledPackageDependencyAlignment } from "../../scripts/package-source-dependencies.mjs";
 import {
   validatePackageSource,
@@ -10,7 +9,17 @@ import {
 } from "../../scripts/package-source-preflight.mjs";
 import { writeRunSummary } from "../../scripts/test-docker-all.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
-import { copyFrozenTargetTooling, fixtureGit } from "./frozen-target-fixture.test-support.js";
+import {
+  evaluateWorkflow,
+  readWorkflow,
+  readWorkflowOutputs as readOutputs,
+  runWorkflowShellScript,
+} from "./ci-workflow.test-support.js";
+import {
+  commitFixture,
+  copyFrozenTargetTooling,
+  fixtureGit,
+} from "./frozen-target-fixture.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -48,10 +57,6 @@ type WorkflowStep = Partial<Record<"if" | "name" | "run" | "uses", string>> & {
 
 type Workflow = { jobs: Record<string, { steps: WorkflowStep[] }> };
 
-function readWorkflow(file: string): Workflow {
-  return parse(readFileSync(file, "utf8")) as Workflow;
-}
-
 function workflowStep(workflow: Workflow, job: string, name: string): WorkflowStep {
   const found = workflow.jobs[job]?.steps.find((step) => step.name === name);
   expect(found, `${job}: ${name}`).toBeDefined();
@@ -72,18 +77,6 @@ function jobSteps(file: string, job: string) {
   };
 }
 
-function readOutputs(file: string) {
-  return Object.fromEntries(
-    readFileSync(file, "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => {
-        const separator = line.indexOf("=");
-        return [line.slice(0, separator), line.slice(separator + 1)];
-      }),
-  );
-}
-
 function workflowFixture(prefix: string) {
   const root = tempDirs.make(prefix);
   const file = (...parts: string[]) => path.join(root, ...parts);
@@ -95,9 +88,10 @@ function workflowFixture(prefix: string) {
         mode: 0o755,
       }),
     run: (step: WorkflowStep, env: NodeJS.ProcessEnv, clearStepEnv = false) =>
-      spawnSync("bash", ["--noprofile", "--norc", "-c", step.run ?? ""], {
+      runWorkflowShellScript(step.run ?? "", {
         cwd: root,
-        encoding: "utf8",
+        tempDir: root,
+        linuxWorkflow: true,
         env: {
           ...process.env,
           ...(clearStepEnv
@@ -124,11 +118,6 @@ function runLiveArtifactTupleValidation(packageEnv: Record<string, string>) {
   const step = workflowStep(workflow, "validate_selected_ref", "Validate selected ref");
   const f = workflowFixture("openclaw-live-artifact-tuple-");
   const selectedSha = "a".repeat(40);
-  mkdirSync(f.file(".release-harness", "scripts"), { recursive: true });
-  copyFileSync(
-    path.resolve("scripts/resolve-fs-safe-native-contract.mjs"),
-    f.file(".release-harness", "scripts/resolve-fs-safe-native-contract.mjs"),
-  );
   f.executable(
     "git",
     `if [[ "$1" == "rev-parse" && "$2" == "--verify" ]]; then
@@ -156,10 +145,7 @@ exit 64`,
   return { output, result };
 }
 
-function runReleaseInputCapture(params: {
-  candidateArtifactJson?: string;
-  releasePackageSpec?: string;
-}) {
+function createReleaseInputCapture() {
   const workflow = readWorkflow(".github/workflows/openclaw-release-checks.yml");
   const step = workflowStep(workflow, "resolve_target", "Capture selected inputs");
   const f = workflowFixture("openclaw-release-inputs-");
@@ -169,37 +155,37 @@ function runReleaseInputCapture(params: {
     "scripts/lib/direct-run.mjs",
     "scripts/lib/plugin-prerelease-test-plan.mts",
     "scripts/plan-targeted-docker-lane-groups.mjs",
+    "scripts/lib/update-compat-contract.mjs",
     "scripts/lib/numeric-options.mjs",
     "scripts/github/validate-release-suite-filters.sh",
     "scripts/lib/cross-os-release-checks/suite-filter.mjs",
   ]);
-  const git = (...args: string[]) => fixtureGit(tooling, ...args);
-  git("init", "-q");
-  git("add", ".");
-  git("commit", "-qm", "candidate tooling fixture");
-  const toolingSha = git("rev-parse", "HEAD");
-  const result = f.run(
-    step,
-    {
-      ADMISSION_TOOLING_ROOT: tooling,
-      ADMISSION_TOOLING_SHA: toolingSha,
-      CANDIDATE_ARTIFACT_JSON_INPUT: params.candidateArtifactJson ?? "",
-      RELEASE_FILTER_VALIDATOR: path.join(
-        tooling,
-        "scripts/github/validate-release-suite-filters.sh",
-      ),
-      RELEASE_MODE_INPUT: "both",
-      RELEASE_PACKAGE_SPEC_INPUT: params.releasePackageSpec ?? "",
-      RELEASE_PHASE_INPUT: "all",
-      RELEASE_PROFILE_INPUT: "beta",
-      RELEASE_PROVIDER_INPUT: "openai",
-      RELEASE_REF_INPUT: "main",
-      RELEASE_RERUN_GROUP_INPUT: "package",
-    },
-    true,
-  );
-  expect(result.status, result.stderr).toBe(0);
-  return readOutputs(f.file("output"));
+  const { sha: toolingSha } = commitFixture(tooling);
+  return (params: { candidateArtifactJson?: string; releasePackageSpec?: string }) => {
+    writeFileSync(f.file("output"), "");
+    const result = f.run(
+      step,
+      {
+        ADMISSION_TOOLING_ROOT: tooling,
+        ADMISSION_TOOLING_SHA: toolingSha,
+        CANDIDATE_ARTIFACT_JSON_INPUT: params.candidateArtifactJson ?? "",
+        RELEASE_FILTER_VALIDATOR: path.join(
+          tooling,
+          "scripts/github/validate-release-suite-filters.sh",
+        ),
+        RELEASE_MODE_INPUT: "both",
+        RELEASE_PACKAGE_SPEC_INPUT: params.releasePackageSpec ?? "",
+        RELEASE_PHASE_INPUT: "all",
+        RELEASE_PROFILE_INPUT: "beta",
+        RELEASE_PROVIDER_INPUT: "openai",
+        RELEASE_REF_INPUT: "main",
+        RELEASE_RERUN_GROUP_INPUT: "package",
+      },
+      true,
+    );
+    expect(result.status, result.stderr).toBe(0);
+    return readOutputs(f.file("output"));
+  };
 }
 
 it("validates selected split notes instead of accepting an index as package contents", () => {
@@ -305,10 +291,12 @@ it("rejects conflicting bundled dependencies before setup and reads only the sel
 });
 
 it("normalizes release-check package mode and guards the source resolver", () => {
+  const runReleaseInputCapture = createReleaseInputCapture();
   const { step, before } = jobSteps("openclaw-release-checks", "prepare_release_package");
+  const materialize = step("Materialize release package source");
   const preflight = step("Validate release package source metadata");
   const packageStep = step("Resolve release package artifact");
-  before(preflight, step("Setup Node environment"), packageStep);
+  before(materialize, preflight, step("Setup Node environment"), packageStep);
   const expectMode = (
     input: Parameters<typeof runReleaseInputCapture>[0],
     package_mode: string,
@@ -329,6 +317,13 @@ it("normalizes release-check package mode and guards the source resolver", () =>
     if: "needs.resolve_target.outputs.package_mode == 'source'",
     env: { PACKAGE_REF: "${{ needs.resolve_target.outputs.revision }}" },
     run: expect.stringContaining("node scripts/package-source-preflight.mjs"),
+  });
+  expect(materialize).toMatchObject({
+    if: "needs.resolve_target.outputs.package_mode == 'source'",
+    env: { PACKAGE_REF: "${{ needs.resolve_target.outputs.revision }}" },
+    run: expect.stringContaining(
+      "git fetch --no-tags --no-recurse-submodules --depth=1 --refetch --no-filter",
+    ),
   });
 });
 
@@ -422,4 +417,33 @@ it("guards npm source producers with trusted tooling before Node setup", () => {
   expect(preflight.run).toContain('if [[ "$RELEASE_REF" =~ ^[0-9a-fA-F]{40}$ ]]');
   before(checkout, preflight);
   before(preflight, setup, build);
+  expect(build.run).toBe("pnpm build:package");
+  expect(build.env).toMatchObject({ OPENCLAW_ENFORCE_PLUGIN_SDK_DECLARATION_BUDGET: "1" });
 });
+
+it.each([undefined, "2025-01-02T03:04:05.000Z"])(
+  "uses the source commit time for npm release outputs unless overridden (%s)",
+  (override) => {
+    const { step, before } = jobSteps("openclaw-npm-preflight", "prepare_openclaw_npm");
+    const identity = step("Resolve preflight build cache key");
+    const cache = step("Restore preflight build outputs");
+    const build = step("Build");
+    const ui = step("Ensure Control UI release artifact");
+    before(identity, cache, build, ui);
+
+    const f = workflowFixture("openclaw-npm-build-identity-");
+    writeFileSync(f.file("package.json"), rootManifest());
+    const { git } = commitFixture(f.file());
+    git("commit", "--amend", "--no-edit", "--date=2001-02-03T12:34:56-08:00");
+    const expected =
+      override ?? new Date(Number(git("show", "-s", "--format=%ct")) * 1000).toISOString();
+    const result = f.run(identity, { OPENCLAW_BUILD_TIMESTAMP: override, TZ: "Pacific/Honolulu" });
+    expect(result.status, result.stderr).toBe(0);
+    const outputs = readOutputs(f.file("output"));
+    const context = { steps: { preflight_cache_key: { outputs } } };
+    for (const consumer of [build, ui]) {
+      expect(evaluateWorkflow(consumer.env?.OPENCLAW_BUILD_TIMESTAMP, context)).toBe(expected);
+    }
+    expect(String(cache.with?.key)).toContain("steps.preflight_cache_key.outputs.timestamp");
+  },
+);

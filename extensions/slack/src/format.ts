@@ -93,9 +93,7 @@ function buildSlackLink(link: MarkdownLinkSpan, text: string) {
 
 export type SlackMarkdownOptions = {
   tableMode?: MarkdownTableMode;
-  /** The caller wraps the output in this emphasis; Slack cannot nest the same style, so inner markers are dropped. */
   enclosingStyle?: "bold" | "italic";
-  /** Escape every angle token, or only mention/control tokens while preserving rendered links. */
   mentions?: SlackMentionPolicy;
 };
 
@@ -160,14 +158,13 @@ function makeSlackEmphasisStylesSafe(ir: MarkdownIR): MarkdownIR {
     if (span.style !== "italic" && span.style !== "bold") {
       return true;
     }
-    // Slack's parser can expose markers accepted by the CJK-friendly Markdown parser.
-    // Drop only the affected style so transport syntax never leaks into visible text.
     return (
       !isUnsafeSlackEmphasisBoundary(getCodePointBefore(ir.text, span.start)) &&
       !isUnsafeSlackEmphasisBoundary(getCodePointAt(ir.text, span.end))
     );
   });
-  return styles.length === ir.styles.length ? ir : { ...ir, styles };
+  ir.styles = styles;
+  return ir;
 }
 
 const SLACK_FORMAT_PROFILE = FormatCapabilityProfile.define({
@@ -189,7 +186,6 @@ const SLACK_FORMAT_PROFILE = FormatCapabilityProfile.define({
 type SlackCodeMarker = "`" | "```";
 const SLACK_ASSISTANT_TRANSCRIPT_PREFIX = "`Assistant:` ";
 
-// Slack mrkdwn backslashes are literal, including immediately before code delimiters.
 function tokenizeSlackMrkdwn(text: string, graphemes?: Intl.Segments): string[] {
   const tokens: string[] = [];
   for (let index = 0; index < text.length;) {
@@ -292,7 +288,6 @@ function projectSlackAngleToken(token: string, dateDisplay: SlackDateDisplay): s
     const dateControl = fallbackSeparator === -1 ? inner : inner.slice(0, fallbackSeparator);
     const tokenString = dateControl.split("^")[2] ?? "";
     const fallback = fallbackSeparator === -1 ? "" : inner.slice(fallbackSeparator + 1);
-    // Modern clients render tokenString; older clients render fallback.
     return decodeSlackMrkdwnEntities(
       dateDisplay === "fallback" ? fallback || tokenString : tokenString || fallback,
     );
@@ -372,7 +367,6 @@ function protectSlackAssistantTranscriptRoleHeaders(text: string): string {
     return text;
   }
   const tokenProjection = projectSlackMrkdwnVisibleText(text, "token");
-  // Only native date tokens have different modern-client and fallback text.
   if (
     !slackProjectionHasRoleHeader(tokenProjection) &&
     (!text.includes("<!date^") ||
@@ -380,12 +374,12 @@ function protectSlackAssistantTranscriptRoleHeaders(text: string): string {
   ) {
     return text;
   }
-  // Target-native mrkdwn can reveal a header only after the Markdown parser ran.
   return `${SLACK_ASSISTANT_TRANSCRIPT_PREFIX}${text}`;
 }
 
 function buildSlackRenderOptions({ enclosingStyle, mentions }: SlackMarkdownOptions = {}) {
   return {
+    blockquotePrefix: "> ",
     annotationMarkers: {
       assistant_transcript_role: {
         open: "`",
@@ -394,7 +388,6 @@ function buildSlackRenderOptions({ enclosingStyle, mentions }: SlackMarkdownOpti
       },
     },
     styleMarkers: {
-      // Slack cannot nest the same emphasis style inside a caller-provided wrapper.
       ...(enclosingStyle !== "bold" ? { bold: { open: "*", close: "*" } } : {}),
       ...(enclosingStyle !== "italic" ? { italic: { open: "_", close: "_" } } : {}),
       strikethrough: { open: "~", close: "~" },
@@ -413,7 +406,6 @@ function prepareSlackMarkdownIR(markdown: string, options: SlackMarkdownOptions)
       linkify: false,
       autolink: false,
       headingStyle: "rich",
-      blockquotePrefix: "> ",
       tableMode: options.tableMode,
     }),
   );
@@ -429,7 +421,6 @@ export function normalizeSlackOutboundText(
   );
 }
 
-/** Chunk already-rendered Slack mrkdwn without splitting entities or code markers. */
 export function chunkSlackMrkdwnText(text: string, limit: number): string[] {
   if (text.length <= limit) {
     return [text];
@@ -516,14 +507,12 @@ export function markdownToSlackMrkdwnChunks(
     limit: normalizedLimit,
     renderChunk: (chunk) => {
       const rendered = renderMarkdownWithMarkers(chunk, renderOptions, SLACK_FORMAT_PROFILE);
-      // Protection only adds a prefix, so an oversized probe cannot become a fit.
       return rendered.length > normalizedLimit
         ? rendered
         : protectSlackAssistantTranscriptRoleHeaders(rendered);
     },
     measureRendered: (rendered) => rendered.length,
   }).map(({ rendered }) =>
-    // Unsplittable safety fallbacks still need protection before leaving Slack.
     rendered.length > normalizedLimit
       ? protectSlackAssistantTranscriptRoleHeaders(rendered)
       : rendered,

@@ -1,4 +1,3 @@
-// Native cancellation E2E covers child owner/generation fences and real ACP process interrupts.
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { AcpRuntimeEvent } from "@openclaw/acp-core/runtime/types";
@@ -29,7 +28,7 @@ import {
 } from "../../../../src/agents/subagents/registry/subagent-registry.js";
 import { resetSubagentRegistryForTests } from "../../../../src/agents/subagents/registry/subagent-registry.test-helpers.js";
 import { createSubagentsTool } from "../../../../src/agents/tools/subagents-tool.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../../../src/config/config.js";
+import { clearRuntimeConfigSnapshot } from "../../../../src/config/config.js";
 import { resolveSessionStorePathCore } from "../../../../src/config/sessions/paths.js";
 import {
   loadSessionEntry,
@@ -53,7 +52,6 @@ const ROUTE_OWNER = "agent:main:native-authority-proof";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 afterEach(async () => {
-  clearConfigCache();
   clearRuntimeConfigSnapshot();
   acpManagerTesting.resetAcpSessionManagerForTests();
   await resetSubagentRegistryForTests({ persist: false });
@@ -171,7 +169,6 @@ it("allows the owner and rejects foreign or replaced backing runs before termina
       OPENCLAW_STATE_DIR: stateDir,
     },
     async () => {
-      clearConfigCache();
       clearRuntimeConfigSnapshot();
       const activationEntered = createDeferred();
       const releaseActivation = createDeferred();
@@ -226,7 +223,7 @@ it("allows the owner and rejects foreign or replaced backing runs before termina
         }),
       );
       const acpxService = acpxServices.at(0);
-      if (!acpxService) {
+      if (!acpxService || acpxService.apiVersion === 2 || acpxService.apiVersion === 3) {
         throw new Error("ACPX plugin did not register its runtime service");
       }
       const scheduler = createTestPluginServiceScheduler();
@@ -469,7 +466,6 @@ it("allows the owner and rejects foreign or replaced backing runs before termina
           },
         });
         const queuedCancelPromise = cancelAcp(queuedAcpChild, queuedAcpRunId, queuedTargetContext);
-        // Cancellation joins the native interrupt and target turn; the fixture traces before replying.
         await withinTest(queuedCancelPromise, signal);
         const interruptsAfterTargetCancel = await traceEntries("turn/interrupt");
         const targetInterrupts = interruptsAfterTargetCancel.slice(interruptsBeforeQueuedCancel);

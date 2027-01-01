@@ -6,7 +6,7 @@ import type {
   SessionEntrySnapshotRow,
 } from "./session-entry-storage.types.js";
 import type { SessionEntryWindowRow } from "./session-entry-window.types.js";
-import type { SessionPendingInputRow } from "./session-pending-input.types.js";
+import type { SessionPendingInputCustodyRow } from "./session-pending-input.types.js";
 import type { SessionTranscriptProjectionState } from "./session-transcript-projection-append.js";
 import type {
   SessionTranscriptContextMetadata,
@@ -19,7 +19,6 @@ export type SessionActorStoredState = {
   agentId: string;
   path: string;
   hot: SessionActorHotState;
-  /** Lookup siblings were admitted in the same hydration statement. */
   entryRows: Map<
     string,
     | {
@@ -32,12 +31,10 @@ export type SessionActorStoredState = {
   >;
   window: SessionEntryWindowRow | undefined;
   hasBoard: boolean;
-  pendingInputs: Map<string, SessionPendingInputRow>;
+  pendingInputs: Map<string, SessionPendingInputCustodyRow>;
   completions: Map<string, Selectable<DB["session_input_completions"]>>;
-  /** Only a complete cache can prove that a durable completion is absent. */
   completionsComplete: boolean;
   transcript: {
-    /** Complete means every identity row for the session, not just the bounded window. */
     complete: boolean;
     coldArchive:
       | Omit<Selectable<DB["session_transcript_cold_archives"]>, "archive_blob">
@@ -46,7 +43,6 @@ export type SessionActorStoredState = {
     identities: Map<string, Selectable<DB["transcript_event_identities"]>>;
     active: Map<number, Selectable<DB["session_transcript_active_events"]>>;
     navigation: Array<Record<string, unknown> & { seq: number }>;
-    /** Current transaction's append bodies; committed receipts own them after settlement. */
     payloads: Map<number, { event: unknown; serializedBytes: number }>;
     contextMetadata?: SessionTranscriptContextMetadata;
     contextStats?: SessionTranscriptContextStats;

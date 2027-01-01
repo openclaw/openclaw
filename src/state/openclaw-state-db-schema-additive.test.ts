@@ -263,7 +263,6 @@ it("adds the caption retry index to populated same-version state without changin
   expect(readState(reopened.db)).toEqual(before);
   expectRow(reopened.db, "PRAGMA schema_version", schemaCookie);
 
-  // A retained handle's first feature use must include the index in its canonical DDL block.
   reopened.db.exec(`DROP INDEX ${indexName}`);
   ensureMeetingTranscriptsSchema({ ...options, database: reopened });
   expect(readIndex(reopened.db)).toEqual({ unique: 0, partial: 1 });

@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { normalizeCloudRepo } from "../../../../src/config/cloud-worker-project-profiles.js";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsSection } from "../../components/solid/settings-ui.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
 import { readCloudWorkerProfiles } from "./cloud-worker-config.ts";
@@ -13,13 +14,17 @@ type RepositoryMachineProps = {
 };
 
 export function CloudWorkerRepositoryMachine(props: RepositoryMachineProps) {
-  // Editing and save feedback belong to one repository, including an unavailable identity.
   return <For each={[props.repository]}>{() => <RepositoryMachine {...props} />}</For>;
 }
 
 function RepositoryMachine(props: RepositoryMachineProps) {
   const [editing, setEditing] = createSignal(false, { ownedWrite: true });
-  const editor = useCloudWorkerConfig(() => setEditing(false));
+  const editor = useCloudWorkerConfig(closeEditor);
+
+  function closeEditor() {
+    editor.dismissRefusals();
+    setEditing(false);
+  }
   const profiles = createMemo(() => readCloudWorkerProfiles(editor.config()));
   const configuredProfile = createMemo(() =>
     profiles().find((profile) => profile.id === props.profileId),
@@ -43,8 +48,9 @@ function RepositoryMachine(props: RepositoryMachineProps) {
       build: (base) => buildCloudWorkerRepositoryProfilePatch(base, target, profileId),
       note: `cloud environments: change machine for ${target}`,
       failed: () => t("cloudWorkersPage.errors.saveFailed"),
+      notStarted: () => t("cloudWorkersPage.errors.repositoryNotStarted"),
       success: () => {
-        setEditing(false);
+        closeEditor();
         return t("cloudWorkersPage.settingsSaved");
       },
     });
@@ -90,20 +96,15 @@ function RepositoryMachine(props: RepositoryMachineProps) {
               )}
             </For>
           </select>
-          <button
-            type="button"
-            class="btn btn--sm"
-            disabled={editor.busy()}
-            onClick={() => setEditing(false)}
-          >
+          <button type="button" class="btn btn--sm" disabled={editor.busy()} onClick={closeEditor}>
             {t("common.cancel")}
           </button>
         </Show>
       </div>
       <Show when={editor.state().error}>
-        <div class="callout warning" role="alert">
+        <InlineAlert tone="warning" role="alert">
           {editor.state().error}
-        </div>
+        </InlineAlert>
       </Show>
     </SettingsSection>
   );
