@@ -145,6 +145,7 @@ const queuedAgentRequest = z.strictObject({
   timeout: z.number().int().nonnegative().optional(),
   lane: boundedString.optional(),
   deliver: z.literal(false).optional(),
+  toolsAllow: z.array(boundedString).optional(),
 });
 
 // Mode of a restricted session that sent the run's request; a resumed run keeps it.

@@ -200,6 +200,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         (gatewaySnapshot.selfUser === null
           ? null
           : (this.context.sessions.presentation.profileId ?? null)),
+      ownerChannelSenders: selfUser?.ownerChannelSenders,
       userName: selfUser?.name ?? state.userName,
       userAvatar: selfUser?.avatarUrl ?? state.userAvatar,
       channelAvatar: selectedSession ?? undefined,
@@ -707,7 +708,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onQueueRemove: state.removeQueuedMessage,
       onDiscardQueuedMessage: (id) => state.removeQueuedMessage(id, "discard"),
       pausedQueueIds: new Set(parkedChatQueueRows(state)),
-      onQueueResume: () => resumeChatQueue(state),
+      onQueueResume: () => void resumeChatQueue(state),
       providerPaused,
       onQueueClear: () => clearChatQueue(state),
       onQueueRetry: providerPaused ? undefined : (id) => void state.retryQueuedChatMessage(id),

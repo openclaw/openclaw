@@ -46,7 +46,12 @@ revoked pairing). **Retry** does not fix a sign-in failure or a required refresh
 | Visible browser tab, silent connection, nothing pending      | Check at about 18 seconds; retry at about 33 seconds  |
 | Silent connection, request pending                           | Checked after about 5 seconds                         |
 | Return to the tab, or wake from sleep of more than 3 seconds | Checked at once                                       |
-| Request with no reply or acceptance                          | Connection treated as failed after 60 seconds         |
+| Request with no reply or acceptance                          | Usually 60 seconds, unless a reply is progressing     |
+
+A reply in one chat does not extend the wait for another request. When assistant
+text arrives for a send with a finite timeout, Chat keeps waiting for the
+acknowledgment within that original timeout. Without a client timeout, the
+60-second check still applies. The idle-tab setting does not change it.
 
 A missing reply to a presence or viewer update does not disconnect an otherwise
 responsive tab. If a session status check times out, a later successful ping
@@ -179,7 +184,7 @@ download the recording before leaving the tab.
 - **Discard** removes only this browser's copy. It does not cancel work the
   Gateway already accepted.
 - Edit, reorder, or remove queued messages above the composer. Messages the
-  Gateway already holds can be removed but not edited.
+  Gateway already holds need a connection for that.
 - **Stop** can queue a stop for a specific run, but not for the whole session.
 - **Notifications → System** lists messages that failed or need recovery.
   **Review** opens the conversation.
@@ -237,7 +242,16 @@ If the app cannot start, it retries up to three times, then offers **Try again**
 
 After your first visit, reloading a built-in page can open it from the browser cache
 when the Gateway is unreachable. The browser tries the network first and falls back
-after 10 seconds.
+after 3 seconds for a visited page when the whole current version is saved, or after
+10 seconds otherwise. It always allows 10 seconds when this browser is signed out
+(including immediately after forgetting this browser), behind a proxy that asks you to
+sign in, for a chat behind [trusted proxy sign-in](/gateway/trusted-proxy-auth), and
+for older messages in a published chat.
+
+To change the 3-second wait, set `control-ui.saved-page` in the Gateway's
+[`timeouts` map](/gateway/configuration-reference#operation-timeouts), in whole
+milliseconds. The browser picks it up on a later visit while the Gateway is reachable.
+Values above 10,000 have no effect. Remove the key to restore the default.
 
 While the browser is idle, it also caches the rest of the built-in interface. It
 skips this on Save-Data and 2G connections. It does not cache language files other than

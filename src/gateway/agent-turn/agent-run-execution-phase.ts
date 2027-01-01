@@ -461,6 +461,9 @@ async function executeAgentRun(
           : params.agentId;
         const { runtimePluginToolGrant, pluginSubagentToolsAllow } =
           resolveGatewayPluginSubagentToolPolicy(params.client);
+        if (prepared.activeRunAbort.entry) {
+          prepared.activeRunAbort.entry.adapter.toolsAllow = pluginSubagentToolsAllow;
+        }
         const directUserRequest =
           isDirectGatewayUserClient(params.client) &&
           !params.client?.internal?.agentToolCaller &&
@@ -536,6 +539,9 @@ async function executeAgentRun(
                   : {}),
               },
               cronCreatorAuthority: prepared.cronCreatorAuthority,
+              validateCommittedInput: directUserRequest
+                ? prepared.userTurn.recorder?.validateCommittedReplay
+                : undefined,
               ingressOpts: {
                 assertSourceCurrent: params.executionSource,
                 skillLibraryAuthoring,

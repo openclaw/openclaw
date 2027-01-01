@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse } from "acorn";
@@ -65,7 +64,6 @@ it.runIf(process.env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1")(
     const [candidate] = candidates;
     assert(candidate);
     const { entry: promptPath, source: promptSource } = candidate;
-    const resolve = createRequire(promptPath).resolve;
     const promptProgram = parse(promptSource, { ecmaVersion: "latest", sourceType: "module" });
     const bindings = ["projectProviderError", "captureApiRejection"].map((local) => {
       for (const statement of promptProgram.body) {
@@ -77,7 +75,7 @@ it.runIf(process.env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1")(
         );
         if (imported?.type === "ImportSpecifier") {
           return {
-            url: pathToFileURL(resolve(statement.source.value)).href,
+            specifier: statement.source.value,
             name:
               imported.imported.type === "Identifier"
                 ? imported.imported.name
@@ -122,14 +120,19 @@ it.runIf(process.env.OPENCLAW_E2E_USE_PREBUILT_DIST === "1")(
       `
         import assert from "node:assert/strict";
         import { createServer } from "node:http";
+        import { createRequire } from "node:module";
+        import { pathToFileURL } from "node:url";
         import { getAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
         import { createOpenClawTransportStreamFnForModel } from "@openclaw/ai/transports";
         import { APIError } from "openai";
         import { rejectedModelRequestError } from "@openclaw/ai/internal/model-request-body";
 
         const [projectionBinding, captureBinding] = ${JSON.stringify(bindings)};
-        const project = (await import(projectionBinding.url))[projectionBinding.name];
-        const capture = (await import(captureBinding.url))[captureBinding.name];
+        const { resolve } = createRequire(${JSON.stringify(promptPath)});
+        const readGateway = async ({ specifier, name }) =>
+          (await import(pathToFileURL(resolve(specifier)).href))[name];
+        const project = await readGateway(projectionBinding);
+        const capture = await readGateway(captureBinding);
         const selected = Symbol.for("openclaw.ai.selectedProviderFailure");
         const receipt = Symbol.for("openclaw.ai.selectedProviderRequestCredential");
 

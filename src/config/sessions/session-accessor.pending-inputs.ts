@@ -96,6 +96,16 @@ export type { SessionPendingInput, SessionPendingInputPage, SessionPendingInputR
 const receiptOwners = new WeakMap<SessionPendingInputReceipt, SessionPendingInputOwner>();
 const withdrawnOwners = new WeakSet<SessionPendingInputOwner>();
 
+export function bindPendingChatRecovery(
+  receipt: SessionPendingInputReceipt,
+  marker: SessionPendingInputOwner["deferredChatRecovery"],
+): void {
+  const owner = receiptOwners.get(receipt);
+  if (owner) {
+    owner.deferredChatRecovery = marker?.admittedSource?.kind === "gateway" ? marker : undefined;
+  }
+}
+
 export function bindSessionPendingInputMentionInvitation(
   receipt: SessionPendingInputReceipt,
   prepare: (message: PersistedUserTurnMessage) => PreparedSessionMentionInvitation | undefined,
@@ -807,10 +817,15 @@ async function stagePreparedPendingInput(
           replayOwner.assertCurrent();
           if (!options.trackCompletion && !previous && !existing) {
             await assertCurrent();
-            resolveCommittedPendingInputRequestHash({ ...options, message }, committed.message);
+            if (
+              !resolveCommittedPendingInputRequestHash({ ...options, message }, committed.message)
+            ) {
+              return undefined;
+            }
             await assertCurrent();
           }
           replayOwner.assertCurrent();
+          return committed.messageId;
         },
       });
     }
