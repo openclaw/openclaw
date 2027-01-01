@@ -685,6 +685,11 @@ export function enqueueSessionEventForHost(
           };
         }
       }
+      const onlyPersonalReplyFailed =
+        status === "completed" &&
+        delivery.deliveryError !== undefined &&
+        automationResult?.result?.outcome === "no_change" &&
+        owesJoinedChannelReply(operation);
       resolve({
         status,
         executionStarted: startedAtMs !== undefined,
@@ -696,9 +701,9 @@ export function enqueueSessionEventForHost(
         answered: answered || sentBeforeFailure !== "missing" || delivery.answerMayArrive,
         conversationResultCommitted,
         deliveryAttempted: delivery.deliveryAttempted,
-        deliveryAmbiguous: delivery.deliveryAmbiguous,
+        deliveryAmbiguous: delivery.deliveryAmbiguous && !onlyPersonalReplyFailed,
         deliveryError: delivery.deliveryError,
-        deliverySuppressionReason,
+        deliverySuppressionReason: onlyPersonalReplyFailed ? "silent" : deliverySuppressionReason,
         admissionDeferredReason:
           startedAtMs === undefined ? automationAdmission.admissionDeferredReason : undefined,
         admissionDeferred:
@@ -750,6 +755,7 @@ export function enqueueSessionEventForHost(
     assertCurrent,
     assertEffectCurrent,
     errorReason: () => errorReason,
+    owesPersonalReply: () => owesJoinedChannelReply(operation),
     shouldSuppressFinal: (payload) =>
       (sourceDeliveryOutcome?.satisfiesSourceDelivery === true &&
         !owesJoinedChannelReply(operation)) ||

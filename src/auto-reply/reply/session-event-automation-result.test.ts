@@ -39,6 +39,7 @@ import { unadmittedScheduledOccurrence } from "../../cron/scheduled-occurrence.j
 import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import type { DeferredCronNotifications } from "../../cron/service/state.js";
 import { applyJobResult } from "../../cron/service/timer-outcomes.js";
+import { resolveDeliveryState } from "../../cron/service/timer-trigger.js";
 import { runCronSessionTurn } from "../../cron/session-run.js";
 import type { CronStoredJob } from "../../cron/types.js";
 import { createChatAbortSignalReason } from "../../gateway/chat-abort.js";
@@ -50,6 +51,7 @@ import {
 import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
+import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import {
   enqueueAutomationSystemEvent,
@@ -1085,6 +1087,8 @@ it.for<{
   quiet?: boolean;
   reported?: boolean;
   thrown?: boolean;
+  rejected?: Error;
+  late?: boolean;
   meta: Awaited<ReturnType<typeof runEmbeddedAgent>>["meta"];
   sent: string[];
 }>([
@@ -1095,6 +1099,12 @@ it.for<{
     sent: [],
   },
   { ...joined, label: "answers a person who joined a quiet job", sent: ["Joined answer"] },
+  {
+    ...joined,
+    label: "answers a person who joined a job that started hours late",
+    late: true,
+    sent: ["Joined answer"],
+  },
   {
     ...joined,
     label: "answers a person who joined after the report was sent",
@@ -1111,13 +1121,28 @@ it.for<{
     },
     sent: [MISSING_REPLY_NOTICE_TEXT],
   },
+  {
+    ...joined,
+    label: "keeps a quiet job done when the chat rejects the joined person's answer",
+    rejected: new PlatformMessageNotDispatchedError("chat rejected it", { cause: undefined }),
+    sent: ["Joined answer"],
+  },
+  {
+    ...joined,
+    label: "keeps a quiet job done when the joined person's answer may not have arrived",
+    rejected: Object.assign(new Error("chat rejected it"), { code: "ECONNRESET", syscall: "read" }),
+    sent: ["Joined answer", "Joined answer"],
+  },
   { ...joined, label: "fails a joined job that breaks", thrown: true, sent: ["finish this reply"] },
-])("$label", ({ text = "Workspace conflict", quiet, reported, thrown, meta, sent }, { signal }) =>
+])("$label", ({ text, quiet, reported, thrown, rejected, late, meta, sent }, { signal }) =>
   withOpenClawTestState(
     { label: "automation-notice-only", env: { OPENCLAW_TEST_FAST: "0" } },
     async (state) => {
       const { scope, sessionId } = await prepareAutomationSession(state, "notice-only");
       const { sendText, restore } = useTelegram();
+      if (rejected) {
+        sendText.mockRejectedValue(rejected);
+      }
       model.mockReset().mockImplementation(async (params) => {
         await admitModelTurn(params);
         const route = { provider: "telegram", to: "-100001", accountId: "default" };
@@ -1145,7 +1170,7 @@ it.for<{
           throw new Error(failure);
         }
         return {
-          payloads: meta.terminalReply && quiet ? [] : [{ text }],
+          payloads: meta.terminalReply && quiet ? [] : [{ text: text ?? "Workspace conflict" }],
           meta,
           ...(reported
             ? {
@@ -1155,11 +1180,17 @@ it.for<{
             : {}),
         };
       });
-      const job = {
+      const job = makeCronJob({
         ...silentJob("notice-only-job", scope.sessionKey, request),
+        ...(late
+          ? {
+              schedule: { kind: "every" as const, everyMs: 3_600_000 },
+              state: { nextRunAtMs: Date.now() - 4 * 3_600_000 },
+            }
+          : {}),
         pacing: { min: "1m" },
         delivery: { mode: "announce" as const, channel: "telegram", to: "-100001" },
-      };
+      });
       try {
         const outcome = await runScheduledEvent(state, signal, job, request);
         expect(outcome, outcome.error).toMatchObject({
@@ -1169,6 +1200,28 @@ it.for<{
         expect(outcome.diagnostics?.entries.map((entry) => entry.severity) ?? []).toEqual(
           thrown ? ["error"] : [],
         );
+        if (rejected) {
+          expect(outcome.deliveryState).toBeUndefined();
+          const delivery = resolveDeliveryState({
+            job,
+            runStatus: outcome.status,
+            delivered: outcome.delivered,
+            error: outcome.deliveryError,
+            deliverySuppressionReason: outcome.deliverySuppressionReason,
+          });
+          expect(delivery).toMatchObject({
+            status: "not-delivered",
+            error: expect.stringContaining("chat rejected it"),
+          });
+          expect(
+            resolveAdmittedCronCompletionStatus(
+              job,
+              outcome.status,
+              delivery.status,
+              delivery.deliverySuppressionReason,
+            ),
+          ).toBe("succeeded");
+        }
         expect(sendText.mock.calls.map(([call]) => call.text)).toEqual(
           sent.map((line) => expect.stringContaining(line)),
         );

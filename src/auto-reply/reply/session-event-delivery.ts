@@ -73,6 +73,7 @@ export function createSessionEventReplyDelivery(params: {
   assertEffectCurrent: () => void;
   errorReason?: () => SessionEventOutcome["errorReason"];
   shouldSuppressFinal: (payload: ReplyPayload) => boolean;
+  owesPersonalReply?: () => boolean;
   onDelivered?: () => void;
 }) {
   const job = params.options.scheduledAutomation?.job;
@@ -193,7 +194,7 @@ export function createSessionEventReplyDelivery(params: {
       }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
       state.deliveryAttempted = true;
-      if (job?.payload.kind === "agentTurn") {
+      if (job?.payload.kind === "agentTurn" && !params.owesPersonalReply?.()) {
         const { resolveStaleCronDeliveryError } =
           await import("../../cron/isolated-agent/delivery-dispatch-policy.js");
         const stale = resolveStaleCronDeliveryError({
