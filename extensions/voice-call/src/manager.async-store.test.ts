@@ -325,6 +325,49 @@ it("keeps interrupted requester cleanup retryable without blocking ordinary call
   }
 });
 
+it("releases an interrupted leg only on the matching terminal event and preserves callbacks", async () => {
+  const store = await createDelayedStore({ initialize: false, realtime: true });
+  Object.assign(store.config, {
+    callbacks: { enabled: true, windowMinutes: 60, brief: {} },
+    inboundPolicy: "allowlist",
+  });
+  await store.persist("held", "prov-held", {
+    agentId: "support",
+    metadata: { requesterConsult: true, requesterSessionKey: "agent:support:desk" },
+  });
+  vi.spyOn(store.provider, "hangupCall").mockRejectedValueOnce(new Error("unavailable"));
+  await store.initialize();
+  const ended = {
+    type: "call.ended",
+    callId: "held",
+    reason: "completed",
+    timestamp: Date.now(),
+  } as const;
+  await store.manager.processEvent({ ...ended, id: "other", providerCallId: "other-provider" });
+  await expect(store.manager.initiateCall("+15550000002")).resolves.toMatchObject({
+    success: false,
+  });
+  await store.manager.processEvent({ ...ended, id: "correct", providerCallId: "prov-held" });
+  expect(store.manager.getCall("held")).toBeUndefined();
+  await expect(store.manager.initiateCall("+15550000002")).resolves.toMatchObject({
+    success: true,
+  });
+  await store.manager.processEvent({
+    type: "call.initiated",
+    id: "callback",
+    callId: "return",
+    providerCallId: "prov-return",
+    direction: "inbound",
+    from: "+15550000001",
+    to: "+15550000000",
+    timestamp: Date.now(),
+  });
+  expect(store.manager.getCallByProviderCallId("prov-return")).toMatchObject({
+    agentId: "support",
+    metadata: { callbackOfCallId: "held", requesterSessionKey: "agent:support:desk" },
+  });
+});
+
 it("reserves pending capacity without publishing or dialing an uncommitted call", async () => {
   const { manager, provider, holdNextWrite } = await createDelayedStore();
   const dial = vi.spyOn(provider, "initiateCall");

@@ -317,6 +317,9 @@ export async function persistCallRecord(
             sessionKey: undefined,
             metadata: {
               ...call.metadata,
+              callbackAgentId: call.agentId ?? call.metadata?.callbackAgentId,
+              callbackRequesterKey:
+                call.metadata?.requesterSessionKey ?? call.metadata?.callbackRequesterKey,
               requesterSessionKey: undefined,
               originRequesterSessionKey: undefined,
             },

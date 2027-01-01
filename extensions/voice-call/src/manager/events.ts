@@ -229,6 +229,22 @@ async function processEventInQueue(
     if (retained && retained.metadata?.rejectionReason !== "inbound-policy") {
       call = ctx.activeCalls.get(retained.callId);
       if (!call) {
+        if (
+          event.type === "call.ended" &&
+          retained.metadata?.requesterConsult === true &&
+          !TerminalStates.has(retained.state) &&
+          ctx.pendingCallAdmissions.has(retained.callId) &&
+          retained.providerCallId &&
+          providerCallId === retained.providerCallId
+        ) {
+          await persistCallRecord(
+            ctx.storePath,
+            { ...retained, state: event.reason, endReason: event.reason, endedAt: event.timestamp },
+            ctx.stateRuntime,
+          );
+          ctx.pendingCallAdmissions.delete(retained.callId);
+          return { kind: "processed" };
+        }
         return TerminalStates.has(retained.state)
           ? { kind: "ignored" }
           : { kind: "ignored", replayable: true };

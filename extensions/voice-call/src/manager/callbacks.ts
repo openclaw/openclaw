@@ -32,7 +32,7 @@ export async function findRecentOutboundCallback(
   }
   const now = Date.now();
   const cutoff = now - ctx.config.callbacks.windowMinutes * 60_000;
-  return [...latest.values()]
+  const match = [...latest.values()]
     .filter(
       (call) =>
         call.direction === "outbound" &&
@@ -42,6 +42,17 @@ export async function findRecentOutboundCallback(
         call.startedAt <= now,
     )
     .toSorted((a, b) => b.startedAt - a.startedAt)[0];
+  if (
+    match?.metadata?.requesterConsult === true &&
+    typeof match.metadata.callbackAgentId === "string"
+  ) {
+    return {
+      ...match,
+      agentId: match.metadata.callbackAgentId,
+      metadata: { ...match.metadata, requesterSessionKey: match.metadata.callbackRequesterKey },
+    };
+  }
+  return match;
 }
 
 export function buildCallbackMetadata(

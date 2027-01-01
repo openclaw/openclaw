@@ -1,4 +1,7 @@
-import { assertAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import {
+  assertAdmittedRunOperatorAuthority,
+  createAdmittedRunOperatorAuthority,
+} from "../agents/admitted-run-context.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { createModelVisibilityPolicy } from "../agents/model-visibility-policy.js";
 import { resolveOperatorModelDefault } from "../agents/operator-model-policy.js";
@@ -11,7 +14,7 @@ import {
 } from "../plugins/runtime/gateway-request-scope.js";
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
-import { admitOperatorTurnModel } from "./operator-admission.js";
+import { admitOperatorTurnModel, decideTurnGrant } from "./operator-admission.js";
 import { captureAmbientGatewayOperatorAuthority } from "./operator-invocation-authority.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
@@ -95,6 +98,12 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
           throw unavailable();
         }
         assertAdmittedRunOperatorAuthority(admitted.authority);
+        const visibility = createModelVisibilityPolicy({
+          cfg: admitted.config,
+          agentId,
+          catalog: [],
+          defaultProvider: DEFAULT_PROVIDER,
+        });
         const selected =
           model ??
           resolveOperatorModelDefault({
@@ -107,16 +116,23 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
               agentId,
               sessionKey,
             }),
-            allows: createModelVisibilityPolicy({
-              cfg: admitted.config,
-              agentId,
-              catalog: [],
-              defaultProvider: DEFAULT_PROVIDER,
-            }).allows,
+            allows: visibility.allows,
           });
+        if (!selected || !visibility.allows(selected)) {
+          throw unavailable();
+        }
         admitOperatorTurnModel(admitted.authority, selected);
+        const guest = createAdmittedRunOperatorAuthority({
+          ...admitted.authority,
+          scopes: [],
+          grant: decideTurnGrant([]),
+          localOwner: undefined,
+          channelOwner: undefined,
+          channelRecoverySource: undefined,
+          recoverySnapshot: undefined,
+        });
         const result = await voiceConsultScope.run(
-          { agentId, sessionKey, sessionId, authority: admitted.authority },
+          { agentId, sessionKey, sessionId, authority: guest },
           () => work(selected),
         );
         assertAdmittedRunOperatorAuthority(admitted.authority);

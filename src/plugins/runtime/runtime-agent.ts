@@ -376,14 +376,12 @@ export function createRuntimeAgent(
                 voice && (pluginOrigin === "bundled" || pluginTrustedOfficialInstall)
                   ? bindDiscordVoiceRead(opts)
                   : undefined;
-              const { toolPolicyCeilingSessionKey, ...ingressOpts } = opts;
-              const toolPolicyCeilingOrigin = toolPolicyCeilingSessionKey
-                ? await readToolPolicyCeilingOrigin(
-                    config.current({ clone: true }),
-                    toolPolicyCeilingSessionKey,
-                  )
-                : undefined;
               const voiceConsult = voiceConsultScope.getStore();
+              const { toolPolicyCeilingSessionKey, ...ingressOpts } = opts;
+              const ceiling = voiceConsult?.sessionKey ?? toolPolicyCeilingSessionKey;
+              const toolPolicyCeilingOrigin = ceiling
+                ? await readToolPolicyCeilingOrigin(config.current({ clone: true }), ceiling)
+                : undefined;
               if (
                 voiceConsult &&
                 (opts.agentId !== voiceConsult.agentId ||
@@ -403,7 +401,16 @@ export function createRuntimeAgent(
                     ...identity.sanitizePublicAgentCommandIngressOpts(ingressOpts),
                     ...read?.command,
                     toolPolicyCeilingOrigin,
-                    operatorAuthority: voiceConsult?.authority,
+                    ...(voiceConsult
+                      ? {
+                          operatorAuthority: voiceConsult.authority,
+                          toolsAllow: (
+                            opts.toolsAllow ?? ["read", "web_search", "web_fetch", "voice_call"]
+                          ).filter((name) =>
+                            ["read", "web_search", "web_fetch", "voice_call"].includes(name),
+                          ),
+                        }
+                      : {}),
                     senderIsOwner: cfg
                       ? admission.readIngressSenderAdmission(cfg, {
                           ...opts,
