@@ -1,12 +1,20 @@
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   areDiagnosticsEnabledForProcess,
+  type DiagnosticPhaseSnapshot,
+  emitDiagnosticPhaseCompleted,
   emitTrustedDiagnosticEvent,
 } from "./diagnostic-events.js";
 import {
+  createChildDiagnosticTraceContext,
   createDiagnosticTraceContext,
+  type DiagnosticTraceContext,
   runWithDiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
+import {
+  getActivePropagatedDiagnosticTraceContext,
+  getDiagnosticTraceGeneration,
+} from "./diagnostic-trace-propagation.js";
 
 export type GatewayBootRestart = {
   kind: "first_start" | "crash" | "update" | "config" | "manual";
@@ -47,6 +55,7 @@ export function describeGatewayBootRestart(
   };
 }
 
+const MAX_PENDING_STARTUP_PHASES = 512;
 const gatewayLifecycleLog = createSubsystemLogger("gateway/lifecycle");
 let pendingStartup: { restart: GatewayBootRestart; startedAtMs: number } | undefined;
 
@@ -58,26 +67,75 @@ export function recordGatewayBootRestart(restart: GatewayBootRestart, startedAtM
   );
 }
 
-export function emitGatewayStartupDiagnostic(endedAt = Date.now()): void {
+export function takeGatewayStartupDiagnostic(fallbackStartedAtMs: number) {
   const startup = pendingStartup;
   pendingStartup = undefined;
-  if (!startup || !areDiagnosticsEnabledForProcess()) {
-    return;
-  }
-  const { kind, previousExit, reason } = startup.restart;
-  runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
+  const startedAt = startup?.startedAtMs ?? fallbackStartedAtMs;
+  const { kind, previousExit, reason } = startup?.restart ?? {};
+  let root: DiagnosticTraceContext | undefined;
+  let exporterRegistration: symbol | undefined;
+  let phases: DiagnosticPhaseSnapshot[] | undefined = [];
+  let phasesDropped = 0;
+  const syncExporter = () => {
+    const current = getDiagnosticTraceGeneration();
+    if (current !== exporterRegistration) {
+      exporterRegistration = current;
+      root = undefined;
+      if (phases) {
+        phases.length = 0;
+      }
+      phasesDropped = 0;
+    }
+    return current !== undefined;
+  };
+  const record = (phase: DiagnosticPhaseSnapshot) => {
+    if (!syncExporter()) {
+      return false;
+    }
+    if (root) {
+      emitDiagnosticPhaseCompleted(phase, createChildDiagnosticTraceContext(root));
+    } else if (!phases) {
+      return false;
+    } else if (phases.length < MAX_PENDING_STARTUP_PHASES) {
+      phases.push(phase);
+    } else {
+      phasesDropped++;
+    }
+    return true;
+  };
+  const finish = (milestone: "sidecars.ready" | "close") => {
+    const tracing = syncExporter();
+    const pending = phases;
+    phases = undefined;
+    if (
+      !pending ||
+      ((!startup || milestone === "close") && !tracing) ||
+      !areDiagnosticsEnabledForProcess()
+    ) {
+      return;
+    }
+    const endedAt = Date.now();
+    root = createDiagnosticTraceContext();
     emitTrustedDiagnosticEvent({
       type: "diagnostic.phase.completed",
       name: "gateway.startup",
-      startedAt: startup.startedAtMs,
+      trace: root,
+      startedAt,
       endedAt,
-      durationMs: Math.max(0, endedAt - startup.startedAtMs),
+      durationMs: Math.max(0, endedAt - startedAt),
       details: {
         root: true,
-        restartKind: kind,
+        ...(phasesDropped ? { phasesDropped } : {}),
+        ...(kind ? { restartKind: kind } : {}),
         ...(previousExit ? { previousExit } : {}),
         ...(reason ? { restartReason: reason } : {}),
       },
-    }),
-  );
+    });
+    for (const phase of pending) {
+      record(phase);
+    }
+    const exported = runWithDiagnosticTraceContext(root, getActivePropagatedDiagnosticTraceContext);
+    root = exported?.spanId ? exported : undefined;
+  };
+  return { record, finish };
 }

@@ -1,3 +1,4 @@
+import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import {
   COMMAND_PALETTE_TARGET_EVENT,
@@ -63,6 +64,8 @@ import { saveChatSessionScrollPosition } from "./scroll.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
 const COMPACT_FILL_RELEASE_MS = 2_000;
+const TRANSCRIPT_RETRY_DELAY_MS = 10_000;
+const TRANSCRIPT_RETRY_MAX_DELAY_MS = 300_000;
 
 type OlderRead = {
   controller: AbortController;
@@ -75,6 +78,8 @@ type OlderRead = {
 export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
   private quietRun?: QuietRunProbe;
   #activeOlder?: OlderRead;
+  #transcriptRetry?: AbortController;
+  #transcriptRetryDelayMs = TRANSCRIPT_RETRY_DELAY_MS;
   #historyViewportFillAttempted = false;
   #olderReadByReader = false;
   readonly #historyInput = new TranscriptHistoryInput();
@@ -136,11 +141,74 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
   }
 
   protected retireTranscriptReads(resume = false): void {
+    this.#transcriptRetry?.abort();
+    this.#transcriptRetryDelayMs = TRANSCRIPT_RETRY_DELAY_MS;
     if (this.state) {
       retireChatHistoryRead(this.state, resume);
     }
     this.retireCatalogRead(resume);
     this.#retireOlderMessagesReads();
+  }
+
+  protected scheduleTranscriptRetry(): void {
+    this.#transcriptRetry?.abort();
+    const state = this.state;
+    const failedLoad = () => {
+      const load = state && getChatHistoryLoadState(state);
+      return load?.phase === "failed" && load.retryable ? load : undefined;
+    };
+    if (state && getChatHistoryLoadState(state).phase === "committed") {
+      this.#transcriptRetryDelayMs = TRANSCRIPT_RETRY_DELAY_MS;
+    }
+    const client = state?.client;
+    if (!client || !failedLoad()) {
+      return;
+    }
+    const retry = new AbortController();
+    this.#transcriptRetry = retry;
+    const currentLoad = () =>
+      !retry.signal.aborted &&
+      this.state === state &&
+      state.connected &&
+      state.client === client &&
+      state.chatMetadataIsPresented?.()
+        ? failedLoad()
+        : undefined;
+    const check = async () => {
+      const load = currentLoad();
+      if (!load) {
+        return;
+      }
+      const wait = await client
+        .request(
+          "chat.history",
+          {
+            sessionKey: load.sessionKey,
+            ...(load.requestAgentId ? { agentId: load.requestAgentId } : {}),
+            limit: 1,
+          },
+          { signal: retry.signal, timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
+        )
+        .then(
+          () => false,
+          (error: unknown) =>
+            isRetryableChatReadError(error, "chat.history") ||
+            (error instanceof GatewayRequestError && error.retryable),
+        );
+      if (!currentLoad()) {
+        return;
+      }
+      if (wait) {
+        this.scheduleTranscriptRetry();
+        return;
+      }
+      this.#transcriptRetryDelayMs = Math.min(
+        this.#transcriptRetryDelayMs * 2,
+        TRANSCRIPT_RETRY_MAX_DELAY_MS,
+      );
+      this.resumeTranscriptReads();
+    };
+    setTimeout(() => void check(), this.#transcriptRetryDelayMs);
   }
 
   protected resumeTranscriptReads(): void {

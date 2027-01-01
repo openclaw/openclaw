@@ -15,7 +15,7 @@ The full conversation stays saved in the session. Compaction only changes what t
 
 You can keep using the same chat for a long time. OpenClaw prepares a summary in the background at two moments, so you do not wait for it:
 
-- **The chat gets close to its limit.** After a turn, even one without a visible reply, OpenClaw writes the summary while you continue. Your agent keeps reading the full chat until it reaches the limit, then uses the summary plus the messages sent since.
+- **The chat gets close to its limit.** After a turn, even one without a visible reply, or between tool calls in a long turn, OpenClaw writes the summary while the work continues. Your agent keeps reading the full chat until it reaches the limit, then uses the summary plus the messages sent since.
 - **You are away from a long chat.** When you come back, your agent uses the summary if the model can no longer reuse the conversation cheaply.
 
 A summary can leave details out. If an exact date or number matters, check the original message.

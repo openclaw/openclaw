@@ -45,12 +45,10 @@ import ai.openclaw.app.ui.AppModalBottomSheet
 import ai.openclaw.app.ui.ChatExecApprovalCard
 import ai.openclaw.app.ui.ProviderSignInDialog
 import ai.openclaw.app.ui.TabletopPaneBounds
-import ai.openclaw.app.ui.copyGatewayDiagnosticsReport
 import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.sessionColor
 import ai.openclaw.app.ui.foldAwareSheet
-import ai.openclaw.app.ui.gatewayDiagnosticsEndpoint
 import ai.openclaw.app.ui.relativeSessionTime
 import ai.openclaw.app.ui.rememberWindowDisplayFeatureState
 import ai.openclaw.app.ui.sidebarAttentionSessionKey
@@ -189,7 +187,8 @@ internal fun ChatScreen(
     }
   val dismissedBrowserPresentations by viewModel.chatBrowserDismissals.collectAsState()
   val controlPage by viewModel.gatewayControlPage.collectAsState()
-  val sourcePreviewConfig by viewModel.gatewaySourcePreviewConfig.collectAsState()
+  val inboundMediaBasePath by viewModel.gatewayMediaBasePath.collectAsState()
+  val embedScriptsAllowed by viewModel.gatewayAllowsEmbedScripts.collectAsState()
   val transcriptAnchor by viewModel.chatTranscriptAnchor.collectAsState()
   val historyLoading by viewModel.chatHistoryLoading.collectAsState()
   val historyAccess by viewModel.chatHistoryAccess.collectAsState()
@@ -240,13 +239,9 @@ internal fun ChatScreen(
   val chatShareDrafts by viewModel.chatShareDrafts.collectAsState()
   val pendingAssistantAutoSend by viewModel.pendingAssistantAutoSend.collectAsState()
   val assistantAutoSendInFlight by viewModel.assistantAutoSendInFlight.collectAsState()
-  val remoteAddress by viewModel.remoteAddress.collectAsState()
   val outboxItems by viewModel.chatOutboxItems.collectAsState()
   val outboxPresentationRestored by viewModel.chatOutboxPresentationRestored.collectAsState()
   val messageSpeechState by viewModel.chatMessageSpeech.collectAsState()
-  val manualHost by viewModel.manualHost.collectAsState()
-  val manualPort by viewModel.manualPort.collectAsState()
-  val manualTls by viewModel.manualTls.collectAsState()
   val modelCatalog by viewModel.chatModelCatalog.collectAsState()
   val modelFavorites by viewModel.modelFavorites.collectAsState()
   val modelRecents by viewModel.modelRecents.collectAsState()
@@ -289,8 +284,9 @@ internal fun ChatScreen(
       requestSupported = fastModeRequestSupported,
       hasConfiguredFastModeOverride = activeSession?.fastMode != null,
     )
-  val gatewayAddress = gatewayDiagnosticsEndpoint(remoteAddress = remoteAddress, manualHost = manualHost, manualPort = manualPort, manualTls = manualTls)
   val gatewayProblemMessage = gatewayConnectionDisplay.problem?.message?.takeIf { it.isNotBlank() }
+  val pairedGateways by viewModel.pairedGateways.collectAsState()
+  val connectionNotice = if (healthOk) ChatOfflineNoticeKind.None else offlineNotice
   val offlineStatus = gatewayConnectionStatusForDisplay(gatewayProblemMessage ?: gatewayConnectionDisplay.statusText)
   val gatewayOffline = !gatewayConnectionDisplay.isConnected
   val effectiveGatewayDefaultAgentId =
@@ -460,7 +456,7 @@ internal fun ChatScreen(
       }
     }
   val shareStaging =
-    composerState.isImporting(composerOwner) ||
+    composerState.hasPendingImport(composerOwner) ||
       chatShareDraft?.let { viewModel.chatShareDraftTargetsOwner(it.id, composerOwner, mainSessionKey) } == true
   val pendingSendAdmissionIds = sendStates[composerOwner]?.pendingAdmissionIds.orEmpty()
   val currentPickerOwner by rememberUpdatedState(composerOwner)
@@ -635,7 +631,6 @@ internal fun ChatScreen(
     )
   val modelUnavailableMessage = chatModelUnavailableText(modelUnavailableReason)
   val micCaptureActive = micEnabled || micIsListening || micCooldown || talkModeEnabled || talkModeListening
-  var sendVoiceNoteId by remember { mutableStateOf<String?>(null) }
   val voiceNoteRecorder =
     rememberVoiceNoteRecorderController(
       viewModel = viewModel,
@@ -643,10 +638,7 @@ internal fun ChatScreen(
       mainSessionKey = mainSessionKey,
       onFinished = { recordingId, attachment ->
         val lease = voiceNoteCommitCheckpoint.consume(recordingId) ?: return@rememberVoiceNoteRecorderController
-        // Only Send delivers a recording; one that stops at its time limit waits in the draft.
-        val sent = sendVoiceNoteId == recordingId && viewModel.sendChatVoiceNote(lease.owner, lease.authorizationId, attachment, viewModel.chatThinkingLevel.value)
-        if (!sent) composerState.addAuthorizedAttachments(lease.owner, lease.authorizationId, listOf(attachment))
-        sendVoiceNoteId = null
+        composerState.addAuthorizedAttachments(lease.owner, lease.authorizationId, listOf(attachment))
       },
     )
   val voiceNoteState by voiceNoteRecorder.state.collectAsState()
@@ -655,9 +647,7 @@ internal fun ChatScreen(
   val dictationController = rememberChatDictationController(viewModel)
   val dictationState by dictationController.state.collectAsState()
   val dictationPartialTranscript by dictationController.partialTranscript.collectAsState()
-  val dictationLevel by dictationController.inputLevel.collectAsState()
   val dictationActive = dictationState.isActive
-  var sendAfterDictation by remember(composerOwner) { mutableStateOf(false) }
 
   fun importPickedMedia(
     lease: ChatComposerMediaLease,
@@ -670,7 +660,9 @@ internal fun ChatScreen(
     }
     val importOwner =
       if (shouldMigrateComposerDraft(lease.owner, currentPickerOwner, currentPickerMainSessionKey)) currentPickerOwner else lease.owner
-    viewModel.importChatComposerAttachments(importOwner, lease.authorizationId, currentPickerMainSessionKey, uris.map { pickedAttachmentSource(resolver, it) }, maxAttempts)
+    viewModel.importChatComposerAttachments(importOwner, lease.authorizationId, currentPickerMainSessionKey, uris, maxAttempts) { uri ->
+      loadPickedMediaOrDocumentAttachment(resolver, uri)
+    }
   }
   val pickImages =
     rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(CHAT_COMPOSER_MAX_ATTACHMENTS)) { uris ->
@@ -682,15 +674,6 @@ internal fun ChatScreen(
       val lease = filePickerOwnerCheckpoint.consume() ?: return@rememberLauncherForActivityResult
       importPickedMedia(lease, listOfNotNull(uri))
     }
-
-  fun submitDraft(owner: ChatComposerOwner) {
-    // Re-read the ViewModel so a stale click callback cannot beat StateFlow recomposition.
-    if (viewModel.chatShareDraftForOwner(owner, mainSessionKey) != null || owner in composerState.sendStates.value) return
-    if (!viewModel.isCurrentChatComposerOwner(owner)) return
-    val result = viewModel.beginChatComposerSend(owner = owner, thinking = viewModel.chatThinkingLevel.value)
-    sendMessageTooLong = result == ChatComposerSendStartResult.MessageTooLong
-    sendCheckpointFull = result == ChatComposerSendStartResult.CheckpointFull
-  }
 
   LaunchedEffect(composerOwner) {
     viewModel.clearChatConnectors()
@@ -820,7 +803,7 @@ internal fun ChatScreen(
     }
   }
 
-  val headerContent: @Composable ((() -> Unit)?, () -> Unit) -> Unit = { onJumpToLatest, dismissDetails ->
+  val headerContent: @Composable ((() -> Unit)?, () -> Unit) -> Unit = { jumpMenuAction, dismissDetails ->
     ChatHeader(
       sessionOwner = composerOwner,
       contextUsage = contextUsage,
@@ -838,13 +821,7 @@ internal fun ChatScreen(
         dismissDetails()
         onOpenSidebar()
       },
-      onJumpToLatest =
-        onJumpToLatest?.let { jump ->
-          {
-            dismissDetails()
-            jump()
-          }
-        },
+      jumpMenuAction = jumpMenuAction,
       healthOk = healthOk,
       pendingRunCount = pendingRunCount,
       waitingForApproval = pendingApproval != null,
@@ -887,7 +864,8 @@ internal fun ChatScreen(
         ChatExecApprovalCard(pendingApproval, viewModel.chatComposerAgentName(composerOwner), viewModel::resolveExecApproval)
       }
     }
-    errorText?.takeIf { it.isNotBlank() }?.let { error ->
+    // The connection line already says this; any other failure still shows while offline.
+    errorText?.takeIf { it.isNotBlank() && (connectionNotice == ChatOfflineNoticeKind.None || !it.contains("not connected", ignoreCase = true)) }?.let { error ->
       ChatNotice(
         title = nativeString("Chat needs attention"),
         body = if (errorOffersRefresh) error else userFacingChatError(error = error, gatewayConnected = gatewayConnectionDisplay.isConnected),
@@ -934,6 +912,7 @@ internal fun ChatScreen(
     sessionKey = sessionKey,
     mainSessionKey = mainSessionKey,
     fullMessageOwner = composerOwner,
+    agentName = viewModel.chatComposerAgentName(composerOwner) ?: nativeString("OpenClaw"),
     selectionGeneration = selectionGeneration,
     gatewayCatalogRevision = gatewayCatalogRevision,
     prepareFullMessageRead = { message -> viewModel.prepareFullMessageRead(composerOwner, selectionGeneration, gatewayCatalogRevision, message) },
@@ -1002,8 +981,8 @@ internal fun ChatScreen(
     onToggleListen = viewModel::toggleChatMessageSpeech,
     inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
     resolveInlineWidgetResource = viewModel::resolveInlineWidgetResource,
-    sourcePreviewConfig = sourcePreviewConfig,
-    loadSourceFavicon = viewModel::loadChatSourceFavicon,
+    inboundMediaBasePath = inboundMediaBasePath,
+    embedScriptsAllowed = embedScriptsAllowed,
     loadImageArtifact = viewModel::loadChatImageArtifact,
     loadMediaArtifact = viewModel::loadChatMediaArtifact,
     loadOutboxImagePreview = viewModel::loadChatOutboxImagePreview,
@@ -1028,8 +1007,9 @@ internal fun ChatScreen(
         }
       }
     },
-    header = { onJumpToLatest, compactHeight, tabletop ->
-      if ((!compactHeight || tabletop) && !detailsExpanded) headerContent(onJumpToLatest) { detailsExpanded = false }
+    detailsExpanded = detailsExpanded,
+    header = { jumpMenuAction, compactHeight, tabletop ->
+      if ((!compactHeight || tabletop) && !detailsExpanded) headerContent(jumpMenuAction) { detailsExpanded = false }
     },
   ) { onJumpToLatest, compactHeight, tabletop ->
     ChatComposer(
@@ -1040,7 +1020,17 @@ internal fun ChatScreen(
       compactHeight = compactHeight,
       detailsExpanded = detailsExpanded,
       onDetailsExpandedChange = { detailsExpanded = it },
-      conversationHeader = { dismissDetails -> headerContent(onJumpToLatest, dismissDetails) },
+      conversationHeader = { dismissDetails ->
+        headerContent(null, dismissDetails)
+        if (onJumpToLatest != null) {
+          TextButton(
+            onClick = {
+              dismissDetails()
+              onJumpToLatest()
+            },
+          ) { Text(nativeString("Jump to latest")) }
+        }
+      },
       composerNotices = {
         if (!tabletop) conversationStatus()
         if (connectorCatalog == ChatConnectorCatalog.Failed) ConnectorsUnavailable(onRetry = { viewModel.refreshChatConnectors(sessionKey) })
@@ -1081,7 +1071,8 @@ internal fun ChatScreen(
       modelPickerEnabled = canWriteSessionSettings && (gatewayConnectionDisplay.isConnected || thinkingSupported),
       permissionLabel = if (permissionModePending) nativeString("Applying permissions…") else chatPermissionModeLabel(activeSession?.permissionMode),
       permissionsEnabled = gatewayConnectionDisplay.isConnected && canWriteSessionSettings,
-      offlineNotice = if (healthOk) ChatOfflineNoticeKind.None else offlineNotice,
+      offlineNotice = connectionNotice,
+      gatewayName = pairedGateways.firstOrNull { it.stableId == activeGatewayStableId }?.displayName ?: nativeString("Gateway"),
       offlineStatus = offlineStatus,
       activeRunCount = selectedActiveRun.count,
       shareStaging = shareStaging,
@@ -1098,8 +1089,6 @@ internal fun ChatScreen(
       onOpenPermissions = { accessPicker.open(composerOwner, sessionKey) },
       onOpenAttachments = { attachmentPicker.open(composerOwner, sessionKey) },
       onRemoveAttachment = { id -> composerState.removeAttachments(composerOwner, setOf(id)) },
-      onRetryAttachment = { id -> viewModel.retryChatComposerAttachment(id) },
-      shareReview = {},
       voiceNoteState = voiceNoteState,
       voiceNoteElapsedMs = voiceNoteElapsedMs,
       voiceNoteLevel = voiceNoteLevel,
@@ -1138,23 +1127,9 @@ internal fun ChatScreen(
         }
       },
       onCancelVoiceNote = voiceNoteRecorder::cancel,
-      onSendVoiceNote = {
-        sendVoiceNoteId = voiceNoteCommitCheckpoint.activeRequestId
-        voiceNoteRecorder.finish()
-      },
+      onFinishVoiceNote = voiceNoteRecorder::finish,
       dictationState = dictationState,
       dictationPartialTranscript = dictationPartialTranscript,
-      dictationLevel = dictationLevel,
-      dictationSending = sendAfterDictation,
-      onCancelDictation = {
-        sendAfterDictation = false
-        dictationController.cancel()
-      },
-      onSendDictation = {
-        sendAfterDictation = true
-        // Speech that already ended is being transcribed; finishing it again would discard the words.
-        if (dictationState != ChatDictationState.Transcribing) dictationController.finish()
-      },
       dictationEnabled =
         !talkActive &&
           pendingRunCount == 0 &&
@@ -1174,10 +1149,6 @@ internal fun ChatScreen(
               inputDrafts[ownerSnapshot] =
                 appendChatDictationTranscript(inputDrafts[ownerSnapshot], transcript)
             }
-            // Send waits for the last words. A recognition failure keeps the draft for another try.
-            val send = sendAfterDictation && dictationController.state.value !is ChatDictationState.Failure
-            sendAfterDictation = false
-            if (send) submitDraft(ownerSnapshot)
           }
         }
       },
@@ -1205,16 +1176,23 @@ internal fun ChatScreen(
       onFixConnection = onOpenGatewaySettings,
       onRetryConnection = viewModel::refreshGatewayConnection,
       onOpenProvidersModels = ::openProviderSignIn,
-      onCopyDiagnostics = {
-        copyGatewayDiagnosticsReport(
-          context = context,
-          screen = "chat composer",
-          gatewayAddress = gatewayAddress,
-          statusText = offlineStatus,
-        )
-      },
       onAbort = viewModel::abortChat,
-      onSend = { submitDraft(composerOwner) },
+      onSend = {
+        // Re-read the ViewModel so a stale click callback cannot beat StateFlow recomposition.
+        val currentShare = viewModel.chatShareDraftForOwner(composerOwner, mainSessionKey)
+        if (currentShare != null || composerOwner in sendStates) {
+          return@ChatComposer
+        }
+        val ownerSnapshot = composerOwner
+        if (!viewModel.isCurrentChatComposerOwner(ownerSnapshot)) return@ChatComposer
+        val result =
+          viewModel.beginChatComposerSend(
+            owner = ownerSnapshot,
+            thinking = thinkingLevel,
+          )
+        sendMessageTooLong = result == ChatComposerSendStartResult.MessageTooLong
+        sendCheckpointFull = result == ChatComposerSendStartResult.CheckpointFull
+      },
     )
   }
 
@@ -1515,6 +1493,7 @@ internal fun ChatScreen(
 internal enum class ChatOfflineNoticeKind { None, Reconnecting, Panel }
 
 private const val CHAT_RECONNECT_HINT_MS = 3_000L
+private const val CHAT_OFFLINE_DETAILS_MS = 15_000L
 
 internal fun resolveChatOfflineNotice(
   display: GatewayConnectionDisplay,
@@ -1524,6 +1503,7 @@ internal fun resolveChatOfflineNotice(
     display.isConnected -> ChatOfflineNoticeKind.None
     offlineMs == null || display.statusText == "Offline" -> ChatOfflineNoticeKind.Panel
     display.problem?.run { pauseReconnect || isPairingRequired } == true -> ChatOfflineNoticeKind.Panel
+    offlineMs >= CHAT_OFFLINE_DETAILS_MS -> ChatOfflineNoticeKind.Panel
     offlineMs >= CHAT_RECONNECT_HINT_MS -> ChatOfflineNoticeKind.Reconnecting
     else -> ChatOfflineNoticeKind.None
   }
@@ -1540,8 +1520,10 @@ internal fun rememberChatOfflineNotice(display: GatewayConnectionDisplay): ChatO
   val droppedAt = rememberSaveable { SystemClock.elapsedRealtime() }
   var elapsed by remember { mutableStateOf(SystemClock.elapsedRealtime() - droppedAt) }
   LaunchedEffect(droppedAt) {
-    delay(CHAT_RECONNECT_HINT_MS - (SystemClock.elapsedRealtime() - droppedAt))
-    elapsed = SystemClock.elapsedRealtime() - droppedAt
+    for (threshold in longArrayOf(CHAT_RECONNECT_HINT_MS, CHAT_OFFLINE_DETAILS_MS)) {
+      delay(threshold - (SystemClock.elapsedRealtime() - droppedAt))
+      elapsed = SystemClock.elapsedRealtime() - droppedAt
+    }
   }
   return resolveChatOfflineNotice(display, elapsed)
 }
@@ -1778,7 +1760,7 @@ internal fun userFacingChatError(
   val lower = error.lowercase(Locale.US)
   return when {
     lower.contains("not connected") && gatewayConnected -> nativeString("Chat is still checking Gateway health.")
-    lower.contains("not connected") -> nativeString("Gateway is offline. Fix the connection below or copy diagnostics.")
+    lower.contains("not connected") -> nativeString("The Gateway is offline. Check the connection and try again.")
     lower.contains("unauthorized") || lower.contains("auth") -> nativeString("Gateway authentication needs attention.")
     else -> error
   }

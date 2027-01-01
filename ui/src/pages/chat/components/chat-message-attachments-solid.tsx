@@ -13,6 +13,12 @@ import {
   safePlainTextAttachmentHref,
   safeMediaAttachmentHref,
 } from "./chat-attachment-href.ts";
+import { DOCUMENT_PREVIEW_MAX_BYTES } from "./chat-document-preview.ts";
+import {
+  createRegisteredFilePreviewRenderer,
+  FilePluginPreview,
+} from "./chat-file-plugin-preview.tsx";
+import { isHtmlDocument } from "./chat-html-preview.ts";
 import { openResolvedImage } from "./chat-image-presentation.ts";
 import {
   shouldDeferAttachmentCard,
@@ -21,6 +27,8 @@ import {
 import { ChatAttachmentAdmission } from "./chat-message-attachment-admission-solid.tsx";
 import { isManagedOutgoingMediaSource } from "./chat-message-attachment-availability.ts";
 import {
+  hasManagedAttachmentPreviewSource,
+  readManagedAttachmentPreviewBytes,
   resolveAttachmentSource,
   resolveAttachmentSidebarSource,
   readAttachmentSource,
@@ -425,6 +433,30 @@ function AttachmentContent(
     return sourceUrl && !isCrossOriginHttpSource(sourceUrl) ? sourceUrl : undefined;
   };
   const ready = () => !props.admission || Boolean(model().media);
+  const renderer = createRegisteredFilePreviewRenderer(() => {
+    const file = attachment();
+    const media = model().media;
+    if (
+      !media ||
+      model().pastedText ||
+      props.gallery ||
+      props.onPlay ||
+      file.kind !== "document" ||
+      resolveAttachmentImageKind(file) ||
+      isHtmlDocument(file.mimeType ?? "", file.label) ||
+      (media.sizeBytes ?? file.sizeBytes ?? 0) > DOCUMENT_PREVIEW_MAX_BYTES ||
+      !hasManagedAttachmentPreviewSource(file)
+    ) {
+      return undefined;
+    }
+    return file.label;
+  });
+  const pluginSource = createMemo(() => {
+    const file = props.item.attachment;
+    const options = props.options;
+    return (signal: AbortSignal) =>
+      readManagedAttachmentPreviewBytes(file, options, signal, DOCUMENT_PREVIEW_MAX_BYTES);
+  });
   let localPoster: { scope: string; key: string; savedUrl?: string } | undefined;
   const videoScope = () =>
     scope(props.options.messageSendId, attachment().label, attachment().mimeType, props.gallery);
@@ -491,7 +523,24 @@ function AttachmentContent(
     return undefined;
   });
   return (
-    <Switch fallback={card()}>
+    <Switch
+      fallback={
+        <>
+          {card()}
+          <Show when={renderer()}>
+            {(selected) => (
+              <div class="chat-attachment-plugin-preview__frame">
+                <FilePluginPreview
+                  renderer={selected()}
+                  name={attachment().label}
+                  source={pluginSource()}
+                />
+              </div>
+            )}
+          </Show>
+        </>
+      }
+    >
       <Match when={tile()?.key}>
         {(key) => (
           <MessageVideoPreview

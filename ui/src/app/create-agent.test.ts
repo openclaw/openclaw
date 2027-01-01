@@ -32,7 +32,7 @@ function expectSelected(context: ApplicationContext, id: string | undefined) {
 
 async function fixture(
   options: {
-    verification?: Promise<{ ok: boolean; error?: string }>;
+    verification?: Promise<{ ok: boolean; error?: string; accountProblem?: boolean }>;
     onboardingError?: string;
   } = {},
 ) {
@@ -62,11 +62,17 @@ async function fixture(
         },
       };
     }
+    if (method === "chat.history") {
+      return { messages: [{ role: "assistant" }] };
+    }
     if (method === "agents.create") {
       creationStarted.resolve();
       const verification = await options.verification;
       if (verification && !verification.ok) {
-        throw agentCreationRejection(verification.error ?? "Inference unavailable");
+        throw agentCreationRejection(
+          verification.error ?? "Inference unavailable",
+          verification.accountProblem ? { accountProblem: true } : undefined,
+        );
       }
       if (
         !params ||
@@ -246,6 +252,20 @@ describe("application agent creation", () => {
     expect(resumed.navigation.snapshot.pinnedAgentIds).toEqual([]);
   });
 
+  it.each([
+    [
+      true,
+      "Couldn’t create an agent. Check your account in Models and try again. Inference failed",
+    ],
+    [false, "Couldn’t create an agent. Try again. Inference failed"],
+  ])("mentions the account only for an account problem: %s", async (accountProblem, text) => {
+    const { context, toast } = await fixture({
+      verification: Promise.resolve({ ok: false, error: "Inference failed", accountProblem }),
+    });
+    await createApplicationAgent(context);
+    await vi.waitFor(() => expect(toast.textContent?.replace(/\s+/gu, " ")).toContain(text));
+  });
+
   it("explains failed inference and restores the prior chat without persisting an agent", async () => {
     const { context, roster, replace, toast, settledNavigation } = await fixture({
       verification: Promise.resolve({ ok: false, error: "Provider credentials expired" }),
@@ -277,12 +297,19 @@ describe("application agent creation", () => {
     );
   });
 
-  it("restores the prior chat if the same Gateway disconnects during verification", async () => {
+  it.each(["waiting", "left"] as const)("finishes after a reconnect: %s", async (person) => {
     const verification = createDeferred<{ ok: boolean }>();
-    const { context, roster, replace, publishGateway, settledNavigation, creationStarted } =
-      await fixture({
-        verification: verification.promise,
-      });
+    const {
+      context,
+      request,
+      roster,
+      replace,
+      publishGateway,
+      settledNavigation,
+      creationStarted,
+    } = await fixture({
+      verification: verification.promise,
+    });
     const client = context.gateway.snapshot.client;
     const creating = createApplicationAgent(context);
     await settledNavigation();
@@ -292,14 +319,67 @@ describe("application agent creation", () => {
     publishGateway({ phase: "reconnecting" });
     expect(context.gateway.snapshot.client).toBe(client);
     verification.resolve({ ok: true });
+    await vi.waitFor(() => expect(roster.agents).toHaveLength(2));
+    if (person === "left") {
+      context.navigate("usage");
+      await settledNavigation();
+    }
+    publishGateway({ phase: "connected" });
     await creating;
     await settledNavigation();
 
-    expect(context.router.getState().location.pathname).toBe("/chat/main");
-    expect(replace).toHaveBeenCalledExactlyOnceWith("chat", mainLocation);
-    expect(roster.agents).toHaveLength(2);
-    expect(context.agents.state.agentsList?.agents).toEqual([mainAgent]);
+    const created = roster.agents[1]!;
+    expect(context.router.getState().location.pathname).toBe(
+      person === "left" ? "/usage" : `/chat/${created.id}`,
+    );
+    expect(replace).not.toHaveBeenCalled();
+    expect(request.mock.calls.filter(([method]) => method === "agents.create")).toHaveLength(1);
+    expect(context.agentSelection.state.selectedId).toBe(person === "left" ? "main" : created.id);
     expect(context.chatSubmissions.creation).toBeUndefined();
+  });
+
+  it("creates the agent in the background when the request was lost and the person left", async () => {
+    const verification = createDeferred<{ ok: boolean }>();
+    const options: Parameters<typeof fixture>[0] = { verification: verification.promise };
+    const { context, roster, publishGateway, settledNavigation, creationStarted, toast } =
+      await fixture(options);
+    const creating = createApplicationAgent(context, { name: "Scout", avatar: null });
+    await creationStarted;
+    publishGateway({ phase: "reconnecting" });
+    options.verification = undefined;
+    verification.resolve({ ok: false });
+    context.navigate("usage");
+    await settledNavigation();
+    publishGateway({ phase: "connected" });
+    await creating;
+    await settledNavigation();
+
+    expect(roster.agents.map(({ name }) => name)).toEqual(["Molty", "Scout"]);
+    expect(context.router.getState().location.pathname).toBe("/usage");
+    expectSelected(context, "main");
+    expect(toast.toasts).toEqual([]);
+  });
+
+  it("returns to the form when the connection ends for good", async () => {
+    const verification = createDeferred<{ ok: boolean }>();
+    const { context, request, publishGateway, settledNavigation, creationStarted } = await fixture({
+      verification: verification.promise,
+    });
+    const failed = vi.fn<(error: string) => void>();
+    const creating = createApplicationAgent(context, { name: "Scout", avatar: null }, failed);
+    await creationStarted;
+    publishGateway({ phase: "reconnecting" });
+    verification.resolve({ ok: true });
+    publishGateway({ phase: "offline", lastError: "Sign in again." });
+    await creating;
+    await settledNavigation();
+
+    expect(failed).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Sign in again."));
+    await createApplicationAgent(context, { name: "Scout", avatar: null }, failed);
+    expect(failed).toHaveBeenLastCalledWith("Reconnect to create an agent.");
+    expect(context.router.getState().location.pathname).toBe("/chat/main");
+    expect(context.chatSubmissions.creation).toBeUndefined();
+    expect(request.mock.calls.filter(([method]) => method === "agents.create")).toHaveLength(1);
   });
 
   it.each(["route", "selection"] as const)(

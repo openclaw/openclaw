@@ -161,7 +161,7 @@ function warnLegacyTarget(name: string): void {
   });
 }
 
-/** @deprecated Use resolveExecApprovalSessionTargetAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use resolveExecApprovalSessionTargetAsync; removal is pending until published plugins have migrated. */
 export function resolveExecApprovalSessionTarget(
   params: Parameters<typeof resolveSessionTargetFromDelivery>[0] & {
     cfg: OpenClawConfig;
@@ -182,7 +182,7 @@ export async function resolveExecApprovalSessionTargetAsync(
   );
 }
 
-/** @deprecated Use resolveApprovalRequestSessionTargetAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use resolveApprovalRequestSessionTargetAsync; removal is pending until published plugins have migrated. */
 export function resolveApprovalRequestSessionTarget(
   params: Parameters<typeof resolveApprovalRequestSessionTargetFromDelivery>[0],
 ): ExecApprovalSessionTarget | null {
@@ -203,7 +203,7 @@ export async function resolveApprovalRequestSessionTargetAsync(
   );
 }
 
-/** @deprecated Use resolveApprovalRequestOriginTargetAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use resolveApprovalRequestOriginTargetAsync; removal is pending until published plugins have migrated. */
 export function resolveApprovalRequestOriginTarget<TTarget>(
   params: ApprovalRequestOriginTargetResolver<TTarget>,
 ): TTarget | null {

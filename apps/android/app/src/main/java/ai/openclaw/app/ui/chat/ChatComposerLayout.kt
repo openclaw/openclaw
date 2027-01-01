@@ -18,31 +18,28 @@ import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.providerDisplayName
 import ai.openclaw.app.providerQualifiedRef
+import ai.openclaw.app.ui.FoldAwareDropdownMenu
+import ai.openclaw.app.ui.FoldAwareMenuItem
 import ai.openclaw.app.ui.design.ClawActionButton
 import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawPlainIconButton
-import ai.openclaw.app.ui.design.ClawPrimaryButton
-import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ProviderBrandIcon
 import ai.openclaw.app.ui.localizedUppercase
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.Interaction
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -60,10 +57,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -78,12 +75,11 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.GppMaybe
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
@@ -91,6 +87,7 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -114,6 +111,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -124,9 +122,11 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -238,6 +238,7 @@ internal fun ChatComposer(
   permissionLabel: String,
   permissionsEnabled: Boolean,
   offlineNotice: ChatOfflineNoticeKind,
+  gatewayName: String,
   offlineStatus: String,
   activeRunCount: Int,
   shareStaging: Boolean,
@@ -250,30 +251,23 @@ internal fun ChatComposer(
   onOpenPermissions: () -> Unit,
   onOpenAttachments: () -> Unit,
   onRemoveAttachment: (String) -> Unit,
-  onRetryAttachment: (String) -> Unit,
-  shareReview: @Composable () -> Unit,
   voiceNoteState: VoiceNoteRecorderState,
   voiceNoteElapsedMs: Long,
   voiceNoteLevel: Float,
   recordVoiceNoteEnabled: Boolean,
   onStartVoiceNote: () -> Unit,
   onCancelVoiceNote: () -> Unit,
-  onSendVoiceNote: () -> Unit,
+  onFinishVoiceNote: () -> Unit,
   dictationState: ChatDictationState,
   dictationPartialTranscript: String,
-  dictationLevel: Float,
-  dictationSending: Boolean,
   dictationEnabled: Boolean,
   onToggleDictation: () -> Unit,
-  onCancelDictation: () -> Unit,
-  onSendDictation: () -> Unit,
   talkActive: Boolean,
   onToggleTalk: () -> Unit,
   talkStarting: Boolean,
   onFixConnection: () -> Unit,
   onRetryConnection: () -> Unit,
   onOpenProvidersModels: () -> Unit,
-  onCopyDiagnostics: () -> Unit,
   onAbort: () -> Unit,
   onSend: () -> Unit,
 ) {
@@ -293,7 +287,7 @@ internal fun ChatComposer(
       voiceNoteState = voiceNoteState,
       talkActive = talkActive,
       hasContent = hasContent,
-      shareStaging = shareStaging || attachments.any { it.preparation != AttachmentPreparation.Ready },
+      shareStaging = shareStaging,
       sendInFlight = sendInFlight,
       dictationActive = dictationActive,
       modelUnavailable = modelUnavailableMessage != null,
@@ -316,8 +310,10 @@ internal fun ChatComposer(
         }
       }
     }
-    // Short panes keep their height for the text being written; files stay reachable in Details.
-    if ((compactHeight || detailsExpanded) && attachments.isNotEmpty()) ChatDraftAttachments(attachments, onRemove = onRemoveAttachment, onRetry = onRetryAttachment)
+    if (attachments.isNotEmpty()) {
+      AttachmentStrip(attachments = attachments, onRemoveAttachment = onRemoveAttachment)
+    }
+
     if (shouldShowSlashCommandMenu(value)) {
       SlashCommandPanel(
         commands = slashCommands,
@@ -334,20 +330,13 @@ internal fun ChatComposer(
     if (recordVoiceNoteEnabled && (dictationState as? ChatDictationState.Failure)?.reason == ChatDictationFailure.Unavailable) {
       TextButton(onClick = onStartVoiceNote) { Text(voiceNoteRecordLabel()) }
     }
-    if (offlineNotice == ChatOfflineNoticeKind.Panel || (detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Reconnecting)) {
-      ChatOfflineNotice(
-        status = offlineStatus,
-        onFixConnection = onFixConnection,
-        onCopyDiagnostics = onCopyDiagnostics,
-      )
-    } else {
-      val retrying = offlineNotice == ChatOfflineNoticeKind.Reconnecting
-      AnimatedVisibility(visible = retrying, enter = fadeIn(tween(240)), exit = fadeOut(tween(260))) {
-        Box(Modifier.fillMaxWidth().padding(bottom = 4.dp), contentAlignment = Alignment.Center) {
-          ChatReconnectPill(retrying, onRetryConnection) { onDetailsExpandedChange(true) }
-        }
-      }
-    }
+    ChatConnectionNotice(
+      notice = offlineNotice,
+      gatewayName = gatewayName,
+      reason = offlineStatus,
+      onRetry = onRetryConnection,
+      onOpenSettings = onFixConnection,
+    )
     progressCard?.let { card ->
       ProgressCardPill(card, activeRunCount > 0, progressCardPaused, Modifier.fillMaxWidth().heightIn(max = availableHeight), attachedProgress && !detailsExpanded)
     }
@@ -389,18 +378,26 @@ internal fun ChatComposer(
     val expanded =
       editorFocused || value.isNotEmpty() || attachments.isNotEmpty() || dictationActive || shareStaging || sendInFlight ||
         (compactHeight && offlineNotice != ChatOfflineNoticeKind.None)
-    ComposerSurface(
-      radius = if (expanded) ClawTheme.radii.editor else ClawTheme.radii.sheet,
-      modifier = Modifier.weight(1f).onGloballyPositioned(onInputPositioned).testTag("chat-composer-surface"),
+    val shape = RoundedCornerShape(if (expanded) ClawTheme.radii.editor else ClawTheme.radii.sheet)
+
+    Surface(
+      modifier =
+        Modifier
+          .weight(1f)
+          .onGloballyPositioned(onInputPositioned)
+          .testTag("chat-composer-surface")
+          .dropShadow(shape, Shadow(radius = 3.dp, color = Color.Black.copy(alpha = 0.04f), offset = DpOffset(0.dp, 1.dp))),
+      shape = shape,
+      color = ClawTheme.colors.surface,
+      contentColor = ClawTheme.colors.text,
+      border = BorderStroke(1.dp, ClawTheme.colors.hairline),
     ) {
       ChatComposerFrame(
         expanded = expanded,
-        attachments = { if (attachments.isNotEmpty() && !dictationActive && !compactHeight && !detailsExpanded) ChatDraftAttachments(attachments, onRemove = onRemoveAttachment, onRetry = onRetryAttachment) },
         editor = {
           ChatTextFieldValueAdapter(
-            // The words appear where they will land; the draft itself changes only when they are kept.
-            value = if (dictationActive) appendChatDictationTranscript(value, dictationPartialTranscript) else value,
-            onValueChange = { if (!dictationActive) onValueChange(it) },
+            value = value,
+            onValueChange = onValueChange,
             keyHandler = hardwareEnterHandler,
           ) { textFieldValue, updateTextFieldValue ->
             val focusRequester = remember { FocusRequester() }
@@ -452,20 +449,10 @@ internal fun ChatComposer(
                   .toDp()
               }
             val sixLineHeight = with(density) { sixLines.toDp() } + 24.dp
-            val editorLimit =
-              minOf(
-                sixLineHeight,
-                maxOf(72.dp, paneHeight * 0.26f),
-                when {
-                  density.fontScale < 1.6f -> Dp.Infinity
-                  attachments.isEmpty() -> 120.dp
-                  else -> sixLineHeight / 3 + 16.dp
-                },
-              )
+            val editorLimit = minOf(sixLineHeight, maxOf(72.dp, paneHeight * 0.26f), if (density.fontScale >= 1.6f) 120.dp else Dp.Infinity)
             BasicTextField(
               value = textFieldValue,
               enabled = inputEnabled,
-              readOnly = dictationActive,
               keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
               // A pending IME callback must not edit the draft behind Details.
               onValueChange = { if (inputEnabled) updateTextFieldValue(it) },
@@ -509,33 +496,10 @@ internal fun ChatComposer(
             )
           }
         },
-        capture =
-          if (!dictationActive) {
-            null
-          } else {
-            {
-              ChatDictationRow(
-                state = dictationState,
-                level = dictationLevel,
-                sending = dictationSending,
-                sendEnabled =
-                  inputEnabled && (hasContent || dictationPartialTranscript.isNotBlank()) &&
-                    chatComposerSendEnabled(
-                      voiceNoteState = voiceNoteState,
-                      talkActive = talkActive,
-                      hasContent = true,
-                      shareStaging = shareStaging || attachments.any { it.preparation != AttachmentPreparation.Ready },
-                      sendInFlight = sendInFlight,
-                      modelUnavailable = modelUnavailableMessage != null,
-                    ),
-                onCancel = onCancelDictation,
-                onFinish = onToggleDictation,
-                onSend = onSendDictation,
-              )
-            }
-          },
         activity = {
           ChatComposerActivity(
+            dictationState = dictationState,
+            partialTranscript = dictationPartialTranscript,
             preparingAttachments = shareStaging,
             queuingMessage = sendInFlight,
             modifier = Modifier.padding(horizontal = 14.dp),
@@ -545,16 +509,7 @@ internal fun ChatComposer(
           if (onOpenDetails != null) {
             ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_more_vert), nativeString("Details"), onOpenDetails)
           }
-          Box {
-            ClawPlainIconButton(
-              ImageVector.vectorResource(R.drawable.ic_symbol_add),
-              nativeString("Add"),
-              onOpenAttachments,
-              modifier = if (attachments.size > 1) Modifier.offset((-3).dp, 2.dp) else Modifier,
-              enabled = inputEnabled,
-            )
-            if (attachments.size > 1) ChatAttachmentTotal(attachments.size)
-          }
+          ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_add), nativeString("Add"), onOpenAttachments, enabled = inputEnabled)
           if (expanded) {
             ClawPlainIconButton(
               ImageVector.vectorResource(R.drawable.ic_symbol_verified_user),
@@ -566,18 +521,15 @@ internal fun ChatComposer(
           }
         },
         middle = {
-          if (onOpenDetails != null && !detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Panel) {
-            TextButton(onClick = onOpenDetails, contentPadding = PaddingValues(horizontal = 4.dp)) {
-              Text(
-                text = nativeString("Gateway offline"),
-                style = ClawTheme.type.caption,
-                color = ClawTheme.colors.warning,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-          } else if (onOpenDetails != null && !detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Reconnecting) {
-            ChatReconnectPill(true, onRetryConnection, onOpenDetails)
+          if (onOpenDetails != null && !detailsExpanded && offlineNotice != ChatOfflineNoticeKind.None) {
+            ChatConnectionNotice(
+              notice = offlineNotice,
+              gatewayName = gatewayName,
+              reason = offlineStatus,
+              onRetry = onRetryConnection,
+              onOpenSettings = onFixConnection,
+              compact = true,
+            )
           } else if (model != null) {
             ChatComposerModelLabel(
               model = model,
@@ -601,14 +553,15 @@ internal fun ChatComposer(
                 onStartVoiceNote = onStartVoiceNote,
                 onOpenVoiceOptions = if (ownerReady && (dictationEnabled || recordVoiceNoteEnabled)) ({ voiceOptionsExpanded = true }) else null,
               )
-              if (voiceOptionsExpanded) {
-                ChatVoiceOptionsSheet(
-                  onDictate = onToggleDictation.takeIf { ownerReady && dictationEnabled },
-                  onRecordVoiceNote = onStartVoiceNote.takeIf { ownerReady && recordVoiceNoteEnabled },
-                  onStartTalk = onToggleTalk.takeIf { inputEnabled && !talkStarting },
-                  onDismiss = { voiceOptionsExpanded = false },
-                )
-              }
+              FoldAwareDropdownMenu(
+                expanded = voiceOptionsExpanded,
+                onDismissRequest = { voiceOptionsExpanded = false },
+                items =
+                  buildList {
+                    if (ownerReady && dictationEnabled) add(FoldAwareMenuItem("dictation", nativeString("Dictation"), onToggleDictation, Icons.Default.Mic))
+                    if (ownerReady && recordVoiceNoteEnabled) add(FoldAwareMenuItem("voice-note", voiceNoteRecordLabel(), onStartVoiceNote, Icons.Default.Mic))
+                  },
+              )
             }
           }
           when (resolveChatComposerPrimaryAction(talkActive, activeRunCount > 0, hasContent)) {
@@ -657,14 +610,13 @@ internal fun ChatComposer(
 
   BoxWithConstraints(Modifier.fillMaxWidth()) {
     val paneWidth = maxWidth
-    val gutter = 10.dp
     val inputHeightLimit = if (compactHeight) maxHeight else maxOf(minimumChatInputHeight(), maxHeight - ClawTheme.spacing.touchTarget)
     Column(
-      modifier = (if (detailsExpanded) Modifier.clearAndSetSemantics {} else Modifier),
+      modifier = (if (detailsExpanded) Modifier.clearAndSetSemantics {} else Modifier).padding(horizontal = 10.dp),
       verticalArrangement = Arrangement.spacedBy(if (attachedProgress && !compactHeight && !detailsExpanded) (-18).dp else 4.dp),
     ) {
       if (!compactHeight && !detailsExpanded) {
-        BoxWithConstraints(Modifier.weight(1f, fill = false).padding(horizontal = gutter)) {
+        BoxWithConstraints(Modifier.weight(1f, fill = false)) {
           val auxiliaryHeight = maxHeight
           Column(
             modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -674,24 +626,20 @@ internal fun ChatComposer(
           }
         }
       }
-      if (!compactHeight && !detailsExpanded) shareReview()
       Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = gutter).heightIn(max = inputHeightLimit),
+        modifier = Modifier.fillMaxWidth().heightIn(max = inputHeightLimit),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         if (voiceNoteState is VoiceNoteRecorderState.Recording || voiceNoteState is VoiceNoteRecorderState.Preparing) {
-          ComposerSurface(ClawTheme.radii.editor, Modifier.weight(1f)) {
-            Box(Modifier.padding(start = 4.dp, top = 2.dp, end = 4.dp, bottom = 4.dp)) {
-              ChatVoiceNoteRow(
-                elapsedMs = voiceNoteElapsedMs,
-                level = voiceNoteLevel,
-                preparing = voiceNoteState is VoiceNoteRecorderState.Preparing,
-                onCancel = onCancelVoiceNote,
-                onSend = onSendVoiceNote,
-              )
-            }
-          }
+          VoiceNoteControls(
+            preparing = voiceNoteState is VoiceNoteRecorderState.Preparing,
+            elapsedMs = voiceNoteElapsedMs,
+            level = voiceNoteLevel,
+            onCancel = onCancelVoiceNote,
+            onDone = onFinishVoiceNote,
+            modifier = Modifier.weight(1f),
+          )
         } else {
           key(owner.gatewayStableId, owner.agentId, owner.sessionKey) { inputContent(paneWidth) }
         }
@@ -729,30 +677,11 @@ internal fun ChatComposer(
   }
 }
 
-@Composable
-private fun ComposerSurface(
-  radius: Dp,
-  modifier: Modifier,
-  content: @Composable () -> Unit,
-) {
-  val shape = RoundedCornerShape(radius)
-  Surface(
-    modifier = modifier.dropShadow(shape, Shadow(radius = 3.dp, color = Color.Black.copy(alpha = 0.04f), offset = DpOffset(0.dp, 1.dp))),
-    shape = shape,
-    color = ClawTheme.colors.surface,
-    contentColor = ClawTheme.colors.text,
-    border = BorderStroke(1.dp, ClawTheme.colors.hairline),
-    content = content,
-  )
-}
-
 /** One set of children for both shapes: moving the editor instead of remounting it keeps its text composition and cursor. */
 @Composable
 private fun ChatComposerFrame(
   expanded: Boolean,
-  attachments: @Composable () -> Unit,
   editor: @Composable () -> Unit,
-  capture: (@Composable () -> Unit)?,
   activity: @Composable () -> Unit,
   start: @Composable RowScope.() -> Unit,
   middle: @Composable () -> Unit,
@@ -760,44 +689,32 @@ private fun ChatComposerFrame(
 ) {
   Layout(
     content = {
-      Box { attachments() }
       Box { editor() }
       Box { activity() }
-      Row { if (capture == null) start() }
-      Box(contentAlignment = Alignment.CenterEnd) {
-        if (capture != null) {
-          capture()
-        } else if (expanded) {
-          middle()
-        }
-      }
-      Row { if (capture == null) end() }
+      Row(content = start)
+      Box(contentAlignment = Alignment.CenterEnd) { if (expanded) middle() }
+      Row(content = end)
     },
-  ) { measurables, constraints ->
-    val attachmentsItem = measurables.first()
-    val (editorItem, activityItem, startItem, middleItem, endItem) = measurables.drop(1)
+  ) { (editorItem, activityItem, startItem, middleItem, endItem), constraints ->
     val width = constraints.maxWidth
     val edge = 4.dp.roundToPx()
     val loose = Constraints(maxWidth = width)
     val startPart = startItem.measure(loose)
     val endPart = endItem.measure(loose)
-    val controls = if (capture == null) maxOf(startPart.height, endPart.height) else 52.dp.roundToPx()
+    val controls = maxOf(startPart.height, endPart.height)
     val between = (width - edge * 2 - startPart.width - endPart.width).coerceAtLeast(0)
     if (expanded) {
       val top = 2.dp.roundToPx()
       val side = edge + 14.dp.roundToPx()
-      val attachmentsPart = attachmentsItem.measure(Constraints.fixedWidth(width - edge * 2))
       val activityPart = activityItem.measure(loose)
       val room =
-        if (constraints.hasBoundedHeight) (constraints.maxHeight - top - edge - controls - attachmentsPart.height - activityPart.height).coerceAtLeast(0) else Constraints.Infinity
+        if (constraints.hasBoundedHeight) (constraints.maxHeight - top - edge - controls - activityPart.height).coerceAtLeast(0) else Constraints.Infinity
       val editorPart = editorItem.measure(Constraints.fixedWidth(width - side * 2).copy(maxHeight = room))
       val middlePart = middleItem.measure(Constraints(minWidth = between, maxWidth = between, maxHeight = controls))
-      val text = top + attachmentsPart.height
-      val row = text + editorPart.height + activityPart.height
+      val row = top + editorPart.height + activityPart.height
       layout(width, row + controls + edge) {
-        attachmentsPart.placeRelative(edge, top)
-        editorPart.placeRelative(side, text)
-        activityPart.placeRelative(0, text + editorPart.height)
+        editorPart.placeRelative(side, top)
+        activityPart.placeRelative(0, top + editorPart.height)
         startPart.placeRelative(edge, row + (controls - startPart.height) / 2)
         middlePart.placeRelative(edge + startPart.width, row + (controls - middlePart.height) / 2)
         endPart.placeRelative(width - edge - endPart.width, row + (controls - endPart.height) / 2)
@@ -1381,75 +1298,6 @@ private fun SlashCommandRow(
   }
 }
 
-@Composable
-private fun ChatReconnectPill(
-  enabled: Boolean,
-  onRetry: () -> Unit,
-  onDetails: () -> Unit,
-) {
-  Surface(
-    shape = CircleShape,
-    color = ClawTheme.colors.surfaceRaised,
-    border = BorderStroke(1.dp, ClawTheme.colors.border),
-    shadowElevation = 2.dp,
-  ) {
-    Row(
-      modifier =
-        Modifier
-          .combinedClickable(
-            enabled = enabled,
-            role = Role.Button,
-            onClickLabel = nativeString("Retry connection"),
-            onClick = onRetry,
-            onLongClickLabel = nativeString("Details"),
-            onLongClick = onDetails,
-          ).heightIn(min = 44.dp)
-          .padding(horizontal = 16.dp),
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = ClawTheme.colors.textMuted)
-      }
-      Text(
-        text = nativeString("Reconnecting…"),
-        style = ClawTheme.type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-        color = ClawTheme.colors.text,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-    }
-  }
-}
-
-@Composable
-private fun ChatOfflineNotice(
-  status: String,
-  onFixConnection: () -> Unit,
-  onCopyDiagnostics: () -> Unit,
-) {
-  ClawPanel(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Text(
-        text = nativeString("Gateway offline"),
-        style = ClawTheme.type.caption,
-        color = ClawTheme.colors.warning,
-      )
-      Text(
-        text = status,
-        style = ClawTheme.type.caption,
-        color = ClawTheme.colors.textMuted,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-      )
-      Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ClawPrimaryButton(text = nativeString("Fix connection"), icon = Icons.Default.Cloud, onClick = onFixConnection, modifier = Modifier.fillMaxWidth())
-        ClawSecondaryButton(text = nativeString("Copy diagnostics"), icon = Icons.Default.ContentCopy, onClick = onCopyDiagnostics, modifier = Modifier.fillMaxWidth())
-      }
-    }
-  }
-}
-
 internal data class ChatPermissionOption(
   val mode: ChatPermissionMode?,
   val label: String,
@@ -1623,6 +1471,82 @@ private fun LiveTalkWaveform(
         strokeWidth = strokeWidth,
         cap = StrokeCap.Round,
       )
+    }
+  }
+}
+
+@Composable
+private fun AttachmentStrip(
+  attachments: List<PendingAttachment>,
+  onRemoveAttachment: (String) -> Unit,
+) {
+  BoxWithConstraints(Modifier.fillMaxWidth()) {
+    // Capture the composer width before horizontal scrolling makes the row unbounded.
+    val chipMaxWidth = maxWidth
+    Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      attachments.forEach { attachment ->
+        if (attachment.mimeType.startsWith("image/")) {
+          Column(modifier = Modifier.width(minOf(160.dp, chipMaxWidth)), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            ChatBase64Image(base64 = attachment.base64, mimeType = attachment.mimeType, source = Base64ImageSource.Composer)
+            AttachmentChip(attachment = attachment, maxWidth = minOf(160.dp, chipMaxWidth), onRemove = { onRemoveAttachment(attachment.id) })
+          }
+        } else {
+          AttachmentChip(attachment = attachment, maxWidth = chipMaxWidth, onRemove = { onRemoveAttachment(attachment.id) })
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun AttachmentChip(
+  attachment: PendingAttachment,
+  maxWidth: Dp,
+  onRemove: () -> Unit,
+) {
+  val videoThumbnail =
+    remember(attachment.videoThumbnailBase64) {
+      attachment.videoThumbnailBase64?.let(::decodeBase64Bitmap)
+    }
+  Surface(
+    modifier = Modifier.widthIn(max = maxWidth),
+    shape = RoundedCornerShape(ClawTheme.radii.pill),
+    color = ClawTheme.colors.surfaceRaised,
+    contentColor = ClawTheme.colors.text,
+    border = BorderStroke(1.dp, ClawTheme.colors.border),
+  ) {
+    Row(
+      modifier = Modifier.padding(start = 9.dp, top = 5.dp, end = 5.dp, bottom = 5.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      if (attachment.mimeType.startsWith("audio/")) {
+        Icon(imageVector = Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(14.dp), tint = ClawTheme.colors.textMuted)
+      } else if (attachment.mimeType.startsWith("video/")) {
+        if (videoThumbnail != null) {
+          Image(
+            bitmap = videoThumbnail.asImageBitmap(),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(28.dp).clip(RoundedCornerShape(5.dp)),
+          )
+        } else {
+          Icon(imageVector = Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(14.dp), tint = ClawTheme.colors.textMuted)
+        }
+      }
+      Text(
+        text =
+          attachment.durationMs?.let { duration -> nativeString("Voice note · \${formatVoiceNoteDuration(duration)}", formatVoiceNoteDuration(duration)) }
+            ?: attachment.fileName,
+        modifier = Modifier.weight(1f, fill = false),
+        style = ClawTheme.type.caption,
+        color = ClawTheme.colors.textMuted,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+      ChatRoundButton(onRemove, contentColor = ClawTheme.colors.text, background = ClawTheme.colors.canvas) {
+        Icon(imageVector = Icons.Default.Close, contentDescription = nativeString("Remove attachment"), modifier = Modifier.size(13.dp))
+      }
     }
   }
 }

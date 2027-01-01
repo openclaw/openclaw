@@ -336,6 +336,7 @@ async function createMediaGenerationTaskRun(
       requesterSessionKey: sessionKey,
       requesterAgentId: params.requesterAgentId,
       requesterSessionId: requesterTranscript?.sessionId,
+      requesterRunId: caller?.operationalRunInstance?.runId,
       requesterStorePath: requesterTranscript?.storePath,
       requesterLifecycleRevision: requesterTranscript?.lifecycleRevision,
       runId,

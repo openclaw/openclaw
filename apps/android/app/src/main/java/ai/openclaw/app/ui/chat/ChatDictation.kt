@@ -6,7 +6,6 @@ import ai.openclaw.app.chat.ComposerMicPermission
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.voice.SpeechRecognitionListenerAdapter
-import ai.openclaw.app.voice.TalkAudioLevel
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -85,10 +84,6 @@ internal sealed interface ChatDictationRecognitionEvent {
     val text: String,
   ) : ChatDictationRecognitionEvent
 
-  data class Level(
-    val value: Float,
-  ) : ChatDictationRecognitionEvent
-
   data class Error(
     val code: Int,
   ) : ChatDictationRecognitionEvent
@@ -153,11 +148,6 @@ internal class AndroidChatDictationRecognizer(
           emit(ChatDictationRecognitionEvent.Ready)
         }
 
-        override fun onRmsChanged(rmsdB: Float) {
-          // The platform meter reports roughly -2 dB for silence to 10 dB for close speech.
-          emit(ChatDictationRecognitionEvent.Level(((rmsdB + 2f) / 12f).coerceIn(0f, 1f)))
-        }
-
         override fun onEndOfSpeech() {
           emit(ChatDictationRecognitionEvent.EndOfSpeech)
         }
@@ -218,8 +208,6 @@ internal class ChatDictationController(
   val state: StateFlow<ChatDictationState> = _state.asStateFlow()
   private val _partialTranscript = MutableStateFlow("")
   val partialTranscript: StateFlow<String> = _partialTranscript.asStateFlow()
-  private val _inputLevel = MutableStateFlow(0f)
-  val inputLevel: StateFlow<Float> = _inputLevel.asStateFlow()
 
   private var pendingPermission: ComposerMicPermission? = null
   private var completion: CompletableDeferred<String?>? = null
@@ -346,20 +334,12 @@ internal class ChatDictationController(
         }
       }
 
-      is ChatDictationRecognitionEvent.Level -> {
-        synchronized(lock) {
-          if (operation == generation && _state.value is ChatDictationState.Listening) _inputLevel.value = TalkAudioLevel.smoothed(_inputLevel.value, event.value)
-        }
-      }
-
       is ChatDictationRecognitionEvent.Transcript -> {
         settle(operation, ChatDictationState.Idle, event.text, requireCompletion = true)
       }
 
       is ChatDictationRecognitionEvent.Error -> {
-        // Words already on screen survive a recognizer that gives up on the final pass.
-        val finishing = synchronized(lock) { operation == generation && _state.value is ChatDictationState.Transcribing && _partialTranscript.value.isNotEmpty() }
-        if (finishing) settle(operation, ChatDictationState.Idle, keepPartial = true) else fail(operation, dictationFailureForError(event.code))
+        fail(operation, dictationFailureForError(event.code))
       }
     }
   }
@@ -389,7 +369,6 @@ internal class ChatDictationController(
         completion.also {
           completion = null
           _partialTranscript.value = ""
-          _inputLevel.value = 0f
           _state.value = nextState
         }
       }

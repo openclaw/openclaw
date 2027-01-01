@@ -71,13 +71,12 @@ internal fun rememberChatCameraCapture(
       } else {
         val importOwner =
           if (shouldMigrateComposerDraft(lease.owner, currentOwner, currentMainSessionKey)) currentOwner else lease.owner
+        val importJob =
+          viewModel.importChatComposerAttachments(importOwner, lease.authorizationId, currentMainSessionKey, listOf(checkNotNull(uri))) { captured ->
+            loadPickedMediaOrDocumentAttachment(app.contentResolver, captured)
+          }
         // The originating composer owns admission; the camera never sends or changes the target chat.
-        viewModel.importChatComposerAttachments(
-          importOwner,
-          lease.authorizationId,
-          currentMainSessionKey,
-          listOf(pickedAttachmentSource(app.contentResolver, checkNotNull(uri), release = { captureDirectory.deleteRecursively() })),
-        )
+        if (importJob == null) captureDirectory.deleteRecursively() else importJob.invokeOnCompletion { captureDirectory.deleteRecursively() }
       }
     }
 
