@@ -154,6 +154,15 @@ export const vitestDeclaredInputs = [
     "test/scripts/sandbox-container-burst-pty.mjs",
   ].map((input) => ["test/scripts/sandbox-container-burst-measure.test.ts", input] as const),
   ...[
+    "scripts/perf/local-workspace-checkpoint-settlement.mjs",
+    "scripts/perf/local-workspace-checkpoint-subreaper.mjs",
+    "scripts/perf/local-workspace-snapshot-writeback.mjs",
+    "scripts/perf/local-workspace-syncfs.mjs",
+    "scripts/perf/local-workspace-syncfs.c",
+    "src/process/supervisor/linux-child-subreaper.ts",
+    "scripts/perf/sandbox-podman-measure.mjs",
+  ].map((input) => ["test/scripts/local-workspace-btrfs-probes.test.ts", input] as const),
+  ...[
     "scripts/perf/sandbox-pnpm-home-measure.mjs",
     "scripts/perf/fixture-path.mts",
     "scripts/perf/sandbox-measure-samples.mts",

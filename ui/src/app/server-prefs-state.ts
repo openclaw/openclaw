@@ -16,13 +16,13 @@ import {
   normalizeAccentColor,
   normalizeChatFollowUpModeOverride,
   normalizeChatSendShortcut,
+  normalizeTypefaceOverride,
   UI_APPEARANCE_DEFAULTS,
   type ChatSendShortcut,
   type UiPreferences,
   type UiSettings,
 } from "./settings-contract.ts";
 import type { ThemeMode, ThemeName } from "./theme.ts";
-import { normalizeTypefaceOverride } from "./typography.ts";
 
 export function isAppearancePref(key: string): key is keyof typeof UI_APPEARANCE_PREFERENCE_KEYS {
   return Object.hasOwn(UI_APPEARANCE_PREFERENCE_KEYS, key);
