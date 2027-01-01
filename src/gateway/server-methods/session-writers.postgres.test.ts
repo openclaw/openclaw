@@ -334,14 +334,13 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       other.release();
       await other.done;
       using held = busy ? await reserve(b, writer) : undefined;
-      expect(await patchWriter(a)).toBe(held ? other.index : writer);
+      expect(await patchAndReadAdmittedWriter(a)).toBe(held ? other.index : writer);
     },
   );
-  async function patchWriter(a: Chat) {
+  async function patchAndReadAdmittedWriter(a: Chat, label = randomUUID()) {
     const { sessionKey, agentId } = a.scope;
     const selection = { kind: "entry" as const, sessionKey, exact: true };
-    const label = randomUUID();
-    let committed: number | undefined;
+    let admittedWriter: number | undefined;
     const result = await inTime(
       patchSessionEntryInWorker({
         database: dbFor(a),
@@ -358,15 +357,15 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
         },
         prepare: async () => undefined,
         onCommitted: () => {
-          committed = state.writer.getStore()?.index;
+          admittedWriter = state.writer.getStore()?.index;
         },
       }),
     );
     expect(result).toMatchObject({ entry: { label } });
-    return committed;
+    return admittedWriter;
   }
   it.each([false, true])(
-    "selects a writer after the queue drains (dedicated: %s)",
+    "reserves a writer and saves the label after the queue drains (dedicated: %s)",
     async (dedicated) => {
       using _ = vi.spyOn(sqlite, "captureSqliteWorkerClosePolicy").mockReturnValue(!dedicated);
       const [a, b] = pair();
@@ -377,7 +376,10 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       last.release();
       await Promise.all([last.done, drained]);
       expect(state.queues.has(b.scope.storePath)).toBe(false);
-      expect(await patchWriter(b)).toBe(dedicated ? 0 : 2);
+      const label = randomUUID();
+      expect(await patchAndReadAdmittedWriter(b, label)).toBe(dedicated ? 0 : 2);
+      const sql = `select label from ${b.schema}.session_nodes where current_session_id=$1`;
+      expect((await client.query(sql, [b.scope.sessionId])).rows).toEqual([{ label }]);
     },
   );
   it("hands off twice after releasing the original borrower", async () => {
