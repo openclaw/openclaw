@@ -128,11 +128,16 @@ describe("exact-run announcement results", () => {
     });
   });
 
-  it("shows the failure next to an early reply when the last turn fails", async () => {
+  it.each([false, true])("shows failure beside an early reply (terminal: %s)", async (terminal) => {
     const child = completedChild("early answer");
     child.execution.outcome = { status: "error", error: "model request failed" };
-    child.completion = { required: true, resultText: "early answer" };
+    if (terminal) {
+      installTranscript([]);
+    } else {
+      child.completion = { required: true, resultText: "early answer" };
+    }
     const findings = await readFindings([child]);
+    expect(findings?.text).not.toContain("truncated-by-retention");
     expect(findings?.text).toMatch(/status: .*model request failed[\s\S]*early answer/u);
   });
 

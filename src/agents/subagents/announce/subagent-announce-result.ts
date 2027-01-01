@@ -86,7 +86,10 @@ export async function readSubagentRunAnnounceResultUsing(
   });
   if (!answer) {
     return {
-      text: `[truncated-by-retention: complete child answer unavailable]\n${terminalReply.text}`,
+      text:
+        child.execution.outcome?.status === "ok"
+          ? `[truncated-by-retention: complete child answer unavailable]\n${terminalReply.text}`
+          : capturedResult,
       isCurrent,
     };
   }

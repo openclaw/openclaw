@@ -564,5 +564,6 @@ export async function runAcpAgentCommand(params: {
   return recordAgentRunTerminalOutcome(
     deliveryResult,
     classifyAgentRunTerminalOutcome(outcome) === "success" ? "completed" : "failed",
+    outcome.error,
   );
 }

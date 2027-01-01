@@ -487,9 +487,19 @@ export async function finishSessionsSendReply(params: {
       }),
     );
   }
+  const reply = await resolveSessionsSendReply(result, {
+    runId,
+    sessionKey: acceptedTargetSessionKey,
+    agentId: replyContext.targetAgentId,
+    callGateway: replyContext.callGateway,
+  });
   if (result.status === "timeout" || result.status === "error") {
     return finishInline(
       jsonResult({
+        ...(reply.replyText
+          ? sendReplyResult({ runId, sessionKey: replyContext.displayKey }, { ...result, ...reply })
+              .details
+          : {}),
         runId,
         status: result.status,
         error: [
@@ -501,14 +511,9 @@ export async function finishSessionsSendReply(params: {
         sentBeforeError: true,
         sessionKey: replyContext.displayKey,
       }),
+      { ...result, ...reply },
     );
   }
-  const reply = await resolveSessionsSendReply(result, {
-    runId,
-    sessionKey: acceptedTargetSessionKey,
-    agentId: replyContext.targetAgentId,
-    callGateway: replyContext.callGateway,
-  });
   const response = sendReplyResult(
     { runId, sessionKey: replyContext.displayKey },
     { ...result, ...reply },

@@ -144,6 +144,60 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
   });
 
   it.each([
+    { destination: "source", delivered: false },
+    { destination: "requester", delivered: false },
+    { destination: "source", delivered: true },
+  ])(
+    "retains cutoff replies for $destination (delivered: $delivered)",
+    async ({ destination, delivered }) => {
+      const full = `${"a".repeat(5_000)}TAIL`;
+      const transport = callGatewayMock.getMockImplementation()!;
+      callGatewayMock.mockImplementation(async (options: CallGatewayOptions) =>
+        options.method === "chat.history"
+          ? {
+              messages: [
+                { role: "assistant", __openclaw: { runId: "run-test" }, content: full },
+                {
+                  role: "assistant",
+                  __openclaw: { runId: "other-run" },
+                  content: "Unrelated answer",
+                },
+              ],
+            }
+          : transport(options),
+      );
+      agentWaitMock.mockResolvedValueOnce({
+        status: "error",
+        stopReason: "max_tokens",
+        error: "output limit",
+        terminalReply: { disposition: "visible", text: `${"a".repeat(4_095)}…` },
+        ...(delivered ? { terminalReceipt: deliveredReceipt("run-test") } : {}),
+      });
+      const notify = vi.fn<NonNullable<FlowOptions["deliverRequesterReply"]>>(async () => {});
+      await runFlow({
+        ...deliveryTarget("agent:main:telegram:group:-100123:topic:554"),
+        notifyRequesterOnWaitFailure: true,
+        ...(destination === "requester"
+          ? { requesterSessionKey: "agent:main:main", deliverRequesterReply: notify }
+          : {}),
+      });
+      const result =
+        destination === "requester" ? notify.mock.calls[0]?.[0] : requireGatewayCall("send").params;
+      expect(result).toMatchObject({ message: expect.stringContaining("output limit") });
+      expect(result).toMatchObject({
+        message: expect.not.stringContaining("may not have received"),
+      });
+      expect(result).toMatchObject({
+        message: delivered ? expect.not.stringContaining(full) : expect.stringContaining(full),
+      });
+      expect(notify).toHaveBeenCalledTimes(destination === "requester" ? 1 : 0);
+      expect(gatewayCalls.filter((call) => call.method === "send")).toHaveLength(
+        destination === "source" ? 1 : 0,
+      );
+    },
+  );
+
+  it.each([
     {
       name: "visible literal NO_REPLY",
       reply: "NO_REPLY",

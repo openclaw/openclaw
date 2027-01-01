@@ -357,15 +357,22 @@ describe("sessions_send directed policy at the tool boundary", () => {
       "whitespace-shortened preview",
       `${"a".repeat(4_000)}${" ".repeat(100)}TAIL`,
       `${"a".repeat(4_000)}…`,
+      "ok",
     ],
-    ["literal ellipsis", "Still thinking…", "Still thinking…"],
-    ["tool-budget overflow", `${"a".repeat(20_000)}TAIL`, `${"a".repeat(4_095)}…`],
-    ["unavailable full reply", undefined, `${"a".repeat(4_095)}…`],
+    ["literal ellipsis", "Still thinking…", "Still thinking…", "ok"],
+    ["tool-budget overflow", `${"a".repeat(20_000)}TAIL`, `${"a".repeat(4_095)}…`, "ok"],
+    ["unavailable full reply", undefined, `${"a".repeat(4_095)}…`, "ok"],
+    ["cutoff partial reply", `${"a".repeat(5_000)}TAIL`, `${"a".repeat(4_095)}…`, "error"],
+    ["cutoff unavailable full reply", undefined, `${"a".repeat(4_095)}…`, "error"],
   ] as const)(
     "returns the accepted run's %s with explicit truncation",
-    async (_name, full, preview) => {
+    async (_name, full, preview, status) => {
       gatewayResponses({
-        "agent.wait": terminalReply(preview),
+        "agent.wait": {
+          ...terminalReply(preview),
+          status,
+          ...(status === "error" ? { stopReason: "max_tokens", error: "output limit" } : {}),
+        },
         "chat.history": {
           messages: [
             ...(full === undefined ? [] : [assistantReply(full)]),
@@ -376,16 +383,19 @@ describe("sessions_send directed policy at the tool boundary", () => {
 
       const result = await send(configFor({ send: ["worker"] }), { agentId: "worker" });
       expect(Value.Check(SessionsSendOutputSchema, result.details)).toBe(true);
+      if (status === "error") {
+        expect(result.details).toMatchObject({ error: "output limit", sentBeforeError: true });
+      }
       if (full === undefined) {
         expect(result.details).toMatchObject({
-          status: "ok",
+          status,
           reply: preview,
           replyTruncated: true,
           note: expect.stringContaining("missing section or a file"),
         });
         return;
       }
-      expect(result.details).toMatchObject({ status: "ok", reply: full });
+      expect(result.details).toMatchObject({ status, reply: full });
       expect(result.details).not.toHaveProperty("replyTruncated");
 
       const projected = truncateToolResultMessage(

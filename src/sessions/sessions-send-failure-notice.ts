@@ -2,11 +2,16 @@ export function formatSessionsSendDeliveryFailureNotice(params: {
   displayKey: string;
   error?: string;
   sourceReplyDelivered?: boolean;
+  replyText?: string;
 }): string {
   const error = params.error?.trim() ? `: ${params.error.trim()}` : "";
-  return params.sourceReplyDelivered
+  const reply = params.replyText?.trim() ? params.replyText : undefined;
+  const notice = params.sourceReplyDelivered
     ? `sessions_send target run for ${params.displayKey} failed${error}. The target's final reply was already delivered to its source conversation.`
-    : `sessions_send delivery to ${params.displayKey} failed${error}. The target may not have received the message.`;
+    : reply
+      ? `sessions_send target run for ${params.displayKey} failed${error}.`
+      : `sessions_send delivery to ${params.displayKey} failed${error}. The target may not have received the message.`;
+  return reply ? `${notice}\n\nPartial reply:\n${reply}` : notice;
 }
 
 const LEGACY_SESSIONS_SEND_DELIVERY_FAILURE_RE =

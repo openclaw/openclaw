@@ -14,7 +14,10 @@ import { matrixPlugin, textReceipt } from "../agents/command/delivery.test-suppo
 import { persistAcpTurnTranscript } from "../agents/command/transcript-persistence.js";
 import { getTranscriptMessageRole } from "../agents/embedded-agent-runner/message-visibility.js";
 import * as embeddedModule from "../agents/embedded-agent.js";
-import { readAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
+import {
+  readAgentRunTerminalError,
+  readAgentRunTerminalOutcome,
+} from "../channels/turn/agent-run-terminal-outcome.js";
 import { writeFixtureJsonSync } from "../cli/cli-fixtures.test-support.js";
 import * as configIoModule from "../config/io.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
@@ -328,6 +331,9 @@ it.each([
         status === "cancelled" || (abort !== undefined && abort !== "delivery"),
       );
       expect(readAgentRunTerminalOutcome(result)).toBe(outcome);
+      if (stopReason === "max_tokens") {
+        expect(readAgentRunTerminalError(result)).toMatch(/output limit.*cut off/);
+      }
       if (abort === "transcript") {
         if (!transcriptTarget) {
           throw new Error("Expected the runtime-owned transcript identity");

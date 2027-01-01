@@ -66,7 +66,17 @@ export async function resolveSessionsSendReply(
   result: AgentWaitResult & { replyText?: string },
   params: Parameters<typeof readLatestAssistantReply>[0],
 ): Promise<{ replyText?: string; replyTruncated?: true }> {
-  const { replyText } = result;
+  if (
+    result.status !== "ok" &&
+    (result.status !== "error" ||
+      result.stopReason !== "max_tokens" ||
+      result.terminalReply?.disposition !== "visible")
+  ) {
+    return {};
+  }
+  const replyText =
+    result.replyText ??
+    (result.terminalReply?.disposition === "visible" ? result.terminalReply.text : undefined);
   if (
     !replyText?.endsWith("…") ||
     (result.terminalReply?.disposition === "visible" && result.terminalReply.text !== replyText)
