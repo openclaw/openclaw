@@ -1292,6 +1292,7 @@ class NodeRuntime internal constructor(
   @Volatile private var selectedChatAgentId: String? = null
   private val chatSelectionSeq = AtomicLong(0)
   private val pendingVoiceWakeChat = MutableStateFlow<String?>(null)
+  private var pendingReopenedChat: ChatComposerOwner? = null
   internal val voiceWakeChatPending = pendingVoiceWakeChat.map { it != null }
   private val _cronStatus = MutableStateFlow(GatewayCronStatus(enabled = false, jobs = 0, nextWakeAtMs = null))
   val cronStatus: StateFlow<GatewayCronStatus> = _cronStatus.asStateFlow()
@@ -6187,6 +6188,7 @@ class NodeRuntime internal constructor(
     synchronized(gatewayDataScopeLock) {
       gatewayDataGeneration += 1
       pendingVoiceWakeChat.value = null
+      pendingReopenedChat = null
       if (retireRunState) {
         selectedChatAgentId = null
       }
@@ -6273,6 +6275,18 @@ class NodeRuntime internal constructor(
   ) {
     synchronized(gatewayDataScopeLock) {
       applyChatSessionSelection(sessionKey, ownerAgentId)
+    }
+  }
+
+  /** Reopens a chat chosen before process death, unless the user opens another one while the gateway connects. */
+  internal suspend fun reopenChatSession(owner: ChatComposerOwner) {
+    // Connecting advances chatSelectionSeq by itself, so the sequence cannot tell whether the user chose another chat.
+    synchronized(gatewayDataScopeLock) { pendingReopenedChat = owner }
+    // Connecting resets the selection, so an earlier switch would not last.
+    gatewayConnectionHandoff.first { it.focusedStableId == owner.gatewayStableId && !it.pending }
+    synchronized(gatewayDataScopeLock) {
+      if (pendingReopenedChat !== owner || connectedEndpoint?.stableId != owner.gatewayStableId) return
+      applyChatSessionSelection(owner.sessionKey, owner.agentId)
     }
   }
 
@@ -7248,6 +7262,7 @@ class NodeRuntime internal constructor(
     synchronized(gatewayDataScopeLock) {
       // Every explicit destination, including New, supersedes pending lookup or Continue work.
       pendingVoiceWakeChat.value = null
+      pendingReopenedChat = null
       val selectionSequence = chatSelectionSeq.incrementAndGet()
       if (_sessionCatalogState.value.continuingEntryId != null) {
         sessionCatalogContinueSeq.incrementAndGet()

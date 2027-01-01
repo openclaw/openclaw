@@ -27,6 +27,23 @@ internal fun bindNodeRuntimeTestFixture(
     .set(app, runtime)
 }
 
+/** Runs [block] with an offline runtime bound to [app], for paths that would otherwise build a live one. */
+internal fun withNodeRuntimeTestFixture(
+  app: NodeApp,
+  prefs: SecurePrefs,
+  block: () -> Unit,
+) {
+  val previous = app.peekRuntime()
+  val runtime = NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture)
+  bindNodeRuntimeTestFixture(app, runtime)
+  try {
+    block()
+  } finally {
+    bindNodeRuntimeTestFixture(app, previous)
+    closeNodeRuntimeTestFixture(runtime)
+  }
+}
+
 internal fun closeNodeServiceTestFixture(
   controller: ServiceController<NodeForegroundService>,
   app: NodeApp,
