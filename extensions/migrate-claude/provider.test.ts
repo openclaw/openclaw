@@ -798,11 +798,21 @@ it.each([
       requestTimeoutMs: 5000,
     };
     context.config.mcp = { servers: { filesystem: existing } };
-    const result = await provider.apply({ ...context, overwrite: true });
+    const ctx = { ...context, overwrite: true };
+    const plan = await provider.plan(ctx);
+    const result = await provider.apply(ctx, plan);
     expect(result.summary.errors).toBe(0);
     expect(context.config.mcp?.servers?.filesystem).toEqual(
       replace ? remoteWithHeaders : { ...existing, ...remoteWithHeaders },
     );
+    const item = plan.items.find((entry) => entry.target === "mcp.servers.filesystem");
+    expect(item?.message).toContain(replace ? "Replace saved MCP server" : "Merge Claude settings");
+    expect(item?.message).toContain(
+      replace ? "including saved OAuth settings" : "Keep other settings",
+    );
+    expect(item?.message).not.toContain("existing-profile");
+    expect(item?.message).not.toContain(remote.url);
+    expect(item?.details?.redactValue).toBe(true);
   },
 );
 

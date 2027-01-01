@@ -224,6 +224,14 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
         continue;
       }
       const patch = { [name]: first.value };
+      const exists = hasMigrationConfigPatchConflict(ctx.config, path, patch);
+      const matchedMultipleSources = others.length > 0;
+      let message = `Import Claude MCP server "${name}" from ${first.sourceLabel}.`;
+      if (ctx.overwrite && exists) {
+        message = matchedMultipleSources
+          ? `Replace saved MCP server "${name}" in full. This removes settings missing from Claude, including saved OAuth settings.`
+          : `Merge Claude settings into saved MCP server "${name}". Keep other settings.`;
+      }
       items.push(
         createMigrationConfigPatchItem({
           id: `config:mcp-server:${sanitizeName(first.sourceId)}:${sanitizeName(name)}`,
@@ -231,12 +239,12 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
           target: `mcp.servers.${name}`,
           path,
           value: patch,
-          message: `Import Claude MCP server "${name}" from ${first.sourceLabel}.`,
-          conflict: !ctx.overwrite && hasMigrationConfigPatchConflict(ctx.config, path, patch),
+          message,
+          conflict: !ctx.overwrite && exists,
           details: {
             sourceLabel: first.sourceLabel,
             redactValue: true,
-            ...(others.length > 0 ? { matchedMultipleSources: true } : {}),
+            ...(matchedMultipleSources ? { matchedMultipleSources } : {}),
           },
         }),
       );
