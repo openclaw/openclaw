@@ -54,6 +54,17 @@ export function createModelProviderConfigActions(deps: {
     setMessage,
   } = deps;
   let verification: PromiseWithResolvers<SystemAgentSetupActivateResult> | undefined;
+  function closeVerification() {
+    if (!verification) {
+      return;
+    }
+    state.addProvider = null;
+    state.addProviderKey = "";
+    verification.resolve({
+      ok: false,
+      error: t("modelProviders.catalog.verificationCancelled"),
+    });
+  }
   const keyWizard = createMemo(
     () =>
       createWizardLogin({
@@ -64,10 +75,12 @@ export function createModelProviderConfigActions(deps: {
         onStart: () => {
           const pending = verification;
           return (result) => {
-            if (!pending || !result.done || result.status === "cancelled") {
+            if (!pending || verification !== pending || !result.done) {
               return;
             }
-            if (result.status === "done" && result.modelActivation) {
+            if (result.status === "cancelled") {
+              closeVerification();
+            } else if (result.status === "done" && result.modelActivation) {
               pending.resolve({ ok: true, ...result.modelActivation });
             } else {
               pending.resolve({
@@ -84,17 +97,7 @@ export function createModelProviderConfigActions(deps: {
             watchVerification(verification, keyWizard().runner.answer(value, includeValue));
           }
         },
-        onClose: () => {
-          const pending = verification;
-          if (pending) {
-            state.addProvider = null;
-            state.addProviderKey = "";
-            pending.resolve({
-              ok: false,
-              error: t("modelProviders.catalog.verificationCancelled"),
-            });
-          }
-        },
+        onClose: closeVerification,
       }),
     { lazy: true },
   );
