@@ -194,16 +194,14 @@ describe("discord group policy", () => {
     for (const key of [...full, ...short]) {
       for (const rule of key.startsWith("#") ? [key] : [key, `#${key}`]) {
         const channels = { [rule]: channel, "*": {} };
-        const access = resolveDiscordChannelConfigWithFallback({
-          guildInfo: { channels },
-          channelId: "357",
-          channelName: name,
-          channelSlug: "",
-        });
-        const ownName =
-          [name, normalizeDiscordSlug(name)].includes(rule.replace(/^#/, "")) &&
-          !short.some((value) => rule === `#${value}`);
-        expect(access).toMatchObject({ allowed: true, matchKey: ownName ? rule : "*" });
+        const access = (enabled: boolean) =>
+          resolveDiscordChannelConfigWithFallback({
+            guildInfo: { channels: { [rule]: { enabled }, "*": {} } },
+            channelId: "357",
+            channelName: name,
+            channelSlug: normalizeDiscordSlug(name),
+          })?.allowed;
+        expect([access(true), access(false)], rule).toEqual([true, false]);
         const cfg = guildConfig({ tools: server, channels });
         const context = { cfg, groupSpace: "guild", groupId: "357", groupChannel: name };
         if (full.includes(key)) {

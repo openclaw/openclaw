@@ -58,7 +58,9 @@ export async function recoverDiscordChannelHistory(params: {
       .map((recording) => [recording.entry.messageId, { entry: recording.entry, recording }]),
   );
   const members = new Map<string, Pick<APIGuildMember, "roles" | "nick">>();
-  const roleAllowList = ctx.channelConfig?.roles ?? ctx.guildInfo?.roles ?? [];
+  const roleAllowList = (ctx.channelConfig?.nameRules ?? [ctx.channelConfig]).flatMap(
+    (rule) => rule?.roles ?? ctx.guildInfo?.roles ?? [],
+  );
   const entries: DiscordHistoryEntry[] = [];
   try {
     while (remaining > 0 && isCurrent()) {

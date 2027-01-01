@@ -226,6 +226,31 @@ it("blocks ambiguous guilds ahead of wildcard access without changing authored p
 const alice = { users: ["111"] };
 const bob = { users: ["222"] };
 const everyone = ["alice", "bob", "carol"];
+
+function admittedPeople(guildInfo: DiscordGuildEntry & { id: string }, name: string) {
+  const slug = normalizeDiscordSlug(name);
+  const thread = { channelId: "357", channelSlug: "", parentId: "246" };
+  return (
+    [
+      ["channel", { channelId: "246", channelName: name, channelSlug: slug }],
+      ["thread", { ...thread, parentName: name, parentSlug: slug, scope: "thread" }],
+    ] as const
+  ).map(([scope, location]) => {
+    const channelConfig = resolveDiscordChannelConfigWithFallback({ guildInfo, ...location });
+    const admitted = everyone.filter(
+      (person, index) =>
+        channelConfig?.allowed !== false &&
+        resolveDiscordMemberAccessState({
+          channelConfig,
+          guildInfo,
+          memberRoleIds: person === "carol" ? ["555"] : [],
+          sender: { id: ["111", "222", "333"][index]! },
+        }).memberAllowed,
+    );
+    return [scope, admitted] as const;
+  });
+}
+
 it.each<{
   name: string;
   channels: NonNullable<DiscordGuildEntry["channels"]>;
@@ -271,7 +296,8 @@ it.each<{
   { name: "🔥-café", channels: { café: alice, "*": {} }, unlinked: ["alice"], linked: ["alice"] },
   { name: "🔥-café", channels: { café: alice, "*": bob }, unlinked: [], linked: ["alice"] },
   { name: "lobby", channels: { "#lobby": alice, "*": {} }, unlinked: ["alice"], linked: ["alice"] },
-  { name: "lobby", channels: { "#lobby": {}, "*": alice }, unlinked: everyone, linked: everyone },
+  { name: "lobby", channels: { "#lobby": {}, "*": alice }, unlinked: ["alice"], linked: everyone },
+  { name: "lobby", channels: { "#lobby": alice }, unlinked: [], linked: ["alice"] },
   {
     name: "lobby",
     channels: { lobby: {}, "#lobby": alice },
@@ -298,39 +324,65 @@ it.each<{
         );
         const { guildEntries } = await resolve({ guildEntries: { "145": { channels: ordered } } });
         const guildInfo = { ...guildEntries?.["145"], id: "145" };
-        const slug = normalizeDiscordSlug(name);
-        for (const location of [
-          { channelId: "246", channelName: name, channelSlug: slug },
-          {
-            channelId: "357",
-            channelSlug: "",
-            parentId: "246",
-            parentName: name,
-            parentSlug: slug,
-            scope: "thread" as const,
-          },
-        ]) {
-          const channelConfig = resolveDiscordChannelConfigWithFallback({ guildInfo, ...location });
-          const admitted = [
-            { person: "alice", id: "111", memberRoleIds: [] },
-            { person: "bob", id: "222", memberRoleIds: [] },
-            { person: "carol", id: "333", memberRoleIds: ["555"] },
-          ].filter(
-            ({ id, memberRoleIds }) =>
-              channelConfig?.allowed !== false &&
-              resolveDiscordMemberAccessState({
-                channelConfig,
-                guildInfo,
-                memberRoleIds,
-                sender: { id },
-              }).memberAllowed,
+        for (const [scope, admitted] of admittedPeople(guildInfo, name)) {
+          expect(admitted, `${scope}, linked: ${isLinked}, ${order.join(" before ")}`).toEqual(
+            expected,
           );
-          expect(
-            admitted.map(({ person }) => person),
-            `${location.scope ?? "channel"}, linked: ${isLinked}, ${order.join(" before ")}`,
-          ).toEqual(expected);
         }
       }
     }
   },
 );
+
+it.each([
+  { name: "café", keys: ["caf", "#caf", "café", "#café", "*"] },
+  { name: "lobby", keys: ["lobby", "#lobby", "*"] },
+])("never admits more people to $name than its first entry does", async ({ name, keys }) => {
+  const choices = [undefined, {}, alice, { enabled: false }];
+  let combinations: Array<Array<[string, object]>> = [[]];
+  for (const key of keys) {
+    combinations = combinations.flatMap((entries) =>
+      choices.map((entry) => (entry ? entries.concat([[key, entry]]) : entries)),
+    );
+  }
+  const wider: string[] = [];
+  let admittedCount = 0;
+  for (const combination of combinations.filter((entries) => entries.length > 0)) {
+    for (const entries of [combination, combination.toReversed()]) {
+      const configured: NonNullable<DiscordGuildEntry["channels"]> = Object.fromEntries(entries);
+      const named = entries.filter(([key]) => key !== "*").map(([, entry]) => entry);
+      const byName = configured[normalizeDiscordSlug(name)] ?? configured[name] ?? configured["*"];
+      const merged = named.length > 0 ? Object.assign({}, ...named.toReversed()) : byName;
+      for (const [link, entry] of [
+        ["none", byName],
+        ["another channel", byName],
+        ["this channel", merged],
+      ] as const) {
+        vi.mocked(channels.resolveDiscordChannelAllowlist).mockImplementationOnce(async (params) =>
+          params.entries.map((input) =>
+            link === "none"
+              ? { input, resolved: false }
+              : resolvedChannel(input, name, link === "this channel" ? "246" : "468"),
+          ),
+        );
+        const { guildEntries } = await resolve({
+          guildEntries: { "145": { channels: configured } },
+        });
+        const expected =
+          !entry || entry.enabled === false ? [] : entry.users ? ["alice"] : everyone;
+        const guildInfo = { ...guildEntries?.["145"], id: "145" };
+        for (const [scope, admitted] of admittedPeople(guildInfo, name)) {
+          admittedCount += admitted.length;
+          const extra = admitted.filter((person) => !expected.includes(person));
+          if (extra.length > 0) {
+            wider.push(
+              `${scope}, linked to ${link}, ${JSON.stringify(configured)}: ${extra.join(", ")}`,
+            );
+          }
+        }
+      }
+    }
+  }
+  expect(wider).toEqual([]);
+  expect(admittedCount).toBeGreaterThan(0);
+});

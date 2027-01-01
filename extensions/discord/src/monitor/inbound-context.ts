@@ -1,7 +1,6 @@
-import { resolveInboundSupplementalSenderAllowed } from "openclaw/plugin-sdk/channel-inbound";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import {
-  resolveDiscordMemberAllowed,
+  resolveDiscordMemberAccessState,
   resolveDiscordOwnerAllowFrom,
   type DiscordChannelConfigResolved,
   type DiscordGuildEntryResolved,
@@ -20,25 +19,13 @@ export function createDiscordSupplementalContextAccessChecker(params: {
   allowNameMatching?: boolean;
   isGuild: boolean;
 }) {
-  const userAllowList = params.channelConfig?.users ?? params.guildInfo?.users ?? [];
-  const roleAllowList = params.channelConfig?.roles ?? params.guildInfo?.roles ?? [];
-  const allowFrom = [...userAllowList, ...roleAllowList];
   return (sender: DiscordSupplementalContextSender): boolean =>
-    resolveInboundSupplementalSenderAllowed({
-      isGroup: params.isGuild,
-      groupPolicy: allowFrom.length === 0 ? "open" : "allowlist",
-      allowFrom,
-      isSenderAllowed: () =>
-        resolveDiscordMemberAllowed({
-          userAllowList,
-          roleAllowList,
-          memberRoleIds: [...(sender.memberRoleIds ?? [])],
-          userId: sender.id ?? "",
-          userName: sender.name,
-          userTag: sender.tag,
-          allowNameMatching: params.allowNameMatching,
-        }),
-    });
+    !params.isGuild ||
+    resolveDiscordMemberAccessState({
+      ...params,
+      memberRoleIds: [...(sender.memberRoleIds ?? [])],
+      sender: { ...sender, id: sender.id ?? "" },
+    }).memberAllowed;
 }
 
 export function buildDiscordGroupSystemPrompt(

@@ -308,7 +308,9 @@ it.each(["ops_room", "🔥"])("uses the tool rules of a channel named %s", async
       session: { store: state.path("sessions.json") },
       channels: {
         discord: {
-          guilds: { "*": { requireMention: false, channels: { [`#${name}`]: serverDeny } } },
+          guilds: {
+            "*": { requireMention: false, channels: { "*": {}, [`#${name}`]: serverDeny } },
+          },
         },
       },
     };

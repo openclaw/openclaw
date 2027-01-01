@@ -67,15 +67,27 @@ it.each<{
   name: string;
   channels: DiscordGuildEntryResolved["channels"];
   allowed?: string[];
+  listsSenders?: boolean;
 }>([
-  { name: "lobby", channels: { "*": {}, "#lobby": { users: ["111"] } }, allowed: ["111"] },
-  { name: "lobby", channels: { "*": {}, "#lobby": { roles: ["555"] } }, allowed: ["333"] },
-  { name: "lobby", channels: { "*": { users: ["111"] }, "#lobby": {} } },
+  {
+    name: "lobby",
+    channels: { "*": {}, "#lobby": { users: ["111"] } },
+    allowed: ["111"],
+    listsSenders: false,
+  },
+  {
+    name: "lobby",
+    channels: { "*": {}, "#lobby": { roles: ["555"] } },
+    allowed: ["333"],
+    listsSenders: false,
+  },
+  { name: "lobby", channels: { "*": { users: ["111"] }, "#lobby": {} }, allowed: ["111"] },
   { name: "General", channels: { "*": {}, General: { users: ["111"] } }, allowed: ["111"] },
   { name: "café", channels: { caf: { users: ["111"] }, café: {} }, allowed: ["111"] },
   { name: "café", channels: { "*": {}, caf: { users: ["111"] } }, allowed: ["111"] },
   { name: "lobby", channels: { "246": {}, lobby: { users: ["111"] } } },
-])("admits the senders of the entry for $name: $channels", ({ name, channels, allowed }) => {
+])("admits the senders of the entry for $name: $channels", (testCase) => {
+  const { name, channels, allowed, listsSenders = allowed !== undefined } = testCase;
   for (const scope of ["channel", "thread"] as const) {
     const guildInfo: DiscordGuildEntryResolved = { channels };
     const channelConfig = resolveDiscordChannelConfigWithFallback({
@@ -92,9 +104,10 @@ it.each<{
         memberRoleIds: id === "333" ? ["555"] : [],
         sender: { id },
       });
+      const memberAllowed = allowed?.includes(id) ?? true;
       expect(access, `${scope} ${id}`).toMatchObject({
-        hasAccessRestrictions: allowed !== undefined,
-        memberAllowed: allowed?.includes(id) ?? true,
+        hasAccessRestrictions: listsSenders || !memberAllowed,
+        memberAllowed,
       });
     }
   }

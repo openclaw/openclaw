@@ -355,7 +355,9 @@ it.each(["ops_room", "🔥"])("uses the tool rules of a button's channel named %
       ...context(),
       cfg,
       discordConfig: cfg.channels?.discord,
-      guildEntries: { "145": { id: "145", channels: { [`#${name}`]: { enabled: true } } } },
+      guildEntries: {
+        "145": { id: "145", channels: { "*": {}, [`#${name}`]: { enabled: true } } },
+      },
     },
   });
   const payload = dispatchReplyMock.mock.calls[0]![0].ctx;

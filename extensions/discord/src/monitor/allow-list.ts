@@ -12,7 +12,7 @@ import {
 } from "openclaw/plugin-sdk/channel-targets";
 import type { DiscordGuildEntry } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { isDiscordChannelIdKey, normalizeDiscordDisplaySlug } from "../channel-policy-state.js";
+import { isDiscordChannelIdKey, listDiscordChannelNameKeys } from "../channel-policy-state.js";
 import type { Guild, User } from "../internal/discord.js";
 import { formatDiscordUserTag } from "./format.js";
 
@@ -332,13 +332,6 @@ export function resolveDiscordChannelConfig(params: {
   });
 }
 
-function listDiscordAccessNameKeys(name = ""): string[] {
-  const fullName = normalizeDiscordDisplaySlug(name);
-  return [normalizeDiscordSlug(name), name, fullName, `#${fullName}`, `#${name}`].filter(
-    (key) => key && key !== "#" && key !== "*" && !isDiscordChannelIdKey(key),
-  );
-}
-
 export function resolveDiscordChannelConfigWithFallback(params: {
   guildInfo?: DiscordGuildEntryResolved | null;
   channelId: string;
@@ -363,48 +356,50 @@ export function resolveDiscordChannelConfigWithFallback(params: {
   if (!hasConfiguredDiscordChannels(channels)) {
     return null;
   }
-  const name = channelName || channelSlug;
-  const parent = parentName || parentSlug;
-  const nameKeys = scope === "thread" ? [] : listDiscordAccessNameKeys(name);
-  const parentNameKeys = listDiscordAccessNameKeys(parent);
-  const resolveConfig = (keys: string[], parentKeys: string[] = []) =>
-    resolveChannelMatchConfig(
-      resolveChannelEntryMatchWithFallback({
-        entries: channels,
-        keys,
-        parentKeys,
-        wildcardKey: "*",
-      }),
-      resolveDiscordChannelConfigEntry,
-    );
-  const found = resolveConfig(
-    buildChannelKeyCandidates(channelId, ...nameKeys),
-    buildChannelKeyCandidates(parentId, ...parentNameKeys),
-  );
-  const [matchedName, matchedKeys] =
-    found?.matchSource === "parent" ? [parent, parentNameKeys] : [name, nameKeys];
-  const matchKey = found?.matchKey;
-  if (!matchKey || !matchedName || !matchedKeys.includes(matchKey)) {
-    return found ?? { allowed: false };
+  const resolvedParentSlug = parentSlug ?? (parentName ? normalizeDiscordSlug(parentName) : "");
+  const nameKeys = (...names: Array<string | undefined>) =>
+    names.filter((name) => !isDiscordChannelIdKey(name));
+  const match = resolveChannelEntryMatchWithFallback({
+    entries: channels,
+    keys: buildChannelKeyCandidates(
+      channelId,
+      ...(scope === "thread" ? [] : nameKeys(channelSlug, channelName)),
+    ),
+    parentKeys:
+      parentId || parentName || parentSlug
+        ? buildChannelKeyCandidates(parentId, ...nameKeys(resolvedParentSlug, parentName))
+        : undefined,
+    wildcardKey: "*",
+  });
+  const config = resolveChannelMatchConfig(match, resolveDiscordChannelConfigEntry);
+  if (!config?.allowed || config.matchKey === channelId || config.matchKey === parentId) {
+    return config ?? { allowed: false };
   }
-  const usesOwnName = [matchedName, normalizeDiscordSlug(matchedName)].includes(
-    matchKey.replace(/^#/, ""),
-  );
-  const config = usesOwnName ? found : resolveConfig([]);
-  if (!config) {
-    return { allowed: false };
-  }
-  const otherRules = [...new Set(matchedKeys)].flatMap((key) => {
+  const names = [
+    ...(scope === "thread" ? [] : listDiscordChannelNameKeys(channelName || channelSlug)),
+    ...(config.matchSource === "direct"
+      ? []
+      : listDiscordChannelNameKeys(parentName || parentSlug)),
+  ];
+  const rules = [...new Set(names)].flatMap((key) => {
     const entry = key !== config.matchKey && Object.hasOwn(channels, key) && channels[key];
     return entry ? [resolveDiscordChannelConfigEntry(entry)] : [];
   });
-  if (otherRules.length === 0) {
+  if (rules.length === 0) {
     return config;
   }
-  const nameRules = [config, ...otherRules];
-  return nameRules.every((rule) => rule.allowed)
-    ? { ...config, nameRules }
-    : { ...config, allowed: false, enabled: false, nameRules };
+  const { users, roles, matchKey, matchSource } = config;
+  const allowed = rules.every((rule) => rule.allowed);
+  return {
+    ...(matchSource === "wildcard" ? rules[0] : config),
+    users,
+    roles,
+    matchKey,
+    matchSource,
+    allowed,
+    enabled: allowed,
+    nameRules: [config, ...rules],
+  };
 }
 
 type DiscordMentionPolicyParams = {
