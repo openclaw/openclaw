@@ -64,13 +64,18 @@ function setup() {
     assertCurrent: vi.fn(),
   };
   bindContainerSkillRuntimeOwner(backend, owner);
-  const stage = vi.fn(async () => ".openclaw-runtime/qualified/bin/node");
+  const verified = {
+    executable: `.openclaw-runtime/${sandboxNodeGeneration("x64")}/bin/node`,
+    stamp: "original",
+  };
+  const stage = vi.fn(async () => verified);
   const input = {
     backend,
     guestSkillsDir: "/workspace/skills",
     usesDefaultImage: true,
     rootIdentity: randomUUID(),
     stage,
+    verifyExisting: vi.fn(async () => verified),
   };
   return { input, owner, run, exec, compare, stage };
 }
@@ -84,7 +89,46 @@ it("qualifies the actual guest architecture once per protected container and roo
   expect(f.run).toHaveBeenCalledTimes(2);
   expect(f.exec).toHaveBeenCalledTimes(nativeCalls);
   expect(f.stage).toHaveBeenCalledTimes(1);
+  expect(f.input.verifyExisting).toHaveBeenCalledExactlyOnceWith("x64", "original");
 });
+
+it.each(["missing", "replaced", "retained", "refused"])(
+  "rechecks a cached sandbox runtime when its files are %s",
+  async (state) => {
+    const f = setup();
+    const initial = await admitSandboxSkillRuntime(f.input);
+    if (initial.kind !== "bundled") throw new Error("Expected a bundled runtime");
+    const verify = f.input.verifyExisting;
+    const failure = new Error("Verification refused");
+    if (state === "replaced") {
+      verify.mockResolvedValueOnce({
+        executable: path.posix.relative(f.input.guestSkillsDir, initial.executable),
+        stamp: "replacement",
+      });
+    } else {
+      verify.mockRejectedValueOnce(
+        state === "refused" ? failure : Object.assign(new Error("missing"), { code: "not-found" }),
+      );
+    }
+    const result = admitSandboxSkillRuntime({
+      ...f.input,
+      requiredRuntime:
+        state === "retained"
+          ? { kind: "bundled", family: "node", executable: initial.executable }
+          : undefined,
+    });
+    if (state === "refused") {
+      await expect(result).rejects.toBe(failure);
+    } else if (state === "retained") {
+      await expect(result).resolves.toMatchObject({ kind: "pending" });
+    } else {
+      await expect(result).resolves.toEqual(initial);
+    }
+    const requalified = state === "missing" || state === "replaced";
+    expect(f.stage).toHaveBeenCalledTimes(requalified ? 2 : 1);
+    expect(f.run).toHaveBeenCalledTimes(requalified ? 4 : 2);
+  },
+);
 
 it.each(["custom", "writable", "covered", "unavailable"] as const)(
   "does not publish an unqualified %s runtime",
@@ -271,7 +315,10 @@ it.each([
     if (mode === "host-missing" || mode === "host-digest") {
       throw new Error("Retained bytes unavailable");
     }
-    return `.openclaw-runtime/${sandboxNodeGeneration("x64")}/bin/node`;
+    return {
+      executable: `.openclaw-runtime/${sandboxNodeGeneration("x64")}/bin/node`,
+      stamp: "retained",
+    };
   });
   const result = await admitSandboxSkillRuntime({
     ...f.input,

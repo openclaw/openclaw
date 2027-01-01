@@ -10,6 +10,11 @@ export const SANDBOX_NODE_ARCHIVE = `node-v${NODE_RUNTIME_VERSION}-linux.tar.zst
 // Probe and publish the same invocation so guest workspace files cannot select a helper's profile.
 export const SANDBOX_BUN_FLAGS = "--no-env-file --no-install";
 
+export type VerifiedSandboxNode = {
+  executable: string;
+  stamp: string;
+};
+
 export type SandboxSkillRuntimeInvocation = {
   kind: "installed" | "bundled";
   executable: string;

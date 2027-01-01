@@ -134,18 +134,24 @@ it("verifies retained bytes without creating or repairing a generation", async (
   await fs.mkdir(path.join(directory, relative, "bin"), { recursive: true });
   await fs.writeFile(path.join(directory, relative, "bin/node"), executable);
   await fs.writeFile(path.join(directory, relative, "LICENSE"), license);
-  await expect(verifyExistingSandboxNode(targetRoot, "x64", current)).resolves.toBe(
-    `${relative}/bin/node`,
-  );
-  expect(current).toHaveBeenCalledOnce();
-  await fs.writeFile(path.join(directory, relative, "bin/node"), "node-tamper!");
-  await expect(verifyExistingSandboxNode(targetRoot, "x64", current)).rejects.toThrow(
-    "bytes changed",
-  );
+  const verified = await verifyExistingSandboxNode(targetRoot, "x64", current);
+  expect(verified.executable).toBe(`${relative}/bin/node`);
+  const reuse = () => verifyExistingSandboxNode(targetRoot, "x64", current, verified.stamp);
+  const read = vi.spyOn(targetRoot, "read");
+  try {
+    await expect(reuse()).resolves.toEqual(verified);
+    expect(read).not.toHaveBeenCalled();
+    await fs.rm(path.join(directory, relative, "bin/node"));
+    await expect(reuse()).rejects.toThrow();
+    await fs.writeFile(path.join(directory, relative, "bin/node"), "node-tamper!");
+    await expect(reuse()).rejects.toThrow("bytes changed");
+  } finally {
+    read.mockRestore();
+  }
   expect(await fs.readFile(path.join(directory, relative, "bin/node"), "utf8")).toBe(
     "node-tamper!",
   );
-  expect(current).toHaveBeenCalledOnce();
+  expect(current).toHaveBeenCalledTimes(2);
 });
 
 async function packageFixture(declared: boolean) {

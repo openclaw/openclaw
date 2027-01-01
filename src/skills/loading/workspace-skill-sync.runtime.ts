@@ -648,12 +648,17 @@ export async function syncWorkspaceSkills(params: {
             ]),
           ),
           requiredRuntime,
-          verifyExisting: async (arch) => {
-            const verified = await filesystem({ operation: "verify-node", target, arch });
+          verifyExisting: async (arch, cachedStamp) => {
+            const verified = await filesystem({
+              operation: "verify-node",
+              target,
+              arch,
+              cachedStamp,
+            });
             if (!verified || !("executable" in verified)) {
               throw new Error("Sandbox runtime verification returned no executable.");
             }
-            return verified.executable;
+            return verified;
           },
           stage:
             packagedSource && !requiredRuntime
@@ -667,7 +672,7 @@ export async function syncWorkspaceSkills(params: {
                   if (!staged || !("executable" in staged)) {
                     throw new Error("Sandbox runtime staging returned no executable.");
                   }
-                  return staged.executable;
+                  return staged;
                 }
               : undefined,
         }).catch((error: unknown) => {

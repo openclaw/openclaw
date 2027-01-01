@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { Root } from "@openclaw/fs-safe/root";
+import type { OpenResult, Root } from "@openclaw/fs-safe/root";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { settleWithCleanup } from "../../infra/error-graph-internal.js";
 import {
@@ -15,25 +15,47 @@ import {
   SANDBOX_NODE_ARCHIVE,
   SANDBOX_NODE_DIRECTORY,
   sandboxNodeGeneration,
+  type VerifiedSandboxNode,
 } from "../../shared/sandbox-node-runtime.js";
 import { createSandboxSkillStage } from "./sandbox-skill-stage.js";
+
+function fileStamp({ exactIdentity, stat }: Pick<OpenResult, "exactIdentity" | "stat">) {
+  return [
+    exactIdentity.dev,
+    exactIdentity.ino,
+    stat.size,
+    stat.mode,
+    stat.ctimeMs,
+    stat.mtimeMs,
+  ].join(":");
+}
 
 export async function verifyExistingSandboxNode(
   target: Root,
   arch: LinuxNodeRuntimeArch,
   assertCurrent: () => void,
-): Promise<string> {
+  cachedStamp?: string,
+): Promise<VerifiedSandboxNode> {
   const relative = `${SANDBOX_NODE_DIRECTORY}/${sandboxNodeGeneration(arch)}`;
+  const nodePath = `${relative}/bin/node`;
+  const licensePath = `${relative}/LICENSE`;
+  const policy = { hardlinks: "reject", symlinks: "reject" } as const;
+  if (cachedStamp) {
+    await using binary = await target.open(nodePath, policy);
+    await using notice = await target.open(licensePath, policy);
+    if (`${fileStamp(binary)}/${fileStamp(notice)}` === cachedStamp) {
+      assertCurrent();
+      return { executable: nodePath, stamp: cachedStamp };
+    }
+  }
   const expected = LINUX_NODE_RUNTIME_TARGETS[arch];
-  const executable = await target.read(`${relative}/bin/node`, {
+  const executable = await target.read(nodePath, {
     maxBytes: expected.executableBytes,
-    hardlinks: "reject",
-    symlinks: "reject",
+    ...policy,
   });
-  const license = await target.read(`${relative}/LICENSE`, {
+  const license = await target.read(licensePath, {
     maxBytes: 1024 * 1024,
-    hardlinks: "reject",
-    symlinks: "reject",
+    ...policy,
   });
   try {
     verifySandboxNodePayload({ executable: executable.buffer, license: license.buffer }, arch);
@@ -44,7 +66,7 @@ export async function verifyExistingSandboxNode(
     );
   }
   assertCurrent();
-  return `${relative}/bin/node`;
+  return { executable: nodePath, stamp: `${fileStamp(executable)}/${fileStamp(license)}` };
 }
 
 export async function stageSandboxNode(
@@ -52,13 +74,11 @@ export async function stageSandboxNode(
   packageRoot: string,
   arch: LinuxNodeRuntimeArch,
   assertCurrent: () => void,
-): Promise<string> {
+): Promise<VerifiedSandboxNode> {
   const generation = sandboxNodeGeneration(arch);
   const relative = `${SANDBOX_NODE_DIRECTORY}/${generation}`;
   try {
-    await verifyExistingSandboxNode(target, arch, assertCurrent);
-    assertCurrent();
-    return `${relative}/bin/node`;
+    return await verifyExistingSandboxNode(target, arch, assertCurrent);
   } catch (error) {
     if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "not-found")) {
       throw error;
@@ -80,9 +100,7 @@ export async function stageSandboxNode(
       assertCurrent();
       await publish(relative);
       assertCurrent();
-      await verifyExistingSandboxNode(target, arch, assertCurrent);
-      assertCurrent();
-      return `${relative}/bin/node`;
+      return await verifyExistingSandboxNode(target, arch, assertCurrent);
     })(),
     cleanup,
     "Sandbox runtime preparation and retirement both failed.",
