@@ -94,15 +94,18 @@ const temp=process.env.SCHEMA_CROSSING_TEMP_ROOT;
 const stage=path.basename(temp);
 const fixture=JSON.parse(fs.readFileSync(path.join(root,"fixture.json"),"utf8"));
 assert.equal(path.basename(process.cwd()),stage.startsWith("A")?"old tree":"new tree");
-if(process.env.FAILED_ARM===stage) process.exit(9);
 const db = new DatabaseSync(path.join(root,"state","agents","synthetic-0","agent","openclaw-agent.sqlite"));
 db.exec("PRAGMA user_version=42; UPDATE session_nodes SET idx=idx+1 WHERE idx <0");
 if(process.env.DIFFERENT_ARM===stage) db.exec("DELETE FROM transcript_events");
 db.close();
 fs.mkdirSync(path.join(temp,"recovery"));
 fs.writeFileSync(path.join(temp,"recovery","native.receipt.json"),JSON.stringify({
-  status:process.env.BAD_RECEIPT===stage?"failed":"migrated",backup:{databases:[{sizeBytes:21},{sizeBytes:9}]}
+  stateDir:path.join(root,process.env.BAD_STATE===stage?"wrong":"state"),
+  configPath:path.join(root,"state","openclaw.json"),
+  status:process.env.BAD_RECEIPT===stage?"failed":"migrated",
+  backup:{directory:path.join(temp,"recovery","native.databases"),databases:[{sizeBytes:21},{sizeBytes:9}]}
 })+"\n");
+if(process.env.FAILED_ARM===stage) process.exit(9);
 fs.writeFileSync(path.join(root,"summary.json"),JSON.stringify({fixture,mode:setting,elapsedMs:527.125}));`;
 
 function fixture() {
@@ -150,21 +153,20 @@ function fixture() {
   return { run, output, seed, root };
 }
 
-it.runIf(process.platform === "darwin")(
-  "resumes on storage without hard links after a busy staging volume",
-  () => {
-    const { run, root, output } = fixture();
-    const disk = {
-      shim: path.join(root, "disk.mjs"),
-      image: path.join(root, "synthetic.sparseimage"),
-    };
-    fs.writeFileSync(disk.image, "fixture");
-    fs.writeFileSync(
-      disk.shim,
-      String.raw`import fs from "node:fs";
+function mockDisk(root: string) {
+  const disk = {
+    shim: path.join(root, "disk.mjs"),
+    image: path.join(root, "synthetic.sparseimage"),
+  };
+  fs.writeFileSync(disk.image, "fixture");
+  fs.writeFileSync(
+    disk.shim,
+    String.raw`import fs from "node:fs";
 fs.linkSync = () => { throw Object.assign(new Error("unsupported hard links"), { code: "ENOTSUP" }); };
 if (process.env.SERIES_INTERRUPT_WRITE) {
-  fs.renameSync = (from) => {
+  const rename = fs.renameSync;
+  fs.renameSync = (from, to) => {
+    if (!to.endsWith("/" + process.env.SERIES_INTERRUPT_WRITE)) return rename(from, to);
     JSON.parse(fs.readFileSync(from, "utf8"));
     throw new Error("interrupt publication");
   };
@@ -181,12 +183,26 @@ child.execFileSync = (bin, args, options) => {
       "system-entities":[{"mount-point":arg("--staging")}]
     }]}));
   }
-  if (args[0] === "detach") throw new Error("fixture volume busy");
+  if (args[0] === "detach") {
+    if (fs.readdirSync(arg("--staging")).length) throw new Error("cleanup incomplete");
+    throw new Error("fixture volume busy");
+  }
   throw new Error("unexpected disk operation");
 };
 syncBuiltinESMExports();`,
+  );
+
+  return disk;
+}
+
+it.runIf(process.platform === "darwin")(
+  "resumes on storage without hard links after a busy staging volume",
+  () => {
+    const { run, root, output } = fixture();
+    const disk = mockDisk(root);
+    expect(run(1, { SERIES_INTERRUPT_WRITE: "series.json" }, disk).stderr).toContain(
+      "interrupt publication",
     );
-    expect(run(1, { SERIES_INTERRUPT_WRITE: "1" }, disk).stderr).toContain("interrupt publication");
     expect(fs.readdirSync(output)).toEqual([]);
     for (const label of ["AA1", "AA2"]) {
       const result = run(1, {}, disk);
@@ -204,6 +220,40 @@ syncBuiltinESMExports();`,
     }
   },
   15000,
+);
+
+it.runIf(process.platform === "darwin").each(["AA1-receipt.json", "AA1.json"])(
+  "finishes publishing %s after a rename failure without measuring AA1 twice",
+  (file) => {
+    const { run, root, output } = fixture();
+    const disk = mockDisk(root);
+    const first = run(1, { SERIES_INTERRUPT_WRITE: file }, disk);
+    expect(first.stderr).toContain("interrupt publication");
+    expect(first.stderr).toContain("fixture volume busy");
+    expect(first.stdout).toContain("START AA1");
+    expect(fs.existsSync(path.join(output, file))).toBe(false);
+    expect(fs.existsSync(path.join(output, "AA1.json"))).toBe(false);
+    const next = run(1, { FAILED_ARM: "AA1" }, disk);
+    expect(next.stderr).toContain("fixture volume busy");
+    expect(next.stdout).not.toContain("PREPARE AA1");
+    expect(next.stdout).toContain("START AA2");
+    for (const suffix of [".json", "-receipt.json"]) {
+      const saved = fs.readFileSync(path.join(output, "AA1" + suffix), "utf8");
+      expect(JSON.parse(saved)).toBeTruthy();
+    }
+    expect(fs.readdirSync(output).filter((name) => /\.(ready|partial)$/u.test(name))).toEqual([]);
+  },
+  15000,
+);
+
+it.runIf(process.platform === "darwin")(
+  "attempts compaction after cleanup and preserves the child failure",
+  () => {
+    const { run, root } = fixture();
+    const result = run(1, { FAILED_ARM: "AA1" }, mockDisk(root));
+    expect(result.stderr).toContain("fixture volume busy");
+    expect(result.stderr).toContain("AA1 failed (9)");
+  },
 );
 
 const labels = [
@@ -256,6 +306,12 @@ it.runIf(process.platform === "darwin")(
       ).toBe(true);
     }
     expect(run().stdout.trim()).toBe("COMPLETE");
+    const first = path.join(output, "AA1-receipt.json");
+    const expected = fs.readFileSync(first);
+    fs.copyFileSync(path.join(output, "AA2-receipt.json"), first);
+    expect(run(1).stderr).toContain("another backup root");
+    fs.writeFileSync(first, expected);
+    expect(run().stdout.trim()).toBe("COMPLETE");
     fs.unlinkSync(path.join(output, "A1-receipt.json"));
     expect(run(1).stderr).toContain("A1-receipt.json");
     write(
@@ -272,6 +328,7 @@ it.runIf(process.platform === "darwin").each([
   ["FAILED_ARM", "AA1"],
   ["DIFFERENT_ARM", "B1"],
   ["BAD_RECEIPT", "AA2"],
+  ["BAD_STATE", "AA1"],
 ])(
   "stops on %s without publishing a result or leaking a fixture",
   (flag, label) => {

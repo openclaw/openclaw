@@ -94,14 +94,18 @@ function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
+function commitFile(temporary, file) {
+  assert(!fs.lstatSync(file, { throwIfNoEntry: false }), "Refusing to replace " + file);
+  fs.renameSync(temporary, file);
+}
+
 function publish(file, data) {
   const temporary = file + ".partial";
   const fd = fs.openSync(temporary, "wx", 0o600);
   try {
-    fs.writeFileSync(fd, JSON.stringify(data, null, 2));
+    fs.writeFileSync(fd, Buffer.isBuffer(data) ? data : JSON.stringify(data, null, 2));
     fs.fsyncSync(fd);
-    assert(!fs.lstatSync(file, { throwIfNoEntry: false }), "Refusing to replace " + file);
-    fs.renameSync(temporary, file);
+    commitFile(temporary, file);
   } catch (error) {
     fs.unlinkSync(temporary);
     throw error;
@@ -142,8 +146,20 @@ function compact(image, staging) {
   }
 }
 
-function receiptFacts(receipt) {
+function receiptFacts(receipt, run, stage) {
   assert.equal(receipt.status, "migrated");
+  const state = path.join(run, "state");
+  assert.equal(receipt.stateDir, state, "Receipt belongs to another state directory");
+  assert.equal(
+    receipt.configPath,
+    path.join(state, "openclaw.json"),
+    "Receipt belongs to another config",
+  );
+  assert.equal(
+    receipt.backup.directory,
+    path.join(stage, "recovery", "native.databases"),
+    "Receipt belongs to another backup root",
+  );
   const { databases } = receipt.backup;
   assert(Array.isArray(databases) && databases.length > 0);
   let backupBytes = 0;
@@ -211,6 +227,7 @@ async function measureArm({ tree, node, scriptDir, run, staging, prefix, label }
   fs.mkdirSync(profiles, { mode: 0o700 });
   const log = fs.openSync(prefix + ".log", "wx", 0o600);
   const observer = path.join(scriptDir, "schema-crossing-child-observer.cjs");
+  let failure;
   try {
     console.log("START", label, new Date().toISOString());
     const code = await runManagedCommand({
@@ -245,8 +262,19 @@ async function measureArm({ tree, node, scriptDir, run, staging, prefix, label }
       code === 0,
       label + " failed (" + code + "). Inspect " + prefix + ".log before another arm",
     );
-  } finally {
+  } catch (error) {
+    failure = error;
+  }
+  try {
     fs.closeSync(log);
+  } catch (error) {
+    if (!failure) {
+      throw error;
+    }
+    console.error("Could not close " + prefix + ".log", error.message);
+  }
+  if (failure) {
+    throw failure;
   }
 }
 
@@ -366,23 +394,40 @@ async function main() {
         "Reconcile an interrupted arm before resuming: " + dir,
       );
     }
-    if (fs.existsSync(result)) {
+    const ready = result + ".ready";
+    const readyReceipt = receiptPath + ".ready";
+    const commitArm = (receipt = readyReceipt) => {
+      if (receipt === readyReceipt) {
+        commitFile(readyReceipt, receiptPath);
+      }
+      commitFile(ready, result);
+    };
+    const committed = fs.existsSync(result);
+    if (committed || fs.existsSync(ready)) {
+      const receipt = committed || !fs.existsSync(readyReceipt) ? receiptPath : readyReceipt;
       reference = validate(
-        readJson(result),
+        readJson(committed ? result : ready),
         fixture,
-        receiptFacts(readJson(receiptPath)),
+        receiptFacts(readJson(receipt), run, stage),
         reference,
       );
+      if (!committed) {
+        commitArm(receipt);
+      }
       continue;
     }
 
     console.log("PREPARE", label, new Date().toISOString());
     const cleanup = [];
+    let failure;
+    let saving = false;
+    let staged = false;
     let summary;
     try {
       fs.mkdirSync(path.dirname(run), { recursive: true, mode: 0o700 });
       privateDirectory(run, cleanup);
       privateDirectory(stage, cleanup);
+      staged = true;
       let scriptDir = source;
       if (tree === baseline) {
         scriptDir = path.join(tree, "scripts", ".schema-crossing-" + process.pid);
@@ -398,28 +443,44 @@ async function main() {
       execFileSync("/bin/cp", ["-cR", seed + path.sep, run]);
       await measureArm({ tree, node, scriptDir, run, staging: stage, prefix, label });
       const receiptSource = path.join(stage, "recovery", "native.receipt.json");
-      const facts = receiptFacts(readJson(receiptSource));
+      const receipt = fs.readFileSync(receiptSource);
+      const facts = receiptFacts(JSON.parse(receipt.toString("utf8")), run, stage);
       summary = readJson(path.join(run, "summary.json"));
       summary.outcomes = readSchemaCrossingOutcomes(run);
       Object.assign(summary, facts);
       reference = validate(summary, fixture, facts, reference);
-      fs.copyFileSync(receiptSource, receiptPath, fs.constants.COPYFILE_EXCL);
+      saving = true;
+      publish(readyReceipt, receipt);
+      publish(ready, summary);
     } catch (error) {
-      if (hasUnjoinedWork(error)) {
-        cleanup.length = 0;
+      if (saving || hasUnjoinedWork(error)) {
         console.error("Retaining unresolved arm", label, run, stage);
+        throw error;
       }
-      throw error;
-    } finally {
-      if (cleanup.length) {
-        await Promise.all(cleanup.toReversed().map(async (remove) => remove()));
-        console.log("CLEANED", label);
+      failure = error;
+    }
+    await Promise.all(cleanup.toReversed().map(async (remove) => remove()));
+    console.log("CLEANED", label);
+    if (!failure) {
+      try {
+        commitArm();
+        console.log("DONE", label, Number((summary.elapsedMs / 1000).toFixed(3)), "seconds");
+      } catch (error) {
+        failure = error;
       }
     }
-    publish(result, summary);
-    console.log("DONE", label, Number((summary.elapsedMs / 1000).toFixed(3)), "seconds");
-    if (image) {
-      compact(image, staging);
+    if (image && staged) {
+      try {
+        compact(image, staging);
+      } catch (error) {
+        if (failure) {
+          console.error("Compaction failed:", error.message);
+        }
+        failure ??= error;
+      }
+    }
+    if (failure) {
+      throw failure;
     }
   }
   console.log("COMPLETE");
