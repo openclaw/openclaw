@@ -1,5 +1,6 @@
 package ai.openclaw.app.chat
 
+import ai.openclaw.app.ui.buildSessionTreeSections
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -1154,6 +1155,235 @@ class ChatControllerTranscriptCacheTest {
           .single()
           .worktreeId,
       )
+    }
+
+  @Test
+  fun partialSessionEventsKeepOmittedProjectFieldsAndClearExplicitNulls() =
+    runTest {
+      val controller =
+        createScriptedChatController {
+          respond("sessions.list", """{"sessions":[{"key":"main","worktree":{"id":"w","repoRoot":"/src/atlas"},"spawnedCwd":"/src/other"}]}""")
+        }
+      controller.refreshSessions()
+      advanceUntilIdle()
+
+      fun project() =
+        controller.sessions.value
+          .single()
+          .projectSource.identity
+          ?.path
+
+      assertEquals("/src/atlas", project())
+      controller.handleGatewayEvent("sessions.changed", """{"key":"main","agentId":"main","lastActivityAt":30}""")
+      assertEquals("/src/atlas", project())
+      controller.handleGatewayEvent("sessions.changed", """{"key":"main","agentId":"main","worktree":null}""")
+      assertEquals("/src/other", project())
+    }
+
+  @Test
+  fun nestedPartialSessionEventsKeepOmittedProjectFields() =
+    runTest {
+      for (event in listOf("sessions.changed", "session.message")) {
+        val controller =
+          createScriptedChatController {
+            respond("sessions.list", """{"sessions":[{"key":"main","worktree":{"id":"w","repoRoot":"/src/atlas"},"spawnedCwd":"/src/other"}]}""")
+          }
+        controller.refreshSessions()
+        advanceUntilIdle()
+
+        fun session() = controller.sessions.value.single()
+
+        fun project() = session().projectSource.identity?.path
+
+        controller.handleGatewayEvent(event, """{"sessionKey":"main","agentId":"main","session":{"key":"main","agentId":"main","label":"Renamed"}}""")
+        advanceUntilIdle()
+        assertEquals(event, "Renamed", session().label)
+        assertEquals(event, "/src/atlas", project())
+        controller.handleGatewayEvent(event, """{"sessionKey":"main","agentId":"main","session":{"key":"main","agentId":"main","worktree":null}}""")
+        advanceUntilIdle()
+        assertEquals(event, "/src/other", project())
+      }
+    }
+
+  @Test
+  fun fullSessionRowsReplaceAndPartialRowsKeepOmittedProjectAndSubagentFields() =
+    runTest {
+      for (event in listOf("sessions.changed", "session.message")) {
+        for (nested in listOf(false, true)) {
+          for (full in listOf(false, true)) {
+            val case = "$event nested=$nested full=$full"
+            val controller =
+              createScriptedChatController {
+                respond(
+                  "sessions.list",
+                  """{"sessions":[{"key":"main","execNode":"node-1","execCwd":"/remote/atlas","hasActiveRun":true,"activeRunIds":["run-1"],"hasActiveSubagentRun":true,"subagentRunState":"active"}]}""",
+                )
+              }
+            controller.refreshSessions()
+            advanceUntilIdle()
+
+            val envelopeFields = if (full) ""","permissionMode":null,"permissionModePending":false""" else ""
+            val rowFields = if (full) ""","permissionModePending":false""" else ""
+            val row = """"key":"main","agentId":"main","label":"Updated""""
+            controller.handleGatewayEvent(
+              event,
+              if (nested) {
+                """{"sessionKey":"main","agentId":"main"$envelopeFields,"session":{$row$rowFields}}"""
+              } else {
+                """{"sessionKey":"main",$row$envelopeFields}"""
+              },
+            )
+            advanceUntilIdle()
+
+            val session = controller.sessions.value.single()
+            assertEquals(case, "Updated", session.label)
+            assertEquals(case, "/remote/atlas".takeUnless { full }, session.projectSource.identity?.path)
+            assertEquals(case, true.takeUnless { full }, session.hasActiveSubagentRun)
+            assertEquals(case, "active".takeUnless { full }, session.subagentRunState)
+            assertEquals(case, listOf("run-1").takeUnless { full }, session.activeRunIds)
+          }
+        }
+      }
+    }
+
+  @Test
+  fun partialNestedRowsUnderFullEnvelopesKeepProjectAndSubagentFields() =
+    runTest {
+      for (event in listOf("sessions.changed", "session.message")) {
+        val controller =
+          createScriptedChatController {
+            respond("sessions.list", """{"sessions":[{"key":"main","execNode":"node-1","execCwd":"/remote/atlas","hasActiveSubagentRun":true}]}""")
+          }
+        controller.refreshSessions()
+        advanceUntilIdle()
+
+        controller.handleGatewayEvent(
+          event,
+          """{"sessionKey":"main","agentId":"main","permissionMode":null,"permissionModePending":false,"session":{"key":"main","agentId":"main"}}""",
+        )
+        advanceUntilIdle()
+
+        val session = controller.sessions.value.single()
+        assertEquals(event, "/remote/atlas", session.projectSource.identity?.path)
+        assertEquals(event, true, session.hasActiveSubagentRun)
+      }
+    }
+
+  @Test
+  fun backgroundCommandWaitKeepsProjectFamilyRunningUntilGatewayClearsIt() =
+    runTest {
+      for (event in listOf("sessions.changed", "session.message")) {
+        for (nested in listOf(false, true)) {
+          val case = "$event nested=$nested"
+          var listedWait = ""","waitingForBackgroundProcess":true"""
+          val controller =
+            createCachedController(FakeTranscriptCache()) { method, _ ->
+              if (method == "sessions.list") {
+                """{"sessions":[{"key":"main","execNode":"node-1","execCwd":"/remote/atlas"},{"key":"agent:main:child","spawnedBy":"main","hasActiveRun":false$listedWait}]}"""
+              } else {
+                emptyChatGatewayResponse(method)
+              }
+            }
+
+          fun projectRunning(): List<Boolean?> =
+            buildSessionTreeSections(controller.sessions.value, groupByProject = true)
+              .flatMap { it.entries }
+              .map { it.projectViewStatus?.hasRunning }
+
+          fun send(
+            fields: String,
+            full: Boolean,
+          ) {
+            val marker = if (full) ""","permissionModePending":false""" else ""
+            val envelope = if (full) ""","permissionMode":null$marker""" else ""
+            val row = """"key":"agent:main:child","agentId":"main"$fields"""
+            controller.handleGatewayEvent(
+              event,
+              if (nested) {
+                """{"sessionKey":"agent:main:child","agentId":"main"$envelope,"session":{$row$marker}}"""
+              } else {
+                """{"sessionKey":"agent:main:child",$row$envelope}"""
+              },
+            )
+          }
+
+          controller.refreshSessions()
+          advanceUntilIdle()
+          assertEquals(case, listOf(true, true), projectRunning())
+          val flat = buildSessionTreeSections(controller.sessions.value).flatMap { it.entries }
+          assertEquals(case, listOf(false, false), flat.map { it.descendantState.hasRunning })
+
+          send(""","label":"Renamed"""", full = false)
+          advanceUntilIdle()
+          assertEquals("$case partial omitted", listOf(true, true), projectRunning())
+
+          send(""","waitingForBackgroundProcess":null""", full = false)
+          advanceUntilIdle()
+          assertEquals("$case partial null", listOf(false, false), projectRunning())
+
+          send(""","waitingForBackgroundProcess":true""", full = false)
+          advanceUntilIdle()
+          assertEquals("$case partial true", listOf(true, true), projectRunning())
+
+          send("", full = true)
+          advanceUntilIdle()
+          assertEquals("$case full omitted", listOf(false, false), projectRunning())
+
+          send(""","waitingForBackgroundProcess":true""", full = true)
+          advanceUntilIdle()
+          assertEquals("$case full true", listOf(true, true), projectRunning())
+
+          listedWait = ""
+          controller.refreshSessions()
+          advanceUntilIdle()
+          assertEquals("$case list omitted", listOf(false, false), projectRunning())
+        }
+      }
+    }
+
+  @Test
+  fun newerHistoryReplacesProjectFromASessionListInFlight() =
+    runTest {
+      var listGate: CompletableDeferred<Unit>? = null
+      var listCalls = 0
+      var historyCalls = 0
+      val controller =
+        createCachedController(FakeTranscriptCache()) { method, _ ->
+          when (method) {
+            "sessions.list" -> {
+              listCalls++
+              listGate?.await()
+              """{"sessions":[{"key":"main","sessionId":"session-1","execNode":"node-1","execCwd":"/remote/atlas"}]}"""
+            }
+
+            "chat.history" -> {
+              historyCalls++
+              """{"sessionId":"session-1","messages":[],"sessionInfo":{"key":"main","sessionId":"session-1"}}"""
+            }
+
+            else -> {
+              emptyChatGatewayResponse(method)
+            }
+          }
+        }
+      controller.load("main")
+      advanceUntilIdle()
+      val listCallsBeforeRace = listCalls
+      val historyCallsBeforeRace = historyCalls
+
+      val gate = CompletableDeferred<Unit>()
+      listGate = gate
+      controller.refreshSessions()
+      runCurrent()
+      controller.handleGatewayEvent("chat", """{"sessionKey":"main","agentId":"main","state":"final"}""")
+      advanceUntilIdle()
+      assertEquals(listCallsBeforeRace + 1, listCalls)
+      assertEquals(historyCallsBeforeRace + 1, historyCalls)
+      gate.complete(Unit)
+      advanceUntilIdle()
+
+      val main = controller.sessions.value.single { it.key == "main" }
+      assertEquals(null, main.projectSource.identity?.path)
     }
 
   @Test

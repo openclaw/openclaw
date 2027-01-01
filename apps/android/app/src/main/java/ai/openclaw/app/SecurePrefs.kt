@@ -133,6 +133,7 @@ class SecurePrefs(
     private const val chatModelRecentsKey = "chat.modelRecents"
     private const val sessionCustomGroupsKey = "sessions.customGroups"
     private const val sidebarPageOrderKey = "sidebar.pageOrder"
+    private const val groupThreadsByProjectKey = "threads.groupByProject"
     private const val sidebarVisiblePagesKey = "sidebar.visiblePages"
     private val appearanceSyncKeys = setOf("ui.theme", "ui.themeMode", "ui.accent")
     private const val maxChatModelRecents = 5
@@ -318,6 +319,9 @@ class SecurePrefs(
   // persist server-side via the session category field (mirrors web localStorage).
   private val _sessionCustomGroups = MutableStateFlow(loadStringList(sessionCustomGroupsKey))
   val sessionCustomGroups: StateFlow<List<String>> = _sessionCustomGroups
+
+  private val _groupThreadsByProject = MutableStateFlow(plainPrefs.getBoolean(groupThreadsByProjectKey, false))
+  val groupThreadsByProject: StateFlow<Boolean> = _groupThreadsByProject
 
   private val _sidebarPageOrder = MutableStateFlow(sanitizeSidebarPageOrder(loadStringList(sidebarPageOrderKey)))
   val sidebarPageOrder: StateFlow<List<String>> = _sidebarPageOrder
@@ -1281,6 +1285,8 @@ class SecurePrefs(
   }
 
   fun setSessionCustomGroups(groups: List<String>) = _sessionCustomGroups.persistStringList(sessionCustomGroupsKey, groups.map(String::trim).filter { it.isNotEmpty() }.distinct())
+
+  fun setGroupThreadsByProject(value: Boolean) = _groupThreadsByProject.persistBoolean(groupThreadsByProjectKey, value)
 
   fun setSidebarPageOrder(pageIds: List<String>) = _sidebarPageOrder.persistStringList(sidebarPageOrderKey, sanitizeSidebarPageOrder(pageIds))
 

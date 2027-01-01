@@ -196,6 +196,7 @@ This uses the Gateway's Browser panel and `operator.admin` browser permission. T
 
 - **Threads → Automations** lists cron and system-created sessions, except the main chat, which stays in **Recent**. Active Memory helpers stay out of ordinary lists and Overview, even after interrupted recall; explicit searches still find them.
 - Long-press a thread and choose **Snooze**: **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, when more than one hour away), **Tomorrow** (09:00 local), or **Next week** (next Monday at 09:00 local, omitted on Sundays). **Wake session** brings one back early; a real inbound message or completed run also wakes it. Snooze never stops runs, messages, or automations. Archived and protected sessions cannot be snoozed.
+- **Group by Project**: open **Threads → Recent**, tap the sort menu, and turn on **Group by Project** to group threads by repository or folder. It is off by default and saved on the device. Threads that need attention or are working stay under their project and show that status on their row, as does the parent of such a child thread. Pinned threads stay above the projects. Threads loaded offline have no project data, so they stay outside project groups until the Gateway reconnects.
 - The sidebar marks sessions waiting for an answer or approval.
 
 ## Camera

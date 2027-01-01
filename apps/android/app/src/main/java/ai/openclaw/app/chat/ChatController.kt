@@ -460,6 +460,7 @@ class ChatController internal constructor(
               sample.fillMissingUsage(selected, history),
               preserveExistingContextUsageWithoutTotal = true,
               replaceRunActivity = true,
+              replaceProjectSource = true,
               preserveSessionSettings = true,
             )
           }
@@ -7739,12 +7740,16 @@ class ChatController internal constructor(
     val terminalWasLocal = terminalRunId?.let(::isLocallyOwnedRun) == true
     val terminalWasAdvertised = terminalRunId?.let { it in advertisedRunIds() } == true
     val settlesSelectedRun = terminalRunId != null && (terminalWasLocal || terminalWasAdvertised)
+    // The Gateway omits an unset permissionMode from nested rows but always sends permissionModePending.
+    val completeRow =
+      if (payload["session"] is JsonObject) "permissionModePending" in eventObject else isFullSessionSnapshot(eventObject)
     val applied =
       synchronized(gatewayScopeApplyLock) {
         if (eventKey == _sessionKey.value && "label" in eventObject) rememberSelectedManualTitle(entry, entry.key, eventOwner)
         upsertSessionEntry(
           entry = if (ownedEntry.ownerAgentId == eventOwner) ownedEntry else ownedEntry.copy(ownerAgentId = eventOwner),
-          replaceRunActivity = authoritativeSessionSettings && (isFullSessionSnapshot(payload) || isFullSessionSnapshot(eventObject)),
+          replaceRunActivity = completeRow,
+          replaceProjectSource = completeRow,
           clearedFields = parseExplicitSessionClears(eventObject),
           authoritativeSessionSettings = authoritativeSessionSettings,
           publishRunState = !settlesSelectedRun,
@@ -9265,11 +9270,14 @@ class ChatController internal constructor(
       sidebarRoot = obj["sidebarRoot"].asBooleanOrNull(),
       worktreeId = obj["worktree"].asObjectOrNull()?.nonBlankString("id"),
       hasWorktreeMetadata = "worktree" in obj,
+      projectSource = SessionProjectSource.parse(obj),
       spawnDepth = obj["spawnDepth"].asLongOrNull()?.toInt(),
       forkedFromParent = obj["forkedFromParent"].asBooleanOrNull(),
       spawnedBy = obj["spawnedBy"].asStringOrNull()?.trim(),
       hasActiveSubagentRun = obj["hasActiveSubagentRun"].asBooleanOrNull(),
       subagentRunState = obj["subagentRunState"].asStringOrNull()?.trim(),
+      waitingForBackgroundProcess = obj["waitingForBackgroundProcess"].asBooleanOrNull(),
+      hasWaitingForBackgroundProcessMetadata = "waitingForBackgroundProcess" in obj,
       swarmGroupId = obj["swarmGroupId"].asStringOrNull()?.trim(),
       swarmPhase = obj["swarmPhase"].asStringOrNull()?.trim(),
       swarmPhaseRank = obj["swarmPhaseRank"].asLongOrNull()?.toInt(),
@@ -9513,6 +9521,7 @@ class ChatController internal constructor(
       replace = replace,
       preserveExistingContextUsageWithoutTotal = true,
       replaceRunActivity = hasSessionInfo,
+      replaceProjectSource = hasSessionInfo,
       publishRunState = publishRunState,
       preserveSessionSettings = preserveSessionSettings,
     )
@@ -9522,6 +9531,7 @@ class ChatController internal constructor(
     entry: ChatSessionEntry,
     preserveExistingContextUsageWithoutTotal: Boolean = false,
     replaceRunActivity: Boolean = false,
+    replaceProjectSource: Boolean = false,
     clearedFields: Set<String> = emptySet(),
     authoritativeSessionSettings: Boolean = false,
     publishRunState: Boolean = true,
@@ -9542,6 +9552,7 @@ class ChatController internal constructor(
           next = entry,
           preserveExistingContextUsageWithoutTotal = preserveExistingContextUsageWithoutTotal,
           replaceRunActivity = replaceRunActivity,
+          replaceProjectSource = replaceProjectSource,
           authoritativeSessionSettings = authoritativeSessionSettings,
           preserveSessionSettings = preserveSessionSettings,
         )
@@ -10628,6 +10639,7 @@ internal fun mergeChatSessionEntry(
   next: ChatSessionEntry,
   preserveExistingContextUsageWithoutTotal: Boolean = false,
   replaceRunActivity: Boolean = false,
+  replaceProjectSource: Boolean = false,
   authoritativeSessionSettings: Boolean = false,
   preserveSessionSettings: Boolean = false,
 ): ChatSessionEntry {
@@ -10738,11 +10750,24 @@ internal fun mergeChatSessionEntry(
     sidebarRoot = next.sidebarRoot ?: existing.sidebarRoot,
     worktreeId = if (next.hasWorktreeMetadata) next.worktreeId else existing.worktreeId,
     hasWorktreeMetadata = next.hasWorktreeMetadata || existing.hasWorktreeMetadata,
+    projectSource = if (replaceProjectSource) next.projectSource else existing.projectSource.merge(next.projectSource),
     spawnDepth = next.spawnDepth ?: existing.spawnDepth,
     forkedFromParent = next.forkedFromParent ?: existing.forkedFromParent,
     spawnedBy = next.spawnedBy ?: existing.spawnedBy,
     hasActiveSubagentRun = if (replaceRunActivity) next.hasActiveSubagentRun else next.hasActiveSubagentRun ?: existing.hasActiveSubagentRun,
     subagentRunState = if (replaceRunActivity) next.subagentRunState else next.subagentRunState ?: existing.subagentRunState,
+    waitingForBackgroundProcess =
+      if (replaceRunActivity || next.hasWaitingForBackgroundProcessMetadata) {
+        next.waitingForBackgroundProcess
+      } else {
+        existing.waitingForBackgroundProcess
+      },
+    hasWaitingForBackgroundProcessMetadata =
+      if (replaceRunActivity) {
+        next.hasWaitingForBackgroundProcessMetadata
+      } else {
+        existing.hasWaitingForBackgroundProcessMetadata || next.hasWaitingForBackgroundProcessMetadata
+      },
     swarmGroupId = next.swarmGroupId ?: existing.swarmGroupId,
     swarmPhase = next.swarmPhase ?: existing.swarmPhase,
     swarmPhaseRank = next.swarmPhaseRank ?: existing.swarmPhaseRank,

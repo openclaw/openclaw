@@ -160,6 +160,23 @@ class SecurePrefsTest {
   }
 
   @Test
+  fun groupThreadsByProjectDefaultsOffAndPersists() {
+    val context = RuntimeEnvironment.getApplication()
+    context
+      .getSharedPreferences("openclaw.node", Context.MODE_PRIVATE)
+      .edit()
+      .clear()
+      .commit()
+    val prefs = testPrefs(context)
+    assertFalse(prefs.groupThreadsByProject.value)
+    prefs.setGroupThreadsByProject(true)
+    assertTrue(prefs.groupThreadsByProject.value)
+    assertTrue(testPrefs(context).groupThreadsByProject.value)
+    prefs.setGroupThreadsByProject(false)
+    assertFalse(testPrefs(context).groupThreadsByProject.value)
+  }
+
+  @Test
   fun sidebarPageOrderIsSanitizedReactiveAndPersisted() {
     val context = RuntimeEnvironment.getApplication()
     context

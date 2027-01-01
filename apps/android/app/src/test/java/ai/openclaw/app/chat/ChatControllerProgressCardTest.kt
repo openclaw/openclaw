@@ -677,7 +677,7 @@ class ChatControllerProgressCardTest {
           listOf(
             "sessions.changed" to """{"reason":"patch","session":{"key":"main","agentId":"main","label":"Working"}}""",
             "sessions.changed" to """{"reason":"patch","key":"main","agentId":"main","permissionMode":null}""",
-            "session.message" to """{"session":{"key":"main","agentId":"main",$idleFields}}""",
+            "session.message" to """{"session":{"key":"main","agentId":"main","label":"Working"}}""",
           )
         for ((event, payload) in partialEvents) {
           controller.handleGatewayEvent(event, payload)
