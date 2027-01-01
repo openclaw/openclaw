@@ -74,6 +74,7 @@ export async function restoreArchivedSession(params: {
       return false;
     }
   };
+  let unarchived = false;
   const restored = await runSessionMutation({
     scope: storePath,
     identities: [sessionKey, snapshotSessionId],
@@ -136,11 +137,12 @@ export async function restoreArchivedSession(params: {
             : null,
         sessionEntryCommitGuardOptions(assertCommitAllowed),
       );
+      unarchived = updatedEntry !== null && updatedEntry.archivedAt === undefined;
       return updatedEntry ?? undefined;
     },
   });
   const agentId = params.agentId ?? parseAgentSessionKey(sessionKey)?.agentId;
-  if (restored && restored.archivedAt === undefined && agentId) {
+  if (unarchived && agentId) {
     const sideChats = await listSideChats(getRuntimeConfigSnapshot() ?? {}, {
       agentId,
       sessionKey,

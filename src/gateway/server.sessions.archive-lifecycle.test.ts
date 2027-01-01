@@ -412,8 +412,20 @@ test("side chats follow their main chat until they are moved to the sidebar", as
   await patch(promotedEarlier, "side-chat-promoted-earlier", { sidebarRoot: false });
   expect(read(promotedEarlier)?.createdSurface).toBeUndefined();
 
+  const interrupted = vi.fn();
+  const answering = await beginSessionEffect({
+    scope: storePath,
+    identities: [sideChat, "side-chat"],
+    assertAllowed() {},
+    onInterrupt() {
+      interrupted();
+      answering.release();
+    },
+  });
+  onTestFinished(() => answering.release());
   await patch(mainChat, "main-chat", { archived: true });
   await expect.poll(() => read(sideChat)?.archivedAt).toEqual(expect.any(Number));
+  expect(interrupted).toHaveBeenCalled();
   await expect.poll(() => read(otherAgent)?.archivedAt).toEqual(expect.any(Number));
   expect(read(moved)?.archivedAt).toBeUndefined();
   expect(read(fork)?.archivedAt).toBeUndefined();

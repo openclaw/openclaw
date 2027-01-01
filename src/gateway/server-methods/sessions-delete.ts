@@ -88,7 +88,6 @@ type DeleteGatewaySessionOptions = Pick<
   params: SessionsDeleteParams;
   assertCurrent?: () => void;
   onDeleted?: (result: SessionsDeleteResult) => void;
-  withMainChat?: true;
 };
 type DeleteGatewaySessionResult =
   | { ok: true; result: SessionsDeleteResult }
@@ -121,14 +120,13 @@ async function deleteGatewaySessionInScope(
     expectedSessionMutationTarget,
     assertCurrent: assertCallerCurrent,
     onDeleted,
-    withMainChat,
   }: DeleteGatewaySessionOptions,
   memory?: SessionActorStorageBinding,
 ): Promise<DeleteGatewaySessionResult> {
   assertCallerCurrent?.();
   const key = p.key.trim();
   const purge = p.purge === true;
-  if (purge && !withMainChat) {
+  if (purge) {
     const invalidPrecondition = validateSessionPurgePrecondition(p);
     if (invalidPrecondition) {
       return invalidSessionRequest(invalidPrecondition);

@@ -31,15 +31,20 @@ function sideChatParentKey(entry: SessionEntry): string | undefined {
   return isSideChatEntry(entry) ? entry.parentSessionKey : undefined;
 }
 
+type SideChat = SessionEntrySummary & {
+  store: SessionStoreTarget;
+  target: { key: string; agentId: string; expectedSessionId: string };
+};
+
 export async function listSideChats(
   cfg: OpenClawConfig,
   mainChat: SessionStoreTarget & { sessionKey: string },
-): Promise<Array<SessionEntrySummary & { store: SessionStoreTarget }>> {
+): Promise<SideChat[]> {
   const { sessionKey, ...ownStore } = mainChat;
   const stores = parseAgentSessionKey(sessionKey)
     ? [ownStore, ...(await resolveAllAgentSessionStoreTargetsAsync(cfg))]
     : [ownStore];
-  const found = new Map<string, SessionEntrySummary & { store: SessionStoreTarget }>();
+  const found = new Map<string, SideChat>();
   for (const store of stores) {
     const children = await listSessionChildEntriesReadOnly({
       ...store,
@@ -49,7 +54,11 @@ export async function listSideChats(
     for (const child of children) {
       if (sideChatParentKey(child.entry) === sessionKey && !found.has(child.sessionKey)) {
         const agentId = parseAgentSessionKey(child.sessionKey)?.agentId ?? store.agentId;
-        found.set(child.sessionKey, { ...child, store: { ...store, agentId } });
+        found.set(child.sessionKey, {
+          ...child,
+          store: { ...store, agentId },
+          target: { key: child.sessionKey, agentId, expectedSessionId: child.entry.sessionId },
+        });
       }
     }
   }

@@ -46,11 +46,7 @@ export function archiveSideChats(context: GatewayRequestContext, mainChat: MainC
       client: null,
       context,
       patch: { archived: true },
-      targets: active.map(({ sessionKey, store }) => ({
-        key: sessionKey,
-        agentId: store.agentId,
-        commitGuard: () => undefined,
-      })),
+      targets: active.map(({ target }) => Object.assign({ commitGuard: () => undefined }, target)),
     });
     if (!result.ok) {
       return [result.error.message];
@@ -97,14 +93,9 @@ export function deleteSideChats(
     const { deleteGatewaySession } = await import("./sessions-delete.js");
     assertMainChatCurrent();
     const errors: string[] = [];
-    for (const { sessionKey, store } of await listSideChats(context.getRuntimeConfig(), mainChat)) {
+    for (const { target } of await listSideChats(context.getRuntimeConfig(), mainChat)) {
       const result = await deleteGatewaySession({
-        params: {
-          key: sessionKey,
-          agentId: store.agentId,
-          ...history,
-        },
-        withMainChat: true,
+        params: { ...target, ...history },
         client: null,
         context,
         assertCurrent: assertMainChatCurrent,
