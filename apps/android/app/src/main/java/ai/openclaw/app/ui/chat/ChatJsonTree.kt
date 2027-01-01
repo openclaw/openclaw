@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +41,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 private const val MAX_JSON_DEPTH = 64
+private val jsonWords = setOf("true", "false", "null")
+private val jsonNumber = Regex("""-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?""")
 private val levelIndent = 26.dp
 
 /** Null when the text is not a whole object or list, or nests too deeply to browse. */
@@ -72,8 +75,16 @@ internal fun parseChatJson(source: String): JsonElement? {
       }
     }
   }
-  return runCatching { Json.parseToJsonElement(source) }.getOrNull()?.takeIf { it !is JsonPrimitive }
+  return runCatching { Json.parseToJsonElement(source) }.getOrNull()?.takeIf { it !is JsonPrimitive && it.hasOnlyJsonValues() }
 }
+
+/** The parser also takes words without quotes, which JSON does not have. */
+private fun JsonElement.hasOnlyJsonValues(): Boolean =
+  when (this) {
+    is JsonObject -> values.all { it.hasOnlyJsonValues() }
+    is JsonArray -> all { it.hasOnlyJsonValues() }
+    is JsonPrimitive -> isString || content in jsonWords || jsonNumber.matches(content)
+  }
 
 private class JsonRow(
   val path: String,
@@ -106,7 +117,7 @@ internal fun ChatJsonTree(
   json: JsonElement,
   modifier: Modifier = Modifier,
 ) {
-  var open by remember(json) {
+  var open by rememberSaveable(json) {
     val first = json.children().indexOfFirst { it.second !is JsonPrimitive }
     mutableStateOf(if (first < 0) emptySet() else setOf("/$first"))
   }

@@ -117,9 +117,7 @@ internal fun ChatReactionPicker(
   val react = reactions.onReact
   if (react != null) {
     val select = { emoji: String ->
-      // The new one is saved first: losing the connection in between never leaves the person without a reaction.
-      if (emoji !in own) react(emoji, false)
-      own.forEach { react(it, true) }
+      if (emoji in own) own.forEach { react(it, true) } else react(emoji, false)
       onDone()
     }
     FlowRow(

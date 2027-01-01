@@ -8,9 +8,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
-import androidx.compose.material3.Text
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 
 internal fun chatMessagePlainText(content: List<ChatMessageContent>): String =
   content
