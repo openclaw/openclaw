@@ -174,7 +174,7 @@ describe("terminal completion scenario parent acknowledgment", () => {
 async function replayPrivateKickoff(text: string, fault?: string) {
   const start = actions.findIndex((action) => isRecord(action) && action.set === "privateOutbound");
   const end = actions.findIndex(
-    (action) => isRecord(action) && action.set === "appendPrivateVerdict",
+    (action, index) => index > start && isRecord(action) && action.set === "activePhase",
   );
   if (start < 0 || end < 0) {
     throw new Error("missing private outbound assertions");
