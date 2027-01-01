@@ -799,6 +799,27 @@ describe("sessions.changed settlement notices", () => {
     ).not.toContain("agent.input.settled");
   });
 
+  it("drops a kept settlement when a reset commits while its row is prepared", async () => {
+    const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
+    const held = createDeferred();
+    holdExactPreparation(getSessionRowProjection(context)!, Promise.resolve(), held.promise);
+    const target = { sessionKey, agentId: "main" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    mocks.rowLabel = "patched";
+    emitSessionsChanged(context, { ...target, reason: "patch" });
+    await vi.advanceTimersByTimeAsync(100);
+    emitSessionsChanged(context, { ...target, reason: "reset" });
+    held.resolve();
+    await flushPendingSessionsChangedEvents(context);
+
+    const reasons = broadcasts(context)
+      .filter(([event]) => event === "sessions.changed")
+      .map(([, payload]) => (payload as { reason?: string }).reason);
+    expect(reasons).not.toContain("agent.input.settled");
+    expect(reasons).toContain("reset");
+  });
+
   it("lets a newer row update replace a waiting row update as before", async () => {
     const published = await publish(createContext(), "create", "patch", "patch");
 

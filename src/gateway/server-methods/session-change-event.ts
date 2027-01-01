@@ -59,6 +59,7 @@ type SessionChange = {
   payload: SessionChangedPayload;
   scope: SessionEventAgentScope | null;
   incognito: IncognitoEventOwner;
+  superseded?: () => boolean;
 };
 
 type SessionChangeOwner = {
@@ -73,6 +74,7 @@ type PendingSessionChange = {
   key: string;
   latest?: SessionChange;
   settlement?: SessionChange;
+  lifecycleRevision: number;
   catalogChanged: boolean;
   due: boolean;
   firstDeferredAt?: number;
@@ -357,6 +359,9 @@ async function publishSessionChange(context: SessionChangeContext, change: Sessi
   let publicationStarted = false;
   const broadcast = (read?: SessionRowReadView) => {
     publicationStarted = true;
+    if (change.superseded?.()) {
+      return;
+    }
     if (incognito && !isCurrentIncognitoEvent(incognito, getSessionRowProjection(context), read)) {
       invalidate();
       return;
@@ -376,6 +381,9 @@ async function publishSessionChange(context: SessionChangeContext, change: Sessi
   } catch (error) {
     if (publicationStarted) {
       throw error;
+    }
+    if (change.superseded?.()) {
+      return;
     }
     log.warn("Session change preparation failed", { error: formatErrorMessageWithCode(error) });
     // A live plugin still needs the keyed notice. Subscribers only get a refresh.
@@ -401,7 +409,8 @@ function takePendingSessionChange(pending: PendingSessionChange): SessionChange 
   const { settlement, latest } = pending;
   pending.settlement = undefined;
   if (settlement && latest && !SESSION_TRANSCRIPT_CHANGE_REASONS.has(latest.payload.reason)) {
-    return settlement;
+    const revision = pending.lifecycleRevision;
+    return { ...settlement, superseded: () => pending.lifecycleRevision !== revision };
   }
   pending.latest = undefined;
   return latest;
@@ -539,6 +548,7 @@ export function emitSessionsChanged(
     };
     if (SESSION_LIFECYCLE_REASONS.has(payload.reason)) {
       pending.settlement = undefined;
+      pending.lifecycleRevision += 1;
     } else if (pending.latest?.payload.reason === "agent.input.settled") {
       pending.settlement = pending.latest;
     }
@@ -568,6 +578,7 @@ export function emitSessionsChanged(
     context,
     owner,
     key: publicationKey,
+    lifecycleRevision: 0,
     catalogChanged: payload.catalogChanged === true,
     due: false,
     timer: null,
