@@ -345,11 +345,16 @@ function firstDifferenceIndex(left: string, right: string): number {
   return left.length === right.length ? -1 : sharedLength;
 }
 
-function describeCandidateDifference(expected: string, found: string): string {
-  const expectedIndentation = expected.match(/^[ \t]*/)?.[0] ?? "";
-  const foundIndentation = found.match(/^[ \t]*/)?.[0] ?? "";
-  if (expectedIndentation !== foundIndentation) {
+function describeIndentationDifference(expected: string, found: string): string | undefined {
+  if (expected.match(/^[ \t]*/)?.[0] !== found.match(/^[ \t]*/)?.[0]) {
     return `indentation differs (expected ${describeIndentation(expected)}, found ${describeIndentation(found)})`;
+  }
+}
+
+function describeCandidateDifference(expected: string, found: string): string {
+  const indentation = describeIndentationDifference(expected, found);
+  if (indentation) {
+    return indentation;
   }
 
   const expectedBackslashes = expected.match(/\\/g)?.length ?? 0;
@@ -401,10 +406,11 @@ export function getCandidateHint(content: string, oldText: string, firstLineNumb
     candidates
       .map((candidate) => {
         if (candidate.score === 1 && (expectedTruncated || candidate.truncated)) {
+          const indentation = describeIndentationDifference(expected, candidate.line);
           const comparison =
             expected === candidate.line
               ? "matching prefix only"
-              : `matching prefix only after trimming; ${describeCandidateDifference(expected, candidate.line)}`;
+              : `matching prefix only after trimming${indentation ? `; ${indentation}` : ""}`;
           return `  near line ${candidate.lineNumber}: ${comparison}. Use read with offset=${candidate.lineNumber} and limit=1 to check the full line.`;
         }
         const foundDisplay = JSON.stringify(candidate.line);

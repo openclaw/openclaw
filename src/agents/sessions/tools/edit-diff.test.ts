@@ -128,6 +128,12 @@ describe("applyEditsToNormalizedContent", () => {
     );
   });
 
+  it("does not infer a difference beyond the scan boundary", () => {
+    const message = getMismatchMessage(`${"a".repeat(131068)}\nfoo bar\n`, "foo \nx");
+
+    expectText(message, ["matching prefix", "offset=2"], ["first difference", "100% match"]);
+  });
+
   it("includes candidate hints for multi-edit failures", () => {
     const message = getMismatchMessage("alpha\nbeta\ngamma\n", [
       { oldText: "alpha", newText: "A" },
