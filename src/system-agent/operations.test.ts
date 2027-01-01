@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createAgent } from "../agents/agent-create.js";
 import { runConfigSet } from "../cli/config-cli.js";
+import { runDaemonStart } from "../cli/daemon-cli/lifecycle.js";
 import { runPluginUninstallCommand } from "../cli/plugins-uninstall-command.js";
 import { createSnapshot } from "../config/mutate.test-support.js";
 import {
@@ -213,6 +214,7 @@ describe("system agent operations", () => {
   beforeEach(() => {
     ({ runtime, lines } = createSystemAgentTestRuntime());
     mockConfig.reset();
+    vi.mocked(runDaemonStart).mockReset();
     mockDaemonRestart.mockClear();
     vi.mocked(createAgent).mockReset();
     vi.mocked(runConfigSet).mockReset().mockResolvedValue(undefined);
@@ -655,6 +657,26 @@ describe("system agent operations", () => {
       workspace: "/tmp/main",
       provenance: { createdVia: "agent", creatorAgentId: "openclaw" },
     });
+  });
+
+  it("records an approved standalone start truthfully", async () => {
+    const result = await run({ kind: "gateway-start" }, { approved: true });
+
+    expect(result.applied).toBe(true);
+    expect(runDaemonStart).toHaveBeenCalledExactlyOnceWith();
+    expectAudit("gateway.start", "Started Gateway");
+  });
+
+  it("does not report or audit a gateway start that returned false", async () => {
+    vi.mocked(runDaemonStart).mockResolvedValueOnce(false);
+
+    await expect(run({ kind: "gateway-start" }, { approved: true })).rejects.toThrow(
+      "Gateway start did not complete",
+    );
+
+    expect(loggedOutput()).toContain("[openclaw] running: gateway.start");
+    expect(loggedOutput()).not.toContain("[openclaw] done: gateway.start");
+    expect(readLastAuditEntry()).toBeUndefined();
   });
 
   it("records an approved standalone restart truthfully", async () => {

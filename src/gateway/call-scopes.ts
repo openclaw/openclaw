@@ -91,11 +91,11 @@ export async function fitScopesToStoredDeviceGrant(params: {
   return grantedScopes?.length ? await fitScopesToGrant(opts, scopes, grantedScopes) : scopes;
 }
 
-export async function resolveCliScopeRetry(params: {
-  opts: CallGatewayBaseOptions;
+export async function resolveCliScopeRetry<T extends CallGatewayBaseOptions>(params: {
+  opts: T;
   scopes: OperatorScope[];
   error: unknown;
-}): Promise<{ opts: CallGatewayBaseOptions; scopes: OperatorScope[] } | undefined> {
+}): Promise<{ opts: T; scopes: OperatorScope[] } | undefined> {
   const { opts } = params;
   if (shouldRetryWithAdminScope(params)) {
     return { opts, scopes: [ADMIN_SCOPE] };

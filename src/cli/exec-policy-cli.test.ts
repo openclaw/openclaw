@@ -433,6 +433,41 @@ describe("exec-policy CLI", () => {
     expect(mocks.callGateway).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["客服", []],
+    ["---", []],
+    ["work 中文", []],
+    ["客服", ["--session", "agent:main:main"]],
+  ])("rejects invalid --agent %j with %j", async (agent, args) => {
+    mocks.state.config = {
+      agents: {
+        ownership: "explicit",
+        entries: {
+          main: { tools: { profile: "messaging" } },
+          work: { tools: { profile: "full" } },
+        },
+      },
+    };
+
+    await expect(runExecPolicyCommand(["show", "--agent", agent, ...args])).rejects.toThrow(
+      "__exit__:1",
+    );
+
+    expect(mocks.runtimeErrors).toEqual([
+      "Invalid --agent id. Run openclaw agents list to see configured agents.",
+    ]);
+    expect(mocks.defaultRuntime.log).not.toHaveBeenCalled();
+    expect(mocks.callGateway).not.toHaveBeenCalled();
+  });
+
+  it("matches --agent without regard to case or surrounding spaces", async () => {
+    mocks.state.config = { agents: { ownership: "explicit", entries: { main: {}, work: {} } } };
+
+    await runExecPolicyCommand(["show", "--agent", " WORK "]);
+
+    expectOutput("TERMINAL ACCESS · work");
+  });
+
   it("renders an unstored fresh-install policy as defaults instead of missing", async () => {
     mocks.readExecApprovalsSnapshot.mockReturnValueOnce(
       approvalsSnapshot({
@@ -521,6 +556,10 @@ describe("exec-policy CLI", () => {
 
   it.each<[string[], string]>([
     [["show", "--agent", ""], "--agent must not be blank."],
+    [
+      ["show", "--agent", "客服"],
+      "Invalid --agent id. Run openclaw agents list to see configured agents.",
+    ],
     [["preset", "bogus\u001B[2J\nforged\u0007"], "Unknown exec-policy preset: bogus\\nforged"],
     [["set"], "Provide at least one of --host, --security, --ask, or --ask-fallback."],
   ])("delegates JSON failure for %j to the root handler", async (args, message) => {
@@ -639,4 +678,37 @@ describe("exec-policy CLI", () => {
       ]);
     },
   );
+});
+
+it.each(["", "help"])("prints help for exec-policy %s", async (subcommand) => {
+  mocks.callGateway.mockClear();
+  const previousExitCode = process.exitCode;
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const program = new Command()
+    .name("openclaw")
+    .exitOverride()
+    .configureOutput({
+      writeOut: (text) => stdout.push(text),
+      writeErr: (text) => stderr.push(text),
+    });
+  registerExecPolicyCli(program);
+  try {
+    process.exitCode = subcommand ? undefined : 1;
+    const parsed = program.parseAsync(subcommand ? ["exec-policy", subcommand] : ["exec-policy"], {
+      from: "user",
+    });
+    if (subcommand) {
+      await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+    } else {
+      await parsed;
+      expect(process.exitCode).toBe(0);
+    }
+    expect(stdout.join("")).toContain("Usage: openclaw exec-policy [options] [command]");
+    expect(stdout.join("")).toContain("  help [command]");
+    expect(stderr).toEqual([]);
+    expect(mocks.callGateway).not.toHaveBeenCalled();
+  } finally {
+    process.exitCode = previousExitCode;
+  }
 });

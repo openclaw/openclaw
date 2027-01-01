@@ -28,13 +28,17 @@ export function isCronModelManagementAllowed(
   return config?.tools?.gatewayPolicy?.automations?.scope !== "caller";
 }
 
-export const CRON_MANAGEMENT_METHODS = [
+export const CRON_MANAGEMENT_ONLY_METHODS = [
   "cron.list",
   "cron.get",
   "cron.update",
   "cron.run",
   "cron.remove",
   "cron.bind",
+] as const;
+export const CRON_MANAGEMENT_GRANT_METHODS = [
+  ...CRON_MANAGEMENT_ONLY_METHODS,
+  "cron.runs",
 ] as const;
 type CronManagementBinding = { method: string; authority: AgentRunDelegatedAuthority };
 type CronManagementCaller = {
@@ -95,7 +99,10 @@ export function createCronCreatorAuthorityRunScope(
   isCurrent?: () => boolean,
   channelRequester?: CronAuthenticatedChannelRequester,
   callerScopedCreation?: true,
-  personal?: Pick<CronCreatorAuthorityRunScope, "personalProfileId" | "personalEditsOnly">,
+  personal?: Pick<
+    CronCreatorAuthorityRunScope,
+    "personalProfileId" | "personalScopes" | "personalEditsOnly"
+  >,
 ): CronCreatorAuthorityRunScope {
   const abortController = new AbortController();
   const requester = normalizeCronAuthenticatedChannelRequester(channelRequester);
@@ -108,6 +115,7 @@ export function createCronCreatorAuthorityRunScope(
     ...(managementEntitlement ? { managementEntitlement } : {}),
     ...(callerScopedCreation ? { callerScopedCreation } : {}),
     ...(personal?.personalProfileId ? { personalProfileId: personal.personalProfileId } : {}),
+    ...(personal?.personalScopes ? { personalScopes: personal.personalScopes } : {}),
     ...(personal?.personalEditsOnly ? { personalEditsOnly: true } : {}),
     ...(isCurrent ? { isCurrent } : {}),
     active: true,
@@ -178,7 +186,7 @@ export function mintCronCreatorAuthorityGrant(
   if (
     management &&
     (!scope.managementEntitlement ||
-      !CRON_MANAGEMENT_METHODS.some((method) => method === management.method) ||
+      !CRON_MANAGEMENT_GRANT_METHODS.some((method) => method === management.method) ||
       management.authority.operationalRunInstance.runId !== scope.runId ||
       !validateAgentRunDelegatedAuthority(management.authority))
   ) {
@@ -219,6 +227,7 @@ export function resolveCronCreatorAuthorityGrantProvenance(
       capturesRuntimeAuthority: boolean;
       callerScopedCreation?: true;
       personalProfileId?: string;
+      personalScopes?: readonly string[];
       personalEditsOnly?: true;
       creatorProfileId?: string;
       callerOrigin?: CronScheduledToolCallerOrigin;
@@ -246,6 +255,7 @@ export function resolveCronCreatorAuthorityGrantProvenance(
     capturesRuntimeAuthority: entry.capturesRuntimeAuthority,
     ...(scope.callerScopedCreation ? { callerScopedCreation: true as const } : {}),
     ...(scope.personalProfileId ? { personalProfileId: scope.personalProfileId } : {}),
+    ...(scope.personalScopes ? { personalScopes: scope.personalScopes } : {}),
     ...(scope.personalEditsOnly ? { personalEditsOnly: true as const } : {}),
     ...(entry.creatorProfileId ? { creatorProfileId: entry.creatorProfileId } : {}),
     ...(dashboardReadCreators.has(scope) ||

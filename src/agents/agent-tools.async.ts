@@ -1,5 +1,6 @@
 import type { SkillReadResources } from "../skills/runtime/skill-read-index.js";
 import { assembleOpenClawCodingTools } from "./agent-tools.assembly.js";
+import { type HarnessComputerInventory, prepareHarnessComputer } from "./agent-tools.computer.js";
 import { captureLocalBrowserLoopbackConfig } from "./agent-tools.execution-policy.js";
 import type {
   InternalCodingToolsOptions,
@@ -21,18 +22,18 @@ export async function createOpenClawCodingToolsInternalAsync(
   skillReadResources?: SkillReadResources,
   onPolicyFilter?: (event: ToolPolicyFilterEvent) => void,
   preparedSurface?: { tools: AnyAgentTool[]; policy: ReturnType<typeof prepareCoreToolPolicy> },
-  preparation: ToolConstructionPreparationOptions = {},
+  preparation: ToolConstructionPreparationOptions & {
+    computerInventory?: HarnessComputerInventory;
+  } = {},
 ): Promise<AnyAgentTool[]> {
   const assertLoopbackConfigCurrent = captureLocalBrowserLoopbackConfig(options?.config);
+  const signal =
+    options?.abortSignal && preparation.signal
+      ? AbortSignal.any([options.abortSignal, preparation.signal])
+      : (options?.abortSignal ?? preparation.signal);
   return withPreparedToolConstruction(
     options?.config,
-    {
-      ...preparation,
-      signal:
-        options?.abortSignal && preparation.signal
-          ? AbortSignal.any([options.abortSignal, preparation.signal])
-          : (options?.abortSignal ?? preparation.signal),
-    },
+    { ...preparation, signal },
     async (shared) => {
       const conversationCapabilityProfile =
         options?.conversationCapabilityProfile ??
@@ -48,12 +49,26 @@ export async function createOpenClawCodingToolsInternalAsync(
         config: shared.config,
       });
       const assembly = assembleOpenClawCodingTools(
-        { ...options, config: shared.config, conversationCapabilityProfile, listingClientCaps },
+        {
+          ...options,
+          config: shared.config,
+          conversationCapabilityProfile,
+          listingClientCaps,
+          ...(options && preparation.computerInventory
+            ? await prepareHarnessComputer(
+                preparation.computerInventory,
+                options,
+                conversationCapabilityProfile,
+                signal,
+              )
+            : undefined),
+        },
         skillReadResources,
         onPolicyFilter,
         preparedSurface,
         assertLoopbackConfigCurrent,
       );
+      shared.assertCurrent();
       return prepareCodingToolAssemblyAsync(assembly, shared);
     },
   );

@@ -49,6 +49,7 @@ import {
   resolveLocalPathToCwd,
   resolveToCwd,
 } from "./path-utils.js";
+import { savedOutputExpiredMessage } from "./private-temp-file.js";
 import { classifyReadAttachment, hasAudioSamples } from "./read-audio.js";
 import { captureLocalReadFile, readLocalFile } from "./read-file.js";
 import { createBoundedReadTextPage } from "./read-page.js";
@@ -355,13 +356,12 @@ async function resolveReadToolPathFromAbsolute(
       note: `[Resolved filename: ${basename(absolutePath)} -> ${basename(selected.absolutePath)}.]`,
     };
   }
-  const suggestion = suggestPaths ? await suggestLocalReadPaths(absolutePath) : "";
-  throw Object.assign(
-    new Error(`File not found: ${absolutePath}.${suggestion}`, { cause: selected.error }),
-    {
-      code: "ENOENT",
-    },
-  );
+  const message =
+    (ops === defaultReadOperations ? savedOutputExpiredMessage(absolutePath) : undefined) ??
+    `File not found: ${absolutePath}.${suggestPaths ? await suggestLocalReadPaths(absolutePath) : ""}`;
+  throw Object.assign(new Error(message, { cause: selected.error }), {
+    code: "ENOENT",
+  });
 }
 
 function formatCompactReadCall(
@@ -656,6 +656,20 @@ function createReadToolDefinitionInternal(
                 {
                   type: "text",
                   text: `Read did not return file contents because it detected a binary document [${attachment.mime ?? "unknown"}]. Use an available document parser or converter, or convert the file to text, Markdown, or CSV, then read the converted file.`,
+                },
+              ];
+            } else if (attachment?.class === "archive") {
+              content = [
+                {
+                  type: "text",
+                  text: `Skipped binary archive${attachment.mime ? ` [${attachment.mime}]` : ""}. List or extract its files with an archive tool.`,
+                },
+              ];
+            } else if (attachment?.mime === "video/webm") {
+              content = [
+                {
+                  type: "text",
+                  text: `Read cannot open this media container as text [${attachment.mime}]. For a voice recording, convert it to WAV or MP3 and attach the converted audio for transcription.`,
                 },
               ];
             } else if (mimeType) {

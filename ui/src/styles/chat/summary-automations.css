@@ -175,8 +175,7 @@ openclaw-chat-summary-automations {
 
 .chat-summary__automation-state .session-run-spinner {
   flex: 0 0 12px;
-  width: 12px;
-  height: 12px;
+  animation-duration: 1.5s;
 }
 
 .chat-summary__automation-error {

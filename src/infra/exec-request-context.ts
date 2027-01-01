@@ -1,6 +1,7 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import {
   isAgentRunDirectAbortReason,
+  isAgentRunResetAbortReason,
   isAgentRunRestartAbortReason,
 } from "../agents/run-termination.js";
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
@@ -59,6 +60,7 @@ export type ExecRequestOwner = {
   readonly controller: AbortController;
   readonly signal: AbortSignal;
   readonly pendingProcesses: Map<Promise<void>, Promise<void>>;
+  restartResults?: Set<WaitingResult>;
   cleanupUncertain: boolean;
   unansweredUserReply: boolean;
 };
@@ -259,10 +261,19 @@ export function captureExecRequestCustodySelection(
 export function holdExecRequestOwners(
   owners: readonly ExecRequestOwner[],
   withhold: () => Promise<void>,
+  restart?: AbortSignal,
 ): () => void {
   const result = { owners, withhold };
   state.waitingResults.add(result);
-  return () => state.waitingResults.delete(result);
+  return () => {
+    state.waitingResults.delete(result);
+    if (restart?.aborted) {
+      for (const owner of owners) {
+        owner.restartResults ??= new Set();
+        owner.restartResults.add(result);
+      }
+    }
+  };
 }
 
 export function waitingExecRequestOwners(): ExecRequestOwner[] {
@@ -271,7 +282,13 @@ export function waitingExecRequestOwners(): ExecRequestOwner[] {
 
 /** Saves the Stop on each waiting result, so that a restart cannot bring it back. */
 export function withholdWaitingResults(stopped: ReadonlySet<ExecRequestOwner>): Promise<void>[] {
-  return [...state.waitingResults]
+  const results = new Set(state.waitingResults);
+  for (const owner of stopped) {
+    for (const result of owner.restartResults ?? []) {
+      results.add(result);
+    }
+  }
+  return [...results]
     .filter(({ owners }) => owners.some((owner) => stopped.has(owner)))
     .map(({ withhold }) => withhold());
 }
@@ -407,6 +424,9 @@ export async function withExecRequestTurn<T>(
   };
   const stop = () => {
     const reason: unknown = params.abortSignal?.reason;
+    if (isAgentRunResetAbortReason(reason)) {
+      return;
+    }
     if (isAgentRunRestartAbortReason(reason)) {
       cancelExecRequestOwners(owners, reason);
     } else if (isAgentRunDirectAbortReason(reason)) {

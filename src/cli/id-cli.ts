@@ -12,6 +12,7 @@ import {
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { RebindCommitResult } from "../gateway/openclaw-id/service-rebind.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { formatRecoveryCommand } from "./command-format.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { callGatewayFromCli, type GatewayRpcOpts } from "./gateway-rpc.js";
 import { describeRebind, displayKey } from "./id-cli-rebind.js";
@@ -309,6 +310,11 @@ async function runRebind(opts: RebindOpts) {
     );
   }
   const bindingSeq = parseBindingSeq(opts.bindingSeq);
+  if (opts.kitStdin !== true && !process.stdin.isTTY) {
+    throwExpectedCliError(
+      `id rebind reads the recovery kit from a terminal prompt. To feed the kit from a file and skip the confirmation, run \`${formatRecoveryCommand("openclaw id rebind --code <link-code> --kit-stdin --yes < kit.txt")}\``,
+    );
+  }
   const code = await readLinkCode(opts);
   // SAFETY: rebind_prepare answers with the preparation shape (id-cli-rebind.ts).
   const prep = (await authority(opts, { action: "rebind_prepare", code })) as RebindPreparation;

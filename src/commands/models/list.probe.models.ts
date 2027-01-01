@@ -1,11 +1,20 @@
+import { resolveNativeModelPrimary } from "../../agents/agent-scope-config.js";
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
 import { resolveProviderModelAuthPolicy } from "../../agents/model-auth-policy.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
+import { modelKey } from "../../agents/model-ref-shared.js";
+import {
+  buildModelAliasIndex,
+  resolveConfiguredModelFallbacks,
+  resolveConfiguredModelRef,
+  resolveModelRefFromString,
+} from "../../agents/model-selection-resolve.js";
 import { normalizeProviderId, parseModelRef } from "../../agents/model-selection.js";
 import {
   type LoadPreparedModelCatalogParams,
   readPreparedModelCatalog,
 } from "../../agents/prepared-model-catalog.js";
+import { readUtilityModelSetting } from "../../agents/utility-model-setting.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createProviderModelRoutesResolver } from "../../plugins/provider-model-routes.js";
 import { DEFAULT_PROVIDER } from "./shared.js";
@@ -105,4 +114,27 @@ export function selectProbeModel(params: {
     })
     .toSorted((a, b) => probePriority(provider, a.id) - probePriority(provider, b.id))[0];
   return fromCatalog ? { provider, model: fromCatalog.id } : null;
+}
+
+export function resolveChatModelRefs(cfg: OpenClawConfig, agentId: string): string[] {
+  const selection = {
+    cfg,
+    agentId,
+    defaultProvider: DEFAULT_PROVIDER,
+    allowPluginNormalization: false,
+  };
+  const aliasIndex = buildModelAliasIndex(selection);
+  const primary = resolveNativeModelPrimary(cfg, agentId)
+    ? resolveConfiguredModelRef(selection)
+    : undefined;
+  const utility = readUtilityModelSetting(cfg, agentId);
+  const candidates = [
+    ...resolveConfiguredModelFallbacks(selection),
+    ...(utility.kind === "explicit" ? [utility.modelRef] : []),
+    ...(utility.kind !== "disabled" ? utility.fallbacks : []),
+  ].flatMap((raw) => {
+    const resolved = resolveModelRefFromString({ ...selection, raw, aliasIndex });
+    return resolved ? [modelKey(resolved.ref.provider, resolved.ref.model)] : [];
+  });
+  return primary ? [modelKey(primary.provider, primary.model), ...candidates] : candidates;
 }

@@ -738,6 +738,31 @@ describe("subagent registry steer restarts", () => {
       }
     });
 
+    it.each(["run", "session incarnation"] as const)(
+      "keeps a row with its own run when another %s resumes",
+      async (difference) => {
+        await keepForRestartResume();
+        await expect(
+          mod.adoptRestartRetainedSubagentRun({
+            childSessionKey,
+            runId: "run-resumed",
+            ...(difference === "run"
+              ? { interruptedRunId: "newer-run" }
+              : {
+                  interruptedRunId: "run-interrupted",
+                  sessionEntry: { sessionId: "replacement-session" },
+                }),
+          }),
+        ).resolves.toBe(false);
+        expect(listMainRuns()).toMatchObject([
+          { runId: "run-interrupted", execution: { status: "running" } },
+        ]);
+        emitLifecycleEnd("run-resumed");
+        await settleSubagentRegistryPersistenceWork();
+        expect(announceSpy).not.toHaveBeenCalled();
+      },
+    );
+
     it("resumes every helper of one paused parent when their resumes overlap", async () => {
       const settleRootWork = observeRootWork();
       const batchRunIds = ["helper-1", "helper-2", "helper-3"];

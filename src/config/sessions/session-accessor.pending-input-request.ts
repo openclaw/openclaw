@@ -11,7 +11,7 @@ import {
 import type { OpenClawConfig } from "../types.openclaw.js";
 import type { SessionPendingInputRow } from "./session-accessor.sqlite-pending-inputs.js";
 import { sanitizeTranscriptMessageForStorage } from "./session-accessor.sqlite-transcript-store.js";
-import { readOwedKind, withPendingInputContextExclusion } from "./session-pending-input-value.js";
+import { readOwedKind, pendingInputWithStoredProjection } from "./session-pending-input-value.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 
 function resolvePendingInputRequestHash(
@@ -69,7 +69,8 @@ export function matchRedeliveredVoiceTranscript(
     fact?.kind !== "audio" ||
     fact.transcribed !== true ||
     fact.audioCaption ||
-    message.content !== formatAudioTranscriptForDisplay({ transcript }) ||
+    (message.content !== accepted &&
+      message.content !== formatAudioTranscriptForDisplay({ transcript })) ||
     typeof accepted !== "string"
   ) {
     return undefined;
@@ -241,7 +242,7 @@ export function resolveCommittedPendingInputRequestHash(
   if (!prepared) {
     return undefined;
   }
-  const storedPrepared = withPendingInputContextExclusion(
+  const storedPrepared = pendingInputWithStoredProjection(
     sanitizeTranscriptMessageForStorage(prepared),
     committedMessage,
   );

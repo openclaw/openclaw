@@ -18,6 +18,7 @@ import { throwExpectedCliError } from "../expected-cli-error.js";
 import { shouldPreserveGatewayProcessArgv } from "../gateway-run-argv.js";
 import { applyResolvedCommandOutputMode } from "../json-output-mode.js";
 import { isModelsPlainMachineOutput } from "../models-output-mode.js";
+import { getCommandHierarchy } from "./command-tree.js";
 import { getCommanderCommandPath, hasCommanderOptionToken } from "./commander-parse-facts.js";
 import { isCommandJsonOutputMode } from "./json-mode.js";
 import { isParentDefaultHelpAction } from "./parent-default-help.js";
@@ -28,12 +29,15 @@ function isBareParentDefaultHelpInvocation(actionCommand: Command, argv: string[
   if (!isParentDefaultHelpAction(actionCommand)) {
     return false;
   }
+  const hierarchy = getCommandHierarchy(actionCommand).slice(1);
   const { commandPath } = resolveCliArgvInvocation(argv);
-  const [primary, extra] = commandPath;
-  if (extra !== undefined || !primary) {
+  if (hierarchy.length === 0 || commandPath.length !== hierarchy.length) {
     return false;
   }
-  return primary === actionCommand.name() || actionCommand.aliases().includes(primary);
+  return hierarchy.every((command, index) => {
+    const token = commandPath[index];
+    return token === command.name() || command.aliases().includes(token ?? "");
+  });
 }
 
 async function runStateStoreGuard(commandPath: string[]): Promise<void> {

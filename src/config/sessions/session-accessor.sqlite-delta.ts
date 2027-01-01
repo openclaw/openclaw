@@ -1,5 +1,8 @@
-import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
-import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly-open.js";
+import { runOwnedReadSnapshotSync } from "../../infra/database-engine/owned-read-snapshot.js";
+import {
+  readOpenClawAgentDatabase,
+  type OpenClawAgentReadOnlyDatabase,
+} from "../../state/openclaw-agent-db-readonly-open.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type {
   SessionTranscriptRawDeltaLimits,
@@ -21,14 +24,31 @@ export function readTranscriptRawDelta(
   limits: SessionTranscriptRawDeltaLimits = {},
 ): SessionTranscriptRawDeltaResult {
   const resolved = resolveSqliteTranscriptReadScope(scope);
-  return readTranscriptRawDeltaInDatabase(
-    openOpenClawAgentDatabase(toDatabaseOptions(resolved)),
-    resolved,
-    limits,
+  return readRawDelta(openOpenClawAgentDatabase(toDatabaseOptions(resolved)), resolved, limits);
+}
+
+function acceptsRawDelta(result: SessionTranscriptRawDeltaResult): boolean {
+  return result.kind !== "reset";
+}
+
+export function readWorkerTranscriptRawDelta(
+  database: OpenClawAgentReadOnlyDatabase,
+  resolved: ResolvedTranscriptReadScope,
+  limits: SessionTranscriptRawDeltaLimits,
+): SessionTranscriptRawDeltaResult {
+  return runOwnedReadSnapshotSync<SessionTranscriptRawDeltaResult>(
+    database.db,
+    () => {
+      const result = readOpenClawAgentDatabase(database, () =>
+        readRawDelta(database, resolved, limits),
+      );
+      return result.found ? result.value : { kind: "missing" };
+    },
+    { shouldCommit: acceptsRawDelta },
   );
 }
 
-export function readTranscriptRawDeltaInDatabase(
+function readRawDelta(
   database: OpenClawAgentReadOnlyDatabase,
   resolved: ResolvedTranscriptReadScope,
   limits: SessionTranscriptRawDeltaLimits,
@@ -54,8 +74,9 @@ export function readTranscriptRawDeltaInDatabase(
   };
   return database.db.isTransaction
     ? readSnapshot()
-    : runSqliteReadSnapshotSync(database.db, readSnapshot, {
+    : runOwnedReadSnapshotSync(database.db, readSnapshot, {
         databaseLabel: database.path,
         operationLabel: "session transcript raw delta",
+        shouldCommit: acceptsRawDelta,
       });
 }

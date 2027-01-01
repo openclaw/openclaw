@@ -38,13 +38,14 @@ export async function openCloudDraft(
 
 export async function disableComposerStorage(page: Page) {
   await page.evaluate(() => {
-    const originalSetItem = sessionStorage.setItem.bind(sessionStorage);
+    const originalSetItem = Object.getOwnPropertyDescriptor(Storage.prototype, "setItem")
+      ?.value as Storage["setItem"];
     Storage.prototype.setItem = function (key: string, value: string) {
       if (
         key.startsWith("openclaw.new-session.session-placement-recovery.v1:") ||
         key.startsWith("openclaw.control-ui-e2e.")
       ) {
-        originalSetItem(key, value);
+        originalSetItem.call(this, key, value);
         return;
       }
       throw new DOMException("composer storage disabled", "SecurityError");

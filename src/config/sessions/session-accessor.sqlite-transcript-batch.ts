@@ -46,7 +46,7 @@ export function createTranscriptAppendBatch(
     identities: new Map(),
     knownEventIds: new Set(),
     keyOwners: new Map(),
-    preparedArray: Array.isArray(events),
+    identitiesComplete: Array.isArray(events),
     bytes: 0,
   };
   if (Array.isArray(events) && events.length > 0) {
@@ -90,7 +90,7 @@ export function createTranscriptAppendBatch(
           batch.events.length = 0;
           batch.identities.clear();
           batch.bytes = 0;
-          if (!batch.preparedArray) {
+          if (!batch.identitiesComplete) {
             batch.knownEventIds.clear();
             batch.keyOwners.clear();
           }
@@ -207,12 +207,9 @@ export function insertTranscriptRowsWithoutProjectionInTransaction(
       const event = withoutSqliteDatabaseWriteScope(database.db, () =>
         canonicalizeTranscriptEventMedia(row.event),
       );
+      const eventJson = withoutSqliteDatabaseWriteScope(database.db, () => JSON.stringify(event));
       if (row.storedEventSeq === undefined) {
-        insertEvent({
-          seq: row.seq,
-          eventJson: withoutSqliteDatabaseWriteScope(database.db, () => JSON.stringify(event)),
-          createdAt: row.createdAt,
-        });
+        insertEvent({ seq: row.seq, eventJson, createdAt: row.createdAt });
       } else {
         copyRetainedTranscriptPayload(database, sessionId, row.storedEventSeq, row.seq);
       }

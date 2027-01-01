@@ -10,6 +10,7 @@ import {
 import {
   getInternalBeforeRequest,
   setInternalBeforeRequest,
+  setInternalBeforeNextModel,
 } from "../../packages/agent-core/src/internal-hooks.js";
 import { isActiveTurnTainted } from "../../packages/agent-core/src/turn-taint.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
@@ -441,7 +442,16 @@ describe("Code Mode agent-loop error recovery", () => {
     expect(await readFile(join(state.workspaceDir, "executions.txt"), "utf8")).toBe("run\n");
   });
 
-  it.for(["exec", "process poll", "queued exec", "queued process poll"])(
+  it.for([
+    "exec",
+    "process poll",
+    "queued exec",
+    "queued long exec",
+    "queued short execs",
+    "queued exec with a longer limit",
+    "queued exec with a shorter limit",
+    "queued process poll",
+  ])(
     "delivers input during %s and keeps the exact result",
     async (waitKind, { onTestFinished }) => {
       const { state, shell, scopeKey } = await nativeExecFixture(
@@ -454,12 +464,33 @@ describe("Code Mode agent-loop error recovery", () => {
       const release = join(state.workspaceDir, "release");
       const command = nodeCommand(`const fs = require("node:fs");
       const release = ${JSON.stringify(release)};
-      fs.watchFile(release, { interval: 20 }, (stat) => {
-        if (stat.isFile()) { fs.unwatchFile(release); clearTimeout(timer); console.log("original result"); }
-      });
-      const timer = setTimeout(() => fs.unwatchFile(release), 10000);
-      fs.appendFileSync(${JSON.stringify(started)}, "started");`);
-      const waitForCommand = waitKind === "queued exec";
+      // Check presence, not changes: directory events can be lost and Bun's first
+      // watchFile sample can already include the release.
+      const deadline = performance.now() + 10000;
+      fs.appendFileSync(${JSON.stringify(started)}, "started");
+      function checkRelease() {
+        if (fs.statSync(release, { throwIfNoEntry: false })?.isFile()) {
+          console.log("original result");
+          return;
+        }
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) throw new Error("Missing release signal");
+        setTimeout(checkRelease, Math.min(20, remaining));
+      }
+      checkRelease();`);
+      const longerLimit = waitKind === "queued exec with a longer limit";
+      const shorterLimit = waitKind === "queued exec with a shorter limit";
+      if (longerLimit || shorterLimit) {
+        vi.stubEnv(
+          "OPENCLAW_TIMEOUTS",
+          JSON.stringify({ "code-mode.steered-command": longerLimit ? 60_000 : 50 }),
+        );
+        onTestFinished(() => {
+          vi.unstubAllEnvs();
+        });
+      }
+      const waitForCommand = waitKind === "queued exec" || longerLimit;
+      let steeredAt = 0;
       const polling = waitKind.endsWith("process poll");
       const correction = "Check this result.";
       let session!: AgentSession;
@@ -469,7 +500,13 @@ describe("Code Mode agent-loop error recovery", () => {
         embeddedSession: true,
         execInput: {
           code: !polling
-            ? `return (await exec({command:${JSON.stringify(command)}})).aggregated;`
+            ? waitKind === "queued short execs"
+              ? `const held = exec({command:${JSON.stringify(command)}});
+                 let done = false;
+                 held.then(() => { done = true; });
+                 while (!done) await exec({command:${JSON.stringify(nodeCommand("setTimeout(() => {}, 400)"))}});
+                 return (await held).aggregated;`
+              : `return (await exec({command:${JSON.stringify(command)}})).aggregated;`
             : `let result = await exec({command:${JSON.stringify(command)}, background:true});
              const sessionId = result.sessionId;
              while (result.status === "running") {
@@ -482,6 +519,9 @@ describe("Code Mode agent-loop error recovery", () => {
           "exec",
           async (context) => {
             observed.push(context);
+            if (shorterLimit) {
+              expect(performance.now() - steeredAt).toBeLessThan(2_500);
+            }
             if (waitForCommand) {
               return undefined;
             }
@@ -508,6 +548,7 @@ describe("Code Mode agent-loop error recovery", () => {
         await vi.waitFor(() => expect(pollCalls).toHaveBeenCalled(), { timeout: 15000 });
       }
       const accepted = createDeferred<boolean>();
+      steeredAt = performance.now();
       const receipt = steerActiveSessionWithOptionalDeliveryWait(session, correction, {
         waitForTranscriptCommit: true,
         ...(waitKind.startsWith("queued")
@@ -516,6 +557,11 @@ describe("Code Mode agent-loop error recovery", () => {
       });
       if (waitForCommand) {
         expect(await accepted.promise).toBe(true);
+        if (longerLimit) {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 3_500);
+          });
+        }
         await writeFile(release, "finish");
       }
       const { agent } = await run;
@@ -709,82 +755,121 @@ describe("Code Mode agent-loop error recovery", () => {
     },
   );
 
-  it("drains the old cell before refreshing its complete catalog in the same session", async () => {
+  it("keeps a settled Code Mode result for the final reply across passive handover", async () => {
     const refresh = createAgentPluginRuntimeRefresh();
-    const started = createDeferred();
-    const release = createDeferred();
-    const effects: string[] = [];
-    let retainedExec!: AnyAgentTool;
     try {
       await refresh.run(async () => {
-        const owner = captureAgentPluginRuntimeRefresh();
-        owner.bindConsumer(() => true);
-        const slow = tool("slow_action", async () => {
-          started.resolve();
-          await release.promise;
-          effects.push("old action completed");
-          return jsonResult({ finished: true });
+        const control = captureAgentPluginRuntimeRefresh();
+        control.bindConsumer(() => true);
+        const inspect = jsonTool("inspect_value", { value: "retained" });
+        inspect.execute = vi.fn(async () => {
+          control.request("reload", () => true);
+          return jsonResult({ value: "retained" });
         });
-        const reload = tool("reload_runtime", async () => {
-          await started.promise;
-          owner.request();
-          effects.push("reload committed");
-          return { ...jsonResult({ generation: 2 }), terminate: true };
+        const { agent } = await runCodeModeAgent({
+          programs: ["return await inspect_value({});"],
+          hiddenTools: [inspect],
+          configureAgent: (activeAgent) =>
+            setInternalBeforeNextModel(activeAgent, control.stopAtStep),
         });
-        const removed = jsonTool("removed_tool", { old: true });
-        const harness = createCatalogCodeModeHarness([slow, reload, removed]);
-        const [exec, wait] = harness.tools.map((candidate) =>
-          wrapToolWithBeforeToolCallHook(candidate, undefined, { emitDiagnostics: false }),
-        );
-        retainedExec = exec!;
-        const result = await retainedExec.execute("cell", {
-          code: 'const pending = slow_action({}); await reload_runtime({}); json("reload recorded"); await yield_control(); return await pending;',
+        expect(control.continuesAfterAttempt()).toBe(true);
+        expect(agent.state.messages.at(-1)).toMatchObject({ role: "toolResult", toolName: "exec" });
+        setInternalBeforeNextModel(agent, undefined);
+        await agent.continue();
+        expect(agent.state.messages.at(-1)).toMatchObject({
+          role: "assistant",
+          content: [{ type: "text", text: "recovered" }],
         });
-        expect(result).toMatchObject({ terminate: false, details: { status: "waiting" } });
-        expect([owner.isRequested(), owner.isPending()]).toEqual([true, false]);
-        expect(effects).toEqual(["reload committed"]);
-        release.resolve();
-        const settled = await wait!.execute("drain", {
-          runId: resultDetails(result).runId,
-        });
-        expect(settled).toMatchObject({ terminate: true, details: { status: "completed" } });
-        expect(owner.isPending()).toBe(true);
-        expect(effects).toEqual(["reload committed", "old action completed"]);
-        expectToolCalls(1, reload, slow);
-        expect(testing.activeRuns.size).toBe(0);
-      });
-      refresh.close();
-      await refresh.run(async () => {
-        captureAgentPluginRuntimeRefresh().bindConsumer(() => true);
-        const changed = tool("changed_tool", async (_id, args) =>
-          jsonResult({ version: 2, input: args }),
-        );
-        changed.parameters = {
-          type: "object",
-          properties: { amount: { type: "number" } },
-          required: ["amount"],
-          additionalProperties: false,
-        };
-        const harness = createCatalogCodeModeHarness([changed]);
-        await expect(retainedExec.execute("stale-cell", { code: "return 1;" })).rejects.toThrow(
-          "Plugin runtime changed",
-        );
-        const verified = await harness.tools[0]!.execute("verify", {
-          code: "json({ removed: typeof removed_tool, schema: (await changed_tool.describe()).parameters }); return await changed_tool({ amount: 2 });",
-        });
-        expect(verified).toMatchObject({
-          details: {
-            status: "completed",
-            output: [{ type: "json", value: { removed: "undefined", schema: changed.parameters } }],
-            value: { version: 2, input: { amount: 2 } },
-          },
-        });
+        expect(inspect.execute).toHaveBeenCalledOnce();
       });
     } finally {
-      release.resolve();
       refresh.close();
     }
   });
+
+  it.each(["tool", "reload"] as const)(
+    "drains the old cell before %s refresh in the same session",
+    async (source) => {
+      const refresh = createAgentPluginRuntimeRefresh();
+      const started = createDeferred();
+      const release = createDeferred();
+      const effects: string[] = [];
+      let retainedExec!: AnyAgentTool;
+      try {
+        await refresh.run(async () => {
+          const owner = captureAgentPluginRuntimeRefresh();
+          owner.bindConsumer(() => true);
+          const slow = tool("slow_action", async () => {
+            started.resolve();
+            await release.promise;
+            effects.push("old action completed");
+            return jsonResult({ finished: true });
+          });
+          const reload = tool("reload_runtime", async () => {
+            await started.promise;
+            owner.request(source);
+            effects.push("reload committed");
+            return { ...jsonResult({ generation: 2 }), terminate: source === "tool" };
+          });
+          const removed = jsonTool("removed_tool", { old: true });
+          const harness = createCatalogCodeModeHarness([slow, reload, removed]);
+          const [exec, wait] = harness.tools.map((candidate) =>
+            wrapToolWithBeforeToolCallHook(candidate, undefined, { emitDiagnostics: false }),
+          );
+          retainedExec = exec!;
+          const result = await retainedExec.execute("cell", {
+            code: 'const pending = slow_action({}); await reload_runtime({}); json("reload recorded"); await yield_control(); return await pending;',
+          });
+          expect(result).toMatchObject({ details: { status: "waiting" } });
+          expect(Boolean(result.terminate)).toBe(false);
+          expect([owner.isRequested(), owner.isPending()]).toEqual([true, false]);
+          expect(effects).toEqual(["reload committed"]);
+          release.resolve();
+          const settled = await wait!.execute("drain", {
+            runId: resultDetails(result).runId,
+          });
+          expect(settled).toMatchObject({ details: { status: "completed" } });
+          expect(Boolean(settled.terminate)).toBe(source === "tool");
+          expect(owner.isPending()).toBe(true);
+          expect(effects).toEqual(["reload committed", "old action completed"]);
+          expectToolCalls(1, reload, slow);
+          expect(testing.activeRuns.size).toBe(0);
+        });
+        refresh.close();
+        await refresh.run(async () => {
+          captureAgentPluginRuntimeRefresh().bindConsumer(() => true);
+          const changed = tool("changed_tool", async (_id, args) =>
+            jsonResult({ version: 2, input: args }),
+          );
+          changed.parameters = {
+            type: "object",
+            properties: { amount: { type: "number" } },
+            required: ["amount"],
+            additionalProperties: false,
+          };
+          const harness = createCatalogCodeModeHarness([changed]);
+          await expect(retainedExec.execute("stale-cell", { code: "return 1;" })).rejects.toThrow(
+            "Plugin runtime changed",
+          );
+          const verified = await harness.tools[0]!.execute("verify", {
+            code: "json({ removed: typeof removed_tool, schema: (await changed_tool.describe()).parameters }); return await changed_tool({ amount: 2 });",
+          });
+          expect(verified).toMatchObject({
+            details: {
+              status: "completed",
+              output: [
+                { type: "json", value: { removed: "undefined", schema: changed.parameters } },
+              ],
+              value: { version: 2, input: { amount: 2 } },
+            },
+          });
+        });
+      } finally {
+        release.resolve();
+        refresh.close();
+      }
+    },
+  );
 
   afterEach(async () => {
     try {

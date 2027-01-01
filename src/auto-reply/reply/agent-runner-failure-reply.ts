@@ -50,7 +50,10 @@ import {
   type ReplyFallbackAttempt,
 } from "../../agents/failover/user-copy.js";
 import { isAgentHarnessPreflightError } from "../../agents/harness/errors.js";
-import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
+import {
+  InlineProviderApiKeyCooldownError,
+  isProviderAuthError,
+} from "../../agents/model-auth-runtime-shared.js";
 import { TranscriptContinuationUnsupportedError } from "../../agents/model-fallback-transcript-continuation.js";
 import {
   createMissingReplyNotice,
@@ -371,7 +374,13 @@ export function buildExternalRunFailureReply(
       ? renderRuntimeCoordinationFailureCopy(runtimeCoordinationCode)
       : undefined;
   if (runtimeCoordinationFailure) {
-    return { text: runtimeCoordinationFailure, isGenericRunnerFailure: false };
+    return {
+      text: runtimeCoordinationFailure,
+      isGenericRunnerFailure: false,
+      ...(failoverFacts.code === "PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED"
+        ? { summaryAsTitle: true }
+        : {}),
+    };
   }
   const oauthRefreshFailure =
     classifyOAuthRefreshFailureError(error) ?? classifyOAuthRefreshFailure(normalizedMessage);
@@ -487,6 +496,20 @@ export function buildExternalRunFailureReply(
     failoverFacts.requestFailureText ?? renderAssistantRequestFailureCopy(failoverFacts);
   if (classifiedFailure) {
     return { text: classifiedFailure, isGenericRunnerFailure: false };
+  }
+  const keyCooldown =
+    options?.includeDetails && !options.shouldSurfaceToControlUi
+      ? undefined
+      : collectErrorGraphCandidates(error, readErrorCauses).find(
+          (candidate) => candidate instanceof InlineProviderApiKeyCooldownError,
+        );
+  if (keyCooldown) {
+    const minutes = `${keyCooldown.waitMinutes} minute${keyCooldown.waitMinutes === 1 ? "" : "s"}`;
+    return {
+      text: `⚠️ This API key is paused. Please try again in about ${minutes}.`,
+      isGenericRunnerFailure: false,
+      summaryAsTitle: true,
+    };
   }
   return {
     text: options?.shouldSurfaceToControlUi

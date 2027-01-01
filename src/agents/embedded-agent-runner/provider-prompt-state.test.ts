@@ -747,4 +747,95 @@ describe("final model request gate", () => {
     await expect(wrapped(model, context, { signal: controller.signal })).rejects.toThrow();
     expect(gate).toHaveBeenCalledTimes(3);
   });
+
+  it("passes the wire-adapted model to finalizePayload and settled-turn checks", async ({
+    onTestFinished,
+  }) => {
+    const runId = "adapted-wire-api";
+    onTestFinished(() => clearProviderPromptState(runId));
+    const observed = getProviderPromptState(runId);
+    const catalogModel = {
+      ...model,
+      provider: "lmstudio",
+      api: "openai-completions" as const,
+    };
+    const wireModel = {
+      ...catalogModel,
+      api: "anthropic-messages" as const,
+    };
+    const parentBody = {
+      model: catalogModel.id,
+      messages: [{ role: "user", content: "Question" }],
+      tools: [{ name: "exec", input_schema: { type: "object" } }],
+    };
+    let finalizedBody: Record<string, unknown> | undefined;
+    const parentWrapped = wrapStreamFnWithProviderPromptState({
+      state: observed,
+      effectiveContextTokenBudget: 128000,
+      streamFn: async (_model, _context, options) => {
+        await options?.onPayload?.(structuredClone(parentBody), wireModel);
+        return createResultStream("stop");
+      },
+    });
+    await parentWrapped(catalogModel, context, {});
+    expect(readSettledTurnRequest({ model: catalogModel, runId })).toEqual(parentBody);
+
+    const saved = readSessionForkContext({
+      modelId: catalogModel.id,
+      model: catalogModel,
+      runId,
+    }).preparedRequest;
+    expect(saved?.model.api).toBe("anthropic-messages");
+
+    const forkWrapped = wrapStreamFnWithProviderPromptState({
+      state: {},
+      effectiveContextTokenBudget: 128000,
+      finalizePayload: (payload, payloadModel) =>
+        applySessionForkRequest(
+          payload,
+          {
+            preparedRequest: saved?.body,
+            preparedRequestApi: saved?.model.api,
+            ownOutputLimit: false,
+          },
+          { api: payloadModel.api, allowedTools: [] },
+        ),
+      streamFn: async (_model, _context, options) => {
+        const payload = {
+          model: catalogModel.id,
+          messages: [
+            { role: "user", content: "Question" },
+            { role: "user", content: "Review" },
+          ],
+          tools: [{ name: "exec", input_schema: { type: "object" } }],
+        };
+        finalizedBody = (await options?.onPayload?.(payload, wireModel)) as
+          | Record<string, unknown>
+          | undefined;
+        return createResultStream("stop");
+      },
+    });
+    await forkWrapped(catalogModel, context, {});
+    expect(finalizedBody?.tool_choice).toEqual({ type: "none" });
+
+    const reversedRunId = "adapted-wire-api-reversed";
+    onTestFinished(() => clearProviderPromptState(reversedRunId));
+    const reversedCatalog = { ...model, provider: "lmstudio", api: "anthropic-messages" as const };
+    const reversedWire = { ...reversedCatalog, api: "openai-completions" as const };
+    const reversedWrapped = wrapStreamFnWithProviderPromptState({
+      state: getProviderPromptState(reversedRunId),
+      effectiveContextTokenBudget: 128000,
+      streamFn: async (_model, _context, options) => {
+        await options?.onPayload?.(
+          { messages: [{ role: "user", content: "Structured" }] },
+          reversedWire,
+        );
+        return createResultStream("stop");
+      },
+    });
+    await reversedWrapped(reversedCatalog, context, {});
+    expect(
+      readSettledTurnRequest({ model: reversedCatalog, runId: reversedRunId }),
+    ).toBeUndefined();
+  });
 });

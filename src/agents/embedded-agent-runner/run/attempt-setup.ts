@@ -125,7 +125,19 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptInte
   };
 
   phases.mark("attempt.setup.workspace");
-  const workspace = await resolveAttemptWorkspaceSandbox(params).catch(async (error: unknown) => {
+  const submitted =
+    params.trigger === "user"
+      ? await params.userTurnTranscriptRecorder?.resolveMessage()
+      : undefined;
+  // Attachments are read through the sandbox before the model call, and a failed start keeps them for a retry.
+  const startSandboxInBackground =
+    params.trigger === "user" &&
+    !params.images?.length &&
+    !(submitted && hasPersistedMedia(submitted));
+  const workspace = await resolveAttemptWorkspaceSandbox({
+    ...params,
+    startSandboxInBackground,
+  }).catch(async (error: unknown) => {
     const recorder = params.userTurnTranscriptRecorder;
     if (isSandboxProvisioningError(error) && recorder?.captureModelPromptProjection) {
       const assertCurrent = resolveAdmittedRunActiveAssertion(
@@ -446,6 +458,7 @@ export function installEmbeddedAttemptContextGuards(input: {
   const previousContextTransform = activeSession.agent.transformContext;
   activeSession.agent.transformContext = async (messages, signal) => {
     const hydrated = await hydratePromptMediaMessages(messages, {
+      signal,
       supportsNativeAudio: input.getSupportsNativeAudio?.(),
       workspaceDir: input.effectiveWorkspace,
       agentWorkspaceDir: attempt.workspaceDir,

@@ -1,6 +1,7 @@
 import { ACPX_STALE_HANDLE, AcpRuntimeError } from "@openclaw/acp-core/runtime/errors";
 import { expect, it, vi } from "vitest";
 import { AgentRunTerminalNoticeError } from "../../agents/agent-run-terminal-notice-error.js";
+import { resolveInlineProviderApiKeyUsageId } from "../../agents/auth-profiles/usage-state.js";
 import { createCliExitFailoverError } from "../../agents/cli-runner/exit-error.js";
 import { coerceToFailoverError, FailoverError } from "../../agents/failover-error.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
@@ -8,6 +9,7 @@ import { ContextPreparationTimeoutError } from "../../agents/failover/local-prep
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
+import { assertInlineProviderApiKeyUsable } from "../../agents/model-auth-provider-config.js";
 import {
   appendFailedCandidateAttempt,
   throwFallbackFailureSummary,
@@ -18,6 +20,7 @@ import {
   type FallbackAttempt,
   type ModelFallbackRouteOrigin,
 } from "../../agents/model-fallback.types.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import {
   apiKey,
   authProvider,
@@ -105,6 +108,38 @@ it("keeps wrapped skill delivery-limit guidance visible without diagnostics", ()
   ).toMatchObject({ text: reply.text, isError: true });
 });
 
+it("names the inline API key pause instead of the generic failure", () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  try {
+    const usageId = resolveInlineProviderApiKeyUsageId("litellm");
+    const store = {
+      version: 1,
+      profiles: {},
+      usageStats: {
+        [usageId]: { disabledUntil: 1_150_000, disabledReason: "billing" as const },
+      },
+    };
+    let error: unknown;
+    try {
+      assertInlineProviderApiKeyUsable({ store, provider: "litellm" });
+    } catch (err) {
+      error = err;
+    }
+    expect(knownReply(error)).toMatchObject({
+      text: "⚠️ This API key is paused. Please try again in about 3 minutes.",
+      isError: true,
+    });
+    expect(
+      buildExternalRunFailureReply(
+        { message: String(error), error },
+        { includeDetails: true, shouldSurfaceToControlUi: true },
+      ),
+    ).toMatchObject({ isGenericRunnerFailure: false, summaryAsTitle: true });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("shows a trusted terminal notice in Control UI and chat without diagnostics", () => {
   const notice = "⚠️ Exec failed: invalid arguments";
   const error = new Error(notice, { cause: new AgentRunTerminalNoticeError(notice) });
@@ -159,6 +194,15 @@ it("uses typed runtime guidance without exposing the private diagnostic", () => 
   expect(externalReply(error)).toEqual({
     text: "⚠️ Codex execution node disconnected. Start a fresh attempt.",
     isGenericRunnerFailure: false,
+  });
+});
+
+it("explains a changed model catalog without exposing the private account detail", () => {
+  const error = new PreparedModelRuntimePublicationSupersededError("private account detail");
+  expect(externalReply(error)).toEqual({
+    text: "⚠️ Model settings changed during this reply. Check what finished before retrying.",
+    isGenericRunnerFailure: false,
+    summaryAsTitle: true,
   });
 });
 
@@ -896,3 +940,37 @@ it.each([1_000, 1_051_200_000])(
     ).toEqual({ text: copy, isGenericRunnerFailure: false, summaryAsTitle: true });
   },
 );
+
+it("renders host-owned reset guidance for a wrapped direct 429 error carrying rateLimitResetAt", () => {
+  const resetAt = Date.UTC(2030, 0, 2, 3, 4);
+  const cause = Object.assign(new Error("Muse usage limit reached (tierLimit)."), {
+    status: 429,
+    rateLimitResetAt: resetAt,
+  });
+  const wrapped = new Error(
+    "Muse Code: Muse usage limit reached (tierLimit); resets at 2030-01-02T03:04:00.000Z. fixture quota exhausted\nRecent Muse stderr:\ninternal trace",
+    { cause },
+  );
+  const config = {
+    ui: { prefs: { locale: "en-US" } },
+    agents: { defaults: { userTimezone: "UTC" } },
+  };
+  const failoverFacts = resolveReplyFailoverFacts(wrapped, wrapped.message, config);
+  expect(failoverFacts.rateLimitResetAt).toBe(resetAt);
+  const failureSummary = resolveReplyFailureSummary({
+    error: wrapped,
+    message: wrapped.message,
+    facts: failoverFacts,
+    config,
+  });
+  const reply = buildExternalRunFailureReply(
+    { message: wrapped.message, error: wrapped },
+    { failoverFacts, failureSummary },
+  );
+  expect(reply.isGenericRunnerFailure).toBe(false);
+  expect(reply.text).toContain("rate-limited");
+  expect(reply.text).toContain("Jan 2, 2030");
+  expect(reply.text).not.toContain("in a few minutes");
+  expect(reply.text).not.toContain("fixture quota exhausted");
+  expect(reply.text).not.toContain("Recent Muse stderr");
+});

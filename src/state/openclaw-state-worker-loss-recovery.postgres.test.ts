@@ -46,10 +46,6 @@ describe.skipIf(!connection)("PostgreSQL shared-state v42 migration", () => {
           },
         });
         const old = fixture.open();
-        const indexQuery = `SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()
-          AND indexname IN ('idx_state_leases_expiry', 'idx_meeting_transcript_sessions_id') ORDER BY indexname`;
-        const previousIndexes = old.prepare(indexQuery).all();
-        expect(previousIndexes).toHaveLength(2);
         old.exec(`INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
         VALUES ('primary', 'global', 41, 1, 1);
         INSERT INTO operator_approvals (cursor_id, approval_id, resolution_ref, kind, status,
@@ -82,7 +78,6 @@ describe.skipIf(!connection)("PostgreSQL shared-state v42 migration", () => {
         expect(() => fixture.open(stateEngineSchema)).toThrow(refusal);
         refuseCommit = false;
         const rolledBack = fixture.open(source);
-        expect(rolledBack.prepare(indexQuery).all()).toEqual(previousIndexes);
         expect(rolledBack.prepare("SELECT version FROM openclaw_schema_meta").get()).toEqual({
           version: 41,
         });
@@ -95,9 +90,8 @@ describe.skipIf(!connection)("PostgreSQL shared-state v42 migration", () => {
         expect(rolledBack.prepare("SELECT * FROM operator_approvals").all()).toEqual(approvals);
         fixture.invalidate();
         const upgraded = fixture.open(stateEngineSchema);
-        expect(upgraded.prepare(indexQuery).all()).toEqual([]);
         expect(upgraded.prepare("SELECT schema_version FROM schema_meta").get()).toEqual({
-          schema_version: 43,
+          schema_version: 42,
         });
         expect(upgraded.prepare("SELECT * FROM operator_approvals").all()).toEqual(approvals);
         expect(upgraded.prepare("SELECT * FROM worker_session_placements").get()).toEqual({
@@ -127,4 +121,80 @@ describe.skipIf(!connection)("PostgreSQL shared-state v42 migration", () => {
       });
     },
   );
+
+  it("takes a database at the withdrawn v43 back to v42, also after a refused commit", () => {
+    withEngineStoreAdmission(() => {
+      const retired = ["idx_meeting_transcript_sessions_id", "idx_state_leases_expiry"];
+      const withdrawn = {
+        ...stateEngineSchema,
+        ...stateEngineSchema.postgresWithdrawal?.fromSchema,
+        version: 43,
+        postgresWithdrawal: undefined,
+      };
+      const mainSchema = {
+        ...withdrawn,
+        postgresMigrations: [
+          {
+            version: 43,
+            fromSchema: stateEngineSchema,
+            schema: withdrawn,
+            sql: `DROP INDEX IF EXISTS idx_meeting_transcript_sessions_id; DROP INDEX IF EXISTS idx_state_leases_expiry;
+              UPDATE schema_meta SET schema_version = 43 WHERE meta_key = 'primary';
+              INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
+              VALUES ('state.schema.contentVersion', '43', 1)
+              ON CONFLICT (state_key) DO UPDATE SET value_json = EXCLUDED.value_json;`,
+          },
+        ],
+      };
+      const refusal = new Error("withdrawal commit refused");
+      let refuseCommit = false;
+      let checks = 0;
+      using fixture = createPostgresEngineTestFixture({
+        directory: directories.make("state-withdrawal-"),
+        connection: connection!,
+        schemaPrefix: "state_withdrawn_v43",
+        schema: stateEngineSchema,
+        assertMigrationCurrent() {
+          if (refuseCommit && ++checks === 2) {
+            throw refusal;
+          }
+        },
+      });
+      type Database = ReturnType<typeof fixture.open>;
+      const versions = (db: Database) => [
+        db.prepare("SELECT version FROM openclaw_schema_meta").get(),
+        db.prepare("SELECT schema_version FROM schema_meta").get(),
+        db
+          .prepare(
+            "SELECT value_json FROM config_machine_state WHERE state_key = 'state.schema.contentVersion'",
+          )
+          .get(),
+        retired.map(
+          (name) => db.prepare("SELECT to_regclass(?) IS NOT NULL AS present").get(name)?.present,
+        ),
+      ];
+      const at = (version: number, present: number) => [
+        { version },
+        { schema_version: version },
+        { value_json: String(version) },
+        [present, present],
+      ];
+      fixture.open()
+        .exec(`INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
+        VALUES ('primary', 'global', 42, 1, 1)`);
+      fixture.invalidate();
+      expect(versions(fixture.open(mainSchema))).toEqual(at(43, 0));
+      fixture.invalidate();
+      const inspected = fixture.open(stateEngineSchema, true);
+      expect(versions(inspected)).toEqual(at(43, 0));
+      refuseCommit = true;
+      expect(() => fixture.open(stateEngineSchema)).toThrow(refusal);
+      refuseCommit = false;
+      expect(versions(fixture.open(mainSchema))).toEqual(at(43, 0));
+      for (let pass = 0; pass < 2; pass++) {
+        expect(versions(fixture.open(stateEngineSchema))).toEqual(at(42, 1));
+        fixture.invalidate();
+      }
+    });
+  });
 });
