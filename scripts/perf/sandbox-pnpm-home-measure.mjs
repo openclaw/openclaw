@@ -229,9 +229,9 @@ function main(args) {
     rig("rm", "-rf", task);
     sync();
   }
-  rig("rmdir", campaign);
   const summary = summarize(rows);
   save("summary.json", summary);
+  rig("rmdir", campaign);
   console.log(JSON.stringify(summary));
 }
 

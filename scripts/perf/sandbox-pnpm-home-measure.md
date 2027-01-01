@@ -56,6 +56,8 @@ traffic. Peak RSS measures resident memory. The run does not measure native
 allocation or exercise an agent database.
 
 A completed trial removes only its new task directory. The warm store stays.
-A failed run leaves the logs and any incomplete task for inspection. Check
+If removing the empty campaign directory fails, the command exits with an
+error and keeps the completed summary. A failed trial leaves the log and
+the incomplete task for inspection. Check
 for a still-running install before disposing of the fixture. Use a fresh
 output name on the next run.

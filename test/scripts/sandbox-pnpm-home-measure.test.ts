@@ -169,7 +169,7 @@ describe.skipIf(process.platform === "win32")("sandbox pnpm HOME replay", () => 
   });
 
   it.each(["fail", "duplicate", "interrupted", "cleanup"])(
-    "keeps the log and withholds the summary on %s",
+    "keeps the log and only completed measurements on %s",
     (mode) => {
       const { run, result, read, stages } = fixture();
       const child = run(mode);
@@ -178,8 +178,13 @@ describe.skipIf(process.platform === "win32")("sandbox pnpm HOME replay", () => 
         "[sandbox-pnpm-home-measure] FAILED (exit 1)",
       );
       expect(read("AA1.log")).toContain("install output");
-      expect(existsSync(path.join(result, "summary.json"))).toBe(false);
-      if (mode !== "cleanup") {
+      if (mode === "cleanup") {
+        expect(JSON.parse(read("summary.json"))).toMatchObject({
+          A: { samples: 2 },
+          B: { samples: 2 },
+        });
+      } else {
+        expect(existsSync(path.join(result, "summary.json"))).toBe(false);
         expect(existsSync(path.join(result, "results.jsonl"))).toBe(false);
         expect(readFileSync(stages, "utf8")).not.toContain("rm -rf");
       }
