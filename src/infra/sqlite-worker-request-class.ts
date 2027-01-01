@@ -327,7 +327,6 @@ const coreCommands = new Set([
 ]);
 
 const projectionCommands = new Map([
-  ["preflight", "transcript-projection.preflight"],
   ["listPendingSessions", "transcript-projection.preflight"],
   ["sweep", "transcript-projection.sweep"],
   ["claim", "transcript-projection.claim"],
@@ -425,6 +424,7 @@ export const workerTaskKinds: ReadonlySet<string> = new Set([
   "transcript-visible-delta",
   "transcript-replay-groups",
   "transcript-latest-assistant",
+  "session-fork-plan",
   "board-snapshot",
   "board-widget-document",
   "session-pending-archives",

@@ -73,7 +73,25 @@ function budgetDatabase() {
 }
 const messageEvent = (id: string, parentId: string | null, content: string, role = "user") =>
   createMessageEvent(id, parentId, { role, content });
+function fileToolEvent(id: string, parentId: string | null, name: string, path: string) {
+  return createMessageEvent(id, parentId, {
+    role: "assistant",
+    content: [{ type: "toolCall", name, arguments: { path } }],
+  });
+}
 const eventBytes = (event: unknown) => Buffer.byteLength(JSON.stringify(event)) + 1;
+function countPayloadReads(scope: SessionTranscriptRuntimeScope & { agentId: string }) {
+  return trackSqliteStatementExecutions(
+    requireNativeSqliteDatabase(openOpenClawAgentDatabase(scope).db),
+    ["payload"],
+    (sql) =>
+      !sql.includes("skip_payload") &&
+      sql.includes("event_zstd") &&
+      sql.includes("message_position")
+        ? "payload"
+        : null,
+  );
+}
 function countMetadata(
   scope: SessionTranscriptRuntimeScope & { agentId: string },
   ...terms: string[]
@@ -212,31 +230,14 @@ it("advances Files over non-assistant and non-file-tool rows without counting th
     const user = messageEvent("user", "result", "read this file ".repeat(200), "user");
     const custom = messageEvent("custom", "user", "write something ".repeat(200), "custom");
     const plainAssistant = messageEvent("plain", "custom", "just thinking", "assistant");
-    const readTool = {
-      type: "message",
-      id: "read-tool",
-      parentId: "plain",
-      message: {
-        role: "assistant",
-        content: [{ type: "toolCall", name: "read", arguments: { path: "a.ts" } }],
-      },
-    };
+    const readTool = fileToolEvent("read-tool", "plain", "read", "a.ts");
     const raw = messageEvent("raw", "read-tool", "small", "toolResult");
     await replaceTranscriptEvents(scope, [result, user, custom, plainAssistant, readTool, raw]);
     const normal = readVisible(scope, { maxMessages: 1 });
     assert(normal.kind === "page");
     expect(normal.events.map(({ event }) => event)).toEqual([result]);
     const files = { projection: "touched-files" } as const;
-    const reads = trackSqliteStatementExecutions(
-      requireNativeSqliteDatabase(openOpenClawAgentDatabase(scope).db),
-      ["payload"],
-      (sql) =>
-        !sql.includes("skip_payload") &&
-        sql.includes("event_zstd") &&
-        sql.includes("message_position")
-          ? "payload"
-          : null,
-    );
+    const reads = countPayloadReads(scope);
     using _ = { [Symbol.dispose]: reads.restore };
     const firstPage = readVisible(scope, { ...files, maxMessages: 3, maxBytes: 64 });
     assert(firstPage.kind === "page");
@@ -301,50 +302,26 @@ it("keeps assistant file moves when the first stored role says tool result", asy
 
 it("keeps unicode-escaped tool names, long compressed assistant tool calls, concurrent appends, and rewinds", async () => {
   await withByteSizeScope(async (scope) => {
-    const escapedRead = {
-      type: "message",
-      id: "escaped-read",
-      parentId: null,
-      message: {
-        role: "assistant",
-        content: [{ type: "toolCall", name: "read", arguments: { path: "escaped.ts" } }],
-      },
-    };
-    const formFeedRead = {
-      type: "message",
-      id: "form-feed-read",
-      parentId: "escaped-read",
-      message: {
-        role: "assistant",
-        content: [{ type: "toolCall", name: "\fread", arguments: { path: "ff.ts" } }],
-      },
-    };
-    const longWrite = {
-      type: "message",
-      id: "long-write",
-      parentId: "form-feed-read",
-      message: {
+    const escapedRead = fileToolEvent("escaped-read", null, "read", "escaped.ts");
+    const formFeedRead = fileToolEvent("form-feed-read", "escaped-read", "\fread", "ff.ts");
+    function paddedWrite(
+      id: string,
+      parentId: string,
+      path: string,
+      before: string,
+      after: string,
+    ) {
+      return createMessageEvent(id, parentId, {
         role: "assistant",
         content: [
-          { type: "text", text: "a".repeat(20_000) },
-          { type: "toolCall", name: "write", arguments: { path: "middle.ts" } },
-          { type: "text", text: "b".repeat(20_000) },
+          { type: "text", text: before.repeat(20_000) },
+          { type: "toolCall", name: "write", arguments: { path } },
+          { type: "text", text: after.repeat(20_000) },
         ],
-      },
-    };
-    const secondLongWrite = {
-      type: "message",
-      id: "long-write-2",
-      parentId: "long-write",
-      message: {
-        role: "assistant",
-        content: [
-          { type: "text", text: "c".repeat(20_000) },
-          { type: "toolCall", name: "write", arguments: { path: "second.ts" } },
-          { type: "text", text: "d".repeat(20_000) },
-        ],
-      },
-    };
+      });
+    }
+    const longWrite = paddedWrite("long-write", "form-feed-read", "middle.ts", "a", "b");
+    const secondLongWrite = paddedWrite("long-write-2", "long-write", "second.ts", "c", "d");
     const filler = messageEvent("filler", "long-write-2", "x".repeat(16_384), "toolResult");
     await replaceTranscriptEvents(scope, [
       escapedRead,
@@ -380,16 +357,7 @@ it("keeps unicode-escaped tool names, long compressed assistant tool calls, conc
       ),
     );
     // Page 2 reports requiredBytes for oversized longWrite without reading secondLongWrite's payload.
-    const payloadReads = trackSqliteStatementExecutions(
-      requireNativeSqliteDatabase(openOpenClawAgentDatabase(scope).db),
-      ["payload"],
-      (sql) =>
-        !sql.includes("skip_payload") &&
-        sql.includes("event_zstd") &&
-        sql.includes("message_position")
-          ? "payload"
-          : null,
-    );
+    const payloadReads = countPayloadReads(scope);
     using payloadReadsGuard = { [Symbol.dispose]: payloadReads.restore };
     void payloadReadsGuard;
     const p2Oversized = readVisible(scope, {
@@ -421,13 +389,7 @@ it("keeps unicode-escaped tool names, long compressed assistant tool calls, conc
     };
     await persistTurn(scope, {
       touchSessionEntry: false,
-      messages: [
-        {
-          eventId: "appended-edit",
-          parentId: "filler",
-          message: appendedEditMessage,
-        },
-      ],
+      messages: [transcriptMessage("appended-edit", "filler", appendedEditMessage)],
     });
     const p3Continued = readVisible(scope, {
       ...files,
@@ -442,15 +404,7 @@ it("keeps unicode-escaped tool names, long compressed assistant tool calls, conc
     ]);
     expect(p3Continued.hasMore).toBe(false);
     // Rewind to escapedRead with a new side branch -> old cursor resets, new scan drops later writes.
-    const rewoundEdit = {
-      type: "message",
-      id: "rewound-edit",
-      parentId: "escaped-read",
-      message: {
-        role: "assistant",
-        content: [{ type: "toolCall", name: "edit", arguments: { path: "rewound.ts" } }],
-      },
-    };
+    const rewoundEdit = fileToolEvent("rewound-edit", "escaped-read", "edit", "rewound.ts");
     await replaceTranscriptEvents(scope, [escapedRead, longWrite, filler, rewoundEdit]);
     const afterRewind = readVisible(scope, { ...files, cursor: p3Continued.cursor });
     assert(afterRewind.kind === "reset");

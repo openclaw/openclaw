@@ -19,6 +19,7 @@ export function ComposerQueue(view: { composer: ChatComposerProps; disabledReaso
         when={
           view.composer.queue.length ||
           view.composer.displayQueue?.length ||
+          view.composer.hiddenPausedCount ||
           view.composer.queuedEdit?.source
         }
       >

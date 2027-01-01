@@ -21,7 +21,6 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import type {
   PreparedUserProfileIdentity,
   UserProfileDisplay,
-  UserProfileIdentity,
 } from "../../state/user-profiles.types.js";
 import { createGatewayMethodRegistry } from "../methods/registry.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "../openclaw-id/tunnel-principal.js";
@@ -67,11 +66,7 @@ vi.mock("../../state/user-profile-list.js", () => ({
   }),
   hasMultipleSessionSharingIdentities: () => state.multipleProfiles,
   hasMultipleResidentSessionSharingIdentities: () => state.multipleProfiles,
-  readUserProfileIdentity: (id: string): UserProfileIdentity => ({
-    profileId: id === "alice-alias" ? state.canonical : id,
-    role: state.role,
-    aliases: new Set([id]),
-  }),
+  readUserProfileId: (id: string) => (id === "alice-alias" ? state.canonical : id),
   readResidentUserProfileId: (id: string) => (id === "alice-alias" ? state.canonical : id),
   readResidentUserProfileIdentity: (id: string) => ({ profileId: id, role: state.role }),
   getUserProfileDisplay: (id: string): UserProfileDisplay => ({

@@ -27,18 +27,19 @@ title: "Configuration — automations and media template variables"
 }
 ```
 
-| Key                  | Default | Description                                                                                                                           |
-| -------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`            | `true`  | Run stored automations. `false` pauses all of them without deleting any.                                                              |
-| `skipMissedJobs`     | `false` | At startup, skip missed recurring runs and wait for the next one. One-time jobs still catch up.                                       |
-| `labelResults`       | `false` | Start each announced result with a `[job name]` line, or the job id when it has no name.                                              |
-| `triggers.enabled`   | `true`  | Run condition triggers, script payloads, stream schedules, and event sources.                                                         |
-| `sessionRetention`   | `24h`   | How long to keep completed isolated run sessions and archived transcripts of deleted automations. `false` or `"0h"` disables pruning. |
-| `webhookToken`       | unset   | Bearer token for jobs with `delivery.mode: "webhook"`. When unset, no auth header is sent.                                            |
-| `webhookSsrfPolicy`  | unset   | Network policy for all automation webhooks. See below.                                                                                |
-| `delivery`           | unset   | Default result destination.                                                                                                           |
-| `failureAlert`       | unset   | Failure alert policy and destination.                                                                                                 |
-| `agents`, `creators` | unset   | Default destinations for one agent's or one person's jobs.                                                                            |
+| Key                   | Default | Description                                                                                                                              |
+| --------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`             | `true`  | Run stored automations. `false` pauses all of them without deleting any.                                                                 |
+| `skipMissedJobs`      | `false` | At startup, skip missed recurring runs and wait for the next one. One-time jobs still catch up.                                          |
+| `labelResults`        | `false` | Start each announced result with a `[job name]` line, or the job id when it has no name.                                                 |
+| `triggers.enabled`    | `true`  | Run condition triggers, script payloads, stream schedules, and event sources.                                                            |
+| `retiredJobRetention` | `30d`   | Positive duration from retirement to removal of a disabled temporary automation. Paused and lasting jobs and run history are unaffected. |
+| `sessionRetention`    | `24h`   | How long to keep completed isolated run sessions and archived transcripts of deleted automations. `false` or `"0h"` disables pruning.    |
+| `webhookToken`        | unset   | Bearer token for jobs with `delivery.mode: "webhook"`. When unset, no auth header is sent.                                               |
+| `webhookSsrfPolicy`   | unset   | Network policy for all automation webhooks. See below.                                                                                   |
+| `delivery`            | unset   | Default result destination.                                                                                                              |
+| `failureAlert`        | unset   | Failure alert policy and destination.                                                                                                    |
+| `agents`, `creators`  | unset   | Default destinations for one agent's or one person's jobs.                                                                               |
 
 Other keys are rejected. `openclaw doctor --fix` removes the retired `cron.webhook` key. Set `delivery.mode: "webhook"` and `delivery.to` on each job instead, or `delivery.completionDestination` to also keep the announcement.
 

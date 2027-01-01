@@ -7,6 +7,7 @@ import { runCapabilityCommand } from "./capability-cli/providers-command.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { formatDocsHelp } from "./help-format.js";
 import { removeCommandByName } from "./program/command-tree.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
 const capabilityCommandGroups = [
   [
@@ -49,6 +50,7 @@ export async function registerCapabilityCli(
     .alias("capability")
     .description("Run provider-backed inference commands through a stable CLI surface")
     .addHelpText("after", () => formatDocsHelp("/cli/infer"));
+  applyParentDefaultHelpAction(capability.helpCommand(true));
 
   capability
     .command("list")

@@ -40,10 +40,12 @@ import { locateVisibleQueuedMessage, removeQueuedMessage } from "./chat-queue.ts
 import { attachChatRealtimePageActions, createInitialChatRealtimeState } from "./chat-realtime.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import {
+  editGatewayQueuedMessage,
   moveQueuedChatMessage,
   resumeStoredChatOutboxes,
   retryQueuedChatMessage,
   steerQueuedChatMessage,
+  submitGatewayQueuedMessageEdit,
 } from "./chat-send-actions.ts";
 import { requestChatSend, resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
@@ -60,10 +62,13 @@ import {
 import { createInputHistoryNavigation } from "./input-history-request.ts";
 import { cancelChatInputRecall, handleChatDraftChange } from "./input-history.ts";
 import {
+  activeQueuedMessageEdit,
   beginQueuedMessageEdit,
+  cancelQueuedMessageEdit,
   isQueuedMessageBeingEdited,
   QUEUED_MESSAGE_EDIT_CONFLICT_ERROR,
   QUEUED_MESSAGE_REMOVAL_CONFLICT_ERROR,
+  updateQueuedMessageEdit,
 } from "./queued-message-edit.ts";
 import type { RenderLifecycle } from "./render-lifecycle.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
@@ -253,7 +258,7 @@ export function createPageState(
     resourceBasePath: context.resourceBasePath,
     chatLocalInputHistoryBySession: {},
     chatStreamRenderFrame: null,
-    chatLastScrollTop: 0,
+    chatLastEndDistance: 0,
     chatLastScrollHeight: 0,
     chatHasAutoScrolled: false,
     imageLightboxRequestVersion: 0,
@@ -374,12 +379,18 @@ export function createPageState(
   state.retryQueuedChatMessage = (id) => retryQueuedChatMessage(state, id, { source: "user" });
   state.steerQueuedChatMessage = (id) => steerQueuedChatMessage(state, id);
   state.moveQueuedChatMessage = (id, targetId) => {
-    if (locateVisibleQueuedMessage(state, id) && locateVisibleQueuedMessage(state, targetId)) {
+    if (
+      id.startsWith("pending-input:") ||
+      (locateVisibleQueuedMessage(state, id) && locateVisibleQueuedMessage(state, targetId))
+    ) {
       moveQueuedChatMessage(state, id, targetId);
     }
   };
   state.editQueuedChatMessage = (id, source) => {
-    const outcome = beginQueuedMessageEdit(state, id, source);
+    const outcome =
+      id.startsWith("pending-input:") && !source
+        ? editGatewayQueuedMessage(state, id)
+        : beginQueuedMessageEdit(state, id, source);
     const changed = t("chat.queue.editStatusChanged");
     if (outcome !== "started") {
       setChatError(state, outcome === "conflict" ? QUEUED_MESSAGE_EDIT_CONFLICT_ERROR : changed);
@@ -389,6 +400,31 @@ export function createPageState(
       if (state[key] === QUEUED_MESSAGE_EDIT_CONFLICT_ERROR || state[key] === changed) {
         state[key] = null;
       }
+    }
+  };
+  state.updateQueuedChatMessageEdit = (draftText, mentions) => {
+    updateQueuedMessageEdit(state, draftText, mentions);
+  };
+  state.submitQueuedChatMessageEdit = () => {
+    const edit = activeQueuedMessageEdit(state);
+    if (!edit) {
+      return;
+    }
+    if (edit.id.startsWith("pending-input:")) {
+      void submitGatewayQueuedMessageEdit(state, edit).catch(() => undefined);
+      return;
+    }
+    void state
+      .handleSendChat(edit.draftText, {
+        attachmentsOverride: [...edit.attachments],
+        mentionsOverride: edit.mentions,
+        resumeQueuedMessageEditId: edit.id,
+      })
+      .catch(() => undefined);
+  };
+  state.cancelQueuedChatMessageEdit = () => {
+    if (cancelQueuedMessageEdit(state)) {
+      void resumeStoredChatOutboxes(state);
     }
   };
   const transientResources = new Set<"desktop">();

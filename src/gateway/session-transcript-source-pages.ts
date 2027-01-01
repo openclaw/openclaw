@@ -8,6 +8,7 @@ import type {
   SessionTranscriptSourcePageOptions,
 } from "./session-transcript-read.types.js";
 
+export const EXACT_READ_GROUP_SIZE = 8;
 export const SOURCE_PAGE_MAX_MESSAGES = 128;
 export const SOURCE_PAGE_MAX_BYTES = 8 * 1024 * 1024;
 

@@ -81,6 +81,8 @@ type QueuedMessageEditResult = "started" | "unavailable" | "conflict";
 
 export const QUEUED_MESSAGE_EDIT_CONFLICT_ERROR =
   "A queued message is being edited in another pane. Finish or cancel that edit before editing it here.";
+export const QUEUED_MESSAGE_EDIT_COMMAND_ERROR =
+  "Queued-row edits cannot run commands. Cancel this edit and send the command from the composer.";
 export const QUEUED_MESSAGE_REMOVAL_CONFLICT_ERROR =
   "A queued message is being edited in another pane. Finish or cancel that edit before removing it.";
 export const QUEUED_MESSAGE_REORDER_CONFLICT_ERROR =
@@ -123,9 +125,13 @@ export function isQueuedMessageBeingEdited(
   });
 }
 
-function isEditableQueuedItem(host: QueuedMessageEditHost, item: ChatQueueItem, inline: boolean) {
+function isEditableQueuedItem(
+  host: QueuedMessageEditHost,
+  item: ChatQueueItem,
+  source?: "transcript" | ChatQueueItem,
+) {
   return (
-    (!inline ||
+    (source !== "transcript" ||
       (item.sendState === "failed" &&
         item.sendAttempts === 0 &&
         item.sendRequestStartedAtMs === undefined &&
@@ -136,7 +142,7 @@ function isEditableQueuedItem(host: QueuedMessageEditHost, item: ChatQueueItem, 
         item.text.trim().length > 0 &&
         shouldRenderQueuedSendInThread(item) &&
         !chatOutboxOwner(host).hasVolatile(host, item.id))) &&
-    isMovableChatQueueItem(item) &&
+    (typeof source === "object" || isMovableChatQueueItem(item)) &&
     !item.localCommandName &&
     !item.attachmentStorageError &&
     !item.attachments?.some((attachment) => !getChatAttachmentDataUrl(attachment))
@@ -149,7 +155,10 @@ export function editableFailedMessageIds(
   let ids: Set<string> | undefined;
   if (host.chatQueue.length && currentQueuedMessageEditOwner(host)) {
     for (const item of host.chatQueue) {
-      if (isEditableQueuedItem(host, item, true) && !isQueuedMessageBeingEdited(host, item.id)) {
+      if (
+        isEditableQueuedItem(host, item, "transcript") &&
+        !isQueuedMessageBeingEdited(host, item.id)
+      ) {
         (ids ??= new Set()).add(item.id);
       }
     }
@@ -160,14 +169,17 @@ export function editableFailedMessageIds(
 export function beginQueuedMessageEdit(
   host: QueuedMessageEditHost,
   id: string,
-  source?: "transcript",
+  source?: "transcript" | ChatQueueItem,
 ): QueuedMessageEditResult {
   const owner = currentQueuedMessageEditOwner(host);
-  const located = locateVisibleQueuedMessage(host, id);
+  const located =
+    typeof source === "object"
+      ? { item: source, durable: undefined }
+      : locateVisibleQueuedMessage(host, id);
   if (
     !owner ||
     !located ||
-    !isEditableQueuedItem(host, located.item, source === "transcript") ||
+    !isEditableQueuedItem(host, located.item, source) ||
     activeQueuedMessageEdit(host)
   ) {
     return "unavailable";

@@ -132,7 +132,7 @@ async function runSettledPhase(
     isProbeSession,
     onBlockReplyFlush,
     stream: preparedStream,
-    timeout: attemptTimeout,
+    timeout: { clearTimers: clearAttemptTimeoutTimers },
   } = preparedStreamRuntime;
   const {
     subscription,
@@ -141,11 +141,6 @@ async function runSettledPhase(
     getBeforeAgentFinalizeRevisionEntryId,
   } = preparedStream;
   const { unsubscribe, waitForPendingEvents } = subscription;
-  const {
-    getRunAbortDeadlineAtMs,
-    onRunAbortDeadlineChanged,
-    clearTimers: clearAttemptTimeoutTimers,
-  } = attemptTimeout;
   let settledStream: Awaited<ReturnType<typeof settleEmbeddedAttemptStream>>;
   let messagesSnapshot: AgentMessage[] = [];
   let sessionIdUsed = activeSession.sessionId;
@@ -247,8 +242,6 @@ async function runSettledPhase(
           toolResultPromptProjectionState,
           withOwnedTranscriptWrite: input.sessionLock.withOwnedTranscriptWrite,
           state: streamSettleState,
-          getRunAbortDeadlineAtMs,
-          onRunAbortDeadlineChanged,
           shouldFlushForContextEngine: Boolean(
             input.activeContextEngine && !getBeforeAgentFinalizeRevisionReason(),
           ),
@@ -301,6 +294,8 @@ async function runSettledPhase(
         (slot) => slot.completed && Boolean(slot.params),
       ),
     });
+    markReplyRunStep(attempt.replyOperation, "sandbox-workspace-sync");
+    await input.setup.sandbox?.workspaceSync?.finish();
     markReplyRunStep(attempt.replyOperation, "after-turn");
     await completeEmbeddedAttemptAfterTurn(input, settledStream, {
       yieldAborted: promptState.yieldAborted,

@@ -14,10 +14,15 @@ export type ChatQueueRetryActions = {
 };
 
 export function chatQueueRetryAction(
-  status: { id: string; state: ChatQueueItem["sendState"] },
+  status: {
+    id: string;
+    state: ChatQueueItem["sendState"];
+    savedRecording?: ChatQueueItem["savedRecording"];
+  },
   actions: ChatQueueRetryActions,
 ) {
   if (
+    status.savedRecording === "local" ||
     status.id === actions.editingQueuedMessageId ||
     (status.state !== "failed" && status.state !== "held")
   ) {

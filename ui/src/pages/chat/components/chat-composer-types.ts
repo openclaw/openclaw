@@ -52,6 +52,7 @@ import type {
 import type { ChatComposerCapabilityMenuSource } from "./chat-composer-plus-menu.types.ts";
 import type { SkillMenu, SkillMenuHost } from "./chat-composer-skill-menu-state.ts";
 import type { SlashMenu } from "./chat-composer-slash-menu-state.ts";
+import type { ChatViewer } from "./chat-message-sender.ts";
 import type { ChatPermissionPickerProps } from "./chat-permission-picker.tsx";
 import type { createReplyPreviewResolver } from "./chat-reply-preview.ts";
 
@@ -213,6 +214,8 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   channelAvatar?: import("../../../lib/chat/channel-sender-avatar.ts").ChannelSenderAvatarSource;
   userId?: ReplyAuthorProps["userId"];
   userName?: ReplyAuthorProps["userName"];
+  userAvatar?: ChatViewer["userAvatar"];
+  ownerChannelSenders?: ChatViewer["ownerChannelSenders"];
   assistantAvatar?: ReplyAuthorProps["assistantAvatar"];
   assistantAvatarUrl?: ReplyAuthorProps["assistantAvatarUrl"];
   assistantAvatarSource?: ReplyAuthorProps["assistantAvatarSource"];
@@ -261,6 +264,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onQueueSteer?: (id: string) => void;
   onQueueMove?: (id: string, targetId: string) => void;
   pausedQueueIds?: ReadonlySet<string>;
+  hiddenPausedCount?: number;
   providerPaused?: boolean;
   displayQueue?: ChatQueueDisplayItem[];
   onSteerNow?: (runId: string) => void;

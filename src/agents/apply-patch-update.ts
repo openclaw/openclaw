@@ -51,7 +51,12 @@ export async function applyUpdateHunk(
   });
 
   const source = parseSourceFile(originalContents);
-  const replacements = computeReplacements(source, filePath, chunks, options.staged !== true);
+  const replacements = computeReplacements(
+    source,
+    filePath,
+    chunks,
+    options.staged ? "staged" : "file",
+  );
   const newLines = applyReplacements(source.lines, replacements);
   ensureInteriorEndings(newLines, source.preferredEnding);
   return source.bom + newLines.map((line) => line.text + line.ending).join("");
@@ -61,7 +66,7 @@ function computeReplacements(
   source: SourceFile,
   filePath: string,
   chunks: UpdateFileChunk[],
-  detectApplied: boolean,
+  sourceKind: "file" | "staged",
 ): Replacement[] {
   const originalLines = source.lines.map((line) => line.text);
   const replacements: Replacement[] = [];
@@ -133,7 +138,8 @@ function computeReplacements(
     }
     if (search.kind === "missing") {
       const applied =
-        detectApplied && chunk.contextOldIndexes.slice(0, newSlice.length).includes(undefined)
+        sourceKind === "file" &&
+        chunk.contextOldIndexes.slice(0, newSlice.length).includes(undefined)
           ? seekSequence(originalLines, newSlice, lineIndex, chunk.isEndOfFile, true)
           : undefined;
       const hintStart = chunk.isEndOfFile
@@ -146,6 +152,7 @@ function computeReplacements(
               originalLines.slice(hintStart).join("\n"),
               chunk.oldLines.join("\n"),
               hintStart + 1,
+              sourceKind,
             );
       throw new ToolInputError(
         `Failed to find expected lines in ${filePath}:\n${quotePatchLines(chunk.oldLines)}${hint}`,

@@ -58,7 +58,12 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
     kind: "retry" | "edit" | "discard",
     callback: () => ((id: string) => void) | null | undefined,
   ) => {
-    const label = () => (kind === "retry" ? action()?.label : undefined);
+    const label = () => {
+      if (kind === "retry") {
+        return props.status?.savedRecording ? t("chat.queue.sendRecording") : action()?.label;
+      }
+      return kind === "discard" && props.status?.savedRecording ? t("common.delete") : undefined;
+    };
     const accessibleName = () => {
       if (kind === "discard") {
         return undefined;
@@ -84,7 +89,9 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
             class={["chat-send-status__action", `chat-send-status__${kind}`]}
             type="button"
             aria-label={accessibleName()}
-            title={kind === "discard" ? t("chat.queue.discardPendingMessage") : undefined}
+            title={
+              kind === "discard" ? (label() ?? t("chat.queue.discardPendingMessage")) : undefined
+            }
             onClick={(event: MouseEvent) => {
               if (props.status && (kind === "retry" || event.detail <= 1)) {
                 callback()?.(props.status.id);
@@ -102,7 +109,9 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
       return t("connection.restoring");
     }
     if (state === "failed") {
-      return t("chat.queue.notSent");
+      return props.status?.savedRecording
+        ? t("chat.queue.savedRecording")
+        : t("chat.queue.notSent");
     }
     if (state === "held") {
       return t("chat.queue.states.needsReview");

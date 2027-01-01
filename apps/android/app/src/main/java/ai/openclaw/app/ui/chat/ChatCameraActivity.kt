@@ -1,10 +1,11 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.NodeApp
 import ai.openclaw.app.chat.OUTBOX_MAX_VIDEO_COMMAND_ATTACHMENT_BYTES
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.node.CameraCaptureManager
-import ai.openclaw.app.ui.OpenClawTheme
-import ai.openclaw.app.ui.design.ClawDesignTheme
+import ai.openclaw.app.ui.OpenClawAppTheme
+import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawTheme
 import android.Manifest
 import android.annotation.SuppressLint
@@ -58,7 +59,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -124,10 +124,9 @@ class ChatCameraActivity : ComponentActivity() {
     directory = requestedDirectory
     WindowCompat.setDecorFitsSystemWindows(window, false)
     setContent {
-      OpenClawTheme {
-        ClawDesignTheme {
-          CameraScreen()
-        }
+      val app = application as NodeApp
+      OpenClawAppTheme(app.prefs) {
+        CameraScreen()
       }
     }
     val future = ProcessCameraProvider.getInstance(this)
@@ -322,25 +321,23 @@ class ChatCameraActivity : ComponentActivity() {
   @Composable
   private fun CameraScreen() {
     BackHandler(onBack = ::cancelCapture)
-    Column(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(ClawTheme.colors.canvas).systemBarsPadding()) {
       Row(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        IconButton(onClick = ::cancelCapture) {
-          Icon(Icons.Default.Close, nativeString("Close"), tint = Color.White)
-        }
-        Text(nativeString("Camera"), color = Color.White, style = ClawTheme.type.title)
-        IconButton(
+        ClawPlainIconButton(Icons.Default.Close, nativeString("Close"), onClick = ::cancelCapture)
+        Text(nativeString("Camera"), color = ClawTheme.colors.text, style = ClawTheme.type.title)
+        ClawPlainIconButton(
+          Icons.Default.FlipCameraAndroid,
+          nativeString("Switch camera"),
           enabled = canSwitchCamera && !busy,
           onClick = {
             frontFacing = !frontFacing
             bindCamera()
           },
-        ) {
-          Icon(Icons.Default.FlipCameraAndroid, nativeString("Switch camera"), tint = Color.White)
-        }
+        )
       }
       Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
         AndroidView(
@@ -352,7 +349,11 @@ class ChatCameraActivity : ComponentActivity() {
           },
           modifier = Modifier.fillMaxSize(),
         )
-        if (!ready && error == null) Text(nativeString("Starting camera…"), color = Color.White)
+        if (!ready && error == null) {
+          Box(Modifier.fillMaxSize().background(ClawTheme.colors.canvas), contentAlignment = Alignment.Center) {
+            Text(nativeString("Starting camera…"), color = ClawTheme.colors.text, style = ClawTheme.type.body)
+          }
+        }
       }
       Column(
         Modifier.fillMaxWidth().padding(16.dp),
@@ -360,7 +361,7 @@ class ChatCameraActivity : ComponentActivity() {
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
         error?.let { message ->
-          Text(message, color = ClawTheme.colors.warning)
+          Text(message, color = ClawTheme.colors.warning, style = ClawTheme.type.body)
           if (!ready && provider != null) TextButton(onClick = ::bindCamera) { Text(nativeString("Try again")) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -377,7 +378,7 @@ class ChatCameraActivity : ComponentActivity() {
           }
         }
         IconButton(
-          modifier = Modifier.size(72.dp).background(if (mode == Mode.Video) ClawTheme.colors.accent else Color.White, CircleShape),
+          modifier = Modifier.size(72.dp).background(if (recording != null) ClawTheme.colors.danger else ClawTheme.colors.text, CircleShape),
           enabled = ready && (!busy || (recording != null && !stoppingVideo)),
           onClick = {
             if (recording != null) {
@@ -396,7 +397,7 @@ class ChatCameraActivity : ComponentActivity() {
               mode == Mode.Photo -> Icons.Default.PhotoCamera to nativeString("Take photo")
               else -> Icons.Default.Videocam to nativeString("Record video")
             }
-          Icon(icon, label, modifier = Modifier.size(32.dp), tint = if (mode == Mode.Photo) Color.Black else Color.White)
+          Icon(icon, label, modifier = Modifier.size(32.dp), tint = ClawTheme.colors.canvas)
         }
       }
     }

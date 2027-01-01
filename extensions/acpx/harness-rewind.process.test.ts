@@ -6,6 +6,15 @@ import type {
   AgentHarnessAttemptParamsV2,
   AgentHarnessV2,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type {
+  OpenClawPluginCommandDefinition,
+  PluginCommandContext,
+} from "openclaw/plugin-sdk/plugin-entry";
+import type {
+  OpenAsyncKeyedStoreOptions,
+  PluginStateActionAuthority,
+  PluginStateKeyedStore,
+} from "openclaw/plugin-sdk/plugin-state-runtime";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import {
   createPluginRuntimeMock,
@@ -27,6 +36,7 @@ import { ownerAgentScript } from "./src/runtime-process.test-support.js";
 type OwnerAgentReply = {
   sessionId: string;
   history: string[];
+  refreshLaunchId?: string | null;
 };
 
 async function withAcpxHarnessFixture(
@@ -36,6 +46,10 @@ async function withAcpxHarnessFixture(
     agentId: string;
     storePath: string;
     workspaceDir: string;
+    runCommand: (
+      scope: { agentId: string; sessionKey: string; sessionId: string; storePath: string },
+      args: string,
+    ) => Promise<string | undefined>;
     initSession: (
       sessionKey: string,
       sessionId: string,
@@ -49,8 +63,9 @@ async function withAcpxHarnessFixture(
       scope: { agentId: string; sessionKey: string; sessionId: string; storePath: string },
       prompt: string,
       runId: string,
-    ) => Promise<{ entryId: string; nativeSessionId: string; history: string[] }>;
+    ) => Promise<Omit<OwnerAgentReply, "sessionId"> & { entryId: string; nativeSessionId: string }>;
   }) => Promise<void>,
+  passRefreshLaunchId?: boolean,
 ) {
   await withOpenClawTestState({ label, applyEnv: true }, async (state) => {
     const peerDir = path.join(state.root, "peer");
@@ -63,7 +78,11 @@ async function withAcpxHarnessFixture(
       openClawToolsMcpBridge: false,
       timeoutSeconds: 15,
       agents: {
-        pi: { command: process.execPath, args: [ownerAgentScript, peerDir, "--model-controls"] },
+        pi: {
+          command: process.execPath,
+          args: [ownerAgentScript, peerDir, "--model-controls", "--capture-refresh-launch-id"],
+          ...(passRefreshLaunchId ? { passRefreshLaunchId } : {}),
+        },
       },
     };
     const appConfig = {
@@ -78,18 +97,55 @@ async function withAcpxHarnessFixture(
     };
 
     const harnesses: AgentHarnessV2[] = [];
+    const commands = new Map<string, OpenClawPluginCommandDefinition>();
+    const values = new Map<string, { value: unknown; revision: number }>();
     plugin.register(
       createTestPluginApi({
         config: appConfig,
         pluginConfig,
         runtime: createPluginRuntimeMock({
           config: { current: () => appConfig },
+          agent: { resolveAgentWorkspaceDir: () => state.workspaceDir },
           state: {
             resolveStateDir,
-            openKeyedStoreV2: createEmptyAcpxKeyedStore,
+            openKeyedStoreV2: <T>(
+              options: OpenAsyncKeyedStoreOptions,
+              authority?: PluginStateActionAuthority,
+            ): PluginStateKeyedStore<T, 2> => {
+              const empty = createEmptyAcpxKeyedStore<T>();
+              if (options.namespace !== "native-session-bindings") {
+                return empty;
+              }
+              return {
+                ...empty,
+                lookup: async (key) => values.get(key)?.value as T | undefined,
+                observe: async (key) => ({
+                  value: values.get(key)?.value as T | undefined,
+                  comparison: String(values.get(key)?.revision ?? 0),
+                }),
+                compareAndApply: async (key, comparison, intent) => {
+                  authority?.assertCurrent();
+                  const current = values.get(key);
+                  const revision = current?.revision ?? 0;
+                  if (comparison !== String(revision)) {
+                    return {
+                      status: "conflict",
+                      current: {
+                        value: current?.value as T | undefined,
+                        comparison: String(revision),
+                      },
+                    };
+                  }
+                  assert(intent.action === "set");
+                  values.set(key, { value: intent.value, revision: revision + 1 });
+                  return { status: "applied" };
+                },
+              };
+            },
           },
         }),
         registerAgentHarness: (harness) => harnesses.push(harness),
+        registerCommand: (command) => commands.set(command.name, command),
       }),
     );
 
@@ -98,6 +154,31 @@ async function withAcpxHarnessFixture(
 
     const agentId = "main";
     const storePath = resolveStorePath(undefined, { agentId });
+    const runCommand = async (
+      scope: { agentId: string; sessionKey: string; sessionId: string; storePath: string },
+      args: string,
+    ) => {
+      const command = commands.get("acpx");
+      assert(command, "ACPX command must be registered");
+      const assertCurrent = () => {};
+      return (
+        await command.handler({
+          ...scope,
+          sessionTarget: scope,
+          channel: "webchat",
+          config: appConfig,
+          args,
+          commandBody: `/acpx ${args}`,
+          isAuthorizedSender: true,
+          senderIsOwner: true,
+          assertOwnerCurrent: assertCurrent,
+          runtimeContext: { withIdleSession: async (mutate) => mutate(assertCurrent) },
+          requestConversationBinding: async () => ({ status: "error", message: "Unavailable" }),
+          detachConversationBinding: async () => ({ removed: false }),
+          getCurrentConversationBinding: async () => null,
+        } satisfies PluginCommandContext)
+      ).text;
+    };
 
     const initSession = async (sessionKey: string, sessionId: string) => {
       await upsertSessionEntry({
@@ -183,7 +264,12 @@ async function withAcpxHarnessFixture(
         JSON.stringify(result.terminal, (_k, v) => (v instanceof Error ? v.message : v)),
       ).toEqual({ kind: "ok" });
       const parsed = JSON.parse(result.assistantTexts.join("")) as OwnerAgentReply;
-      return { entryId, nativeSessionId: parsed.sessionId, history: parsed.history };
+      return {
+        entryId,
+        nativeSessionId: parsed.sessionId,
+        history: parsed.history,
+        refreshLaunchId: parsed.refreshLaunchId,
+      };
     };
 
     try {
@@ -192,6 +278,7 @@ async function withAcpxHarnessFixture(
         agentId,
         storePath,
         workspaceDir: state.workspaceDir,
+        runCommand,
         initSession,
         runTurn,
       });
@@ -202,6 +289,48 @@ async function withAcpxHarnessFixture(
     }
   });
 }
+
+it.each([false, true])("switches the selected chat with launcher ID opt-in %s", async (optIn) => {
+  await withAcpxHarnessFixture(
+    "acpx-refresh-host",
+    async (ctx) => {
+      const scope = await ctx.initSession("agent:main:acp-refresh-host", "acp-refresh-1");
+      const other = await ctx.initSession("agent:main:acp-refresh-sibling", "acp-sibling-1");
+      const original = await ctx.runTurn(scope, "retained original context", "run-1");
+      const sibling = await ctx.runTurn(other, "sibling remains active", "run-2");
+      expect(original.refreshLaunchId).toBeNull();
+      expect(sibling.refreshLaunchId).toBeNull();
+      expect(await ctx.runCommand(scope, "binding")).toBe("Native binding initial.");
+      const reservation = await ctx.runCommand(scope, "refresh initial request-1");
+      expect(reservation).toContain("Refresh request-1 is queued");
+      const launchId = reservation?.match(/Candidate launch ID ([a-f0-9-]{36})\./)?.[1] ?? null;
+      if (optIn) {
+        assert(launchId, "opted-in refresh returned a candidate launch ID");
+      } else {
+        expect(launchId).toBeNull();
+      }
+      const refreshed = await ctx.runTurn(scope, "the next message exactly once", "run-3");
+      expect(refreshed.nativeSessionId).not.toBe(original.nativeSessionId);
+      expect(refreshed.refreshLaunchId).toBe(launchId);
+      expect(refreshed.history).toHaveLength(1);
+      expect(refreshed.history[0]).toContain("retained original context");
+      expect(refreshed.history[0]?.match(/the next message exactly once/g)).toHaveLength(1);
+      expect(await ctx.runCommand(scope, "refresh initial request-1")).toContain(
+        "Refresh request-1 committed",
+      );
+      const continued = await ctx.runTurn(other, "sibling continues", "run-4");
+      expect(continued.nativeSessionId).toBe(sibling.nativeSessionId);
+      expect(continued.refreshLaunchId).toBeNull();
+      if (optIn) {
+        assert(launchId);
+        const siblingReservation = await ctx.runCommand(other, "refresh initial request-1");
+        expect(siblingReservation).toMatch(/Candidate launch ID [a-f0-9-]{36}\./);
+        expect(siblingReservation).not.toContain(launchId);
+      }
+    },
+    optIn,
+  );
+});
 
 describe("ACP harness withSessionContextReset", () => {
   it("invokes ACPX context retirement when the host commits a rewind", async () => {

@@ -39,6 +39,7 @@ type QueueFifo = {
 };
 
 type LaneQueue = {
+  holds?: Map<string, Set<{ sessionKey: string; requesterSessionKey: string }>>;
   background: QueueFifo;
   normal: QueueFifo;
   foreground: QueueFifo;
@@ -119,9 +120,28 @@ export function enqueueLaneQueue(queue: LaneQueue, entry: QueueEntry): number {
   return queuedAhead;
 }
 
+function isHeld(holds: NonNullable<LaneQueue["holds"]>, task: QueueEntry["taskIdentity"]) {
+  const reservations = task?.runId && holds.get(task.runId);
+  if (reservations) {
+    for (const hold of reservations) {
+      if (
+        hold.sessionKey === task.sessionKey &&
+        hold.requesterSessionKey === task.requesterSessionKey
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function peekLaneQueue(queue: LaneQueue): QueueEntry | undefined {
-  let selected = queue.foreground.head;
-  for (const head of [queue.normal.head, queue.background.head]) {
+  let selected: QueueEntry | undefined;
+  for (const fifo of [queue.foreground, queue.normal, queue.background]) {
+    let head = fifo.head;
+    while (head && queue.holds && isHeld(queue.holds, head.taskIdentity)) {
+      head = head.next;
+    }
     if (head && (!selected || compareQueueEntries(head, selected) < 0)) {
       selected = head;
     }

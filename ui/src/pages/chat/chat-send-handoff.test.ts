@@ -117,16 +117,16 @@ it.each(["steer", "interrupt"] as const)(
 );
 
 it.each([
-  { followUpMode: "followup", listed: "waiting", sends: 0 },
-  { followUpMode: "followup", listed: "idle", sends: 0 },
-  { followUpMode: "followup", listed: "absent", sends: 0 },
-  { followUpMode: "followup", listed: "resumed since", sends: 1 },
-  { followUpMode: "collect", listed: "waiting", sends: 0 },
-  { followUpMode: "steer", listed: "waiting", sends: 1 },
-  { followUpMode: "steer", listed: "idle", sends: 1 },
+  { followUpMode: "followup", listed: "waiting" },
+  { followUpMode: "followup", listed: "idle" },
+  { followUpMode: "followup", listed: "absent" },
+  { followUpMode: "followup", listed: "resumed since" },
+  { followUpMode: "collect", listed: "waiting" },
+  { followUpMode: "steer", listed: "waiting" },
+  { followUpMode: "steer", listed: "idle" },
 ] as const)(
-  "$followUpMode while history reveals an agent waiting for a command (listed: $listed): $sends sent",
-  async ({ followUpMode, listed, sends }) => {
+  "sends $followUpMode to the Gateway while the agent waits for a command (listed: $listed)",
+  async ({ followUpMode, listed }) => {
     const { host, loading, sending, resolveHistory } = startWithCachedHistory(
       "Start the next task",
       followUpMode,
@@ -138,10 +138,10 @@ it.each([
     resolveHistory();
     await loading;
     await sending;
-    expect(chat.requestCalls(host.request, "chat.send")).toHaveLength(sends);
-    expect(host.chatQueue).toHaveLength(1 - sends);
-    if (followUpMode === "steer") {
-      expect(chat.findChatSendPayload(host)).toMatchObject({ queueMode: "steer" });
+    expect(chat.requestCalls(host.request, "chat.send")).toHaveLength(1);
+    expect(host.chatQueue).toEqual([]);
+    if (listed !== "resumed since") {
+      expect(chat.findChatSendPayload(host)).toMatchObject({ queueMode: followUpMode });
     }
   },
 );

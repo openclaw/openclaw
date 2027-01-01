@@ -399,7 +399,8 @@ it.for([
               if (mode.managed) {
                 await changeLease("release");
               }
-              return { status: "running", pid: mode.managed ? holder.pid : process.pid };
+              const unrelatedPid = 999_999_999;
+              return { status: "running", pid: mode.managed ? holder.pid : unrelatedPid };
             },
           }),
         );
