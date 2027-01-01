@@ -18,6 +18,18 @@ import {
   type SidebarSessionAttention,
 } from "./app-sidebar-session-types.ts";
 
+function foldsIntoParent(
+  row: GatewaySessionRow | undefined,
+  rowsByKey?: ReadonlyMap<string, GatewaySessionRow>,
+) {
+  return Boolean(
+    row &&
+    (isSubagentSessionKey(row.key) ||
+      (row.createdSurface === "side-chat" &&
+        (row.archived !== true || rowsByKey?.get(row.parentSessionKey ?? "")?.archived))),
+  );
+}
+
 function summarizeChildren(
   children: readonly SidebarRecentSession[],
   unloadedAttention: readonly SidebarSessionAttention[],
@@ -30,7 +42,7 @@ function summarizeChildren(
   let workspaceConflictCount = 0;
   const unreadHiddenRuns: SidebarRecentSession[] = [];
   for (const child of children) {
-    if (onlySubagents && !isSubagentSessionKey(child.key)) {
+    if (onlySubagents && !child.isSideChat && !isSubagentSessionKey(child.key)) {
       runningChildCount += child.subagentSummary?.runningChildCount ?? 0;
       queuedChildCount += child.subagentSummary?.queuedChildCount ?? 0;
       continue;
@@ -44,8 +56,9 @@ function summarizeChildren(
       : child.attention;
     childAttention.push(attention);
     unreadChildCount +=
-      Number(onlySubagents ? isAcknowledgeableHiddenRun(child) : child.unread) +
-      (descendants?.unreadChildCount ?? 0);
+      Number(
+        onlySubagents && !child.isSideChat ? isAcknowledgeableHiddenRun(child) : child.unread,
+      ) + (descendants?.unreadChildCount ?? 0);
     const visuallyActive = child.isRunVisuallyActive ?? child.hasActiveRun;
     runningChildCount +=
       Number(childShowsParentWorking(child)) + (descendants?.runningChildCount ?? 0);
@@ -80,7 +93,8 @@ export function isIndependentSessionRoot(
 ) {
   return (
     row &&
-    ((grouping === "category" && row.category?.trim() && !isSubagentSessionKey(row.key)) ||
+    !foldsIntoParent(row) &&
+    ((grouping === "category" && row.category?.trim()) ||
       ((grouping === "category" || grouping === "none") && previewRoot?.(row)))
   );
 }
@@ -183,14 +197,13 @@ function createSessionTreeBuilder(
     const childLoadParentKeys = new Set<string>([row.key]);
     const descendants = childSessionKeys.flatMap((key) => {
       const child = rowsByKey.get(key);
+      const folded = isSubagentSessionKey(key) || foldsIntoParent(child);
       const projectedChild =
         child && !ancestors.has(key)
           ? (kept?.(key) ?? build(child, true, ancestors, row.key))
           : null;
-      navigationChildKeys.push(
-        ...(isSubagentSessionKey(key) ? (projectedChild?.childSessionKeys ?? []) : [key]),
-      );
-      if (isSubagentSessionKey(key)) {
+      navigationChildKeys.push(...(folded ? (projectedChild?.childSessionKeys ?? []) : [key]));
+      if (folded) {
         for (const loadParentKey of projectedChild?.childLoadParentKeys ?? []) {
           childLoadParentKeys.add(loadParentKey);
         }
@@ -198,7 +211,7 @@ function createSessionTreeBuilder(
       return projectedChild ? [projectedChild] : [];
     });
     const foldedChildren = descendants.flatMap((child) =>
-      isSubagentSessionKey(child.key) ? child.children : [child],
+      child.isSideChat || isSubagentSessionKey(child.key) ? child.children : [child],
     );
     const children = compareSessions
       ? foldedChildren.toSorted((a, b) =>
@@ -302,7 +315,7 @@ function projectedRootRows(params: SessionTreeParams) {
   const { roots, grouping = "category", mainSessionKeys = new Set<string>() } = params;
   const rootKeys = new Set(roots.filter((row) => row.archived !== true).map((row) => row.key));
   return roots.filter((row) => {
-    if (isSubagentSessionKey(row.key)) {
+    if (foldsIntoParent(row, params.rowsByKey)) {
       return false;
     }
     if (isIndependentSessionRoot(row, grouping, params.previewRoot)) {

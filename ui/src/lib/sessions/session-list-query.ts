@@ -275,6 +275,7 @@ export function canApplySessionListSnapshot(
         (options.boardFace !== undefined && excluded.boardFace !== options.boardFace) ||
         (options.includeGlobal === false && excluded.kind === "global") ||
         (options.excludeDock !== false && excluded.isDock === true) ||
+        (options.excludeSideChats === true && excluded.createdSurface === "side-chat") ||
         (options.includeUnknown === false && excluded.kind === "unknown") ||
         !sessionMatchesArchivedFilter(excluded, options.archivedFilter ?? "active") ||
         (options.involvingMe === true && excluded.hiddenFromInvolvingMe === true))
@@ -349,6 +350,7 @@ export function canApplySessionListSnapshot(
       existing.kind !== next.kind ||
       (sortBy === "activity" && next.createdVia === "cron") ||
       (options.excludeDock !== false && (existing.isDock === true || next.isDock === true)) ||
+      existing.createdSurface !== next.createdSurface ||
       (existing.archived === true) !== (next.archived === true) ||
       (existing.pinned === true) !== (next.pinned === true) ||
       existing.pinnedAt !== next.pinnedAt ||
@@ -823,6 +825,7 @@ export function isPrimarySessionListQuery(options: SessionListScope): boolean {
     query.excludeCronKeys !== true &&
     query.excludeSystem !== true &&
     query.excludeDock !== false &&
+    query.excludeSideChats !== true &&
     query.includeGlobal === true &&
     query.includeUnknown === true &&
     query.configuredAgentsOnly === true
