@@ -125,11 +125,22 @@ export function retainSqliteWriteAdmissionService(
   };
 }
 
+const nativeBeginFailures = new WeakMap<object, DatabaseSync>();
+
+export function failedNativeSqliteBegin(db: DatabaseSync, error: unknown): boolean {
+  return typeof error === "object" && error !== null && nativeBeginFailures.get(error) === db;
+}
+
 function execNativeBegin(db: DatabaseSync, diagnostics: SqliteBeginAdmissionDiagnostics): void {
   const startedAt = Date.now();
   diagnostics.nativeAttempts += 1;
   try {
     db.exec("BEGIN IMMEDIATE");
+  } catch (error) {
+    if (typeof error === "object" && error !== null) {
+      nativeBeginFailures.set(error, db);
+    }
+    throw error;
   } finally {
     diagnostics.nativeMs += Date.now() - startedAt;
   }

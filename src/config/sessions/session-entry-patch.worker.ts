@@ -1,8 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Transferable } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { EngineConnection } from "../../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
+import { runWithSqliteBusyTimeout } from "../../infra/sqlite-busy-timeout.js";
 import { readSqliteDatabaseScopedWriteToken } from "../../infra/sqlite-database-admission.js";
+import { failedNativeSqliteBegin } from "../../infra/sqlite-transaction.js";
+import { retryBusyWorkerBegin } from "../../infra/sqlite-worker-admission-retry.js";
 import { bindSqliteWorkerDatabase } from "../../infra/sqlite-worker-binding.js";
 import type {
   SqliteWorkerBackend,
@@ -158,9 +161,10 @@ export function readSessionEntryPatchSnapshot(
 
 export function commitSessionEntryPatch(
   input: SessionEntryPatchCommit | SessionEntryPatchReduction,
-  { writeTransaction, admit }: AgentWorkerOperationContext,
+  context: AgentWorkerOperationContext,
 ): SessionEntryPatchReceipt {
-  return writeTransaction(input.operationLabel, "Session patch", (database) => {
+  const { writeTransaction, admit } = context;
+  const write = (database: OpenClawAgentDatabase) => {
     const reuseEntry =
       input.retainedEntry &&
       input.retainedEntry.writeToken ===
@@ -331,7 +335,37 @@ export function commitSessionEntryPatch(
       }
     }
     return transferSessionEntryWorkerCandidate(database, admit, result);
-  });
+  };
+  const run = (operation: typeof write) =>
+    writeTransaction(input.operationLabel, "Session patch", operation);
+  if (!("operation" in input) || input.operation.kind !== "observer-digest") {
+    return run(write);
+  }
+  const database = getOpenClawAgentDatabaseIfOpen(context.options) ?? context.open();
+  const { db } = database;
+  if (isPostgresSqlConnection(db)) {
+    return run(write);
+  }
+  return retryBusyWorkerBegin(
+    database,
+    write,
+    (operation, busyTimeoutMs) => {
+      if (busyTimeoutMs === undefined) {
+        return run(operation);
+      }
+      if (getOpenClawAgentDatabaseIfOpen(context.options)?.db !== db) {
+        throw new Error("Session patch lost its canonical database owner");
+      }
+      return runWithSqliteBusyTimeout(db, busyTimeoutMs, (restore) =>
+        run((current) => {
+          restore();
+          return operation(current);
+        }),
+      );
+    },
+    "standard",
+    (error) => failedNativeSqliteBegin(db, error),
+  );
 }
 
 export function transferSessionEntryWorkerCandidate(
