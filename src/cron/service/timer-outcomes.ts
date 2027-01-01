@@ -107,6 +107,7 @@ export function applyJobResult(
     triggeredCronRetryAfterMs?: number;
     scheduleOwnership?: CronScheduleOwnership;
     scheduleOwnershipAtMs?: number;
+    releasedRetryAtMs?: number;
     replacedOneShot?: boolean;
     replay?: boolean;
     replaySchedule?: { nextRunAtMs?: number };
@@ -495,7 +496,11 @@ export function applyJobResult(
       job.state.pacedNextRunAtMs = scheduleNextRun(
         result.endedAt + Math.max(MIN_REFIRE_GAP_MS, oneShotNextCheck.delayMs),
       );
-    } else if (job.schedule.kind === "at" && isJobEnabled(job)) {
+    } else if (
+      job.schedule.kind === "at" &&
+      (isJobEnabled(job) ||
+        (opts.releasedRetryAtMs !== undefined && permanentFailure?.recovery === "enable"))
+    ) {
       if (result.status === "ok" || result.status === "skipped") {
         job.enabled = false;
         job.state.nextRunAtMs = undefined;
@@ -866,6 +871,7 @@ export function applyOutcomeToAuthoritativeJob(
     request?: {
       preserveCadence: boolean;
       scheduleOwnershipAtMs: number;
+      releasedRetryAtMs?: number;
       onExitWatcherCompletion?: boolean;
     };
   },
@@ -954,6 +960,7 @@ export function applyOutcomeToAuthoritativeJob(
     triggeredCronRetryAfterMs:
       triggerOwnership === "current" ? opts.triggeredCronRetryAfterMs : undefined,
     scheduleOwnershipAtMs: opts.request?.scheduleOwnershipAtMs,
+    releasedRetryAtMs: opts.request?.releasedRetryAtMs,
     replacedOneShot: result.activeJobMarker?.oneShotMoved === true && job.schedule.kind === "at",
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,
     oneShotFailedAttempts: opts.oneShotFailedAttempts,
