@@ -354,7 +354,7 @@ export const pushHandlers = {
         const storedUser = currentProfileId
           ? await getCanonicalUserPreferences(currentProfileId, [WEB_PUSH_USER_PREFERENCES_KEY])
           : undefined;
-        const identity = await loadDeviceIdentityIfPresentAsync();
+        const identity = await loadDeviceIdentityIfPresentAsync().catch(() => undefined);
         authorized.assertCurrent();
         if (currentProfileId && storedUser?.profileId !== currentProfileId) {
           throw new Error("Web Push requester profile changed");

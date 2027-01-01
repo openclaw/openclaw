@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { loadOrCreateProcessDeviceIdentityAsync } from "../../infra/device-identity-async.js";
+import * as deviceIdentity from "../../infra/device-identity-async.js";
 import { normalizeWebPushNotificationPreferences } from "../../infra/push-web-preferences.js";
 import { registerWebPushSubscription } from "../../infra/push-web.js";
 import * as preferences from "../../state/user-preferences.js";
@@ -19,7 +19,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-it("runs web-push preference get and set without preparing SQLite on the calling thread", async () => {
+it.each([false, true])("loads preferences off-thread (identity failed: %s)", async (failed) => {
   vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-push-preferences-"));
   const profileId = ensureProfileForEmail("push-owner@example.test").id;
   const endpoint = new URL("/preferences", "https://push.example.test").href;
@@ -28,7 +28,12 @@ it("runs web-push preference get and set without preparing SQLite on the calling
     keys: { p256dh: ["synthetic", "p256dh"].join("-"), auth: ["synthetic", "auth"].join("-") },
     binding: { deviceId: "browser-device", userProfileId: profileId },
   });
-  const { deviceId: gatewayId } = await loadOrCreateProcessDeviceIdentityAsync();
+  const { deviceId: gatewayId } = await deviceIdentity.loadOrCreateProcessDeviceIdentityAsync();
+  if (failed) {
+    vi.spyOn(deviceIdentity, "loadDeviceIdentityIfPresentAsync").mockRejectedValue(
+      new Error("Synthetic identity lookup failure"),
+    );
+  }
   const native = vi.spyOn(DatabaseSync.prototype, "prepare");
   const order: string[] = [];
   const respond = vi.fn(() => order.push("response"));
@@ -48,7 +53,10 @@ it("runs web-push preference get and set without preparing SQLite on the calling
     ),
     respond,
     isWebchatConnect: () => false,
-    context: createDirectChatContext({ getRuntimeConfig: () => ({}), broadcastToConnIds: vi.fn() }),
+    context: createDirectChatContext({
+      getRuntimeConfig: () => ({}),
+      broadcastToConnIds: vi.fn(),
+    }),
   };
   options.context.getClientConnIds = (predicate) =>
     options.client && (!predicate || predicate(options.client))
@@ -97,7 +105,11 @@ it("runs web-push preference get and set without preparing SQLite on the calling
   });
   expect(respond.mock.calls.at(-1)).toMatchObject([
     true,
-    { durableIdentity: true, gatewayId, user: { detailLevel: "detailed" } },
+    {
+      durableIdentity: true,
+      ...(failed ? {} : { gatewayId }),
+      user: { detailLevel: "detailed" },
+    },
     undefined,
   ]);
   expect(native).not.toHaveBeenCalled();

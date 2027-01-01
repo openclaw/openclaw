@@ -33,6 +33,7 @@ import {
 } from "./notification-authority.js";
 import type { NotificationDestination } from "./notification-delivery.js";
 import { renderNotificationCopy, type NotificationIntent } from "./notification-intent.js";
+import { ADMIN_SCOPE } from "./operator-scopes.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import type { SessionViewerPresenceDeclarations } from "./session-viewer-presence.js";
 import {
@@ -86,6 +87,17 @@ export function createWebPushNotificationDestination(
   >();
   return {
     deliver(intent: NotificationIntent) {
+      if (intent.question?.sessionKey) {
+        const sessionKeys = [intent.question.sessionKey];
+        const canReceive = intent.canReceive;
+        intent = {
+          ...intent,
+          sessionKeys,
+          visibilityScopes: [ADMIN_SCOPE],
+          visibilityFromDevice: true,
+          canReceive: (access) => canReceive({ ...access, sessionKeys }),
+        };
+      }
       let stage = "subscriptions";
       return (async () => {
         const { agentId, sessionKeys, recipient } = intent;
@@ -122,7 +134,11 @@ export function createWebPushNotificationDestination(
           stage = "sender";
           const sender = await limitPreparation(prepareWebPushNotificationSender);
           const gatewayId = intent.question
-            ? (await limitPreparation(loadOrCreateProcessDeviceIdentityAsync)).deviceId
+            ? (
+                await limitPreparation(loadOrCreateProcessDeviceIdentityAsync).catch(
+                  () => undefined,
+                )
+              )?.deviceId
             : undefined;
           stage = "authority";
           const preparedIcon =

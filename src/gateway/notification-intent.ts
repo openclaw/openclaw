@@ -31,6 +31,7 @@ type NotificationDetailLevel = WebPushDetailLevel;
 type NotificationRecipientAccess = {
   cfg: OpenClawConfig;
   client: GatewayClient;
+  sessionKeys?: readonly string[];
   sessionAccess: () => {
     sharing: ReturnType<typeof prepareProjectedSessionSharing>;
     target: (sessionKey: string) => SessionSharingTarget | null;
@@ -58,7 +59,7 @@ export type NotificationIntent = {
   requiredScopes: readonly string[];
   visibilityScopes?: readonly string[];
   visibilityFromDevice?: true;
-  question?: { expiresAtMs: number };
+  question?: { expiresAtMs: number; sessionKey?: string };
   recipient?: NotificationRecipient;
   questionPending?: () => boolean;
   sessionScoped?: true;
@@ -121,8 +122,8 @@ function sessionEventVisibility(params: {
   agentId?: string;
   sessionKeys: readonly string[];
 }): NotificationIntent["canReceive"] {
-  const { event, payload, agentId, sessionKeys } = params;
-  return ({ cfg, client, sessionAccess }) => {
+  const { event, payload, agentId } = params;
+  return ({ cfg, client, sessionAccess, sessionKeys = params.sessionKeys }) => {
     if (
       sessionKeys.length > 0 &&
       !canReceiveSessionEvent({
@@ -151,11 +152,7 @@ export function resolveEventNotificationIntent(
     return null;
   }
   const agentId = normalizeOptionalString(opts?.agentId ?? value.agentId);
-  const questionSessionKey =
-    event === "question.requested" && opts?.ordinaryQuestionNotice
-      ? normalizeOptionalString(value.sessionKey)
-      : undefined;
-  const sessionKeys = opts?.sessionKeys ?? (questionSessionKey ? [questionSessionKey] : []);
+  const sessionKeys = opts?.sessionKeys ?? [];
   const routing = {
     ...(agentId ? { agentId } : {}),
     sessionKeys,
@@ -182,14 +179,16 @@ export function resolveEventNotificationIntent(
       tag: `openclaw-question-${id}`,
       ...(questionId ? { path: `ask/${encodeURIComponent(questionId)}` } : {}),
       requiredScopes: [READ_SCOPE, QUESTIONS_SCOPE],
-      ...(questionSessionKey && !opts?.sessionKeys
-        ? { visibilityScopes: [ADMIN_SCOPE], visibilityFromDevice: true }
-        : {}),
       ...(opts?.ordinaryQuestionNotice &&
       questionId &&
       typeof value.expiresAtMs === "number" &&
       Number.isFinite(value.expiresAtMs)
-        ? { question: { expiresAtMs: value.expiresAtMs } }
+        ? {
+            question: {
+              expiresAtMs: value.expiresAtMs,
+              ...(!opts?.sessionKeys && sessionKey ? { sessionKey } : {}),
+            },
+          }
         : {}),
       urgency: "normal",
       sessionScoped: true,

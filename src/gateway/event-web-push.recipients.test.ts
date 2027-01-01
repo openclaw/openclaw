@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
+import * as deviceIdentity from "../infra/device-identity-async.js";
 import type { BoundWebPushSubscription } from "../infra/push-web.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createWebPushNotificationDestination } from "./event-web-push.js";
@@ -197,7 +197,7 @@ it.each([true, false])(
   "keeps only ordinary questions deliverable until their deadline (%s)",
   async (ordinary) => {
     if (ordinary) {
-      await loadOrCreateProcessDeviceIdentityAsync();
+      await deviceIdentity.loadOrCreateProcessDeviceIdentityAsync();
     }
     setBrowsers(askingBrowser("laptop"));
     const delivery = createNotificationDelivery([createWebPushNotificationDestination(() => ({}))]);
@@ -215,6 +215,22 @@ it.each([true, false])(
   },
 );
 
+it("keeps question delivery when optional identity lookup fails", async () => {
+  const identity = vi
+    .spyOn(deviceIdentity, "loadOrCreateProcessDeviceIdentityAsync")
+    .mockRejectedValue(new Error("Synthetic identity lookup failure"));
+  onTestFinished(() => {
+    identity.mockRestore();
+  });
+  setBrowsers(askingBrowser("laptop"));
+
+  askQuestion(createNotificationDelivery([createWebPushNotificationDestination(() => ({}))]));
+
+  await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+  expect(mocks.send.mock.calls[0]![0].payload.url).toBe("ask/backup-count");
+  expect(mocks.send.mock.calls[0]![0].payload.gatewayId).toBeUndefined();
+});
+
 it("distinguishes Gateway state identities when VAPID keys are shared", async () => {
   vi.stubEnv("OPENCLAW_VAPID_PUBLIC_KEY", "shared-test-public-key");
   vi.stubEnv("OPENCLAW_VAPID_PRIVATE_KEY", "shared-test-private-key");
@@ -225,7 +241,7 @@ it("distinguishes Gateway state identities when VAPID keys are shared", async ()
   const questionId = ` ${"q".repeat(81)} `;
   for (let index = 0; index < 2; index++) {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      const identity = await loadOrCreateProcessDeviceIdentityAsync();
+      const identity = await deviceIdentity.loadOrCreateProcessDeviceIdentityAsync();
       mocks.send.mockClear();
       mocks.publicationFinished.mockClear();
       setBrowsers(askingBrowser("laptop"));
