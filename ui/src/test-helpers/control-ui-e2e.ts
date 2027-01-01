@@ -820,7 +820,9 @@ function installControlUiMockGateway(
 
   function mockConfigSource(snapshot: MockConfigSnapshot) {
     return (
-      snapshot.sourceConfig ?? snapshot.resolved ?? parseMockConfig(snapshot.raw, snapshot.config)
+      snapshot.sourceConfig ??
+      snapshot.resolved ??
+      parseMockConfig(snapshot.raw, isRecord(snapshot.parsed) ? snapshot.parsed : snapshot.config)
     );
   }
 
@@ -1294,14 +1296,15 @@ function installControlUiMockGateway(
     }
   }
 
-  function readMockSnapshot(value: unknown, forPatch = false): MockConfigSnapshot | null {
+  function readMockSnapshot(value: unknown, allowParsed = false): MockConfigSnapshot | null {
     if (!isRecord(value)) {
       return null;
     }
     const raw =
-      typeof value.raw === "string" || (value.raw === null && (forPatch || value.valid === false))
+      typeof value.raw === "string" ||
+      (value.raw === null && (allowParsed || value.valid === false))
         ? value.raw
-        : forPatch && isRecord(value.config)
+        : allowParsed && isRecord(value.config)
           ? JSON.stringify(value.parsed ?? value.sourceConfig ?? value.resolved ?? value.config)
           : undefined;
     if (raw === undefined) {
@@ -1402,13 +1405,19 @@ function installControlUiMockGateway(
     if (pending) {
       return pending;
     }
-    if (configState) {
-      if (method === "config.get") {
-        return configState;
-      }
-      if (method === "config.set" || method === "config.apply") {
+    if (method === "config.get" && configState) {
+      return configState;
+    }
+    if (method === "config.set" || method === "config.apply") {
+      const seed = scenario.methodResponses["config.get"];
+      const snapshot =
+        configState ??
+        (isRecord(seed) && isRecord(seed.config) && typeof seed.hash === "string" && seed.hash
+          ? readMockSnapshot(seed, true)
+          : null);
+      if (snapshot) {
         const baseHash = isRecord(params) ? params.baseHash : undefined;
-        if (baseHash !== configState.hash) {
+        if (baseHash !== snapshot.hash) {
           return {
             __mockError: {
               code: "INVALID_REQUEST",
@@ -1428,7 +1437,7 @@ function installControlUiMockGateway(
             __mockError: { code: "INVALID_REQUEST", message: "Expected a config object in raw" },
           };
         }
-        const saved = writeMockConfig(configState, method, config, raw);
+        const saved = writeMockConfig(snapshot, method, config, raw);
         return {
           ...configuredAck,
           ok: true,
