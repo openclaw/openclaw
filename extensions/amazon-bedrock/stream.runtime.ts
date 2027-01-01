@@ -388,9 +388,8 @@ function streamBedrock(
         modelId: model.id,
         messages: convertMessages(context, model, cachePoint, toolConfig !== undefined),
         system: buildBedrockSystemPrompt(context.systemPrompt, cacheRetention, cachePoint),
-        inferenceConfig: buildBedrockInferenceConfig(options, model.id, {
+        inferenceConfig: buildBedrockInferenceConfig(options, model, {
           adaptiveThinking: sendsAdaptiveThinking,
-          claude: isAnthropicClaudeModel(model),
         }),
         toolConfig,
         additionalModelRequestFields,

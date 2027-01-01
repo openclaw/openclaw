@@ -23,10 +23,11 @@ import { createPayloadPatchStreamWrapper } from "openclaw/plugin-sdk/provider-st
 import { splitSystemPromptCacheBoundary } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
-  resolveBedrockPromptCachePolicy,
-  isGrok46BedrockModelRef,
+  acceptsBedrockTopP,
   resolveBedrockCachePoint,
   resolveBedrockCacheRetention,
+  resolveBedrockPromptCachePolicy,
+  resolveBedrockTopP,
   resolveModelProfileClasses,
   type BedrockPromptCachePolicy,
 } from "./bedrock-options.js";
@@ -96,7 +97,7 @@ function isBedrockAppInferenceProfile(modelId: string): boolean {
 type BedrockAppProfileTraits = {
   cachePolicy: BedrockPromptCachePolicy | undefined;
   omitTemperature: boolean;
-  omitTopP: boolean;
+  acceptsTopP: boolean;
   canonicalModelId?: string;
 };
 
@@ -138,12 +139,7 @@ async function resolveAppProfileTraits(
             : "claude"
           : undefined,
       omitTemperature: modelArns.some((id) => requiresClaudeDefaultSampling({ id })),
-      // Unidentified targets keep the pre-topP request rather than risk an unsupported field.
-      omitTopP:
-        modelArns.length === 0 ||
-        modelArns.some(
-          (arn) => !arn || isAnthropicBedrockModel(arn) || isGrok46BedrockModelRef(arn),
-        ),
+      acceptsTopP: modelArns.length > 0 && modelArns.every(acceptsBedrockTopP),
     };
     const canonicalModelIds = new Set(
       modelArns.map((arn) => resolveClaudeModelIdentity({ id: arn.split("/").pop() ?? arn })),
@@ -160,7 +156,7 @@ async function resolveAppProfileTraits(
     return {
       cachePolicy: isAnthropicBedrockModel(modelId) ? "claude-short" : undefined,
       omitTemperature: requiresClaudeDefaultSampling({ id: modelId }),
-      omitTopP: true,
+      acceptsTopP: false,
       ...(isReleasedAdaptiveClaudeGeneration(nameRef)
         ? { canonicalModelId: resolveClaudeModelIdentity(nameRef) }
         : {}),
@@ -249,13 +245,6 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
       return;
     }
     delete (inferenceConfig as Record<string, unknown>).temperature;
-  }
-
-  function omitUnsupportedPayloadTopP(payload: Record<string, unknown>): void {
-    const inferenceConfig = asOptionalRecord(payload.inferenceConfig);
-    if (inferenceConfig) {
-      delete inferenceConfig.topP;
-    }
   }
 
   function extractRegionFromBaseUrl(baseUrl: string | undefined): string | undefined {
@@ -453,6 +442,7 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
           payload: unknown,
           payloadModel: Model,
           traits?: BedrockAppProfileTraits,
+          topP?: number,
         ) => {
           if (payload && typeof payload === "object") {
             const payloadRecord = payload as Record<string, unknown>;
@@ -476,8 +466,10 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
             if (shouldOmitTemperature || traits?.omitTemperature) {
               omitUnsupportedClaudePayloadTemperature(payloadRecord);
             }
-            if (traits?.omitTopP) {
-              omitUnsupportedPayloadTopP(payloadRecord);
+            if (topP !== undefined) {
+              const inferenceConfig = asOptionalRecord(payloadRecord.inferenceConfig) ?? {};
+              inferenceConfig.topP = topP;
+              payloadRecord.inferenceConfig = inferenceConfig;
             }
           }
           return originalOnPayload?.(payload, payloadModel);
@@ -485,9 +477,10 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
         if (needsProfileIdentity) {
           return resolveAppProfileTraits(modelId, region, merged.signal, streamModel.name).then(
             (traits) => {
-              if (mayNeedCacheInjection || traits.omitTemperature || traits.omitTopP) {
+              const topP = traits.acceptsTopP ? resolveBedrockTopP(merged) : undefined;
+              if (mayNeedCacheInjection || traits.omitTemperature || topP !== undefined) {
                 merged.onPayload = (payload, payloadModel) =>
-                  patchPayload(payload, payloadModel, traits);
+                  patchPayload(payload, payloadModel, traits, topP);
               } else if (shouldPatchPayload) {
                 merged.onPayload = patchPayload;
               }
