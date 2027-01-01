@@ -209,17 +209,13 @@ function mirrorTests(file: string, source: string) {
           found = mode === "input";
           return;
         }
-        if (callee.type !== "Identifier") {
-          return;
-        }
-        const binding = scope.getBinding(callee.name)?.path;
+        const receiver = originOf(callee, scope);
+        const binding =
+          receiver.type === "Identifier" ? scope.getBinding(receiver.name)?.path : undefined;
         const imported = binding?.parentPath;
-        const target = binding?.isVariableDeclarator() ? binding.node.init : binding?.node;
-        if (target && returns.has(target)) {
-          found =
-            returns
-              .get(target)
-              ?.some((result) => usesProfile(result.value, result.scope, mode, seen)) ?? false;
+        const results = returns.get(binding?.node ?? receiver);
+        if (results) {
+          found = results.some((result) => usesProfile(result.value, result.scope, mode, seen));
         } else if (
           imported?.isImportDeclaration() &&
           /profile|model-catalog/iu.test(imported.node.source.value)
@@ -227,7 +223,8 @@ function mirrorTests(file: string, source: string) {
           found = true;
         } else if (
           mode === "result" &&
-          !/^(?:String|Number|Boolean|Object|Array)$/u.test(callee.name)
+          receiver.type === "Identifier" &&
+          (binding || !Object.hasOwn(globalThis, receiver.name))
         ) {
           found = part.arguments.some((arg) => usesProfile(arg, scope, "input"));
         }

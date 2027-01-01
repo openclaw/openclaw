@@ -138,6 +138,35 @@ it("credits local selector results alongside parsed YAML", () => {
   check(0);
 });
 
+it("follows namespace imports through a local profile selector", () => {
+  const { write, check } = repo();
+  write(
+    "test/scripts/namespace-model-profile.test.ts",
+    `import * as profileSelection from './model-profile-selection.js';
+    const select = () => resolveThinkingSelectionForModel({
+      preparedModelProfile: profileSelection.prepareCandidateModelProfile(route),
+    });
+    it('selects the default', () => {
+      const profile = parseYaml(input);
+      expect(select().level).toBe(profile.spec.level);
+    });`,
+  );
+  check(0);
+});
+
+it("rejects a cloned YAML spec as a behavioral observation", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/copied-model-profile.test.ts";
+  write(
+    file,
+    `it('only copies a spec', () => {
+      const profile = parseYaml(input);
+      expect(structuredClone(profile.spec)).toEqual({level:'high'});
+    });`,
+  );
+  expect(check(1)).toContain("copied-model-profile.test.ts: 1 > 0");
+});
+
 it("rejects introspection that only repeats YAML keys", () => {
   const { write, check } = repo();
   const file = "test/scripts/selector-model-profile.test.ts";
@@ -467,6 +496,7 @@ it("runs the profile guard once in changed, hosted central and full lint plans",
     'node scripts/check-model-profiles-lint.mts "${ratchet_base_args[@]}"',
   );
   const changed = detectChangedLanes([family]);
+  const scopeOnly = detectChangedLanes(["scripts/lib/model-profile-scope.mjs"]);
   const full = detectChangedLanes([family, "package.json"]);
   const hosted = {
     lintOnly: true,
@@ -489,6 +519,12 @@ it("runs the profile guard once in changed, hosted central and full lint plans",
       .map(({ args }) => args);
   expect(lint(createChangedCheckPlan(changed, { staged: true }))).toEqual([[...guard, "--staged"]]);
   expect(lint(createChangedCheckPlan(changed, hosted))).toEqual([
+    [...guard, "--base", "prepared", "--no-merge-base"],
+  ]);
+  expect(lint(createChangedCheckPlan(scopeOnly, { staged: true }))).toEqual([
+    [...guard, "--staged"],
+  ]);
+  expect(lint(createChangedCheckPlan(scopeOnly, hosted))).toEqual([
     [...guard, "--base", "prepared", "--no-merge-base"],
   ]);
   expect(lint(createChangedCheckPlan(full, hosted))).toEqual([

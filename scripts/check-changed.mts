@@ -878,6 +878,7 @@ export function createChangedCheckPlan(
         file === SHRINK_RATCHET_OWNER_PATH ||
         file === "config/model-profiles-lint-baseline.txt" ||
         file === "scripts/check-model-profiles-lint.mts" ||
+        file === "scripts/lib/model-profile-scope.mjs" ||
         /model-profiles\/|profile.*\.(?:generated|test)\.ts$/u.test(file),
     )
   ) {
