@@ -28,7 +28,7 @@ export function createReferenceComposerBinding(
       | import("../../pages/chat/components/composer-editor-mentions.tsx").ComposerMentionSnapshot
       | undefined;
     let previousInput: typeof entryHistory;
-    let pasteOrigin: NativeComposerPaste | undefined;
+    let pasteOrigin: (NativeComposerPaste & { hasUrl: boolean }) | undefined;
     const loader = createIdleImport(
       () => import("../../pages/chat/components/composer-editor-references.ts"),
     );
@@ -107,6 +107,7 @@ export function createReferenceComposerBinding(
                 ? { kind: "delete", value: node.value }
                 : undefined;
           previousInput = entryHistory;
+          const hasUrl = webScheme.test(node.value);
           if (!skillProbe?.hasReferences()) {
             entryHistory = snapshot();
             if (previousInput && pasteOrigin && event.inputType === "historyUndo") {
@@ -118,25 +119,33 @@ export function createReferenceComposerBinding(
               const redo = pasteOrigin && event.inputType === "historyRedo";
               if (redo) {
                 pasteOrigin?.redo.pop();
+              } else if (pasteOrigin && !pasteOrigin.hasUrl && hasUrl) {
+                pasteOrigin = undefined;
               } else if (pasteOrigin) {
                 pasteOrigin.redo.length = 0;
               }
               if (
                 previousInput &&
                 (event.inputType === "insertFromPaste" || redo) &&
-                (pasteOrigin || webScheme.test(entryHistory.value))
+                (pasteOrigin || hasUrl)
               ) {
-                pasteOrigin ??= { applied: [], redo: [] };
+                pasteOrigin ??= { applied: [], redo: [], hasUrl };
                 pasteOrigin.applied.push({ before: previousInput, after: entryHistory });
               }
             }
           }
-          requestActivation();
+          if (pasteOrigin) {
+            pasteOrigin.hasUrl = hasUrl;
+          }
+          checkActivation(hasUrl);
         }
       },
       { capture: true, signal: native.signal },
     );
     function requestActivation() {
+      checkActivation(webScheme.test(node.value));
+    }
+    function checkActivation(hasUrl: boolean) {
       if (editor) {
         editor.sync();
       } else if (!composing) {
@@ -145,7 +154,7 @@ export function createReferenceComposerBinding(
         if (
           mentions().length ||
           value.includes("/chat?session=") ||
-          webScheme.test(value) ||
+          hasUrl ||
           (skillProbe && slashSkill) ||
           skillProbe?.hasReferences(editing?.kind === "type" ? editing.value : undefined)
         ) {

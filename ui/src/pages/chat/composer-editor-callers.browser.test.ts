@@ -502,6 +502,27 @@ describe.each(["chat", "new-session"] as const)(
       },
     );
 
+    it("does not resurrect a replaced URL when typing a different link activates the editor", async () => {
+      const f = composerFixture(kind, "Review", []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      const url = "https://example.org/";
+      f.edit(url, { start: 0, end: 6, inputType: "insertFromPaste", data: url });
+      f.edit(`${url}a`, { start: url.length, data: "a" });
+      await vi.dynamicImportSettled();
+      expect(readComposerEditor(input)).toBeUndefined();
+      selectComposerInput(input, 0, input.value.length);
+      const next = "See https://example.net/";
+      await userEvent.keyboard(next);
+      await vi.dynamicImportSettled();
+      await userEvent.keyboard(" ");
+      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.refresh();
+      f.expectValue(next);
+    });
+
     it("does not undo a previous code paste when a later URL activates the editor", async () => {
       const f = composerFixture(kind, "", []);
       vi.useRealTimers();
