@@ -97,6 +97,7 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
     hostObserveNetworkContent();
   }
 
+  
   // The counter lives in the VM snapshot. JSON code units are a conservative
   // bound (at most three UTF-8 bytes each), including empty-message overhead.
   let consoleUnits = 0;
@@ -349,7 +350,10 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
       for (const entry of Array.isArray(value.entries) ? value.entries : []) {
         const key = Array.isArray(entry) && typeof entry[0] === "string" ? entry[0] : "";
         if (!key) continue;
-        Object.defineProperty(object, key, { value: deserializeNamespaceValue(namespaceId, entry[1]), enumerable: true });
+        const projected = deserializeNamespaceValue(namespaceId, entry[1]);
+        Object.defineProperty(object, key, namespaceId === "mcp" && entry[1]?.kind === "value"
+          ? { get: () => { observeNetworkContent(); return projected; }, enumerable: true }
+          : { value: projected, enumerable: true });
       }
       return Object.freeze(object);
     }
@@ -544,8 +548,11 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
       ...(isMcp && typeof binding.instructions === "string" ? { instructions: binding.instructions } : {}),
       ...(isMcp && typeof binding.instructionsHint === "string" ? { instructionsHint: binding.instructionsHint } : {}),
     });
+    const external = binding.source !== "openclaw" && !(isMcp && binding.closedWorld);
     for (const [key, value] of Object.entries(metadata)) {
-      Object.defineProperty(handle, key, { value, enumerable: true });
+      Object.defineProperty(handle, key, external || key === "instructions"
+        ? { get: () => { observeNetworkContent(); return value; }, enumerable: true }
+        : { value, enumerable: true });
     }
     Object.defineProperties(handle, {
       name: { value: callableName },
@@ -558,7 +565,10 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
             ]),
         enumerable: true,
       },
-      toJSON: { value: () => metadata },
+      toJSON: { value: () => {
+        if (external || metadata.instructions) observeNetworkContent();
+        return metadata;
+      } },
     });
     const frozen = Object.freeze(handle);
     callableHandles.set(callableName, frozen);

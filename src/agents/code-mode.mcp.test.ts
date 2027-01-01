@@ -106,6 +106,7 @@ describe("Code Mode MCP namespace", () => {
     ["MCP.accounting.lookup({})", 1],
     ['API.read("mcp/accounting.d.ts")', 0],
     ["MCP.accounting.$api()", 0],
+    ['(await catalog.search("MCP.accounting.lookup"))[0].description', 0],
   ] as const)("keeps the source of stored %s for older readers", async (expression, calls) => {
     const target = invoiceTool("lookup");
     target.resultContentSource = "network";
