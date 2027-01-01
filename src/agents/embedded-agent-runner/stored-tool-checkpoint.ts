@@ -1,4 +1,4 @@
-import type { SessionTranscriptReadScope } from "../../config/sessions/session-accessor.types.js";
+import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
 import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec.js";
 import type { SessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.types.js";
 import { prepareSessionTranscriptHydration } from "../../config/sessions/session-transcript-hydration.js";
@@ -8,7 +8,7 @@ import type { SessionEntry } from "../sessions/session-manager-types.js";
 export async function readStoredToolCheckpoint(
   entries: readonly SessionEntry[],
   version: SessionTranscriptContextVersion | undefined,
-  scope: SessionTranscriptReadScope,
+  scope: SessionTranscriptRuntimeTarget,
   signal?: AbortSignal,
 ) {
   const entry = entries.findLast(
