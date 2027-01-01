@@ -862,7 +862,7 @@ async function applyResponseRule(
     throw new Error("Barnacle target changed after notice; closure withheld");
   }
   if (beforeClose) {
-    await beforeClose();
+    await beforeClose(final);
   }
   await github.rest.issues.update({
     ...target,
@@ -1373,7 +1373,7 @@ async function applyCapacityAdmission({
     context,
     pullRequest.number,
     { message: capacityNotice(decision) },
-    async () => {
+    async (postNotice) => {
       const candidate = await freshTarget(github, context, pullRequest.number);
       const final = await readContributorCapacity({ github, checksGithub, context, candidate });
       if (
@@ -1381,7 +1381,8 @@ async function applyCapacityAdmission({
         final.episode !== decision.episode ||
         final.open !== decision.open ||
         final.active !== decision.active ||
-        final.protected !== decision.protected
+        final.protected !== decision.protected ||
+        humanActivityAt(final.candidate) !== humanActivityAt(postNotice)
       ) {
         await reconcile(
           "Capacity changed or could not be verified after the notice; closure withheld.",

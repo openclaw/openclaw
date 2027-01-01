@@ -198,21 +198,16 @@ function reviewHistory(body, head, reviewedAt) {
   return { reviews };
 }
 
-export function quotaReadiness(snapshot, now = Date.now()) {
-  const { pr } = snapshot;
-  const no = (reason) => ({ state: "not-ready", reason });
+export function quotaIneligibility(pr) {
   if (pr.state !== "open" || pr.merged || pr.draft) {
-    return no("closed-or-draft");
+    return "closed-or-draft";
   }
   if (pr.mergeable === false) {
-    return no("merge-conflict");
-  }
-  if (snapshot.unstable || snapshot.historyProtection || snapshot.activityProtection) {
-    return { state: "unknown", reason: "incomplete-handoff-evidence" };
+    return "merge-conflict";
   }
   const labels = labelsOf(pr);
   if (!labels.includes(READY_FOR_MAINTAINER)) {
-    return no("not-handed-off");
+    return "not-handed-off";
   }
   if (
     labels.some((name) =>
@@ -226,7 +221,20 @@ export function quotaReadiness(snapshot, now = Date.now()) {
       ].includes(name),
     )
   ) {
-    return no("outstanding-action");
+    return "outstanding-action";
+  }
+  return null;
+}
+
+export function quotaReadiness(snapshot, now = Date.now()) {
+  const { pr } = snapshot;
+  const no = (reason) => ({ state: "not-ready", reason });
+  const ineligible = quotaIneligibility(pr);
+  if (ineligible) {
+    return no(ineligible);
+  }
+  if (snapshot.unstable || snapshot.historyProtection || snapshot.activityProtection) {
+    return { state: "unknown", reason: "incomplete-handoff-evidence" };
   }
   const assignments = snapshot.timeline.filter(
     (event) =>
@@ -398,6 +406,52 @@ export function quotaCiRun(snapshot) {
     : undefined;
 }
 
+function currentActionsSuite(snapshot, check, gate, useMerge, baseChangedAt) {
+  if (check.app?.slug !== "github-actions") {
+    return true;
+  }
+  if (!useMerge && check.check_suite?.id === gate.check_suite.id) {
+    return true;
+  }
+  const history = useMerge ? snapshot.mergeResults.workflowRuns : snapshot.workflowRuns;
+  const suite = history?.find((run) => run.check_suite_id === check.check_suite?.id);
+  if (!Number.isSafeInteger(suite?.workflow_id) || suite.workflow_id <= 0) {
+    return false;
+  }
+  const { pr } = snapshot;
+  const sha = useMerge ? snapshot.mergeResults.sha : pr.head.sha;
+  const latest = history
+    .filter(
+      (run) =>
+        run.workflow_id === suite.workflow_id &&
+        run.head_sha === sha &&
+        sourceMatches(pr, run) &&
+        time(run.created_at) >= Math.max(baseChangedAt, time(pr.created_at)) &&
+        (useMerge ||
+          run.pull_requests?.length === 0 ||
+          run.pull_requests?.some(
+            (item) =>
+              item.number === pr.number &&
+              item.head?.sha === pr.head.sha &&
+              item.base?.ref === pr.base.ref &&
+              item.base?.repo?.id === pr.base.repo.id,
+          )),
+    )
+    .toSorted((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id)[0];
+  return (
+    latest?.check_suite_id === check.check_suite?.id &&
+    [
+      "push",
+      "pull_request",
+      "pull_request_review",
+      "pull_request_target",
+      "deployment",
+      "deployment_status",
+    ].includes(latest.event) &&
+    (useMerge || latest.pull_requests?.length > 0 || snapshot.uniqueSource === true)
+  );
+}
+
 function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
   const unknown = (reason) => ({ state: "unknown", reason });
   const pending = (reason) => ({ state: "not-ready", reason });
@@ -495,6 +549,9 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt) {
     }
     if (!check) {
       continue;
+    }
+    if (!currentActionsSuite(snapshot, check, gate, useMerge, baseChangedAt)) {
+      return unknown(`unverified-required-suite:${requirement.context}`);
     }
     if (!check.status || (check.status === "completed" && !check.conclusion)) {
       return unknown(`incomplete-required-check:${requirement.context}`);

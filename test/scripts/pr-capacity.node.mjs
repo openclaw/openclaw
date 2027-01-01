@@ -112,6 +112,7 @@ function entry(number, ready = false) {
   if (ready) {
     snapshot.workflowRuns.push({
       id: number,
+      workflow_id: 1,
       check_suite_id: number,
       head_sha: sha,
       head_branch: snapshot.pr.head.ref,
@@ -133,6 +134,27 @@ function entry(number, ready = false) {
     });
   }
   return snapshot;
+}
+
+function workflowCheck(snapshot, { suite = 900, name = "extra", merge = false } = {}) {
+  const run = {
+    ...structuredClone(snapshot.workflowRuns[0]),
+    id: suite,
+    workflow_id: name === "openclaw/ci-gate" ? 1 : 2,
+    check_suite_id: suite,
+    head_sha: merge ? snapshot.pr.merge_commit_sha : snapshot.pr.head.sha,
+    path: name === "openclaw/ci-gate" ? ".github/workflows/ci.yml" : ".github/workflows/extra.yml",
+  };
+  snapshot.workflowRuns.push(run);
+  return {
+    ...structuredClone(snapshot.runs[0]),
+    id: suite,
+    name,
+    head_sha: run.head_sha,
+    check_suite: { id: suite },
+    started_at: run.created_at,
+    pull_requests: structuredClone(run.pull_requests),
+  };
 }
 
 function harness(entries, number = entries.at(-1).pr.number, action = "opened") {
@@ -274,8 +296,8 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
           ),
         listWorkflowRunsForRepo: async ({ head_sha }) => {
           const runs = [...state.values()]
-            .filter((item) => item.pr.head.sha === head_sha)
-            .flatMap((item) => item.workflowRuns);
+            .flatMap((item) => item.workflowRuns)
+            .filter((run) => run.head_sha === head_sha);
           return data({ workflow_runs: runs, total_count: runs.length });
         },
       },
@@ -556,7 +578,7 @@ describe("protected contributor capacity", () => {
     assert.equal((await h.read()).status, "reconcile");
   });
 
-  for (const ineligible of ["unlabelled", "draft", "conflicted"]) {
+  for (const ineligible of ["unlabelled", "draft", "conflicted", "needs-proof"]) {
     it(`does not read CI for ineligible PRs: ${ineligible}`, async () => {
       const h = harness(inventory(21, ineligible === "unlabelled" ? 0 : 20));
       for (const snapshot of h.state.values()) {
@@ -564,6 +586,10 @@ describe("protected contributor capacity", () => {
         if (ineligible === "conflicted") {
           snapshot.pr.mergeable = false;
           snapshot.pr.merge_commit_sha = null;
+        }
+        if (ineligible === "needs-proof") {
+          snapshot.pr.labels.push({ name: "status: 📣 needs proof" });
+          snapshot.pr.mergeable = null;
         }
       }
       h.context.payload.pull_request = structuredClone(h.state.get(21).pr);
@@ -655,6 +681,30 @@ describe("protected contributor capacity", () => {
     await assert.rejects(h.run(), /capacity changed before closure/);
     assert.deepEqual(closed(h), []);
   });
+  it("preserves a reply observed during the final post-notice inventory scan", async () => {
+    const h = harness(inventory(21));
+    const read = h.github.graphql;
+    let replied = false;
+    h.github.graphql = async (query, vars) => {
+      if (vars.login && !replied && h.writes.some((write) => write.method === "comment")) {
+        replied = true;
+        const created_at = new Date().toISOString();
+        h.state.get(21).comments.push({
+          id: 999,
+          node_id: "human-reply",
+          user: author,
+          created_at,
+          updated_at: created_at,
+          body: "Please keep this open.",
+        });
+      }
+      return read(query, vars);
+    };
+    await assert.rejects(h.run(), /capacity changed before closure/);
+    assert.ok(replied);
+    assert.deepEqual(closed(h), []);
+  });
+
   it("keeps uncertain inventories open with a visible reconciliation message", async () => {
     const h = harness(inventory(21));
     const read = h.github.graphql;
@@ -1233,9 +1283,7 @@ describe("protected contributor capacity", () => {
       const h = harness(inventory(21, 1));
       const s = h.state.get(1);
       s.mergeResults.runs.push({
-        ...structuredClone(s.runs[0]),
-        id: 900,
-        head_sha: s.pr.merge_commit_sha,
+        ...workflowCheck(s, { name: "openclaw/ci-gate", merge: true }),
         status: state === "pending" ? "in_progress" : "completed",
         conclusion: state === "pending" ? null : state,
       });
@@ -1251,16 +1299,13 @@ describe("protected contributor capacity", () => {
   it("requires merge statuses as well as checks, and ignores unrelated merge failures", async () => {
     const h = harness(inventory(21, 1));
     const s = h.state.get(1);
-    s.mergeResults.runs.push(
-      { ...structuredClone(s.runs[0]), id: 900, head_sha: s.pr.merge_commit_sha },
-      {
-        ...structuredClone(s.runs[0]),
-        id: 901,
-        head_sha: s.pr.merge_commit_sha,
-        name: "optional",
-        conclusion: "failure",
-      },
-    );
+    s.mergeResults.runs.push(workflowCheck(s, { name: "openclaw/ci-gate", merge: true }), {
+      ...structuredClone(s.runs[0]),
+      id: 901,
+      head_sha: s.pr.merge_commit_sha,
+      name: "optional",
+      conclusion: "failure",
+    });
     s.mergeResults.statuses.push({ ...structuredClone(s.statuses[0]), id: 902, state: "pending" });
     assert.equal((await h.read()).status, "restrict");
     s.mergeResults.statuses[0].state = "success";
@@ -1272,8 +1317,9 @@ describe("protected contributor capacity", () => {
   it("reads required merge checks beyond the first page", async () => {
     const h = harness(inventory(21, 1));
     const s = h.state.get(1);
+    const gate = workflowCheck(s, { name: "openclaw/ci-gate", merge: true });
     s.mergeResults.runs = Array.from({ length: 101 }, (_, index) => ({
-      ...structuredClone(s.runs[0]),
+      ...gate,
       id: 1000 + index,
       head_sha: s.pr.merge_commit_sha,
       name: index === 100 ? "openclaw/ci-gate" : `optional-${index}`,
@@ -1442,6 +1488,37 @@ describe("protected contributor capacity", () => {
     assert.ok(result.reason.includes("Incomplete or unrelated CI gate evidence"));
   });
 
+  for (const merge of [false, true]) {
+    it(`does not credit an older Actions suite on ${merge ? "merge" : "head"}`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      h.github.request = async () => ({
+        data: [
+          {
+            type: "required_status_checks",
+            parameters: { required_status_checks: [{ context: "extra", integration_id: 15368 }] },
+          },
+        ],
+      });
+      const check = workflowCheck(s, { merge });
+      const run = s.workflowRuns.at(-1);
+      (merge ? s.mergeResults.runs : s.runs).push(check);
+      assert.equal((await h.read()).status, "admit");
+      s.workflowRuns.push({
+        ...structuredClone(run),
+        id: 901,
+        check_suite_id: 901,
+        created_at: "2026-12-21T00:00:00Z",
+        updated_at: "2026-12-21T00:00:00Z",
+      });
+      assert.equal((await h.read()).status, "reconcile");
+      await h.run();
+      assert.deepEqual(closed(h), []);
+      check.check_suite.id = 901;
+      assert.equal((await h.read()).status, "admit");
+    });
+  }
+
   it("ignores failing or pending commit checks that are not required for this PR", async () => {
     const h = harness(inventory(21, 1));
     const ready = h.state.get(1);
@@ -1501,14 +1578,7 @@ describe("protected contributor capacity", () => {
         created_at: "2026-12-19T00:00:00Z",
         actor: author,
       });
-      const extra = {
-        ...structuredClone(s.runs[0]),
-        id: 902,
-        name: "extra",
-        check_suite: { id: 999 },
-        started_at: "2026-12-20T00:00:00Z",
-        pull_requests: structuredClone(s.workflowRuns[0].pull_requests),
-      };
+      const extra = workflowCheck(s, { suite: 999 });
       s.runs.push(extra);
       assert.equal((await h.read()).status, "admit");
       if (mismatch === "PR") {
@@ -1541,16 +1611,9 @@ describe("protected contributor capacity", () => {
         },
       ],
     });
-    const own = {
-      ...structuredClone(s.runs[0]),
-      id: 902,
-      name: "extra",
-      check_suite: { id: 999 },
-      started_at: "2026-12-20T00:00:00Z",
-      pull_requests: structuredClone(s.workflowRuns[0].pull_requests),
-    };
+    const own = workflowCheck(s, { suite: 999 });
     const other = structuredClone(own);
-    other.id = 903;
+    other.id = 1000;
     other.pull_requests[0].number = 999;
     other.conclusion = "failure";
     s.runs.push(own, other);

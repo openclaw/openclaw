@@ -8,7 +8,7 @@ import {
   trustedBarnacle,
 } from "./barnacle-state.mjs";
 import { addLabelsWithinCap } from "./labeler-labels.mjs";
-import { quotaCiRun, quotaReadiness } from "./maintainer-handoff.mjs";
+import { quotaCiRun, quotaIneligibility, quotaReadiness } from "./maintainer-handoff.mjs";
 
 const ACTIVE_PR_LIMIT = 20;
 const PROTECTED_PR_LIMIT = 10;
@@ -415,6 +415,13 @@ async function capacityMergeResults(snapshot, io, github, checksGithub) {
     undefined,
     "checks",
   );
+  const workflowRuns = runs.some((check) => check.app?.slug === "github-actions")
+    ? await io.pages(
+        github.rest.actions.listWorkflowRunsForRepo,
+        { head_sha: sha },
+        "workflow_runs",
+      )
+    : [];
   const { data: current } = await io.call(github.rest.pulls.get, { pull_number: pr.number });
   if (
     current.mergeable !== true ||
@@ -426,7 +433,7 @@ async function capacityMergeResults(snapshot, io, github, checksGithub) {
   ) {
     throw new Error("PR changed while reading test merge checks");
   }
-  return { sha, runs, statuses };
+  return { sha, runs, statuses, workflowRuns };
 }
 
 async function completeCapacityGates(snapshot, io, checksGithub) {
@@ -507,13 +514,7 @@ export async function readContributorCapacity({
         io,
         item.number,
         "pull-request",
-        (pr) =>
-          PROTECTED_PR_LIMIT > 0 &&
-          pr.state === "open" &&
-          !pr.merged &&
-          !pr.draft &&
-          pr.mergeable !== false &&
-          labelsOf(pr).includes("status: 👀 ready for maintainer look"),
+        (pr) => PROTECTED_PR_LIMIT > 0 && !quotaIneligibility(pr),
         "all-heads",
       );
       if (
@@ -523,12 +524,7 @@ export async function readContributorCapacity({
       ) {
         throw new Error("Author inventory changed while reading handoffs");
       }
-      if (
-        PROTECTED_PR_LIMIT > 0 &&
-        !snapshot.pr.draft &&
-        snapshot.pr.mergeable !== false &&
-        labelsOf(snapshot.pr).includes("status: 👀 ready for maintainer look")
-      ) {
+      if (PROTECTED_PR_LIMIT > 0 && !quotaIneligibility(snapshot.pr)) {
         const branch = snapshot.pr.base?.ref;
         if (!requirements.has(branch)) {
           requirements.set(branch, await requiredCapacityChecks(io, github, branch));
