@@ -4353,8 +4353,11 @@ class ChatController internal constructor(
 
   private fun sessionEntry(scope: ChatOutboxScope): ChatSessionEntry? = _sessions.value.firstOrNull { sameOutboxSession(it.key, scope.sessionKey) && (it.ownerAgentId ?: scope.ownerAgentId) == scope.ownerAgentId }
 
-  /** Commands act on the reply itself, whatever the person chose for ordinary messages. */
-  private fun waitsForReply(row: ChatOutboxItem): Boolean = row.gatedEpoch == null && row.delivery.waitsForReply
+  /**
+   * Commands act on the reply itself, whatever the person chose for ordinary messages.
+   * A Gateway that cannot confirm receipt refuses a message held past the reply, so there it leaves in turn.
+   */
+  private fun waitsForReply(row: ChatOutboxItem): Boolean = supportsInputCustody() && row.gatedEpoch == null && row.delivery.waitsForReply
 
   private fun sendDelivery(
     mode: ChatFollowUpMode,
