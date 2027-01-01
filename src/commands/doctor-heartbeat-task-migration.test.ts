@@ -456,14 +456,29 @@ describe("heartbeat scratch task cron migration", () => {
 
   it("previews, preserves cadence, clears the block, and reruns idempotently", async () => {
     const fixture = await createFixture(2_000_000_000_000);
-
-    await expect(collectHeartbeatTaskMigrationFindings(fixture.cfg, fixture.env)).resolves.toEqual([
-      expect.objectContaining({
-        checkId: "core/doctor/heartbeat-task-cron-migration",
-        requirement: "heartbeat-tasks-in-scratch",
-        target: "main",
-      }),
-    ]);
+    const baseEnv = {
+      ...fixture.env,
+      OPENCLAW_PROFILE: undefined,
+      OPENCLAW_CONTAINER_HINT: undefined,
+    };
+    const repairHintCases = [
+      [{}, "openclaw doctor --fix"],
+      [{ OPENCLAW_PROFILE: "work" }, "openclaw --profile work doctor --fix"],
+      [{ OPENCLAW_PROFILE: "default" }, "openclaw --profile default doctor --fix"],
+      [{ OPENCLAW_CONTAINER_HINT: "demo" }, "openclaw --container demo doctor --fix"],
+    ] as const;
+    for (const [extraEnv, expectedCommand] of repairHintCases) {
+      await expect(
+        collectHeartbeatTaskMigrationFindings(fixture.cfg, { ...baseEnv, ...extraEnv }),
+      ).resolves.toEqual([
+        expect.objectContaining({
+          checkId: "core/doctor/heartbeat-task-cron-migration",
+          requirement: "heartbeat-tasks-in-scratch",
+          target: "main",
+          fixHint: expect.stringContaining(expectedCommand),
+        }),
+      ]);
+    }
     const preview = await migrate(fixture, { shouldRepair: false });
     expect(preview).toEqual({ changes: [], warnings: [] });
     expect(await readTasks(fixture)).toEqual([]);
@@ -707,30 +722,5 @@ tasks:
       changes: [],
       warnings: [],
     });
-  });
-
-  it("keeps the selected CLI context in the heartbeat task repair hint", async () => {
-    const fixture = await createFixture(2_000_000_000_000);
-    const baseEnv = {
-      ...fixture.env,
-      OPENCLAW_PROFILE: undefined,
-      OPENCLAW_CONTAINER_HINT: undefined,
-    };
-    const cases = [
-      [{}, "openclaw doctor --fix"],
-      [{ OPENCLAW_PROFILE: "work" }, "openclaw --profile work doctor --fix"],
-      [{ OPENCLAW_PROFILE: "default" }, "openclaw --profile default doctor --fix"],
-      [{ OPENCLAW_CONTAINER_HINT: "demo" }, "openclaw --container demo doctor --fix"],
-    ] as const;
-    for (const [extraEnv, expectedCommand] of cases) {
-      const findings = await collectHeartbeatTaskMigrationFindings(fixture.cfg, {
-        ...baseEnv,
-        ...extraEnv,
-      });
-      expect(findings.length).toBeGreaterThan(0);
-      for (const finding of findings) {
-        expect(finding.fixHint).toContain(expectedCommand);
-      }
-    }
   });
 });
