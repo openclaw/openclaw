@@ -298,11 +298,14 @@ function orderRestartHistory(
 export async function prepareCliSessionHistoryReader(
   params: ChatHistoryPageParams,
   readers: Readers,
+  interruptedSessionId?: string,
 ) {
   if (params.ignoreCliSessionImports) {
     return undefined;
   }
-  const binding = resolveClaudeCliHistoryBinding(params.entry);
+  const binding =
+    resolveClaudeCliHistoryBinding(params.entry) ??
+    (interruptedSessionId ? { cliSessionId: interruptedSessionId } : undefined);
   if (!binding || !params.sessionId || !params.storePath) {
     return undefined;
   }

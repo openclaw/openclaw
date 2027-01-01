@@ -232,12 +232,34 @@ export async function readSessionHistoryRequest(
     let cli: Awaited<ReturnType<typeof prepareCliSessionHistoryReader>>;
     try {
       const page = await runInScopedOpenClawAgentReadSnapshot(async () => {
-        cli = getCliSessionBinding(request.params.entry, "claude-cli")?.sessionId
-          ? await (
-              await import("./cli-session-history.js")
-            ).prepareCliSessionHistoryReader(request.params, options.readers)
-          : undefined;
-        return readChatHistoryPageKernel(request.params, {
+        const { params } = request;
+        let session: string | undefined;
+        let local;
+        if (!getCliSessionBinding(params.entry, "claude-cli")) {
+          local = await readChatHistoryPageKernel(params, options);
+          for (const value of local.messages) {
+            const row = asOptionalRecord(value);
+            const meta = asOptionalRecord(row?.["__openclaw"]);
+            if (
+              row?.stopReason === "aborted" &&
+              meta?.importedFrom === "claude-cli" &&
+              typeof meta.cliStreamPosition === "number" &&
+              typeof meta.cliSessionId === "string"
+            ) {
+              session = meta.cliSessionId;
+            }
+          }
+          if (!session) {
+            return local;
+          }
+        }
+        cli = await (
+          await import("./cli-session-history.js")
+        ).prepareCliSessionHistoryReader(params, options.readers, session);
+        if (!cli && local) {
+          return local;
+        }
+        return readChatHistoryPageKernel(params, {
           ...options,
           ...(cli ? { readers: cli.readers, readMessageSequence: cli.sequence } : {}),
         });
