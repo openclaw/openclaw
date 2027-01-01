@@ -179,6 +179,11 @@ review_guard() {
   echo "head=$head_sha"
 }
 
+review_artifact_stamp_matches() {
+  jq -e --argjson number "$1" --arg head "$2" \
+    '.pr.number == $number and .pr.headSha == $head' .local/review.json >/dev/null 2>&1
+}
+
 review_artifacts_init() {
   local pr="$1"
   enter_worktree "$pr" false || return 1
@@ -204,8 +209,7 @@ init_review_artifacts_for_checkout() {
   fi
 
   if [ -f .local/review.json ] &&
-    jq -e --argjson number "$meta_number" --arg head "$head_sha" \
-      '.pr.number == $number and .pr.headSha == $head' .local/review.json >/dev/null 2>&1
+    pr_runtime_phase review-artifact-stamp-check review_artifact_stamp_matches "$meta_number" "$head_sha"
   then
     echo "review artifacts already stamped for PR #$meta_number at $head_sha"
     echo "file=.local/review.json (rendered summary: review-validate-artifacts)"
@@ -214,7 +218,9 @@ init_review_artifacts_for_checkout() {
 
   local helper template
   helper=$(review_artifacts_helper_path) || return 1
-  template=$(node "$helper" template "$meta_number" "$head_sha") || return 1
+  template=$(
+    pr_runtime_phase review-artifact-template node "$helper" template "$meta_number" "$head_sha"
+  ) || return 1
 
   # Artifacts on disk were authored for another PR or a superseded head. Keep them
   # instead of deleting: a mid-review head change is legitimate and the prose is

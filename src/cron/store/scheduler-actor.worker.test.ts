@@ -212,6 +212,53 @@ function storedScheduler(label: string, jobs: CronJob[]) {
 const singleJobScheduler = (id: string, dueAtMs: number, overrides: Partial<CronJob> = {}) =>
   storedScheduler(id, [job(id, dueAtMs, overrides)]);
 
+function expire(scheduler: ReturnType<typeof storedScheduler>, id: string) {
+  return withinWorker(() =>
+    mutateCronJobsInWorker(database, {
+      storeKey: scheduler.storeKey,
+      jobMutation: { kind: "remove", ids: [id], retiredThroughMs: now },
+      snapshot: { nowMs: now + minute },
+    }),
+  );
+}
+
+it("wakes for retired jobs without enabled schedules and rechecks recovery before removal", () => {
+  const id = "retired";
+  const scheduler = singleJobScheduler(id, now, {
+    enabled: false,
+    lifetime: "temporary",
+    state: { retiredAtMs: now },
+  });
+  expect(scheduler.start().nextWakeAtMs).toBe(now + 30 * 24 * 60 * minute);
+  const config = { ...snapshot.config, cronConfig: { retiredJobRetention: "1m" } };
+  expect(scheduler.refresh({ snapshot: { config } }).nextWakeAtMs).toBe(now + minute);
+  scheduler.save([{ ...scheduler.job(id), state: {} }]);
+  expire(scheduler, id);
+  expect(scheduler.job(id)).toBeDefined();
+});
+
+it("keeps live receipts safe and preserves completed history when a retired job expires", () => {
+  const id = "retired-with-history";
+  const scheduler = singleJobScheduler(id, now);
+  const launch = scheduler.start().launches[0]!;
+  const retired = {
+    ...launch.job,
+    enabled: false,
+    lifetime: "temporary" as const,
+    state: { retiredAtMs: now },
+  };
+  scheduler.save([retired]);
+  expire(scheduler, id);
+  expect(scheduler.job(id)).toBeDefined();
+  finishRun(scheduler.storeKey, launch, now + 1);
+  scheduler.save([retired]);
+  const history = readCronRunRecordsInDatabase(database.db, id);
+  expect(history).toHaveLength(1);
+  expire(scheduler, id);
+  expect(scheduler.read()).toEqual([]);
+  expect(readCronRunRecordsInDatabase(database.db, id)).toEqual(history);
+});
+
 it("moves only the user-window retry into the newly active minute on timezone refresh", () => {
   const due = now - 2 * minute;
   const deferred = {
@@ -928,6 +975,38 @@ it.each([
     scheduler.refresh({ nowMs: atMs, monotonicMs: elapsed * minute });
   }
   expect(scheduler.tick(atMs, elapsed * minute).accepted).toHaveLength(accepted);
+});
+
+it.each(["every", "at"] as const)("varies repeated idle-only %s busy retries", (kind) => {
+  const dueAt = now + 1_000;
+  const id = `idle-retry-${kind}`;
+  const scheduler = singleJobScheduler(id, dueAt, {
+    ...(kind === "at" ? { schedule: { kind, at: new Date(dueAt).toISOString() } } : {}),
+    idleOnly: true,
+    payload: { kind: "agentTurn", message: "Wait for quiet" },
+    state: { nextRunAtMs: dueAt, lastRunStatus: "ok", consecutiveErrors: 0 },
+  });
+  scheduler.start();
+  using random = vi.spyOn(Math, "random");
+  let atMs = dueAt;
+  for (const delay of [30_000, 60_000, 120_000, 240_000, 300_000, 270_000, 255_000]) {
+    const launch = scheduler.tick(atMs, atMs - now).launches[0];
+    expect(launch).toBeDefined();
+    random.mockReturnValue(delay === 255_000 ? 0.25 : 0.5);
+    finishRun(scheduler.storeKey, launch!, atMs, {
+      status: "skipped",
+      completionStatus: "failed",
+      admissionDeferred: true,
+      admissionDeferredReason: "busy",
+      executionStarted: false,
+    });
+    expect(scheduler.tick(atMs + 2_000, atMs + 2_000 - now).launches).toEqual([]);
+    atMs += delay;
+    expect(scheduler.job(id).state).toMatchObject({
+      nextRunAtMs: dueAt,
+      admissionDeferred: { retryAtMs: atMs },
+    });
+  }
 });
 
 it("wakes a deferred restart resume before unrelated scheduled work", async () => {

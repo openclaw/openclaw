@@ -12,6 +12,12 @@ import type {
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { OperatorRefusalError } from "../gateway/operator-refusal.js";
 import {
+  createDiagnosticTraceContext,
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
+import {
   createExecRequestOwner,
   withExecRequestOwners,
   type ExecRequestOwner,
@@ -123,6 +129,8 @@ function owed(
   options: {
     admit?: () => Promise<{ target: SessionEventTarget; release?: () => void }>;
     requester?: string;
+    diagnosticTrace?: DiagnosticTraceContext;
+    restartTraceparent?: string;
     request?: ExecRequestOwner;
     sourceRunId?: string;
     execDelivery?: SessionEventOptions["execDelivery"];
@@ -137,6 +145,7 @@ function owed(
       to: chatRef({ agentId: "main", sessionKey, storePath }),
       kind: "exec",
       text: id,
+      restartTraceparent: options.restartTraceparent,
       originFacts: {
         execDelivery: options.execDelivery,
         sourceRunId: options.sourceRunId,
@@ -144,6 +153,7 @@ function owed(
       },
     },
     requester: options.requester ?? "owner",
+    diagnosticTrace: options.diagnosticTrace,
     options: options.request && withExecRequestOwners({}, [options.request]),
     admit: options.admit ?? (async () => ({ target })),
     onStartFailed: options.onStartFailed,
@@ -153,10 +163,17 @@ function owed(
 
 const turns = () => mocks.enqueue.mock.calls.map(([text]) => text);
 
-test("results that finish close together share one turn", async () => {
-  const results = ["a", "b", "c"].map((id) => owed(id));
+test("a shared turn keeps the first available launch link for delivery and replay", async () => {
+  const restartTraceparent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01";
+  const results = [
+    owed("a"),
+    owed("b", { restartTraceparent }),
+    owed("c", { restartTraceparent: "00-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-2222222222222222-01" }),
+  ];
   await vi.advanceTimersByTimeAsync(1_000);
   expect(turns()).toEqual(["a\nb\nc"]);
+  expect(vi.mocked(owedStore.fold).mock.calls[0]?.[0].restartTraceparent).toBe(restartTraceparent);
+  expect(mocks.enqueue.mock.calls[0]?.[1].restartTraceparent).toBe(restartTraceparent);
   await expect(Promise.all(results.map((result) => result.settled))).resolves.toEqual([
     true,
     true,
@@ -166,6 +183,27 @@ test("results that finish close together share one turn", async () => {
   owed("d");
   await vi.advanceTimersByTimeAsync(1_000);
   expect(turns()).toEqual(["a\nb\nc", "d"]);
+  expect(mocks.enqueue.mock.calls[1]?.[1].restartTraceparent).toBeUndefined();
+});
+
+test("each wake retries under its launch trace without passing it to the next run", async () => {
+  const launch = createDiagnosticTraceContext();
+  const parents: (DiagnosticTraceContext | undefined)[] = [];
+  mocks.enqueue.mockImplementation((text: string, options: SessionEventOptions) => {
+    parents.push(getActiveDiagnosticTraceContext());
+    return parents.length === 1 ? notStarted() : readsRow(text, options);
+  });
+  const first = owed("a", { sourceRunId: "one", diagnosticTrace: launch });
+  const next = owed("b", { sourceRunId: "two" });
+  await vi.advanceTimersByTimeAsync(4_000);
+  const attempt = expect.objectContaining({
+    traceId: launch.traceId,
+    parentSpanId: launch.spanId,
+    spanId: expect.any(String),
+  });
+  expect(parents).toEqual([attempt, attempt, undefined]);
+  expect(new Set([launch.spanId, parents[0]?.spanId, parents[1]?.spanId]).size).toBe(3);
+  await expect(Promise.all([first.settled, next.settled])).resolves.toEqual([true, true]);
 });
 
 test("a result stays owed through any number of failed wakes", async () => {
@@ -771,8 +809,13 @@ test("a new Gateway in the same process does not reuse the old one's retry", asy
 
   gatewayWork.markGatewayRestartDraining();
   gatewayWork.resetGatewayWorkAdmission();
-  owed("a");
+  mocks.enqueue.mockImplementationOnce((text: string, options: SessionEventOptions) => {
+    expect(getActiveDiagnosticTraceContext()).toBeUndefined();
+    return readsRow(text, options);
+  });
+  const recovered = runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () => owed("a"));
   await vi.advanceTimersByTimeAsync(60_000);
+  await expect(recovered.settled).resolves.toBe(true);
   expect(turns()).toEqual(["a"]);
   expect(oldAdmit).toHaveBeenCalledTimes(1);
 });

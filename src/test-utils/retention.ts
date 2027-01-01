@@ -18,8 +18,12 @@ export async function expectLiveObjects(
   refs: readonly WeakRef<object>[],
   count: number,
 ): Promise<void> {
+  const liveCount = () => refs.filter((ref) => ref.deref() !== undefined).length;
   await collectForRetentionCheck("live-objects", 1);
-  assert.equal(refs.filter((ref) => ref.deref() !== undefined).length, count);
+  if (liveCount() > count) {
+    await collectForRetentionCheck("live-objects-settled");
+  }
+  assert.equal(liveCount(), count);
 }
 
 export async function expectCollected(...refs: WeakRef<object>[]): Promise<void> {

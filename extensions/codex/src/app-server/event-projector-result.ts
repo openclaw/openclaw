@@ -143,21 +143,24 @@ export abstract class CodexTurnProjection {
       }
     }
     this.nativeToolLifecycleProjector.finalizeActive(undefined, retainedCommands);
-    const rawAssistantTexts = toolTelemetry.finalSourceReplyDelivered
+    const finalSourceReplyDelivered = toolTelemetry.finalSourceReplyDelivered === true;
+    const rawAssistantTexts = finalSourceReplyDelivered
       ? []
       : this.assistantProjection.collectAssistantTexts();
     const hasDeliverableAssistantOnCompletedTurn =
       this.completedTurn?.status === "completed" &&
-      rawAssistantTexts.some(
-        (text) =>
-          prepareAgentRunTerminalReply({ rawText: text }).terminalReply.disposition === "visible",
-      );
+      (finalSourceReplyDelivered ||
+        rawAssistantTexts.some(
+          (text) =>
+            prepareAgentRunTerminalReply({ rawText: text }).terminalReply.disposition === "visible",
+        ));
     const synthesized = this.toolTranscriptProjection.synthesizeMissingToolResults({
       locallyReleasedCallId: this.locallyReleasedCallId,
       synthesize:
         !this.completedTurn ||
         this.completedTurn.status !== "completed" ||
-        this.assistantProjection.hasAssistantItemTextForSynthesis(),
+        this.assistantProjection.hasAssistantItemTextForSynthesis() ||
+        finalSourceReplyDelivered,
       retainedCommands,
       terminalDisposition: this.aborted
         ? "tool_error"

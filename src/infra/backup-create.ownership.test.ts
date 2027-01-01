@@ -256,6 +256,11 @@ describe("backup SQLite ownership", () => {
           runtime,
         );
         expectSnapshotOwners(snapshots, globalPath, agentPath);
+        expect(
+          snapshot.mock.calls.flatMap(([options]) =>
+            options.sourceIndex ? [options.sourcePath] : [],
+          ),
+        ).toEqual([agentPath]);
         expect(registered).toBe(true);
         expect(archive.verified).toBe(true);
         expect(archive.warnings ?? []).toEqual([]);

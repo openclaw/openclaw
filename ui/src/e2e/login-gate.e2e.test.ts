@@ -516,15 +516,26 @@ suite.define(() => {
     const page = await newPage({ reducedMotion: "reduce" });
     await renderLoginGate(page, suite.server.baseUrl);
     const logo = page.locator("img.login-gate__logo");
-    const logoPath = () =>
-      logo.evaluate((img) => new URL((img as HTMLImageElement).currentSrc).pathname);
+    const expectLogo = (asset: string) =>
+      expect
+        .poll(() =>
+          logo.evaluate(async (img: HTMLImageElement) => {
+            await img.decode();
+            return [
+              new URL(img.src).pathname,
+              new URL(img.currentSrc).pathname,
+              img.width,
+              img.height,
+            ];
+          }),
+        )
+        .toEqual([asset, asset, 22, 22]);
 
-    await expect.poll(logoPath).toMatch(/\/favicon-still\.svg$/);
-
+    await expectLogo("/favicon-still.svg");
     await page.emulateMedia({ reducedMotion: "no-preference" });
-    await expect.poll(logoPath).toMatch(/\/favicon\.svg$/);
+    await expectLogo("/favicon.svg");
     await page.emulateMedia({ reducedMotion: "reduce" });
-    await expect.poll(logoPath).toMatch(/\/favicon-still\.svg$/);
+    await expectLogo("/favicon-still.svg");
 
     const logoInset = await page.evaluate(() => {
       const brand = document.querySelector(".login-gate__brand");

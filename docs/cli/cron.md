@@ -202,14 +202,23 @@ openclaw automations runs --all --status error --limit 20
 
 ### Manual runs
 
-`run` starts the job now, even if it is disabled, and returns a `runId`. It does not enable the schedule. Interrupting the CLI does not stop the run.
+`run` requests an immediate run and returns a `runId`. Running a disabled job leaves its schedule disabled. Interrupting the CLI does not stop the run.
 
-| Flag                         | Effect                                                                    |
-| ---------------------------- | ------------------------------------------------------------------------- |
-| `--wait`                     | Wait for the result. Exits `0` only for `completionStatus: "succeeded"`.  |
-| `--wait-timeout <duration>`  | Default: `10m`.                                                           |
-| `--poll-interval <duration>` | Default: `2s`.                                                            |
-| `--due`                      | Run only if the job is due. Both modes check the condition trigger first. |
+Manual runs still check the job's trigger. If the condition is false, OpenClaw records the run as `skipped` without starting the job.
+
+If you used an always-false trigger only to prevent scheduled runs, disable the schedule and remove that trigger in one edit. You can then run the job on demand with the same ID.
+
+```bash
+openclaw automations edit <job-id> --disable --clear-trigger
+openclaw automations run <job-id> --wait
+```
+
+| Flag                         | Effect                                                                   |
+| ---------------------------- | ------------------------------------------------------------------------ |
+| `--wait`                     | Wait for the result. Exits `0` only for `completionStatus: "succeeded"`. |
+| `--wait-timeout <duration>`  | Default: `10m`.                                                          |
+| `--poll-interval <duration>` | Default: `2s`.                                                           |
+| `--due`                      | Run only if the job is due.                                              |
 
 ### Run history
 

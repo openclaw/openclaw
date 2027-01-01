@@ -23,6 +23,7 @@ import {
   normalizeRoleForGrouping,
 } from "../../lib/chat/message-normalizer.ts";
 import { pluginInlineViewItems } from "../../lib/chat/plugin-inline-views.ts";
+import { sentSessionMessages } from "../../lib/chat/sent-session-messages.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { formatCompactTokenCount } from "../../lib/format.ts";
 import { placeAutomationCardsAtTurnEnd } from "./chat-automation-card-placement.ts";
@@ -99,7 +100,11 @@ import {
   createRecordedToolKeyLookup,
   createStreamSegmentProjector,
 } from "./chat-thread-stream-projection.ts";
-import { readProjectedContinuation, safeNormalizeMessage } from "./chat-turn-boundary.ts";
+import {
+  chatItemStartsDisplayTurn,
+  readProjectedContinuation,
+  safeNormalizeMessage,
+} from "./chat-turn-boundary.ts";
 import { persistedSteerTargetRunId, steerTargetRunId } from "./stream-causal-boundary.ts";
 import { readNoticeContent } from "./system-notice-kinds.ts";
 
@@ -112,6 +117,7 @@ export function buildChatItems(
 ): Array<ChatItem | MessageGroup> {
   const items: ChatItem[] = [];
   const inlineInvocations = new Set<string>();
+  const sentMessages = sentSessionMessages(chatItemStartsDisplayTurn);
   const tools =
     mode === "history"
       ? []
@@ -508,7 +514,10 @@ export function buildChatItems(
       hideSearchMiss(msg, itemKey);
       items.push(...projectChatSystemNotice(item, normalized, undefined, props.showToolCalls));
     }
-    for (const inline of pluginInlineViewItems(item, inlineInvocations)) {
+    for (const inline of [
+      ...pluginInlineViewItems(item, inlineInvocations),
+      ...sentMessages(item),
+    ]) {
       facts?.firsts.set(inline.key, msg);
       hideSearchMiss(inline.message, inline.key);
       items.push(inline);
@@ -795,7 +804,10 @@ export function buildChatItems(
     toolItems.map((tool) => tool.projection),
   );
   for (const { projection, runId, afterSend } of toolItems) {
-    const views = pluginInlineViewItems(projection.item, inlineInvocations);
+    const views = [
+      ...pluginInlineViewItems(projection.item, inlineInvocations),
+      ...sentMessages(projection.item),
+    ];
     let index =
       props.showToolCalls && views.length
         ? projections.indexOf(projection) + 1

@@ -16,7 +16,10 @@ import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.t
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { resolveGatewayStatus } from "../../lib/gateway-status.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
-import { resolveUiConfiguredMainKey } from "../../lib/sessions/session-key.ts";
+import {
+  areUiSessionKeysEquivalent,
+  resolveUiConfiguredMainKey,
+} from "../../lib/sessions/session-key.ts";
 import { resolveChatAgentIdentity } from "./chat-agent-id.ts";
 import {
   canLoadChatBranches,
@@ -309,7 +312,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
           addPanelAction("companion", {
             id: "session-companion",
             label: t("chat.rail.show"),
-            icon: "spark",
+            icon: "sideChat",
             onActivate: callbacks.companion,
           });
         }
@@ -497,6 +500,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
           onSettingsChange: this.onHeaderSettingsChange,
         }
       : undefined;
+    const parentSession = this.displayedParentSession(row);
     const header: ChatPaneHeaderProps = {
       onHeaderRef: this.registerHeaderElement,
       paneId: this.paneId,
@@ -540,7 +544,14 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
         token: this.context.gateway.connection.token,
         password: this.context.gateway.connection.password,
       }),
-      parentSession: this.displayedParentSession(row),
+      parentSession:
+        parentSession &&
+        this.viewport?.shownSessionKeys?.some((shownKey) =>
+          areUiSessionKeysEquivalent(shownKey, parentSession.key),
+        )
+          ? null
+          : parentSession,
+      sideChats: this.sideChatSwitcher(row),
       branch,
       branches: this.state ? displayedChatSessionBranches(this.state) : [],
       branchSwitchDisabledReason: headerAccess.branchSwitchDisabledReason,
