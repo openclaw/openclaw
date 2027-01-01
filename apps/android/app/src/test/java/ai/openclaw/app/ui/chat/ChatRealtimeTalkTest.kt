@@ -377,8 +377,10 @@ class ChatRealtimeTalkTest {
       runBlocking { gateway.awaitWire() }
     }
 
-    advanceQuietWindow()
-    composeRule.waitUntil(timeoutMillis = 5_000) { gateway.requests.any { it.method == "health.ping" } }
+    composeRule.waitUntil(timeoutMillis = 5_000) {
+      advanceQuietWindow()
+      gateway.requests.any { it.method == "health.ping" }
+    }
     composeRule.onNodeWithContentDescription("Start Talk").performClick()
     composeRule.waitUntil(timeoutMillis = 5_000) {
       composeRule.mainClock.advanceTimeByFrame()
@@ -391,8 +393,10 @@ class ChatRealtimeTalkTest {
     advanceQuietWindow()
     assertEquals("Hidden chat must not send reply probes", before, gateway.requests.count { it.method == "health.ping" })
     composeRule.onNodeWithContentDescription("End conversation").performClick()
-    advanceQuietWindow()
-    composeRule.waitUntil(timeoutMillis = 5_000) { gateway.requests.count { it.method == "health.ping" } > before }
+    composeRule.waitUntil(timeoutMillis = 5_000) {
+      advanceQuietWindow()
+      gateway.requests.count { it.method == "health.ping" } > before
+    }
   }
 
   @Test
