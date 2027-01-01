@@ -1,6 +1,7 @@
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
+import { isTelegramTopicNotModifiedError } from "./network-errors.js";
 import { withTelegramApiContext, type TelegramApiContext } from "./send-context.js";
 import type { TelegramApiCallOpts, TelegramMessageActionOpts } from "./send-message-types.js";
 import { prepareTelegramOutbound, withTelegramMessageAction } from "./send-outbound.js";
@@ -51,7 +52,19 @@ export async function editForumTopicTelegram(
         ...(trimmedName ? { name: trimmedName } : {}),
         ...(trimmedIconCustomEmojiId ? { icon_custom_emoji_id: trimmedIconCustomEmojiId } : {}),
       };
-      await request(() => api.editForumTopic(chatId, messageThreadId, payload), "editForumTopic");
+      try {
+        await request(
+          () => api.editForumTopic(chatId, messageThreadId, payload),
+          "editForumTopic",
+          {
+            shouldLog: (err) => !isTelegramTopicNotModifiedError(err),
+          },
+        );
+      } catch (err) {
+        if (!isTelegramTopicNotModifiedError(err)) {
+          throw err;
+        }
+      }
       return {
         ok: true as const,
         chatId,

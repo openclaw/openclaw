@@ -1,9 +1,10 @@
 import { ErrorCodes, GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionsResolveResult } from "../../../../packages/gateway-protocol/src/index.js";
-import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { isGatewayAccessDeniedError } from "../../lib/gateway-errors.ts";
+import { isUnfinishedSubagent } from "../../lib/session-run-state.ts";
+import { childSessionListQuery } from "../../lib/sessions/child-session-data.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import {
   areUiSessionKeysEquivalent,
@@ -12,7 +13,8 @@ import {
   resolveUiSessionRowAgentId,
 } from "../../lib/sessions/session-key.ts";
 import {
-  parseSessionChangedEvent,
+  readSessionChangedEvent,
+  type SessionChangedEventInfo,
   sessionChangedSnapshots,
 } from "../../lib/sessions/session-row-reconcile.ts";
 import type { SessionConnectionScope, SessionRowTarget } from "../../lib/sessions/session-types.ts";
@@ -27,15 +29,16 @@ type DetailConfirmation = {
   invalidated?: boolean;
   requestedCover?: boolean;
   session?: GatewaySessionRow | null;
-  targets: SessionRowTarget[];
+  targets: (SessionRowTarget & { firstParent?: string })[];
   anchor?: string;
+  parentKey?: string;
   outside?: boolean;
 };
 
 type ParentScope = {
   agentId: string;
   includeDescendants: boolean;
-  query: { spawnedBy: string; agentId?: string };
+  query: { spawnedBy: string; subagentRequesterAgentId?: string };
 };
 
 export class SubagentsPanelSelection {
@@ -55,6 +58,28 @@ export class SubagentsPanelSelection {
 
   get complete(): boolean {
     return Boolean(this.snapshot?.hasCompleteRoster && !this.missingInspection);
+  }
+
+  get selectedSession(): GatewaySessionRow | undefined {
+    if (!this.target || this.snapshot?.error) {
+      return undefined;
+    }
+    const check = this.missingInspection;
+    return (
+      this.placements.get(this.target.key)?.session ??
+      (check?.settled && !check.invalidated && check.anchor
+        ? (check.session ?? undefined)
+        : undefined)
+    );
+  }
+
+  get selectedParentKey(): string | undefined {
+    const session = this.selectedSession;
+    return session ? (this.parentOf(session.key) ?? this.missingInspection?.parentKey) : undefined;
+  }
+
+  get globalParentAgentId(): string | undefined {
+    return this.input?.query.subagentRequesterAgentId;
   }
 
   select(key: string | null, agentId?: string): void {
@@ -103,6 +128,15 @@ export class SubagentsPanelSelection {
     for (const placement of snapshot.rows) {
       this.placements.set(placement.session.key, placement);
     }
+    if (
+      this.target &&
+      this.globalParentAgentId &&
+      snapshot.hasCompleteRoster &&
+      !this.placements.has(this.target.key)
+    ) {
+      this.clearSelection();
+      return;
+    }
     this.checkInspectedMembership();
     this.dismissAbsent();
   }
@@ -126,11 +160,15 @@ export class SubagentsPanelSelection {
     ) {
       return false;
     }
+    this.clearSelection();
+    return true;
+  }
+
+  private clearSelection(): void {
     this.target = null;
     this.missingInspection = undefined;
     this.unwatch?.();
     this.unwatch = undefined;
-    return true;
   }
 
   refresh(): void {
@@ -140,41 +178,42 @@ export class SubagentsPanelSelection {
     this.checkInspectedMembership();
   }
 
-  handleEvent(event: GatewayEventFrame): void {
-    if (event.event !== "sessions.changed" || !this.target) {
+  handleSessionChange(payload: unknown, info: SessionChangedEventInfo | null): void {
+    const check = this.missingInspection;
+    if (!this.target || !check) {
       return;
     }
-    const info = parseSessionChangedEvent(event.payload)?.[0];
-    const inspected = this.target?.key;
-    const envelope = asOptionalRecord(event.payload);
-    const targets = this.missingInspection?.targets ?? [];
     const coversAgent = (agent: string, changed: unknown) =>
       typeof changed !== "string" || normalizeAgentId(changed) === normalizeAgentId(agent);
-    if (
-      inspected &&
-      !this.placements.has(inspected) &&
-      ((!info &&
-        envelope &&
-        targets.some((target) => coversAgent(target.agentId, envelope.agentId))) ||
-        sessionChangedSnapshots(event.payload).some((payload) => {
-          const changed = parseSessionChangedEvent(payload)?.[0];
-          return (
-            changed &&
-            !changed.isAncestorReference &&
-            targets.some(
+    const envelope = !info && asOptionalRecord(payload);
+    const globalParent = this.globalParentAgentId;
+    const affected =
+      (envelope &&
+        ((globalParent && coversAgent(globalParent, envelope.agentId)) ||
+          check.targets.some((target) => coversAgent(target.agentId, envelope.agentId)))) ||
+      sessionChangedSnapshots(payload, "skip-refs").some((snapshot) => {
+        const changed = snapshot === payload ? info : readSessionChangedEvent(snapshot);
+        return (
+          changed &&
+          !changed.isAncestorReference &&
+          ((globalParent &&
+            changed.key === "global" &&
+            coversAgent(globalParent, changed.agentId)) ||
+            check.targets.some(
               (target) =>
                 areUiSessionKeysEquivalent(target.key, changed.key) &&
                 coversAgent(target.agentId, changed.agentId),
-            )
-          );
-        }))
-    ) {
-      if (this.missingInspection && !this.missingInspection.settled) {
-        this.missingInspection.invalidated = true;
-      } else {
-        this.missingInspection = undefined;
-        this.checkInspectedMembership();
-      }
+            ))
+        );
+      });
+    if (!affected) {
+      return;
+    }
+    if (!check.settled) {
+      check.invalidated = true;
+    } else {
+      this.missingInspection = undefined;
+      this.checkInspectedMembership();
     }
   }
 
@@ -279,20 +318,21 @@ export class SubagentsPanelSelection {
     }
     const root = input.query;
     let uncertain = false;
-    const add = (key: string, agentId: string) => {
+    const add = (key: string, agentId: string, firstParent?: string) => {
       if (
         !check.targets.some(
           (target) => target.agentId === agentId && areUiSessionKeysEquivalent(target.key, key),
         )
       ) {
-        check.targets.push({ key, agentId });
+        check.targets.push({ key, agentId, firstParent });
       }
     };
     for (const target of check.targets) {
       if (!current()) {
         return;
       }
-      const session = await this.readInspectionTarget(target, scope, current);
+      const { key, agentId } = target;
+      const session = await this.readInspectionTarget({ key, agentId }, scope, current);
       if (!current()) {
         return;
       }
@@ -320,20 +360,58 @@ export class SubagentsPanelSelection {
         const agent =
           parseAgentSessionKey(parent)?.agentId ??
           resolveUiSessionRowAgentId(session, target.agentId);
-        if (
-          areUiSessionKeysEquivalent(parent, root.spawnedBy) &&
-          (!root.agentId || root.agentId === agent)
-        ) {
-          check.anchor = root.spawnedBy;
-          return;
-        }
-        if (input.includeDescendants) {
-          const placed = this.placements.get(parent);
-          if (placed && resolveUiSessionRowAgentId(placed.session, input.agentId) === agent) {
-            check.anchor = parent;
+        const rootKey = areUiSessionKeysEquivalent(parent, root.spawnedBy);
+        const placed = input.includeDescendants && this.placements.get(parent);
+        const anchor = rootKey ? root.spawnedBy : parent;
+        const firstParent =
+          session.childOwnerSessionKeys &&
+          (target === check.targets[0] ? anchor : target.firstParent);
+        if (rootKey && parent === "global") {
+          if (
+            this.snapshot?.hasCompleteRoster ||
+            !root.subagentRequesterAgentId ||
+            !firstParent ||
+            !session.sessionId
+          ) {
+            continue;
+          }
+          const result = await this.sessions
+            .list({
+              ...childSessionListQuery(parent, 1),
+              subagentRequesterAgentId: root.subagentRequesterAgentId,
+              subagentView:
+                session.status === "queued" || isUnfinishedSubagent(session)
+                  ? "working"
+                  : "finished",
+              search: key,
+            })
+            .catch((error: unknown) => (isGatewayAccessDeniedError(error) ? null : undefined));
+          if (!current()) {
             return;
           }
-          add(parent, agent);
+          if (
+            !result?.sessions.some(
+              (row) =>
+                row.key === key &&
+                resolveUiSessionRowAgentId(row, agentId) === agentId &&
+                row.sessionId === session.sessionId &&
+                row.lifecycleRevision === session.lifecycleRevision,
+            )
+          ) {
+            uncertain ||= result === undefined || result?.hasMore === true;
+            continue;
+          }
+        }
+        if (
+          rootKey ||
+          (placed && resolveUiSessionRowAgentId(placed.session, input.agentId) === agent)
+        ) {
+          check.anchor = anchor;
+          check.parentKey = firstParent;
+          return;
+        }
+        if (input.includeDescendants && parent !== "global") {
+          add(parent, agent, firstParent);
         }
       }
     }

@@ -15,7 +15,6 @@ import { normalizeAutomationPatch, normalizeCardAutomation } from "./store-autom
 import { WorkboardBoardStore } from "./store-boards.js";
 import {
   assertCanMutateClaimedCard,
-  cardBoardId,
   cardParentIds,
   cardSessionKey,
   isActiveDependencyTarget,
@@ -232,29 +231,27 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     cardId: string,
   ): Promise<NonNullable<WorkboardDeleteResult["referenceUpdates"]>> {
     const referenceUpdates: NonNullable<WorkboardDeleteResult["referenceUpdates"]> = [];
-    for (const card of await this.list()) {
-      if (!card.metadata?.links?.some((link) => link.targetCardId === cardId)) {
+    for (const id of await this.store.listReferencingCardIds(cardId)) {
+      const current = await this.requireCard(id);
+      const links = current.metadata?.links;
+      if (!links?.some((link) => link.targetCardId === cardId)) {
         continue;
       }
-      let previousUpdatedAt = card.updatedAt;
-      const result = await this.updateLatestCard(card.id, (current) => {
-        const links = current.metadata?.links;
-        if (!links?.some((link) => link.targetCardId === cardId)) {
-          return undefined;
-        }
-        previousUpdatedAt = current.updatedAt;
-        return {
+      const updated = await this.updateCard(
+        current,
+        {
           metadata: {
             ...current.metadata,
             links: links.filter((link) => link.targetCardId !== cardId),
           },
-        };
-      });
-      if (result.updated) {
+        },
+        { expectedUpdatedAt: current.updatedAt },
+      );
+      if (updated.updatedAt !== current.updatedAt) {
         referenceUpdates.push({
-          id: card.id,
-          previousUpdatedAt,
-          updatedAt: result.card.updatedAt,
+          id,
+          previousUpdatedAt: current.updatedAt,
+          updatedAt: updated.updatedAt,
         });
       }
     }
@@ -276,7 +273,6 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
   ): Promise<WorkboardCard> {
     const now = Date.now();
     const requestedStatus = normalizeStatus(input.status, "todo");
-    const cards = await this.list();
     const parents = normalizeStringList(input.parents, "parents", 120);
     const automation = normalizeCardAutomation(input);
     const heldBySchedule =
@@ -289,28 +285,26 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       heldByDependencies = true;
     }
     if (automation?.idempotencyKey) {
-      const existing = cards.find(
-        (card) =>
-          card.metadata?.automation?.idempotencyKey === automation.idempotencyKey &&
-          card.metadata?.automation?.tenant === automation.tenant &&
-          cardBoardId(card) === (automation.boardId ?? "default"),
-      );
+      const [existing] = await readCards(this.store, {
+        kind: "idempotency",
+        boardId: automation.boardId ?? "default",
+        key: automation.idempotencyKey,
+        tenant: automation.tenant,
+      });
       if (existing) {
         return existing;
       }
     }
-    const cardsById = new Map(cards.map((card) => [card.id, card]));
-    const parentCards = parents.map((parentId) => {
-      const parent = cardsById.get(parentId);
-      if (!parent) {
-        throw new Error(`card not found: ${parentId}`);
-      }
+    const resolvedParentIds = new Set<string>();
+    for (const parentId of parents) {
+      const parent = await this.requireCardByIdOrPrefix(parentId);
       assertCanMutateClaimedCard(parent, scope);
-      return parent;
-    });
+      resolvedParentIds.add(parent.id);
+    }
+    const [onlyParentId] = resolvedParentIds;
     const childAutomation =
-      parents.length === 1
-        ? { ...automation, createdByCardId: automation?.createdByCardId ?? parents[0] }
+      resolvedParentIds.size === 1
+        ? { ...automation, createdByCardId: automation?.createdByCardId ?? onlyParentId }
         : automation;
     const normalizedPosition = resolveNonNegativeIntegerOption(input.position, Number.NaN);
     const notes = normalizeNotes(input.notes);
@@ -349,12 +343,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     const boardId = syncedMetadata.automation?.boardId ?? "default";
     const position = Number.isFinite(normalizedPosition)
       ? normalizedPosition
-      : Math.max(
-          0,
-          ...cards
-            .filter((card) => card.status === status && cardBoardId(card) === boardId)
-            .map((card) => card.position),
-        ) + POSITION_STEP;
+      : Math.max(0, await this.store.maxPosition(boardId, status)) + POSITION_STEP;
     let card: WorkboardCard = {
       id: options.cardId ?? randomUUID(),
       title: normalizeTitle(input.title),
@@ -396,8 +385,8 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     } else {
       await this.store.register(card.id, { version: 1, card });
     }
-    for (const parent of parentCards) {
-      card = await this.linkCardsDirect(parent.id, card.id, now, {
+    for (const parentId of resolvedParentIds) {
+      card = await this.linkCardsDirect(parentId, card.id, now, {
         allowStatusOnlyActiveChild: true,
         scope,
       });
@@ -677,7 +666,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         }
         return { deleted: false };
       }
-      for (const entry of await this.subscriptionStore.entries()) {
+      for (const entry of await this.subscriptionStore.entries({ cardId })) {
         if (entry.value.subscription.cardId === cardId) {
           await this.subscriptionStore.delete(entry.key);
         }
@@ -776,7 +765,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     if (isActiveDependencyTarget(child, { allowStatusOnly: options.allowStatusOnlyActiveChild })) {
       throw new Error("active child cards cannot gain parent dependencies.");
     }
-    if (await this.dependsOn(parent.id, child.id)) {
+    if (await this.store.dependsOn(parent.id, child.id)) {
       throw new Error("dependency link would create a cycle.");
     }
     const linkTo = (card: WorkboardCard, targetCardId: string, type: "parent" | "child") => {
@@ -828,23 +817,6 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       return "scheduled";
     }
     return parentsDone ? "ready" : "todo";
-  }
-
-  private async dependsOn(cardId: string, targetParentId: string): Promise<boolean> {
-    const cards = new Map((await this.list()).map((entry) => [entry.id, entry]));
-    const seen = new Set<string>();
-    const visit = (id: string): boolean => {
-      if (id === targetParentId) {
-        return true;
-      }
-      if (seen.has(id)) {
-        return false;
-      }
-      seen.add(id);
-      const card = cards.get(id);
-      return Boolean(card && cardParentIds(card).some(visit));
-    };
-    return visit(cardId);
   }
 
   protected async recordOrchestrationCandidate(

@@ -190,6 +190,18 @@ export default definePluginEntry({
       },
       { name: "local_image" },
     );
+    api.registerService({
+      id: "llama-cpp-load-mode-probe",
+      reload: { configPrefixes: ["models.providers.llama-cpp.localService"] },
+      start({ config, scheduler }) {
+        const provider = config.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
+        if (provider?.localService && scheduler) {
+          void import("./src/direct-io-default.js")
+            .then(({ startDirectIoProbe }) => startDirectIoProbe(provider, scheduler.signal))
+            .catch(() => {});
+        }
+      },
+    });
     registerLlamaCppProvider(api, mediaProvider);
     registerLlamaAppProvider(api);
   },

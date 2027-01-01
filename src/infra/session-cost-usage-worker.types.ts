@@ -14,7 +14,6 @@ import type {
 } from "./session-cost-usage-overview-sql.worker.js";
 import type { SessionUsageRowsWrite } from "./session-cost-usage-partitions.worker.js";
 import type { UsageCostQuarterBackfillRow } from "./session-cost-usage-quarters.worker.js";
-import type { SessionUsageRows } from "./session-cost-usage-rows.js";
 import type {
   CostUsageSummary,
   SessionCostSummary,
@@ -78,7 +77,11 @@ export type UsageCostWorkerOperation =
       kind: "inventory";
       minMtimeMs?: number;
     }
-  | ({ kind: "summary"; pricingFingerprint: string } & UsageCostWorkerRange)
+  | ({
+      kind: "summary";
+      pricingFingerprint: string;
+      recheckArchives?: string[];
+    } & UsageCostWorkerRange)
   | {
       kind: "sessions";
       pricingFingerprint: string;
@@ -109,8 +112,10 @@ export type UsageCostWorkerOperation =
       maxFiles?: number;
       sessionsDir?: string;
       sessionFiles?: string[];
+      deferredArchives?: ReadonlyMap<string, string>;
       startMs?: number;
       rebuildRows?: SessionCostUsageRollupRow[];
+      forkRecount?: string[];
     };
 
 export type UsageCostWorkerInput = {
@@ -122,7 +127,12 @@ export type UsageCostWorkerInput = {
   operation: UsageCostWorkerOperation;
 };
 
-export type UsageCostPendingFile = { sessionFile: string; rollupId: string };
+export type UsageCostPendingFile = {
+  sessionFile: string;
+  rollupId: string;
+  sourcePath?: string;
+  reselected?: boolean;
+};
 
 export type UsageCostWorkerResult =
   | {
@@ -136,6 +146,7 @@ export type UsageCostWorkerResult =
   | {
       kind: "summary";
       summary: CostUsageSummary;
+      archiveCoverageLost?: boolean;
       staleSessionFiles: string[];
       invalidRows: SessionCostUsageRollupRow[];
     }
@@ -146,6 +157,7 @@ export type UsageCostWorkerResult =
       staleSessionFiles: string[];
       invalidRows: SessionCostUsageRollupRow[];
       remainingReportBytes?: number;
+      missingSessionIndexes?: number[];
     }
   | {
       kind: "overview";
@@ -160,7 +172,13 @@ export type UsageCostWorkerResult =
       kind: "refresh";
       changed: boolean;
       remainingFiles?: UsageCostPendingFile[];
-      missingTranscripts?: true;
+      missingTranscripts?: string[];
+      archiveSources?: Map<string, string>;
+      archiveSessionIds?: Map<string, string>;
+      missingArchivePaths?: Map<string, string | undefined>;
+      disappearedDuringScan?: string[];
+      forkRecount?: string[];
+      unreadableSelectors?: string[];
       unreadableFiles?: Array<{ sessionFile: string; message: string }>;
     };
 
@@ -182,13 +200,18 @@ export type UsageCostWorkerReply =
 
 type UsageCostPreparedRollup = {
   key: string;
+  sourcePath?: string;
   value: Uint8Array;
   blob: Uint8Array;
   updatedAt: number;
   partitions?: import("./session-cost-usage-partitions.js").UsageCostPartition[];
   removedDates?: string[];
   replacePartitions?: boolean;
-  usage?: { pricingFingerprint: string; facts: string; untimestamped: SessionUsageRows };
+  usage?: Pick<
+    SessionUsageRowsWrite,
+    "pricingFingerprint" | "facts" | "untimestamped" | "tailCosts"
+  >;
+  recount?: true;
 };
 
 type UsageCostPruneRow = {
@@ -198,7 +221,7 @@ type UsageCostPruneRow = {
 };
 
 export type UsageCostWorkerHostEffects = {
-  "refresh-session": { input: { sessionFile: string }; output: void };
+  "refresh-session": { input: { sessionFile: string; sourcePath?: string }; output: void };
   pricing: {
     input: Array<{ provider?: string; model?: string }>;
     output: Array<ModelCostConfig | undefined>;
@@ -209,6 +232,7 @@ export type UsageCostWorkerHostEffects = {
     input: {
       quarters: UsageCostQuarterBackfillRow[];
       usage: SessionUsageRowsWrite[];
+      forkRecountCompletedAt?: number;
     };
     output: boolean;
   };

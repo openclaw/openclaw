@@ -74,6 +74,13 @@ describe("provider transport stream contracts", () => {
     }
   });
 
+  it.each(["toString", "constructor", "valueOf", "hasOwnProperty", "__proto__"])(
+    "ignores inherited transport aliases for %s",
+    (api) => {
+      expect(resolveTransportAwareSimpleApi(api)).toBeUndefined();
+    },
+  );
+
   it("fails closed when a required Google transport is unavailable", () => {
     const model = buildModel("google-generative-ai", "gemini-3.1-pro-preview", "google");
 
@@ -129,11 +136,27 @@ it.each([
     undefined,
     "no known warmable lifetime",
   ],
+  // Chat Completions has no zero-output request; its transport caps the prewarm at one output
+  // token. Whether the route is worth warming is the lifetime's call.
   [
     "Chat Completions",
-    makeProviderModel("openai-completions", "openai", "gpt-5.6", nativeOpenAI),
+    makeProviderModel("openai-completions", "openrouter", "anthropic/claude-test"),
+    undefined,
+    undefined,
+  ],
+  // Gemini's implicit cache does not reliably count a one-token read as a hit.
+  [
+    "Gemini Interactions",
+    makeProviderModel("google-interactions", "google", "gemini-test"),
     undefined,
     "no known warmable lifetime",
+  ],
+  // OpenAI keeps the cache, but fails a reasoning reply cut short by a one-token cap.
+  [
+    "native OpenAI Chat Completions",
+    makeProviderModel("openai-completions", "openai", "gpt-5.6", nativeOpenAI),
+    undefined,
+    "prewarm unsupported on this route",
   ],
   [
     "the ultrafast tier",

@@ -108,6 +108,34 @@ describe("noteSecurityWarnings gateway exposure", () => {
     });
   });
 
+  it.skipIf(process.platform === "win32")(
+    "names the setting, file and command for secret files",
+    async () => {
+      await withTestDir({ prefix: "openclaw-doctor-secret-file-" }, async (dir) => {
+        const file = path.join(dir, "login");
+        const config: OpenClawConfig = {
+          gateway: { auth: { token: { source: "file", provider: "login", id: "value" } } },
+          secrets: { providers: { login: { source: "file", path: file, mode: "singleValue" } } },
+        };
+        const check = async () =>
+          (await collectSecurityWarnings(config)).find(
+            (finding) => finding.checkId === "doctor.secret_file",
+          );
+        await fs.writeFile(file, "synthetic", { mode: 0o600 });
+        expect(await check()).toBeUndefined();
+
+        await fs.chmod(file, 0o644);
+        expect((await check())?.detail).toMatch(/^gateway\.auth\.token: .*chmod 600 .*login/u);
+
+        await fs.chmod(file, 0o666);
+        const refused = await check();
+        expect(refused?.detail).toMatch(/^gateway\.auth\.token: .*chmod go-w .*login/u);
+        expect(refused?.remediation).toContain("openclaw secrets reload");
+        expect(refused?.remediation).toContain("openclaw gateway start");
+      });
+    },
+  );
+
   it("does not let pending legacy exec approvals abort Doctor security checks", async () => {
     await withTestDir({ prefix: "openclaw-doctor-security-legacy-" }, async (home) => {
       const stateDir = path.join(home, ".openclaw");
@@ -301,7 +329,7 @@ describe("noteSecurityWarnings gateway exposure", () => {
     );
   });
 
-  it("agrees with secrets audit for a sensitive header", async () => {
+  it("agrees with secrets audit for sensitive headers while preserving routing headers", async () => {
     await withExecApprovalsFile({ version: 1 }, async () => {
       const cfg: OpenClawConfig = {
         models: {
@@ -310,7 +338,13 @@ describe("noteSecurityWarnings gateway exposure", () => {
               api: "ollama",
               baseUrl: "http://127.0.0.1:11434",
               models: [],
-              headers: { Authorization: "Bearer synthetic-key" },
+              headers: {
+                Authorization: "Bearer synthetic-key",
+                "cf-aig-authorization": "Bearer synthetic-cloudflare-token",
+                "Ocp-Apim-Subscription-Key": "synthetic-subscription-key",
+                "content-type": "application/json",
+                "x-request-id": "synthetic-request-id",
+              },
             },
           },
         },
@@ -325,8 +359,12 @@ describe("noteSecurityWarnings gateway exposure", () => {
       const auditPaths = report.findings
         .filter((finding) => finding.code === "PLAINTEXT_FOUND")
         .map((finding) => finding.jsonPath);
-      expect(auditPaths).toEqual(["models.providers.ollama.headers.Authorization"]);
-      expect(report.summary.plaintextCount).toBe(1);
+      expect(auditPaths.toSorted()).toEqual([
+        "models.providers.ollama.headers.Authorization",
+        "models.providers.ollama.headers.Ocp-Apim-Subscription-Key",
+        "models.providers.ollama.headers.cf-aig-authorization",
+      ]);
+      expect(report.summary.plaintextCount).toBe(3);
       const findings = await collectSecurityWarnings(cfg, env);
       const doctorPaths = findings
         .filter((finding) => finding.checkId === "config.plaintext_secrets")

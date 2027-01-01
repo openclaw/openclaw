@@ -34,7 +34,7 @@ private actor SessionCompletionCalls {
     }
 }
 
-private final class SessionCompletionTransport: OpenClawChatTransport {
+private final class SessionCompletionTransport: ChatTransportStub {
     let calls = SessionCompletionCalls()
     private let fails: Bool
     private let started = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -117,14 +117,6 @@ private final class SessionCompletionTransport: OpenClawChatTransport {
         limit _: Int?, search _: String?, archived _: Bool) async throws -> OpenClawChatSessionsListResponse
     {
         OpenClawChatSessionsListResponse(ts: nil, path: nil, count: 0, defaults: nil, sessions: [])
-    }
-
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        true
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
     }
 }
 

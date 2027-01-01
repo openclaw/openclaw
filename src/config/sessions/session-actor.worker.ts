@@ -72,6 +72,7 @@ import type { SessionEntryWritePostimages } from "./session-entry-write-postimag
 import { sessionMemberAccessFacts } from "./session-member-access-facts.js";
 import type { SessionParticipantRecord } from "./session-membership-facts.types.js";
 import { readStagedSessionTranscriptAuthority } from "./session-transcript-authority.js";
+import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import type { SessionTurnPlan } from "./session-turn.types.js";
 import { prepareSessionTurn, prepareVoiceTranscriptCommit } from "./session-turn.worker.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
@@ -140,7 +141,7 @@ export function createSessionActorWorker(
         }
       },
       commit() {
-        residents.remember(working);
+        residents.rememberCommitted(working);
         pendingStates.delete(sessionKey);
       },
       invalidate() {
@@ -186,7 +187,7 @@ export function createSessionActorWorker(
                 throw new Error("Session actor lost its committed participant revision");
               }
               working.hot.writeToken = committedToken;
-              residents.remember(working);
+              residents.rememberCommitted(working);
             },
             invalidate: () => residents.drop(sessionKey),
           });
@@ -321,7 +322,7 @@ export function createSessionActorWorker(
             !stageSqliteTransactionState(sqlPublicationAnchor(opened.db), {
               commit() {
                 if (readSqliteNativeMutationRevision(opened.db) === mutationRevision) {
-                  residents.remember(working);
+                  residents.rememberCommitted(working);
                 } else {
                   residents.drop(rewrite.sessionKey);
                 }
@@ -434,22 +435,9 @@ export function createSessionActorWorker(
           registerSessionActorEntryPatchOwner(opened, prepareEntryPatch);
           registerParticipantOwner(opened);
           registerTranscriptRewriteOwner(opened);
-          if (
-            !opened.db.isTransaction &&
-            (!retainedState(opened, target.sessionKey) ||
-              !residents.get(target.sessionKey)?.transcript.contextStats)
-          ) {
+          if (!opened.db.isTransaction && !retainedState(opened, target.sessionKey)) {
             return runSqliteImmediateTransactionSync(opened.db, () => apply(opened));
           }
-          const admit: AgentWorkerOperationContext["admit"] = (
-            stage,
-            publication,
-            transferList,
-          ) => {
-            withoutSqliteDatabaseWriteScope(opened.db, () =>
-              context.admit(stage, publication, transferList),
-            );
-          };
           let phaseStarted = performance.now();
           const recordPhase = (label: string) => {
             const now = performance.now();
@@ -466,14 +454,29 @@ export function createSessionActorWorker(
           diagnosticContext.actorResident = before === resident;
           diagnosticContext.actorTranscriptEvents = before.transcript.identities.size;
           diagnosticContext.actorActiveEvents = before.transcript.active.size;
-          admit("transaction", {
-            kind: "session-actor-admission",
-            snapshot:
-              command.input.entryReference === writeToken &&
-              isDeepStrictEqual(target, preimageTarget)
-                ? true
-                : { target: preimageTarget, entry, writeToken },
-          });
+          const preimageSnapshot =
+            command.input.entryReference === writeToken && isDeepStrictEqual(target, preimageTarget)
+              ? true
+              : { target: preimageTarget, entry: structuredClone(entry), writeToken };
+          let preimagePending = true;
+          const admit: AgentWorkerOperationContext["admit"] = (
+            stage,
+            publication,
+            transferList,
+          ) => {
+            const facts =
+              preimagePending &&
+              isRecord(publication) &&
+              publication.kind === "session-actor-admission"
+                ? { ...publication, preimage: preimageSnapshot }
+                : publication;
+            withoutSqliteDatabaseWriteScope(opened.db, () =>
+              context.admit(stage, facts, transferList),
+            );
+            if (facts !== publication) {
+              preimagePending = false;
+            }
+          };
           if (
             command.input.expected !== undefined &&
             !isDeepStrictEqual(before.hot.version, command.input.expected)
@@ -489,6 +492,16 @@ export function createSessionActorWorker(
             throw error;
           }
           const working = forkSessionActorStoredState(before);
+          const seed = command.input.accountingSeed;
+          if (
+            seed &&
+            preimageSnapshot === true &&
+            !working.transcript.contextStats &&
+            seed.sessionId === entry?.sessionId &&
+            sameSessionTranscriptContextVersion(seed.version, preimage.transcript.version)
+          ) {
+            working.transcript.contextStats = seed.stats;
+          }
           let commitFacts: unknown;
           const borrowed: AgentWorkerOperationContext = {
             ...context,
@@ -501,7 +514,21 @@ export function createSessionActorWorker(
             },
             admit(stage, publication, transferList) {
               if (stage === "commit") {
-                commitFacts = publication;
+                commitFacts =
+                  isRecord(publication) &&
+                  publication.kind === "session-message" &&
+                  isRecord(commitFacts) &&
+                  Array.isArray(commitFacts.deferredChecks)
+                    ? {
+                        ...publication,
+                        deferredChecks: [
+                          ...commitFacts.deferredChecks,
+                          ...(Array.isArray(publication.deferredChecks)
+                            ? publication.deferredChecks
+                            : []),
+                        ],
+                      }
+                    : publication;
                 if (isRecord(publication) && publication.kind === "session-message") {
                   return;
                 }
@@ -558,7 +585,7 @@ export function createSessionActorWorker(
               !stageSqliteTransactionState(sqlPublicationAnchor(opened.db), {
                 commit() {
                   committed = true;
-                  residents.remember(state);
+                  residents.rememberCommitted(state);
                 },
                 invalidate() {
                   residents.drop(target.sessionKey);
@@ -573,12 +600,18 @@ export function createSessionActorWorker(
                 : value && "turn" in value
                   ? value.turn
                   : undefined;
+            if (turn && isRecord(commitFacts) && commitFacts.deferredChecks !== undefined) {
+              throw new Error("Session actor turn cannot carry deferred message checks");
+            }
             deferSessionActorOutcome({
               database: opened,
               outcome: projectSessionActorCommittedOutcome(
                 accepted,
                 preimage,
                 command.input.reusePreparedAppendMessage,
+                command.input.hotStateReference === true && preimageSnapshot === true
+                  ? true
+                  : undefined,
               ),
               state,
               projectAuthority,

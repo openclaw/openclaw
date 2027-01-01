@@ -1,11 +1,18 @@
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeOptionalLowercaseString,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
 import type { AgentSandboxConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SandboxSshSettings } from "../../config/types.sandbox.js";
 import { normalizeSecretInputString } from "../../config/types.secrets.js";
 import { resolveAgentConfig } from "../agent-scope-config.js";
-import { resolveSandboxDockerEnv, resolveSandboxScope } from "./config-contract.js";
+import {
+  resolveSandboxBackendId,
+  resolveSandboxDockerEnv,
+  resolveSandboxScope,
+} from "./config-contract.js";
 import {
   DEFAULT_SANDBOX_BROWSER_AUTOSTART_TIMEOUT_MS,
   DEFAULT_SANDBOX_BROWSER_CDP_PORT,
@@ -21,7 +28,7 @@ import {
   DEFAULT_SANDBOX_WORKDIR,
   DEFAULT_SANDBOX_WORKSPACE_ROOT,
 } from "./constants.js";
-import { resolveSandboxToolPolicyForAgent } from "./tool-policy.js";
+import { isToolAllowed, resolveSandboxToolPolicyForAgent } from "./tool-policy.js";
 import {
   SANDBOX_DEFAULT_TOOL_ALLOW,
   type SandboxBrowserConfig,
@@ -53,6 +60,17 @@ function resolveDangerousSandboxDockerBooleans(
     resolved[key] = agentDocker?.[key] ?? globalDocker?.[key];
   }
   return resolved;
+}
+
+export function resolveSandboxBrowserLaunch(
+  cfg: Pick<SandboxConfig, "browser" | "tools">,
+): "disabled" | "network-none" | "enabled" {
+  if (!cfg.browser.enabled || !isToolAllowed(cfg.tools, "browser")) {
+    return "disabled";
+  }
+  return normalizeOptionalLowercaseString(cfg.browser.network) === "none"
+    ? "network-none"
+    : "enabled";
 }
 
 export function resolveSandboxBrowserDockerCreateConfig(params: {
@@ -219,16 +237,26 @@ export function captureSandboxConfig(config: SandboxConfig): SandboxConfig {
   return captured;
 }
 
-export function resolveSandboxRuntimeSettings(
+function resolveSandboxSelection(
   globalSandbox?: AgentSandboxConfig,
   agentSandbox?: AgentSandboxConfig,
 ) {
   const scope = resolveSandboxScope({ scope: agentSandbox?.scope ?? globalSandbox?.scope });
-  const scopedAgentSandbox = scope === "shared" ? undefined : agentSandbox;
   return {
     scope,
     mode: agentSandbox?.mode ?? globalSandbox?.mode ?? "off",
     workspaceAccess: agentSandbox?.workspaceAccess ?? globalSandbox?.workspaceAccess ?? "none",
+  };
+}
+
+export function resolveSandboxRuntimeSettings(
+  globalSandbox?: AgentSandboxConfig,
+  agentSandbox?: AgentSandboxConfig,
+) {
+  const selection = resolveSandboxSelection(globalSandbox, agentSandbox);
+  const scopedAgentSandbox = selection.scope === "shared" ? undefined : agentSandbox;
+  return {
+    ...selection,
     sshWorkspaceRoot: normalizeRemoteRoot(
       scopedAgentSandbox?.ssh?.workspaceRoot ?? globalSandbox?.ssh?.workspaceRoot,
       DEFAULT_SANDBOX_SSH_WORKSPACE_ROOT,
@@ -238,6 +266,57 @@ export function resolveSandboxRuntimeSettings(
 
 export function isLocalSandboxWorkspaceBackend(backend: SandboxConfig["backend"]): boolean {
   return backend === "docker" || backend === "podman";
+}
+
+type SandboxWorkspaceMountConfig = Pick<
+  SandboxConfig,
+  "mode" | "backend" | "scope" | "workspaceAccess" | "workspaceRoot" | "docker"
+>;
+
+function resolveSandboxWorkspaceMountConfig(
+  agent: AgentSandboxConfig | undefined,
+  agentSandbox: AgentSandboxConfig | undefined,
+  agentId: string | undefined,
+): SandboxWorkspaceMountConfig {
+  const { scope, mode, workspaceAccess } = resolveSandboxSelection(agent, agentSandbox);
+  const scopedAgentSandbox = scope === "shared" ? undefined : agentSandbox;
+  return {
+    mode,
+    backend: resolveSandboxBackendId({
+      agentBackend: agentSandbox?.backend,
+      globalBackend: agent?.backend,
+    }),
+    scope,
+    workspaceAccess,
+    workspaceRoot:
+      agentSandbox?.workspaceRoot ?? agent?.workspaceRoot ?? DEFAULT_SANDBOX_WORKSPACE_ROOT,
+    docker: resolveSandboxDockerConfig(scope, agent?.docker, scopedAgentSandbox?.docker, agentId),
+  };
+}
+
+export function resolveSandboxWorkspaceMountConfigForAgent(
+  cfg: OpenClawConfig | undefined,
+  agentId: string,
+): SandboxWorkspaceMountConfig & { browserDocker?: SandboxDockerConfig } {
+  const agent = cfg?.agents?.defaults?.sandbox;
+  const agentSandbox = cfg ? resolveAgentConfig(cfg, agentId)?.sandbox : undefined;
+  const mounts = resolveSandboxWorkspaceMountConfig(agent, agentSandbox, agentId);
+  const browser = resolveSandboxBrowserConfig(
+    agent?.browser,
+    mounts.scope === "shared" ? undefined : agentSandbox?.browser,
+  );
+  const browserRuns =
+    mounts.backend === "docker" &&
+    resolveSandboxBrowserLaunch({
+      browser,
+      tools: resolveSandboxToolPolicyForAgent(cfg, agentId),
+    }) === "enabled";
+  return browserRuns
+    ? {
+        ...mounts,
+        browserDocker: resolveSandboxBrowserDockerCreateConfig({ docker: mounts.docker, browser }),
+      }
+    : mounts;
 }
 
 export function resolveSandboxConfigForAgent(
@@ -256,21 +335,21 @@ export function resolveSandboxConfigForAgent(
     agentId,
   );
   const scopedAgentSandbox = scope === "shared" ? undefined : agentSandbox;
+  const mounts = resolveSandboxWorkspaceMountConfig(agent, agentSandbox, agentId);
 
   return {
-    mode: runtime.mode,
-    backend: agentSandbox?.backend?.trim() || agent?.backend?.trim() || "docker",
+    mode: mounts.mode,
+    backend: mounts.backend,
     dangerous_network_mode:
       scopedAgentSandbox?.dangerous_network_mode ?? agent?.dangerous_network_mode,
     scope,
-    workspaceAccess: runtime.workspaceAccess,
-    workspaceRoot:
-      agentSandbox?.workspaceRoot ?? agent?.workspaceRoot ?? DEFAULT_SANDBOX_WORKSPACE_ROOT,
+    workspaceAccess: mounts.workspaceAccess,
+    workspaceRoot: mounts.workspaceRoot,
     dockerTmpfsSource:
       scopedAgentSandbox?.docker?.tmpfs === undefined && agent?.docker?.tmpfs === undefined
         ? "default"
         : "configured",
-    docker: resolveSandboxDockerConfig(scope, agent?.docker, scopedAgentSandbox?.docker, agentId),
+    docker: mounts.docker,
     ssh: resolveSandboxSshConfig(runtime.sshWorkspaceRoot, agent?.ssh, scopedAgentSandbox?.ssh),
     browser: resolveSandboxBrowserConfig(agent?.browser, scopedAgentSandbox?.browser),
     tools: toolPolicy,

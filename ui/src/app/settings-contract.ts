@@ -209,6 +209,7 @@ export type UiSettings = {
   chatWorkspaceDock?: ChatWorkspaceDock;
   boardSessionViews?: BoardSessionViews;
   dashboardsDisplay?: DashboardsDisplay;
+  activityProfileUsageCollapsed?: boolean; // Usage block on every Activity person profile
   sessionFilesDisplay?: SessionFilesDisplay;
   sidebarSessionLayouts?: SidebarSessionLayouts;
   sidebarSessionActivePanels?: SidebarSessionActivePanels;
@@ -235,6 +236,7 @@ export type UiSettings = {
   dismissedReadOnlyConfigNotice?: string;
   openLinksInControlUiBrowser?: boolean;
   openLinksExternally?: boolean;
+  openGitHubLinksExternally?: boolean;
 };
 
 export type UiPreferences = Omit<UiSettings, "token">;

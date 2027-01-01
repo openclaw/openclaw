@@ -12,6 +12,7 @@ export type TemplateInitializationIntent = NonNullable<
 
 export async function prepareTemplateInitializationIntent(
   plan: TemplateAddPlan,
+  previousAdditions?: TemplateInitializationIntent["workspaceAdditions"],
 ): Promise<TemplateInitializationIntent> {
   const workspace = resolve(plan.agent.workspace);
   const root = await fsSafeRoot(workspace);
@@ -21,16 +22,29 @@ export async function prepareTemplateInitializationIntent(
       continue;
     }
     const path = templateContainedRelativePath(workspace, resolve(action.target));
-    if (!path || !action.digest || (await root.exists(path))) {
+    const key = path?.split(sep).join("/");
+    if (
+      !path ||
+      !key ||
+      !action.digest ||
+      ((await root.exists(path)) && previousAdditions?.[key] !== action.digest)
+    ) {
       throw new Error("Template instruction target changed before initialization intent");
     }
-    workspaceAdditions[path.split(sep).join("/")] = action.digest;
+    workspaceAdditions[key] = action.digest;
     for (
       let parent = dirname(path);
       parent !== "." && !(await root.exists(parent));
       parent = dirname(parent)
     ) {
       workspaceAdditions[parent.split(sep).join("/")] = null;
+    }
+  }
+  for (const [path, digest] of Object.entries(previousAdditions ?? {})) {
+    if (digest !== null && !Object.hasOwn(workspaceAdditions, path) && (await root.exists(path))) {
+      throw new Error(
+        `Setup paused. Move ${JSON.stringify(path)} out of the agent’s workspace, then retry setup. You can review optional scripts in Agent Files afterward.`,
+      );
     }
   }
   return {

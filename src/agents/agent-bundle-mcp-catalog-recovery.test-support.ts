@@ -8,13 +8,14 @@ import {
 
 export async function startCatalogRecoveryMcpServer(
   label: string,
-  options: { holdTermination?: Promise<void> } = {},
+  options: { holdTermination?: Promise<void>; expireNotifications?: Promise<void> } = {},
 ) {
   const terminationStarted = createDeferred();
   let terminationCount = 0;
   let sessionGeneration = 0;
   let listCount = 0;
   let maxActiveLists = 0;
+  const calls: Array<{ sessionId: string; attempt: unknown }> = [];
   let hangCalls = true;
   let callReceived = createDeferred();
   const recoveryListStarted = createDeferred();
@@ -61,12 +62,23 @@ export async function startCatalogRecoveryMcpServer(
       }
       return;
     }
+    if (
+      request.method === "GET" &&
+      options.expireNotifications &&
+      request.headers["mcp-session-id"] === `${label}-1`
+    ) {
+      void options.expireNotifications.then(() => response.writeHead(404).end("Session not found"));
+      return;
+    }
     if (request.method !== "POST") {
       response.writeHead(405).end();
       return;
     }
     void (async () => {
-      const message = await readMcpFixtureMessage(request);
+      const message = await readMcpFixtureMessage<{
+        protocolVersion?: string;
+        arguments?: { attempt?: unknown };
+      }>(request);
       if (message.method === "server/discover") {
         response.writeHead(400).end();
         return;
@@ -89,6 +101,7 @@ export async function startCatalogRecoveryMcpServer(
       const rawSessionId = request.headers["mcp-session-id"];
       const sessionId = typeof rawSessionId === "string" ? rawSessionId : "missing";
       if (message.method === "tools/call") {
+        calls.push({ sessionId, attempt: message.params?.arguments?.attempt });
         callReceived.resolve();
         callReceived = createDeferred();
         if (hangCalls) {
@@ -118,6 +131,7 @@ export async function startCatalogRecoveryMcpServer(
     url: `http://127.0.0.1:${listener.claim.port}/mcp`,
     terminationStarted: terminationStarted.promise,
     terminationCount: () => terminationCount,
+    calls,
     nextCall: () => callReceived.promise,
     recoveryListStarted: recoveryListStarted.promise,
     maxActiveLists: () => maxActiveLists,

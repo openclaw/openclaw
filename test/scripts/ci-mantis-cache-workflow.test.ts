@@ -16,8 +16,6 @@ it("keeps Mantis Slack dependency caching owned by shared setup", () => {
 
   expect(steps[setupIndex]?.with?.["cache-mode"]).toBe("restore");
   expect(candidateIndex).toBeGreaterThan(setupIndex);
-  // Shared setup owns the workspace store used by both installs; a second
-  // cache action can restore unused home paths or create a competing writer.
   expect(steps.filter((step) => step.uses?.startsWith("actions/cache"))).toEqual([]);
   expect(candidate?.env).not.toHaveProperty("PNPM_CONFIG_STORE_DIR");
   expect(candidate?.env).not.toHaveProperty("PNPM_CONFIG_CACHE_DIR");

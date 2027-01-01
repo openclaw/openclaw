@@ -1,15 +1,16 @@
-import type { SQLInputValue, StatementSync } from "node:sqlite";
+import type { SQLInputValue } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { readConversationDeliveryInDatabase } from "../config/sessions/conversation-delivery-store.kernel.js";
+import { readSessionColdNodeProtection } from "../config/sessions/session-cold-storage-eligibility.js";
 import { deleteOrphanedTranscriptIndexRowsInTransaction } from "../config/sessions/session-transcript-index.js";
 import { deriveDeliveryQueueRetentionColumns } from "../infra/delivery-queue-retention-columns.js";
 import { countFailedDeliveryQueueEntriesInDatabase } from "../infra/delivery-queue-sqlite.kernel.js";
-import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
+import { observeQueries, explainQueryPlan } from "../test-utils/sqlite-query-plan.test-support.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -31,37 +32,6 @@ function databaseOptions() {
 const stateDatabase = () => openOpenClawStateDatabase(databaseOptions());
 const agentDatabase = () =>
   openOpenClawAgentDatabase({ ...databaseOptions(), agentId: "worker-1" });
-
-function observeQueries(pattern: RegExp, observe: (sql: string, params: SQLInputValue[]) => void) {
-  const prototype = requireNodeSqlite().StatementSync.prototype;
-  const observers = (["get", "all", "iterate"] as const).map((method) => {
-    const original = prototype[method];
-    return vi.spyOn(prototype, method).mockImplementation(
-      new Proxy(original, {
-        apply(target, receiver: StatementSync, params) {
-          if (pattern.test(receiver.sourceSQL)) {
-            observe(receiver.sourceSQL, params);
-          }
-          return Reflect.apply(target, receiver, params);
-        },
-      }),
-    );
-  });
-  return { [Symbol.dispose]: () => observers.forEach((observer) => observer.mockRestore()) };
-}
-
-function explainQueryPlan(
-  db: EngineConnection,
-  sql: string,
-  params: readonly SQLInputValue[] = [],
-): string {
-  const rows = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as Array<{
-    detail?: unknown;
-  }>;
-  return rows
-    .map((row) => (typeof row.detail === "string" ? row.detail : JSON.stringify(row.detail ?? "")))
-    .join("\n");
-}
 
 function planAssertions(db: EngineConnection) {
   return (
@@ -370,14 +340,20 @@ describe("sqlite hot query plans", () => {
       [],
       ["idx_agent_session_nodes_active"],
     );
-    for (const activeOnly of [false, true]) {
-      check(
-        `SELECT entry_json FROM session_nodes WHERE entry_valid != ?${
-          activeOnly ? " AND archived_at IS NULL" : ""
-        }`,
-        [1],
-        ["idx_agent_session_nodes_entry_not_valid"],
-      );
+    {
+      const plans: string[] = [];
+      {
+        using _ = observeQueries(/^select .* from "session_nodes" /i, (sql, params) => {
+          plans.push(explainQueryPlan(db, sql, params));
+        });
+        readSessionColdNodeProtection({ db }, 0, new Set(), ["session-1", "session-2"]);
+      }
+      expect(plans).toHaveLength(1);
+      expect(plans[0]).toContain("MULTI-INDEX OR");
+      expect(plans[0]).toContain("idx_agent_session_nodes_optional_references");
+      expect(plans[0]).toContain("idx_agent_session_nodes_current_session_id");
+      expect(plans[0]).toContain("sqlite_autoindex_session_nodes_1");
+      expect(plans[0]).not.toContain("SCAN session_nodes");
     }
     check(
       `SELECT te.event_json FROM transcript_events AS te

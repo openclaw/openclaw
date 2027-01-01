@@ -1,10 +1,6 @@
-import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
-import type { OpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution-contract.js";
-import {
-  captureOpenClawAgentDatabaseExecutionAsync,
-  supportsOpenClawAgentDatabaseExecution,
-} from "../../state/openclaw-agent-execution.js";
+import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { resolveTimeoutMs } from "../timeout-defaults.js";
 import {
   captureLifecycleDatabaseScope,
   prepareSqliteScope,
@@ -12,16 +8,9 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
-import { readSessionTranscriptIndexStatus } from "./session-transcript-projection-writer.js";
-import {
-  isSessionTranscriptIndexReconcileRunning,
-  startSessionTranscriptIndexReconcile,
-} from "./session-transcript-reconcile.js";
+import { catchUpSessionTranscriptIndexes } from "./session-transcript-reconcile.js";
 import { validateSessionTranscriptSearchQuery } from "./session-transcript-search-policy.js";
-import {
-  sessionSearchTiming,
-  startSessionSearchPhase,
-} from "./session-transcript-search-timing.js";
+import { sessionSearchTiming } from "./session-transcript-search-timing.js";
 import type {
   SessionTranscriptSearchParams,
   SessionTranscriptSearchResult,
@@ -30,12 +19,12 @@ import type {
 import { transcriptSearchLane } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 
-const INDEX_STATUS_BUDGET_MS = 150;
-
 export async function searchSessionTranscripts(
   params: SessionTranscriptSearchParams,
   preparedDatabase?: { agentId: string; path: string },
   filterCandidates?: SessionTranscriptSearchFilter,
+  onDispatch?: () => void,
+  superseded?: AbortSignal,
 ): Promise<SessionTranscriptSearchResult> {
   validateSessionTranscriptSearchQuery(params.query);
   const memory = captureSessionActorStorageOwner(
@@ -80,76 +69,78 @@ export async function searchSessionTranscripts(
       : await prepareSqliteScope({ ...params, sessionKey: params.sessionKey ?? "" }),
   );
   const options = toDatabaseOptions(scope);
+  superseded?.throwIfAborted();
+  const stopFlag = superseded && new Int32Array(new SharedArrayBuffer(4));
+  superseded?.addEventListener("abort", () => Atomics.store(stopFlag!, 0, 1), { once: true });
   const request = {
     ...params,
     agentId: scope.agentId,
     env: scope.env,
     sessionKeys: params.sessionKeys?.slice(),
     ...(filterCandidates ? { filterCandidates: true } : {}),
+    ...(stopFlag ? { stopFlag } : {}),
   };
-  let statusOwnerUnavailable = false;
-  const readIndexStatus = async (assertCurrent: () => void, signal: AbortSignal) => {
-    if (statusOwnerUnavailable || isSessionTranscriptIndexReconcileRunning(options)) {
-      return true;
-    }
-    const finish = startSessionSearchPhase("indexStatusMs");
-    const deadline = AbortSignal.timeout(INDEX_STATUS_BUDGET_MS);
-    const statusSignal = AbortSignal.any([signal, deadline]);
-    let indexing = true;
-    try {
-      indexing = await racePromiseWithAbortSignal(
-        () => readSessionTranscriptIndexStatus(options, assertCurrent, statusSignal),
-        statusSignal,
-      );
-    } catch {
-      if (!deadline.aborted) {
-        signal.throwIfAborted();
-        assertCurrent();
-        return true;
-      }
-    } finally {
-      finish();
-    }
-    signal.throwIfAborted();
-    assertCurrent();
-    if (indexing) {
-      startSessionTranscriptIndexReconcile(options);
-    }
-    return indexing;
-  };
-  let execution: OpenClawAgentDatabaseExecution | undefined;
   const timing = sessionSearchTiming.getStore();
   const queuedAt = timing ? performance.now() : 0;
   let dispatchedAt: number | undefined;
-  try {
-    try {
-      if (supportsOpenClawAgentDatabaseExecution(options)) {
-        execution = await captureOpenClawAgentDatabaseExecutionAsync(options);
-      }
-    } catch {
-      statusOwnerUnavailable = true;
-    }
-    return await withSessionHistoryWorkerDatabase(
+  const read = (signal?: AbortSignal) =>
+    withSessionHistoryWorkerDatabase(
       options,
       async (owner) => {
         const result = await owner.searchTranscripts(
           request,
-          (signal) => readIndexStatus(owner.assertCurrent, signal),
           filterCandidates,
-          timing
+          timing || onDispatch
             ? () => {
-                dispatchedAt ??= performance.now();
+                if (dispatchedAt === undefined) {
+                  dispatchedAt = performance.now();
+                  onDispatch?.();
+                }
               }
             : undefined,
+          signal,
         );
         owner.assertCurrent();
-        return {
-          ...result,
-          indexing: result.indexing || isSessionTranscriptIndexReconcileRunning(options),
-        };
+        return result;
       },
       transcriptSearchLane,
     );
+  try {
+    let { staleSessionIds, ...result } = await read(superseded);
+    if (staleSessionIds) {
+      const callers = [getAsyncWorkSignal(), superseded].filter((signal) => signal !== undefined);
+      const caller = callers.length ? AbortSignal.any(callers) : undefined;
+      const deadline = AbortSignal.timeout(
+        params.recentWindow
+          ? resolveTimeoutMs("session-search.app-index-catch-up", 1_000)
+          : resolveTimeoutMs("session-search.index-catch-up", 5_000),
+      );
+      const signal = caller ? AbortSignal.any([caller, deadline]) : deadline;
+      let attempted = new Set<string>();
+      while (
+        staleSessionIds &&
+        (staleSessionIds.length < attempted.size ||
+          staleSessionIds.some((sessionId) => !attempted.has(sessionId)))
+      ) {
+        attempted = new Set(staleSessionIds);
+        try {
+          await catchUpSessionTranscriptIndexes(options, staleSessionIds, signal);
+        } catch {
+          caller?.throwIfAborted();
+          break;
+        }
+        try {
+          ({ staleSessionIds, ...result } = await read(signal));
+        } catch (error) {
+          if (!deadline.aborted) {
+            throw error;
+          }
+          caller?.throwIfAborted();
+          break;
+        }
+      }
+    }
+    return { ...result, indexing: staleSessionIds !== undefined };
   } catch (error) {
     if (error instanceof WorkerTaskError && error.code === "timeout") {
       throw new WorkerTaskError(
@@ -166,6 +157,5 @@ export async function searchSessionTranscripts(
       timing.admissionMs = (timing.admissionMs ?? 0) + admittedAt - queuedAt;
       timing.workerMs = (timing.workerMs ?? 0) + finishedAt - admittedAt;
     }
-    await execution?.release();
   }
 }

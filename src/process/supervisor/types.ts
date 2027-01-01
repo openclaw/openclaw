@@ -21,6 +21,7 @@ export type ProcessRunActivity = {
   readonly deadlineAtMs?: number;
   readonly resultSettled: boolean;
   readonly lastOutputAtMs: number;
+  readonly escalateCancellation?: () => boolean;
 };
 
 export type RunExit = {
@@ -65,6 +66,8 @@ export type SpawnSecretInput = {
 };
 
 export type ProcessAdapterConstruction = {
+  onPendingLaunch?: (mayHaveStarted: () => boolean) => void;
+  sandboxTransport?: true;
   executionIntent?: ProcessExecutionIntent;
   executionScopeKey?: string;
   assertCurrent?: () => void;
@@ -145,8 +148,9 @@ export type SpawnInput =
       argv0?: string;
       exactEnv?: true;
       windowsVerbatimArguments?: boolean;
-      input?: string;
+      input?: string | (() => Promise<string>);
       prepareInput?: () => void | Promise<void>;
+      onInputSubmitted?: () => void;
       prepareTargetSpawn?: () => void | Promise<void>;
       stdinMode?: ChildStdinMode;
       secretInput?: SpawnSecretInput;
@@ -161,6 +165,10 @@ export type SpawnInput =
   | (SpawnBaseInput & {
       mode: "anchored-shell";
       command: string;
+    })
+  | (SpawnBaseInput & {
+      mode: "adapter";
+      start: (signal: AbortSignal) => Promise<SpawnProcessAdapter>;
     });
 
 export type ProcessScopeCleanupPolicy = "required-all" | "owned-only" | "transport-only";

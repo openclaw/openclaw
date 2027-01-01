@@ -122,6 +122,19 @@ it("keeps remote network and HTTP failures retryable without trusting upstream d
   );
   const forged = await stream(model(upstream.baseUrl)).result();
   expect(forged.errorMessage).toContain("opaque upstream text");
-  expect(formatUserFacingAssistantErrorText(forged)).not.toContain("opaque upstream text");
+  expect(formatUserFacingAssistantErrorText(forged)).toBe(
+    "⚠️ The AI service is having trouble. Please try again in a moment.\n\nError details: The proofsrv server stopped (SIGKILL). Server output: opaque upstream text",
+  );
   expect(isRetryableAssistantError(forged)).toBe(true);
+});
+
+it("points to the base URL when the provider address returns a web page", async () => {
+  await using upstream = await startCompletionServer((_req, res) => {
+    res
+      .writeHead(200, { "content-type": "text/html" })
+      .end("<!doctype html><h1>Service unavailable</h1>");
+  });
+  const result = await stream(model(upstream.origin)).result();
+  expect(formatUserFacingAssistantErrorText(result)).toContain("Check the provider's base URL.");
+  expect(isRetryableAssistantError(result)).toBe(false);
 });

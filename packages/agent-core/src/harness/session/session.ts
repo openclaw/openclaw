@@ -1,6 +1,7 @@
 import {
   getOpenClawSystemUpdateKind,
   isSystemPromptUpdateBoundary,
+  retireRuntimeContextPromptUpdate,
 } from "../../operator-messages.js";
 import type { AgentMessage } from "../../types.js";
 import {
@@ -14,6 +15,12 @@ import {
   projectPlacedBackgroundResultMessage,
   readBackgroundResultPlacement,
 } from "./background-result-placement.js";
+import {
+  collectImageOmissions,
+  type ImageOmission,
+  omitMessageImages,
+  readImageOmissions,
+} from "./image-omission.js";
 import { selectResetKeptMessageFacts, type ToolPairingMessageFact } from "./tool-pairing-facts.js";
 import { collectToolPairingMessageFact, selectResetKeptEntries } from "./tool-result-pairing.js";
 import { isTranscriptArtifactProvider } from "./transcript-model.js";
@@ -77,6 +84,7 @@ export type SessionContextEntryFact = {
   promptBoundary: boolean;
   promptUpdate: boolean;
   placementResultIds?: readonly string[] | { invalid: string };
+  imageOmissions?: readonly ImageOmission[];
 };
 
 export function collectSessionContextEntryFact(entry: SessionTreeEntry): SessionContextEntryFact {
@@ -87,6 +95,7 @@ export function collectSessionContextEntryFact(entry: SessionTreeEntry): Session
     placementResultIds = { invalid: error instanceof Error ? error.message : String(error) };
   }
   const message = entry.type === "message" ? entry.message : undefined;
+  const imageOmissions = readImageOmissions(entry);
   return {
     id: entry.id,
     type: entry.type,
@@ -104,6 +113,7 @@ export function collectSessionContextEntryFact(entry: SessionTreeEntry): Session
     promptBoundary: isSystemPromptUpdateBoundary(entry),
     promptUpdate: getOpenClawSystemUpdateKind(entry) === "prompt-update",
     placementResultIds,
+    ...(imageOmissions.length ? { imageOmissions } : {}),
   };
 }
 
@@ -135,6 +145,7 @@ type ContextSelectionSource<T> = {
   resetKept: (entries: T[]) => ReadonlySet<ContextEntry>;
   promptUpdate: (entry: T) => boolean;
   excluded: (entry: T) => boolean;
+  imageOmissions: (entries: readonly T[]) => ReadonlyMap<string, ImageOmission>;
 };
 
 export function* iterateSessionContextEntries<T extends SessionTreeEntry>(
@@ -152,6 +163,7 @@ export function* iterateSessionContextEntries<T extends SessionTreeEntry>(
         : entry.type === "message" &&
           "excludeFromContext" in entry.message &&
           entry.message.excludeFromContext === true,
+    imageOmissions: collectImageOmissions,
   });
 }
 
@@ -170,13 +182,26 @@ export function* iterateSessionContextEntryFacts<T extends SessionContextEntryFa
     resetKept: (entries) => new Set(selectResetKeptContextEntryFacts(entries)),
     promptUpdate: (entry) => entry.promptUpdate,
     excluded: (entry) => entry.excluded,
+    imageOmissions: (entries) =>
+      new Map(
+        entries.flatMap((entry) =>
+          (entry.imageOmissions ?? []).map((omission) => [omission.id, omission] as const),
+        ),
+      ),
   });
 }
 
 function* iterateContextSource<T extends ContextEntry>(
   pathEntries: readonly T[],
   source: ContextSelectionSource<T>,
-): Generator<{ entry: T; placement?: T; context: "current" | "retained" | "reset-retained" }> {
+): Generator<{
+  entry: T;
+  placement?: T;
+  context: "current" | "retained" | "reset-retained";
+  beforePromptBoundary?: true;
+  imageOmission?: ImageOmission;
+}> {
+  const imageOmissions = source.imageOmissions(pathEntries);
   const { boundaryIndex, firstKeptIndex } = resolveSessionContextWindow(pathEntries);
   const operatorBoundaryIndex = pathEntries.findLastIndex(source.promptBoundary);
   const boundary = pathEntries[boundaryIndex];
@@ -251,7 +276,13 @@ function* iterateContextSource<T extends ContextEntry>(
     ) {
       continue;
     }
-    yield { entry, context };
+    const imageOmission = imageOmissions.get(entry.id);
+    yield {
+      entry,
+      context,
+      ...(index < operatorBoundaryIndex ? { beforePromptBoundary: true } : {}),
+      ...(imageOmission ? { imageOmission } : {}),
+    };
   }
 }
 
@@ -272,7 +303,15 @@ export function projectSessionContextMessage<T extends SessionTreeEntry>(
     entry,
     placement,
     context,
-  }: { entry: T; placement?: T; context: "current" | "retained" | "reset-retained" },
+    beforePromptBoundary,
+    imageOmission,
+  }: {
+    entry: T;
+    placement?: T;
+    context: "current" | "retained" | "reset-retained";
+    beforePromptBoundary?: true;
+    imageOmission?: ImageOmission;
+  },
   readEntry: (entry: T) => SessionTreeEntry = (selected) => selected,
 ): AgentMessage | undefined {
   if (entry.type === "reset") {
@@ -288,8 +327,14 @@ export function projectSessionContextMessage<T extends SessionTreeEntry>(
       : context === "reset-retained" && hydrated.type === "message"
         ? hydrated.message
         : projectSessionEntryMessage(hydrated);
+  if (message && beforePromptBoundary && message.role === "custom") {
+    message = retireRuntimeContextPromptUpdate(message);
+  }
   if (!message) {
     return undefined;
+  }
+  if (imageOmission) {
+    message = omitMessageImages(message, imageOmission);
   }
   if (context === "reset-retained" && (message.role === "user" || message.role === "assistant")) {
     message = { ...message };

@@ -178,6 +178,7 @@ function createFixture(options: { manifestOwner?: boolean; sessionKey?: string }
   };
   return {
     cfg,
+    workspaceDir,
     defaults,
     custom,
     store,
@@ -336,16 +337,23 @@ describe("subagent completion turn with its spawning run's model", () => {
 describe("command selection with configured model facts", () => {
   it("prepares the selected model profile before returning its thinking selection", async () => {
     const fixture = createFixture();
-    const profilePreparation = vi.spyOn(modelProfiles, "prepareCandidateModelProfile");
+    for (const model of fixture.custom.models) {
+      model.parameterCount = model.id === "child" ? 20_000_000_001 : 1_000_000_000;
+    }
+    const profilePreparation = vi.spyOn(modelProfiles, "prepareProvisionalModelProfile");
     const thinkingSelection = vi.spyOn(modelThinking, "resolveThinkingSelection");
     const selected = await fixture.unchanged();
     expect(profilePreparation.mock.invocationCallOrder[0]).toBeLessThan(
       expectDefined(thinkingSelection.mock.invocationCallOrder[0], "thinking selection call"),
     );
-    expect(selected.preparedModelProfile.modelProfile.resolved.context).toMatchObject({
+    expect(
+      expectDefined(selected.preparedModelProfile, "prepared model profile").modelProfile.resolved
+        .context,
+    ).toMatchObject({
       providerId: "custom",
       canonicalModelId: "child",
       wireModelId: "child",
+      modelSizeClass: "medium",
       runtime: "embedded",
       task: "chat",
     });
@@ -410,6 +418,31 @@ describe("command selection with configured model facts", () => {
       expect(sessionPersistence.persistAgentSession).not.toHaveBeenCalled();
     },
   );
+
+  it("keeps the verified child on its automatic route instead of probing the primary", async () => {
+    const fixture = createFixture();
+    fixture.defaults.modelPolicy = { allow: ["custom/*"] };
+    fixture.inventory.mockReturnValue(customCatalog("base", "child", "manual"));
+    fixture.entry().modelOverrideFallbackOriginModel = "base";
+    await expect(fixture.unchanged()).resolves.toMatchObject(expectedRoute("base"));
+    const recovered = await fixture.unchanged({
+      commandRuntimeContext: { nativeRecoveryModel: "custom/child" },
+    });
+    expect(recovered).toMatchObject(expectedRoute("child"));
+    expect(recovered.autoFallbackPrimaryProbe).toBeUndefined();
+    expect(sessionPersistence.persistAgentSession).not.toHaveBeenCalled();
+  });
+
+  it("refuses recovery instead of substituting the role's allowed model", async () => {
+    const fixture = createRestrictedFixture();
+    await expect(
+      fixture.unchanged({
+        opts: fixture.opts,
+        commandRuntimeContext: { nativeRecoveryModel: "custom/child" },
+      }),
+    ).rejects.toThrow("The child model");
+    expect(sessionPersistence.persistAgentSession).not.toHaveBeenCalled();
+  });
 
   it("preserves the shared account pin across a role-selected provider change", async () => {
     const fixture = createRestrictedFixture();
@@ -528,6 +561,10 @@ describe("command selection with configured model facts", () => {
     expect(selected).toMatchObject(expectedRoute("manual"));
     expect(
       resolveCommandAuthProfileSelection({
+        cfg: fixture.cfg,
+        workspaceDir: fixture.workspaceDir,
+        providerOverride: selected.provider,
+        authProfileProvider: selected.providerForAuthProfileValidation,
         sessionEntry: selected.sessionEntryForAttempt,
         configuredAuthProfileId: "custom:default",
       }),
@@ -795,4 +832,32 @@ describe("command selection with session routing", () => {
       expect(sessionPersistence.persistAgentSession).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ["strict explicit turn", { thinkOnce: "off" as const, isSubagentLane: false }, true],
+    ["persisted default turn", { isSubagentLane: false }, undefined],
+    ["subagent spawn turn", { thinkOnce: "off" as const, isSubagentLane: true }, undefined],
+    [
+      "normalized explicit turn",
+      {
+        thinkOnce: "off" as const,
+        isSubagentLane: false,
+        opts: { message: "hello", allowModelOverride: false, normalizeThinkingLevelOverride: true },
+      },
+      undefined,
+    ],
+    [
+      "closest explicit turn",
+      {
+        thinkOnce: "off" as const,
+        isSubagentLane: false,
+        opts: { message: "hello", allowModelOverride: false, thinkingOnceClosest: true },
+      },
+      undefined,
+    ],
+  ])("sets strictPrimaryThinking only for %s", async (_label, overrides, expected) => {
+    const fixture = createFixture();
+    const selected = await fixture.select(overrides);
+    expect(selected.strictPrimaryThinking).toBe(expected);
+  });
 });

@@ -2,6 +2,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { listRawChannelPluginCatalogEntries } from "../../../channels/plugins/catalog.js";
+import { resolveIsNixMode } from "../../../config/paths.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import {
@@ -160,6 +161,7 @@ export async function resolveConfiguredPluginInstallContext(params: {
     params.configuredPluginIds.has(pluginId) ||
     params.configuredChannelIds.has(pluginId) ||
     [...configuredChannelOwnerPluginIds.values()].some((ownerIds) => ownerIds.has(pluginId));
+  const deferInstallRepair = shouldDeferConfiguredPluginInstallRepair(params.env);
   const bundledPluginsById = new Map(
     currentBundledPlugins.flatMap((plugin) => {
       const external = isExternallyDistributedPlugin({
@@ -411,6 +413,7 @@ export async function resolveConfiguredPluginInstallContext(params: {
     knownIds,
     configuredChannelOwnerPluginIds,
     bundledPluginsById,
+    deferInstallRepair,
     configuredPluginIdsWithStaleDescriptors,
     operatorManagedPluginIds,
     stalePathInstallPluginIds,
@@ -425,7 +428,7 @@ export async function resolveConfiguredPluginInstallContext(params: {
     sourceCheckoutReplacements,
     collectDeferredRepairs(currentRecords: Record<string, PluginInstallRecord>) {
       const pluginIds = new Set(
-        shouldDeferConfiguredPluginInstallRepair(params.env)
+        deferInstallRepair
           ? [
               ...collectUpdateDeferredPluginIds({ ...params, configuredChannelOwnerPluginIds }),
             ].filter((pluginId) => !operatorManagedPluginIds.has(pluginId))
@@ -467,6 +470,9 @@ export async function resolveConfiguredPluginInstallContext(params: {
       currentRecords: Record<string, PluginInstallRecord>,
       deferredPluginIds: ReadonlySet<string>,
     ) {
+      if (resolveIsNixMode(params.env)) {
+        return [];
+      }
       const missingPluginIds = [...params.configuredPluginIds].filter((pluginId) => {
         if (operatorManagedPluginIds.has(pluginId) || deferredPluginIds.has(pluginId)) {
           return false;

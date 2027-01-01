@@ -26,8 +26,10 @@ import { captureSessionTarget, runSessionMutation } from "./session-controller.l
 
 type BackgroundSessionResultCommit = { ok: true } | { ok: false; reason: string };
 
+export type BackgroundSessionTurn = { startedAtMs: number; endedAtMs: number };
+
 export type BackgroundSessionResultProvenance =
-  | { kind: "cron"; jobId: string; runId: string }
+  | { kind: "cron"; jobId: string; runId: string; turn?: BackgroundSessionTurn }
   | { kind: typeof SUBAGENT_COMPLETION_RESULT_KIND }
   | { kind: "session"; sessionKey: string };
 
@@ -42,6 +44,7 @@ export async function commitBackgroundResultToSession(params: {
   displayOnly?: true;
   config: OpenClawConfig;
   signal?: AbortSignal;
+  onCommitAttempt?: () => void;
   assertCurrent?: () => void;
 }): Promise<BackgroundSessionResultCommit> {
   const sessionKey = normalizeOptionalString(params.sessionKey);
@@ -139,6 +142,7 @@ export async function commitBackgroundResultToSession(params: {
           };
           owner.assertCurrent();
           params.assertCurrent?.();
+          params.onCommitAttempt?.();
           const committed = await persistSessionTranscriptTurn(scope, {
             cwd: current.spawnedCwd,
             expectedSessionId: sessionId,

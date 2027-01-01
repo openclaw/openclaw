@@ -23,6 +23,7 @@ import {
 } from "openclaw/plugin-sdk/channel-outbound";
 import { resolveGatewayPublicOrigin } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { isLoopbackHost } from "openclaw/plugin-sdk/request-url";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { buildTelegramApprovalCallbackData } from "./approval-callback-data.js";
@@ -38,6 +39,7 @@ import {
   shouldHandleTelegramExecApprovalRequest,
 } from "./exec-approvals.js";
 import { escapeTelegramHtml } from "./format.js";
+import { markdownCodeFence } from "./markdown-fence.js";
 import { parseTelegramThreadId } from "./outbound-params.js";
 import {
   editMessageReplyMarkupTelegram,
@@ -103,15 +105,23 @@ function buildPendingPayload(params: {
     }
     const origin = resolveGatewayPublicOrigin(params.cfg);
     const reviewUrl =
-      origin && params.cfg.gateway?.controlUi?.enabled !== false
+      origin &&
+      !isLoopbackHost(new URL(origin).hostname) &&
+      params.cfg.gateway?.controlUi?.enabled !== false
         ? `${origin}${normalizeControlUiBasePath(
             params.cfg.gateway?.controlUi?.basePath?.trim() ?? "",
             "one",
           )}/approve/${encodeURIComponent(params.request.id)}`
         : undefined;
+    // The change is sent as Markdown. Fence it, as exec commands are, so links, images or
+    // emphasis in a config value cannot hide part of it.
+    const fence = markdownCodeFence(view.operationSummary);
     const lines = [
       "🔒 OpenClaw change requires approval",
-      `Change: ${view.operationSummary}`,
+      "Change:",
+      fence,
+      view.operationSummary,
+      fence,
       `Agent: ${view.agentId ?? "unknown"}`,
       `Expires in: ${formatExecApprovalExpiresIn(params.request.expiresAtMs, params.nowMs)}`,
     ];

@@ -177,6 +177,7 @@ export async function requestSessionCommunicationApproval(params: {
   try {
     params.context.broadcast("question.requested", question, {
       questionRecipient: authorizeClient,
+      questionPending: () => manager.isPending(question),
     });
     const answer = await manager.waitAnswer(question.id);
     params.assertCurrent();

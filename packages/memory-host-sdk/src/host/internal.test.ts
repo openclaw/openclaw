@@ -576,8 +576,6 @@ describe("memory host SDK package internals", () => {
       const outsideDir = path.join(tmpDir, "outside");
       fsSync.mkdirSync(outsideDir, { recursive: true });
       fsSync.writeFileSync(path.join(outsideDir, "shared-user.md"), "# Outside user profile");
-      fsSync.writeFileSync(path.join(tmpDir, "USER.md"), "# placeholder, replaced below");
-      fsSync.unlinkSync(path.join(tmpDir, "USER.md"));
       expect(
         tryCreateSymlink(path.join(outsideDir, "shared-user.md"), path.join(tmpDir, "USER.md")),
       ).toBe(true);
@@ -610,10 +608,9 @@ describe("memory host SDK package internals", () => {
     },
   );
 
-  it("allows top-level dreams path casing variants", () => {
+  it("allows user notes but excludes retired diaries", () => {
     expect(isMemoryPath("USER.md")).toBe(true);
-    expect(isMemoryPath("dreams.md")).toBe(true);
-    expect(isMemoryPath("DREAMS.md")).toBe(true);
+    expect(isMemoryPath("DREAMS.md")).toBe(false);
   });
 
   it("builds markdown and multimodal file entries", async () => {
@@ -765,6 +762,18 @@ describe("memory host SDK package internals", () => {
     expect(chunks.map((chunk) => chunk.text).join("")).toContain("a".repeat(100));
   });
 
+  it("keeps split pieces of one line contiguous in the overlap", () => {
+    const content = ["intro", `${"note ".repeat(319)}Silverbrook was chosen.`, "outro"].join("\n");
+
+    const chunks = chunkMarkdown(content, { tokens: 400, overlap: 80 });
+
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      expect(content).toContain(chunk.text);
+    }
+    expect(chunks.some((chunk) => chunk.text.includes("Silverbrook"))).toBe(true);
+  });
+
   it("keeps chunks within budget for mixed short and long lines", () => {
     const content = ["intro line", "b".repeat(3000), "outro line"].join("\n");
 
@@ -786,9 +795,6 @@ describe("memory host SDK package internals", () => {
       `${"a".repeat(900)}\n${"b".repeat(100)}`,
       `${"b".repeat(100)}\n${"c".repeat(1450)}`,
     ]);
-    for (const chunk of chunks) {
-      expect(chunk.text.length).toBeLessThanOrEqual(1600);
-    }
   });
 
   it.each([

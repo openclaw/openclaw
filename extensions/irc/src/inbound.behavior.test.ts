@@ -209,7 +209,8 @@ describe("irc inbound behavior", () => {
     expect(sendReply).toHaveBeenCalledWith(
       "alice",
       [
-        "OpenClaw: access not configured.",
+        "OpenClaw: You need approval to continue.",
+        "Share this pairing code privately with the bot owner.",
         "",
         "Your IRC id: alice!ident@example.com",
         "Pairing code:",
@@ -217,7 +218,7 @@ describe("irc inbound behavior", () => {
         "CODE",
         "```",
         "",
-        "Ask the bot owner to approve with:",
+        "For the bot owner: Review the request in Settings → Channels → DM access requests, or approve DM access with:",
         "```",
         "openclaw pairing approve irc CODE",
         "```",

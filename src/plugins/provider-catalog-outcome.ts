@@ -6,6 +6,7 @@ export type ProviderCatalogOutcome = {
   profileId?: string;
   rejectionScope?: "catalog";
   status: "ready" | "auth-rejected" | "unavailable";
+  modelAudioInput?: { api: string; baseUrl: string; byModel: Readonly<Record<string, boolean>> };
   modelAccessPrograms?: readonly {
     modelId: string;
     runtimeId: string;
@@ -26,9 +27,20 @@ export type ProviderCatalogOutcome = {
     baseUrl: string;
     modelIds: readonly string[];
     aliases?: readonly string[];
+    /** A listed model may have explicitly failed the provider's chat capability check. */
+    chatExclusions?: { requestScope: string; modelIds: readonly string[] };
   };
   unlistedConfiguredModelIds?: readonly string[];
 };
+
+export function resolveProviderCatalogFailure(
+  identity: Pick<ProviderCatalogOutcome, "provider" | "profileId">,
+  httpStatus?: number,
+): ProviderCatalogOutcome {
+  return httpStatus === 401 || httpStatus === 403
+    ? { ...identity, status: "auth-rejected", rejectionScope: "catalog" }
+    : { ...identity, status: "unavailable" };
+}
 
 export function isModelInCredentialListing(
   outcomes: readonly ProviderCatalogOutcome[] | undefined,

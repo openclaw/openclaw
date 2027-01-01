@@ -33,7 +33,6 @@ import {
   type SqliteDatabaseAdmissionKey,
 } from "./sqlite-database-admission.js";
 import { isSqliteLockError, sqliteExtendedResultCode } from "./sqlite-error-diagnostics.js";
-import { assertSqliteIntegrity } from "./sqlite-integrity.js";
 import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 import { assertSqliteSchemaContains } from "./sqlite-schema-contract.js";
 import {
@@ -63,9 +62,9 @@ const admittedFiles = resolveGlobalSingleton(
   () => new Map<string, { identity: string; version: number }>(),
   (files) => files.clear(),
 );
-class ClientCredentialBusyError extends Error {
-  constructor() {
-    super("Client credential owner is busy.");
+export class ClientCredentialBusyError extends Error {
+  constructor(message = "Client credential owner is busy.") {
+    super(message);
     this.name = "ClientCredentialBusyError";
   }
 }
@@ -115,7 +114,6 @@ export function hasClientCredentialStoreMigrationWork(
   }
   try {
     assertSqliteSchemaContains(database, "Client credentials", CLIENT_CREDENTIAL_SCHEMA_SQL);
-    assertSqliteIntegrity(database, "Client credentials");
   } catch {
     return true;
   }
@@ -191,6 +189,35 @@ export function runClientCredentialTransactionAsync<T>(
   );
 }
 
+type ClientTransactionKind =
+  | ClientCredentialOperation["kind"]
+  | "open"
+  | "migration"
+  | "transaction";
+
+// Only fixed operation names belong in diagnostics, even for malformed worker input.
+function transactionLabel(kind: ClientTransactionKind): string {
+  switch (kind) {
+    case "identity.read":
+    case "identity.create":
+    case "identity.repair":
+    case "token.list":
+    case "native.tokens.clear":
+    case "native.token.claim":
+    case "token.read":
+    case "token.replace":
+    case "token.remove":
+    case "socket.read":
+    case "socket.ensure":
+    case "open":
+    case "migration":
+    case "transaction":
+      return `client.credentials.${kind}`;
+    default:
+      return "client.credentials.unknown";
+  }
+}
+
 function* openClientCredentialCustodySteps(
   env: NodeJS.ProcessEnv,
   options: {
@@ -198,6 +225,7 @@ function* openClientCredentialCustodySteps(
     readOnly?: boolean;
     inspect?: boolean;
     migration?: boolean;
+    operationKind?: ClientCredentialOperation["kind"];
     timeoutMs?: number;
   } = {},
   execute?: (database: DatabaseSync) => void,
@@ -290,23 +318,32 @@ function* openClientCredentialCustodySteps(
         }
       }
     };
-    const transaction = <T>(operation: () => T): T => {
+    const transaction = <T>(kind: ClientTransactionKind, operation: () => T): T => {
       if (closed) {
         throw new Error("Client credential custody is closed.");
       }
+      const diagnostics = {
+        databaseLabel: "client-credentials",
+        operationLabel: transactionLabel(kind),
+      };
       if (inspect) {
-        return runSqliteDeferredTransactionSync(database, operation);
+        return runSqliteDeferredTransactionSync(database, operation, diagnostics);
       }
       if (readOnly) {
-        return runSqliteImmediateTransactionSync(database, operation);
+        return runSqliteImmediateTransactionSync(database, operation, diagnostics);
       }
       return runUpdateSqliteMigration(
         database,
         pathname,
-        () => runSqliteImmediateTransactionSync(database, operation),
+        () => runSqliteImmediateTransactionSync(database, operation, diagnostics),
         { retainExclusive: true },
       );
     };
+    const openingKind = options.migration
+      ? "migration"
+      : created
+        ? "open"
+        : (options.operationKind ?? "open");
     const cached = admittedFiles.get(custodyKey);
     let initialized = false;
     let needsMetadataUpgrade = false;
@@ -315,7 +352,7 @@ function* openClientCredentialCustodySteps(
       path: pathname,
       created,
       admit: () =>
-        transaction(() => {
+        transaction(openingKind, () => {
           if (!inspect) {
             database.exec("PRAGMA locking_mode=EXCLUSIVE"); // sqlite-allow-raw -- Retain owner custody across operation commits.
           }
@@ -346,7 +383,6 @@ function* openClientCredentialCustodySteps(
                 "Client credentials",
                 CLIENT_CREDENTIAL_SCHEMA_SQL,
               );
-              assertSqliteIntegrity(database, "Client credentials");
             }
             publishSqliteDatabaseAdmission(database, schemaAdmission, true);
           }
@@ -369,7 +405,7 @@ function* openClientCredentialCustodySteps(
         database,
         path: pathname,
         created,
-        admit: () => transaction(() => execute(database)),
+        admit: () => transaction(options.operationKind ?? "open", () => execute(database)),
       };
     }
     if (!options.migration) {
@@ -380,7 +416,7 @@ function* openClientCredentialCustodySteps(
       path: pathname,
       created,
       needsMetadataUpgrade,
-      transaction,
+      transaction: (operation) => transaction("transaction", operation),
       run(operation, beforeCommit) {
         if (closed) {
           throw new Error("Client credential custody is closed.");
@@ -397,7 +433,7 @@ function* openClientCredentialCustodySteps(
           beforeCommit?.();
           return result;
         };
-        return transaction(run);
+        return transaction(operation.kind, run);
       },
       close: physicalClose,
       [Symbol.dispose]: physicalClose,
@@ -439,6 +475,7 @@ export function runClientCredentialOperation(
       env,
       {
         createIfMissing: clientCredentialOperationCreatesStore(operation),
+        operationKind: operation.kind,
         readOnly: options.readOnly,
         inspect: options.inspect,
       },
@@ -472,6 +509,7 @@ export async function runClientCredentialOperationForDoctor(
     env,
     {
       createIfMissing: clientCredentialOperationCreatesStore(operation),
+      operationKind: operation.kind,
       readOnly: options.readOnly,
     },
     (database) => {

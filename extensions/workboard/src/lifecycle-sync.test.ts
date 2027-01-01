@@ -1,4 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { getActiveDiagnosticTraceContext } from "openclaw/plugin-sdk/diagnostic-runtime";
+import {
+  registerDiagnosticTracePropagationBridge,
+  runWithDiagnosticTraceContext,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createWorkboardAutomationNudgeService } from "./automation-nudge.js";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
 import {
@@ -331,6 +337,50 @@ describe("Workboard gateway lifecycle sync", () => {
     ]);
   });
 
+  it("keeps a worker running between turns through the heartbeat grace period", async () => {
+    const sessionKey = "agent:worker:multi-turn";
+    const { card, read, sweep } = await runningCard(sessionKey);
+    const { card: claimed } = await store.claim(card.id, { ownerId: "worker", ttlSeconds: 30 });
+    const ts = claimed.updatedAt + 1;
+    const service = managedService(async () => lifecycleSnapshot());
+    await service.start(serviceContext());
+    await service.onRunSettled({
+      stream: "lifecycle",
+      runId: "run-agent",
+      sessionKey,
+      seq: 1,
+      ts,
+      data: { phase: "end", executionSettled: true },
+    });
+    await syncWorkboardSubagentEnded({
+      store,
+      requesterSessionKey: sessionKey,
+      event: { targetSessionKey: sessionKey, runId: "run-agent", endedAt: ts, outcome: "ok" },
+    });
+    const sessions = [lifecycleSession(sessionKey, "done", ts)];
+    await sweep(sessions, { now: ts + 60_000 });
+    expect(await read()).toMatchObject({
+      status: "running",
+      execution: { status: "running" },
+      metadata: { attempts: [{ status: "running" }] },
+    });
+    await sweep(sessions, { now: ts + 6 * 60_000 });
+    const reviewed = await read();
+    expect(reviewed?.status).toBe("review");
+    expect(reviewed?.metadata?.claim).toBeUndefined();
+  });
+
+  it("still hands off a finished session when the saved claim has no expiry", async () => {
+    const sessionKey = "agent:worker:legacy";
+    const { card, read, sweep } = await runningCard(sessionKey);
+    const saved = await store.update(card.id, {
+      metadata: { claim: { ownerId: "worker", token: "legacy" } },
+    });
+    expect(saved.metadata?.claim?.ownerId).toBe("worker");
+    await sweep([lifecycleSession(sessionKey, "done", saved.updatedAt + 1)]);
+    expect((await read())?.status).toBe("review");
+  });
+
   it("settles a running execution without reopening a manually completed card", async () => {
     const sessionKey = "agent:main:done";
     const { card, read, sweep } = await linked({
@@ -526,9 +576,24 @@ describe("Workboard gateway lifecycle sync", () => {
         ],
       });
 
-      expect((await store.get(card.id))?.status).toBe(ambiguous ? "running" : "review");
+      const recovered = await store.get(card.id);
+      expect(recovered?.status).toBe("running");
+      expect(recovered?.sessionKey).toBe(
+        ambiguous ? undefined : `agent:alpha:${acceptedSessionKey}`,
+      );
     },
   );
+
+  it("counts one timeout when first linking a finished worker", async () => {
+    const card = await store.create({ title: "Worker", status: "ready", maxRuntimeSeconds: 30 });
+    const { card: claimed } = await store.claim(card.id, { ownerId: "worker", ttlSeconds: 30 });
+    const key = `agent:worker:${workboardSessionKeyForCard(card)}`;
+    await runSessionSweep({
+      sessions: [lifecycleSession(key, "done", claimed.updatedAt + 1)],
+      now: claimed.updatedAt + 6 * 60_000,
+    });
+    expect((await store.get(card.id))?.metadata?.failureCount).toBe(1);
+  });
 
   it("recovers an exact legacy link from a full page with an unrelated title match", async () => {
     const sessionKey = "legacy-card";
@@ -550,8 +615,9 @@ describe("Workboard gateway lifecycle sync", () => {
 
 function managedService(
   readSessions: Parameters<typeof createWorkboardLifecycleService>[0]["readSessions"],
+  onMatched?: Parameters<typeof createWorkboardLifecycleService>[0]["onMatched"],
 ) {
-  const service = createWorkboardLifecycleService({ store, readSessions });
+  const service = createWorkboardLifecycleService({ store, readSessions, onMatched });
   cleanup.push(() => service.onGatewayStop());
   return service;
 }
@@ -710,6 +776,55 @@ describe("Workboard lifecycle session discovery", () => {
   });
 });
 
+it("keeps a live worker start pending across an empty recovery sweep", async () => {
+  resetStore();
+  const card = await store.create({
+    title: "Slow worker admission",
+    status: "ready",
+    workspaceAccess: { unrestricted: true },
+  });
+  const requested = Promise.withResolvers<void>();
+  const accepted = Promise.withResolvers<{ runId: string }>();
+  const parentTrace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({ resolveTraceContext: (active) => active }),
+  );
+  let workerTrace: typeof parentTrace | undefined;
+  const dispatch = runWithDiagnosticTraceContext(parentTrace, () =>
+    dispatchAndStartWorkboardCards({
+      store,
+      subagent: {
+        run: () => {
+          const active = getActiveDiagnosticTraceContext();
+          if (active?.spanId) {
+            workerTrace = { traceId: active.traceId, spanId: active.spanId };
+          }
+          requested.resolve();
+          return accepted.promise;
+        },
+      },
+      options: { maxStarts: 1 },
+    }),
+  );
+  try {
+    await requested.promise;
+    expect(workerTrace).toEqual(parentTrace);
+    await runSessionSweep({ sessions: [] });
+    await expect(store.get(card.id)).resolves.toMatchObject({
+      status: "running",
+      metadata: { automation: { launch: { phase: "prepared" } } },
+    });
+  } finally {
+    accepted.resolve({ runId: "accepted-run" });
+    await dispatch;
+  }
+  await expect(store.get(card.id)).resolves.toMatchObject({
+    status: "running",
+    runId: "accepted-run",
+    metadata: { attempts: [{ status: "running", runId: "accepted-run" }] },
+  });
+});
+
 describe("Workboard prepared launch restart recovery", () => {
   let prepared: { sessionKey: string; provisionalRunId: string };
   let canonicalSessionKey: string;
@@ -812,21 +927,77 @@ describe("Workboard prepared launch restart recovery", () => {
     expect((await read())?.status).toBe("review");
   });
 
-  it("accepts a prepared launch from an explicit terminal session snapshot", async () => {
-    const launch = (await read())?.metadata?.automation?.launch;
-    if (launch?.phase !== "prepared") {
+  it("accepts a prepared launch without settling a claimed worker between turns", async () => {
+    const card = await read();
+    if (card?.metadata?.automation?.launch?.phase !== "prepared") {
       throw new Error("expected prepared launch");
     }
-    await sweep([lifecycleSession(canonicalSessionKey, "done", launch.preparedAt + 1)]);
+    const sessions = [lifecycleSession(canonicalSessionKey, "done", card.updatedAt)];
+    await sweep(sessions);
     await expect(read()).resolves.toMatchObject({
-      status: "review",
+      status: "running",
       sessionKey: canonicalSessionKey,
       metadata: {
         automation: { launch: { phase: "accepted", acceptedSessionKey: canonicalSessionKey } },
-        attempts: [{ status: "succeeded" }],
+        attempts: [{ status: "running" }],
       },
     });
+    await store.releaseClaim(card.id, { ownerId: "workboard-dispatcher", status: "review" });
+    await sweep(sessions);
+    expect((await read())?.metadata?.attempts).toMatchObject([{ status: "succeeded" }]);
+    expect((await store.countActiveByOwner(Date.now())).size).toBe(0);
   });
+
+  it("honors the runtime limit when a sweep recovers a prepared launch", async () => {
+    const card = await read();
+    const expiresAt = card?.metadata?.claim?.expiresAt;
+    if (!card || !expiresAt) {
+      throw new Error("expected a timed claim");
+    }
+    await store.update(card.id, { maxRuntimeSeconds: 30 });
+    using clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(expiresAt + 5 * 60_000 + 1);
+    await sweep([lifecycleSession(canonicalSessionKey, "done", card.updatedAt + 1)]);
+    expect((await read())?.status).toBe("blocked");
+    await sweep([]);
+    const blocked = await read();
+    expect(blocked?.metadata).toMatchObject({
+      automation: { launch: { phase: "accepted" } },
+      attempts: [{ status: "blocked", sessionKey: canonicalSessionKey }],
+      failureCount: 1,
+    });
+    expect(blocked?.metadata?.claim).toBeUndefined();
+  });
+
+  it.each(["done", "failed", "ambiguous"] as const)(
+    "settles the expired claim when dispatch sees expiry first (%s)",
+    async (outcome) => {
+      const expiresAt = (await read())?.metadata?.claim?.expiresAt;
+      if (!expiresAt) {
+        throw new Error("expected a timed claim");
+      }
+      const ambiguous = outcome === "ambiguous";
+      const keys = [canonicalSessionKey];
+      if (ambiguous) {
+        keys.push(`agent:other:${prepared.sessionKey}`);
+      }
+      const status = outcome === "failed" ? "failed" : "done";
+      const sessions = keys.map((key) => lifecycleSession(key, status, expiresAt - 1));
+      const onMatched = vi.fn();
+      const service = managedService(async () => lifecycleSnapshot(...sessions), onMatched);
+      await service.start(serviceContext());
+      await store.dispatch(expiresAt + 5 * 60_000 + 1);
+      const settled = await read();
+      expect(settled?.status).toBe(outcome === "done" ? "review" : "blocked");
+      expect(settled?.metadata?.claim).toBeUndefined();
+      expect(settled?.metadata?.attempts).toMatchObject([
+        { status: outcome === "done" ? "succeeded" : "blocked" },
+      ]);
+      expect(settled?.metadata?.automation?.launch?.phase).toBe(ambiguous ? "failed" : "accepted");
+      expect(settled?.sessionKey).toBe(ambiguous ? prepared.sessionKey : canonicalSessionKey);
+      expect(onMatched).toHaveBeenCalledTimes(ambiguous ? 0 : 1);
+    },
+  );
 
   it.each(["incomplete", "ambiguous"] as const)(
     "keeps a prepared launch running when the post-restart snapshot is %s",
@@ -851,4 +1022,150 @@ describe("Workboard prepared launch restart recovery", () => {
       });
     },
   );
+});
+
+describe("Workboard lifecycle scoped reads", () => {
+  beforeEach(resetStore);
+
+  it("lists only cards linked to the requested session", async () => {
+    const linkedCard = await createLinkedCard(store, { sessionKey: "agent:main:linked" });
+    await store.create({
+      title: "Other session",
+      status: "ready",
+      sessionKey: "agent:main:other",
+    });
+
+    const cards = await store.list({ sessionKey: "agent:main:linked" });
+
+    expect(cards.map((card) => card.id)).toEqual([linkedCard.id]);
+  });
+
+  it("matches a lifecycle event by a bare subagent session suffix", async () => {
+    const linkedCard = await createLinkedCard(store, {
+      sessionKey: "subagent:workboard-suffix",
+    });
+
+    const cards = await store.list({ sessionKey: "agent:alpha:subagent:workboard-suffix" });
+
+    expect(cards.map((card) => card.id)).toEqual([linkedCard.id]);
+  });
+
+  it("matches an execution-only session by its bare suffix", async () => {
+    const linkedCard = await createLinkedCard(store, {
+      execution: execution("subagent:workboard-exec", "run-exec"),
+    });
+
+    const cards = await store.list({ sessionKey: "agent:alpha:subagent:workboard-exec" });
+
+    expect(cards.map((card) => card.id)).toEqual([linkedCard.id]);
+  });
+
+  it("retains an archived worktree with an outstanding cleanup obligation", async () => {
+    const card = await store.create({
+      title: "Archived worktree",
+      status: "done",
+      workspace: {
+        kind: "worktree",
+        path: "/tmp/managed-worktree",
+        sourcePath: "/tmp/source-worktree",
+        sourceBranch: "main",
+      },
+    });
+    await store.archive(card.id, true);
+
+    const candidateIds = (await store.list({ lifecycle: true })).map((entry) => entry.id);
+
+    expect(candidateIds).toContain(card.id);
+  });
+
+  it("excludes a worktree whose cleanup obligation is already discharged", async () => {
+    const card = await store.create({
+      title: "Discharged worktree",
+      status: "done",
+      workspace: {
+        kind: "worktree",
+        path: "/tmp/managed-worktree",
+        sourcePath: "/tmp/source-worktree",
+        sourceBranch: "main",
+      },
+    });
+    await store.update(card.id, {
+      workspace: { kind: "worktree", path: "/tmp/source-worktree" },
+    });
+
+    const candidateIds = (await store.list({ lifecycle: true })).map((entry) => entry.id);
+
+    expect(candidateIds).not.toContain(card.id);
+  });
+
+  it("preserves board filtering for lifecycle candidate reads", async () => {
+    const ops = await store.create({ title: "Ops active", status: "running", boardId: "ops" });
+    await store.create({ title: "Default active", status: "running", boardId: "default" });
+
+    const ids = (await store.list({ boardId: "ops", lifecycle: true })).map((card) => card.id);
+
+    expect(ids).toEqual([ops.id]);
+  });
+
+  it("preserves board filtering for lifecycle event reads", async () => {
+    const sessionKey = "agent:main:shared-board";
+    const ops = await createLinkedCard(store, { boardId: "ops", sessionKey });
+    await createLinkedCard(store, { boardId: "default", sessionKey });
+
+    const ids = (await store.list({ boardId: "ops", sessionKey })).map((card) => card.id);
+
+    expect(ids).toEqual([ops.id]);
+  });
+
+  it("does not hydrate provisional history from another session", async () => {
+    const { store: isolated, dbPath } = createWorkboardSqliteTestHarness();
+    try {
+      const activeKey = "agent:main:active";
+      const historyKey = "agent:main:history";
+      const active = await isolated.create({
+        title: "Active provisional card",
+        status: "running",
+        sessionKey: activeKey,
+      });
+      const history = await isolated.create({
+        title: "Settled provisional history",
+        status: "done",
+        sessionKey: historyKey,
+      });
+      const activeRunId = `workboard:${active.id}:active`;
+      await isolated.update(active.id, { runId: activeRunId });
+      await isolated.update(history.id, { runId: `workboard:${history.id}:history` });
+      const db = new DatabaseSync(dbPath);
+      db.prepare(
+        "INSERT INTO workboard_card_comments (id, card_id, ordinal, body, created_at) VALUES (?, ?, 0, '', ?)",
+      ).run("empty-provisional-history", history.id, Date.now());
+      db.close();
+
+      const cards = await isolated.list({ sessionKey: activeKey, runId: activeRunId });
+
+      expect(cards.map((card) => card.id)).toEqual([active.id]);
+    } finally {
+      await isolated.close();
+    }
+  });
+
+  it("does not decode child rows of settled history", async () => {
+    const { store: isolated, dbPath } = createWorkboardSqliteTestHarness();
+    try {
+      const active = await isolated.create({ title: "Active card", status: "running" });
+      const history = await isolated.create({ title: "Settled history", status: "done" });
+      const db = new DatabaseSync(dbPath);
+      // Full hydration would reject this empty required body; a bounded read never sees it.
+      db.prepare(
+        "INSERT INTO workboard_card_comments (id, card_id, ordinal, body, created_at) VALUES (?, ?, 0, '', ?)",
+      ).run("empty-history-body", history.id, Date.now());
+      db.close();
+
+      const candidates = await isolated.list({ lifecycle: true });
+
+      expect(candidates.map((card) => card.id)).toEqual([active.id]);
+    } finally {
+      await isolated.close();
+    }
+  });
 });

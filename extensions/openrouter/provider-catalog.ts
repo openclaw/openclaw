@@ -1,5 +1,8 @@
 import { normalizeOpenRouterModelPricing } from "openclaw/plugin-sdk/model-catalog-pricing";
-import { buildLiveModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import {
+  buildLiveModelProviderConfig,
+  resolveOpenAICompatibleModelDefaults,
+} from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { normalizeOpenRouterModelReasoning } from "openclaw/plugin-sdk/provider-catalog-shared";
 import {
   normalizeBaseUrl,
@@ -152,7 +155,7 @@ function readOpenRouterModalities(
 
 function buildOpenRouterLiveModel(
   row: unknown,
-  options?: { catalogOwnsReasoningEfforts?: boolean },
+  officialCatalog: boolean,
 ): ModelDefinitionConfig | undefined {
   const record = asOptionalRecord(row);
   const id = normalizeOptionalString(record?.id);
@@ -169,21 +172,37 @@ function buildOpenRouterLiveModel(
     asPositiveSafeInteger(record?.context_length) ??
     OPENROUTER_DEFAULT_CONTEXT_WINDOW;
   const reasoning = normalizeOpenRouterModelReasoning(record?.reasoning);
+  const defaults = resolveOpenAICompatibleModelDefaults(id);
+  const hasParameters = Array.isArray(record?.supported_parameters);
+  const supportsReasoning =
+    supportedParameters.includes("reasoning") ||
+    supportedParameters.includes("reasoning_effort") ||
+    supportedParameters.includes("include_reasoning") ||
+    (!hasParameters && defaults?.reasoning === true && record?.reasoning !== false);
+  const profile = reasoning ?? (supportsReasoning ? defaults : undefined);
   return {
     id,
     name: normalizeOptionalString(record?.name) ?? id,
-    reasoning:
-      supportedParameters.includes("reasoning") ||
-      supportedParameters.includes("include_reasoning"),
-    ...reasoning,
-    input: inputModalities.includes("image") ? ["text", "image"] : ["text"],
-    ...(Array.isArray(record?.supported_parameters)
-      ? { compat: { ...reasoning?.compat, supportsTools: supportedParameters.includes("tools") } }
+    reasoning: reasoning?.reasoning ?? supportsReasoning,
+    ...(profile?.thinkingLevelMap ? { thinkingLevelMap: profile.thinkingLevelMap } : {}),
+    input: inputModalities.length
+      ? [
+          "text",
+          ...inputModalities.filter(
+            (kind): kind is "image" | "audio" =>
+              kind === "image" || (kind === "audio" && officialCatalog),
+          ),
+        ]
+      : (defaults?.input ?? ["text"]),
+    ...(hasParameters || profile?.compat
+      ? {
+          compat: {
+            ...profile?.compat,
+            ...(hasParameters && { supportsTools: supportedParameters.includes("tools") }),
+          },
+        }
       : {}),
-    // On the canonical route the in-process capability cache owns effort
-    // metadata and follows refreshes; mark the copied fields so the thinking
-    // hook can replace them without touching operator declarations (#160758).
-    ...(options?.catalogOwnsReasoningEfforts && reasoning ? { catalogReasoningEfforts: true } : {}),
+    ...(officialCatalog && reasoning ? { catalogReasoningEfforts: true } : {}),
     cost: normalizeOpenRouterModelPricing(record?.pricing) ?? { ...OPENROUTER_DEFAULT_COST },
     contextWindow,
     maxTokens:
@@ -253,11 +272,10 @@ export async function buildOpenrouterLiveProvider(params: {
     projectRows: (rows) =>
       rows
         .flatMap((row) => {
-          const model = buildOpenRouterLiveModel(row, {
-            // Effort capabilities on the canonical route follow the provider's
-            // capability cache; proxy catalogs keep owning their discovered rows.
-            catalogOwnsReasoningEfforts: requestConfig.baseUrl === OPENROUTER_BASE_URL,
-          });
+          const model = buildOpenRouterLiveModel(
+            row,
+            requestConfig.baseUrl === OPENROUTER_BASE_URL,
+          );
           return model ? [model] : [];
         })
         .toSorted((a, b) => a.id.localeCompare(b.id)),

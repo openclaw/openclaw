@@ -3,6 +3,7 @@ import type { CDPSession, Frame, Page } from "playwright-core";
 import { getPwAiModule } from "../pw-ai-module.js";
 import { watchPanelPasskeys } from "../pw-panel-passkeys.js";
 import { frameOwnsPanelSelect } from "../pw-panel-select.js";
+import { watchTabAudio } from "../pw-tab-audio.js";
 import { clearBrowserScreencastTokens, type BrowserScreencastTokenParams } from "./tokens.js";
 
 const MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
@@ -41,6 +42,7 @@ class BrowserScreencastSession {
   private checkedUrl?: string;
   private metadata?: { url: string; title: string };
   private passkeyPending = false;
+  private unwatchAudio?: () => void;
   private unwatchPasskeys?: () => void;
   private stopPromise?: Promise<void>;
   private readonly pending = new Set<Promise<void>>();
@@ -145,6 +147,19 @@ class BrowserScreencastSession {
       page.on("framedetached", this.onSelectFrameChanged);
       page.on("load", this.onLoad);
       await this.checkNavigation(page.url());
+      if (!this.closed) {
+        this.unwatchAudio = watchTabAudio(({ cdpUrl }) => {
+          if (
+            cdpUrl === this.params.cdpUrl &&
+            this.metadata?.url === this.checkedUrl &&
+            page.url() === this.checkedUrl
+          ) {
+            for (const ws of this.readyViewers) {
+              this.send(ws, '{"type":"audio"}');
+            }
+          }
+        });
+      }
       if (this.params.observePasskeys && !this.closed) {
         const unwatch = await watchPanelPasskeys(page, (pending) => {
           if (this.passkeyPending === pending) {
@@ -402,6 +417,7 @@ class BrowserScreencastSession {
       return this.stopPromise;
     }
     this.closed = true;
+    this.unwatchAudio?.();
     this.unwatchPasskeys?.();
     this.params.lifecycleSignal.removeEventListener("abort", this.onTargetClosed);
     this.page?.off("close", this.onTargetClosed);

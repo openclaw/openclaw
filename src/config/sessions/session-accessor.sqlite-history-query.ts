@@ -1,15 +1,12 @@
 import { channel } from "node:diagnostics_channel";
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
-import type {
-  SessionTranscriptDisplayDeltaResult,
-  SessionTranscriptMessageByIdOptions,
-} from "../../gateway/session-transcript-read.types.js";
+import type { SessionTranscriptMessageByIdOptions } from "../../gateway/session-transcript-read.types.js";
 import {
+  EXACT_READ_GROUP_SIZE,
   resolveTranscriptStandInThresholdBytes,
   SOURCE_PAGE_MAX_BYTES,
 } from "../../gateway/session-transcript-source-pages.js";
 import { registerNodeSqliteDisposeCallback } from "../../infra/kysely-sync-cache-state.js";
-import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { isPostgresSqlConnection, sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import { hasUncommittedSqliteWrites } from "../../infra/sqlite-schema-facts.js";
@@ -26,14 +23,13 @@ import {
 } from "../../sessions/transcript-display-row.js";
 import type { TranscriptReadWindowOptions } from "../../sessions/transcript-read-window.js";
 import { isVisibleTranscriptRecord } from "../../sessions/transcript-record-visibility.js";
-import type {
-  SessionTranscriptRawDeltaLimits,
-  TranscriptEvent,
-} from "./session-accessor.sqlite-contract.js";
+import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { positionTranscriptDisplayEvents } from "./session-accessor.sqlite-display-position.js";
 import {
+  materializeDisplayableActiveEvents,
   parseStoredTranscriptEvent,
-  readDisplayableActiveEventById,
+  type DisplayableActiveEvent,
+  readDisplayableActiveEventsById,
   readDisplayableActiveEventMetadataById,
   readHistoricalHistoryAnchorPage,
   readHistoricalHistoryPrecedingEvent,
@@ -51,14 +47,12 @@ import type {
   VisibleHistoryProjection,
 } from "./session-accessor.sqlite-history-projection.types.js";
 import {
-  getActiveTranscriptKysely,
   readSnapshotEventRows,
   type SessionTranscriptMessageAnchorPage,
   type SessionTranscriptMessageEventPage,
   type CurrentTranscriptProjection,
   type SessionTranscriptMessageEvent,
 } from "./session-accessor.sqlite-projection-read.js";
-import { readTranscriptRawDeltaFromProjection } from "./session-accessor.sqlite-raw-delta-read.js";
 import {
   hasUnindexedVisibleMessages,
   iterateVisibleMessageRange,
@@ -67,7 +61,10 @@ import {
   resolveVisibleMessagePositions,
 } from "./session-accessor.sqlite-reset-window.js";
 import { MAX_VISIBLE_MESSAGE_MAX_MESSAGES } from "./session-accessor.sqlite-visible-cursor.js";
+import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
+import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
 import { createTranscriptRawDeltaCursor } from "./session-transcript-raw-cursor.js";
+import { TRANSCRIPT_PAYLOAD_SLICE_BYTES } from "./session-transcript-read-bytes.js";
 import { resolveSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { readTranscriptPayload } from "./transcript-payload.js";
 
@@ -125,6 +122,7 @@ function readVisibleHistoryRange(
   endExclusive: number,
   history: VisibleHistoryProjection,
   standInAboveBytes?: number,
+  omitDisplayPositions = false,
 ): SessionTranscriptMessageEvent[] {
   const range = resolveVisibleHistoryRange(history, start, endExclusive);
   if (range.boundedEnd <= range.boundedStart) {
@@ -141,11 +139,10 @@ function readVisibleHistoryRange(
     range.boundaries.values(),
     standInAboveBytes,
   );
-  return positionTranscriptDisplayEvents(
-    projection,
-    history.displaySource,
-    Array.from(mergeVisibleHistoryEvents(range, messages, boundaryEvents)),
-  );
+  const events = Array.from(mergeVisibleHistoryEvents(range, messages, boundaryEvents));
+  return omitDisplayPositions
+    ? events
+    : positionTranscriptDisplayEvents(projection, history.displaySource, events);
 }
 
 function* mergeVisibleHistoryEvents(
@@ -238,13 +235,11 @@ function resolveRecentHistoryStart(
 type SessionTranscriptMessageById = SessionTranscriptMessageEvent & {
   serializedBytes?: number;
 };
-type HistoryEventById =
-  | SessionTranscriptMessageById
-  | { historical: NonNullable<ReturnType<typeof readDisplayableActiveEventById>> };
+type HistoryEventById = SessionTranscriptMessageById | { historical: DisplayableActiveEvent };
 export type { SessionTranscriptMessageByIdOptions } from "../../gateway/session-transcript-read.types.js";
 
 function resolveHistoryEventSequence(
-  projection: CurrentTranscriptProjection,
+  visible: Parameters<typeof resolveHistoryMessageSequence>[0],
   history: VisibleHistoryProjection,
   row: { event_seq: number; message_position: number | null },
 ): number | undefined {
@@ -252,25 +247,20 @@ function resolveHistoryEventSequence(
     const boundary = history.boundariesBySeq.get(row.event_seq);
     return boundary === undefined ? undefined : boundary.displayPosition + 1;
   }
-  return resolveHistoryMessageSequence(
-    resolveVisibleMessagePositions(projection),
-    history,
-    row.message_position,
-  );
+  return resolveHistoryMessageSequence(visible, history, row.message_position);
 }
 
 function resolveHistoryEventById(
-  projection: CurrentTranscriptProjection,
+  visible: Parameters<typeof resolveHistoryMessageSequence>[0],
   eventId: string,
   history: VisibleHistoryProjection,
+  boundaries: ReadonlyMap<number, TranscriptEvent>,
+  selected: ReadonlyMap<string, DisplayableActiveEvent> | undefined,
   maxBytes?: number,
 ): HistoryEventById | undefined {
   const boundary = history.boundariesById.get(eventId);
   if (boundary) {
-    if (maxBytes !== undefined && boundary.serializedBytes > maxBytes) {
-      return undefined;
-    }
-    const event = readBoundaryEvents(projection, [boundary]).get(boundary.eventSeq);
+    const event = boundaries.get(boundary.eventSeq);
     return event
       ? {
           event,
@@ -280,11 +270,11 @@ function resolveHistoryEventById(
         }
       : undefined;
   }
-  const row = readDisplayableActiveEventById(projection, eventId, maxBytes);
+  const row = selected?.get(eventId);
   if (!row) {
     return undefined;
   }
-  const seq = resolveHistoryEventSequence(projection, history, row);
+  const seq = resolveHistoryEventSequence(visible, history, row);
   return seq === undefined
     ? { historical: row }
     : {
@@ -295,58 +285,6 @@ function resolveHistoryEventById(
           ? { serializedBytes: Buffer.byteLength(row.event_json, "utf8") }
           : {}),
       };
-}
-
-export type { SessionTranscriptDisplayDeltaResult } from "../../gateway/session-transcript-read.types.js";
-
-export function readTranscriptDisplayDeltaFromProjection(
-  projection: CurrentTranscriptProjection,
-  readLimits: SessionTranscriptRawDeltaLimits = {},
-): SessionTranscriptDisplayDeltaResult {
-  const result = readTranscriptRawDeltaFromProjection(projection, readLimits);
-  if (result.kind !== "page") {
-    return result;
-  }
-  if (result.events.length === 0) {
-    return { ...result, activeLeafEntryId: projection.state.leafEventId };
-  }
-  const history = resolveVisibleHistoryProjection(projection);
-  const visible = resolveVisibleMessagePositions(projection);
-  const firstSeq = result.events[0]!.seq;
-  const lastSeq = result.events.at(-1)!.seq;
-  const db = getActiveTranscriptKysely(projection.database);
-  const sequences = new Map(
-    executeSqliteQuerySync(
-      projection.database.db,
-      db
-        .selectFrom("session_transcript_active_events")
-        .select(["event_seq", "message_position"])
-        .where("session_id", "=", projection.resolved.sessionId)
-        .where("event_seq", ">=", firstSeq)
-        .where("event_seq", "<=", lastSeq)
-        .where("message_position", "is not", null),
-    ).rows.map((row) => [
-      row.event_seq,
-      row.message_position === null
-        ? undefined
-        : resolveHistoryMessageSequence(visible, history, row.message_position),
-    ]),
-  );
-  for (const event of result.events) {
-    const boundary = history.boundariesBySeq.get(event.seq);
-    if (boundary) {
-      sequences.set(boundary.eventSeq, boundary.displayPosition + 1);
-    }
-  }
-  const events = positionTranscriptDisplayEvents(
-    projection,
-    history.displaySource,
-    result.events.map((row) => {
-      const messageSeq = sequences.get(row.seq);
-      return { ...row, eventSeq: row.seq, ...(messageSeq === undefined ? {} : { messageSeq }) };
-    }),
-  );
-  return { ...result, activeLeafEntryId: projection.state.leafEventId, events };
 }
 
 function readRecentHistoryInSnapshot(
@@ -473,6 +411,7 @@ export function readSessionTranscriptHistoryEventPageFromProjection(
     maxBytes?: number;
     allowOversizedFirst?: boolean;
     recentAtHead?: TranscriptRecentReadLimits;
+    omitDisplayPositions?: boolean;
   } & TranscriptReadWindowOptions,
 ): SessionTranscriptMessageEventPage {
   let options = inputOptions;
@@ -534,6 +473,7 @@ export function readSessionTranscriptHistoryEventPageFromProjection(
     endExclusive,
     history,
     resolveTranscriptStandInThresholdBytes(maxBytes),
+    options.omitDisplayPositions,
   );
   return {
     activeLeafEntryId: projection.state.leafEventId,
@@ -553,14 +493,13 @@ export function readSessionTranscriptHistoryEventPageFromProjection(
   };
 }
 
-export function readSessionTranscriptHistoryEventByIdFromProjection(
+function resolveExactHistoryEvent(
   projection: CurrentTranscriptProjection,
-  eventId: string,
-  options: SessionTranscriptMessageByIdOptions = {},
+  history: VisibleHistoryProjection,
+  resolved: HistoryEventById | undefined,
+  options: SessionTranscriptMessageByIdOptions,
   needsPreceding?: (event: SessionTranscriptMessageEvent) => boolean,
-): (SessionTranscriptMessageById & { preceding?: SessionTranscriptMessageEvent }) | undefined {
-  const history = resolveVisibleHistoryProjection(projection);
-  const resolved = resolveHistoryEventById(projection, eventId, history, options.maxBytes);
+) {
   const event: SessionTranscriptMessageById | undefined =
     resolved &&
     ("historical" in resolved
@@ -576,9 +515,84 @@ export function readSessionTranscriptHistoryEventByIdFromProjection(
       ? readHistoricalHistoryPrecedingEvent(projection, resolved.historical, event)
       : readVisibleHistoryRange(projection, Math.max(0, event.seq - 2), event.seq - 1, history)[0]
     : undefined;
-  return positionTranscriptDisplayEvents(projection, history.displaySource, [
-    { ...event, ...(preceding ? { preceding } : {}) },
-  ])[0];
+  return { ...event, ...(preceding ? { preceding } : {}) };
+}
+
+export type ExactHistoryRead = (
+  snapshot: CurrentTranscriptProjection,
+  start: number,
+) => Array<
+  (SessionTranscriptMessageById & { preceding?: SessionTranscriptMessageEvent }) | undefined
+>;
+
+export function prepareExactHistoryRead(
+  projection: CurrentTranscriptProjection,
+  eventIds: readonly string[],
+  options: SessionTranscriptMessageByIdOptions = {},
+  needsPreceding?: (event: SessionTranscriptMessageEvent) => boolean,
+): ExactHistoryRead {
+  const history = resolveVisibleHistoryProjection(projection);
+  const visible = resolveVisibleMessagePositions(projection);
+  const ids = eventIds.filter((id) => !history.boundariesById.has(id));
+  const selected = ids.length
+    ? readDisplayableActiveEventsById(projection, ids, options.maxBytes)
+    : undefined;
+  const version = projection.version;
+  return (snapshot, start) => {
+    if (!sameSessionTranscriptContextVersion(snapshot.version, version)) {
+      throw new SessionTranscriptProjectionUnavailableError(
+        snapshot.resolved.sessionId,
+        "window-changed",
+      );
+    }
+    const boundaries: VisibleHistoryBoundary[] = [];
+    let end = start;
+    let bytes = 0;
+    const limit = needsPreceding
+      ? Math.min(start + EXACT_READ_GROUP_SIZE, eventIds.length)
+      : eventIds.length;
+    while (end < limit && bytes < TRANSCRIPT_PAYLOAD_SLICE_BYTES) {
+      const id = eventIds[end++]!;
+      const boundary = history.boundariesById.get(id);
+      if (!boundary) {
+        bytes += selected?.get(id)?.serialized_bytes ?? 0;
+      } else if (options.maxBytes === undefined || boundary.serializedBytes <= options.maxBytes) {
+        boundaries.push(boundary);
+        bytes += boundary.serializedBytes;
+      }
+    }
+    const group = start === 0 && end === eventIds.length ? eventIds : eventIds.slice(start, end);
+    const controls = readBoundaryEvents(snapshot, boundaries);
+    const rows = selected && materializeDisplayableActiveEvents(snapshot, selected, group);
+    const events: Array<
+      SessionTranscriptMessageById & { preceding?: SessionTranscriptMessageEvent }
+    > = [];
+    const indices: number[] = [];
+    for (const id of group) {
+      const resolved = resolveHistoryEventById(
+        visible,
+        id,
+        history,
+        controls,
+        rows,
+        options.maxBytes,
+      );
+      const event = resolveExactHistoryEvent(snapshot, history, resolved, options, needsPreceding);
+      indices.push(event ? events.push(event) - 1 : -1);
+    }
+    const positioned = positionTranscriptDisplayEvents(snapshot, history.displaySource, events);
+    return indices.map((index) => (index < 0 ? undefined : positioned[index]));
+  };
+}
+
+export function readSessionTranscriptHistoryEventByIdFromProjection(
+  projection: CurrentTranscriptProjection,
+  eventId: string,
+  options: SessionTranscriptMessageByIdOptions = {},
+  needsPreceding?: (event: SessionTranscriptMessageEvent) => boolean,
+) {
+  const ids = [eventId];
+  return prepareExactHistoryRead(projection, ids, options, needsPreceding)(projection, 0)[0];
 }
 
 export function readSessionTranscriptHistoryEventLookupFromProjection(
@@ -611,7 +625,17 @@ export function readSessionTranscriptHistoryEventLookupFromProjection(
       break;
     }
   }
-  const resolved = resolveHistoryEventById(projection, eventId.trim(), history);
+  const id = eventId.trim();
+  const selected = history.boundariesById.has(id)
+    ? undefined
+    : readDisplayableActiveEventsById(projection, [id]);
+  const resolved = resolveHistoryEventById(
+    resolveVisibleMessagePositions(projection),
+    id,
+    history,
+    boundaryEvents,
+    selected && materializeDisplayableActiveEvents(projection, selected, [id]),
+  );
   const event = resolved && !("historical" in resolved) ? resolved : undefined;
   const positioned = positionTranscriptDisplayEvents(
     projection,
@@ -649,12 +673,13 @@ export function readSessionTranscriptHistoryAnchorPageFromProjection(
       };
     }
   }
-  const windowChange = resolveHistoryReadWindowChange(
-    projection,
-    history,
-    options.expectedReadWindow,
-  );
-  const anchorSeq = anchor && resolveHistoryEventSequence(projection, history, anchor);
+  const windowChange = options.historical
+    ? undefined
+    : resolveHistoryReadWindowChange(projection, history, options.expectedReadWindow);
+  const anchorSeq = options.historical
+    ? undefined
+    : anchor &&
+      resolveHistoryEventSequence(resolveVisibleMessagePositions(projection), history, anchor);
   if (windowChange && anchorSeq === undefined) {
     return {
       ...readSessionTranscriptHistoryEventPageFromProjection(projection, {

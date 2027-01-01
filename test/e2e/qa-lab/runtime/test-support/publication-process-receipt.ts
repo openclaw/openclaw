@@ -6,7 +6,6 @@ import {
 import type { DB } from "../../../../../src/state/openclaw-state-db.generated.js";
 import { resolveOpenClawStateSqlitePath } from "../../../../../src/state/openclaw-state-db.paths.js";
 
-/** Inspect only the runtime-produced durable row; never seed a receipt or its digest. */
 export function publicationProcessReceipt(env: NodeJS.ProcessEnv, requestId: string) {
   return withSqliteReadOnlyInspection(resolveOpenClawStateSqlitePath(env), (database) =>
     executeSqliteQueryTakeFirstSync(

@@ -54,6 +54,19 @@ async function installConversationHost(page: Page, features?: string[]) {
             postMessage(message: Record<string, unknown>) {
               const host = window as ConversationTestWindow;
               host.conversationMessages.push(message);
+              if (message.type === "ready") {
+                window.dispatchEvent(
+                  new CustomEvent("openclaw:native-conversation-command", {
+                    detail: {
+                      contract: 1,
+                      documentId: message.documentId,
+                      requestId: "present",
+                      type: "presentation",
+                      payload: { visible: true, active: true },
+                    },
+                  }),
+                );
+              }
               if (message.type === "command-result") {
                 host.actionMenuReceipts.push({
                   requestId: message.requestId,

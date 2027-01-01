@@ -4,6 +4,7 @@ import {
   createAgentRunRestartAbortError,
   createAgentRunSupersededAbortError,
   createCausedAbortError,
+  isAgentRunRestartAbortReason,
 } from "../agents/run-termination.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { createInternalHookEvent, triggerInternalHook } from "../hooks/internal-hooks.js";
@@ -24,6 +25,7 @@ import {
 } from "./session-controller.mailbox-source.js";
 import {
   getAttachedBackend,
+  hasReplyOperationExecutionStarted,
   isReplyOperationAbortable,
   isCurrentSessionControllerOperation,
 } from "./session-controller.state.js";
@@ -140,6 +142,7 @@ export type SessionStopOutcome = Readonly<{
   childrenStopped: number;
   childFailures: number;
   childCommandsCancelled: boolean;
+  continuationRetired?: true;
   settled: Promise<void>;
   failures: SessionControllerStopResult["failures"];
 }>;
@@ -163,6 +166,7 @@ type SessionStopRequestBase = {
   afterQueued?: () => void;
   afterParent?: (result: SessionControllerStopResult) => void;
   continueChildStop?: () => boolean;
+  beforeInputAbort?: () => void;
   onCancelled?: (target: SessionControllerInput | ReplyOperation) => void;
   onEffectCancelled?: (effect: SessionControllerStopRunEffect) => void;
   onError?: (
@@ -215,6 +219,7 @@ function applySessionControllerStop(
     | "cancelInput"
     | "cancelOperation"
     | "afterQueued"
+    | "beforeInputAbort"
     | "onCancelled"
     | "onEffectCancelled"
     | "onError"
@@ -306,16 +311,24 @@ function applySessionControllerStop(
     const hadResult = Boolean(operation?.result);
     const wasRetiring = input.retirementRequested;
     const wasAborted = input.abortSignal.aborted;
+    const inputReason =
+      sourceCause === "reset" &&
+      isAgentRunRestartAbortReason(reason) &&
+      (!operation ||
+        (!hasReplyOperationExecutionStarted(operation) && !getAttachedBackend(operation)))
+        ? createAgentRunDirectAbortError("reset")
+        : reason;
     const cancel = once(
       () =>
         abortSessionControllerInput(
           input,
-          reason ??
+          inputReason ??
             (operation
               ? createAgentRunDirectAbortError(sourceCause)
               : createCausedAbortError(sourceCause)),
           assertCurrent,
           params.source === "access-loss",
+          params.beforeInputAbort,
         ),
       () =>
         (!hadResult && operation?.result?.kind === "aborted") ||
@@ -489,6 +502,7 @@ function resolveStopOutcome(
     childrenStopped: children.stopped,
     childFailures: children.failed,
     childCommandsCancelled: children.execAborted === true,
+    ...(children.continuationRetired ? { continuationRetired: true as const } : {}),
     settled: result.settled,
     failures: result.failures,
   });

@@ -28,8 +28,8 @@ import {
 import { createChannelHistoryWindow, type HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import {
+  resolveAllowlistProviderRuntimeGroupPolicy,
   resolveDefaultGroupPolicy,
-  resolveOpenProviderRuntimeGroupPolicy,
   warnMissingProviderGroupPolicyFallbackOnce,
 } from "openclaw/plugin-sdk/runtime-group-policy";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
@@ -64,6 +64,7 @@ import type { FeishuMessageEvent } from "./event-types.js";
 import type { FeishuIngressLifecycle } from "./feishu-ingress.js";
 import { isFeishuBroadcastMention, normalizeMentions } from "./mention.js";
 import {
+  isFeishuSenderAuthoredContent,
   normalizeFeishuCommandProbeBody,
   normalizeFeishuCommandProbeSource,
   parseFeishuMessageEvent,
@@ -85,6 +86,7 @@ import { createFeishuReplyDispatcher } from "./reply-dispatcher.js";
 import { getFeishuRuntime } from "./runtime.js";
 import { getMessageFeishu, listFeishuThreadMessages, sendMessageFeishu } from "./send.js";
 import { getFeishuSyntheticDirectPreDispatchTarget } from "./synthetic-event-target.js";
+import { normalizeFeishuNativeMessageId } from "./threading-reply.js";
 import { isFeishuGroupChatType, type FeishuMessageContext } from "./types.js";
 export type { FeishuMessageEvent } from "./event-types.js";
 
@@ -156,6 +158,7 @@ export async function handleFeishuMessage(params: {
     ? getFeishuSyntheticDirectPreDispatchTarget(event)
     : undefined;
   const senderUserId = normalizeOptionalString(event.sender.sender_id.user_id);
+  const senderOpenId = event.sender.sender_id.open_id?.trim() ?? "";
   const localBotOpenId = botOpenId?.trim();
 
   if (ctx.senderType === "bot") {
@@ -351,11 +354,12 @@ export async function handleFeishuMessage(params: {
       return;
     }
     const defaultGroupPolicy = resolveDefaultGroupPolicy(cfg);
-    const { groupPolicy, providerMissingFallbackApplied } = resolveOpenProviderRuntimeGroupPolicy({
-      providerConfigPresent: cfg.channels?.feishu !== undefined,
-      groupPolicy: feishuCfg?.groupPolicy,
-      defaultGroupPolicy,
-    });
+    const { groupPolicy, providerMissingFallbackApplied } =
+      resolveAllowlistProviderRuntimeGroupPolicy({
+        providerConfigPresent: cfg.channels?.feishu !== undefined,
+        groupPolicy: feishuCfg?.groupPolicy,
+        defaultGroupPolicy,
+      });
     warnMissingProviderGroupPolicyFallbackOnce({
       providerMissingFallbackApplied,
       providerKey: "feishu",
@@ -403,7 +407,7 @@ export async function handleFeishuMessage(params: {
       accountId: account.accountId,
       chatId: ctx.chatId,
       allowFrom: effectiveGroupSenderAllowFrom,
-      senderOpenId: ctx.senderOpenId,
+      senderOpenId,
       senderUserId,
       requireMention,
       mentionedBot: ctx.mentionedBot,
@@ -466,11 +470,18 @@ export async function handleFeishuMessage(params: {
       ctx.commandSource?.text === ctx.content
         ? ctx.commandSource
         : createChannelCommandSource(ctx.content);
-    const commandProbeBody = projectFeishuCommandSource(commandSource);
+    const senderAuthored = isFeishuSenderAuthoredContent(ctx);
+    const commandProbeBody = senderAuthored ? projectFeishuCommandSource(commandSource) : "";
     const shouldComputeCommandAuthorized = core.channel.commands.shouldComputeCommandAuthorized(
       commandProbeBody,
       cfg,
     );
+    const chatTarget = `chat:${ctx.chatId}`;
+    const feishuTo = isGroup ? chatTarget : `user:${ctx.senderOpenId}`;
+    const feishuReplyTarget = ctx.chatId.startsWith("oc_") ? chatTarget : feishuTo;
+    const preDispatchTarget =
+      directPreDispatchTarget ??
+      (ctx.suppressReplyTarget || ctx.replyTargetMessageId ? feishuReplyTarget : chatTarget);
     const resolveDirectAuthorization = async (
       candidateCfg: ClawdbotConfig,
       mayPair: boolean,
@@ -491,7 +502,7 @@ export async function handleFeishuMessage(params: {
         dmPolicy: candidateDmPolicy,
         allowFrom: candidateConfigAllowFrom,
         readAllowFromStore: pairing.readAllowFromStore,
-        senderOpenId: ctx.senderOpenId,
+        senderOpenId,
         senderUserId,
         conversationId: ctx.senderOpenId,
         mayPair,
@@ -519,7 +530,7 @@ export async function handleFeishuMessage(params: {
           sendPairingReply: async (text) => {
             await sendMessageFeishu({
               cfg: authorization.cfg,
-              to: directPreDispatchTarget ?? `chat:${ctx.chatId}`,
+              to: preDispatchTarget,
               text,
               accountId: account.accountId,
             });
@@ -563,18 +574,24 @@ export async function handleFeishuMessage(params: {
     }
 
     const feishuFrom = `feishu:${ctx.senderOpenId}`;
-    const feishuTo = isGroup ? `chat:${ctx.chatId}` : `user:${ctx.senderOpenId}`;
-    const feishuReplyTarget = ctx.chatId.startsWith("oc_") ? `chat:${ctx.chatId}` : feishuTo;
     const peerId = isGroup ? (groupSession?.peerId ?? ctx.chatId) : ctx.senderOpenId;
     const parentPeer = isGroup ? (groupSession?.parentPeer ?? null) : null;
     const directThreadReply = !isGroup && Boolean(ctx.threadId?.trim());
     const defaultReplyTargetMessageId =
       ctx.replyTargetMessageId ?? (ctx.suppressReplyTarget ? undefined : ctx.messageId);
-    const directThreadRootId = directThreadReply ? ctx.rootId?.trim() || undefined : undefined;
-    const directThreadReplyTargetMessageId = directThreadReply
-      ? (directThreadRootId ?? defaultReplyTargetMessageId)
-      : undefined;
     const replyInThread = isGroup ? (groupSession?.replyInThread ?? false) : directThreadReply;
+    const configReplyInThread =
+      isGroup &&
+      (groupConfig?.replyInThread ?? feishuCfg?.replyInThread ?? "disabled") === "enabled";
+    const topicReplyTargetMessageId = ctx.rootId ?? defaultReplyTargetMessageId;
+    const replyTargetMessageId = directThreadReply
+      ? ctx.rootId?.trim() || defaultReplyTargetMessageId
+      : isTopicSession || configReplyInThread
+        ? topicReplyTargetMessageId
+        : defaultReplyTargetMessageId;
+    const topicThreadId = isTopicSession
+      ? ctx.rootId || (ctx.threadId && normalizeFeishuNativeMessageId(replyTargetMessageId))
+      : undefined;
     const feishuAcpConversationSupported = !isGroup || isTopicSession;
 
     let route = core.channel.routing.resolveAgentRoute({
@@ -673,14 +690,9 @@ export async function handleFeishuMessage(params: {
         bindingResolution: configuredBinding,
       });
       if (!ensured.ok) {
-        const replyTargetMessageId = directThreadReply
-          ? directThreadReplyTargetMessageId
-          : isTopicSession
-            ? (ctx.rootId ?? ctx.messageId)
-            : ctx.messageId;
         await sendMessageFeishu({
           cfg: effectiveCfg,
-          to: directPreDispatchTarget ?? `chat:${ctx.chatId}`,
+          to: preDispatchTarget,
           text: `⚠️ Failed to initialize the configured ACP session for this Feishu conversation: ${ensured.error}`,
           replyToMessageId: replyTargetMessageId,
           replyInThread,
@@ -841,7 +853,7 @@ export async function handleFeishuMessage(params: {
                 accountId: account.accountId,
                 chatId: ctx.chatId,
                 allowFrom: commandAllowFrom,
-                senderOpenId: ctx.senderOpenId,
+                senderOpenId,
                 senderUserId,
                 requireMention: false,
                 mentionedBot: true,
@@ -855,7 +867,7 @@ export async function handleFeishuMessage(params: {
                 dmPolicy: effectiveDmPolicy,
                 allowFrom: effectiveConfigAllowFrom,
                 readAllowFromStore: pairing.readAllowFromStore,
-                senderOpenId: ctx.senderOpenId,
+                senderOpenId,
                 senderUserId,
                 conversationId: ctx.senderOpenId,
                 mayPair: false,
@@ -886,6 +898,13 @@ export async function handleFeishuMessage(params: {
 
     let combinedBody = body;
     const historyKey = groupHistoryKey;
+    const capturedHistory =
+      isGroup && historyKey && chatHistories
+        ? createChannelHistoryWindow({ historyMap: chatHistories }).capture({
+            historyKey,
+            limit: historyLimit,
+          })
+        : [];
 
     if (isGroup && historyKey && chatHistories) {
       const channelHistory = createChannelHistoryWindow({ historyMap: chatHistories });
@@ -1074,13 +1093,13 @@ export async function handleFeishuMessage(params: {
             accountId: account.accountId,
             chatId: ctx.chatId,
             allowFrom: effectiveGroupSenderAllowFrom,
-            senderOpenId: ctx.senderOpenId,
+            senderOpenId,
             senderUserId,
             requireMention,
             mentionedBot: ctx.mentionedBot,
             contextBinding,
             parentId: parentPeer?.id,
-            threadId: ctx.rootId && isTopicSession ? ctx.rootId : undefined,
+            threadId: topicThreadId,
           })
         : await resolveFeishuDmIngressAccess({
             cfg: effectiveCfg,
@@ -1088,7 +1107,7 @@ export async function handleFeishuMessage(params: {
             dmPolicy: effectiveDmPolicy,
             allowFrom: effectiveConfigAllowFrom,
             readAllowFromStore: pairing.readAllowFromStore,
-            senderOpenId: ctx.senderOpenId,
+            senderOpenId,
             senderUserId,
             conversationId: ctx.chatId,
             mayPair: false,
@@ -1124,7 +1143,7 @@ export async function handleFeishuMessage(params: {
           nativeChannelId: ctx.chatId,
           parentId: parentPeer?.id,
           label: isGroup && groupName && !isTopicSession ? groupName : undefined,
-          threadId: ctx.rootId && isTopicSession ? ctx.rootId : undefined,
+          threadId: topicThreadId,
         },
         route: {
           ...route,
@@ -1135,7 +1154,7 @@ export async function handleFeishuMessage(params: {
         reply: {
           to: feishuTo,
           replyToId: ctx.parentId,
-          messageThreadId: ctx.rootId && isTopicSession ? ctx.rootId : undefined,
+          messageThreadId: topicThreadId,
         },
         command: {
           kind: core.channel.commands.isControlCommandMessage(
@@ -1151,7 +1170,7 @@ export async function handleFeishuMessage(params: {
           body: combinedBody,
           bodyForAgent: messageBody,
           inboundHistory,
-          rawBody: commandFacingContent,
+          rawBody: audioTranscript === undefined ? ctx.content : "",
           commandBody: effectiveCommandProbeBody,
         },
         channelContext: {
@@ -1172,6 +1191,7 @@ export async function handleFeishuMessage(params: {
           },
         },
         extra: {
+          CommandInterpretationSuppressed: senderAuthored ? undefined : true,
           RootMessageId: ctx.rootId,
           Transcript: audioTranscript,
           GroupSubject: isGroup ? groupName || ctx.chatId : undefined,
@@ -1179,15 +1199,6 @@ export async function handleFeishuMessage(params: {
       });
     };
 
-    const configReplyInThread =
-      isGroup &&
-      (groupConfig?.replyInThread ?? feishuCfg?.replyInThread ?? "disabled") === "enabled";
-    const topicReplyTargetMessageId = ctx.rootId ?? defaultReplyTargetMessageId;
-    const replyTargetMessageId = directThreadReply
-      ? directThreadReplyTargetMessageId
-      : isTopicSession || configReplyInThread
-        ? topicReplyTargetMessageId
-        : defaultReplyTargetMessageId;
     if (
       isGroup &&
       commandAuthorized === false &&
@@ -1324,6 +1335,7 @@ export async function handleFeishuMessage(params: {
         onAdopted: () => {
           if (isGroup && historyKey && chatHistories) {
             createChannelHistoryWindow({ historyMap: chatHistories }).clear({
+              capturedEntries: capturedHistory,
               historyKey,
               limit: historyLimit,
             });
@@ -1552,6 +1564,7 @@ export async function handleFeishuMessage(params: {
           isGroup,
           historyKey,
           historyMap: chatHistories,
+          capturedEntries: capturedHistory,
           limit: historyLimit,
         },
         dispatcherOptions,

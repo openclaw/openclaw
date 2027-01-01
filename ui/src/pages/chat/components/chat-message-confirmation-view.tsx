@@ -1,11 +1,11 @@
 import { Portal, render } from "@solidjs/web";
 import { registerModalSurface } from "../../../components/overlay-registry.ts";
 import { Checkbox } from "../../../components/solid/checkbox.tsx";
-import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { getSafeLocalStorage } from "../../../local-storage.ts";
+import { MessageActionButton } from "./chat-message-action-button.tsx";
 
 registerEnglishCatalog(registerChatMessageMetadataEnglish);
 
@@ -96,20 +96,15 @@ function placeConfirmedActionPopover(trigger: HTMLElement, popover: HTMLElement)
 
 export function RewindButton(props: { onRewind: () => void }) {
   const label = () => t("chat.messages.rewind");
+  const rewind = () => props.onRewind();
   return (
     <span class="chat-confirm-wrap chat-rewind-wrap">
-      <openclaw-tooltip prop:content={label()}>
-        <button
-          class="chat-group-rewind chat-footer-btn"
-          aria-label={label()}
-          onClick={(event: Event) =>
-            // SAFETY: This handler is registered on the native button rendered here.
-            openChatRewindConfirmation(event.currentTarget as HTMLElement, () => props.onRewind())
-          }
-        >
-          <Icon name="refresh" />
-        </button>
-      </openclaw-tooltip>
+      <MessageActionButton
+        class="chat-group-rewind"
+        label={label()}
+        icon="refresh"
+        onClick={(event) => openChatRewindConfirmation(event.currentTarget, rewind)}
+      />
     </span>
   );
 }

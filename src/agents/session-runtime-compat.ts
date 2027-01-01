@@ -62,17 +62,18 @@ export function resolveCompatibleAgentRuntimeForProvider(params: {
   if (runtime === "codex") {
     return provider === "codex" || provider === "openai" ? runtime : undefined;
   }
+  const context = buildAgentHarnessSupportContext({
+    provider,
+    requestedRuntime: runtime,
+    config: params.cfg,
+    providerOwnership: resolveProviderRefOwnership({ provider, config: params.cfg }),
+  });
+  if (context.modelProvider?.runtimePolicy?.compatibleIds?.includes(runtime)) {
+    return runtime;
+  }
   const registered = getRegisteredAgentHarness(runtime);
   if (registered) {
-    const support = registered.harness.supports(
-      buildAgentHarnessSupportContext({
-        provider,
-        requestedRuntime: runtime,
-        config: params.cfg,
-        providerOwnership: resolveProviderRefOwnership({ provider, config: params.cfg }),
-      }),
-    );
-    return support.supported ? runtime : undefined;
+    return registered.harness.supports(context).supported ? runtime : undefined;
   }
   const snapshot =
     getCurrentPluginMetadataSnapshot({ config: params.cfg, allowWorkspaceScopedSnapshot: true }) ??
@@ -83,15 +84,9 @@ export function resolveCompatibleAgentRuntimeForProvider(params: {
       isManifestPluginAvailableForControlPlane({ snapshot, plugin, config: params.cfg }),
   );
   if (owner) {
-    if (!owner.activation?.agentHarnessesUseProviderId || provider === runtime) {
-      return runtime;
-    }
-    const { modelProvider } = buildAgentHarnessSupportContext({
-      provider,
-      requestedRuntime: runtime,
-      config: params.cfg,
-    });
-    return modelProvider?.runtimePolicy?.compatibleIds?.includes(runtime) ? runtime : undefined;
+    return !owner.activation?.agentHarnessesUseProviderId || provider === runtime
+      ? runtime
+      : undefined;
   }
   return isCliRuntimeAliasForProvider({ provider, runtime, cfg: params.cfg }) ? runtime : undefined;
 }

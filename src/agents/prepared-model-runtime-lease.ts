@@ -6,6 +6,7 @@ import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/gener
 import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
 import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
 import { getPreparedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
+import { PreparedModelRuntimePluginGenerationSupersededError } from "./prepared-model-runtime-admission-errors.js";
 import { assertPreparedModelRuntimeAdmissionCanWait } from "./prepared-model-runtime-admission.js";
 import { getPreparedModelRuntimePolicyConfigReader } from "./prepared-model-runtime-auth.js";
 import {
@@ -17,7 +18,10 @@ import {
   capturePreparedModelRuntimeCatalog,
   withPreparedModelRuntimePolicyConfig,
 } from "./prepared-model-runtime.capture.js";
-import { isPreparedModelRuntimeMissingOwnerError } from "./prepared-model-runtime.errors.js";
+import {
+  isPreparedModelRuntimeMissingOwnerError,
+  PreparedModelRuntimeCatalogSupersededError,
+} from "./prepared-model-runtime.errors.js";
 import {
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError,
@@ -129,7 +133,11 @@ export async function acquirePreparedModelRuntimeLeaseFromOwners(
   options: PreparedModelRuntimeLeaseOptions = {},
 ): Promise<PreparedModelRuntimeLease> {
   const assertLifetime = context.captureLifetime();
-  const generation = options.pluginGeneration ?? getPreparedModelRuntimePluginGeneration();
+  const { selectedPluginGeneration, ...unpinnedOptions } = options;
+  const firstOptions: PreparedModelRuntimeLeaseOptions = selectedPluginGeneration
+    ? { ...unpinnedOptions, pluginGeneration: selectedPluginGeneration }
+    : options;
+  const generation = firstOptions.pluginGeneration ?? getPreparedModelRuntimePluginGeneration();
   const borrowed = generation && getPreparedModelRuntimeBorrowedSnapshot(generation);
   const input = {
     ...rawInput,
@@ -148,26 +156,38 @@ export async function acquirePreparedModelRuntimeLeaseFromOwners(
       });
     }
   };
-  const acquire = () =>
-    acquirePreparedModelRuntimeLeaseAttempt(input, provenance, context, options, assertAdmission);
+  const acquire = (attemptOptions: PreparedModelRuntimeLeaseOptions) =>
+    acquirePreparedModelRuntimeLeaseAttempt(
+      input,
+      provenance,
+      context,
+      attemptOptions,
+      assertAdmission,
+    );
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await (attempt === 0
-        ? acquire()
+        ? acquire(firstOptions)
         : runOutsidePreparedModelRuntimePluginGenerationScope(() =>
-            runOutsidePluginRuntimeGenerationScope(acquire),
+            runOutsidePluginRuntimeGenerationScope(() => acquire(unpinnedOptions)),
           ));
     } catch (error) {
       if (
         !(error instanceof PreparedModelRuntimePublicationSupersededError) ||
-        provenance !== "run" ||
-        options.pluginGeneration ||
-        getPreparedModelRuntimePluginGeneration()
+        (provenance === "ephemeral" &&
+          (selectedPluginGeneration ||
+            !(error instanceof PreparedModelRuntimeCatalogSupersededError))) ||
+        (!selectedPluginGeneration &&
+          (options.pluginGeneration || getPreparedModelRuntimePluginGeneration()))
       ) {
         throw error;
       }
       assertAdmission();
-      if (attempt === 1) {
+      // Discarding a stale selection does not use up the fresh admission's own retry.
+      if (attempt === (selectedPluginGeneration ? 2 : 1)) {
+        if (provenance === "ephemeral") {
+          throw error;
+        }
         throw new PreparedModelRuntimePublicationSupersededError(
           "Model runtime changed during both preparation attempts; retry the request",
           { cause: error },
@@ -345,8 +365,13 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
         (generationAuthorityOwner &&
           (generationAuthorityOwner.needsRefresh || !requestedGenerationIsCurrent)))
     ) {
-      throw new PreparedModelRuntimePublicationSupersededError(
-        `prepared model runtime plugin generation was superseded for ${input.agentDir}`,
+      throw new PreparedModelRuntimePluginGenerationSupersededError(
+        input.agentDir,
+        !generationAuthorityOwner
+          ? "owner_missing"
+          : generationAuthorityOwner.needsRefresh
+            ? "refresh_required"
+            : "generation_mismatch",
       );
     }
 

@@ -9,6 +9,7 @@ import { normalizeCliModel } from "../agents/cli-runner/helpers.js";
 import type { EmbeddedAgentRunResult } from "../agents/embedded-agent.js";
 import { SessionManager } from "../agents/sessions/index.js";
 import { resolveAgentTimeoutMs } from "../agents/timeout.js";
+import type { SystemAgentToolDirectiveRef } from "../agents/tools/system-agent-tool.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { CliSessionBinding } from "../config/sessions.js";
 import { CommandLane } from "../process/lanes.js";
@@ -22,7 +23,6 @@ import {
   systemAgentRuntimeFailureGuidance,
   systemAgentTerminalFailureGuidance,
 } from "./inference-run-errors.js";
-import type { SystemAgentOperation } from "./operation-types.js";
 import type { SystemAgentProposalRef } from "./operator-approval.js";
 import { createSystemAgentUserTurnRecorder } from "./user-turn-transcript.js";
 import {
@@ -39,7 +39,6 @@ export type SystemAgentTurnDirective =
 type SystemAgentTurnReply = {
   text: string;
   directive?: SystemAgentTurnDirective;
-  stagedProposal?: SystemAgentOperation;
 };
 
 export type SystemAgentTurnRunner = (params: {
@@ -159,7 +158,7 @@ function resolveSystemAgentCliToolAvailability(
 async function mirrorSystemAgentToolStateFromEvents(params: {
   runId: string;
   proposalRef: SystemAgentProposalRef;
-  directiveRef: { current?: SystemAgentTurnDirective };
+  directiveRef: SystemAgentToolDirectiveRef;
 }): Promise<() => void> {
   const [
     { onAgentEventForRun },
@@ -183,7 +182,11 @@ async function mirrorSystemAgentToolStateFromEvents(params: {
         ? (evt.data.args as Record<string, unknown>)
         : {};
     const resultText = extractToolResultText(evt.data.result) ?? "";
-    const transition = resolveSystemAgentProposalTransition({ args, resultText });
+    const transition = resolveSystemAgentProposalTransition({
+      args,
+      resultText,
+      directiveRef: params.directiveRef,
+    });
     if (transition) {
       params.proposalRef.current = transition.proposal;
       params.proposalRef.operation = transition.operation;
@@ -263,8 +266,7 @@ export async function runSystemAgentTurn(
     terminalReplyExpectation: "result-required" as const,
     disableTrajectory: true,
   };
-  const directiveRef: { current?: SystemAgentTurnDirective } = {};
-  const proposalBefore = params.session.proposalRef.current;
+  const directiveRef: SystemAgentToolDirectiveRef = {};
   const systemAgentTool = {
     agentId: plan.agentId,
     surface: params.surface,
@@ -356,13 +358,22 @@ export async function runSystemAgentTurn(
     if (!text) {
       throw new SystemAgentInferenceUnavailableError("agent-turn");
     }
-    const proposal = params.session.proposalRef;
+    let reply = text;
+    if (directiveRef.rejectedConfig?.credential === "corrected" && !directiveRef.current) {
+      reply = "The corrected change is pending approval. Review it before saving.";
+    } else if (directiveRef.rejectedConfig?.credential) {
+      reply =
+        "A credential request could not be proposed. Check any pending change before retrying. Use `configure model provider <id>` for sign-in or `config set-ref` for a saved key. Keep keys out of chat.";
+    } else if (directiveRef.rejectedConfig) {
+      reply =
+        "OpenClaw rejected the flagged edit. Use `config set <path> <value>` for one change at a time, without CLI flags.";
+      if (params.session.proposalRef.current && !directiveRef.current) {
+        reply += " A change is pending approval. Review it before saving.";
+      }
+    }
     return {
-      text,
+      text: reply,
       ...(directiveRef.current ? { directive: directiveRef.current } : {}),
-      ...(!params.operatorApprovalOnly && proposal.current !== proposalBefore && proposal.operation
-        ? { stagedProposal: proposal.operation }
-        : {}),
     };
   } catch (error) {
     const failures =

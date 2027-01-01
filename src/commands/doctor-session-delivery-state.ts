@@ -1,5 +1,6 @@
 import { note } from "../../packages/terminal-core/src/note.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import { explainMovedFolder } from "../config/sessions/foreign-agent-folder.js";
 import { scanDoctorSessionEntriesTolerant } from "../config/sessions/session-accessor.js";
 import { SESSION_ENTRY_NUMERIC_FIELDS } from "../config/sessions/session-entry-numeric-snapshot.js";
 import {
@@ -39,7 +40,7 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { runDoctorAgentDatabaseOperationAsync } from "./doctor-agent-database-operation.js";
-import { backupDoctorSqliteDatabases } from "./doctor-migration-backup.js";
+import { backupDoctorMigrationDatabases } from "./doctor-migration-backup.js";
 import type { DoctorSqliteMaintenanceAuthority } from "./doctor-sqlite-maintenance-lock.js";
 import {
   rewriteDoctorSessionEntries,
@@ -207,6 +208,10 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
         deferredWarnings.push(warning);
         continue;
       }
+      const foreign = await explainMovedFolder(params.cfg, scope);
+      if (foreign) {
+        note(foreign.message, "Doctor warning");
+      }
       throw error;
     }
   }
@@ -225,7 +230,7 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
           repaired += rewriteDoctorSessionEntries({
             scope,
             sessionKeys,
-            integrityCheck: params.integrityCheck ?? "quick",
+            integrityCheck: params.integrityCheck,
             ...(params.source === "raw"
               ? { rawTransform: params.rawTransform }
               : {
@@ -248,12 +253,13 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
 }
 
 export async function repairCanonicalSessionEntries(
-  params: SessionEntryRepairParams & { apply: boolean },
+  params: SessionEntryRepairParams & { apply: boolean; assertCurrent?: () => void },
 ) {
+  params.assertCurrent?.();
   const plan = await prepareSessionEntryRepairs({ ...params, source: "canonical" });
   return {
     found: plan.found,
-    repaired: params.apply ? await plan.apply() : 0,
+    repaired: params.apply ? await plan.apply(params.assertCurrent) : 0,
     scannedStores: plan.scannedStores,
   };
 }
@@ -353,16 +359,21 @@ export async function repairLegacySessionEntryStates(params: {
         }
       };
       assertCurrent();
-      const backup = await backupDoctorSqliteDatabases({
+      const pendingDatabasePaths = plan.pending.map(({ target }) => target.sqlitePath);
+      const databasePaths = (
+        params.deferToMediaPreparation ? plan.inspectedTargets : plan.targets
+      ).map((target) => target.sqlitePath);
+      const backup = await backupDoctorMigrationDatabases({
         env: params.env,
-        pendingDatabasePaths: plan.pending.map(({ target }) => target.sqlitePath),
-        databasePaths: (params.deferToMediaPreparation ? plan.inspectedTargets : plan.targets).map(
-          (target) => target.sqlitePath,
-        ),
-        authority: { assertCurrent },
+        pendingDatabasePaths,
+        databasePaths,
+        sqliteAuthority: { assertCurrent },
       });
       assertCurrent();
       note(backup.changes.map((change) => `- ${change}`).join("\n"), "Session SQLite backups");
+      for (const warning of backup.warnings) {
+        note(warning, "Doctor warning");
+      }
       report.repaired = await plan.apply(assertTargetCurrent);
       if (repairedIsoEndedAt > 0) {
         note(

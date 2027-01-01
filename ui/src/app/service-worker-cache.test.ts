@@ -3,12 +3,24 @@ import { createHash } from "node:crypto";
 import { fetch as fetchWithIntegrity } from "undici/index.js";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { startGatewayProbe } from "../api/gateway-browser-socket.ts";
 import {
   createFetchServiceWorker,
   offlineBootFixture,
   stallDownloads,
   type ServiceWorkerFetchRequest,
 } from "./service-worker-cache.test-support.ts";
+
+function legacyGatewayProbe(scope: string) {
+  return {
+    url: scope + "healthz",
+    cache: "no-store",
+    credentials: "same-origin",
+    destination: "",
+    headers: new Headers({ "X-OpenClaw-Reachability-Probe": "1" }),
+    redirect: "error",
+  } satisfies Partial<ServiceWorkerFetchRequest>;
+}
 
 describe("Control UI service worker HTTP recovery", () => {
   it("never reads cache policy, stores, or replays private, unversioned, or authenticated reads", async () => {
@@ -122,6 +134,42 @@ describe("Control UI service worker HTTP recovery", () => {
       [],
     );
     expect(worker.windowClients[1].postMessage).not.toHaveBeenCalled();
+  });
+
+  it("leaves only page-owned Gateway health checks to the browser", async () => {
+    const worker = createFetchServiceWorker("https://control.example/");
+    const probe = legacyGatewayProbe(worker.scope);
+    probe.headers.set("X-OpenClaw-Reachability-Probe-Page", "1");
+    worker.fetch.mockResolvedValue(new Response(null, { status: 401 }));
+    expect(await worker.dispatch(probe)).toBeUndefined();
+    expect(worker.fetch).not.toHaveBeenCalled();
+    expect(worker.cacheMatch).not.toHaveBeenCalled();
+    expect(worker.windowClients[0].postMessage).not.toHaveBeenCalled();
+    for (const override of [
+      { headers: new Headers() },
+      { headers: legacyGatewayProbe(worker.scope).headers },
+      {
+        headers: new Headers({
+          "X-OpenClaw-Reachability-Probe": "1",
+          "X-OpenClaw-Reachability-Probe-Page": "other",
+        }),
+      },
+      { cache: "default" },
+      { redirect: "follow" },
+      { credentials: "include" },
+      { destination: "image" },
+      { url: probe.url + "?extra" },
+      { url: worker.scope + "other/healthz" },
+    ] satisfies Partial<ServiceWorkerFetchRequest>[]) {
+      expect((await worker.dispatch({ ...probe, ...override }))?.status).toBe(401);
+    }
+    expect(worker.windowClients[0].postMessage).toHaveBeenCalledOnce();
+    const ownerOnly = {
+      ...probe,
+      headers: new Headers({ "X-OpenClaw-Reachability-Probe-Page": "1" }),
+    };
+    expect((await worker.dispatch(ownerOnly))?.status).toBe(401);
+    expect(worker.windowClients[0].postMessage).toHaveBeenCalledTimes(2);
   });
 
   it("does not report expected reachability-probe failures to browser auth recovery", async () => {
@@ -265,6 +313,46 @@ describe("Control UI service worker HTTP recovery", () => {
 });
 
 describe("Control UI offline app shell", () => {
+  it.each(["activating", "activated"] as const)(
+    "does not ask again once the worker is %s",
+    async (state) => {
+      vi.useFakeTimers();
+      try {
+        const worker = createFetchServiceWorker();
+        worker.fetch.mockImplementation(async () => new Response("build asset"));
+        await worker.install();
+        worker.setState("installed");
+        await vi.advanceTimersByTimeAsync(500);
+        worker.setState(state);
+        await vi.runAllTimersAsync();
+        expect(worker.skipWaiting).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("asks once more to activate after the page has been quiet for a second", async () => {
+    vi.useFakeTimers();
+    try {
+      const worker = createFetchServiceWorker();
+      worker.fetch.mockImplementation(async () => new Response("build asset"));
+      await worker.install();
+      expect(worker.skipWaiting).toHaveBeenCalledOnce();
+      worker.foregroundActivity(true);
+      worker.setState("installed");
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(worker.skipWaiting).toHaveBeenCalledOnce();
+      worker.foregroundActivity(false);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(worker.skipWaiting).toHaveBeenCalledOnce();
+      await vi.runAllTimersAsync();
+      expect(worker.skipWaiting).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("prepares untouched lazy modules only after the shell and idle, with four downloads at most", async () => {
     vi.useFakeTimers();
     try {
@@ -298,7 +386,7 @@ describe("Control UI offline app shell", () => {
         );
       }
       expect(worker.fetch).toHaveBeenCalledTimes(
-        offlineBootFixture.assets.length + offlineBootFixture.deferredAssets.length,
+        offlineBootFixture.assets.length + offlineBootFixture.deferredAssets.length + 1,
       );
     } finally {
       vi.useRealTimers();
@@ -355,38 +443,112 @@ describe("Control UI offline app shell", () => {
     }
   });
 
-  it("aborts background downloads for foreground requests and resumes after they settle", async () => {
-    vi.useFakeTimers();
-    try {
-      const worker = createFetchServiceWorker();
-      worker.fetch.mockImplementation(async () => new Response("build asset"));
-      await worker.install();
-      const signals = stallDownloads(worker);
-      const preparation = worker.probe({ saveData: false });
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(signals).toHaveLength(4);
-      const foreground = createDeferred<Response>();
-      worker.fetch.mockImplementationOnce(() => foreground.promise);
-      const request = worker.dispatch();
-      expect(signals.every((signal) => signal.aborted)).toBe(true);
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect(signals).toHaveLength(4);
-      foreground.resolve(new Response("foreground"));
-      expect(await (await request)?.text()).toBe("foreground");
-      worker.fetch.mockImplementation(async () => new Response("build asset"));
-      await vi.advanceTimersByTimeAsync(999);
-      expect(worker.cache.has(worker.scope + offlineBootFixture.deferredAssets[0]!.path)).toBe(
-        false,
-      );
-      await vi.runAllTimersAsync();
-      await preparation;
-      for (const asset of offlineBootFixture.deferredAssets) {
-        expect(worker.cache.has(worker.scope + asset.path)).toBe(true);
+  it.each(["complete", "abort", "timeout"])(
+    "keeps offline downloads paused through a browser-owned probe and its quiet period: %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      try {
+        const worker = createFetchServiceWorker("https://control.example/");
+        worker.cache.set(worker.scope + "__offline_shell__", new Response("shell"));
+        const signals = stallDownloads(worker);
+        const preparation = worker.probe({ saveData: false });
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(signals).toHaveLength(4);
+        const activity: boolean[] = [];
+        const active = {
+          postMessage(message: { active: boolean }) {
+            activity.push(message.active);
+            worker.foregroundActivity(message.active);
+          },
+        };
+        vi.stubGlobal("navigator", {
+          serviceWorker: { getRegistration: async () => ({ active }) },
+        });
+        vi.stubGlobal("window", { location: { href: worker.scope } });
+        const pending = createDeferred<Response>();
+        vi.stubGlobal("fetch", async (url: URL, options: RequestInit) => {
+          await worker.dispatch({
+            ...options,
+            url: url.href,
+            destination: "",
+            headers: new Headers(options.headers),
+          });
+          return pending.promise;
+        });
+        const probe = startGatewayProbe("wss://control.example/", 1_500);
+        const overlapping = startGatewayProbe("wss://control.example/", 1_000);
+        await vi.advanceTimersByTimeAsync(0);
+        overlapping.abort();
+        await vi.advanceTimersByTimeAsync(1_250);
+        expect(signals.every((signal) => signal.aborted)).toBe(true);
+        expect(worker.fetch).toHaveBeenCalledTimes(4);
+        expect(activity).toEqual([true]);
+        if (outcome === "complete") {
+          pending.resolve(Response.json({ ok: true, status: "live" }));
+        } else if (outcome === "abort") {
+          probe.abort();
+        } else {
+          await vi.advanceTimersByTimeAsync(250);
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        expect(activity).toEqual([true, false]);
+        pending.resolve(Response.json({ ok: true, status: "live" }));
+        expect(await probe.result).toBe(outcome === "complete" ? "live" : "unavailable");
+        expect(await overlapping.result).toBe("unavailable");
+        worker.fetch.mockImplementation(async () => new Response("build asset"));
+        await vi.advanceTimersByTimeAsync(999);
+        expect(worker.fetch).toHaveBeenCalledTimes(4);
+        await vi.runAllTimersAsync();
+        await preparation;
+        expect(worker.cache.has(worker.scope + offlineBootFixture.deferredAssets[0]!.path)).toBe(
+          true,
+        );
+      } finally {
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
       }
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+    },
+  );
+
+  it.each(["ordinary request", "older tab probe"])(
+    "aborts background downloads for a foreground %s and resumes after it settles",
+    async (kind) => {
+      vi.useFakeTimers();
+      try {
+        const worker = createFetchServiceWorker(
+          kind === "older tab probe" ? "https://control.example/" : undefined,
+        );
+        worker.fetch.mockImplementation(async () => new Response("build asset"));
+        await worker.install();
+        const signals = stallDownloads(worker);
+        const preparation = worker.probe({ saveData: false });
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(signals).toHaveLength(4);
+        const foreground = createDeferred<Response>();
+        worker.fetch.mockImplementationOnce(() => foreground.promise);
+        const request = worker.dispatch(
+          kind === "older tab probe" ? legacyGatewayProbe(worker.scope) : undefined,
+        );
+        expect(signals.every((signal) => signal.aborted)).toBe(true);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(signals).toHaveLength(4);
+        foreground.resolve(new Response("foreground"));
+        expect(await (await request)?.text()).toBe("foreground");
+        worker.fetch.mockImplementation(async () => new Response("build asset"));
+        await vi.advanceTimersByTimeAsync(999);
+        expect(worker.cache.has(worker.scope + offlineBootFixture.deferredAssets[0]!.path)).toBe(
+          false,
+        );
+        await vi.runAllTimersAsync();
+        await preparation;
+        for (const asset of offlineBootFixture.deferredAssets) {
+          expect(worker.cache.has(worker.scope + asset.path)).toBe(true);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("retires obsolete caches and announces updates when chunk promotion exceeds quota", async () => {
     const worker = createFetchServiceWorker();
@@ -450,7 +612,12 @@ describe("Control UI offline app shell", () => {
       await vi.runAllTimersAsync();
       await resumed;
       expect(worker.cache.has(worker.scope + corrupt!.path)).toBe(true);
-      expect(worker.fetch).toHaveBeenCalledTimes(2);
+      const downloads = worker.fetch.mock.calls.filter(([, options]) => !options?.method);
+      expect(downloads).toHaveLength(2);
+      expect(downloads[1]).toEqual([
+        worker.scope + corrupt!.path,
+        expect.objectContaining({ cache: "reload", integrity: corrupt!.integrity }),
+      ]);
     } finally {
       vi.useRealTimers();
     }
@@ -527,6 +694,7 @@ describe("Control UI offline app shell", () => {
       [
         worker.scope + offlineBootFixture.assets[1].path,
         {
+          cache: "reload",
           credentials: "same-origin",
           redirect: "error",
           priority: "low",
@@ -757,11 +925,38 @@ describe("Control UI offline app shell", () => {
     expect(worker.cache.has(worker.scope + "__offline_shell__")).toBe(true);
   });
 
-  it("uses the cached shell when an online navigation stalls until the deadline", async () => {
+  it.each([
+    ["complete", "", 1_500],
+    ["complete", "", 8_000],
+    ["partial", "", 10_000],
+    ["password-protected", "", 10_000],
+    ["signed-out", "", 10_000],
+    ["complete", "?offset=100", 10_000],
+  ])("opens a %s copy of a stalled chat%s after %i ms", async (copy, query, waitMs) => {
     vi.useFakeTimers();
     try {
       const worker = createFetchServiceWorker();
       worker.cache.set(worker.scope + "__offline_shell__", new Response("shell"));
+      worker.fetch.mockImplementation(async (_url, options) =>
+        options?.credentials === "omit" && copy === "password-protected"
+          ? new Response("", { status: 401, headers: { "WWW-Authenticate": "Basic" } })
+          : new Response("build asset", {
+              status: copy === "partial" ? 404 : 200,
+              headers: { "X-OpenClaw-Saved-Page-Wait-Ms": String(query ? 1_500 : waitMs) },
+            }),
+      );
+      for (const signedIn of copy === "signed-out" ? [true, false] : [true]) {
+        worker.fetch.mockClear();
+        const preparation = worker.probe({ saveData: false }, signedIn, `${worker.scope}chat/main`);
+        await vi.advanceTimersByTimeAsync(1_000);
+        await preparation;
+        if (!signedIn) {
+          expect(
+            worker.fetch.mock.calls.filter(([, options]) => options?.credentials === "omit"),
+          ).toHaveLength(0);
+        }
+      }
+      worker.fetch.mockClear();
       worker.fetch.mockImplementation(
         (_request, options) =>
           new Promise((_resolve, reject) => {
@@ -773,12 +968,75 @@ describe("Control UI offline app shell", () => {
           }),
       );
       const pending = worker.dispatch({
-        url: worker.scope + "settings/connection",
+        url: `${worker.scope}chat/main${query}`,
         mode: "navigate",
       });
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(waitMs - 1);
+      expect(worker.fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
       expect(await (await pending)?.text()).toBe("shell");
-      expect(worker.fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves delayed destination sign-in challenges and published chats after forgetting this browser", async () => {
+    vi.useFakeTimers();
+    const delayed =
+      (response: Response, delayMs: number) => (_request: unknown, options?: RequestInit) =>
+        new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(() => resolve(response), delayMs);
+          options?.signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              reject(new DOMException("timeout", "AbortError"));
+            },
+            { once: true },
+          );
+        });
+    const okAsset = async () =>
+      new Response("build asset", {
+        status: 200,
+        headers: { "X-OpenClaw-Saved-Page-Wait-Ms": "1500" },
+      });
+    try {
+      const worker = createFetchServiceWorker();
+      worker.cache.set(worker.scope + "__offline_shell__", new Response("shell"));
+      worker.fetch.mockImplementation(okAsset);
+      const rootPrep = worker.probe({ saveData: false }, true, worker.scope);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await rootPrep;
+
+      worker.fetch.mockImplementation(
+        delayed(
+          new Response("Sign in", { status: 401, headers: { "WWW-Authenticate": "Basic" } }),
+          5_000,
+        ),
+      );
+      const protectedNav = worker.dispatch({ url: `${worker.scope}chat/main`, mode: "navigate" });
+      await vi.advanceTimersByTimeAsync(5_000);
+      const redirected = await protectedNav;
+      expect(redirected?.status).toBe(302);
+      expect(redirected?.headers.get("Location")).toBe(
+        `${worker.scope}chat/main?openclaw_http_auth=1`,
+      );
+      expect(worker.cache.has(`${worker.scope}__early_open__`)).toBe(false);
+
+      worker.fetch.mockImplementation(okAsset);
+      const sessionEntry = `${worker.scope}__openclaw__/session-entry`;
+      const chatPath = encodeURIComponent(`${new URL(worker.scope).pathname}chat/main`);
+      const chatPrep = worker.probe({ saveData: false }, true, `${sessionEntry}?path=${chatPath}`);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await chatPrep;
+      expect(worker.cache.has(`${worker.scope}__early_open__`)).toBe(true);
+
+      await worker.retireEarlyOpen();
+      worker.fetch.mockImplementation(delayed(new Response("published chat"), 5_000));
+      const publishedNav = worker.dispatch({ url: `${worker.scope}chat/main`, mode: "navigate" });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await (await publishedNav)?.text()).toBe("published chat");
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();

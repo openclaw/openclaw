@@ -82,6 +82,8 @@ async function main() {
     importMetaUrl: import.meta.url,
     sourceRoots,
     extraTestSuffixes: [".browser.test.ts", ".node.test.ts"],
+    // Escaped identifiers can spell fetch without containing its literal text.
+    shouldParseSource: (content) => content.includes("fetch") || content.includes("\\"),
     findCallLines: findRawFetchCallLines,
     skipRelativePath: (relPath) => relPath.includes("/test-support/"),
     allowCallsite: (callsite) => allowedRawFetchCallsites.has(callsite),

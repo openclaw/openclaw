@@ -53,7 +53,6 @@ describe("hook policy", () => {
     ] as const)("preserves the duplicate winner for %s", (source, winner) => {
       const first = makeHookEntry("shared", source);
       const second = makeHookEntry("shared", source);
-      second.hook.handlerPath = `/tmp/${source}/shared/handler-2.js`;
 
       const resolved = resolveHookEntries([first, second]);
       expect(resolved).toHaveLength(1);

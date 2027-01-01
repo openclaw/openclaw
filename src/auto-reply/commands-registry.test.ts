@@ -17,6 +17,7 @@ import {
   parseCommandArgs,
   resolveCommandArgChoices,
   resolveCommandArgMenu,
+  resolveCommandArgMenuAsync,
   resolveTextCommand,
   shouldHandleTextCommands,
 } from "./commands-registry.js";
@@ -350,6 +351,50 @@ describe("commands registry", () => {
     }
   });
 
+  it("uses the routed model and agent for fast mode cutoffs without leaking cached choices", async () => {
+    const command = chatCommand("fast");
+    const cfg = {
+      agents: {
+        ownership: "explicit" as const,
+        defaults: {
+          model: "fixture/global",
+          models: {
+            "fixture/global": { params: { fastAutoOnSeconds: 30 } },
+            "fixture/agent": { params: { fastAutoOnSeconds: 25 } },
+          },
+        },
+        entries: {
+          main: {},
+          alpha: {
+            model: "fixture/agent",
+            models: {
+              "fixture/agent": { params: { fast_seconds: 15 } },
+              "fixture/session": { params: { fastAutoOnSeconds: 5 } },
+            },
+          },
+          beta: { model: "fixture/agent" },
+        },
+      },
+    };
+    for (const [agentId, model, seconds] of [
+      ["alpha", undefined, 15],
+      ["beta", undefined, 25],
+      ["alpha", "session", 5],
+      ["alpha", "global", 30],
+      [undefined, undefined, 30],
+    ] as const) {
+      const params = {
+        cfg,
+        command,
+        session: agentId ? { agentId, sessionKey: `agent:${agentId}:main` } : undefined,
+        ...(model ? { provider: "fixture", model } : {}),
+      };
+      const expected = { value: "auto", label: `auto (${seconds} sec)` };
+      expect((await resolveCommandArgMenuAsync(params))?.choices).toContainEqual(expected);
+      expect(argMenu(params).choices).toContainEqual(expected);
+    }
+  });
+
   it("registers fast mode as a first-class options command", () => {
     const fast = chatCommand("fast");
     expect(fast).toMatchObject({ nativeName: "fast", textAliases: ["/fast"], category: "options" });
@@ -383,6 +428,14 @@ describe("commands registry", () => {
   ] as const)("resolves text command %s", (text, key) => {
     const resolved = resolveTextCommand(text);
     expect(resolved && resolved.command.key).toBe(key);
+  });
+
+  it("keeps multiline text for /tts audio but not settings", () => {
+    expect(resolveTextCommand("/tts audio Gate changed.\nUse gate B.")?.args).toBe(
+      "audio Gate changed.\nUse gate B.",
+    );
+    expect(resolveTextCommand("/tts audio\nHello")?.args).toBe("audio\nHello");
+    expect(resolveTextCommand("/tts limit 500\nignored")?.args).toBe("limit 500");
   });
 
   it("respects text command gating", () => {

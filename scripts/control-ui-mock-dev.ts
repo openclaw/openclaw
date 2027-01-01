@@ -31,8 +31,10 @@ import type {
   UpdateAvailable,
   UpdateScheduleState,
 } from "../ui/src/api/types.ts";
-import { activityPulseBoundaries } from "../ui/src/pages/activity/activity-pulse-window.ts";
-import type { ActivityTimeFilter } from "../ui/src/pages/activity/session-activity.ts";
+import {
+  ACTIVITY_TIME_FILTERS,
+  timeFilterDays,
+} from "../ui/src/pages/activity/session-activity.ts";
 import { createControlUiChatHistoryMessage as chatHistoryMessage } from "../ui/src/test-helpers/control-ui-chat-history-fixtures.ts";
 import {
   controlUiSessionPath,
@@ -78,6 +80,10 @@ import {
   pluginLifecycleMockInitScript,
 } from "./control-ui-mock-plugins.ts";
 import { createControlUiPreviewInitScript } from "./control-ui-mock-preview.ts";
+import {
+  configureRemoteAccessScenario,
+  remoteAccessMockInitScript,
+} from "./control-ui-mock-remote-access.ts";
 import { buildSearchMocks } from "./control-ui-mock-search.ts";
 import {
   createSessionDesignPortalFixturePlugin,
@@ -113,6 +119,7 @@ const FIXTURES = [
   "meetings",
   "plugins-dense",
   "reactions",
+  "remote-access",
   "session-design",
   "sessions-hub",
   "sidebar-roster",
@@ -1883,44 +1890,13 @@ async function createChatPickerScenario(
   const activitySessions: Array<
     ReturnType<typeof sessionRow> & Pick<GatewaySessionRow, "createdAt" | "owner" | "participants">
   > = buildActivitySessionRows(activityTime);
-  function activitySessionsListResponse(time: ActivityTimeFilter, minutes?: number) {
-    const cutoff = minutes === undefined ? undefined : activityTime - minutes * 60_000;
-    const rows = activitySessions.filter(
-      (row) => cutoff === undefined || sessionActivityTimestamp(row) >= cutoff,
+  function activitySessionsListResponse(minutes: number) {
+    const cutoff = activityTime - minutes * 60_000;
+    return pagedSessionsListResponse(
+      activitySessions.filter((row) => sessionActivityTimestamp(row) >= cutoff),
+      0,
+      MOCK_SESSION_OWNERS,
     );
-    const boundaries = activityPulseBoundaries(time, activityTime);
-    const people = new Set(
-      rows.flatMap((row) => {
-        const ownerId = row.owner?.actor.id;
-        return [
-          ...(ownerId ? [ownerId] : []),
-          ...(row.participants ?? []).map((participant) => participant.identity.id),
-        ];
-      }),
-    );
-    return {
-      ...pagedSessionsListResponse(rows, 0, MOCK_SESSION_OWNERS),
-      activityPulse: {
-        since: boundaries[0]!,
-        until: boundaries[boundaries.length - 1]!,
-        buckets: boundaries.slice(0, -1).map(
-          (start, index) =>
-            rows.filter((row) => {
-              const timestamp = sessionActivityTimestamp(row);
-              return timestamp >= start && timestamp < boundaries[index + 1]!;
-            }).length,
-        ),
-        sessions: rows.length,
-        ...(cutoff === undefined
-          ? {}
-          : {
-              started: rows.filter((row) => row.createdAt !== undefined && row.createdAt >= cutoff)
-                .length,
-            }),
-        people: people.size,
-        running: rows.filter((row) => row.hasActiveRun).length,
-      },
-    };
   }
   const dashboardGallerySessions =
     fixture === "dashboards"
@@ -3327,20 +3303,13 @@ async function createChatPickerScenario(
             ...searchPrefixes("claude-sonnet-4-6"),
             ...searchPrefixes("anthropic"),
           ]),
-          ...(
-            [
-              ["24h", 1440],
-              ["7d", 10080],
-              ["30d", 43200],
-            ] as const
-          ).map(([time, activeMinutes]) => ({
-            match: { includePeople: true, sortBy: "activity", activeMinutes },
-            response: activitySessionsListResponse(time, activeMinutes),
-          })),
-          {
-            match: { includePeople: true, sortBy: "activity" },
-            response: activitySessionsListResponse("all"),
-          },
+          ...ACTIVITY_TIME_FILTERS.map((time) => {
+            const activeMinutes = timeFilterDays(time) * 1440;
+            return {
+              match: { includePeople: true, sortBy: "activity", activeMinutes },
+              response: activitySessionsListResponse(activeMinutes),
+            };
+          }),
           ...buildSessionListCases(
             fixture === "sidebar-roster" ? sessions : [...sessions, ...archivedSessions],
             {},
@@ -3428,6 +3397,9 @@ async function createChatPickerScenario(
     workspace: "/Users/demo/Projects/openclaw",
     workspaceGit: true,
   };
+  if (fixture === "remote-access") {
+    configureRemoteAccessScenario(scenario);
+  }
   if (fixture === "sidebar-roster") {
     scenario.methodResponses = {
       ...scenario.methodResponses,
@@ -3745,6 +3717,7 @@ async function createMockGatewayPlugin(
           )
         : "") +
       (fixture === "backgrounds" ? backgroundMockInitScript() : "") +
+      (fixture === "remote-access" ? remoteAccessMockInitScript() : "") +
       (fixture === "workboard" || fixture === "workboard-states"
         ? `(() => { const __name = (target) => target; (${installWorkboardBoardMock.toString()})(${JSON.stringify(buildWorkboardMocks(Date.now(), MOCK_ACTOR_PETER, fixture === "workboard-states"))}); })();`
         : ""),
@@ -3870,7 +3843,7 @@ async function createMockGatewayPlugin(
     name: "openclaw-control-ui-mock-gateway",
     transformIndexHtml(html) {
       const rosterPreferenceScript = `<script data-openclaw-sidebar-roster>
-        ${fixture === "sidebar-roster" ? 'localStorage.setItem("openclaw:control-ui:community-invite:v2", JSON.stringify({ dismissedAtMs: Date.now() }));' : ""}
+        ${fixture === "sidebar-roster" ? 'localStorage.setItem("openclaw:control-ui:community-invite:v3", JSON.stringify({ dismissedAtMs: Date.now() }));' : ""}
         if (new URLSearchParams(location.search).get("sidebarAgents") === "roster") {
           const gatewayUrl = window["__OPENCLAW_NATIVE_CONTROL_AUTH__"].gatewayUrl;
           const key = "openclaw.control.settings.v1:" + gatewayUrl;

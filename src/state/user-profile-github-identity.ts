@@ -187,6 +187,7 @@ export function selectProfileAccessEntries(
         ...(accounts?.length
           ? {
               githubAccountIds: accounts.map(({ accountId }) => accountId),
+              githubLogins: accounts.map(({ login }) => login),
               githubLogin: identity?.primary?.login ?? null,
             }
           : {}),

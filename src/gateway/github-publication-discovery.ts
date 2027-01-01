@@ -3,7 +3,6 @@ import { githubIdentityChanges } from "../agents/github-read-identity.js";
 import { onManagedGitHubProfileChanged } from "../agents/github-tool-identity.js";
 import type { PreparedGitHubPublicationIdentity } from "../agents/github-tool-identity.types.js";
 import {
-  captureSessionActorStorageOwner,
   runWithSessionActorStorage,
   type CapturedSessionActorStorageOwner,
 } from "../config/sessions/session-actor-storage-binding.js";
@@ -25,11 +24,6 @@ type PublicationFact = {
 };
 const unavailable: PublicationFact = { available: false };
 const PUBLICATION_FACT_MAX_AGE_MS = 60_000;
-let readPublished: ((session: PublicationSessionIdentity) => PublicationFact) | undefined;
-
-export function readGitHubPublicationFact(session: PublicationSessionIdentity): PublicationFact {
-  return readPublished?.(session) ?? unavailable;
-}
 
 export function startGitHubPublicationDiscovery(params: {
   scheduler: GatewayScheduler;
@@ -145,27 +139,6 @@ export function startGitHubPublicationDiscovery(params: {
     );
     return current;
   };
-  const read = (session: PublicationSessionIdentity) => {
-    const key = keyOf(session);
-    let current = sessions.get(key);
-    if (!current || current.session.sessionId !== session.sessionId) {
-      current = {
-        session: { ...session },
-        incognito: captureSessionActorStorageOwner(session, {
-          assertCurrent: () => scheduler.signal.throwIfAborted(),
-          authorize() {},
-        }),
-        fact: unavailable,
-        refreshAfterMs: 0,
-      };
-      store(key, current);
-      refresh(key);
-    } else if (current.refreshAfterMs <= scheduler.now()) {
-      current = refresh(key, true) ?? current;
-    }
-    return current.fact;
-  };
-  readPublished = read;
   const refreshAll = (retireCredentials = false) => {
     const keys = [...sessions.keys()];
     for (const key of keys) {
@@ -215,9 +188,6 @@ export function startGitHubPublicationDiscovery(params: {
       githubIdentityChanges.onChange = undefined;
       stopProfile();
       stopConfig();
-      if (readPublished === read) {
-        readPublished = undefined;
-      }
       sessions.clear();
       await scheduler.stop();
     },

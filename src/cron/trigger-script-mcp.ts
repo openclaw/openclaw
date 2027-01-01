@@ -4,14 +4,17 @@ import {
   wrapToolWithBeforeToolCallHook,
   type HookContext,
 } from "../agents/agent-tools.before-tool-call.js";
+import { mcpServerIdentifier } from "../agents/code-mode-namespaces.js";
 import type { ResolvedConversationCapabilityProfile } from "../agents/conversation-capability-profile.js";
 import { applyFinalEffectiveToolPolicy } from "../agents/embedded-agent-runner/effective-tool-policy.js";
-import { applyEmbeddedAttemptToolsAllow } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import { normalizeToolPolicyName } from "../agents/tool-policy.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logWarn } from "../logger.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
+import { type ToolGrant, toolGrantNames } from "../shared/tool-grant.js";
+import { singleCronMcpServer } from "./script-lint.js";
 
 export type CronScriptMcpTools = {
   surface: Promise<{ tools: AnyAgentTool[]; unavailable?: string }>;
@@ -19,13 +22,14 @@ export type CronScriptMcpTools = {
 };
 
 type AcquireCronScriptMcpToolsParams = {
+  script: string;
   sessionId: string;
   sessionKey: string;
   agentId: string;
   config: OpenClawConfig;
   workspaceDir: string;
   agentDir: string;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   capabilityProfile: ResolvedConversationCapabilityProfile;
   reservedToolNames: readonly string[];
   hookContext: HookContext;
@@ -34,7 +38,7 @@ type AcquireCronScriptMcpToolsParams = {
 export function acquireCronScriptMcpTools(
   params: AcquireCronScriptMcpToolsParams,
 ): CronScriptMcpTools | undefined {
-  const allowed = (params.toolsAllow ?? []).map(normalizeToolPolicyName);
+  const allowed = (toolGrantNames(params.toolsAllow) ?? []).map(normalizeToolPolicyName);
   const explicitToolDenylist = params.capabilityProfile.policy.explicitToolDenylist;
   const { loaded, safeServerNamesByServer } = loadSessionMcpConfig({
     workspaceDir: params.workspaceDir,
@@ -42,20 +46,43 @@ export function acquireCronScriptMcpTools(
     toolDenylist: explicitToolDenylist,
     logDiagnostics: false,
   });
-  const unnamedServerDenials: string[] = [];
-  let namedServerCount = 0;
-  for (const serverName of Object.keys(loaded.mcpServers)) {
-    const safeName = safeServerNamesByServer.get(serverName) ?? serverName;
-    const prefix = `${normalizeToolPolicyName(safeName)}${TOOL_NAME_SEPARATOR}`;
-    if (allowed.some((entry) => entry.length > prefix.length && entry.startsWith(prefix))) {
-      namedServerCount += 1;
-    } else {
-      unnamedServerDenials.push(`${safeName}${TOOL_NAME_SEPARATOR}*`);
+  const prefixes = Array.from(safeServerNamesByServer, ([name, safeName]) => ({
+    name,
+    prefix: `${normalizeToolPolicyName(safeName)}${TOOL_NAME_SEPARATOR}`,
+  })).toSorted((a, b) => b.prefix.length - a.prefix.length);
+  const grantedServers = new Set<string>();
+  for (const entry of allowed) {
+    const server = prefixes.find(
+      ({ prefix }) => entry.length > prefix.length && entry.startsWith(prefix),
+    );
+    if (server && Object.hasOwn(loaded.mcpServers, server.name)) {
+      grantedServers.add(server.name);
     }
   }
-  if (namedServerCount === 0) {
+  if (!grantedServers.size) {
     return undefined;
   }
+  const target = singleCronMcpServer(params.script);
+  const byIdentifier = new Map(
+    Array.from(grantedServers, (name) => [
+      mcpServerIdentifier(safeServerNamesByServer.get(name)!),
+      name,
+    ]),
+  );
+  const requested =
+    target && byIdentifier.size === grantedServers.size ? byIdentifier.get(target) : undefined;
+  const toolPrefix = (name: string) =>
+    `${safeServerNamesByServer.get(name)!}${TOOL_NAME_SEPARATOR}`.toLowerCase();
+  const requestedServer =
+    requested &&
+    Array.from(grantedServers).every(
+      (name) =>
+        name === requested ||
+        (!toolPrefix(name).startsWith(toolPrefix(requested)) &&
+          !toolPrefix(requested).startsWith(toolPrefix(name))),
+    )
+      ? requested
+      : undefined;
   const mcpModule = import("../agents/agent-bundle-mcp-tools.js");
   const acquisition = mcpModule.then(async (mcp) => ({
     mcp,
@@ -65,12 +92,14 @@ export function acquireCronScriptMcpTools(
       workspaceDir: params.workspaceDir,
       agentDir: params.agentDir,
       cfg: params.config,
-      toolDenylist: [...explicitToolDenylist, ...unnamedServerDenials],
+      includeServerNames: requestedServer ? new Set([requestedServer]) : grantedServers,
+      toolDenylist: explicitToolDenylist,
     }),
   }));
   const materialization = acquisition.then(({ mcp, lease }) =>
     mcp.materializeBundleMcpToolsForRun({
       ...lease,
+      awaitStartupRetry: requestedServer !== undefined,
       agentId: params.agentId,
       reservedToolNames: params.reservedToolNames,
     }),
@@ -78,7 +107,7 @@ export function acquireCronScriptMcpTools(
   const surface = materialization.then((materialized) => {
     const applyPolicy = (candidates: AnyAgentTool[]) =>
       applyFinalEffectiveToolPolicy({
-        bundledTools: applyEmbeddedAttemptToolsAllow(candidates, params.toolsAllow, {
+        bundledTools: applyEmbeddedToolGrant(candidates, params.toolsAllow, {
           toolMeta: (tool) => getPluginToolMeta(tool),
         }),
         config: params.config,

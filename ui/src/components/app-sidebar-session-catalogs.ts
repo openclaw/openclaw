@@ -1,24 +1,17 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type {
   SessionCatalog,
   SessionCatalogHost,
   SessionCatalogProfileRelation,
   SessionCatalogSession,
 } from "../../../packages/gateway-protocol/src/index.ts";
-import { normalizeCatalogTimestamp } from "../../../packages/gateway-protocol/src/public-session-catalog.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationNavigationOptions } from "../app/context.ts";
 import { formatUiError } from "../lib/format-error.ts";
-import { pathDisplayName } from "../lib/path-display.ts";
 import type {
   CatalogSessionContinuedDetail,
   CatalogSessionKey,
 } from "../lib/sessions/catalog-key.ts";
-import { buildCatalogSessionKey, parseCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
-import type {
-  SidebarRecentSession,
-  SidebarSessionHovercardRow,
-} from "./app-sidebar-session-types.ts";
+import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 
 export function catalogSessionActivity(
   sessions: readonly SessionCatalogSession[],
@@ -34,57 +27,6 @@ export function catalogSessionActivity(
     unread ||= row?.unread === true;
   }
   return { running, unread };
-}
-
-export function findCatalogSessionHovercardRow(params: {
-  catalogs: readonly SessionCatalog[];
-  sessionKey: string;
-  liveRow?: SidebarSessionHovercardRow;
-}): SidebarSessionHovercardRow | undefined {
-  const catalogKey = parseCatalogSessionKey(params.sessionKey);
-  for (const catalog of params.catalogs) {
-    for (const host of catalog.hosts) {
-      for (const session of host.sessions) {
-        const key =
-          session.sessionKey ??
-          buildCatalogSessionKey({
-            catalogId: catalog.id,
-            hostId: host.hostId,
-            threadId: session.threadId,
-          });
-        const matchesCatalogKey =
-          catalogKey?.catalogId === catalog.id &&
-          catalogKey.hostId === host.hostId &&
-          catalogKey.threadId === session.threadId;
-        if (key !== params.sessionKey && !matchesCatalogKey) {
-          continue;
-        }
-        const cwd = normalizeOptionalString(session.cwd);
-        const branch = normalizeOptionalString(session.gitBranch);
-        return {
-          ...params.liveRow,
-          hasActiveRun: params.liveRow?.hasActiveRun === true,
-          hasAutomation: params.liveRow?.hasAutomation === true,
-          label: params.liveRow?.label ?? (session.name || session.threadId),
-          color: params.liveRow ? params.liveRow.color : session.color,
-          createdActor: params.liveRow?.createdActor ?? session.createdActor,
-          createdAt: params.liveRow?.createdAt ?? normalizeCatalogTimestamp(session.createdAt),
-          updatedAt: params.liveRow?.updatedAt ?? normalizeCatalogTimestamp(session.updatedAt),
-          workContext: cwd
-            ? branch || session.pullRequest
-              ? {
-                  kind: "project",
-                  name: pathDisplayName(cwd),
-                  path: cwd,
-                  ...(branch ? { branch } : {}),
-                }
-              : { kind: "workspace", name: pathDisplayName(cwd), path: cwd }
-            : params.liveRow?.workContext,
-        };
-      }
-    }
-  }
-  return params.liveRow;
 }
 
 export function adoptedCatalogSessionKeys(catalogs: readonly SessionCatalog[]): Set<string> {
@@ -128,7 +70,19 @@ export function projectSidebarSessionCatalogs(
   isSessionHidden?: (row: SessionVisibilityRow) => boolean,
   involvingSessionKeys?: ReadonlySet<string>,
 ): SidebarSessionCatalog[] {
-  const liveRowsByKey = new Map(liveRows.toReversed().map((row) => [row.key, row]));
+  let liveRowsByKey: Map<string, GatewaySessionRow> | undefined;
+  function findLiveRow(key: string) {
+    if (!liveRowsByKey) {
+      liveRowsByKey = new Map();
+      // Primary rows precede cached agent rows and must win on duplicate keys.
+      for (let i = liveRows.length - 1; i >= 0; i--) {
+        const row = liveRows[i]!;
+        liveRowsByKey.set(row.key, row);
+      }
+    }
+    return liveRowsByKey.get(key);
+  }
+
   return catalogs.flatMap((catalog) => {
     const visibleHosts: SessionCatalogHost[] = [];
     for (const host of catalog.hosts) {
@@ -140,7 +94,7 @@ export function projectSidebarSessionCatalogs(
         ) {
           return false;
         }
-        const adoptedRow = session.sessionKey ? liveRowsByKey.get(session.sessionKey) : undefined;
+        const adoptedRow = session.sessionKey ? findLiveRow(session.sessionKey) : undefined;
         if (session.sessionKey && isSessionHidden?.(adoptedRow ?? { key: session.sessionKey })) {
           return false;
         }

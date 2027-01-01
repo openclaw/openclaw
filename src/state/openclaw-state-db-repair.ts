@@ -33,6 +33,7 @@ import {
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { hasPreJournalStateSchema } from "./agent-deletion-journal-history.js";
 import { clearOpenClawDatabaseQuarantine } from "./openclaw-quarantine-store.js";
+import { WITHDRAWN_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import { publishStateRuntimeSchemaAdmission } from "./openclaw-state-db-admission.js";
 import { repairAuditEventsSchema } from "./openclaw-state-db-audit-migration.js";
 import { clearOpenClawStateDatabaseOpenFailure } from "./openclaw-state-db-cache.js";
@@ -55,7 +56,9 @@ import {
   versionedStateMigrations,
   runStateSchemaMigrationTransaction,
   executeCanonicalStateSchema,
+  getOpenClawStateReplaySchema,
   prepareStateDatabaseSchemaRepair,
+  resolveOpenClawStateCanonicalSchema,
 } from "./openclaw-state-db-maintenance.js";
 import * as operatorApprovalMigration from "./openclaw-state-db-operator-approval-migration.js";
 import { ensureOpenClawStatePermissions } from "./openclaw-state-db-permissions.js";
@@ -92,7 +95,6 @@ import {
 } from "./openclaw-state-db-task-delivery-recovery.js";
 import { describeAgentPathMigration } from "./openclaw-state-db.paths.js";
 import { assertOpenClawStateWriteAllowed } from "./openclaw-state-ownership.js";
-import { getOpenClawStateRuntimeSchema } from "./openclaw-state-schema-compatibility.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import { UpdateSchemaRefusalError } from "./openclaw-update-schema-refusal.js";
 import { resolveSchemaMigrationIntegrityCheck } from "./schema-migration-backup-scope.js";
@@ -101,7 +103,7 @@ export function repairStateSchema(
   pathname: string,
   env: NodeJS.ProcessEnv,
   scope: "automatic" | "doctor" | "readability" | "indexes" | "version",
-  integrityCheck: "quick" | "full" = "quick",
+  integrityCheck?: "quick" | "full",
   legacyCronDefaultStoreKey?: string,
 ) {
   assertOpenClawStateSchemaRepairAllowed(pathname);
@@ -140,7 +142,7 @@ function repairOpenedStateSchema(...args: Parameters<typeof repairOpenedStateSch
 export async function repairStateSchemaAsync(
   ...args: Parameters<typeof repairStateSchema>
 ): Promise<ReturnType<typeof repairStateSchema>> {
-  const [pathname, env, scope, integrityCheck = "quick", legacyCronDefaultStoreKey] = args;
+  const [pathname, env, scope, integrityCheck, legacyCronDefaultStoreKey] = args;
   const signal = resolveSqliteInspectionSignal(getAsyncWorkSignal());
   signal?.throwIfAborted();
   assertOpenClawStateSchemaRepairAllowed(pathname);
@@ -204,7 +206,7 @@ function* repairOpenedStateSchemaSteps(
   pathname: string,
   env: NodeJS.ProcessEnv,
   scope: "automatic" | "doctor" | "readability" | "indexes" | "version",
-  integrityCheck: "quick" | "full",
+  integrityCheck: "quick" | "full" | undefined,
   legacyCronDefaultStoreKey?: string,
   preparation: { credentialCustody?: ClientCredentialCustody | null } = {},
 ): Generator<
@@ -342,7 +344,9 @@ function* repairOpenedStateSchemaSteps(
             throw new Error(`No bounded shared-state migration from v${previousVersion}.`);
           }
           markCurrentStateSchemaVersion(db);
-          assertMigratedStateTableIntegrity(db, pathname, previousVersion);
+          if (integrityCheck) {
+            assertMigratedStateTableIntegrity(db, pathname, previousVersion);
+          }
           return applied;
         },
         {
@@ -359,7 +363,7 @@ function* repairOpenedStateSchemaSteps(
       scope !== "readability" && (!repairAdmittedSchema.needed || catalogChanges.length > 0);
     let previousVersion = canInspectIndexes ? readStateSchemaContentVersion(db) : undefined;
     let integrity =
-      previousVersion === undefined
+      previousVersion === undefined || !integrityCheck
         ? undefined
         : resolveSchemaMigrationIntegrityCheck(
             {
@@ -376,8 +380,8 @@ function* repairOpenedStateSchemaSteps(
     const recordedDamage = canInspectIndexes && hasRecordedStateDatabaseDamage(pathname, env);
     let scanCorruptIndexes = recordedDamage || (scope === "indexes" && integrityCheck === "full");
     let sourceIntegrityVerified = false;
-    if (canInspectIndexes && !scanCorruptIndexes) {
-      const verdict = classifyStateDatabaseIntegrity(db, pathname, integrity ?? {});
+    if (canInspectIndexes && !scanCorruptIndexes && integrity) {
+      const verdict = classifyStateDatabaseIntegrity(db, pathname, integrity);
       sourceIntegrityVerified = verdict === "verified";
       scanCorruptIndexes = verdict === "corrupt";
     }
@@ -425,11 +429,16 @@ function* repairOpenedStateSchemaSteps(
     }
     if (scope === "readability") {
       if (hasOrphanTaskDeliveryRows(db)) {
-        let recover = () => recoverOrphanTaskDeliveryRows(db, pathname);
+        let recover = () =>
+          recoverOrphanTaskDeliveryRows(db, pathname, integrityCheck !== undefined);
         yield {
           sync() {},
           async prepare() {
-            recover = await prepareOrphanTaskDeliveryRecovery(db, pathname);
+            recover = await prepareOrphanTaskDeliveryRecovery(
+              db,
+              pathname,
+              integrityCheck !== undefined,
+            );
           },
         };
         catalogChanges.push(
@@ -450,7 +459,7 @@ function* repairOpenedStateSchemaSteps(
       return { changes: catalogChanges, warnings: [] };
     }
     const applied: string[] = [...catalogChanges, ...indexChanges];
-    let recover = () => recoverOrphanTaskDeliveryRows(db, pathname);
+    let recover = () => recoverOrphanTaskDeliveryRows(db, pathname, integrityCheck !== undefined);
     if (
       (!preparedSchemaRepair?.needed || catalogChanges.length > 0) &&
       hasOrphanTaskDeliveryRows(db)
@@ -458,7 +467,11 @@ function* repairOpenedStateSchemaSteps(
       yield {
         sync() {},
         async prepare() {
-          recover = await prepareOrphanTaskDeliveryRecovery(db, pathname);
+          recover = await prepareOrphanTaskDeliveryRecovery(
+            db,
+            pathname,
+            integrityCheck !== undefined,
+          );
         },
       };
     }
@@ -467,14 +480,19 @@ function* repairOpenedStateSchemaSteps(
       pathname,
       () => {
         previousVersion ??= readStateSchemaContentVersion(db);
-        integrity ??= resolveSchemaMigrationIntegrityCheck(
-          {
-            kind: "state",
-            foundVersion: previousVersion,
-            supportedVersion: OPENCLAW_STATE_SCHEMA_VERSION,
-          },
-          integrityCheck,
-        );
+        if (previousVersion === WITHDRAWN_STATE_SCHEMA_VERSION) {
+          previousVersion = OPENCLAW_STATE_SCHEMA_VERSION;
+        }
+        if (integrityCheck) {
+          integrity ??= resolveSchemaMigrationIntegrityCheck(
+            {
+              kind: "state",
+              foundVersion: previousVersion,
+              supportedVersion: OPENCLAW_STATE_SCHEMA_VERSION,
+            },
+            integrityCheck,
+          );
+        }
         if (previousVersion === 0 && !isUninitializedNativeStartupDatabase(db)) {
           throw new Error(
             "Unrecognized native bootstrap database; preserve it for explicit recovery.",
@@ -491,7 +509,7 @@ function* repairOpenedStateSchemaSteps(
           custody: preparation.credentialCustody,
         });
         applied.push(...recover());
-        if (!sourceIntegrityVerified) {
+        if (!sourceIntegrityVerified && integrity) {
           assertSqliteIntegrity(db, pathname, integrity);
         }
         applied.push(...migrateHistoricalStateImports(db, previousVersion, "doctor"));
@@ -505,7 +523,9 @@ function* repairOpenedStateSchemaSteps(
             applied.push(...boundedChanges);
             markCurrentStateSchemaVersion(db);
             assertCurrentStateRuntimeSchema(db, pathname);
-            assertMigratedStateTableIntegrity(db, pathname, previousVersion);
+            if (integrityCheck) {
+              assertMigratedStateTableIntegrity(db, pathname, previousVersion);
+            }
             return applied;
           }
         }
@@ -570,7 +590,7 @@ function* repairOpenedStateSchemaSteps(
           }
           const strictMigration = migrateSqliteSchemaToStrictInTransaction(
             db,
-            getOpenClawStateRuntimeSchema({
+            getOpenClawStateReplaySchema(db, {
               includeVersionLazyAdditiveTables: previousVersion !== OPENCLAW_STATE_SCHEMA_VERSION,
               includeAgentDeletionJournal: tableExists(db, "agent_deletion_journal"),
             }),
@@ -581,10 +601,12 @@ function* repairOpenedStateSchemaSteps(
               `Migrated shared state tables to SQLite STRICT typing (${strictMigration.migratedTables.length})`,
             );
           }
-          for (const name of repairCanonicalSqliteIndexes(db, pathname, OPENCLAW_STATE_SCHEMA_SQL, {
-            verifyPhysicalIntegrity: false,
-            integrity,
-          })) {
+          for (const name of repairCanonicalSqliteIndexes(
+            db,
+            pathname,
+            resolveOpenClawStateCanonicalSchema(db),
+            { checkRebuiltTables: integrityCheck !== undefined },
+          )) {
             rebuiltIndexNames.add(name);
           }
         }
@@ -594,7 +616,7 @@ function* repairOpenedStateSchemaSteps(
         if (readStateSchemaContentVersion(db) === OPENCLAW_STATE_SCHEMA_VERSION) {
           assertCurrentStateRuntimeSchema(db, pathname);
         }
-        if (previousVersion < OPENCLAW_STATE_SCHEMA_VERSION) {
+        if (integrityCheck && previousVersion < OPENCLAW_STATE_SCHEMA_VERSION) {
           assertMigratedStateTableIntegrity(db, pathname, previousVersion, true);
         }
         if (rebuiltIndexNames.size > 0) {

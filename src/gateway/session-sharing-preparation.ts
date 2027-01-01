@@ -19,7 +19,10 @@ import {
   captureSessionStoreEnvironment,
   captureSessionStoreInventoryRouting,
 } from "../config/sessions/session-store-target-routing.js";
-import { prepareSessionStoreTargetInventoryRead } from "../config/sessions/session-store-target-runtime.js";
+import {
+  prepareSessionStorePointInventory,
+  prepareSessionStoreTargetInventoryRead,
+} from "../config/sessions/session-store-target-runtime.js";
 import { prepareSessionStoreCandidatesInWorker } from "../config/sessions/session-transcript-worker-resources.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
@@ -113,7 +116,7 @@ export async function prepareSessionMutationFacts(
   let followRegistration: ((change: AgentDatabaseRegistryChange) => void) | undefined;
   let creation: SessionEntryCreationOperation | undefined;
   let expectedPlaceholder: SessionEntryPlaceholder | undefined;
-  let adoptCreatedEntry: ((entry: SessionSharingEntry) => void) | undefined;
+  let adoptCreatedEntry: ((entry: SessionSharingEntry, change: object) => void) | undefined;
   let assertSource: () => void;
   const selectedPaths = new Set<string>();
   const release = () => {
@@ -247,8 +250,12 @@ export async function prepareSessionMutationFacts(
       }
       const created = readSessionEntryCreatedEntry(change, creation);
       if (created && adoptCreatedEntry) {
-        adoptCreatedEntry(created);
         creation = undefined;
+        try {
+          adoptCreatedEntry(created, change);
+        } catch {
+          invalidate();
+        }
         return;
       }
     }
@@ -346,18 +353,14 @@ export async function prepareSessionMutationFacts(
       environment.env,
       () => (facts?.target === null ? missingDatabaseIdentity : undefined),
     );
-    const preparedInventory = await prepareSessionStoreCandidatesInWorker(
-      {
-        config: environment.config,
-        agentIds,
-        env: environment.serialized,
-      },
-      true,
+    const preparedInventory = await prepareSessionStorePointInventory(
+      { config: environment.config, agentIds, env: environment.serialized },
+      { reuseAdmittedStore: params.reuseAdmittedStore, pointRead: true },
     );
     assertActive();
     assertRoutingCurrent(params.cfg);
     const discoveryInventory = {
-      ...preparedInventory.inventory!,
+      ...preparedInventory,
       config: environment.config,
       env: environment.env,
       ...(isArtifactPreservingStateRead("agent") ? { preserveSourceArtifacts: true as const } : {}),
@@ -544,8 +547,13 @@ export async function prepareSessionMutationFacts(
     const sharing = selectedSharing?.facts;
     const readSource = selectedSharing?.source;
     selectedPaths.add(path.resolve(selected.storePath));
+    selectedPaths.add(
+      path.resolve(
+        readSource?.path ??
+          resolveUnsuffixedSqliteTargetFromSessionStorePath(selected.storePath).path,
+      ),
+    );
     if (sharing) {
-      selectedPaths.add(path.resolve(sharing.source.path));
       const sourceCandidates = discoveryCandidates.filter((candidate) =>
         matchesAgentDatabaseReadCandidatePath(
           { ...candidate, path: candidate.physicalPath },
@@ -555,9 +563,7 @@ export async function prepareSessionMutationFacts(
       if (sourceCandidates.length === 0) {
         throw new SessionMutationFactsUnavailableError();
       }
-      for (const candidate of sourceCandidates) {
-        selectedPaths.add(path.resolve(candidate.path));
-      }
+      sourceCandidates.forEach((candidate) => selectedPaths.add(path.resolve(candidate.path)));
     }
     if (!match) {
       if (!params.allowMissing) {
@@ -582,11 +588,16 @@ export async function prepareSessionMutationFacts(
         sourceAgentId: sharing?.source.agentId,
         readSource,
       };
-      const retained = sharing && acquisition.get(sharing.databaseIdentity, canonicalKey);
-      describeUnavailable = retained && (() => retained.describeUnavailable(readScope));
+      let retained = sharing && acquisition.get(sharing.databaseIdentity, canonicalKey);
+      describeUnavailable = retained && retained.describeUnavailable.bind(retained, readScope);
       expectedPlaceholder = retained?.readCurrent(readScope)?.placeholder;
-      adoptCreatedEntry = (entry) => {
-        retained?.adoptCreatedEntry(entry);
+      adoptCreatedEntry = (entry, change) => {
+        if (retained) {
+          retained.adoptCreatedEntry(entry);
+        } else {
+          retained = acquisition.adoptCreatedEntry(change, canonicalKey, entry);
+          describeUnavailable = retained.describeUnavailable.bind(retained, readScope);
+        }
         facts = {
           ...facts!,
           target: {
@@ -697,12 +708,7 @@ export async function prepareSessionMutationFacts(
         creation = operation;
       }
     };
-    const prepareRead = () => {
-      if (!active) {
-        return undefined;
-      }
-      return acquisition.prepareRead();
-    };
+    const prepareRead = () => (active ? acquisition.prepareRead() : undefined);
     const pending = prepareRead();
     if (pending) {
       phases.mark("sessionFacts.publication");

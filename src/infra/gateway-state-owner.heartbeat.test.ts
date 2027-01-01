@@ -1,4 +1,4 @@
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -229,6 +229,12 @@ async function startRuntime(
   };
   return {
     lastBeat,
+    async verify(lockPath: string) {
+      const received = once(events.port1, "message");
+      parent.port1.postMessage({ type: "verify", id: 1, paths: [lockPath] });
+      const [result] = await received;
+      return result;
+    },
     readEvents() {
       const messages: unknown[] = [];
       let message;
@@ -360,9 +366,13 @@ it.each([65_000, -5_000])(
   },
 );
 
-it.each([65_000, -5_000] as const)(
-  "refuses expired custody after %s without synchronous filesystem recovery",
-  async (age) => {
+it.each([
+  [65_000, true],
+  [-5_000, true],
+  [-900, false],
+] as const)(
+  "checks custody at heartbeat age %s without synchronous filesystem recovery (refused=%s)",
+  async (age, refused) => {
     const { workers, ready, beats } = observeHeartbeatWorkers();
     const { gateway } = await acquireGateway("openclaw-owner-parent-gap-");
     try {
@@ -370,7 +380,11 @@ it.each([65_000, -5_000] as const)(
       Atomics.store(beats[0]!, 0, BigInt(Date.now() - age));
       const open = vi.spyOn(fs, "openSync");
       const stat = vi.spyOn(fs, "lstatSync");
-      expect(() => gateway.assertCurrent()).toThrow("renewal is overdue");
+      if (refused) {
+        expect(() => gateway.assertCurrent()).toThrow("renewal is overdue");
+      } else {
+        expect(() => gateway.assertCurrent()).not.toThrow();
+      }
       expect(open).not.toHaveBeenCalled();
       expect(stat).not.toHaveBeenCalled();
       open.mockRestore();
@@ -425,15 +439,19 @@ it.each([
   },
 );
 
-it("bounds persistent EIO renewal failures without losing healthy custody", async () => {
+it.each([0, 900])("bounds persistent EIO renewal after a clock step of %s ms", async (step) => {
   const { rootPath, locks } = lockFixture("openclaw-owner-heartbeat-io-");
   vi.spyOn(fs, "futimesSync").mockImplementation(() => {
     throw Object.assign(new Error("synthetic EIO renewing owner"), { code: "EIO" });
   });
   {
-    await using runtime = await startRuntime(locks);
+    vi.useFakeTimers();
+    await using runtime = await startRuntime(locks, {
+      clock: "epoch",
+      seed: BigInt(Date.now() + step),
+    });
     const initialBeat = Atomics.load(runtime.lastBeat, 0);
-    vi.advanceTimersByTime(59_999);
+    vi.advanceTimersByTime(59_999 + step);
     expect(vi.getTimerCount()).toBe(1);
     vi.advanceTimersByTime(1);
     const events = runtime.readEvents();
@@ -730,6 +748,103 @@ it("keeps renewing the root when a projection disappears during its heartbeat", 
       error: `${projectionPath}: owner lock was removed or replaced`,
     },
   ]);
+});
+
+it("checks the retained lock path once per verification and refuses a successor", async () => {
+  const { locks, rootPath } = lockFixture("openclaw-owner-verify-work-");
+  await using runtime = await startRuntime(locks);
+  expect(runtime.readEvents()).toEqual([null]);
+  const contents = vi.spyOn(fs, "readSync");
+  const inspect = vi.spyOn(fs, "lstatSync");
+
+  await expect(runtime.verify(rootPath)).resolves.toEqual({
+    type: "verified",
+    id: 1,
+    current: true,
+  });
+  expect(inspect.mock.calls.filter(([pathname]) => pathname === rootPath)).toHaveLength(1);
+  expect(contents).toHaveBeenCalledTimes(1);
+  contents.mockRestore();
+
+  const read = fs.readSync;
+  vi.spyOn(fs, "readSync").mockImplementationOnce((...args) => {
+    fs.renameSync(rootPath, `${rootPath}.retired`);
+    fs.writeFileSync(rootPath, locks[rootPath]!);
+    return Reflect.apply(read, fs, args);
+  });
+  await expect(runtime.verify(rootPath)).resolves.toEqual({
+    type: "verified",
+    id: 1,
+    current: false,
+  });
+});
+
+it.each([
+  ["root-owner", true],
+  ["next-owner", false],
+] as const)(
+  "rechecks the owner after a timestamp change during lookup (%s)",
+  async (value, valid) => {
+    const { locks, rootPath } = lockFixture("openclaw-owner-verify-edit-");
+    await using runtime = await startRuntime(locks);
+    expect(runtime.readEvents()).toEqual([null]);
+    const inspect = fs.lstatSync;
+    vi.spyOn(fs, "lstatSync").mockImplementationOnce((...args) => {
+      if (value !== locks[rootPath]) {
+        fs.writeFileSync(rootPath, value);
+      }
+      fs.utimesSync(rootPath, 10, 10);
+      return Reflect.apply(inspect, fs, args);
+    });
+    await expect(runtime.verify(rootPath)).resolves.toEqual({
+      type: "verified",
+      id: 1,
+      current: valid,
+    });
+  },
+);
+
+it("reports queued root loss before worker exit rejects pending verification", async () => {
+  const { rootPath } = lockFixture("openclaw-owner-exit-loss-");
+  const worker = Object.assign(new EventEmitter(), {
+    ref: vi.fn(),
+    unref: vi.fn(),
+    postMessage: vi.fn(),
+    terminate: vi.fn(async () => 0),
+  });
+  vi.spyOn(workerCpu, "createCpuTrackedWorker").mockImplementationOnce((_url, options) => {
+    if (!options) {
+      throw new Error("Expected heartbeat worker options");
+    }
+    const { events } = options.workerData as GatewayStateOwnerHeartbeatData;
+    events.postMessage({ type: "verified", id: 1, current: true }, []);
+    events.postMessage(
+      {
+        type: "lost",
+        lockPath: rootPath,
+        error: "owner lock was removed or replaced",
+      },
+      [],
+    );
+    events.close();
+    return worker as unknown as Worker;
+  });
+  const lost = vi.fn();
+  const heartbeat = startGatewayStateOwnerHeartbeat(
+    new Set([{ lockPath: rootPath, verifyStillHeld: () => true }]),
+    lost,
+  );
+  try {
+    const pending = heartbeat.verify([rootPath]);
+    worker.emit("exit", 0);
+    await expect(pending).rejects.toThrow("verification worker stopped");
+    expect(lost).toHaveBeenCalledWith(
+      new Error("owner lock was removed or replaced; restart the Gateway."),
+      rootPath,
+    );
+  } finally {
+    await heartbeat.stop();
+  }
 });
 
 it("stops a cold heartbeat before it can renew a lock", async () => {

@@ -5,6 +5,7 @@ import {
   createConfiguredProviderModelResolver,
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
+import { hasDefaultedInput } from "../config/model-provider-rows.js";
 import { projectOmlxModelDefaults } from "../config/omlx-model-defaults.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -89,7 +90,7 @@ export function createConfiguredModelCatalogOverridesResolver(params: {
       ...(model?.reasoning !== undefined ? { reasoning: model.reasoning } : {}),
       ...(model?.reasoning !== undefined ? { configuredReasoning: model.reasoning } : {}),
       ...(model?.thinkingLevelMap ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
-      ...(model?.input !== undefined ? { input: model.input } : {}),
+      ...(model?.input !== undefined && !hasDefaultedInput(model) ? { input: model.input } : {}),
     };
     return Object.keys(overrides).length > 0 ? overrides : undefined;
   };
@@ -125,8 +126,6 @@ function applyLogicalOverrides(
     return entry;
   }
   const thinkingLevelMap = mergeConfiguredThinkingLevelMap(entry, overrides);
-  // An authored thinking map owns the row's effort metadata: drop catalog
-  // provenance so a runtime capability refresh cannot replace it (#160758).
   const { catalogReasoningEfforts: _catalogReasoningEfforts, ...rest } = entry;
   const base = overrides.thinkingLevelMap !== undefined ? rest : entry;
   const merged = { ...base, ...overrides, ...(thinkingLevelMap ? { thinkingLevelMap } : {}) };
@@ -231,7 +230,7 @@ export const isLocalBaseUrl = (baseUrl: string) => {
   if (!url) {
     return false;
   }
-  const host = normalizeLowercaseStringOrEmpty(url.hostname).replace(/^\[|\]$/g, "");
+  const host = normalizeLowercaseStringOrEmpty(url.hostname).replace(/^\[|\]$|\.$/g, "");
   return (
     host === "localhost" ||
     (isCanonicalDottedDecimalIPv4(host) && isLoopbackIpAddress(host)) ||

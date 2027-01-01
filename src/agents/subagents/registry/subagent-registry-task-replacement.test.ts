@@ -117,6 +117,22 @@ function updateRun(
   });
 }
 
+async function interruptRun(runId: string) {
+  const previous = subagentRuns.get(runId)!;
+  const error = "subagent run lost active execution context";
+  await updateRun(previous.runId, (draft) => {
+    draft.execution = {
+      ...draft.execution,
+      status: "terminal",
+      endedAt: Date.now(),
+      outcome: { status: "error", error },
+    };
+    draft.completion = { required: true, resultText: null };
+  });
+  await fixture.settle();
+  return { previous, error };
+}
+
 it("keeps the parent's observed CLI tools for a resumed child but not a new task on its session", async () => {
   const childSessionKey = "agent:main:subagent:cli-child";
   const identity = { sessionId: "child", lifecycleRevision: "original" };
@@ -212,6 +228,9 @@ it("ignores an unregistered emitter instead of rewriting terminal tasks sharing 
       draft.cleanupHandled = true;
     });
   await freeze(previousRunId, "The predecessor answer.", 1);
+  await updateRun(previousRunId, (draft) => {
+    draft.recoveryReceipts = [["original-pause", 1, 1, "resume", "accepted"]];
+  });
   expect(
     await replaceRun(previousRunId, nextRunId, {
       expected: subagentRuns.get(previousRunId),
@@ -222,6 +241,10 @@ it("ignores an unregistered emitter instead of rewriting terminal tasks sharing 
   await freeze(nextRunId, "The successor answer.", 2);
   await fixture.settle();
   const before = loadSubagentRegistryFromSqlite();
+  expect(before.get(previousRunId)?.recoveryReceipts).toEqual([
+    ["original-pause", 1, 1, "resume", "accepted"],
+  ]);
+  expect(before.get(nextRunId)?.recoveryReceipts).toBeUndefined();
   const previousCompletion = structuredClone(before.get(previousRunId)?.completion);
   const nextCompletion = structuredClone(before.get(nextRunId)?.completion);
   expect(previousCompletion?.resultText).toBe("The predecessor answer.");
@@ -454,7 +477,10 @@ it.each(["end", "error"] as const)(
       sessionId,
       ownerEpoch: 1,
     });
-    let placement = await placementStore.startDispatch(placementIdentity);
+    let placement = await placementStore.startDispatch({
+      ...placementIdentity,
+      executionMode: "worker-turn",
+    });
     for (const transition of [
       { from: "requested", to: "provisioning", patch: { environmentId: "timeout-worker" } },
       { from: "provisioning", to: "syncing", patch: { workerBundleHash: "b".repeat(64) } },
@@ -612,18 +638,7 @@ it.each(["successor", "source retirement"] as const)(
       spawnMode: "session",
       expectsCompletionMessage: true,
     });
-    const previous = subagentRuns.get("rollback-predecessor")!;
-    const error = "subagent run lost active execution context";
-    await updateRun(previous.runId, (draft) => {
-      draft.execution = {
-        ...draft.execution,
-        status: "terminal",
-        endedAt: Date.now(),
-        outcome: { status: "error", error },
-      };
-      draft.completion = { required: true, resultText: null };
-    });
-    await fixture.settle();
+    const { previous } = await interruptRun("rollback-predecessor");
     await updateRun(previous.runId, (draft) => {
       draft.collect = true;
       draft.swarmRequesterSessionKey = "agent:main:main";
@@ -700,18 +715,7 @@ it("rearms native execution for a failed run's successor", async () => {
   await updateRun("interrupted-task-old", (draft) => {
     draft.taskRunId = undefined;
   });
-  const previous = subagentRuns.get("interrupted-task-old")!;
-  const error = "subagent run lost active execution context";
-  await updateRun(previous.runId, (draft) => {
-    draft.execution = {
-      ...draft.execution,
-      status: "terminal",
-      endedAt: Date.now(),
-      outcome: { status: "error", error },
-    };
-    draft.completion = { required: true, resultText: null };
-  });
-  await fixture.settle();
+  const { previous, error } = await interruptRun("interrupted-task-old");
   expect(loadSubagentRegistryFromSqlite().get(previous.runId)).toMatchObject({
     task: "Resume interrupted work",
     execution: { status: "terminal", outcome: { status: "error", error } },

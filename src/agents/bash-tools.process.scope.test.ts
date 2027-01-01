@@ -219,7 +219,6 @@ test.skipIf(process.platform === "win32")(
       "paste",
       "kill",
       "clear",
-      "remove",
     ]) {
       expect(
         (
@@ -385,7 +384,7 @@ test.skipIf(process.platform === "win32")(
           expect(JSON.stringify(denied)).not.toContain("SENSITIVE_");
         }
       }
-      for (const action of ["write", "send-keys", "submit", "paste", "kill", "clear", "remove"]) {
+      for (const action of ["write", "send-keys", "submit", "paste", "kill", "clear"]) {
         const denied = await participant.execute(action, {
           action,
           sessionId: childId,
