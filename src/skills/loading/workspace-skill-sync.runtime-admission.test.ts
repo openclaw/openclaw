@@ -16,7 +16,7 @@ import * as packageRoots from "../../infra/openclaw-root.js";
 import { SANDBOX_NODE_ASSETS } from "../../shared/sandbox-node-runtime.js";
 import { recordExplicitSkillSelectionFileHost } from "../discovery/skill-command-provenance.js";
 import { prepareSkillBundle, readSkillBundleTree } from "../library/bundle.js";
-import { bumpSkillsSnapshotVersion } from "../runtime/refresh-state.js";
+import { bumpSkillsSnapshotVersion, getSkillsSnapshotVersion } from "../runtime/refresh-state.js";
 import * as refresh from "../runtime/refresh.js";
 import {
   recordRemoteSkillNodeInfo,
@@ -29,8 +29,9 @@ import {
   prepareBundledSandboxSkillSources,
   SANDBOX_SKILL_MANIFEST,
 } from "./bundled-sandbox-runtime.js";
-import { useLoadingFixture } from "./loading.test-support.js";
+import { useLoadingFixture, writeSkillFixture } from "./loading.test-support.js";
 import { prepareWorkspaceSkills } from "./workspace-skill-loader.js";
+import { buildSkillSnapshot } from "./workspace-skill-prompt.js";
 import {
   retireWorkspaceSkillGenerations,
   syncWorkspaceSkills,
@@ -78,25 +79,24 @@ async function createFixture(skillDirectory = "demo") {
     plugins: { enabled: false },
     skills: { load: { watch: false } },
   };
+  const syncOptions = () => ({
+    sourceWorkspaceDir: workspace,
+    targetWorkspaceDir: target,
+    bundledSkillsDir: path.join(packageRoot, "skills"),
+    managedSkillsDir: path.join(workspace, ".managed"),
+    config,
+    readOnlyTarget: true,
+    sandboxRuntime: {
+      usesDefaultImage: selection.usesDefaultImage ?? true,
+      guestSkillsDir: "/workspace/skills",
+      contextKey: selection.contextKey,
+      backend: selection.backend,
+      onPending: pending,
+      onSelection: bound,
+    },
+  });
   const sync = (skillFilter?: string[], eligibility?: SkillEligibilityContext) =>
-    syncWorkspaceSkills({
-      sourceWorkspaceDir: workspace,
-      targetWorkspaceDir: target,
-      bundledSkillsDir: path.join(packageRoot, "skills"),
-      managedSkillsDir: path.join(workspace, ".managed"),
-      config,
-      skillFilter,
-      eligibility,
-      readOnlyTarget: true,
-      sandboxRuntime: {
-        usesDefaultImage: selection.usesDefaultImage ?? true,
-        guestSkillsDir: "/workspace/skills",
-        contextKey: selection.contextKey,
-        backend: selection.backend,
-        onPending: pending,
-        onSelection: bound,
-      },
-    });
+    syncWorkspaceSkills({ ...syncOptions(), skillFilter, eligibility });
   return {
     config,
     packageRoot,
@@ -109,9 +109,42 @@ async function createFixture(skillDirectory = "demo") {
     pending,
     bound,
     selection,
+    syncOptions,
     sync,
   };
 }
+
+it("reuses an ordinary copy while admitting and rechecking a packaged sibling", async () => {
+  const f = await createFixture();
+  await writeSkillFixture(path.join(f.workspace, "skills", "ordinary"), "ordinary", "Plain helper");
+  const { sandboxRuntime, ...ordinary } = f.syncOptions();
+  const skillsSnapshot = await buildSkillSnapshot(f.workspace, {
+    ...ordinary,
+    snapshotVersion: getSkillsSnapshotVersion(f.workspace),
+  });
+  const params = { ...ordinary, skillsSnapshot };
+  const initial = await syncWorkspaceSkills(params);
+  expect(initial.map((entry) => entry.skillName).toSorted()).toEqual(["demo", "ordinary"]);
+  const operations = vi.spyOn(refresh, "syncSkillsFilesystem");
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const admitted = await syncWorkspaceSkills({ ...params, sandboxRuntime });
+  expect(admitted.find((entry) => entry.skillName === "demo")?.sourceRevision).toBe(f.revision);
+  expect(admitted.find((entry) => entry.skillName === "ordinary")).toEqual(
+    initial.find((entry) => entry.skillName === "ordinary"),
+  );
+  expect(await syncWorkspaceSkills({ ...params, sandboxRuntime })).toEqual(admitted);
+  expect(f.admission).toHaveBeenCalledTimes(2);
+  const writes = operations.mock.calls.map(([request]) => request.operation);
+  expect(writes.filter((operation) => operation === "generation")).toHaveLength(1);
+  expect(writes).not.toContain("copy");
+  expect(writes).not.toContain("copy-batch");
+});
 
 it.each([true, false])(
   "keeps selected node-hosted skills in both bound prompts when eligible: %s",

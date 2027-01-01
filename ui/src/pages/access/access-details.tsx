@@ -152,7 +152,13 @@ export function DeviceDetail(props: { page: AccessModel; device: MemberDevice; m
             const parent = props.member && props.page.owner() ? props.member.accountId : undefined;
             props.page.apply(
               { action: "removeDevice", peerKey: props.device.peerKey },
-              { notice: roleText("removed", { name }), leaveTo: parent ? { member: parent } : {} },
+              {
+                notice: parent
+                  ? roleText("removedDevice", { device: name, name: memberName(props.member!) })
+                  : roleText("removedOwnDevice", { device: name }),
+                checkRunning: true,
+                leaveTo: parent ? { member: parent } : {},
+              },
             );
           }}
         />

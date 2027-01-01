@@ -1,7 +1,7 @@
 import type { PluginCompatRecord } from "./types.js";
 
 const PREPARATION = {
-  status: "deprecated",
+  status: "removal-pending",
   owner: "sdk",
   deprecated: "2026-10-13",
   warningStarts: "2026-10-13",
@@ -16,7 +16,7 @@ export const ASYNC_SQLITE_PREPARATION_COMPAT_RECORDS = [
     ...PREPARATION,
     code: "provider-model-capabilities-sync-read",
     replacement:
-      "Await loadOpenRouterModelCapabilities(modelId), then read getLoadedOpenRouterModelCapabilities(modelId). The synchronous getter remains compatible through 2026-12-31; removal ships in the first January 2027 stable release.",
+      "Await loadOpenRouterModelCapabilities(modelId), then read getLoadedOpenRouterModelCapabilities(modelId). The synchronous getter remains compatible through 2026-12-31; removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-migration/sqlite-async",
     surfaces: [
       "openclaw/plugin-sdk/provider-stream.getOpenRouterModelCapabilities",

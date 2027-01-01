@@ -303,20 +303,6 @@ struct CommandSessionsScreen: View {
                 }
                 .axisBehavior(.verticalPreferred)
                 .sharedBackgroundVisibility(.hidden)
-                // The side rail holds Search only beside a drawer; the open iPhone Duo can hide its sidebar.
-                if self.headerSidebarAction?.drawerPresentation == nil {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button(action: self.openSearch) {
-                            RootSidebarIcon(systemName: "magnifyingglass").rootSidebarGlassCircle()
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(OpenClawBrand.textStrong)
-                        .accessibilityLabel(String(localized: "Search"))
-                        .accessibilityIdentifier("Sessions.Search")
-                    }
-                    .axisBehavior(.verticalPreferred)
-                    .sharedBackgroundVisibility(.hidden)
-                }
             }
         }
         .task(id: self.refreshID) {
@@ -567,7 +553,6 @@ struct CommandSessionsScreen: View {
             categories: categories,
             isArchived: session.archived == true,
             isEnabled: self.sessionControlsAvailable,
-            canArchive: ChatSessionSidebarModel.canArchiveSession(session, mainSessionKey: mainSessionKey),
             canDelete: ChatSessionSidebarModel.canDeleteSession(key: session.key, mainSessionKey: mainSessionKey),
             archivesSession: { self.statusScope != .archived && session.archived != true },
             refresh: self.refreshSessions,

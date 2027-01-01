@@ -532,6 +532,18 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     throwCollectedErrors(failures, "Worker environment shutdown failed");
   };
 
+  const resolveNodeRuntimeTarget = (profileId: string, machineClass?: string, os?: string) => {
+    const profile = options.getConfig().cloudWorkers?.profiles?.[profileId];
+    return profile
+      ? options
+          .resolveProvider(profile.provider)
+          ?.resolveNodeRuntimeTarget?.(
+            requireWorkerProfile(profile.settings ?? {}),
+            machineClass,
+            os,
+          )
+      : undefined;
+  };
   const providerSupportsExecutionMode = (providerId: string, mode: WorkerExecutionMode) =>
     options.resolveProvider(providerId)?.supportedExecutionModes?.includes(mode) === true;
   const requireProviderExecutionMode = (providerId: string, mode?: WorkerExecutionMode) => {
@@ -633,17 +645,9 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
       const profile = options.getConfig().cloudWorkers?.profiles?.[profileId];
       return profile ? providerSupportsExecutionMode(profile.provider, mode) : false;
     },
+    resolveNodeRuntimeTarget,
     sandboxExecTargetError: (profileId: string, machineClass?: string, os?: string) => {
-      const profile = options.getConfig().cloudWorkers?.profiles?.[profileId];
-      const target = profile
-        ? options
-            .resolveProvider(profile.provider)
-            ?.resolveNodeRuntimeTarget?.(
-              requireWorkerProfile(profile.settings ?? {}),
-              machineClass,
-              os,
-            )
-        : undefined;
+      const target = resolveNodeRuntimeTarget(profileId, machineClass, os);
       return target?.platform === "win32"
         ? `Worker profile ${profileId} targets native Windows, which can't host OpenClaw sessions yet. Choose a Linux or macOS target, or run the session on the Gateway.`
         : undefined;

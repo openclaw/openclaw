@@ -526,7 +526,7 @@ api.registerService({
 ```
 
 The payload is a change notice; await `api.runtime.agent.session.getSessionEntryAsync(...)`
-for the full entry. The synchronous `getSessionEntry` is deprecated through 2026-12-31; see the
+for the full entry. The synchronous `getSessionEntry` is deprecated; see the
 [session reader migration](/plugins/sdk-migration/sqlite-async#session-reads-and-inbound-envelopes).
 
 Startup failures from a returned promise are recorded automatically. Return the startup promise when

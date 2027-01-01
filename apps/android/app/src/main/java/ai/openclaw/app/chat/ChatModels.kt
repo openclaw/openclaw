@@ -539,6 +539,7 @@ data class ChatSessionEntry(
     inputTokens != null || outputTokens != null || estimatedCostUsd != null,
   val hasRunMetadata: Boolean =
     status != null || startedAt != null || endedAt != null || runtimeMs != null || outputTokens != null,
+  internal val snapshotAtMs: Long? = null,
 ) {
   val localSnoozeWakeMs: Long? get() = snoozedUntil?.let { it + snoozeClockOffsetMs }
 
@@ -656,6 +657,7 @@ data class ChatHistory(
   internal val loadedOlder: Boolean = false,
   internal val pendingInputIds: Set<String> = emptySet(),
   internal val consumedInputIds: Set<String> = emptySet(),
+  internal val knownInputIds: Set<String> = emptySet(),
 ) {
   internal fun oldestPagingRow(): ChatMessage? {
     val first = messages.firstOrNull() ?: return null

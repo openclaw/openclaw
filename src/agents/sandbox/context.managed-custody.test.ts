@@ -165,6 +165,8 @@ it.skipIf(process.platform === "win32")(
       workspaceDir: projection,
       workspaceCwd: projection,
       assertCurrent: owner.assertCurrent,
+      unsaved: false,
+      leftUnsaved: async () => false,
       reuseChecked: async () => false,
       protectRuntimeScope: async () => {},
       retireUnusedRuntime: async () => {},
@@ -173,6 +175,7 @@ it.skipIf(process.platform === "win32")(
       },
       provision: async (callback) => callback(),
       checkpoint: async () => {},
+      reportSyncFailure: async () => {},
       terminate: async () => {},
       [Symbol.dispose]: () => {},
     });
@@ -231,12 +234,15 @@ it("keeps managed workspace custody through awaited sandbox skill synchronizatio
       workspaceDir,
       workspaceCwd: workspaceDir,
       assertCurrent,
+      unsaved: false,
+      leftUnsaved: async () => false,
       reuseChecked: async () => false,
       protectRuntimeScope: async () => {},
       retireUnusedRuntime: unexpected,
       retain: unexpected,
       provision: unexpected,
       checkpoint: unexpected,
+      reportSyncFailure: async () => {},
       terminate: unexpected,
       [Symbol.dispose]: releaseProjection,
     };
@@ -274,6 +280,8 @@ it("restores skill folders that the background workspace check removed", async (
     workspaceDir: projection,
     workspaceCwd: projection,
     assertCurrent: owner.assertCurrent,
+    unsaved: false,
+    leftUnsaved: async () => false,
     reuseChecked: async () => {
       expect((await fs.stat(skills)).isDirectory()).toBe(true);
       await fs.rm(skills, { recursive: true });
@@ -288,6 +296,7 @@ it("restores skill folders that the background workspace check removed", async (
       throw provisioned;
     },
     checkpoint,
+    reportSyncFailure: async () => {},
     terminate: async () => {},
     [Symbol.dispose]: () => {},
   });

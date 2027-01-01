@@ -89,7 +89,9 @@ describe("Hermes memory provider", () => {
   });
   it("rejects missing sources", async () => {
     const source = path.join(h.root, "missing-hermes");
-    await expect(h.plan({ source })).rejects.toThrow(`Hermes state was not found at ${source}`);
+    await expect(h.plan({ source })).rejects.toThrow(
+      `Hermes state was not found at ${source}. If it lives elsewhere, pass its path with --from (openclaw migrate) or --import-source (openclaw onboard).`,
+    );
   });
 });
 

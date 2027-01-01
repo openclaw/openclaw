@@ -1,7 +1,8 @@
 use crate::gateway_ws::{CanvasSurfaceState, GatewayClient, GatewayGeneration};
 use crate::quickchat::{
-    position_quickchat, require_quickchat_webview, QuickChatState, QUICKCHAT_COMPACT_WINDOW_HEIGHT,
-    QUICKCHAT_TEXT_WINDOW_HEIGHT, QUICKCHAT_WIDGET_WINDOW_HEIGHT, QUICKCHAT_WIDTH,
+    position_quickchat, require_quickchat_webview, set_quickchat_size, QuickChatState,
+    QUICKCHAT_COMPACT_WINDOW_HEIGHT, QUICKCHAT_TEXT_WINDOW_HEIGHT, QUICKCHAT_WIDGET_WINDOW_HEIGHT,
+    QUICKCHAT_WIDTH,
 };
 #[cfg(target_os = "linux")]
 use gtk::prelude::*;
@@ -66,7 +67,7 @@ fn quickchat_window_height(has_widgets: bool, expanded: bool) -> f64 {
 }
 
 /// Returns whether the window was actually resized, so the caller can re-anchor
-/// it only when its height really changed.
+/// it only when its dimensions changed.
 fn resize_window_if_needed(window: &Window, height: f64) -> Result<bool, String> {
     let scale = window
         .scale_factor()
@@ -74,12 +75,11 @@ fn resize_window_if_needed(window: &Window, height: f64) -> Result<bool, String>
     let current = window
         .inner_size()
         .map_err(|error| format!("Could not read Quick Chat size: {error}"))?;
-    let current_height = f64::from(current.height) / scale;
-    if (current_height - height).abs() <= 0.5 {
+    let current = current.to_logical::<f64>(scale);
+    if (current.width - QUICKCHAT_WIDTH).abs() <= 0.5 && (current.height - height).abs() <= 0.5 {
         return Ok(false);
     }
-    window
-        .set_size(LogicalSize::new(QUICKCHAT_WIDTH, height))
+    set_quickchat_size(window, height)
         .map_err(|error| format!("Could not resize Quick Chat for widgets: {error}"))?;
     Ok(true)
 }
@@ -290,10 +290,7 @@ impl QuickChatWidgetState {
         }
         hide_requested.store(!visible, Ordering::SeqCst);
         if !visible {
-            let _ = window.set_size(LogicalSize::new(
-                QUICKCHAT_WIDTH,
-                QUICKCHAT_COMPACT_WINDOW_HEIGHT,
-            ));
+            let _ = set_quickchat_size(&window, QUICKCHAT_COMPACT_WINDOW_HEIGHT);
         }
         Ok(true)
     }
@@ -380,6 +377,7 @@ impl QuickChatWidgetState {
                         // iframe IPC, so agent-authored scripts must stay in separate child WebViews.
                         let mut builder =
                             WebviewBuilder::new(label.clone(), WebviewUrl::External(url))
+                                .focused(false)
                                 .incognito(true)
                                 .transparent(true)
                                 .on_navigation(move |candidate| {

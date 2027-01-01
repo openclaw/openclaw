@@ -13,7 +13,7 @@ export function advanceSuccessorMain(
     current: string;
   },
   advanced: string,
-  phase: "initial" | "tracking" | "handoff" | "qualification",
+  phase: "initial" | "tracking" | "handoff" | "qualification" | "tracking-then-qualification",
 ) {
   const backend = spawnSync("sh", ["-c", 'command -v "${OPENCLAW_PR_GIT:-${GIT_EXEC:-git}}"'], {
     cwd: f.repo,
@@ -26,7 +26,7 @@ export function advanceSuccessorMain(
   if (phase === "initial") {
     f.git(f.repo, "update-ref", "refs/heads/main", advanced, f.current);
     f.git(f.repo, "update-ref", "refs/remotes/origin/main", advanced, f.current);
-  } else if (phase === "tracking" || phase === "handoff") {
+  } else if (phase !== "qualification") {
     writeFileSync(
       node,
       `#!/bin/sh
@@ -66,7 +66,7 @@ qualification_fetch() {
 if [ -f "$0.fetched" ] || ! qualification_fetch "$@"; then
   exec "$FIXTURE_GIT" "$@"
 fi
-if [ "${phase}" = qualification ]; then
+if [ "${phase}" = qualification ] || [ "${phase}" = tracking-then-qualification ]; then
   "$FIXTURE_GIT" -C "$FIXTURE_REPO" update-ref refs/heads/main ${advanced} ${f.current}
 fi
 exec "$FIXTURE_NODE" -e '
@@ -196,5 +196,23 @@ os.execv(${JSON.stringify(realGit)},[${JSON.stringify(realGit)},*args])
 `,
     { mode: 0o700 },
   );
-  return { OPENCLAW_PR_GIT: probe };
+  const launcher = join(f.root, "git-fault-dispatch");
+  writeFileSync(
+    launcher,
+    `#!/bin/sh
+set -eu
+op= option= input=
+for arg do
+  op=$option
+  option=$input
+  input=$arg
+done
+if [ "$op" = update-ref ] && [ "$option" = --no-deref ] && [ "$input" = --stdin ]; then
+  exec "$FIXTURE_OBSERVER" "$@"
+fi
+exec "$FIXTURE_GIT" "$@"
+`,
+    { mode: 0o700 },
+  );
+  return { OPENCLAW_PR_GIT: launcher, FIXTURE_GIT: realGit, FIXTURE_OBSERVER: probe };
 }

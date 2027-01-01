@@ -59,6 +59,38 @@ it("invalidates replaced blocks and messages without rebuilding unrelated bundle
   expect(extractToolCardsCached(initial[0])[0]?.exitCode).toBe(0);
   expect(extractToolCardsCached(replacedBlock[0])[0]?.exitCode).toBe(1);
 });
+it("reuses an unchanged turn around a compaction line and shows the current line", () => {
+  const repeatedReads = (lines: ChatItem[]) => {
+    const { call, output } = invocation("check");
+    let reads = 0;
+    Object.defineProperty(call.content[0], "arguments", {
+      enumerable: true,
+      get: () => {
+        reads++;
+        return {};
+      },
+    });
+    const build = (between: ChatItem[]) =>
+      coalesceToolActivityMessages([item(call, "call"), ...between, item(output, "result")]);
+    const first = build(lines);
+    reads = 0;
+    const current = lines.map((line) => ({ ...line }));
+    const second = build(current);
+    const repeated = reads;
+    expect(second).toHaveLength(1 + lines.length);
+    expect(second[0]).toEqual(first[0]);
+    current.forEach((line, index) => expect(second[index + 1]).toBe(line));
+    return repeated;
+  };
+  const compaction: ChatItem = {
+    kind: "compaction",
+    key: "compaction",
+    phase: "complete",
+    label: "Context compacted",
+    timestamp: 1,
+  };
+  expect(repeatedReads([compaction])).toBe(repeatedReads([]));
+});
 const activity = (status?: AgentActivityItem["status"]): AgentActivityItem => ({
   itemId: "tool:active",
   toolCallId: "active",
@@ -92,6 +124,20 @@ it("keeps the same activity mounted when a live call acquires a saved message", 
   expect(coalesceToolActivityMessages([saved])[0]!.key).toBe(key);
   const other = execution([activeCall], { runId: "other" });
   expect(coalesceToolActivityMessages([other])[0]!.key).not.toBe(key);
+});
+
+it("keeps tool row keys when an older page brings the message that started the turn", () => {
+  const { call: start, output } = invocation("check");
+  const loaded = [
+    item({ ...start, runId: "run" }, "start"),
+    item({ ...output, runId: "run" }, "end"),
+  ];
+  const [row] = coalesceToolActivityMessages(loaded);
+  const [, sameRow] = coalesceToolActivityMessages([
+    item({ role: "user", content: "Check it." }, "question"),
+    ...loaded,
+  ]);
+  expect(sameRow!.key).toBe(row!.key);
 });
 
 it("separates a call and its result when a user message starts another turn", () => {
