@@ -99,6 +99,7 @@ export function composerFixture(
   let unsupported = false;
   let members: readonly { identityId: string }[] | undefined;
   const send = vi.fn();
+  const onSlashIntent = vi.fn<() => Promise<void> | undefined>();
   const abort = vi.fn();
   const slashCommand = vi.fn();
   const onInput = (next: string, selected?: readonly HumanMention[]) => {
@@ -141,6 +142,7 @@ export function composerFixture(
             },
         mentionsUnsupported: unsupported,
         onDraftChange: onInput,
+        onSlashIntent,
         onSlashCommand: slashCommand,
         canAbort: true,
         onAbort: abort,
@@ -224,6 +226,7 @@ export function composerFixture(
       await vi.dynamicImportSettled();
     },
     key: pressKey,
+    onSlashIntent,
     send,
     abort,
     slashCommand,

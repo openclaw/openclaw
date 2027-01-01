@@ -246,6 +246,14 @@ export type ComposerMentionSnapshot = ComposerEditorSnapshot & {
 };
 
 function precedesSelection({ value: before, selection }: ComposerMentionSnapshot, after: string) {
+  if (
+    selection.start < selection.end &&
+    after.length >= before.length - (selection.end - selection.start) &&
+    after.startsWith(before.slice(0, selection.start)) &&
+    after.endsWith(before.slice(selection.end))
+  ) {
+    return true;
+  }
   let start = 0;
   while (start < before.length && before[start] === after[start]) {
     start += 1;

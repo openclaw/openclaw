@@ -19,6 +19,12 @@ export function hasSkillOutsideWebAddresses(
     return true;
   }
   if (!matchLinks) {
+    if (
+      !/<https?:\/\//iu.test(value) &&
+      candidates.some(({ start }) => start === 0 || /[ \t\r\n]/u.test(value[start - 1]!))
+    ) {
+      return true;
+    }
     void markdown.load().then(
       (module) => {
         matchLinks = module.matchMarkdownWebLinks;

@@ -1,4 +1,4 @@
-import { createStore } from "solid-js";
+import { createSignal, createStore } from "solid-js";
 import { findMarkdownCodeRegions } from "../../../../../packages/markdown-core/src/markdown-code-regions.js";
 import { handleComposerMenuKeydown } from "../../../components/composer-menu.ts";
 import {
@@ -125,6 +125,11 @@ export function createSkillMenu() {
   let refreshTargetStart: number | null = null;
   let pendingEnter: { value: string; caret: number } | undefined;
   let classification: { value: string; caret: number; resume?: () => void } | undefined;
+  const [classifying, setClassifying] = createSignal(false);
+  function setClassification(next: typeof classification) {
+    classification = next;
+    setClassifying(next !== undefined);
+  }
   const [presentation, setState] = createStore<SkillMenuState>({
     skillMenuOpen: false,
     skillMenuItems: [],
@@ -135,7 +140,7 @@ export function createSkillMenu() {
 
   function resetSkillMenuState(state: SkillMenuState): void {
     generation += 1;
-    classification = undefined;
+    setClassification(undefined);
     pendingEnter = undefined;
     state.skillCommandRefreshPending = false;
     refreshTargetStart = null;
@@ -189,14 +194,14 @@ export function createSkillMenu() {
       classification?.value === value && classification.caret === caret
         ? classification
         : { value, caret, resume: undefined };
-    classification = undefined;
+    setClassification(undefined);
     let target = value.trimStart().startsWith("/")
       ? null
       : findSkillMentionTarget(value, caret, (loaded) => {
           if (classification !== pending) {
             return;
           }
-          classification = undefined;
+          setClassification(undefined);
           if (loaded && host.getDraft() === value && host.getTextarea()?.selectionStart === caret) {
             setState((draft) => updateSkillMenu(value, caret, draft, host, opts));
             pending.resume?.();
@@ -213,7 +218,7 @@ export function createSkillMenu() {
         resetSkillMenuState(state);
       }
       if (target === undefined) {
-        classification = pending;
+        setClassification(pending);
       }
       return;
     }
@@ -263,6 +268,10 @@ export function createSkillMenu() {
 
   return {
     state: presentation,
+    get classificationPending() {
+      classifying();
+      return classification !== undefined;
+    },
     update(value: string, caret: number, host: SkillMenuHost) {
       let open = false;
       setState((draft) => {
@@ -274,7 +283,7 @@ export function createSkillMenu() {
     reset: () => setState(resetSkillMenuState),
     dispose: () => {
       generation += 1;
-      classification = undefined;
+      setClassification(undefined);
     },
     handleKeydown(
       event: KeyboardEvent,
@@ -287,7 +296,7 @@ export function createSkillMenu() {
         return true;
       }
       if (event.key === "Escape") {
-        classification = undefined;
+        setClassification(undefined);
       }
       let handled = false;
       setState((draft) => {
@@ -298,7 +307,8 @@ export function createSkillMenu() {
         handled = handleComposerMenuKeydown(event, {
           count: items.length,
           index: draft.skillMenuIndex,
-          consumeEmpty: true,
+          consumeEmpty:
+            event.key !== "Enter" || resumeSubmit !== undefined || draft.skillMenuItems.length > 0,
           close: () => {
             resetSkillMenuState(draft);
           },

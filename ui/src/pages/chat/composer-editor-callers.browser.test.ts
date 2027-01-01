@@ -114,6 +114,42 @@ describe.each(["chat", "new-session"] as const)(
       return { f, input };
     }
 
+    it("completes a separate skill on plain Enter before the matcher loads in modifier mode", async () => {
+      const { f, input } = withSkill("", "modifier-enter");
+      focusComposerInput(input);
+      f.edit("https://example.org/ use $cla");
+      expect(f.key("Enter").defaultPrevented).toBe(true);
+      await vi.dynamicImportSettled();
+      await expect.poll(() => f.value().draft).toBe("https://example.org/ use $clawhub ");
+      expect(f.send).not.toHaveBeenCalled();
+    });
+
+    it("leaves plain Enter native without a matching separate skill in modifier mode", async () => {
+      const { f, input } = withSkill("", "modifier-enter");
+      focusComposerInput(input);
+      f.edit("https://example.org/ $nomatch");
+      expect(f.key("Enter").defaultPrevented).toBe(false);
+      await vi.dynamicImportSettled();
+      expect(f.send).not.toHaveBeenCalled();
+    });
+
+    if (kind === "chat") {
+      it("guards Send while resolving a separate skill after a URL", async () => {
+        const { f, input } = withSkill("");
+        const refresh = Promise.withResolvers<void>();
+        f.onSlashIntent.mockReturnValue(refresh.promise);
+        focusComposerInput(input);
+        f.edit("https://example.org/ use $cla");
+        await Promise.resolve();
+        const send = f.query<HTMLButtonElement>(".chat-send-btn--send");
+        expect(send).not.toBeNull();
+        send?.click();
+        refresh.resolve();
+        expect(f.send).not.toHaveBeenCalled();
+        await vi.dynamicImportSettled();
+      });
+    }
+
     it("leaves plain Enter native while waiting to classify a modifier-submit draft", async () => {
       const { f, input } = withSkill("", "modifier-enter");
       focusComposerInput(input);
@@ -501,6 +537,27 @@ describe.each(["chat", "new-session"] as const)(
         }
       },
     );
+
+    it("restores a selected URL prefix even when the suffix repeats", async () => {
+      const f = composerFixture(kind, "", []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      const url = "https://example.org/";
+      f.edit(`${url}aaa`, { inputType: "insertText", data: `${url}aaa` });
+      f.edit(`${url}aa`, {
+        inputType: "insertFromPaste",
+        data: url,
+        start: 0,
+        end: url.length + 1,
+        caret: url.length,
+      });
+      await expect.poll(() => readComposerEditor(input)).toBeDefined();
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.refresh();
+      f.expectValue(`${url}aaa`);
+      expect([input.selectionStart, input.selectionEnd]).toEqual([0, url.length + 1]);
+    });
 
     it("does not replay a removed URL when a skill activates the editor", async () => {
       const { f, input } = withSkill("Review");
