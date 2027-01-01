@@ -35,8 +35,10 @@ vi.mock("./library.js", async (importOriginal) => ({
   archiveWorkshopSkill: mocks.archiveWorkshopSkill,
   restoreWorkshopSkill: mocks.restoreWorkshopSkill,
 }));
-async function runCli(args: string | string[]) {
-  const program = new Command().enablePositionalOptions().exitOverride();
+async function runCli(
+  args: string | string[],
+  program = new Command().enablePositionalOptions().exitOverride(),
+) {
   const skills = program
     .command("skills")
     .option("--agent <id>", "Target agent workspace")
@@ -106,23 +108,11 @@ describe("skills workshop cli", () => {
         writeOut: (text) => stdout.push(text),
         writeErr: (text) => stderr.push(text),
       });
-    const skills = program
-      .command("skills")
-      .option("--agent <id>", "Target agent workspace")
-      .option("--json", "Output as JSON", false);
-    const registerCli = vi.fn<OpenClawPluginApi["registerCli"]>();
-    registerSkillWorkshopCli(createTestPluginApi({ registerCli }));
-    await registerCli.mock.calls[0]![0]({
-      program: skills,
-      parentPath: ["skills"],
-      config: mocks.config,
-      logger: console,
-    });
     try {
       process.exitCode = subcommand ? undefined : 1;
-      const parsed = program.parseAsync(
+      const parsed = runCli(
         subcommand ? ["skills", "workshop", subcommand] : ["skills", "workshop"],
-        { from: "user" },
+        program,
       );
       if (subcommand) {
         await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
