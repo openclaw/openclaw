@@ -128,6 +128,7 @@
 ["workboard.detailLastSeen","Last seen {time}","Última detecció: {time}","2026-10-31T21:33:38.488Z"]
 ["workboard.detailNoNotes","No operator notes yet.","Encara no hi ha notes de l'operador.","2026-10-31T21:33:45.912Z"]
 ["workboard.detailNoSessionYet","No session yet","Encara no hi ha cap sessió","2026-10-31T21:33:38.488Z"]
+["workboard.detailNoteUnconfirmed","Note not confirmed. Check Activity before posting again.","Nota no confirmada. Consulta l'activitat abans de tornar a publicar.","2027-01-01T04:36:19.394Z"]
 ["workboard.detailNotifications","Notifications","Notificacions","2026-10-31T21:33:38.488Z"]
 ["workboard.detailOccurrences","{count} occurrences","{count} ocurrències","2026-10-31T21:33:38.488Z"]
 ["workboard.detailOpenManually","Open a session manually","Obre una sessió manualment","2026-10-31T21:33:38.488Z"]
