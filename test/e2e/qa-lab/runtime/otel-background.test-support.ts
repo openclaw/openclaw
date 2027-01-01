@@ -211,7 +211,11 @@ export function sendOtelCronAnnouncement() {
   );
 }
 
-export async function sendParallelOtelReplies(operation?: DiagnosticTraceContext) {
+export async function sendGroupOtelReplies(
+  strategy: "sequential" | "parallel",
+  operation?: DiagnosticTraceContext,
+  beforeBobReply?: () => Promise<void>,
+) {
   const { dispatchInboundMessageWithBufferedDispatcher } =
     await import("../../../../src/auto-reply/dispatch.js");
   const channel = "discord";
@@ -221,7 +225,7 @@ export async function sendParallelOtelReplies(operation?: DiagnosticTraceContext
     OriginatingChannel: channel,
     NativeChannelId: "example",
     ChatType: "group",
-    MessageSid: "parallel",
+    MessageSid: strategy,
     Body: "Synthetic request",
   });
   const aliceQueued = Promise.withResolvers<void>();
@@ -232,7 +236,7 @@ export async function sendParallelOtelReplies(operation?: DiagnosticTraceContext
       ctx: ctxPayload,
       cfg: {
         agents: { entries: { alice: {}, bob: {} } },
-        broadcast: { strategy: "parallel", "discord:example": ["alice", "bob"] },
+        broadcast: { strategy, "discord:example": ["alice", "bob"] },
       },
       dispatcherOptions: {
         deliver: async (payload) => {
@@ -250,13 +254,16 @@ export async function sendParallelOtelReplies(operation?: DiagnosticTraceContext
           trackSessionState: true,
         });
         lifecycle.markProcessing();
-        if (ctx.AgentId === "alice") {
+        if (strategy === "parallel" && ctx.AgentId === "alice") {
           aliceQueued.resolve();
           await bobDone.promise;
-        } else {
+        } else if (strategy === "parallel") {
           await aliceQueued.promise;
         }
         try {
+          if (ctx.AgentId === "bob") {
+            await beforeBobReply?.();
+          }
           const queuedFinal = dispatcher.sendFinalReply({ text: ctx.AgentId });
           await dispatcher.waitForIdle();
           lifecycle.markProcessed("completed");
@@ -282,7 +289,13 @@ export async function sendParallelOtelReplies(operation?: DiagnosticTraceContext
 
 export async function dispatchWithBindingRefresh(
   store: string,
-  mode: "cancel-after-refresh" | "exhausted",
+  mode:
+    | "cancel-after-refresh"
+    | "exhausted"
+    | "cancel-preparation"
+    | "failed-preparation"
+    | "return-preparation"
+    | "failed-activity",
   touched: () => void,
 ) {
   const { dispatchInboundMessageWithBufferedDispatcher } =
@@ -297,6 +310,7 @@ export async function dispatchWithBindingRefresh(
     conversationId: "channel:activity",
   };
   let attempt = 0;
+  let readsAfterTouch = 0;
   const controller = new AbortController();
   const resolve = () =>
     createPluginBindingRecord({
@@ -311,7 +325,19 @@ export async function dispatchWithBindingRefresh(
     version: 2 as const,
     assertCurrent() {},
     resolveByConversation: resolve,
-    resolveByConversationAsync: async () => resolve(),
+    resolveByConversationAsync: async () => {
+      if (attempt === 1 && ++readsAfterTouch === 2) {
+        if (mode === "cancel-preparation") {
+          controller.abort(new Error("preparation cancelled"));
+          controller.signal.throwIfAborted();
+        } else if (mode === "failed-preparation") {
+          throw new Error("preparation failed");
+        } else if (mode === "return-preparation") {
+          controller.abort();
+        }
+      }
+      return resolve();
+    },
     inspectByConversationAsync: async () => resolve(),
     inspectByConversationsAsync: async (refs: readonly unknown[]) => ({
       bindings: refs.map(resolve),
@@ -322,6 +348,9 @@ export async function dispatchWithBindingRefresh(
     touchAsync: async () => {
       attempt++;
       touched();
+      if (mode === "failed-activity") {
+        throw new Error("activity failed");
+      }
       if (attempt === 2 && mode === "cancel-after-refresh") {
         controller.abort();
       }

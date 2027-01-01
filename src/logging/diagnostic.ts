@@ -348,7 +348,7 @@ export function logWebhookError(params: DiagnosticLogParams<"webhook.error">) {
 }
 
 export function logMessageQueued(
-  params: Omit<DiagnosticLogParams<"message.queued">, "queueDepth"> & { startedAtMs?: number },
+  params: Omit<DiagnosticLogParams<"message.queued">, "queueDepth">,
 ) {
   logMessageQueuedWithBacklogPolicy(params, true);
 }

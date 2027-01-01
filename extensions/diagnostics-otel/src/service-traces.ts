@@ -22,6 +22,7 @@ import type {
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { redactOtelAttributes } from "./service-attributes.js";
 import { MAX_RETAINED_TRUSTED_SPAN_CONTEXTS } from "./service-constants.js";
+import type { OtelDiagnosticEventPrivateData } from "./service-events.js";
 import type { RpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 import { contextForTraceContext, normalizedTrustedTraceContext } from "./service-trace-context.js";
 import type { HarnessRunDiagnosticEvent } from "./service-types.js";
@@ -47,6 +48,10 @@ export function createDiagnosticsTraceRuntime(
   },
 ) {
   const activeTrustedSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
+  const activeMessageGroups = new Map<
+    NonNullable<OtelDiagnosticEventPrivateData["onGroupEnd"]>,
+    ReturnType<typeof tracer.startSpan>
+  >();
   const activeGatewayHttpSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
   const activeExportedSpan = (spanId: string, httpRequest = false) =>
     httpRequest
@@ -68,12 +73,14 @@ export function createDiagnosticsTraceRuntime(
     retainedHttpContexts.clear();
     for (const span of new Set([
       ...activeTrustedSpans.values(),
+      ...activeMessageGroups.values(),
       ...activeGatewayHttpSpans.values(),
       ...Array.from(activeTrustedSpanAliases.values(), (entry) => entry.span),
     ])) {
       span.end(stopAt);
     }
     activeTrustedSpans.clear();
+    activeMessageGroups.clear();
     activeGatewayHttpSpans.clear();
     activeTrustedSpanAliases.clear();
   };
@@ -542,6 +549,7 @@ export function createDiagnosticsTraceRuntime(
   return {
     tracer,
     activeTrustedSpans,
+    activeMessageGroups,
     activeExportedSpan,
     activeTrustedSpanAliases,
     trustedSpanAliasKey,

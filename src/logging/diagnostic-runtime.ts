@@ -31,7 +31,6 @@ export function logMessageQueuedWithBacklogPolicy(
   params: SessionRef & {
     channel?: string;
     source: string;
-    startedAtMs?: number;
   },
   countsTowardBacklog: boolean,
 ): void {
@@ -43,18 +42,14 @@ export function logMessageQueuedWithBacklogPolicy(
     state.queueDepth += 1;
   }
   touchDiagnosticSessionState(state);
-  emitDiagnosticEvent(
-    {
-      type: "message.queued",
-      sessionId: state.sessionId,
-      sessionKey: state.sessionKey,
-      channel: params.channel,
-      source: params.source,
-      queueDepth: state.queueDepth,
-    },
-    undefined,
-    params.startedAtMs,
-  );
+  emitDiagnosticEvent({
+    type: "message.queued",
+    sessionId: state.sessionId,
+    sessionKey: state.sessionKey,
+    channel: params.channel,
+    source: params.source,
+    queueDepth: state.queueDepth,
+  });
   markDiagnosticActivity();
 }
 

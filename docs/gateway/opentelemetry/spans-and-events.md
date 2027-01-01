@@ -122,7 +122,7 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
   - `openclaw.channel`, `openclaw.webhook`, `openclaw.error`
 - `openclaw.message.delivery`
   - `openclaw.channel`, `openclaw.delivery.kind`, `openclaw.outcome`, `openclaw.errorCategory`, `openclaw.delivery.result_count`
-  - Channel replies use the exported turn or run as their parent. Status is `ERROR` on send failure, `OK` on reported success, and unset when the outcome is unknown.
+  - Channel replies use the exported turn or run as their parent. Group participants share the upstream trace or an `openclaw.message.group` parent when no upstream span exists. Delivery status is `ERROR` on send failure, `OK` on reported success, and unset when the outcome is unknown.
 - `openclaw.session.stuck`
   - `openclaw.state`, `openclaw.ageMs`, `openclaw.queueDepth`
 - `openclaw.memory.pressure`

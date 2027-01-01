@@ -8,6 +8,7 @@ import { AsyncContext } from "../shared/async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { registerListener } from "../shared/listeners.js";
 import type { TalkBrain, TalkEventType, TalkMode, TalkTransport } from "../talk/talk-events.js";
+import { isAbortError } from "./abort-signal.js";
 import type { DatabaseEngineId } from "./database-engine/types.js";
 import type { DiagnosticAuditHealthFields } from "./diagnostic-audit-types.js";
 import {
@@ -806,8 +807,70 @@ export type DiagnosticEventPrivateData = Readonly<{
   harnessContent?: { userPrompt?: string; finalResponse?: string };
 }>;
 
+type QueuedSpanEnd = (outcome?: "skipped" | "error") => void;
+type MessageTraceScope = {
+  trace?: DiagnosticTraceContext;
+  processingStartedAtMs?: number;
+  onDispatchEnd?: (end: QueuedSpanEnd) => void;
+  onGroupEnd?: (end: () => void) => void;
+};
+const messageTraceScope = new AsyncContext<MessageTraceScope>(
+  Symbol.for("openclaw.messageTraceScope"),
+);
+
+export function runWithMessageTraceScope<T>(
+  hooks: Omit<MessageTraceScope, "trace">,
+  run: () => T,
+): T {
+  if (!hasInternalDiagnosticEventInterest("message.queued")) {
+    return run();
+  }
+  const trace = getActiveDiagnosticTraceContext();
+  const outer = messageTraceScope.getStore();
+  return messageTraceScope.run(
+    { ...(outer?.trace === trace ? outer : undefined), trace, ...hooks },
+    run,
+  );
+}
+
+export async function runWithQueuedMessageTrace<T>(
+  run: () => Promise<T>,
+  signals?: { abortSignal?: AbortSignal; turnAdoptionLifecycle?: { abortSignal?: AbortSignal } },
+  onGroupEnd?: MessageTraceScope["onGroupEnd"],
+): Promise<T> {
+  if (!hasInternalDiagnosticEventInterest("message.queued")) {
+    return run();
+  }
+  using queued = new DisposableStack();
+  let outcome: "skipped" | "error" | undefined;
+  try {
+    return await runWithMessageTraceScope(
+      {
+        ...(onGroupEnd ? { onGroupEnd } : {}),
+        onDispatchEnd: (end) =>
+          queued.defer(() => {
+            try {
+              end(outcome);
+            } catch {}
+          }),
+      },
+      run,
+    );
+  } catch (error) {
+    const cancelled =
+      isAbortError(error) ||
+      [signals?.abortSignal, signals?.turnAdoptionLifecycle?.abortSignal].some(
+        (signal) => signal?.aborted && signal.reason === error,
+      );
+    outcome = cancelled ? "skipped" : "error";
+    throw error;
+  }
+}
+
 export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
   Readonly<{
+    onDispatchEnd?: MessageTraceScope["onDispatchEnd"];
+    onGroupEnd?: MessageTraceScope["onGroupEnd"];
     localDeliveryScope?: boolean;
     processingStartedAtMs?: number;
     cronJob?: DiagnosticCronJob;
@@ -960,7 +1023,6 @@ function dispatchDiagnosticEvent(
   metadata: DiagnosticEventMetadata,
   privateData?: DiagnosticExporterPrivateData,
   options: {
-    processingStartedAtMs?: number;
     cronJob?: DiagnosticCronJob;
     hostPluginId?: string;
     workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"];
@@ -1019,13 +1081,18 @@ function dispatchDiagnosticEvent(
           privateValue = privateValues?.() ?? EMPTY_DIAGNOSTIC_PRIVATE_DATA;
           if (
             otel &&
-            event.type === "message.queued" &&
             metadata.internal &&
-            options.processingStartedAtMs !== undefined
+            (event.type === "message.queued" ||
+              event.type === "message.dispatch.started" ||
+              event.type === "message.processed")
           ) {
+            const owner = messageTraceScope.getStore();
+            const scope = owner?.trace === enriched.trace ? owner : undefined;
             privateValue = Object.freeze({
               ...privateValue,
-              processingStartedAtMs: options.processingStartedAtMs,
+              processingStartedAtMs: scope?.processingStartedAtMs,
+              onGroupEnd: scope?.onGroupEnd,
+              onDispatchEnd: scope?.onDispatchEnd,
             });
           }
           if (
@@ -1176,7 +1243,6 @@ export async function waitForDiagnosticEventsDrained(): Promise<void> {
 }
 
 type EmitDiagnosticEventOptions = {
-  processingStartedAtMs?: number;
   toolExecutionLiveness?: DiagnosticToolExecutionLiveness;
   allowSecurityEvent?: boolean;
   coreModelRequestLifecycle?: CoreModelRequestLifecycleProvenance;
@@ -1399,11 +1465,7 @@ function emitDiagnosticEventWithTrust(
   if (queued) {
     scheduleAsyncDiagnosticDrain(state);
   } else if (interested) {
-    dispatchDiagnosticEvent(state, enriched, metadata, privateData, {
-      hostPluginId,
-      cronJob,
-      processingStartedAtMs: options.processingStartedAtMs,
-    });
+    dispatchDiagnosticEvent(state, enriched, metadata, privateData, { hostPluginId, cronJob });
   }
 }
 
@@ -1466,13 +1528,8 @@ export function emitDiagnosticEventWithTrustedTraceContext(event: DiagnosticEven
 export function emitInternalDiagnosticEvent(
   event: InternalDiagnosticEventInput,
   privateData?: DiagnosticEventPrivateData,
-  processingStartedAtMs?: number,
 ): void {
-  emitDiagnosticEventWithTrust(event, false, {
-    internal: true,
-    privateData,
-    processingStartedAtMs,
-  });
+  emitDiagnosticEventWithTrust(event, false, { internal: true, privateData });
 }
 
 export function getInternalDiagnosticEventSequence(): number {
