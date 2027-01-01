@@ -344,6 +344,9 @@ If you change a hook, repeat its ID or add global settings, install prek
 configuration order, with the global settings, original `SKIP` and all
 candidate workflow paths. The runner handles filename expressions, file
 types, stages, aliases, `always_run`, `pass_filenames` and `fail_fast`.
+When `SKIP` excludes every hook for that scanner at the pre-commit stage,
+the selected runner still validates the configuration. This catches invalid
+settings without installing skipped hooks or treating the skip as a missing stage.
 If you use Python-specific expressions such as `(?a)`, keep pre-commit on
 PATH and leave prek off PATH unless the pre-commit store is warm. The checker
 returns a failing runner's exit code and also reports changes to untracked

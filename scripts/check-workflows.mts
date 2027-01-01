@@ -189,18 +189,15 @@ function workflowPlan(
     caches: hooks.map((hook) => {
       const stages = hook.stages?.length ? hook.stages : settings.default_stages;
       const selected = !stages || stages.includes("pre-commit") || stages.includes("commit");
+      const skip = skipped.has(tool) || skipped.has(hook.alias ?? "");
       const language = hook.language ?? (tool === "zizmor" ? "python" : "golang");
       return {
         tool,
         repo,
         revision,
         selected,
-        checkoutOnly:
-          !selected ||
-          skipped.has(tool) ||
-          skipped.has(hook.alias ?? "") ||
-          language === "system" ||
-          language === "script",
+        skip,
+        checkoutOnly: !selected || skip || language === "system" || language === "script",
         args: hook.args,
         dependencies: hook.additional_dependencies,
         languageVersion:
@@ -222,7 +219,7 @@ type WorkflowPlan = ReturnType<typeof workflowPlan>;
 
 async function runPlan(plan: WorkflowPlan, files: string[], regular: string[]) {
   const { tool } = plan;
-  if (skipped.has(tool) && (plan.kind === "stock" || plan.caches.some((hook) => hook.selected))) {
+  if (plan.kind === "stock" && skipped.has(tool)) {
     return;
   }
   if (plan.kind === "configured") {
@@ -369,6 +366,13 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
   const warmed = customized && configuredPreCommitHome(plan.caches);
   const local = installedPrek(env);
 
+  // Both runners validate settings before SKIP. If SKIP removes every eligible hook,
+  // prek run reports no matches, so validate without installing or running the skipped hooks.
+  const validateOnly =
+    customized &&
+    plan.caches.some((hook) => hook.selected) &&
+    plan.caches.every((hook) => !hook.selected || hook.skip);
+  const validation = ["validate-config", file];
   const selected = files.length ? files : [WORKFLOW_DIR + "/.no-workflows.yml"];
   if (
     customized &&
@@ -378,7 +382,7 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
     env.PRE_COMMIT_HOME = warmed || home;
     const failure = runChecked(
       "pre-commit",
-      [...runnerArgs, "--files", ...selected],
+      validateOnly ? validation : [...runnerArgs, "--files", ...selected],
       undefined,
       env,
     );
@@ -391,6 +395,9 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
       });
     }
     return;
+  }
+  if (validateOnly) {
+    return runPrek(local, validation, env, [], tool);
   }
   const args = [
     ...runnerArgs,
