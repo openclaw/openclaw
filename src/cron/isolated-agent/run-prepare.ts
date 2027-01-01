@@ -585,7 +585,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
         const legacyProfileId = jobProfileId
           ? undefined
           : resolveCronLegacyPinnedProfileId(input.job, provider);
-        const selectAuth = (configuredProfileId: string | undefined) =>
+        const selectAuth = (configuredProfileId: string | undefined, hasJobPin = false) =>
           resolveCronAuthSelection({
             agentId,
             cfg: admittedConfig,
@@ -602,6 +602,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
               cronSession.sessionEntry,
               agentSessionKey,
               configuredProfileId,
+              hasJobPin,
             ),
           });
         const ownerAccount =
@@ -623,19 +624,20 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
                 approvedProfileId: ownerAccount,
               })
             : undefined
-          : await selectAuth(jobProfileId ?? legacyProfileId ?? selectedProfileId).catch(
-              (error: unknown) => {
-                if (isMissingCronPinnedProfile(error, legacyProfileId)) {
-                  logWarn(
-                    `[cron:${input.job.id}] Recorded inference account ${legacyProfileId} no longer exists; selecting the account like a chat turn.`,
-                  );
-                  return selectAuth(selectedProfileId);
-                }
-                throw isMissingCronPinnedProfile(error, jobProfileId)
-                  ? refuseMissingCronPinnedAccount(error)
-                  : error;
-              },
-            );
+          : await selectAuth(
+              jobProfileId ?? legacyProfileId ?? selectedProfileId,
+              Boolean(jobProfileId ?? legacyProfileId),
+            ).catch((error: unknown) => {
+              if (isMissingCronPinnedProfile(error, legacyProfileId)) {
+                logWarn(
+                  `[cron:${input.job.id}] Recorded inference account ${legacyProfileId} no longer exists; selecting the account like a chat turn.`,
+                );
+                return selectAuth(selectedProfileId);
+              }
+              throw isMissingCronPinnedProfile(error, jobProfileId)
+                ? refuseMissingCronPinnedAccount(error)
+                : error;
+            });
         const authProfileId = authSelection?.profileId;
         const liveSelection: LiveSessionModelSelection = {
           provider,

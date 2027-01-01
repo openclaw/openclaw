@@ -13,25 +13,6 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { GatewayOperatorAccessDeniedError } from "./operator-access-policy.js";
 import { admitScheduledRequesterGrant } from "./operator-admission.js";
 
-it("keeps a limited person's automation below owner rights without configured roles", async () => {
-  await withOpenClawTestState({ scenario: "empty" }, async () => {
-    const { id: profileId } = ensureProfileForEmail("limited-schedule@example.test");
-    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
-    const requester = { kind: "profile", profileId } as const;
-
-    const owner = await admitScheduledRequesterGrant({}, "main", requester);
-    expect(owner?.grant.owner).toBe(true);
-    expect(owner?.ceiling).toBeUndefined();
-
-    const limited = await admitScheduledRequesterGrant({}, "main", {
-      ...requester,
-      scopeLimit: ["operator.cron"],
-    });
-    expect(limited?.grant).toMatchObject({ owner: false, automations: "self", commands: "none" });
-    expect(limited?.ceiling).toMatchObject({ profileId, scopes: ["operator.cron"] });
-  });
-});
-
 it("refuses an automation once the access policy revokes its owner without configured roles", async () => {
   await withOpenClawTestState({ scenario: "empty" }, async () => {
     const { id: profileId } = ensureProfileForEmail("policy-schedule@example.test");

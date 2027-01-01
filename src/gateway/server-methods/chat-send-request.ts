@@ -350,6 +350,17 @@ export function normalizeChatSendRequest(params: {
   const turnKind =
     !commandInterpretationSuppressed && isBtwRequestText(inboundMessage) ? "btw" : "main";
   const normalizedAttachments = normalizeRpcAttachmentsToChatAttachments(p.attachments);
+  const uploadedImage = normalizedAttachments.find((item) => item.imageUploadId !== undefined);
+  if (
+    uploadedImage &&
+    (p.attachments?.length !== 1 ||
+      uploadedImage.content !== undefined ||
+      uploadedImage.videoUploadId !== undefined ||
+      uploadedImage.type === "native-audio" ||
+      !uploadedImage.sha256)
+  ) {
+    return reject("Send the uploaded image as a single attachment without inline data.");
+  }
   if (hasIncompleteRecording(normalizedAttachments)) {
     return reject(INCOMPLETE_RECORDING_MESSAGE);
   }
@@ -431,6 +442,9 @@ export function normalizeChatSendRequest(params: {
       })
     : JSON.stringify([
         p.message,
+        ...(uploadedImage
+          ? [{ imageUploadId: uploadedImage.imageUploadId, sha256: uploadedImage.sha256 }]
+          : []),
         ...(params.activeSteer
           ? [{ operation: "active-steer", sessionId: p.sessionId, ...params.activeSteer }]
           : []),

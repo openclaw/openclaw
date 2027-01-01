@@ -363,8 +363,12 @@ class BrokerHost implements SpawnBrokerHost {
     if (serialize(bootstrap).byteLength > MAX_BOOTSTRAP_BYTES) {
       throw new SpawnBrokerError("Spawn broker bootstrap exceeds its IPC bound");
     }
+    const stdin =
+      process.platform === "win32" && this.resourceAuthority?.attachmentsOnly
+        ? "ignore"
+        : "inherit";
     const child = spawn(process.execPath, resolveRuntimeWorkerArgv(this.workerUrl), {
-      stdio: ["inherit", "ignore", "pipe", "ipc"],
+      stdio: [stdin, "ignore", "pipe", "ipc"],
       detached: true,
       serialization: "advanced",
     });

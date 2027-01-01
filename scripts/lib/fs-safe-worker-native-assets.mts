@@ -146,26 +146,35 @@ export async function prepareWorkerDarwinNativeAssets(rootDir: string, manifestP
         const cacheMiss = bytes === undefined;
         if (bytes === undefined) {
           const slug = name.slice(name.lastIndexOf("/") + 1);
-          const response = await fetch(`${registryUrl}${name}/-/${slug}-${version}.tgz`, {
-            redirect: "error",
-            signal: AbortSignal.timeout(60_000),
-          });
-          if (!response.ok || !response.body) {
-            await response.body?.cancel();
-            throw new Error(
-              `Worker native package download failed: ${name} HTTP ${response.status}`,
-            );
-          }
-          const downloaded: Uint8Array[] = [];
-          let size = 0;
-          for await (const chunk of response.body) {
-            size += chunk.byteLength;
-            if (size > 32 * 1024 * 1024) {
-              throw new Error(`Worker native package archive exceeds its byte limit: ${name}`);
+          try {
+            const response = await fetch(`${registryUrl}${name}/-/${slug}-${version}.tgz`, {
+              redirect: "error",
+            });
+            if (!response.ok || !response.body) {
+              await response.body?.cancel();
+              throw new Error(
+                `Worker native package download failed: ${name} HTTP ${response.status}`,
+              );
             }
-            downloaded.push(chunk);
+            const downloaded: Uint8Array[] = [];
+            let size = 0;
+            for await (const chunk of response.body) {
+              size += chunk.byteLength;
+              if (size > 32 * 1024 * 1024) {
+                throw new Error(`Worker native package archive exceeds its byte limit: ${name}`);
+              }
+              downloaded.push(chunk);
+            }
+            bytes = Buffer.concat(downloaded);
+          } catch (cause) {
+            const reason =
+              cause instanceof Error && cause.cause instanceof Error
+                ? ` (${String(cause.cause)})`
+                : "";
+            throw new Error(`Could not download ${name}@${version}: ${String(cause)}${reason}`, {
+              cause,
+            });
           }
-          bytes = Buffer.concat(downloaded);
         }
         verifyWorkerNativeArchive(bytes, integrity, name);
         if (cacheMiss) {

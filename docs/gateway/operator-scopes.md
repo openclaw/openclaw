@@ -39,18 +39,18 @@ Without `operator.admin`, `config.get` returns only display and policy values, a
 
 ### Automations
 
-| Action                                                                                           | Requirement                                                                          |
-| ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
-| Scheduler status                                                                                 | `operator.read`                                                                      |
-| Edit, pause, resume, run, or remove your own jobs, or change their scratch data                  | Verified ownership, with `operator.write` in the role and the paired device grant    |
-| Create jobs directly, manage or reassign other people's jobs, or jobs without a verified creator | `operator.admin`                                                                     |
-| Change, enable, or manually run command jobs, on-exit jobs, and Gateway-hosted streams           | `operator.admin`. Owners can still rename, pause, delete, or transfer eligible jobs. |
-| Manage jobs across conversations                                                                 | A fresh Control UI or native app admin turn with `operator.admin`                    |
-| Restrict everyone, including admins, to their own scope                                          | `tools.gatewayPolicy.automations.scope: "caller"`                                    |
+| Action                                                                                            | Requirement                                                                       |
+| ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Scheduler status                                                                                  | `operator.read`                                                                   |
+| Edit, pause, resume, run, or remove your own jobs, or change their scratch data                   | Verified ownership, with `operator.write` in the role and the paired device grant |
+| Create jobs directly, manage or take over other people's jobs, or jobs without a verified creator | `operator.admin`                                                                  |
+| Change, enable, or manually run command jobs, on-exit jobs, and Gateway-hosted streams            | `operator.admin`. Owners can still rename, pause, or delete them.                 |
+| Manage jobs across conversations                                                                  | A fresh Control UI or native app admin turn with `operator.admin`                 |
+| Restrict everyone, including admins, to their own scope                                           | `tools.gatewayPolicy.automations.scope: "caller"`                                 |
 
-**Transfer a job.** Change **Agent** > **Owner** and save. The recipient may need to select **Accept and use my account**; until then nothing changes. Paused jobs stay paused. A new owner does not widen the job's scopes, tools, routing or approval limits.
+**Take over a job.** An administrator signed in with their own profile, not only a token, opens it and chooses **Take over**. It runs with their access. Paused jobs stay paused, except guest jobs whose invitation ended. Jobs cannot be assigned to others.
 
-To transfer a job to the OpenClaw ID owner, that person must be signed in as **Shared owner** with admin access. A token or password is not enough.
+Offers from earlier versions still work: the recipient can **Accept and use my account**, the owner can **Cancel transfer**.
 
 ### Self-service exceptions
 
@@ -231,7 +231,7 @@ File tools stay in the session root. Commands start there but are not confined t
 }
 ```
 
-- Include `tool_search`, `tool_describe` and `dispatch_action` when participants need deferred tools. Include `automations` to let them create jobs.
+- Include `tool_search`, `tool_describe` and `dispatch_action` when participants need deferred tools. Include `automations` to let them change the jobs they already have; participants cannot create new ones.
 - Participants can never use the `openclaw` tool or change config, roles, members or plugins, even with `"*"`.
 - The list does not sandbox plugins, MCP servers, desktop access or channel credentials.
 - Participant turns need the **OpenClaw** runtime on the Gateway, not a CLI harness or a remote worker.

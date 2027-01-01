@@ -708,12 +708,17 @@ function buildFailureAlertPayload(params: {
           timeZone: resolveUserTimezone(params.userTimezone),
         })
       : undefined;
+  const refusalDetail = refusal && cronRefusalDetail(refusal, params.job);
+  const errorText =
+    refusalDetail && refusal?.startsWith("automation-owner-")
+      ? params.error?.replace(operatorRefusalGuidance(refusal), refusalDetail)
+      : params.error;
   const detailLines =
     params.route.mode === "webhook"
       ? [
           ...(errorReason || refusal ? [`Cause: ${errorReason ?? refusal}`] : []),
-          ...(refusal ? [operatorRefusalGuidance(refusal)] : []),
-          `${detailLabel}: ${truncateUtf16Safe(params.error?.trim() || "unknown reason", 200)}`,
+          ...(refusalDetail ? [refusalDetail] : []),
+          `${detailLabel}: ${truncateUtf16Safe(errorText?.trim() || "unknown reason", 200)}`,
         ]
       : params.localProviderUnavailable
         ? [
@@ -723,10 +728,10 @@ function buildFailureAlertPayload(params: {
               ? "OpenClaw will check again on a later scheduled run."
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
-        : refusal &&
+        : refusalDetail &&
             params.failureNotificationDetail?.kind !== "missing-creator-channel" &&
             params.failureNotificationDetail?.kind !== "sender-not-owner"
-          ? [cronRefusalDetail(refusal)]
+          ? [refusalDetail]
           : cronFailureDetailLines(
               keyHint || accountHint || unconfirmedAuth ? "auth_permanent" : errorReason,
               params.failureNotificationDetail,
@@ -943,7 +948,7 @@ export function finalizeAutomationChecks(
     triggerChecks?: AutomationChecks;
     scheduled: boolean;
     terminalOneShot?: boolean;
-    runAtMs: number;
+    result: { startedAt: number; endedAt: number };
     deferredNotifications: DeferredCronNotifications;
   },
 ): void {
@@ -999,13 +1004,13 @@ export function finalizeAutomationChecks(
     params.deferredNotifications.push({
       kind: "failure-repair",
       repairId,
-      job: cronNotificationJob(job),
+      job: cronNotificationJob(job, params.result, "check"),
       text: buildCronFailureRepairBrief({
         job,
         consecutiveErrors: 0,
         error: due.map((id) => `${id}: ${broken.get(id)}`).join("\n"),
         checkIds: due,
-        runAtMs: params.runAtMs,
+        runAtMs: params.result.startedAt,
         terminal,
       }),
     });
@@ -1023,7 +1028,7 @@ function maybeEmitFailureAlert(
     errorReason?: FailoverReason;
     terminalAuthRecovery?: CronAuthRecovery;
     failureNotificationDetail?: CronFailureNotificationDetail;
-    runAtMs: number;
+    result: { startedAt: number; endedAt: number };
     consecutiveCount: number;
     streakCount?: number;
     delivery?: CronDeliveryTrace;
@@ -1048,8 +1053,18 @@ function maybeEmitFailureAlert(
   const terminal = params.terminalOneShot === true;
   const endedOneTime = terminal && params.job.schedule.kind === "at";
   const senderNotOwner = params.failureNotificationDetail?.kind === "sender-not-owner";
+  const alertsOff =
+    params.job.failureAlert === false ||
+    (!params.job.failureAlert &&
+      resolveCronFailureAlertDefaults(
+        resolveCronDeliveryDefaultsScope(
+          state.deps.cronConfig,
+          params.job,
+          state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
+        ),
+      )?.enabled === false);
   const alertConfig: typeof params.alertConfig =
-    senderNotOwner && params.job.failureAlert !== false
+    senderNotOwner && !alertsOff
       ? { ...AGENT_SESSION_NOTICE, target: "owner", listedOwnerOnly: true, cooldownMs: 0 }
       : params.alertConfig;
   const missingCreatorChannel =
@@ -1092,14 +1107,7 @@ function maybeEmitFailureAlert(
       params.status === "error" &&
       isSignInFailure(params.errorReason) &&
       (terminal || isJobEnabled(params.job)) &&
-      params.job.failureAlert !== false &&
-      resolveCronFailureAlertDefaults(
-        resolveCronDeliveryDefaultsScope(
-          state.deps.cronConfig,
-          params.job,
-          state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
-        ),
-      )?.enabled !== false
+      !alertsOff
     ) {
       const incident = failureIncident({ ...params, route: AGENT_SESSION_NOTICE });
       if (terminal) {
@@ -1117,7 +1125,7 @@ function maybeEmitFailureAlert(
       params.deferredNotifications.push({
         kind: "auto-disabled",
         skipRepairAfterPost: true,
-        job: cronNotificationJob(params.job),
+        job: cronNotificationJob(params.job, params.result),
         text: (params.terminalAuthRecovery !== undefined || params.errorReason === "auth_permanent"
           ? [
               `⚠️ Automation "${params.job.name || params.job.id}" failed.`,
@@ -1194,7 +1202,7 @@ function maybeEmitFailureAlert(
     }
     transportOnly ||= notification === "retry" && !missingCreatorChannel;
   }
-  const job = cronNotificationJob(params.job);
+  const job = cronNotificationJob(params.job, params.result);
   if (ownerIncident) {
     const current = recordUnresolvedFailure(params.job, params.failureNotificationDetail);
     current.renewalAlert = ownerIncident;
@@ -1245,7 +1253,7 @@ function maybeEmitFailureAlert(
     ...(alertConfig.mode === "webhook"
       ? { ownerFallbackText: payloadFor(AGENT_SESSION_NOTICE).text }
       : {}),
-    runAtMs: params.runAtMs,
+    runAtMs: params.result.startedAt,
     route: alertConfig,
   };
   if (repair) {
@@ -1258,7 +1266,7 @@ function maybeEmitFailureAlert(
         consecutiveErrors: consecutiveCount,
         error: params.error,
         errorReason: params.errorReason,
-        runAtMs: params.runAtMs,
+        runAtMs: params.result.startedAt,
         previousFailureAlert: params.previousAlert,
         terminal,
       }),
@@ -1301,6 +1309,7 @@ export function finalizeCronFailureNotifications(
       hadPotentialSideEffects?: boolean;
       delivery?: CronDeliveryTrace;
       startedAt: number;
+      endedAt: number;
     };
     completionStatus: CronCompletionStatus;
     terminalOneShot?: boolean;
@@ -1362,7 +1371,7 @@ export function finalizeCronFailureNotifications(
       terminalAuthRecovery: params.result.terminalAuthRecovery,
       hadPotentialSideEffects: params.result.hadPotentialSideEffects,
       failureNotificationDetail: params.result.failureNotificationDetail,
-      runAtMs: params.result.startedAt,
+      result: params.result,
       delivery: params.result.delivery,
       consecutiveCount: Math.max(
         (params.result.status === "skipped"
@@ -1396,7 +1405,7 @@ export function finalizeCronFailureNotifications(
     if (!notification) {
       return;
     }
-    const job = cronNotificationJob(params.job);
+    const job = cronNotificationJob(params.job, params.result);
     const route = params.alertConfig;
     const jobName = job.name || job.id;
     const ownerFallbackText = [

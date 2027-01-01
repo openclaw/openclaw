@@ -1,6 +1,7 @@
 import { assert, describe, expect, it } from "vitest";
 import { sanitizeUserFacingText } from "../embedded-agent-helpers/sanitize-user-facing-text.js";
 import { renderAssistantFormatFailureCopy } from "./assistant-request-failure-copy.js";
+import { classifyFailoverSignal } from "./classify.js";
 import { resolveReplyFailoverFacts } from "./request-error-facts.js";
 import {
   AUTH_INVALID_TOKEN_USER_TEXT,
@@ -173,6 +174,20 @@ describe("failover user copy", () => {
     );
   });
 
+  it("renders Google's depleted prepayment 402 as billing, not a rate limit", () => {
+    const error =
+      'Google Interactions API error HTTP 402: {"error":{"code":402,"message":"Your prepayment credits are depleted. Please go to AI Studio at https://ai.studio/projects to manage your project and billing.","status":"RESOURCE_EXHAUSTED"}}';
+    expect(classifyFailoverSignal({ provider: "google", status: 402, message: error })).toEqual({
+      kind: "reason",
+      reason: "billing",
+    });
+    const copy = billingCopy({
+      attempts: [{ provider: "google", model: "gemini-3.8-flash", reason: "billing", error }],
+    });
+    expect(copy).toMatch(/billing/i);
+    expect(copy).not.toContain("short break");
+  });
+
   it("keeps already rendered billing copy classified as billing", () => {
     for (const authMode of [undefined, "oauth"] as const) {
       const stored = `${billingCopy({ provider: "openrouter", model: "moonshotai/kimi-k3", authMode })} | 402`;
@@ -206,6 +221,31 @@ describe("failover user copy", () => {
     expect(missingKeyCopy({ provider: "provider-with-secret-name" })).toBe(
       "⚠️ This AI service isn't set up yet. Sign in under Models in the OpenClaw app or run `openclaw configure`.",
     );
+  });
+
+  it.each([
+    [
+      "Rate limit reached. Retry in 2402029 seconds.",
+      "Rate limit reached. Retry in 27 days, 19 hours, 14 minutes.",
+    ],
+    ["Quota exceeded. Resets in 7200s.", "Quota exceeded. Resets in 2 hours."],
+    ["Rate limit reached. Retry in 86399 seconds.", "Rate limit reached. Retry in 1 day."],
+    [
+      "Rate limit reached. Retry in 86401 seconds.",
+      "Rate limit reached. Retry in 1 day, 1 minute.",
+    ],
+    [
+      "Rate limit reached. Try again in 15 seconds.",
+      "Rate limit reached. Try again in 15 seconds.",
+    ],
+  ])("renders provider countdowns in readable units: %s", (message, expected) => {
+    const raw = `429 ${JSON.stringify({ error: { message } })}`;
+    const attempts = [
+      { provider: "fixture", model: "model", reason: "rate_limit", error: raw },
+    ] as const;
+    expect(rate(raw)).toBe(`⚠️ ${expected}`);
+    expect(reply({ message: raw })).toBe(`⚠️ ${expected}`);
+    expect(reply({ message: "All models failed (1)", attempts })).toBe(`⚠️ ${expected}`);
   });
 
   it("renders transient copy from the classified reason", () => {

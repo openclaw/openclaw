@@ -22,7 +22,9 @@ data class ChatReactionAccess(
   val scopes: Set<String> = emptySet(),
   val sessionCap: String? = null,
   val viewerId: String? = null,
-)
+) {
+  val canWrite: Boolean get() = scopes.any { it.trim() == "operator.write" || it.trim() == "operator.admin" }
+}
 
 internal fun canReactToSession(
   access: ChatReactionAccess,
@@ -35,7 +37,7 @@ internal fun canReactToSession(
   if (
     !connected || !methodAdvertised || catalog || session.archived == true ||
     access.role?.trim() != "operator" || access.sessionCap == "none" ||
-    access.scopes.none { it.trim() == "operator.write" || it.trim() == "operator.admin" }
+    !access.canWrite
   ) {
     return false
   }

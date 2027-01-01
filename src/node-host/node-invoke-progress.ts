@@ -51,7 +51,9 @@ export function createNodeInvokeProgressWriter(params: {
         seq,
         chunk,
       },
-      params.signal ? { signal: params.signal } : undefined,
+      params.signal || params.frame.traceparent
+        ? { signal: params.signal, traceparent: params.frame.traceparent }
+        : undefined,
     );
     seq += 1;
   };

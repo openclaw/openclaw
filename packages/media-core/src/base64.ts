@@ -1,3 +1,5 @@
+const CANONICAL_CHUNK_CHARS = 64 * 1024;
+
 export function estimateBase64DecodedBytes(base64: string): number {
   const padding =
     base64.length % 4 === 0 && base64.endsWith("=") ? (base64.endsWith("==") ? 2 : 1) : 0;
@@ -27,6 +29,27 @@ function base64DataValue(code: number): number {
   return code === 0x2b ? 62 : code === 0x2f ? 63 : -1;
 }
 
+function isCanonicalBase64(value: string): boolean {
+  if (
+    typeof Buffer === "undefined" ||
+    value.length <= CANONICAL_CHUNK_CHARS ||
+    value.length % 4 !== 0
+  ) {
+    return false;
+  }
+  const padding = value.indexOf("=");
+  if (padding !== -1 && padding < value.length - 2) {
+    return false;
+  }
+  for (let start = 0; start < value.length; start += CANONICAL_CHUNK_CHARS) {
+    const chunk = value.slice(start, start + CANONICAL_CHUNK_CHARS);
+    if (Buffer.from(chunk, "base64").toString("base64") !== chunk) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function canonicalizeBase64(base64: string): string | undefined {
   const facts = inspectBase64(base64, "canonical");
   return facts?.canonicalPadBits ? facts.base64 : undefined;
@@ -38,6 +61,9 @@ export function inspectBase64(
 ): Base64Facts | undefined {
   if (dialect === "attachment" && (base64.length === 0 || base64.length % 4 !== 0)) {
     return undefined;
+  }
+  if (isCanonicalBase64(base64)) {
+    return { base64, decodedBytes: estimateBase64DecodedBytes(base64), canonicalPadBits: true };
   }
   let out: Buffer | undefined;
   let outLen = 0;

@@ -27,6 +27,8 @@ const codex = await loadBundledPluginFacade<{
 }>({ pluginId: "codex", artifactBasename: "test-api.js" });
 
 describe("resolveRequesterToolPolicies", () => {
+  const parentRoom = "agent:main:telegram:group:-100123";
+
   const requester = "agent:main:discord:direct:alice";
   const runtimeDeny = { deny: ["group:runtime", "group:fs"] };
   const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-requester-policy-");
@@ -299,6 +301,85 @@ describe("resolveRequesterToolPolicies", () => {
     const after = await resolve({ telegram: { groups: { dev: { tools: { deny: ["exec"] } } } } });
     expect(after).toMatchObject({ toolPolicyScope: "turn", toolPolicyRestricted: true });
   });
+
+  it.each([
+    { who: "nobody signed in", origin: undefined, denied: true },
+    {
+      who: "a signed-in person in this chat",
+      origin: { sessionKey: "agent:main:subagent:older", operatorProfileId: "bob" },
+      denied: true,
+    },
+    {
+      who: "a signed-in person from another chat",
+      origin: { sessionKey: "agent:main:main", operatorProfileId: "bob" },
+      denied: false,
+    },
+  ])(
+    "applies the parent room's tool rules to an older child chat: $who",
+    async ({ origin, denied }) => {
+      const policies = await resolvePolicy({
+        config: config({
+          channels: { telegram: { groups: { "-100123": { tools: { deny: ["web_search"] } } } } },
+        }),
+        agentId: "main",
+        sessionKey: "agent:main:subagent:older",
+        spawnedBy: "agent:main:telegram:group:-100123",
+        requesterOrigin: origin,
+      });
+      expect(isToolAllowedByPolicyName("web_search", policies.groupPolicy)).toBe(!denied);
+    },
+  );
+
+  it.each([
+    { chat: "a group's helper", entry: { spawnedBy: parentRoom }, person: "bob", denied: true },
+    { chat: "a group's helper", entry: { spawnedBy: parentRoom }, person: undefined, denied: true },
+    {
+      chat: "a chat opened by a group's agent",
+      entry: { $creatorSession: { sessionKey: parentRoom } },
+      person: "bob",
+      denied: true,
+    },
+    {
+      chat: "a group's helper with saved limits",
+      entry: {
+        spawnedBy: parentRoom,
+        spawnDepth: 1,
+        inheritedToolPolicyVersion: 1,
+        inheritedToolDeny: ["exec"],
+      },
+      person: "bob",
+      denied: true,
+      saved: ["exec"],
+    },
+    {
+      chat: "a direct chat's helper",
+      entry: { spawnedBy: "agent:main:telegram:direct:42" },
+      person: "bob",
+      denied: false,
+    },
+    { chat: "a chat without a parent", entry: {}, person: "bob", denied: false },
+  ])(
+    "applies the parent room's tool rules to web chat in $chat (person=$person)",
+    async ({ entry, person, denied, saved }) => {
+      const sessionKey = "agent:main:subagent:older";
+      const policies = await resolvePolicy({
+        config: config({
+          channels: { telegram: { groups: { "-100123": { tools: { deny: ["web_search"] } } } } },
+        }),
+        agentId: "main",
+        sessionKey,
+        preparedSessionCapabilityStore: { [sessionKey]: entry },
+        requesterOrigin: {
+          sessionKey,
+          operatorProfileId: person,
+          messageProvider: "webchat",
+          chatType: "direct",
+        },
+      });
+      expect(isToolAllowedByPolicyName("web_search", policies.groupPolicy)).toBe(!denied);
+      expect(policies.inheritedToolPolicy?.deny).toEqual(saved);
+    },
+  );
 
   it("limits a script without a scheduled policy to its owner's tools", () => {
     const owner = { messageProvider: "webchat", senderId: "bob" };

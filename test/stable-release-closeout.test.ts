@@ -1,11 +1,19 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  duplicateDockerApproval,
+  verifyStablePublishRecovery,
+} from "../scripts/lib/stable-publish-recovery.mjs";
 import {
   extractStableChangelogSection,
   findAppcastWithdrawal,
   parseStableReleaseTag,
   verifyStableMainCloseout,
 } from "../scripts/lib/stable-release-closeout.mjs";
+import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
 
 const release = {
   tagName: "v2026.6.8",
@@ -177,7 +185,74 @@ const shippedJulyReplayFixture = shippedReplayFixture("2026.7.1", "2026.7.2", tr
 const shippedSeptemberReplayFixture = shippedReplayFixture("2026.9.2", "2026.9.2", false);
 const shippedReplayFixtures = [shippedJulyReplayFixture, shippedSeptemberReplayFixture];
 
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
 describe("stable release closeout", () => {
+  it("records the closeout merge but verifies late macOS feeds at resumed dispatch", () => {
+    const root = tempDirs.make("resumed-feeds-");
+    const mainSha = "a".repeat(40);
+    const tagSha = "b".repeat(40);
+    for (const [dir, sha] of [
+      ["merge", mainSha],
+      ["tag", tagSha],
+      ["dispatch", "c".repeat(40)],
+    ] as const) {
+      execFileSync("git", ["init", "--quiet", dir], { cwd: root });
+      writeFileSync(path.join(root, dir, ".git/HEAD"), `${sha}\n`);
+      if (dir !== "dispatch") {
+        writeFileSync(
+          path.join(root, dir, "package.json"),
+          JSON.stringify({ version: thinVersion }),
+        );
+        writeFileSync(path.join(root, dir, "CHANGELOG.md"), thinChangelog);
+      }
+    }
+    for (const suffix of ["", "-arm64", "-x86_64"]) {
+      writeFileSync(path.join(root, "merge", `appcast${suffix}.xml`), "stale");
+      writeFileSync(path.join(root, "dispatch", `appcast${suffix}.xml`), thinFeed(suffix));
+    }
+    writeFileSync(path.join(root, "release.json"), JSON.stringify(thinCloseoutParams.release));
+    writeFileSync(
+      path.join(root, "recovery.json"),
+      JSON.stringify({
+        mode: "resumed-activation-v1",
+        releaseTag: thinTag,
+        sourceSha: tagSha,
+        activation: { runId: "16" },
+        fullReleaseValidation: { runId: "11", runAttempt: "2" },
+      }),
+    );
+    const args = {
+      tag: thinTag,
+      "main-dir": "merge",
+      "tag-dir": "tag",
+      "dispatch-dir": "dispatch",
+      "release-json": "release.json",
+      "full-release-validation-run-id": "11",
+      "full-release-validation-run-attempt": "2",
+      "release-publish-run-id": "16",
+      "rollback-drill-id": "fixture",
+      "rollback-drill-date": new Date().toISOString().slice(0, 10),
+      "recover-resumed-activation": "true",
+      "publish-recovery": "recovery.json",
+      output: "out.json",
+    };
+    execFileSync(
+      process.execPath,
+      [
+        path.resolve("scripts/verify-stable-main-closeout.mjs"),
+        ...Object.entries(args).flatMap(([key, value]) => [`--${key}`, value]),
+      ],
+      { cwd: root },
+    );
+    expect(JSON.parse(readFileSync(path.join(root, "out.json"), "utf8"))).toMatchObject({
+      mainSha,
+      releaseTagSha: tagSha,
+      appcast: "verified",
+      appcastSha256: sha256(thinFeed()),
+    });
+  });
+
   it("parses stable and correction tags", () => {
     expect(parseStableReleaseTag("v2026.6.8")).toBe("2026.6.8");
     expect(parseStableReleaseTag("v2026.6.8-2")).toBe("2026.6.8");
@@ -451,43 +526,169 @@ describe("stable release closeout", () => {
     );
   });
 
-  it("records the independently verified split attempts and refuses missing or changed replay proof", () => {
-    const publishRecovery = {
-      npmDockerVerified: true,
-      mode: "split-publication-v1",
-      releaseTag: "v2026.6.8",
-      sourceSha: "tag-sha",
-      toolingSha: "a".repeat(40),
-      fullReleaseValidation: { runId: "11", runAttempt: "2" },
-      originalParent: { runId: "12", runAttempt: "3", conclusion: "failure" },
-      npm: { runId: "13", runAttempt: "1", jobId: "130" },
-      docker: { runId: "14", runAttempt: "1", jobId: "140" },
+  it("preserves duplicate approval identity only on settled checksum replay", () => {
+    const tag = "v2026.6.8";
+    const parent = { id: 16, run_attempt: 1, head_sha: "b".repeat(40) };
+    const waiting = {
+      id: 162,
+      run_id: 16,
+      run_attempt: 1,
+      head_sha: parent.head_sha,
+      name: `Publish Docker images / Approve Docker images for ${tag}`,
+      status: "waiting",
+      conclusion: null,
     };
-    const params = {
-      ...validCloseoutParams,
-      allowFailedPublishRecovery: true,
-      publishRecovery,
+    const initial = duplicateDockerApproval(
+      [waiting],
+      { ...parent, status: "waiting", conclusion: null },
+      tag,
+      false,
+    );
+    const approved = { ...waiting, status: "completed", conclusion: "success" };
+    const failedPublish = {
+      ...approved,
+      id: 163,
+      name: "Publish Docker images / Publish prepared Docker images",
+      conclusion: "failure",
     };
-    const first = succeeds(params);
-    expect(first?.releasePublishRecovery).toEqual(publishRecovery);
-    const replay = { ...params, existingManifest: first };
-    expect(verify(replay).manifest).toEqual(first);
-    for (const replacement of [
-      undefined,
-      { ...publishRecovery, docker: { ...publishRecovery.docker, runAttempt: "2" } },
-    ]) {
-      rejects({ ...replay, publishRecovery: replacement });
+    const failedRun = { ...parent, status: "completed", conclusion: "failure" };
+    expect(duplicateDockerApproval([approved, failedPublish], failedRun, tag, true).id).toBe(
+      initial.id,
+    );
+    expect(() =>
+      duplicateDockerApproval([approved, failedPublish], failedRun, tag, false),
+    ).toThrow();
+    const cancelledRun = { ...failedRun, conclusion: "cancelled" };
+    for (const jobs of [[approved], [approved, { ...failedPublish, conclusion: "skipped" }]]) {
+      expect(duplicateDockerApproval(jobs, cancelledRun, tag, true).id).toBe(initial.id);
+      expect(() => duplicateDockerApproval(jobs, cancelledRun, tag, false)).toThrow();
     }
-    for (const patch of [
-      { allowFailedPublishRecovery: false },
-      { releaseTagSha: "another-sha" },
-      { tag: "v2026.6.8-2", release: { ...release, tagName: "v2026.6.8-2" } },
-      { fullReleaseValidationRunAttempt: "3" },
-      { releasePublishRunId: "15" },
+    for (const jobs of [
+      [approved, failedPublish, failedPublish],
+      [approved, { ...failedPublish, run_attempt: 2 }],
+      [approved, { ...failedPublish, name: "another job" }],
+      [approved, { ...failedPublish, status: "in_progress" }],
     ]) {
-      rejects({ ...params, ...patch });
+      expect(() => duplicateDockerApproval(jobs, failedRun, tag, true)).toThrow();
+    }
+    for (const conclusion of ["cancelled", "failure", "success"]) {
+      const settled = { ...waiting, status: "completed", conclusion };
+      const run = { ...parent, status: "completed", conclusion };
+      expect(duplicateDockerApproval([settled], run, tag, true).id).toBe(initial.id);
+      expect(() => duplicateDockerApproval([settled], run, tag, false)).toThrow();
+      for (const jobs of [
+        [waiting],
+        [settled, settled],
+        [{ ...settled, run_attempt: 2 }],
+        [{ ...settled, conclusion: "skipped" }],
+        [settled, { ...settled, name: "another job", conclusion: "failure" }],
+      ]) {
+        expect(() => duplicateDockerApproval(jobs, run, tag, true)).toThrow();
+      }
     }
   });
+
+  it("rejects incomplete, reused, or unbound resumed attempts before fetching publication proof", async () => {
+    const sourceSha = "a".repeat(40);
+    const runs = { original: "12/1", npm: "13/2", docker: "14/1", activation: "16/1" };
+    const verifyResume = (patch: Partial<typeof runs>) =>
+      verifyStablePublishRecovery({
+        tag: release.tagName,
+        sourceSha,
+        manifest: { targetSha: sourceSha, runId: "11", runAttempt: "2" },
+        evidence: {
+          releaseTag: release.tagName,
+          releaseVersion: "2026.6.8",
+          releasePublishRunId: "16",
+          npmDistTag: "latest",
+          workflowRuns: [
+            { label: "Full Release Validation", id: "11", runAttempt: "2", targetSha: sourceSha },
+            { label: "OpenClaw NPM Release", id: "13", runAttempt: 2 },
+          ],
+        },
+        resumedActivation: { ...runs, ...patch },
+      });
+    await expect(verifyResume({ docker: "14" })).rejects.toThrow("invalid docker run/attempt");
+    await expect(verifyResume({ original: "13/1" })).rejects.toThrow("distinct runs");
+    await expect(verifyResume({ npm: "13/1" })).rejects.toThrow(
+      "resumed evidence identity mismatch",
+    );
+    await expect(verifyResume({ activation: "17/1" })).rejects.toThrow(
+      "resumed evidence identity mismatch",
+    );
+  });
+
+  it.each([false, true])(
+    "binds split attempts and rejects changed replay proof (resumed: %s)",
+    (resumed) => {
+      const publishRecovery = {
+        npmDockerVerified: true,
+        mode: resumed ? "resumed-activation-v1" : "split-publication-v1",
+        ...(resumed
+          ? {
+              activation: {
+                runId: "16",
+                runAttempt: "1",
+                approvalJobId: "160",
+                activationJobId: "161",
+                toolingSha: "b".repeat(40),
+              },
+            }
+          : {}),
+        releaseTag: "v2026.6.8",
+        sourceSha: "tag-sha",
+        toolingSha: "a".repeat(40),
+        fullReleaseValidation: { runId: "11", runAttempt: "2" },
+        originalParent: { runId: "12", runAttempt: "3", conclusion: "failure" },
+        npm: { runId: "13", runAttempt: "1", jobId: "130" },
+        docker: { runId: "14", runAttempt: "1", jobId: "140" },
+      };
+      const params = {
+        ...validCloseoutParams,
+        releasePublishRunId: resumed ? "16" : "12",
+        allowFailedPublishRecovery: !resumed,
+        recoverResumedActivation: resumed,
+        publishRecovery,
+      };
+      const first = succeeds(params);
+      expect(first?.releasePublishRecovery).toEqual(publishRecovery);
+      const replay = { ...params, existingManifest: first };
+      expect(verify(replay).manifest).toEqual(first);
+      if (resumed) {
+        rejects(
+          { ...params, publishRecovery: undefined },
+          "Resumed activation requires its own verified publication recovery.",
+        );
+        rejects(
+          {
+            ...replay,
+            publishRecovery: {
+              ...publishRecovery,
+              activation: { ...publishRecovery.activation, approvalJobId: "162" },
+            },
+          },
+          "Recorded split publication recovery must be independently reverified without changes.",
+        );
+      }
+      for (const replacement of [
+        undefined,
+        { ...publishRecovery, docker: { ...publishRecovery.docker, runAttempt: "2" } },
+      ]) {
+        rejects({ ...replay, publishRecovery: replacement });
+      }
+      for (const patch of [
+        { allowFailedPublishRecovery: resumed },
+        { recoverResumedActivation: !resumed },
+        { releasePublishRunId: resumed ? "12" : "16" },
+        { releaseTagSha: "another-sha" },
+        { tag: "v2026.6.8-2", release: { ...release, tagName: "v2026.6.8-2" } },
+        { fullReleaseValidationRunAttempt: "3" },
+        { releasePublishRunId: "15" },
+      ]) {
+        rejects({ ...params, ...patch });
+      }
+    },
+  );
 
   it("allows mirrored prose changes only with unchanged frozen release accounting", () => {
     const section = extractStableChangelogSection(changelog, "2026.6.8");

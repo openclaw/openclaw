@@ -20,6 +20,7 @@ import { resolveSkillsPythonTargets } from "./lib/ci-skills-python-plan.mjs";
 import { resolveCiTestAuditConfig } from "./lib/ci-test-observations.mjs";
 import { resolveReleaseContextIdentity } from "./lib/release-context.mjs";
 import { classifyReleaseTrain, parseReleaseVersion } from "./lib/release-version.mjs";
+import { SCHEMA_READER_FLOOR_WATCHED_GLOBS } from "./lib/schema-reader-floor-files.mjs";
 
 const fromTarget = (specifier) => pathToFileURL(path.resolve(process.cwd(), specifier)).href;
 const escapeSummaryHtml = (value) =>
@@ -1106,7 +1107,17 @@ const compactExtensionLint =
 const extensionLintRows = compactExtensionLint
   ? [1, 2, 3].map((stripe) => ({ stripe, stripe_count: 3 }))
   : [1, 2, 3, 4, 5, 6].map((stripe) => ({ stripe }));
-const coreTypeRows = (frozenTarget ? [1, 2] : [1, 2, 3, 4, 5]).map((stripe) => ({ stripe }));
+const coreTypeScript = "scripts/run-tsgo-core-test-shards.mts";
+const frozenRunner =
+  frozenTarget &&
+  usesHostedRunnerProfile &&
+  targetWorkflow.includes("hosted-runner-profile-contract-v1") &&
+  existsSync(coreTypeScript)
+    ? readFileSync(coreTypeScript, "utf8")
+    : "";
+const pairCoreTypeStripes =
+  frozenTarget && !(frozenRunner.includes("--stripe") && frozenRunner.includes("--root-stripe"));
+const coreTypeRows = (pairCoreTypeStripes ? [1, 2] : [1, 2, 3, 4, 5]).map((stripe) => ({ stripe }));
 if (proposedCheckScope) {
   for (let index = checksFastCoreTasks.length - 1; index >= 0; index--) {
     if (
@@ -1332,56 +1343,13 @@ const runPostgresConformance =
                     isTestFileTarget(pattern)),
               )),
         ))));
-const schemaReaderFloorPaths = [
-  "src/state/openclaw-agent-schema.sql",
-  "src/state/openclaw-state-schema.sql",
-  "src/state/openclaw-schema-versions.ts",
-  "src/state/openclaw-agent-db-engine.ts",
-  "src/state/openclaw-agent-member-access-schema.ts",
-  "src/state/openclaw-state-db-engine.ts",
-  "src/state/postgres-schema.generated/**",
-  "src/state/openclaw-agent-db-schema-compatibility.ts",
-  "src/state/openclaw-agent-db-additive-columns.ts",
-  "src/state/openclaw-state-schema-compatibility.ts",
-  "src/state/openclaw-state-db-additive-columns.ts",
-  "src/state/openclaw-state-db-contract.ts",
-  "src/infra/sqlite-additive-column.ts",
-  "src/infra/sqlite-schema-catalog*.ts",
-  "src/infra/sqlite-schema-contract*.ts",
-  "src/infra/sqlite-schema-fingerprint.ts",
-  "src/infra/sqlite-schema-issues.ts",
-  "src/infra/sqlite-schema-sql.ts",
-  "scripts/check-schema-reader-floor.mts",
-  "scripts/lib/schema-reader-floor.mts",
-  "scripts/lib/schema-reader-floor-files.mjs",
-  "scripts/lib/sqlite-schema-catalog.mts",
-  "scripts/lib/typecheck-inert.mts",
-  "scripts/lib/native-typescript.mts",
-  "scripts/lib/ts-guard-utils.mts",
-  "src/infra/database-engine/schema-floor.ts",
-  "src/infra/database-engine/adapters.ts",
-  "src/infra/database-engine/port.worker.ts",
-  "src/infra/database-engine/port-descriptor.ts",
-  "src/infra/database-engine/agent-port-descriptor.ts",
-  "src/infra/database-engine/agent-port-floor.ts",
-  "src/state/openclaw-agent-postgres-migrations.ts",
-  "src/state/openclaw-agent-db-session-migrations.ts",
-  "src/infra/state-migrations.agent-database-plan.ts",
-  "src/state/state-upgrade-databases.ts",
-  "src/state/openclaw-agent-schema-history.ts",
-  "src/state/openclaw-agent-db-metadata.ts",
-  "src/state/openclaw-agent-db-metadata-write.ts",
-  "src/state/openclaw-agent-db-schema-helpers.ts",
-  "src/state/openclaw-agent-db-schema.ts",
-  "src/state/openclaw-state-schema-publication.ts",
-];
 const runSchemaReaderFloor =
   existsSync("scripts/check-schema-reader-floor.mts") &&
   eventName === "pull_request" &&
   !docsOnly &&
   (changedPaths === null ||
     changedPaths.some((file) =>
-      schemaReaderFloorPaths.some((pattern) => matchesGlob(file, pattern)),
+      SCHEMA_READER_FLOOR_WATCHED_GLOBS.some((pattern) => matchesGlob(file, pattern)),
     ));
 const runBuildArtifacts =
   runBuiltSourceVerifiers ||
@@ -1479,8 +1447,22 @@ const targetNodeTestShards = compatibilityTarget
     })
   : rawNodeTestShards;
 const nodeTestGroupsCodecPath = "./scripts/lib/ci-node-test-groups-codec.mts";
+const frozenUiPlanPath = "./scripts/lib/ci-ui-test-plan.mts";
+const frozenRealGatewayPlan =
+  runUiRealGateway &&
+  frozenTarget &&
+  !releaseGate &&
+  !compatibilityTarget &&
+  existsSync("test/vitest/vitest.ui-e2e-prebuilt.config.ts") &&
+  existsSync(nodeTestGroupsCodecPath) &&
+  existsSync(frozenUiPlanPath)
+    ? await import(fromTarget(frozenUiPlanPath))
+    : null;
+const realGatewayGroups =
+  uiTestGroups?.e2e ?? frozenRealGatewayPlan?.createUiTestShardGroups?.().e2e;
 const nodeTestGroupsCodec =
-  (targetNodeTestShards.length > 0 || uiTestGroups !== null) && existsSync(nodeTestGroupsCodecPath)
+  (targetNodeTestShards.length > 0 || uiTestGroups !== null || realGatewayGroups) &&
+  existsSync(nodeTestGroupsCodecPath)
     ? await importTargetPlan(nodeTestGroupsCodecPath)
     : null;
 const encodeNodeTestGroups = (groups) => {
@@ -1498,16 +1480,17 @@ if (
 ) {
   throw new Error("Current PR CI requires target-owned real-Gateway groups");
 }
+const realGatewayPlan = frozenRealGatewayPlan ?? uiTestPlan;
 const plannedUiRealGatewayShards =
   runUiRealGateway &&
-  uiTestGroups &&
-  (!frozenTarget || releaseGate) &&
-  typeof uiTestPlan.createUiRealGatewayTestShards === "function"
-    ? uiTestPlan.createUiRealGatewayTestShards(
-        uiTestGroups.e2e,
+  realGatewayGroups &&
+  typeof realGatewayPlan.createUiRealGatewayTestShards === "function"
+    ? realGatewayPlan.createUiRealGatewayTestShards(
+        realGatewayGroups,
         process.env,
         mainValidation ||
           releaseGate ||
+          frozenTarget ||
           (workflowEventName === "workflow_dispatch" &&
             process.env.OPENCLAW_CI_TARGET_CONTEXT_TARGET === "true")
           ? 3
@@ -1774,6 +1757,11 @@ const nodeTestShards = targetNodeTestShards
         ["src/agents/code-mode-node.test.ts"],
         (plan) => plan.configs?.includes("test/vitest/vitest.agents-core.config.ts") ?? false,
       ),
+      requires_7zip: shardRequiresTests(
+        shard,
+        ["test/scripts/mantis-request-proof.test.ts"],
+        (plan) => plan.configs?.includes(goToolingConfig) ?? false,
+      ),
       requires_sandbox_image: shardRequiresTests(
         shard,
         [
@@ -1792,6 +1780,7 @@ const nodeTestShards = targetNodeTestShards
         "requires_ripgrep",
         "requires_native_secret_service",
         "requires_strace",
+        "requires_7zip",
         "requires_sandbox_image",
       ]) {
         if (row[key] === false) {
@@ -2182,6 +2171,7 @@ const manifest = {
     : "",
   check_matrix: createMatrix(runCheck ? checkTasks : []),
   core_type_matrix: createMatrix(coreTypeRows),
+  pair_core_type_stripes: pairCoreTypeStripes,
   lint_core_matrix: createMatrix(coreLintRows),
   lint_extension_matrix: createMatrix(extensionLintRows),
   central_lint_selection_json: "",
