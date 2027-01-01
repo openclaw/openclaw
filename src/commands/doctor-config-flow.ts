@@ -683,9 +683,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
       ? { warnings: [...new Set([...configRepairWarnings, ...configAdvisories])] }
       : {}),
     ...(shouldWriteConfig && pendingChangePanels.length > 0 ? { pendingChangePanels } : {}),
-    previousQQBotDefaultAccountId: resolveNamedQQBotDefaultAccount(
-      snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
-    ),
+    previousQQBotDefaultAccountId: resolveNamedQQBotDefaultAccount(preflight.rosterMigrationSource),
     sourceConfigValid: snapshot.valid,
     ...(legacyStep.partiallyValid === true ? { skipPluginValidationOnWrite: true } : {}),
     ...(shouldWriteConfig && explicitSetPaths.length > 0 ? { explicitSetPaths } : {}),
