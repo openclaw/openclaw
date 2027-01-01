@@ -216,7 +216,8 @@ describe.runIf(rootless)("rootless tmpfs driver", () => {
           warning,
           "printf '%04096d\\n' 1",
           "echo 'Authorization: Bearer fixture-value'",
-          "echo 'Failed to fetch tarball for fixture@1.0.0 from https://example.invalid/private?token=fixture-value in offline mode'",
+          "echo 'token=fixture-value'",
+          "echo 'Failed to fetch tarball for js-tokens@4.0.0 from https://example.invalid/private?token=fixture-value in offline mode'",
           "echo 'ERR_PNPM_NO_OFFLINE_META missing-fixture'",
           "exit 1",
         ].join("\n"),
@@ -225,7 +226,7 @@ describe.runIf(rootless)("rootless tmpfs driver", () => {
       expect(result.status).toBe(1);
       expect(result.stdout).toBe("");
       expect(result.stderr).toContain("ERR_PNPM_NO_OFFLINE_META missing-fixture");
-      expect(result.stderr).toContain("fixture@1.0.0 from [redacted] in offline mode");
+      expect(result.stderr).toContain("js-tokens@4.0.0 from [redacted] in offline mode");
       expect(result.stderr).not.toMatch(/fixture-value|example\.invalid/u);
       expect(result.stderr.length).toBeLessThan(2300);
       if (warning) {

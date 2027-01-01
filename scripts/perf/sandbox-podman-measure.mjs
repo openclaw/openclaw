@@ -12,7 +12,7 @@ function failureDetail(text) {
   const lines = plain
     .split(/[\r\n]+/u)
     .map((line) =>
-      /authorization|bearer|cookie|password|secret|token|private key|api[-_]?key|_auth\b/iu.test(
+      /private key|(?:authorization|bearer|cookie|password|secret|token|api[-_]?key|_auth)["']?[\s:=]/iu.test(
         line,
       )
         ? "[redacted]"
