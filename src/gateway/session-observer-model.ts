@@ -99,7 +99,7 @@ export type SessionObserverState = SessionActivityNoteState & {
   ownerAuthority?: Promise<AdmittedRunOperatorAuthority | undefined>;
   activeController?: AbortController;
   timer?: ReturnType<typeof setTimeout>;
-  inFlight: boolean;
+  inFlight: false | "running" | "superseded";
   finalPending: boolean;
   terminalHealth?: "done" | "failed";
 };

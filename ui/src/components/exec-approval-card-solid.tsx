@@ -5,13 +5,13 @@ import { For, Show, createMemo, createSignal, createUniqueId, onSettled } from "
 import type { GatewaySessionRow } from "../api/types.ts";
 import {
   approvalReviewPath,
-  compactApprovalCommand,
   formatApprovalDecisionShortcut,
   grantsForSession,
   summarizeApprovalScopeLabel,
 } from "../app/approval-presentation.ts";
 import {
   canDecideApproval,
+  compactApprovalCommand,
   type ExecApprovalDecision,
   type ExecApprovalRequest,
 } from "../app/exec-approval.ts";
