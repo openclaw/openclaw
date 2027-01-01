@@ -455,19 +455,20 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
     );
 
     it.each([
-      ["No space left on device", "No space left on device"],
-      ["Disk quota exceeded", "Disk quota exceeded"],
-      ["Permission denied", "Permission denied"],
-      ["unrecognized diagnostic", "Check the sandbox host"],
-    ])(
+      ["No space left on device", "No space left on device", false],
+      ["Disk quota exceeded", "Disk quota exceeded", true],
+      ["Permission denied", "Permission denied", false],
+      ["unrecognized diagnostic", "Check the sandbox host", false],
+    ] as const)(
       "reports a refused workspace mkdir without replay or private stderr (%s)",
-      async (reason, expected) => {
+      async (reason, expected, failClaim) => {
         const root = await fs.realpath(tempDirs.make("remote-refusal-"));
         const bin = path.join(root, "bin");
         const mkdir = path.join(bin, "mkdir");
         await writeFile(
           mkdir,
           `#!/bin/sh
+${failClaim ? 'case "$2" in */.claim-*) ;; *) exec /bin/mkdir "$@" ;; esac' : ""}
 echo "private detail: ${reason}" >&2
 exit 1
 `,
@@ -491,6 +492,7 @@ exit 1
         expect(command).toHaveBeenCalledTimes(2);
         expect(upload).not.toHaveBeenCalled();
         expect(dispose).toHaveBeenCalledOnce();
+        expect(await fs.readdir(path.join(root, "remote"))).toEqual([]);
         await fs.unlink(mkdir);
         await run(backend);
         await expectText(path.join(backend.workdir, "seed"), "seeded");

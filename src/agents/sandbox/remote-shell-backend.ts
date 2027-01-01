@@ -70,33 +70,53 @@ async function createClaimedWorkspaceStage(
   const claim = path.posix.join(directory, ".claim-" + randomUUID());
   const command = (script: string) =>
     buildRemoteCommand(["/bin/sh", "-c", script, "openclaw-sandbox-stage", directory, claim]);
-  try {
-    await session.runCommand({
+  const stageNotCreated = 73;
+  const stage = await session
+    .runCommand({
       signal: remoteStageDeadline(),
+      allowFailure: true,
       remoteCommand: command(
         `umask 077
+export LC_ALL=C
 trap '' HUP
-mkdir -- "$1" || exit 1
-mkdir -- "$2" || { rmdir -- "$1"; exit 1; }`,
+mkdir -- "$1" || exit ${stageNotCreated}
+mkdir -- "$2" || { rmdir -- "$1" && exit ${stageNotCreated}; exit 1; }`,
       ),
-    });
-  } catch (error) {
-    const cleanup = await session
-      .runCommand({
-        signal: remoteStageDeadline(),
-        remoteCommand: command('[ ! -L "$1" ] && rmdir -- "$2" && rmdir -- "$1"'),
-        allowFailure: true,
-      })
-      .catch(() => undefined);
-    if (cleanup?.code !== 0) {
+    })
+    .catch((error: unknown) => ({ error }));
+  if (!("error" in stage)) {
+    if (stage.code === 0) {
+      return { directory, claim };
+    }
+    if (stage.code === stageNotCreated) {
+      const diagnostic = stage.stderr.toString("utf8");
+      const reason =
+        /(?:^|: )(No space left on device|Disk quota exceeded|Permission denied|File exists|Read-only file system)$/mu.exec(
+          diagnostic,
+        )?.[1];
       throw new Error(
-        `Could not confirm remote workspace creation. Inspect ${directory} before retrying.`,
-        { cause: error },
+        `Could not create the remote workspace stage${reason ? ` (${reason})` : ""}. Check the sandbox host's disk space and write permissions, then retry.`,
       );
     }
-    throw error;
   }
-  return { directory, claim };
+  const error =
+    "error" in stage
+      ? stage.error
+      : new Error(`Remote stage command exited with code ${stage.code}.`);
+  const cleanup = await session
+    .runCommand({
+      signal: remoteStageDeadline(),
+      remoteCommand: command('[ ! -L "$1" ] && rmdir -- "$2" && rmdir -- "$1"'),
+      allowFailure: true,
+    })
+    .catch(() => undefined);
+  if (cleanup?.code !== 0) {
+    throw new Error(
+      `Could not confirm remote workspace creation. Inspect ${directory} before retrying.`,
+      { cause: error },
+    );
+  }
+  throw error;
 }
 
 export async function createRemoteShellSandboxBackend(
@@ -348,11 +368,20 @@ class RemoteShellSandboxBackendImpl {
           this.params.runtimePaths.runtimeRootDir,
         ]),
       });
-      stagingRoot = undefined;
-    } finally {
+    } catch (error) {
       if (stagingRoot) {
-        await this.cleanupRemoteStage(session, CLEANUP_REMOTE_WORKSPACE_STAGE, [stagingRoot]);
+        const cleaned = await this.cleanupRemoteStage(session, CLEANUP_REMOTE_WORKSPACE_STAGE, [
+          stagingRoot,
+        ]);
+        if (cleaned === undefined) {
+          throw new Error(
+            `Could not confirm remote workspace cleanup. Inspect ${stagingRoot} for a partial upload before retrying.`,
+            { cause: error },
+          );
+        }
       }
+      throw error;
+    } finally {
       await session.dispose();
     }
   }
@@ -512,7 +541,7 @@ class RemoteShellSandboxBackendImpl {
     session: RemoteShellSandboxSession,
     script: string,
     args: string[],
-  ): Promise<string> {
+  ): Promise<string | undefined> {
     const result = await session
       .runCommand({
         remoteCommand: buildRemoteCommand(["python3", "-c", script, ...args]),
@@ -520,7 +549,7 @@ class RemoteShellSandboxBackendImpl {
         signal: remoteStageDeadline(),
       })
       .catch(() => undefined);
-    return result?.stdout.toString("utf8").trim() ?? "";
+    return result?.code === 0 ? result.stdout.toString("utf8").trim() : undefined;
   }
 
   async runRemoteShellScript(
