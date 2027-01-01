@@ -5,8 +5,10 @@ import {
   createControlUiMockBootstrapConfig,
   createControlUiMockGatewayInitScript,
   installMockGateway,
+  waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
+import { waitForTranscriptScrollIdle } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -81,6 +83,20 @@ const scenario = {
     },
   },
 };
+const renamableSession = createControlUiSessionRow(
+  "agent:main:dashboard:12345678-90ab-cdef-1234-567890abcdef",
+  "Field trip planning",
+  time,
+  { sessionId },
+);
+const selectedMessagePath =
+  "chat/main/field-trip-planning-12345678?message=budget-decision-17&transcript=field-notes-november#hit=entry";
+const renamedPath = "/chat/main/final-expenses-12345678";
+async function stageTitleChange(page: Page, pathname = renamedPath) {
+  await page.evaluate((path) => {
+    history.replaceState(history.state, "", path + location.search + location.hash);
+  }, pathname);
+}
 const viewport = { width: 1180, height: 760 };
 async function results(page: Page, source: string) {
   if (source === "sessions") {
@@ -213,7 +229,7 @@ suite.define(() => {
     }
     expect(await gw.getRequests("chat.send")).toHaveLength(0);
   });
-  it.each(["search", "inline", "replacement"])(
+  it.each(["search", "inline", "replacement", "rename", "late rename"])(
     "reveals the %s selection after Retry Earlier loads the older page",
     async (source) => {
       const context = await suite.newBrowserContext({
@@ -252,9 +268,14 @@ suite.define(() => {
         totalMessages: tail.totalMessages + 1,
       };
       const match = { cursor: tail.olderCursor };
+      const renaming = source === "rename" || source === "late rename";
+      const session = renaming ? renamableSession : row;
       const gw = await installMockGateway(page, {
         ...scenario,
+        sessionKey: session.key,
+        sessions: [session],
         historyMessages: retryTail.messages,
+        deferredRequests: source === "late rename" ? [{ method: "chat.history", match }] : [],
         methodResponses: {
           ...scenario.methodResponses,
           "chat.startup": retryTail,
@@ -274,7 +295,38 @@ suite.define(() => {
           },
         },
       });
-      if (source !== "search") {
+      const notifyTitle = (displayName: string) =>
+        gw.emitGatewayEvent("sessions.changed", {
+          sessionKey: session.key,
+          reason: "title",
+          session: { ...session, displayName, updatedAt: Date.now() },
+        });
+      const rename = async (displayName: string, pathname: string) => {
+        const { search, hash } = new URL(page.url());
+        await notifyTitle(displayName);
+        await waitForControlUiRoute(page, { routeId: "chat", pathname, search, hash });
+      };
+      const tripPath = "/chat/main/trip-expenses-12345678";
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      const retry = pane.getByRole("button", { name: "Retry earlier messages", exact: true });
+      if (renaming) {
+        await page.goto(suite.server.baseUrl + selectedMessagePath);
+        if (source === "late rename") {
+          await gw.waitForRequest("chat.history", { match });
+          await stageTitleChange(page, tripPath);
+          await gw.rejectDeferred(
+            "chat.history",
+            { code: "UNAVAILABLE", message: "Earlier history is temporarily unavailable." },
+            { match },
+          );
+          await retry.waitFor();
+          await waitForTranscriptScrollIdle(pane.locator(".chat-thread"));
+          await notifyTitle("Trip expenses");
+          await page.evaluate(() => window.dispatchEvent(new PopStateEvent("popstate")));
+          const { search, hash } = new URL(page.url());
+          await waitForControlUiRoute(page, { routeId: "chat", pathname: tripPath, search, hash });
+        }
+      } else if (source !== "search") {
         await page.goto(suite.server.baseUrl + "chat/main/field-planning");
         await page
           .locator('[data-entry-id="budget-reply"] .chat-reply-attribution--inline')
@@ -282,11 +334,17 @@ suite.define(() => {
           .click();
       } else {
         await page.goto(suite.server.baseUrl + "sessions");
+        const after = await gw.deferNext("chat.history", match);
         await (await results(page, "sessions")).filter({ hasText: selected.content }).click();
+        await gw.waitForRequest("chat.history", { match, after });
+        await page.evaluate(() => history.replaceState(history.state, "", "#hit=entry&line=9"));
+        await gw.rejectDeferred(
+          "chat.history",
+          { code: "UNAVAILABLE", message: "Earlier history is temporarily unavailable." },
+          { match },
+        );
       }
-      const pane = page.locator(".chat-pane-cache__pane--active");
       const target = pane.locator('[data-entry-id="budget-decision-17"]');
-      const retry = pane.getByRole("button", { name: "Retry earlier messages", exact: true });
       await retry.waitFor();
       expect(await target.count()).toBe(0);
       await retry.getByText("Couldn’t load earlier messages. Try again.").waitFor();
@@ -299,6 +357,25 @@ suite.define(() => {
           }),
         )
         .toBe(true);
+      await waitForTranscriptScrollIdle(pane.locator(".chat-thread"));
+      expect(await gw.getRequests("chat.history", match)).toHaveLength(1);
+      if (source === "search") {
+        await page.evaluate(() => window.dispatchEvent(new PopStateEvent("popstate")));
+        await expect
+          .poll(() =>
+            page.evaluate(() => window.openclawControlUi?.snapshot().route?.resolvedLocation?.hash),
+          )
+          .toBe("#hit=entry&line=9");
+        await waitForTranscriptScrollIdle(pane.locator(".chat-thread"));
+        expect(await gw.getRequests("chat.history", match)).toHaveLength(1);
+        expect(await retry.isEnabled()).toBe(true);
+      }
+      if (source === "rename") {
+        await rename("Trip expenses", tripPath);
+        await waitForTranscriptScrollIdle(pane.locator(".chat-thread"));
+        expect(await gw.getRequests("chat.history", match)).toHaveLength(1);
+        expect(await retry.isEnabled()).toBe(true);
+      }
       expect(await pane.getByText("Couldn’t open the original message.").count()).toBe(0);
       const expected = source === "replacement" ? later[1]! : selected;
       if (source === "replacement") {
@@ -309,20 +386,71 @@ suite.define(() => {
         await pane.locator('[data-entry-id="field-note-1"].chat-bubble--reply-target').waitFor();
         await expect.poll(() => new URL(page.url()).searchParams.get("message")).toBeNull();
       }
+      const highlighted = await page.evaluateHandle(() => {
+        const ids = new Set<string>();
+        const marker = "chat-bubble--reply-target";
+        new MutationObserver((records) => {
+          for (const { target: node, oldValue } of records) {
+            if (
+              node instanceof HTMLElement &&
+              node.classList.contains(marker) &&
+              !oldValue?.split(/\s+/u).includes(marker)
+            ) {
+              ids.add(node.dataset.entryId ?? "");
+            }
+          }
+        }).observe(document.body, {
+          subtree: true,
+          attributeFilter: ["class"],
+          attributeOldValue: true,
+        });
+        return ids;
+      });
       const failedAttempts = await gw.deferNext("chat.history", match);
       expect(failedAttempts).toBeGreaterThan(0);
 
       await retry.click({ timeout: 5_000 });
       await gw.waitForRequest("chat.history", { match, after: failedAttempts });
-      await gw.resolveDeferred("chat.history", older, { match });
+      if (source === "rename") {
+        await rename("Final expenses", renamedPath);
+        await page.evaluate(() => history.replaceState(history.state, "", "#hit=entry&line=17"));
+      } else if (source === "late rename") {
+        await stageTitleChange(page);
+      }
+      const estimate = {
+        ...selected,
+        content: "The first estimate was $240.",
+        openclawStreamFallback: { source: "segment", itemId: "estimate", startLine: 3, endLine: 8 },
+      };
+      const response =
+        source === "rename"
+          ? { ...older, messages: [earlier[0]!, estimate, selected, earlier[2]!] }
+          : older;
+      await gw.resolveDeferred("chat.history", response, { match });
       await pane.locator(".chat-history-boundary").waitFor({ state: "hidden" });
+      if (source === "late rename") {
+        await waitForTranscriptScrollIdle(pane.locator(".chat-thread"));
+        await notifyTitle("Final expenses");
+        await page.evaluate(() => window.dispatchEvent(new PopStateEvent("popstate")));
+      }
       expect(await gw.getRequests("chat.history", match)).toHaveLength(failedAttempts + 1);
       const selectedEntry = `[data-entry-id="${expected["__openclaw"].id}"]`;
       await pane
-        .locator(`${selectedEntry}.chat-bubble--reply-target`)
+        .locator(
+          source === "replacement" ? selectedEntry : `${selectedEntry}.chat-bubble--reply-target`,
+        )
         .getByText(expected.content, { exact: true })
         .waitFor({ timeout: 5_000 });
-      const revealed = pane.locator(selectedEntry);
+      if (source === "rename") {
+        await pane.getByText(estimate.content, { exact: true }).waitFor();
+        expect(
+          await pane
+            .locator(".chat-bubble--reply-target")
+            .getByText(estimate.content, { exact: true })
+            .count(),
+        ).toBe(0);
+      }
+      const revealed = pane.locator(selectedEntry).filter({ hasText: expected.content });
       await expect
         .poll(() =>
           revealed.evaluate((element) => {
@@ -332,12 +460,123 @@ suite.define(() => {
           }),
         )
         .toBe(true);
+      if (renaming) {
+        expect(new URL(page.url()).pathname).toBe(renamedPath);
+      }
       await expect
         .poll(() => {
           const url = new URL(page.url());
           return [url.searchParams.get("message"), url.searchParams.get("transcript"), url.hash];
         })
         .toEqual([null, null, ""]);
+      expect(await highlighted.evaluate((ids) => [...ids])).toEqual(
+        source === "replacement" ? [] : [expected["__openclaw"].id],
+      );
+    },
+  );
+  it.each(["stable title", "delayed rename"])(
+    "opens the same message ID in another transcript while Retry is visible (%s)",
+    async (timing) => {
+      const renaming = timing === "delayed rename";
+      const session = renaming ? renamableSession : row;
+      const context = await suite.newBrowserContext({ viewport, serviceWorkers: "block" });
+      const page = await context.newPage();
+      const selected = earlier[1]!;
+      const archived = { ...selected, content: "The earlier plan allowed $360." };
+      const anchor = { messageId: selected["__openclaw"].id, sessionId: previousId };
+      const match = { cursor: tail.olderCursor };
+      const first = {
+        ...selected,
+        content: "The first estimate was $240.",
+        openclawStreamFallback: { source: "segment", itemId: "estimate", startLine: 3, endLine: 8 },
+      };
+      const response = { messages: [first, archived], sessionId: previousId, sessionInfo: session };
+      const gw = await installMockGateway(page, {
+        ...scenario,
+        sessionKey: session.key,
+        sessions: [session],
+        methodResponses: {
+          ...scenario.methodResponses,
+          "chat.history": {
+            cases: [
+              { match: anchor, response },
+              {
+                match,
+                response: { __mockError: { code: "UNAVAILABLE", message: "History unavailable." } },
+              },
+              { response: tail },
+            ],
+          },
+        },
+      });
+      if (renaming) {
+        await page.goto(suite.server.baseUrl + selectedMessagePath);
+      } else {
+        await page.goto(suite.server.baseUrl + "sessions");
+        await (await results(page, "sessions")).filter({ hasText: selected.content }).click();
+      }
+      await page.getByRole("button", { name: "Retry earlier messages", exact: true }).waitFor();
+      await waitForTranscriptScrollIdle(
+        page.locator(".chat-pane-cache__pane--active .chat-thread"),
+      );
+      const route = new URL(page.url());
+      expect(route.searchParams.get("message")).toBe(anchor.messageId);
+      expect(route.searchParams.get("transcript")).toBe(sessionId);
+      expect(route.hash).toBe("#hit=entry");
+      const after = await gw.deferNext("chat.history", anchor);
+      await page.evaluate((transcript) => {
+        const destination = new URL(location.href);
+        destination.searchParams.set("transcript", transcript);
+        history.pushState(null, "", destination);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, previousId);
+      await gw.waitForRequest("chat.history", { match: anchor, after });
+      await page.evaluate(() => history.replaceState(history.state, "", "#hit=entry&line=9"));
+      if (renaming) {
+        await stageTitleChange(page);
+      }
+      const heldResponse = renaming
+        ? { ...response, messages: [{ ...archived, content: "Superseded estimate." }] }
+        : response;
+      await gw.resolveDeferred("chat.history", heldResponse, { match: anchor });
+      if (renaming) {
+        await waitForTranscriptScrollIdle(
+          page.locator(".chat-pane-cache__pane--active .chat-thread"),
+        );
+        expect(await gw.getRequests("chat.history", anchor)).toHaveLength(1);
+        expect(await page.getByText("Superseded estimate.", { exact: true }).count()).toBe(0);
+        await gw.emitGatewayEvent("sessions.changed", {
+          sessionKey: session.key,
+          reason: "title",
+          session: { ...session, displayName: "Final expenses", updatedAt: Date.now() },
+        });
+        await page.evaluate(() => window.dispatchEvent(new PopStateEvent("popstate")));
+      }
+      await page
+        .locator(".sidebar-markdown-reader")
+        .getByText(archived.content, { exact: true })
+        .waitFor({ timeout: 5_000 });
+      expect(await page.locator(".sidebar-markdown-reader").getByText(first.content).count()).toBe(
+        0,
+      );
+      expect(
+        await page.locator(".chat-thread").getByText(archived.content, { exact: true }).count(),
+      ).toBe(0);
+      await expect
+        .poll(() => {
+          const current = new URL(page.url());
+          return [
+            current.searchParams.get("message"),
+            current.searchParams.get("transcript"),
+            current.hash,
+          ];
+        })
+        .toEqual([null, null, ""]);
+      expect(await gw.getRequests("chat.history", anchor)).toHaveLength(renaming ? 2 : 1);
+      expect(await gw.getRequests("chat.history", match)).toHaveLength(1);
+      if (renaming) {
+        expect(new URL(page.url()).pathname).toBe(renamedPath);
+      }
     },
   );
   it("preserves the opener and locates the chosen message in a real new tab", async () => {
