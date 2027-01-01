@@ -314,7 +314,7 @@ export function assertSqliteIndexRowsPresent(database: DatabaseSync, findings: r
         const keys = pk
           ? database
               .prepare("SELECT name FROM pragma_table_info(?) WHERE pk ORDER BY pk")
-              .all(tbl_name)
+              .all(String(tbl_name))
               .map((row) => quoteSqliteIdentifier(String(row.name)))
           : ["_rowid_"];
         const join = keys.map((key) => `i.${key} = t.${key}`).join(" AND ");
