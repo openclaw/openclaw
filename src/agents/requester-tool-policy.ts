@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeChatType } from "../channels/chat-type.js";
 import { resolveLegacyConversationToolPolicy } from "../channels/inbound-event/legacy-tool-policy.js";
 import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
+import { resolveSessionLimitSource } from "../config/sessions/session-entry-provenance.js";
 import type { SessionConversationScope } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
@@ -91,8 +92,20 @@ export function isInternalOwnerRequester(params: {
   );
 }
 
+export function isOwnerWebChatTurn(
+  params: Parameters<typeof isInternalOwnerRequester>[0] & { scheduledToolPolicy?: unknown },
+): boolean {
+  return (
+    params.requesterOrigin !== undefined &&
+    !params.requesterOrigin.asker &&
+    !params.scheduledToolPolicy &&
+    isInternalOwnerRequester(params)
+  );
+}
+
 type RequesterToolPolicyParams = {
   runId?: string;
+  skipOwnRoom?: boolean;
   requesterOrigin?: RequesterOrigin;
   toolPolicyCeilingOrigin?: RequesterOrigin;
   conversationId?: string | null;
@@ -119,6 +132,7 @@ type RequesterToolPolicyParams = {
   modelProvider?: string;
   modelId?: string;
   senderPolicyMode?: SenderPolicyMode;
+  requesterIsOwner?: boolean;
   scheduledOwnerSender?: ScheduledOwnerSender;
   groupPolicySessionKey?: string;
   requireConfiguredGroupAccount?: boolean;
@@ -378,9 +392,14 @@ function resolveConversationToolPolicy(
   params: RequesterToolPolicyParams,
 ): SandboxToolPolicy | undefined {
   const requester = params.requesterOrigin ?? params;
+  const operatorInSameSession =
+    !params.requesterIsOwner &&
+    params.requesterOrigin?.operatorProfileId !== undefined &&
+    params.requesterOrigin.sessionKey === params.sessionKey;
   const senderPolicyMode = params.senderPolicyMode ?? "always";
   const channel = normalizeMessageChannel(requester.messageProvider);
-  const direct = normalizeChatType(requester.chatType) === "direct";
+  const roomKey = params.requesterIsOwner ? undefined : readRoomKey(params);
+  const direct = normalizeChatType(requester.chatType) === "direct" && !roomKey;
   const configuredDirectPolicy =
     direct && channel && params.config && requester.conversationId
       ? getLoadedChannelPlugin(channel)?.security?.resolveDirectToolPolicy?.({
@@ -404,7 +423,9 @@ function resolveConversationToolPolicy(
           config: params.config,
           sessionKey:
             params.requesterOrigin?.sessionKey ?? params.groupPolicySessionKey ?? params.sessionKey,
-          spawnedBy: params.requesterOrigin ? undefined : params.spawnedBy,
+          spawnedBy:
+            roomKey ??
+            (params.requesterOrigin && !operatorInSameSession ? undefined : params.spawnedBy),
           messageProvider: requester.messageProvider ?? undefined,
           groupId: params.requesterOrigin?.groupId,
           groupParentId: params.requesterOrigin?.groupParentId,
@@ -423,6 +444,42 @@ function resolveConversationToolPolicy(
   );
 }
 
+function readPolicySessionEntry(
+  params: RequesterToolPolicyParams,
+  sessionKey: string,
+): SessionCapabilityEntry | undefined {
+  try {
+    return params.preparedSessionEntry?.sessionKey === sessionKey
+      ? params.preparedSessionEntry.entry
+      : resolveSessionCapabilityEntry({
+          sessionKey,
+          cfg: params.config,
+          store: params.preparedSessionCapabilityStore,
+        });
+  } catch (error) {
+    // Outside a prepared read the owner row is unavailable: no room layer, as before.
+    if (isUnpreparedSessionCapabilityRead(error)) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+function readRoomKey(params: RequesterToolPolicyParams): string | undefined {
+  const origin = params.requesterOrigin ?? params;
+  if (
+    !params.sessionKey ||
+    origin.sessionKey !== params.sessionKey ||
+    origin.messageProvider !== INTERNAL_MESSAGE_CHANNEL
+  ) {
+    return undefined;
+  }
+  const entry = readPolicySessionEntry(params, params.sessionKey);
+  const parentKey = resolveSessionLimitSource(entry).sessionKey;
+  const ownKey = params.requesterOrigin && !params.skipOwnRoom ? params.sessionKey : undefined;
+  return [parentKey, ownKey].find((key) => resolveSessionKeyConversationScope(key));
+}
+
 /**
  * The room a scheduled run's owner session recorded when it was forked from a group, for an owner
  * key that names no group itself. The run then gets the same room policy as the room's own session.
@@ -434,24 +491,7 @@ function readScheduledOwnerConversationScope(
   if (!sessionKey || params.requesterOrigin || resolveSessionKeyConversationScope(sessionKey)) {
     return undefined;
   }
-  let entry: SessionCapabilityEntry | undefined;
-  try {
-    entry =
-      params.preparedSessionEntry?.sessionKey === sessionKey
-        ? params.preparedSessionEntry.entry
-        : resolveSessionCapabilityEntry({
-            sessionKey,
-            cfg: params.config,
-            store: params.preparedSessionCapabilityStore,
-          });
-  } catch (error) {
-    // Outside a prepared read the owner row is unavailable: no room layer, as before.
-    if (isUnpreparedSessionCapabilityRead(error)) {
-      return undefined;
-    }
-    throw error;
-  }
-  const forkSource = entry?.forkSource;
+  const forkSource = readPolicySessionEntry(params, sessionKey)?.forkSource;
   return isRecord(forkSource)
     ? readSessionConversationScope(forkSource.conversationScope)
     : undefined;

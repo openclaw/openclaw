@@ -229,9 +229,8 @@ class ChatControllerStreamReplayTest {
           assertTrue(followup.await())
           controller.abort()
           runCurrent()
-          // Stop ends the older reply; the follow-up admitted behind it keeps running.
           assertEquals(
-            setOf("z-original"),
+            setOf("z-original", "a-followup"),
             gateway.calls
               .filter { it.method == "chat.abort" }
               .map {

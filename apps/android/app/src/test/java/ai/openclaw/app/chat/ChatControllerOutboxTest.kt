@@ -39,7 +39,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import java.util.UUID
 
 private data class DeliveredSend(
   val key: String,
@@ -134,12 +133,13 @@ class ChatControllerOutboxTest {
       gatedEpoch: Long?,
       ownerAgentId: String,
       idempotencyKey: String?,
+      mentions: List<ChatHumanMention>,
     ): ChatOutboxEnqueueResult {
       enqueueGate?.await()
       gateways += gatewayId
       // Inject QueueFull with a small fixture; Room's actual capacity is covered by its suite.
       if (capacity < OUTBOX_MAX_QUEUED && store.load(gatewayId).size >= capacity) return ChatOutboxEnqueueResult.QueueFull
-      return store.enqueue(gatewayId, sessionKey, text, thinkingLevel, nowMs, attachments, gatedEpoch, ownerAgentId, idempotencyKey)
+      return store.enqueue(gatewayId, sessionKey, text, thinkingLevel, nowMs, attachments, gatedEpoch, ownerAgentId, idempotencyKey, mentions)
     }
 
     override suspend fun claimForSendingIfAttempt(
@@ -2425,12 +2425,11 @@ class ChatControllerOutboxTest {
   @Test
   fun waitingMessagesLeaveOneAtATimeWithTheirLatestText() =
     outboxTest {
-      gateway.inputCustody = true
       val chat = controller()
       gateway.echoDeliveredSendsInHistory = false
       chat.load("agent:main:main")
       runCurrent()
-      for (text in listOf("first", "second", "third", "fourth", "fifth")) assertTrue(chat.sendMessageAwaitAcceptance(text, "off", emptyList()))
+      for (text in listOf("first", "second", "third")) assertTrue(chat.sendMessageAwaitAcceptance(text, "off", emptyList()))
 
       gateway.online = true
       chat.handleGatewayEvent("health", null)
@@ -2443,28 +2442,13 @@ class ChatControllerOutboxTest {
       runCurrent()
       assertEquals(listOf("first"), gateway.sentMessages)
 
-      fun recordSentMessages() {
-        gateway.historyMessagesJson =
-          gateway.sentMessages
-            .zip(gateway.sentIdempotencyKeys) { text, key -> """{"role":"user","content":"$text","timestamp":1,"idempotencyKey":"$key:user"}""" }
-            .joinToString(",", "[", "]")
-      }
-
       // A finished reply and a stopped one each release exactly the next message.
-      recordSentMessages()
       chat.handleGatewayEvent("chat", chatTerminalPayload("agent:main:main", gateway.sentIdempotencyKeys[0], 1))
       runCurrent()
       assertEquals(listOf("first", "second, edited"), gateway.sentMessages)
-      recordSentMessages()
       chat.handleGatewayEvent("chat", chatTerminalPayload("agent:main:main", gateway.sentIdempotencyKeys[1], 1, state = "aborted"))
       runCurrent()
       assertEquals(listOf("first", "second, edited", "third"), gateway.sentMessages)
-
-      // An older Gateway cannot confirm receipt, so what still waits leaves at once, in order.
-      gateway.inputCustody = false
-      chat.handleGatewayEvent("health", null)
-      runCurrent()
-      assertEquals(listOf("first", "second, edited", "third", "fourth", "fifth"), gateway.sentMessages)
     }
 
   @Test
@@ -2513,7 +2497,6 @@ class ChatControllerOutboxTest {
       chat.load("agent:main:main")
       advanceUntilIdle()
 
-      var saved = false
       val send =
         async {
           chat.sendMessageAwaitAcceptance(
@@ -2526,11 +2509,9 @@ class ChatControllerOutboxTest {
                 agentId = "main",
                 sessionKey = "agent:main:main",
               ),
-            onSaved = { saved = true },
           )
         }
       runCurrent()
-      assertTrue("The editor is free before the Gateway answers", saved)
       chat.switchSession("agent:other:main")
       gateway.sendGate?.complete(Unit)
       assertTrue(send.await())

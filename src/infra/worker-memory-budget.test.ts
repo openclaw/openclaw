@@ -277,10 +277,14 @@ describe("worker memory budget", () => {
   });
 
   it("reports when measured use at floors alone exceeds the budget", () => {
-    const { budget } = setup({ usageMiB: 900 });
+    const { budget, setUsage } = setup({ usageMiB: 900 });
     const pool = budget.registerPool({}, transcriptUrl, 2);
     expect(budget.snapshot().floorsExceedBudget).toBe(false);
     expect(pool.admitGrowth()).toBe(false);
     expect(budget.snapshot().floorsExceedBudget).toBe(true);
+
+    setUsage(500);
+    expect(pool.admitGrowth()).toBe(true);
+    expect(budget.snapshot().floorsExceedBudget).toBe(false);
   });
 });

@@ -398,7 +398,7 @@ class ChatControllerSessionPolicyTest {
   }
 
   @Test
-  fun activeRunSelectionPrefersAdvertisedOverlapThenOldestLocalThenAdvertised() {
+  fun activeRunSelectionPrefersAdvertisedOverlapThenDeterministicLocalThenAdvertised() {
     assertEquals(
       "local-b",
       resolvePreferredActiveRunId(
@@ -407,7 +407,7 @@ class ChatControllerSessionPolicyTest {
       ),
     )
     assertEquals(
-      "local-b",
+      "local-a",
       resolvePreferredActiveRunId(
         localRunIds = listOf("local-b", "local-a"),
         advertisedRunIds = listOf("server"),

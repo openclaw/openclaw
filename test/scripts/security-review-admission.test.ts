@@ -29,8 +29,10 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
     head: { sha: head },
     base: { ref: "main", sha: baseSha },
     changed_files: 1,
+    commits: 1,
   };
   const state = {
+    commitAuthorId: 1,
     currentPull: structuredClone(pullRequest),
     role: needsApproval ? "admin" : "write",
     afterPermission: () => {},
@@ -42,7 +44,7 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
   });
   const approval = {
     user: { id: 2, login: "maintainer", type: "User" },
-    body: "/allow-dependencies-change\n/allow-security-sensitive-change",
+    body: "/allow-dependencies-change\n/allow-security-sensitive-change\n/allow-schema-floor-change",
     created_at: "2026-09-27T11:30:00Z",
     updated_at: "2026-09-27T11:30:00Z",
     html_url: "https://github.com/openclaw/openclaw/pull/7#issuecomment-11",
@@ -51,6 +53,7 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
     ? [
         notice("<!-- openclaw:dependency-graph-guard -->"),
         notice("<!-- openclaw:security-sensitive-guard -->"),
+        notice("<!-- openclaw:schema-floor-guard -->"),
         approval,
       ]
     : [];
@@ -77,7 +80,14 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
     needsApproval ? "Sensitive changes have maintainer authority" : "No sensitive product changes",
   );
   const combined = status(3, "openclaw/ci-gate", projection, projectionState);
-  const statuses = [dependency, sensitive, combined];
+  const schemaFloor = status(
+    4,
+    "openclaw/schema-floor-review",
+    needsApproval
+      ? "Another maintainer approved the schema change"
+      : "No schema floor change requires review",
+  );
+  const statuses = [dependency, sensitive, combined, schemaFloor];
   const prefix = "/repos/openclaw/openclaw";
   const pullPath = `${prefix}/pulls/7`;
   const issuePath = `${prefix}/issues/7`;
@@ -112,6 +122,20 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
       },
     },
     api: {
+      async graphql() {
+        const person = { email: "a@example.com", user: { databaseId: state.commitAuthorId } };
+        const commit = {
+          abbreviatedOid: "aaaaaaa",
+          authors: { totalCount: 1, nodes: [person] },
+          committer: person,
+        };
+        const commits = {
+          totalCount: 1,
+          pageInfo: { hasNextPage: false },
+          nodes: [{ commit }],
+        };
+        return { repository: { pullRequest: { headRefOid: head, commits } } };
+      },
       async request(path: string, options?: unknown) {
         expect(options, "Admission must not publish").toBeUndefined();
         return routes[path]?.() ?? Promise.reject(new Error(`Unexpected request: ${path}`));
@@ -160,9 +184,13 @@ it.each<Projection>(
   const f = fixture(required, state, description);
   await expect(f.run()).resolves.toEqual({
     combinedStatusId: 3,
-    guardStatusIds: [1, 2],
+    guardStatusIds: [1, 2, 4],
     approvals: required
-      ? ["openclaw/dependency-review", "openclaw/security-sensitive-review"].map((context) => ({
+      ? [
+          "openclaw/dependency-review",
+          "openclaw/security-sensitive-review",
+          "openclaw/schema-floor-review",
+        ].map((context) => ({
           context,
           kind: "comment",
           login: "maintainer",
@@ -182,6 +210,7 @@ it.each<Mutation>([
   ["edited", "approval", { updated_at: "2026-09-27T11:31:00Z" }],
   ["revoked", "approval", { body: "Approval withdrawn" }],
   ["role lost", "state", { role: "write" }],
+  ["a commit author's", "state", { commitAuthorId: 2 }],
   ["head", "head", { sha: "d".repeat(40) }, "Superseded", true],
   ["merged", "pull", mergedPull, "eligibility changed", true],
 ])("refuses %s approval authority", async (_name, target, patch, error, duringRead) => {

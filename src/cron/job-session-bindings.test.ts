@@ -126,7 +126,8 @@ async function disable(
     defaultAgentId = "main",
     sessionKeys = ["agent:main:cron:bound"],
     prepareGuard = async () => () => {},
-  }: Partial<Pick<DisableOptions, "prepareGuard">> & {
+    action,
+  }: Partial<Pick<DisableOptions, "prepareGuard" | "action">> & {
     sessionKeys?: string[];
     defaultAgentId?: string | null;
   } = {},
@@ -140,6 +141,7 @@ async function disable(
     cfg: {},
     sessions: new Map(sessionKeys.map((key) => [key, { sessionId: "creator", agentId: "main" }])),
     prepareGuard,
+    action,
   });
 }
 
@@ -154,7 +156,7 @@ test("disables only enabled jobs bound to the archived session", async () => {
     job({ id: "already-off", enabled: false, sessionKey: "cron:bound" }),
   ];
   const update = fakeUpdateWithPrecondition(() => jobs);
-  expect(await disable(jobs, update)).toEqual({ paused: 2, skipped: 0 });
+  expect(await disable(jobs, update)).toEqual({ paused: 2 });
   expect(update.mock.calls.map((call) => call.slice(0, 2))).toEqual([
     ["bound", { enabled: false }],
     ["created-here", { enabled: false }],
@@ -164,25 +166,26 @@ test("disables only enabled jobs bound to the archived session", async () => {
 test("leaves ownerless jobs unchanged when no canonical default is configured", async () => {
   const jobs = [job({ id: "bound" })];
   const update = fakeUpdateWithPrecondition(() => jobs);
-  expect(await disable(jobs, update, { defaultAgentId: null })).toEqual({ paused: 0, skipped: 0 });
+  expect(await disable(jobs, update, { defaultAgentId: null })).toEqual({ paused: 0 });
   expect(update).not.toHaveBeenCalled();
 });
 
-test("skips jobs retargeted between the list snapshot and the locked update", async () => {
-  const listed = [job({ id: "bound" })];
-  const update = fakeUpdateWithPrecondition(() => [
-    job({ id: "bound", sessionTarget: "session:agent:main:elsewhere" }),
-  ]);
-  expect(await disable(listed, update)).toEqual({ paused: 0, skipped: 1 });
+test("leaves a job retargeted between the list snapshot and the locked update", async () => {
+  const jobs = [job({ id: "bound" })];
+  const update = fakeUpdateWithPrecondition(() => {
+    jobs[0] = job({ id: "bound", sessionTarget: "session:agent:main:elsewhere" });
+    return jobs;
+  });
+  expect(await disable(jobs, update)).toEqual({ paused: 0 });
   expect(update).toHaveBeenCalledTimes(1);
 });
 
-test("retries only unchanged failures once and rechecks the locked job", async () => {
+test("retries each failure once and pauses jobs edited meanwhile", async () => {
   const jobs = ["retry", "edited", "stale"].map((id) => job({ id, sessionKey: "cron:bound" }));
   const update = fakeUpdateWithPrecondition(() => [
     jobs[0]!,
     jobs[1]!,
-    { ...jobs[2]!, name: "edited under lock" },
+    { ...jobs[2]!, sessionKey: "cron:elsewhere", sessionTarget: "session:agent:main:elsewhere" },
   ]);
   update
     .mockRejectedValueOnce(new Error("busy"))
@@ -192,11 +195,11 @@ test("retries only unchanged failures once and rechecks the locked job", async (
     })
     .mockRejectedValueOnce(new Error("busy"));
   expect(await disable(jobs, update)).toEqual({
-    paused: 1,
-    skipped: 1,
+    paused: 2,
     failures: { enabled: 1, disabled: 0, unknown: 0 },
   });
   expect(update.mock.calls.map(([id]) => id).toSorted()).toEqual([
+    "edited",
     "edited",
     "retry",
     "retry",
@@ -205,7 +208,7 @@ test("retries only unchanged failures once and rechecks the locked job", async (
   ]);
 });
 
-test("reconciles a lost retirement acknowledgement and retries only an unchanged job", async () => {
+test("reconciles a lost retirement acknowledgement and keeps a job made lasting", async () => {
   const sourceConversation = { sessionKey: "agent:main:cron:bound", sessionId: "creator" };
   const jobs = ["applied", "retry", "edited"].map((id) =>
     job({ id, enabled: false, lifetime: "temporary", sourceConversation, state: {} }),
@@ -222,10 +225,8 @@ test("reconciles a lost retirement acknowledgement and retries only an unchanged
       throw new Error("changed");
     });
   expect(await disable(jobs, update)).toEqual({
-    paused: 0,
+    paused: 1,
     retired: 2,
-    skipped: 0,
-    failures: { enabled: 0, disabled: 1, unknown: 0 },
   });
   expect(update.mock.calls.map(([id]) => id).toSorted()).toEqual([
     "applied",
@@ -233,6 +234,26 @@ test("reconciles a lost retirement acknowledgement and retries only an unchanged
     "retry",
     "retry",
   ]);
+});
+
+test("a delete reports a temporary job that became lasting and is still on", async () => {
+  const sourceConversation = { sessionKey: "agent:main:cron:bound", sessionId: "creator" };
+  const jobs = ["edited", "retry"].map((id) =>
+    job({ id, lifetime: "temporary", sourceConversation, state: {} }),
+  );
+  const update = fakeUpdateWithPrecondition(() => jobs);
+  update
+    .mockImplementationOnce(async () => {
+      jobs[0]!.lifetime = "lasting";
+      throw new Error("changed");
+    })
+    .mockRejectedValueOnce(new Error("busy"));
+  expect(await disable(jobs, update, { action: "delete" })).toEqual({
+    paused: 0,
+    retired: 1,
+    failures: { enabled: 1, disabled: 0, unknown: 0 },
+  });
+  expect(update.mock.calls.map(([id]) => id)).toEqual(["edited", "retry", "retry"]);
 });
 
 test("revoked authority blocks the commit and the retry", async () => {
@@ -255,7 +276,6 @@ test("revoked authority blocks the commit and the retry", async () => {
   });
   expect(result).toEqual({
     paused: 0,
-    skipped: 0,
     failures: { enabled: 1, disabled: 0, unknown: 0 },
   });
   expect(update).toHaveBeenCalledOnce();

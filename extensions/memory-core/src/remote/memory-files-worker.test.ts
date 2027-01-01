@@ -224,9 +224,9 @@ it("preserves the malformed diary error code across the remote file protocol", a
 });
 
 it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-  "reports unreadable folders only to callers that ask for a partial listing",
+  "preserves strict reads and reports remote source paths",
   async () => {
-    const remote = fixture.state.workspaceDir;
+    const remote = path.join(fixture.state.workspaceDir, "node");
     const locked = path.join(remote, "memory", "locked");
     await fs.mkdir(locked, { recursive: true });
     await fs.writeFile(path.join(remote, "memory", "note.md"), "note\n");
@@ -244,9 +244,12 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
         return reply;
       },
     });
+    const outside = path.join(fixture.state.workspaceDir, "outside.md");
+    await fs.writeFile(outside, "outside note");
     await files.listFiles(remote);
     expect(replies.at(-1)).not.toContain("unreadable");
     await fs.chmod(locked, 0o000);
+    await fs.chmod(outside, 0o000);
     try {
       await expect(files.listFiles(remote)).rejects.toThrow("memory source scan failed");
       const unreadable = vi.fn();
@@ -261,8 +264,13 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       );
       expect(listed.map((file) => path.basename(file))).toEqual(["note.md"]);
       expect(unreadable.mock.calls).toEqual([["memory/locked", "EACCES"]]);
+      await expect(files.inspectFile(outside, remote)).rejects.toMatchObject({
+        code: "EACCES",
+        memoryPath: "../outside.md",
+      });
     } finally {
       await fs.chmod(locked, 0o755);
+      await fs.chmod(outside, 0o600);
     }
   },
 );

@@ -78,6 +78,28 @@ it.each<[string, Story]>([
   ],
   ["see https://example.com/a:( sad", inline("see ", link("https://example.com/a"), ":( sad")],
   ["> see ![chart](https://example.com/chart.png)", [...inline({ blockquote: ["see "] }), chart]],
+  ["~zod...please reply", inline({ ship: "~zod" }, "...please reply")],
+  ["~zod.txt", plain("~zod.txt")],
+  ["~~zod", plain("~~zod")],
+  ["~~~zod~~", inline({ strike: [{ ship: "~zod" }] })],
+  [
+    "ask ~sampel-palnet, ~marzod or (~zod)",
+    inline(
+      "ask ",
+      { ship: "~sampel-palnet" },
+      ", ",
+      { ship: "~marzod" },
+      " or (",
+      { ship: "~zod" },
+      ")",
+    ),
+  ],
+  ["__Thanks,__~zod!", inline({ bold: ["Thanks,"] }, { ship: "~zod" }, "!")],
+  ["_Thanks,_~zod!", inline({ italics: ["Thanks,"] }, { ship: "~zod" }, "!")],
+  [
+    "takes ~an hour, ~almost all, ~ten/config, ~zod_backup, foo~zod, 𝕩~zod or e\u0301~zod",
+    plain("takes ~an hour, ~almost all, ~ten/config, ~zod_backup, foo~zod, 𝕩~zod or e\u0301~zod"),
+  ],
   ["- see **![chart](https://example.com/chart.png)**", [...inline("- see "), chart]],
   [
     "intro\n#tag\n## Heading\ntail",
