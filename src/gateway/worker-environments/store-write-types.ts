@@ -51,7 +51,7 @@ export type BootstrapRefreshInput = {
   | {
       expectedState: "attached";
       expectedPlacementGeneration: number;
-      expectedReclaimResult?: WorkerWorkspacePendingResult;
+      expectedRecoveryResult?: WorkerWorkspacePendingResult;
     }
   | { expectedState: "ready" | "idle"; expectedPlacementGeneration?: never }
 );

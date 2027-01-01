@@ -1,5 +1,13 @@
-import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, realpathSync, symlinkSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -9,14 +17,14 @@ const temps = useAutoCleanupTempDirTracker(afterEach);
 const describePosix = process.platform === "win32" ? describe.skip : describe;
 
 describePosix("scripts/pr workspace preflight", () => {
-  it.each(["canonical", "linked", "materialized"])(
+  it.for(["canonical", "linked", "materialized"])(
     "reports physical artifact paths without dependencies or PR state changes from %s code",
-    (route) => {
+    async (route, { signal }) => {
       const root = realpathSync(temps.make("pr-workspace-"));
       const owner = join(root, "owner");
       const caller = join(root, "task");
       const artifacts = join(caller, "native-artifacts");
-      const env = {
+      const env: NodeJS.ProcessEnv = {
         ...createIndependentPrFixtureEnv(),
         GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_CONFIG_NOSYSTEM: "1",
@@ -78,6 +86,67 @@ describePosix("scripts/pr workspace preflight", () => {
           artifactDirectory: join(worktree, ".local"),
           reviewJson: join(worktree, ".local/review.json"),
         });
+        if (route === "canonical" && !redirected) {
+          const args = [join(owner, "scripts/pr"), "workspace", "123"];
+          const timedEnv = { ...env, OPENCLAW_PR_PHASE_TIMINGS: "1", LC_ALL: "C" };
+          const timingBin = join(root, "timing-bin");
+          mkdirSync(timingBin);
+          writeFileSync(
+            join(timingBin, "mktemp"),
+            `#!/bin/sh
+case "$1" in
+  */openclaw-pr-timing.*) printf '%s/missing-timing-file\\n' "$TMPDIR" ;;
+  *) PATH="$WORKSPACE_ORIGINAL_PATH" exec mktemp "$@" ;;
+esac
+`,
+            { mode: 0o700 },
+          );
+          const missingTimingFileEnv = {
+            ...timedEnv,
+            PATH: `${timingBin}:${env.PATH ?? ""}`,
+            WORKSPACE_ORIGINAL_PATH: env.PATH,
+          };
+          for (const [mode, timedCommandEnv, recordsTiming] of [
+            ["noclobber", timedEnv, true],
+            ["failed timing open", missingTimingFileEnv, false],
+          ] as const) {
+            const timed = spawnSync("/bin/bash", ["-C", ...args], {
+              cwd: caller,
+              env: timedCommandEnv,
+              encoding: "utf8",
+              timeout: 15_000,
+            });
+            expect(timed.status, `${mode}: ${timed.stderr}`).toBe(result.status);
+            expect(timed.stdout, mode).toBe(result.stdout);
+            expect(timed.stderr.includes("openclaw-pr-timing phase="), mode).toBe(recordsTiming);
+          }
+          for (const closed of ["descriptor", "reader"]) {
+            const setup = closed === "descriptor" ? 'exec 2>&-; exec "$@"' : 'exec "$@"';
+            const child = spawn(
+              "/bin/bash",
+              ["-c", `IFS= read -r ready && { ${setup}; }`, "--", ...args],
+              {
+                cwd: caller,
+                env: timedEnv,
+                signal,
+                stdio: "pipe",
+              },
+            );
+            const ended = once(child, "close");
+            let stdout = "";
+            child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+              stdout += chunk;
+            });
+            if (closed === "reader") {
+              child.stderr.destroy();
+            }
+            child.stdin.end("\n");
+
+            const [status, exitSignal] = await ended;
+            expect(status, `closed stderr ${closed}: ${String(exitSignal)}`).toBe(result.status);
+            expect(stdout).toBe(result.stdout);
+          }
+        }
         expect(git(owner, "show-ref")).toBe(refs);
         expect(existsSync(worktree)).toBe(false);
         expect(existsSync(join(owner, ".local"))).toBe(false);

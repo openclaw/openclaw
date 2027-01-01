@@ -4,7 +4,8 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEntry } from "../../config/sessions.js";
-import { buildAgentMainSessionKey } from "../../routing/session-key.js";
+import type { SessionDeliveryState } from "../../config/sessions/types.js";
+import { buildAgentMainSessionKey, classifySessionKeyShape } from "../../routing/session-key.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import {
@@ -114,18 +115,48 @@ export function resolveSessionDeliveryRoute(params: {
     establishedExternalChannel &&
     (params.isInterSession || !isExternalRoutingChannel(originatingChannel)),
   );
-  return {
-    channel: preserveExternalRoute
-      ? params.isInterSession
-        ? (persistedChannel ?? establishedExternalChannel)
-        : establishedExternalChannel
-      : params.originatingChannelRaw || params.persistedLastChannel,
-    to:
-      (preserveExternalRoute && params.persistedLastTo) ||
-      params.originatingToRaw ||
-      params.toRaw ||
-      params.persistedLastTo,
-  };
+  const turnTo = params.originatingToRaw || params.toRaw;
+  const turnToIsSessionKey =
+    turnTo === params.sessionKey || classifySessionKeyShape(turnTo) === "agent";
+  const turnOwnsTarget =
+    !preserveExternalRoute ||
+    (!params.isInterSession &&
+      (originatingChannel !== INTERNAL_MESSAGE_CHANNEL || !turnToIsSessionKey));
+  const channel = preserveExternalRoute
+    ? params.isInterSession
+      ? (persistedChannel ?? establishedExternalChannel)
+      : establishedExternalChannel
+    : params.originatingChannelRaw || params.persistedLastChannel;
+  const to =
+    (preserveExternalRoute && params.persistedLastTo) ||
+    (turnOwnsTarget ? turnTo : undefined) ||
+    params.persistedLastTo;
+  return { channel, to };
+}
+
+function isSessionKeyExternalTarget(channel?: string, to?: string): boolean {
+  return (
+    isExternalRoutingChannel(normalizeMessageChannel(channel)) &&
+    classifySessionKeyShape(to) === "agent"
+  );
+}
+
+export function dropSessionKeyDeliveryTarget(
+  delivery?: SessionDeliveryState,
+): SessionDeliveryState | undefined {
+  if (delivery?.kind !== "external") {
+    return delivery;
+  }
+  const { context, origin } = delivery;
+  const badContext = isSessionKeyExternalTarget(context.channel, context.to);
+  const badOrigin = isSessionKeyExternalTarget(origin.provider, origin.to);
+  return badContext || badOrigin
+    ? normalizeSessionDeliveryState({
+        route: badContext ? undefined : delivery.route,
+        context: badContext ? { ...context, to: undefined, threadId: undefined } : context,
+        origin: badOrigin ? { ...origin, to: undefined, threadId: undefined } : origin,
+      })
+    : delivery;
 }
 
 export function resolveSessionInputDeliveryKey(ctx: MsgContext): string | undefined {

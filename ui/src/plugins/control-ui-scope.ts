@@ -1,10 +1,17 @@
 import type { ControlUiHost } from "../../../src/plugin-sdk/control-ui.js";
 import { listen } from "../lib/reactive/listener.ts";
 
+export type PluginViewNavigation = {
+  sessionKey: string;
+  openPage: ControlUiHost["navigation"]["openPage"];
+  openPanel: ControlUiHost["ui"]["openPanel"];
+};
+
 export function scopeControlUiHost(
   host: ControlUiHost,
   signal: AbortSignal,
   isCurrent?: () => boolean,
+  navigation?: PluginViewNavigation,
 ): ControlUiHost {
   const active = () => !signal.aborted && !host.signal.aborted && (isCurrent?.() ?? true);
   const check = () => {
@@ -58,6 +65,7 @@ export function scopeControlUiHost(
   const services = <T extends object>(
     source: T,
     callbackArguments: Readonly<Partial<Record<PropertyKey, number>>> = {},
+    overrides?: Partial<T>,
     disposeHandle?: () => void,
   ): T =>
     new Proxy(source, {
@@ -66,7 +74,8 @@ export function scopeControlUiHost(
           return disposeHandle;
         }
         check();
-        const value = Reflect.get(target, property, receiver) as unknown;
+        const service = overrides && Object.hasOwn(overrides, property) ? overrides : target;
+        const value = Reflect.get(service, property, receiver) as unknown;
         if (typeof value !== "function") {
           return value;
         }
@@ -93,7 +102,7 @@ export function scopeControlUiHost(
           ) {
             const dispose = result.dispose;
             const stop = keep(() => dispose.call(result));
-            return services(result, {}, stop);
+            return services(result, {}, undefined, stop);
           }
           return checkCompletion(result);
         };
@@ -129,11 +138,15 @@ export function scopeControlUiHost(
       check();
       return keep(host.subscribe(bindCallback(listener)));
     },
-    sessions: services(host.sessions, { observe: 1 }),
+    sessions: services(
+      host.sessions,
+      { observe: 1 },
+      navigation && { selectedKey: navigation.sessionKey },
+    ),
     agents: services(host.agents),
-    navigation: services(host.navigation),
+    navigation: services(host.navigation, {}, navigation && { openPage: navigation.openPage }),
     dock: host.dock ? services(host.dock) : undefined,
-    ui: services(host.ui),
+    ui: services(host.ui, {}, navigation && { openPanel: navigation.openPanel }),
     components: services(host.components),
   };
 }

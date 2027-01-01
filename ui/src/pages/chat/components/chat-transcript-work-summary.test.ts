@@ -255,7 +255,7 @@ it.each([false, true])(
           expect(container.querySelectorAll(".chat-bubble").length).toBeLessThan(100),
         );
         expect(container.textContent).toContain("Inspecting file 0");
-        expect(container.textContent).not.toContain("Inspecting file 299");
+        expect(container.textContent).not.toContain("Inspecting file 150");
       }
     }
   },

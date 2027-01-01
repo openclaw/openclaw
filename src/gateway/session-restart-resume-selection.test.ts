@@ -9,7 +9,11 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sql
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_TURN } from "../cron/scheduled-occurrence.test-support.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
-import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
+import {
+  claimAgentRunContext,
+  clearAgentRunContext,
+  releaseAgentRunContext,
+} from "../infra/agent-run-registry.js";
 import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
@@ -100,6 +104,43 @@ it.for([
   }),
 );
 
+it.for([
+  { name: "not started", startedAt: undefined, killed: false, marked: true },
+  { name: "started", startedAt: 1, killed: false, marked: false },
+  { name: "stopped", startedAt: undefined, killed: true, marked: false },
+])("saves an accepted subagent that nothing owns yet ($name)", ({ startedAt, killed, marked }) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:subagent:accepted-helper",
+      sessionId: "accepted-helper",
+    };
+    const runId = "accepted-helper-run";
+    replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 1 });
+    subagentRuns.set(
+      runId,
+      createSubagentRunRecord({
+        runId,
+        childSessionKey: target.sessionKey,
+        childAgentId: target.agentId,
+        childSessionIdentity: { sessionId: target.sessionId },
+        ...(killed ? { killIntent: { requestedAt: 1, reason: "killed" } } : {}),
+      }),
+    );
+    claimAgentRunContext(runId, { ...target, lifecycleStartedAt: startedAt });
+    try {
+      await persistRunningSessionsForRestart({ cfg: {} });
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(
+        marked ? expect.any(Object) : undefined,
+      );
+    } finally {
+      clearAgentRunContext(runId);
+      subagentRuns.delete(runId);
+    }
+  }),
+);
+
 it("preserves accepted user work while an automation backend is detached between attempts", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const scope = {
@@ -108,6 +149,7 @@ it("preserves accepted user work while an automation backend is detached between
       sessionId: "steered-cron",
     };
     const runId = "steered-cron-attempt";
+    const traceparent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01";
     replaceSessionEntrySync(scope, {
       sessionId: scope.sessionId,
       lifecycleRunId: runId,
@@ -136,6 +178,7 @@ it("preserves accepted user work while an automation backend is detached between
       runId,
       {
         ...scope,
+        harnessTraceparent: traceparent,
         cronRunsByJobId: new Map([
           [source.run.scheduledAutomation!.job.id, { nextCheckEnabled: false }],
         ]),
@@ -148,7 +191,10 @@ it("preserves accepted user work while an automation backend is detached between
       markReplyOperationUserReplyAccepted(operation, "required");
       operation.detachBackend(backend);
       await persistRunningSessionsForRestart({ cfg: {} });
-      expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart?.sourceRunId).toBe(runId);
+      expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toMatchObject({
+        sourceRunId: runId,
+        traceparent,
+      });
     } finally {
       operation.complete();
       releaseSessionControllerClaim(input.claim!);

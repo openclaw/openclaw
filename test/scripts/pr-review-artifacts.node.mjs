@@ -20,6 +20,41 @@ const helper = join(scripts, "pr-lib/review-artifacts.mjs");
 const head = "b".repeat(40);
 const cli = (...args) => spawnSync(process.execPath, [helper, ...args], { encoding: "utf8" });
 
+test(
+  "a guarded review initialization rejects failed template output",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const root = mkdtempSync(join(tmpdir(), "pr-review-artifact-write-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const local = join(root, ".local");
+    mkdirSync(local);
+    writeFileSync(join(local, "pr-meta.env"), "PR_NUMBER=42\n");
+    writeFileSync(join(local, "pr-meta.json"), JSON.stringify({ number: 42, headRefOid: head }));
+    const previous = JSON.stringify({ pr: { number: 42, headSha: "a".repeat(40) } });
+    const artifact = join(local, "review.json");
+    writeFileSync(artifact, previous);
+
+    const command = [
+      'source "$1"',
+      "enter_worktree() { :; }",
+      'require_artifact() { [ -s "$1" ]; }',
+      "mark_pr_operation_side_effects_started() { :; }",
+      "node() { printf '%s' '{'; return 1; }",
+      "review_artifacts_init 42 || exit 1",
+    ].join("\n");
+    const bash = process.platform === "darwin" ? "/bin/bash" : "bash";
+    const result = spawnSync(
+      bash,
+      ["-e", "-c", command, "pr-review-init", join(scripts, "pr-lib/review.sh")],
+      { cwd: root, encoding: "utf8" },
+    );
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.doesNotMatch(result.stdout, /review artifact templates are ready/);
+    assert.equal(readFileSync(artifact, "utf8"), previous);
+    assert.equal(existsSync(join(local, "superseded")), false);
+  },
+);
+
 function completeSimplification(review) {
   review.simplification = {
     performed: true,
@@ -49,6 +84,62 @@ function fixture(t, runtime = false) {
   };
   return { root, review, reviewPath, metaPath, validate };
 }
+
+test(
+  "reports artifact stamping and reuse on stderr only when requested",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const f = fixture(t);
+    const local = join(f.root, ".local");
+    mkdirSync(local);
+    writeFileSync(join(local, "pr-meta.env"), "PR_NUMBER=42\n");
+    writeFileSync(join(local, "pr-meta.json"), readFileSync(f.metaPath));
+    const hook = readFileSync(join(scripts, "pr"), "utf8").match(
+      /^pr_time_phase\(\) \{[\s\S]*?^\}/mu,
+    );
+    assert.ok(hook);
+    const run = (timings) =>
+      spawnSync(
+        "/bin/bash",
+        [
+          "-c",
+          `set -euo pipefail
+source "$1/pr-lib/review.sh"
+${hook[0]}
+enter_worktree() { :; }
+require_artifact() { [ -s "$1" ]; }
+mark_pr_operation_side_effects_started() { :; }
+review_artifacts_init 42`,
+          "fixture",
+          scripts,
+        ],
+        {
+          cwd: f.root,
+          encoding: "utf8",
+          env: { ...process.env, OPENCLAW_PR_PHASE_TIMINGS: timings },
+        },
+      );
+    const timing = (phase) => new RegExp(`openclaw-pr-timing phase=${phase} seconds=[0-9.]+`, "u");
+    const initial = run("");
+    assert.equal(initial.status, 0, initial.stderr);
+    assert.doesNotMatch(initial.stderr, /openclaw-pr-timing/u);
+    const artifact = join(local, "review.json");
+    const bytes = readFileSync(artifact, "utf8");
+    rmSync(artifact);
+    const measured = run("1");
+    assert.equal(measured.status, 0, measured.stderr);
+    assert.equal(measured.stdout, initial.stdout);
+    assert.match(measured.stderr, timing("review-artifact-template"));
+    assert.equal(readFileSync(artifact, "utf8"), bytes);
+    const reused = run("1");
+    assert.equal(reused.status, 0, reused.stderr);
+    assert.match(reused.stdout, /already stamped/u);
+    assert.match(reused.stderr, timing("review-artifact-stamp-check"));
+    assert.doesNotMatch(reused.stderr, timing("review-artifact-template"));
+    assert.doesNotMatch(reused.stdout, /openclaw-pr-timing/u);
+    assert.equal(readFileSync(artifact, "utf8"), bytes);
+  },
+);
 
 for (const runtime of [false, true]) {
   test(`unfinished ${runtime ? "runtime" : "docs"} template is honest and cannot prepare`, (t) => {

@@ -37,6 +37,7 @@ import {
   listSessions,
   requestContext,
 } from "./server-methods/sessions-read-cache.test-support.js";
+import { getSessionListBaseMiss } from "./session-list-diagnostics.js";
 import { profileActor, writeListEntry } from "./session-list-entry.test-support.js";
 import * as listFilters from "./session-list-filters.js";
 import * as listOrder from "./session-list-order.js";
@@ -598,7 +599,7 @@ it("visits only the requested archive population and preserves viewer isolation 
     const merge = vi.spyOn(listOrder, "mergeSessionEntryPages");
     const scan = {};
     const page = async (offset: number, accept = true) => {
-      const request = { offset, limit: 1, archived: false };
+      const request = { offset, limit: 1, archived: false, agentId: "main" };
       sessionToolInventoryPages.set(request, { scan, pending: [] });
       const result = await readList(context, alice, request, false);
       const staged = sessionToolInventoryPages.get(request)!;
@@ -839,6 +840,126 @@ it("shares encoded socket lists by identity and refreshes compact, published, an
     }
   });
 });
+
+it("sends only changed children across delayed working pages, reconnect and settlement", () =>
+  withListReader("working-reader", async ({ context, client }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start + 1_000);
+    const parent = "agent:main:parent";
+    const query = { rowMode: "compact", spawnedBy: parent, limit: 100 } as const;
+    const read = (revision: string, working = true) =>
+      readList(context, client, {
+        ...query,
+        subagentView: working ? "working" : undefined,
+        ifRowsRevision: revision ? `delta:${revision}` : "",
+      });
+    for (let index = 0; index < 900; index++) {
+      writeListEntry(`agent:main:idle-${index}`, { sessionId: `idle-${index}`, updatedAt: start });
+    }
+    using _ = retainList(context);
+    const children = Array.from({ length: 100 }, (unused, index) => {
+      void unused;
+      const runId = `working-${index}`;
+      const childSessionKey = `agent:main:subagent:${runId}`;
+      const entry = { sessionId: runId, updatedAt: start - index, spawnedBy: parent };
+      writeListEntry(childSessionKey, entry);
+      const run = createSubagentRunRecord({
+        runId,
+        childSessionKey,
+        requesterSessionKey: parent,
+        requesterAgentId: "main",
+        createdAt: start,
+        sessionStartedAt: start - 30_000,
+        startedAt: start,
+        accumulatedRuntimeMs: 500,
+      });
+      subagentRuns.set(runId, run);
+      subagentRuns.commitOwnership(run);
+      const claim = claimAgentRunContext(
+        runId,
+        {
+          agentId: "main",
+          sessionKey: childSessionKey,
+          sessionId: runId,
+          projectSessionActive: true,
+        },
+        { trackOwner: true, ownsContext: true },
+      );
+      return { entry, run, claim };
+    });
+    try {
+      const first = await read("");
+      const initial = expandSessionRowFacts(first.sessions, first.sharedFacts);
+      expect(initial).toHaveLength(100);
+      expect(initial[0]).toMatchObject({
+        status: "running",
+        startedAt: start - 30_000,
+        runtimeMs: 1_500,
+      });
+      let revision = first.rowsRevision!;
+      const changed = children[0]!;
+      for (let step = 1; step <= 20; step++) {
+        clock.mockReturnValue(start + 1_000 + step * 12_000);
+        if (step === 10) {
+          writeListEntry(changed.run.childSessionKey, { ...changed.entry, label: "Renamed" });
+        }
+        const page = await read(revision);
+        expect(getSessionListBaseMiss(page)).toBeUndefined();
+        if (step === 10) {
+          expect(page.rowsDelta?.baseRevision).toBe(revision);
+          expect(page.sessions).toMatchObject([{ label: "Renamed", runtimeMs: 121_500 }]);
+        } else {
+          expect(page).toMatchObject({ rowsUnchanged: true, sessions: [] });
+        }
+        revision = page.rowsRevision!;
+      }
+      const reset = await read("unknown");
+      expect(getSessionListBaseMiss(reset)).toBe("unknown-base");
+      expect(reset.sessions).toHaveLength(100);
+      const reconnected = expandSessionRowFacts(reset.sessions, reset.sharedFacts);
+      expect(
+        reconnected.every((row) => row.runtimeMs === 241_500 && row.snapshotAt === Date.now()),
+      ).toBe(true);
+      expect((await read(reset.rowsRevision!)).rowsUnchanged).toBe(true);
+      const all = await read("", false);
+      const pending = read(all.rowsRevision!, false);
+      const outcomes = ["done", "failed", "killed"] as const;
+      for (const [index, status] of outcomes.entries()) {
+        const { run, claim } = children[index]!;
+        releaseAgentRunContext(run.runId, claim);
+        const settled = createSubagentRunRecord({
+          ...run,
+          endedReason: status === "killed" ? "subagent-killed" : undefined,
+          execution: {
+            status: "terminal",
+            startedAt: start,
+            endedAt: start + 240_000 + index,
+            outcome: status === "failed" ? { status: "error", error: "Stopped" } : { status: "ok" },
+          },
+        });
+        subagentRuns.set(run.runId, settled);
+        publishSubagentRunChanges([run.childSessionKey], [run.runId]);
+      }
+      const final = await pending;
+      expect(final.rowsDelta?.baseRevision).toBe(all.rowsRevision);
+      const settled = expandSessionRowFacts(final.sessions, final.sharedFacts);
+      expect(settled).toHaveLength(3);
+      for (const [index, status] of outcomes.entries()) {
+        const key = children[index]!.run.childSessionKey;
+        expect(settled.find((row) => row.key === key)).toMatchObject({
+          status,
+          endedAt: start + 240_000 + index,
+          runtimeMs: 240_500 + index,
+        });
+      }
+      expect(await read(revision)).toMatchObject({ count: 97, sessions: [] });
+    } finally {
+      for (const { run, claim } of children) {
+        releaseAgentRunContext(run.runId, claim);
+        subagentRuns.delete(run.runId);
+      }
+    }
+  }));
 
 it("refreshes shared socket selection when the same viewer changes roles", () =>
   withListReader("selection-viewer", async ({ context, client }) => {

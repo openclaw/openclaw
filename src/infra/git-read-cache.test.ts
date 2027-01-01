@@ -687,6 +687,34 @@ describe("typed Git read ownership", () => {
     expect(gitRead).toHaveBeenCalledTimes(33);
   });
 
+  it("reads both sides of a rename once when preparing revision paths", async () => {
+    const oldPath = vi.fn(() => "a");
+    gitRead.mockResolvedValue({
+      ...emptyDiff,
+      files: [
+        {
+          path: "z",
+          get oldPath() {
+            return oldPath();
+          },
+          status: "renamed",
+          additions: 0,
+          deletions: 0,
+        },
+        { path: "m", status: "modified", additions: 1, deletions: 0 },
+      ],
+    });
+    const read = () => loadCheckoutDiff({ cwd: "/renamed", sessionKey: "fixture" });
+    const first = await read();
+    oldPath.mockClear();
+    const next = await read();
+    expect(next).toEqual(first);
+    expect(oldPath).toHaveBeenCalledTimes(2);
+    expect(workerCalls("checkout.revision").at(-1)?.[0]).toMatchObject({
+      input: { paths: ["a", "m", "z"] },
+    });
+  });
+
   it("shares only in-flight revision checks with identical inputs and environment", async () => {
     const held = createDeferredCore<GitReadOperations["checkout.revision"]["output"]>();
     onTestFinished(() => held.resolve({ key: "unchanged" }));

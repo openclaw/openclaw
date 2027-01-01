@@ -429,8 +429,7 @@ export function createPluginRegistryOwner(registry: PluginRegistry, workspaceDir
   const owner: RegistryOwner = { activeRegistry: registry };
   registryOwner.current = owner;
   const gatewayOwner: PluginRegistryGatewayOwner = {
-    current: () =>
-      registryOwner.current === owner && !owner.closing ? owner.activeRegistry : undefined,
+    current: () => (registryOwner.current === owner ? owner.activeRegistry : undefined),
   };
   bindPluginRegistryGatewayOwner(registry, gatewayOwner);
   const beginClose = (): RegistryOwnerClose => {
@@ -680,4 +679,10 @@ export function resetPluginRuntimeStateForTest(): void {
   void drainGlobalSingletonLifecycleState("plugin-registry");
   clearPluginHostRuntimeState();
   clearPluginMetadataLifecycleCaches();
+}
+
+export function listFailedPluginIds(): string[] {
+  return (getActivePluginRegistry()?.plugins ?? []).flatMap((plugin) =>
+    plugin.status === "error" && plugin.activated === true ? [plugin.id] : [],
+  );
 }

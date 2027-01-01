@@ -20,8 +20,8 @@ export function sessionFileAttachmentMessage(
   stored: Record<string, unknown>,
   artifacts: ReadonlyMap<number, ArtifactRecord>,
   entry?: Parameters<typeof sqliteMessageEventWithSeq>[0],
+  raw = readAssistantDisplayContent(stored),
 ) {
-  const raw = readAssistantDisplayContent(stored);
   if (
     !artifacts.size &&
     !readPersistedMediaFacts(stored)?.length &&

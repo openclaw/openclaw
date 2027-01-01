@@ -175,6 +175,22 @@ export async function runSessionTranscriptLabelsHealth(
   await noteSessionTranscriptLabelHealth(sessionTranscriptRepairInputs(ctx));
 }
 
+export async function checkSessionTranscriptSearchTextContributionPending(
+  ctx: DoctorHealthFlowContext,
+): Promise<DoctorMaintenancePending> {
+  const { checkSessionTranscriptSearchTextRepairPending } =
+    await import("../commands/doctor-session-transcript-search-text.js");
+  return checkSessionTranscriptSearchTextRepairPending(sessionTranscriptRepairInputs(ctx));
+}
+
+export async function runSessionTranscriptSearchTextHealth(
+  ctx: DoctorHealthFlowContext,
+): Promise<void> {
+  const { noteSessionTranscriptSearchTextHealth } =
+    await import("../commands/doctor-session-transcript-search-text.js");
+  await noteSessionTranscriptSearchTextHealth(sessionTranscriptRepairInputs(ctx));
+}
+
 export async function runLegacyCronHealth(ctx: DoctorHealthFlowContext): Promise<void> {
   const { maybeRepairLegacyCronStore, noteLegacyWhatsAppCrontabHealthCheck } =
     await import("../commands/doctor/cron/index.js");

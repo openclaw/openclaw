@@ -216,6 +216,96 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it.each([
+  "Bring the map for tomorrow’s hike.",
+  "Leave <map> & compass by the door.",
+  "Line one\nLine two",
+  "集合は駅前です。 👩🏽‍💻",
+  "اتجه شرقًا — café e\u0301",
+])("keeps the saved recording caption when its file is unavailable: %s", async (audioCaption) => {
+  const message = (url: string) => ({
+    role: "user",
+    content: "Typed message",
+    __openclaw: {
+      media: [
+        {
+          url,
+          fileName: "Trail plan.wav",
+          contentType: "audio/wav",
+          nativeAudio: true,
+          audioCaption,
+        },
+      ],
+    },
+  });
+  const available = projectMessageMedia(message("blob:recording-control"), []);
+  const control = mountSolid(() => (
+    <AssistantAttachments attachments={available.attachments} options={{}} inlinePlayback={false} />
+  ));
+  expect(control.container.querySelector("openclaw-chat-audio-player")).toMatchObject({
+    caption: audioCaption,
+    recording: true,
+  });
+  control.unmount();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({ available: false, reason: "Recording unavailable", retryable: false }),
+    ),
+  );
+  const missing = projectMessageMedia(message("media://inbound/recording.wav"), []);
+  const view = mountSolid(() => (
+    <AssistantAttachments attachments={missing.attachments} options={{}} inlinePlayback={false} />
+  ));
+  await waitForSolid(() => expect(view.container.textContent).toContain("Recording unavailable"));
+  expect(view.container.querySelector(".chat-voice-clip__caption")?.textContent).toBe(audioCaption);
+  expect(view.container.querySelector(".chat-voice-clip__caption")?.getAttribute("dir")).toBe(
+    "auto",
+  );
+});
+
+it("keeps captions hidden while media reads are paused or availability is checking", async () => {
+  const metadata = Promise.withResolvers<Response>();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => metadata.promise),
+  );
+  const { attachments } = projectMessageMedia(
+    {
+      role: "user",
+      content: "Typed message",
+      __openclaw: {
+        media: [
+          {
+            url: "media://inbound/pending-recording.wav",
+            contentType: "audio/wav",
+            nativeAudio: true,
+            audioCaption: "Saved words",
+          },
+        ],
+      },
+    },
+    [],
+  );
+  const paused = mountSolid(() => (
+    <AssistantAttachments attachments={attachments} options={{ mediaReadAllowed: false }} />
+  ));
+  expect(paused.container.querySelector(".chat-voice-clip__caption")).toBeNull();
+  paused.unmount();
+  const checking = mountSolid(() => (
+    <AssistantAttachments attachments={attachments} options={{}} />
+  ));
+  expect(checking.container.querySelector(".chat-voice-clip__caption")).toBeNull();
+  metadata.resolve(
+    Response.json({ available: false, reason: "Recording unavailable", retryable: false }),
+  );
+  await waitForSolid(() =>
+    expect(checking.container.querySelector(".chat-voice-clip__caption")?.textContent).toBe(
+      "Saved words",
+    ),
+  );
+});
+
 describe("attachment sidebar source ownership", () => {
   it("preserves an ordinary comment-named file when its source cannot be previewed", async () => {
     const onOpenSidebar = vi.fn();

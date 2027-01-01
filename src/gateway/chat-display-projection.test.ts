@@ -25,6 +25,18 @@ import { buildManagedMediaFailureBlock } from "./managed-image-attachments.js";
 
 const text = (value: string) => ({ type: "text", text: value });
 
+it.each(["thinking", "reasoning"])("distinguishes shortened %s from a shortened answer", (type) => {
+  const thought = { type, thinking: "x".repeat(256) };
+  const project = (answer: string) =>
+    projectChatDisplayMessage(
+      { role: "assistant", content: [thought, text(answer)] },
+      { maxChars: 64 },
+    );
+  const capped = { truncated: true, reason: "display-cap" };
+  expect(project("Done")).toMatchObject({ __openclaw: { ...capped, truncatedField: "activity" } });
+  expect(project("y".repeat(256))).toHaveProperty("__openclaw", capped);
+});
+
 it("retains the inline view as the last history row when the assistant ends with NO_REPLY", () => {
   const invocation = { toolCallId: "show-card", toolName: "show_connection" };
   const view = {
@@ -153,10 +165,33 @@ it("projects only the saved task destination and waiting state, not private repo
       runId: "internal",
       task: "PRIVATE_TASK",
       result: "PRIVATE_RESULT",
+      completions: [
+        {
+          runId: "child-run",
+          sessionKey: childSessionKey,
+          label: "Fix the parser",
+          outcome: "failed",
+          error: "PRIVATE_ERROR",
+        },
+      ],
     },
   };
   expect(projectStable([message])).toEqual([
-    { ...message, details: { waiting: false, childSessionKey } },
+    {
+      ...message,
+      details: {
+        waiting: false,
+        childSessionKey,
+        completions: [
+          {
+            runId: "child-run",
+            sessionKey: childSessionKey,
+            label: "Fix the parser",
+            outcome: "failed",
+          },
+        ],
+      },
+    },
   ]);
   const [waiting] = projectStable([
     { ...message, details: { waiting: true, childSessionKey: "agent:main:main" } },
@@ -349,6 +384,29 @@ it("strips attachment capabilities even after another field changed", () => {
   );
 });
 
+it("removes Claude Code signatures from thinking blocks only", () => {
+  expectSanitized(
+    assistant(
+      [
+        { type: "thinking", thinking: "Check the date.", signature: "opaque" },
+        { type: "reasoning", text: "Check the time.", signature: "opaque", data: "opaque" },
+        { type: "redacted_thinking", data: "opaque" },
+        { type: "custom", signature: "kept", data: "kept" },
+      ],
+      {},
+    ),
+    assistant(
+      [
+        { type: "thinking", thinking: "Check the date." },
+        { type: "reasoning", text: "Check the time." },
+        { type: "redacted_thinking" },
+        { type: "custom", signature: "kept", data: "kept" },
+      ],
+      {},
+    ),
+  );
+});
+
 it("normalizes context markers independently from assistant billing", () => {
   const usage = { input: 6, output: 77, cacheRead: 54_631, totalTokens: 54_714 };
   const marker = { state: "available", promptTokens: 27_378, totalTokens: 27_379 };
@@ -409,6 +467,28 @@ describe("transcript display metadata", () => {
         },
       ]),
     ).toEqual([userRow("Visible", metadata)]);
+
+    const note = "[media attached: media://inbound/photo.png (image/png)]";
+    const image = { type: "image", artifactId: "photo" };
+    const steer = (caption: string, prompt: string) => ({
+      ...userRow("", {
+        steerTargetRunId: "turn-1",
+        media: [{ path: "media://inbound/photo.png", contentType: "image/png" }],
+        modelPromptProjection: { version: 1, text: prompt },
+      }),
+      content: [text(caption), image],
+    });
+    const ambiguous = "[User sent media without caption]";
+    for (const [caption, prompt, shown] of [
+      [note, note, ""],
+      [note, `${note}\n${note}`, note],
+      [`${note}\n${note}`, `${note}\n${note}`, note],
+      [`${note}\n${ambiguous}`, `${note}\n${ambiguous}`, ambiguous],
+    ] as const) {
+      expect(projectStable([steer(caption, prompt)])).toMatchObject([
+        { content: [text(shown), image] },
+      ]);
+    }
   });
 
   it.each([
@@ -660,9 +740,10 @@ it("keeps the local exec destination through history projection but not for pend
     content: [text("output")],
     details: { status, host: "gateway", approvalNote: { decision: "deny", text: "Old note" } },
   });
-  const [failed, pending, bound] = projectStable([
+  const [failed, pending, background, bound] = projectStable([
     row("failed"),
     row("approval-pending"),
+    { ...row("background"), details: { status: "running", sessionId: "calm-reef" } },
     {
       ...row("completed"),
       toolName: "node_exec",
@@ -672,6 +753,7 @@ it("keeps the local exec destination through history projection but not for pend
   expect(bound?.details).toMatchObject({ nodeId: "ssh:Lab" });
   expect(failed?.details).toEqual({ host: "gateway", status: "failed" });
   expect(pending?.details).toBeUndefined();
+  expect(background?.details).toEqual({ status: "running" });
 });
 
 const execStatus = {
@@ -679,6 +761,8 @@ const execStatus = {
   durationMs: 12.5,
   cwd: "/workspace",
   ok: false,
+  timedOut: true,
+  code: "SYSTEM_RUN_DENIED",
   bridgeDispatchStarted: true,
 };
 it.each([
@@ -692,6 +776,8 @@ it.each([
       durationMs: -Infinity,
       sessionKey: "s".repeat(33),
       ok: 1,
+      timedOut: "true",
+      code: "EACCES",
       bridgeDispatchStarted: "true",
     },
   ],

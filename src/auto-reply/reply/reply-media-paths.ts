@@ -163,6 +163,7 @@ type ReplyMediaSourcePreparationParams = {
   workspaceMediaAccess?: OutboundMediaAccess;
   htmlPublication?: "explicit";
   workspaceMediaRoot?: string;
+  sourceRoot?: string;
   localMediaMaxBytes?: number;
 };
 
@@ -333,7 +334,7 @@ export function createReplyMediaSourcePreparer(
     media: string,
     sessionWorkspaceDir?: string,
     workspaceDir?: string,
-    sourceRoot?: string,
+    sourceRoot = params.sourceRoot,
   ): Promise<PreparedReplyMediaSource> => {
     const persisted = await persistLocalReplyMedia(
       media,

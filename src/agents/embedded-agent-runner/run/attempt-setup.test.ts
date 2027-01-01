@@ -27,6 +27,11 @@ const resolveProviderRuntimePluginHandle = vi.hoisted(() => vi.fn());
 const resolveSandboxContext = vi.hoisted(() =>
   vi.fn<typeof import("../../sandbox/context.js").resolveSandboxContext>(async () => null),
 );
+const resolveSandboxContextBeforeStart = vi.hoisted(() =>
+  vi.fn<typeof import("../../sandbox/context.js").resolveSandboxContextBeforeStart>(
+    async () => null,
+  ),
+);
 
 vi.mock("../../../plugins/provider-hook-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../plugins/provider-hook-runtime.js")>()),
@@ -36,6 +41,7 @@ vi.mock("../../../plugins/provider-hook-runtime.js", async (importOriginal) => (
 vi.mock("../../sandbox/context.js", async () => ({
   ...(await vi.importActual<typeof import("../../sandbox/context.js")>("../../sandbox/context.js")),
   resolveSandboxContext,
+  resolveSandboxContextBeforeStart,
 }));
 
 import {
@@ -121,6 +127,31 @@ describe("prepareEmbeddedAttemptSetup", () => {
     },
   );
 
+  it.each([
+    { label: "a user's text", trigger: "user", background: true },
+    { label: "media attached after the send", trigger: "user", media: true, background: false },
+    { label: "a scheduled turn", trigger: "cron", background: false },
+  ] as const)("waits for the container before $label: background=$background", async (turn) => {
+    resolveSandboxContextBeforeStart.mockClear();
+    await prepareEmbeddedAttemptSetup({
+      ...attemptDefaults,
+      trigger: turn.trigger,
+      config: { agents: { defaults: { sandbox: { mode: "all" } } } },
+      sessionKey: "agent:main:background-start",
+      workspaceDir: tempDirs.make("openclaw-setup-background-"),
+      userTurnTranscriptRecorder: {
+        message: { role: "user", content: "read this" },
+        resolveMessage: async () => ({
+          role: "user",
+          content: "read this",
+          ...("media" in turn ? { __openclaw: { media: [{ path: "/tmp/notes.txt" }] } } : {}),
+        }),
+      },
+    } as unknown as EmbeddedRunAttemptParams);
+    expect(resolveSandboxContextBeforeStart).toHaveBeenCalledTimes(turn.background ? 1 : 0);
+    expect(resolveSandboxContext).toHaveBeenCalledTimes(turn.background ? 0 : 1);
+  });
+
   it.each([undefined, "agent:main:policy"])(
     "prepares a detached global workspace with policy %s",
     async (sandboxSessionKey) => {
@@ -194,7 +225,7 @@ describe("prepareEmbeddedAttemptSetup", () => {
       getPrePromptMessageCount: () => 0,
       getPromptCache: () => undefined,
       getPromptCacheRetention: () => undefined,
-      getServerToolClearingEnabled: () => false,
+      getSkipsClientPruning: () => false,
       toolResultPromptProjectionState: createToolResultPromptProjectionState(),
       getSystemPrompt: () => "",
       isOpenAIResponsesApi: false,
@@ -303,7 +334,7 @@ describe("prepareEmbeddedAttemptSetup", () => {
         getPrePromptMessageCount: () => 0,
         getPromptCache: () => undefined,
         getPromptCacheRetention: () => undefined,
-        getServerToolClearingEnabled: () => false,
+        getSkipsClientPruning: () => false,
         toolResultPromptProjectionState: createToolResultPromptProjectionState(),
         getSystemPrompt: () => "",
         isOpenAIResponsesApi: false,
@@ -522,32 +553,36 @@ describe("prepareEmbeddedSkills", () => {
     await writeSkill(agentWorkspace, "agent-workspace-skill");
     await writeSkill(executionWorkspace, "execution-workspace-skill");
 
-    const prepared = await prepareEmbeddedSkills({
-      includeCodeModeSkills: true,
-      attempt: {
-        bootstrapWorkspaceDir: agentWorkspace,
-        config: {},
-        toolExecutionAllow,
-      } as EmbeddedRunAttemptParams,
-      effectiveWorkspace: executionWorkspace,
-      sandbox: null,
-      sessionAgentId: "main",
-    });
-    try {
-      if (readable) {
-        expect(prepared.skillsPrompt).toContain("agent-workspace-skill");
-        expect(prepared.skillsPrompt).toContain("execution-workspace-skill");
-        expect(prepared.codeModeSkills.map((skill) => skill.name)).toEqual(
-          expect.arrayContaining(["agent-workspace-skill", "execution-workspace-skill"]),
-        );
-      } else {
-        expect(prepared.skillsPrompt).toBe("");
-        expect(prepared.codeModeSkills).toEqual([]);
-        expect(prepared.skillsSnapshotForRun).toBeUndefined();
-        expect(prepared.skillUsagePaths).toBeUndefined();
-      }
-    } finally {
-      prepared.restoreSkillEnv();
+    const prepare = (skillsSnapshot?: EmbeddedRunAttemptParams["skillsSnapshot"]) =>
+      prepareEmbeddedSkills({
+        includeCodeModeSkills: true,
+        attempt: {
+          bootstrapWorkspaceDir: agentWorkspace,
+          config: {
+            skills: { entries: { "agent-workspace-skill": { env: { SKILL_FIXTURE_URL: "own" } } } },
+          },
+          skillsSnapshot,
+          toolExecutionAllow,
+        },
+        effectiveWorkspace: executionWorkspace,
+        sandbox: null,
+        sessionAgentId: "main",
+      });
+    const prepared = await prepare();
+    if (readable) {
+      expect(prepared.skillEnv).toEqual({ SKILL_FIXTURE_URL: "own" });
+      expect((await prepare(prepared.skillsSnapshotForRun)).skillEnv).toEqual(prepared.skillEnv);
+      expect(prepared.skillsPrompt).toContain("agent-workspace-skill");
+      expect(prepared.skillsPrompt).toContain("execution-workspace-skill");
+      expect(prepared.codeModeSkills.map((skill) => skill.name)).toEqual(
+        expect.arrayContaining(["agent-workspace-skill", "execution-workspace-skill"]),
+      );
+    } else {
+      expect(prepared.skillEnv).toBeUndefined();
+      expect(prepared.skillsPrompt).toBe("");
+      expect(prepared.codeModeSkills).toEqual([]);
+      expect(prepared.skillsSnapshotForRun).toBeUndefined();
+      expect(prepared.skillUsagePaths).toBeUndefined();
     }
   });
 });

@@ -164,7 +164,7 @@ runWithPowerShell("prints a manual setup command after batch process creation fa
 });
 const runWithWindowsPowerShell = process.platform === "win32" ? runWithPowerShell : it.skip;
 runWithWindowsPowerShell(
-  "executes a batch shim in a literal special-character path and preserves its exit status",
+  "preserves repeated fast batch exits, literal paths, and the working directory",
   () => {
     runHandoffFixture("launch");
   },

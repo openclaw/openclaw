@@ -373,7 +373,7 @@ jobs:
                     await github.rest.actions.cancelWorkflowRun({
                       ...context.repo, run_id: context.runId, request: { timeout: 10_000 },
                     });
-                    core.setFailed("Boat watcher stayed queued after provisioning settled. Cancelled this run; wait for cleanup, then re-provision every interrupted watcher whose result is missing.");
+                    core.setFailed("Boat watcher stayed queued after provisioning settled. Requested cancellation. Confirm Watch has stopped and cleanup has finished before re-provisioning interrupted watchers with missing results.");
                     return;
                   }
                 }

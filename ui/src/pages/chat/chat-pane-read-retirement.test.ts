@@ -48,7 +48,7 @@ it("retires hidden startup and resumes authoritative admission without losing dr
   const { pane, state, reads } = heldTranscriptPane();
   state.chatMessage = "Unsent draft";
   const attachments = state.chatAttachments;
-  pane.transcriptScrollTop = 240;
+  pane.transcriptEndDistance = 240;
   const pending = loadChatHistory(state, { startup: true, deferBranches: true });
   await vi.waitFor(() => expect(reads).toHaveLength(1));
   expect(isInitialChatHistoryUnavailable(state)).toBe(true);
@@ -65,7 +65,7 @@ it("retires hidden startup and resumes authoritative admission without losing dr
   expect(state.chatError).toBeNull();
   expect(state.chatMessage).toBe("Unsent draft");
   expect(state.chatAttachments).toBe(attachments);
-  expect(pane.transcriptScrollTop).toBe(240);
+  expect(pane.transcriptEndDistance).toBe(240);
   expect(pane.transcriptLoading).toBe(true);
 
   pane.presented = true;
