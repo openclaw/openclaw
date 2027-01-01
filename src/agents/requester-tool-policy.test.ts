@@ -430,6 +430,20 @@ describe("resolveRequesterToolPolicies", () => {
     },
   );
 
+  it("doesn't apply the room's tool rules when no requester was captured", async () => {
+    const policies = await resolvePolicy({
+      config: config({
+        channels: { telegram: { groups: { "-100123": { tools: { deny: ["read"] } } } } },
+      }),
+      agentId: "main",
+      sessionKey: parentRoom,
+      preparedSessionCapabilityStore: { [parentRoom]: {} },
+      messageProvider: "webchat",
+      chatType: "direct",
+    });
+    expect(isToolAllowedByPolicyName("read", policies.groupPolicy)).toBe(true);
+  });
+
   it.each([
     { run: "the owner's web chat", expected: true },
     { run: "another person's web chat", senderIsOwner: false, expected: false },

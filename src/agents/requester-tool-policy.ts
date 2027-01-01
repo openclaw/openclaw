@@ -476,7 +476,7 @@ function readRoomKey(params: RequesterToolPolicyParams): string | undefined {
   }
   const entry = readPolicySessionEntry(params, params.sessionKey);
   const parentKey = resolveSessionLimitSource(entry).sessionKey;
-  const ownKey = params.skipOwnRoom ? undefined : params.sessionKey;
+  const ownKey = params.requesterOrigin && !params.skipOwnRoom ? params.sessionKey : undefined;
   return [parentKey, ownKey].find((key) => resolveSessionKeyConversationScope(key));
 }
 
