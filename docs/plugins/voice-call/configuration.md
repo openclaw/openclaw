@@ -242,7 +242,9 @@ Use a scope from the table above, an existing session key owned by the routed
 agent, or `none` to keep the call connected without agent consultation or fast
 lookup. `per-phone` shares history in both directions. A wildcard pin shares
 history across everyone who matches it. Caller ID is not authentication.
-These rules don't change admission, callbacks, reports, or tool permissions.
+Mapped calls skip fast context. On a no-consult call, a model without an
+independent hang-up tool asks the caller to hang up. These rules don't change
+admission, callbacks, reports, or tool permissions.
 
 ### Shared session for inbound realtime consults
 

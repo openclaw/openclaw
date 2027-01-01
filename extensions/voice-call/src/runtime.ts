@@ -191,46 +191,38 @@ async function createRealtimeInstructionsResolver(params: {
       agentContext: { ...params.config.realtime.agentContext, enabled: false },
     },
   };
-  const genericInstructions = await buildRealtimeVoiceInstructions({
-    baseInstructions: params.config.realtime.instructions,
-    config: genericConfig,
-    coreConfig: params.coreConfig,
-    warn: params.warn,
-    agentId: params.config.agentId,
-  });
-  const noConsultInstructions = params.config.realtime.consultSessions
-    ? await buildRealtimeVoiceInstructions({
+  const prepare = async (config: VoiceCallConfig, agentId: string) => {
+    const build = (disabled: boolean) =>
+      buildRealtimeVoiceInstructions({
         baseInstructions:
-          genericConfig.realtime.instructions === DEFAULT_VOICE_CALL_REALTIME_INSTRUCTIONS
+          disabled && config.realtime.instructions === DEFAULT_VOICE_CALL_REALTIME_INSTRUCTIONS
             ? NO_CONSULT_INSTRUCTIONS
-            : genericConfig.realtime.instructions,
-        config: {
-          ...genericConfig,
-          realtime: { ...genericConfig.realtime, toolPolicy: "none", consultPolicy: "auto" },
-        },
-        coreConfig: params.coreConfig,
-        agentId: params.config.agentId,
-      })
-    : undefined;
-  const entries = await Promise.all(
-    listRealtimeAgentIds(params.config, params.coreConfig).map(async (agentId) => {
-      const instructions = await buildRealtimeVoiceInstructions({
-        baseInstructions: params.config.realtime.instructions,
-        config: { ...params.config, agentId },
+            : config.realtime.instructions,
+        config: disabled
+          ? {
+              ...config,
+              realtime: { ...config.realtime, toolPolicy: "none", consultPolicy: "auto" },
+            }
+          : config,
         coreConfig: params.coreConfig,
         warn: params.warn,
         agentId,
       });
-      return [agentId, instructions] as const;
-    }),
+    const normal = await build(false);
+    return { normal, disabled: config.realtime.consultSessions ? await build(true) : normal };
+  };
+  const generic = await prepare(genericConfig, params.config.agentId);
+  const entries = await Promise.all(
+    listRealtimeAgentIds(params.config, params.coreConfig).map(
+      async (agentId) => [agentId, await prepare({ ...params.config, agentId }, agentId)] as const,
+    ),
   );
   const instructionsByAgentId = new Map(entries);
   return (call) => {
-    const instructions =
-      noConsultInstructions !== undefined &&
-      resolveConsultRoute(params.config.realtime, call).disabled
-        ? noConsultInstructions
-        : (instructionsByAgentId.get(resolveCallAgentId(call)) ?? genericInstructions);
+    const variants = instructionsByAgentId.get(resolveCallAgentId(call)) ?? generic;
+    const instructions = resolveConsultRoute(params.config.realtime, call).disabled
+      ? variants.disabled
+      : variants.normal;
     const brief = buildCallBriefInstructions(call);
     return brief ? `${instructions}\n\n${brief}` : instructions;
   };
@@ -307,11 +299,13 @@ export async function createVoiceCallRuntime(params: {
       const effectiveConfig = resolveVoiceCallEffectiveConfig(config, numberRouteKey).config;
       return resolveCallRealtimeProvider(cfg, agentId, effectiveConfig.realtime);
     };
-    manager.getRealtimeConversationUnavailableReason = async (agentId, hasOpening) =>
+    manager.getRealtimeConversationUnavailableReason = async (agentId, hasOpening, call) =>
       realtimeConversationUnavailableReason(
         (await resolveCallProvider(agentId)).capabilities,
         hasOpening,
-        config.realtime.consultPolicy,
+        resolveConsultRoute(config.realtime, call).disabled
+          ? "auto"
+          : config.realtime.consultPolicy,
       );
     const resolveCallRegistration = async (call: CallRecord) => {
       const agentId = resolveCallAgentId(call);
@@ -425,24 +419,25 @@ export async function createVoiceCallRuntime(params: {
             });
             assertCallCurrent();
           }
-          const fastContext = pinnedKey
-            ? { handled: false as const }
-            : await resolveRealtimeVoiceFastContextConsult({
-                cfg,
-                agentId,
-                sessionKey,
-                config: effectiveConfig.realtime.fastContext,
-                args,
-                logger: log,
-                labels: {
-                  audienceLabel: "caller",
-                  contextName: "OpenClaw memory or session context",
-                },
-                liveness: {
-                  signal: handlerContext.abortSignal,
-                  assertCurrent: assertCallCurrent,
-                },
-              });
+          const fastContext =
+            pinnedKey || scope
+              ? { handled: false as const }
+              : await resolveRealtimeVoiceFastContextConsult({
+                  cfg,
+                  agentId,
+                  sessionKey,
+                  config: effectiveConfig.realtime.fastContext,
+                  args,
+                  logger: log,
+                  labels: {
+                    audienceLabel: "caller",
+                    contextName: "OpenClaw memory or session context",
+                  },
+                  liveness: {
+                    signal: handlerContext.abortSignal,
+                    assertCurrent: assertCallCurrent,
+                  },
+                });
           assertCallCurrent();
           if (fastContext.handled) {
             await assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync(modelLockParams);

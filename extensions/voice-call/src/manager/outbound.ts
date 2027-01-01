@@ -180,7 +180,11 @@ export async function initiateCall(
       ctx.getRealtimeConversationUnavailableReason &&
       (hasOpening || ctx.config.realtime?.consultPolicy === "always")
     ) {
-      const error = await ctx.getRealtimeConversationUnavailableReason(agentId, hasOpening);
+      const error = await ctx.getRealtimeConversationUnavailableReason(
+        agentId,
+        hasOpening,
+        callRecord,
+      );
       if (error) {
         return { callId: "", success: false, error };
       }

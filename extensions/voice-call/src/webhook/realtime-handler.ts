@@ -754,6 +754,7 @@ export class RealtimeCallHandler {
       this.coreConfig &&
       sessionPolicy.canConsult &&
       !route.pinnedKey &&
+      !route.scope &&
       this.config.fastContext.enabled &&
       this.config.fastContext.sources.includes("sessions") &&
       (callRecord.direction === "outbound" ||
@@ -771,9 +772,17 @@ export class RealtimeCallHandler {
         "[voice-call] This realtime model uses native agent delegation; hang-up is available through the call-scoped OpenClaw agent, while other custom realtime function tools remain unavailable.",
       );
     }
+    const callInstructions = !route.disabled
+      ? instructions
+      : [
+          instructions,
+          handlesAgentConsult || capabilities?.supportsToolCalls === false
+            ? "You cannot end this call yourself. If asked to hang up, ask the caller to end the call on their phone. Do not delegate."
+            : "To hang up, say your final words and call openclaw_end_call.",
+        ].join("\n\n");
     const initialGreetingInstructions = handlesAgentConsult
-      ? buildVerbatimGreetingInstructions(instructions, initialGreeting)
-      : buildGreetingInstructions(instructions, initialGreeting);
+      ? buildVerbatimGreetingInstructions(callInstructions, initialGreeting)
+      : buildGreetingInstructions(callInstructions, initialGreeting);
     const isDelayedOutboundGreeting =
       handlesAgentConsult &&
       callRecord.direction === "outbound" &&
@@ -786,7 +795,7 @@ export class RealtimeCallHandler {
           callRecord.metadata?.mode !== "notify"));
     const sessionInstructions = isDelayedOutboundGreeting
       ? initialGreetingInstructions
-      : instructions;
+      : callInstructions;
     const harness = createRealtimeVoiceSessionHarness({
       forcedConsults: {
         questionsMatch: (left, right) => Boolean(left && right && left.trim() === right.trim()),
