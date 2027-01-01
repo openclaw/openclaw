@@ -124,7 +124,8 @@ export function createConfigWriteReconciliation({
       snapshot.hash &&
       config &&
       (snapshotRaw === submitted.raw ||
-        (snapshot.hash !== state.configDraftBaseHash &&
+        (submitted.operation === "save" &&
+          snapshot.hash !== state.configDraftBaseHash &&
           configIncludesDraftEdits(state.configFormOriginal, submitted.form, config)))
     ) {
       const ack = { config, hash: snapshot.hash };
@@ -270,7 +271,8 @@ export function createConfigWriteReconciliation({
         if (canWriteDraft()) {
           clearInterruptedWrite();
           const snapshotRaw = state.configSnapshot?.raw;
-          const unchanged = draftBefore && snapshotRaw === draftBefore.originalRaw;
+          const unchanged =
+            draftBefore && comparableSnapshotRaw(state.configSnapshot) === draftBefore.originalRaw;
           if (interrupted && snapshotRaw !== interruptedRaw && lastSubmission?.ack) {
             if (state.configFormDirty) {
               pauseAutoSaveDraftConnection();
@@ -286,9 +288,13 @@ export function createConfigWriteReconciliation({
             state.configFormMode === "form" &&
             state.configSnapshot?.hash === state.configDraftBaseHash
           ) {
-            state.configAutoSaveStatus = "idle";
             state.lastError = null;
-            resendDraft();
+            if (serializeFormForSubmit(state) === interruptedRaw) {
+              state.configAutoSaveStatus = "idle";
+              resendDraft();
+            } else {
+              pauseAutoSaveDraftConnection();
+            }
           } else if (interruptedRaw !== null && snapshotRaw !== interruptedRaw) {
             if (draftBefore && unchanged && !draftBefore.dirty) {
               resetConfigPendingChanges(state);

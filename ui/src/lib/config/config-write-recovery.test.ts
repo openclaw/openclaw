@@ -492,6 +492,7 @@ describe("config write recovery", () => {
     expect(submissions).toHaveLength(sends);
     expect(new Set(submissions.map(({ baseHash }) => baseHash))).toEqual(new Set(["before"]));
     expect(state.configFormDirty).toBe(!settled);
+    expect(canReloadControlUiDocument()).toBe(settled);
     if (settled) {
       expect(state.lastError).toBeNull();
       expect(config).toMatchObject({ count: 2 });
@@ -499,6 +500,49 @@ describe("config write recovery", () => {
       expect(state.configAutoSaveStatus).toBe("conflict");
       expect(config).toEqual(stored);
     }
+  });
+  it("keeps an edit made after a save that never arrived paused", async () => {
+    const harness = createRecoveryHarness("uncommitted");
+    const { runtimeConfig, submissions, state } = harness;
+    await harness.start();
+    runtimeConfig.patchForm(nodePath, "newer");
+    await harness.reconnect();
+    expect(state).toMatchObject({ configAutoSaveStatus: "paused", lastError: null });
+    expect(state.configForm).toEqual(nodeConfig("newer"));
+    await expect(runtimeConfig.save()).resolves.toBe(true);
+    expect(submissions[1]).toEqual({ raw: rawForNode("newer"), baseHash: "before" });
+  });
+  it("does not take someone else's applied settings for its own Apply", async () => {
+    let config: Record<string, unknown> = { count: 1 };
+    let hash = "saved";
+    const { runtimeConfig, publish, state } = createHarness(async (method) => {
+      if (method === "config.get") {
+        const raw = JSON.stringify(config);
+        return {
+          config,
+          sourceConfig: config,
+          raw,
+          hash,
+          configRevisionHash: hash,
+          appliedConfigHash: hash === "saved" ? "older" : hash,
+          valid: true,
+          issues: [],
+        };
+      }
+      if (method === "config.apply") {
+        throw new Error("socket closed");
+      }
+      return {};
+    });
+    await runtimeConfig.ensureLoaded();
+    await expect(runtimeConfig.apply()).resolves.toBe(false);
+    config = { count: 9 };
+    hash = "foreign";
+    publish(false);
+    publish(true);
+    await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS * 2);
+    expect(state.configAutoSaveStatus).toBe("conflict");
+    expect(canReloadControlUiDocument()).toBe(false);
   });
   it.each([false, true])("pauses raw-first drafts (rejected edit: %s)", async (rejectFormEdit) => {
     const server = createConfigServerMock();

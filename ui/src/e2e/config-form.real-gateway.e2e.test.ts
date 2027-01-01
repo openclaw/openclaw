@@ -457,22 +457,23 @@ suite.define(() => {
       await expect.poll(() => connectionsAtDrop, { timeout: 30_000 }).toBeDefined();
       await expect.poll(() => connections, { timeout: 60_000 }).toBeGreaterThan(connectionsAtDrop!);
       await waitForControlUiGatewayReady(page);
-      const settled = expect
-        .poll(
-          () =>
-            evaluateControlUiContext(page, (app) => ({
-              dirty: app.runtimeConfig.state.configFormDirty,
-              error: app.runtimeConfig.state.lastError,
-            })),
-          { timeout: 20_000 },
-        )
-        .toEqual({ dirty: false, error: null });
-      await settled.finally(() =>
-        page.screenshot({
+      try {
+        await expect
+          .poll(
+            () =>
+              evaluateControlUiContext(page, (app) => ({
+                dirty: app.runtimeConfig.state.configFormDirty,
+                error: app.runtimeConfig.state.lastError,
+              })),
+            { timeout: 20_000 },
+          )
+          .toEqual({ dirty: false, error: null });
+      } finally {
+        await page.screenshot({
           path: path.join(suite.artifactDir, `setting-${lost}.png`),
           animations: "disabled",
-        }),
-      );
+        });
+      }
       const stored = await owner.cli(["config", "get", "logging.level", "--json"]);
       expect(JSON.parse(stored.stdout)).toBe(to.level);
       expect(await level.locator("option:checked").textContent()).toBe(to.label);
