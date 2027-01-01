@@ -17,6 +17,7 @@ import type { BackupManifest } from "./backup-verify-manifest.js";
 import * as backupVerifySpool from "./backup-verify-spool.js";
 import {
   backupVerifyCommand,
+  prepareBackupArchive,
   verifyBackupArchive,
   verifyCreatedBackupArchive,
 } from "./backup-verify.js";
@@ -383,6 +384,60 @@ describe("backupVerifyCommand", () => {
     },
   );
 
+  it("batches database writes across gzip members only during creation", async () => {
+    const sqlite = await createSqlitePayload((db) =>
+      db.exec(`
+        CREATE TABLE schema_meta (meta_key TEXT PRIMARY KEY, role TEXT);
+        INSERT INTO schema_meta VALUES ('primary', 'global');
+        CREATE TABLE agent_databases (agent_id TEXT, path TEXT);
+        CREATE TABLE data AS SELECT zeroblob(2097152) AS payload;
+      `),
+    );
+    const archive = path.join(tempDirs.make("openclaw-backup-members-"), "backup.tar.gz");
+    const payload = encodeTarEntry({
+      path: `${STATE_ROOT}/state/openclaw.sqlite`,
+      contents: sqlite,
+    });
+    const manifest = encodeTarEntry({
+      path: `${TEST_ARCHIVE_ROOT}/manifest.json`,
+      contents: JSON.stringify(createBackupManifest(STATE_ROOT)),
+    });
+    // Parallel gzip can end a member in the middle of a database page.
+    const split = 1024 * 1024 + 7;
+    await fs.writeFile(
+      archive,
+      Buffer.concat([
+        gzipSync(payload.subarray(0, split)),
+        gzipSync(Buffer.concat([payload.subarray(split), manifest, Buffer.alloc(1024)])),
+      ]),
+    );
+
+    const writes: number[] = [];
+    const result = await verifyCreatedBackupArchive(archive, new Map(), (event) => {
+      if (event.stage === "verify-spool" && event.phase === "progress") {
+        writes.push(event.bytes ?? 0);
+      }
+    });
+    expect(result.ok).toBe(true);
+    expect(writes.at(-1)).toBe(sqlite.length);
+    // A 64 KiB inflation loop issues more than 32 writes for this snapshot.
+    expect(writes.length).toBeLessThan(9);
+
+    const list = vi.mocked(tar.list);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(list.mock.lastCall?.[0]).toMatchObject({
+      maxReadSize: expect.any(Number),
+      codecs: [expect.objectContaining({ name: "gzip" })],
+    });
+    for (const read of [verifyBackupArchive, prepareBackupArchive]) {
+      await read(archive);
+      expect(list.mock.lastCall?.[0]).not.toHaveProperty("maxReadSize");
+      expect(list.mock.lastCall?.[0]).not.toHaveProperty("codecs");
+    }
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(tar.x).not.toHaveBeenCalled();
+  });
+
   it("keeps opaque SQLite files verifiable when speculative scratch is unavailable", async () => {
     const archive = await createArchiveFixture({
       payloads: [archivePayload(`${STATE_ROOT}/opaque.sqlite`, "opaque")],
@@ -461,6 +516,24 @@ describe("backupVerifyCommand", () => {
     );
     expect(runtime.exit).toHaveBeenCalledWith(1);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "rejects a directory suffix on an existing archive without modifying it",
+    async () => {
+      const archive = await createArchiveFixture({
+        payloads: [archivePayload(`${STATE_ROOT}/note.txt`, "payload\n")],
+      });
+      const original = await fs.readFile(archive);
+
+      for (const suffix of ["/", "/."]) {
+        await expect(
+          backupVerifyCommand(createTestRuntime(), { archive: `${archive}${suffix}` }),
+        ).rejects.toThrow(`Could not resolve <archive>: ENOTDIR: not a directory, '${archive}'`);
+      }
+
+      expect(await fs.readFile(archive)).toEqual(original);
+    },
+  );
 
   it("rejects a missing path header after valid backup entries", async () => {
     const tempDir = tempDirs.make("openclaw-backup-verify-invalid-header-");

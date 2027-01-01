@@ -735,6 +735,35 @@ describe("prepareCliRunContext", () => {
     ).rejects.toThrow("This agent run is no longer active");
   });
 
+  it.each([false, true])(
+    "decides command start after selecting the actual live transport (plugin=%s)",
+    async (plugin) => {
+      const order: string[] = [];
+      const executeV2: CliBackendExecuteV2 = async function* () {
+        yield { type: "result", result: "done" };
+      };
+      setCliBackendForPrepareTest({
+        liveSession: true,
+        prepareExecution: async () => {
+          order.push("selected");
+          return plugin ? { executeV2 } : undefined;
+        },
+      });
+      const onCommandStart = async () => {
+        await Promise.resolve();
+        order.push("started");
+      };
+      const context = await fixture.prepare({ provider: "claude-cli", onCommandStart });
+      try {
+        expect(context.executionTarget.kind).toBe(plugin ? "plugin" : "process");
+        expect(order).toEqual(plugin ? ["selected"] : ["selected", "started"]);
+        expect(context.params.onCommandStart).toBe(plugin ? onCommandStart : undefined);
+      } finally {
+        await context.preparedBackend.cleanup?.();
+      }
+    },
+  );
+
   it.each([true, false])(
     "selects the prepared plugin transport (executeV2 present: %s)",
     async (withV2) => {
@@ -1456,6 +1485,68 @@ describe("prepareCliRunContext", () => {
     });
   });
 
+  it.each(["agent_turn_prepare", "before_prompt_build"] as const)(
+    "awaits command start before dispatching an eligible %s hook",
+    async (hookName) => {
+      const order: string[] = [];
+      const handler = vi.fn(() => {
+        order.push("hook");
+      });
+      const { runner } = createHookRunnerWithRegistry([
+        { hookName, handler, conversationAccessAllowed: true },
+      ]);
+      mockGetGlobalHookRunner.mockReturnValue(runner);
+      const onCommandStart = vi.fn(async () => {
+        await Promise.resolve();
+        order.push("started");
+      });
+      await fixture.prepare({ runId: `cli-dispatch-${hookName}`, trigger: "user", onCommandStart });
+      expect(order).toEqual(["started", "hook"]);
+      const refused = new Error("command start refused");
+      onCommandStart.mockRejectedValueOnce(refused);
+      await expect(
+        fixture.prepare({ runId: `cli-refused-${hookName}`, trigger: "user", onCommandStart }),
+      ).rejects.toBe(refused);
+      expect(handler).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("awaits command start before dispatching an eligible tool-authorized prompt hook", async () => {
+    const order: string[] = [];
+    const { runner } = createHookRunnerWithRegistry([
+      {
+        hookName: "before_prompt_build",
+        requiresToolAuthority: true,
+        conversationAccessAllowed: true,
+        handler: () => {
+          order.push("hook");
+        },
+      },
+    ]);
+    mockGetGlobalHookRunner.mockReturnValue(runner);
+    const onCommandStart = async () => {
+      await Promise.resolve();
+      order.push("started");
+    };
+    await fixture.prepare({ runId: "cli-ineligible", trigger: "cron", onCommandStart });
+    expect(order).toEqual([]);
+    const runId = "cli-authorized";
+    const admission = prepareSystemAgentRunAdmission({}, runId, "main", "prompt-hook");
+    try {
+      const context = await fixture.prepare({
+        runId,
+        trigger: "cron",
+        onCommandStart,
+        preparedRunAdmission: admission,
+        toolAuthorityFingerprint: "turn-authority",
+      });
+      await context.preparedBackend.cleanup?.();
+      expect(order).toEqual(["started", "hook"]);
+    } finally {
+      admission.close();
+    }
+  });
+
   it("keeps the prompt unread when queued context fails before plugin dispatch", async () => {
     const beforePrompt = vi.fn(async () => {});
     const handler = vi.fn();
@@ -1464,7 +1555,9 @@ describe("prepareCliRunContext", () => {
     using drain = vi
       .spyOn(hostHookState, "drainPluginNextTurnInjectionContext")
       .mockRejectedValueOnce(new Error("session unavailable"));
-    await fixture.prepare({ runId: "cli-drain-failure", beforePrompt });
+    const onCommandStart = vi.fn(async () => {});
+    await fixture.prepare({ runId: "cli-drain-failure", beforePrompt, onCommandStart });
+    expect(onCommandStart).not.toHaveBeenCalled();
     expect(drain).toHaveBeenCalledOnce();
     expect(handler).not.toHaveBeenCalled();
     expect(beforePrompt).not.toHaveBeenCalled();
@@ -3856,65 +3949,198 @@ describe("prepareCliRunContext", () => {
     expect(claude.forkImages?.map((image) => image.data)).toEqual([png.toString("base64")]);
   });
 
-  it("gives a fresh Gemini CLI fork the screenshots from answered parent turns", async () => {
-    const { dir, sessionTarget } = fixture.session;
-    setCliBackendForPrepareTest({
-      id: "google-gemini-cli",
-      pluginId: "google",
-      modelProvider: "google",
-      imageArg: "@",
-      reseedFromRawTranscriptWhenUncompacted: true,
-    });
-    const parent = SessionManager.open(sessionTarget, dir);
-    const png = createSolidPngBuffer(1, 1, { r: 200, g: 40, b: 90 });
-    const saved = await saveMediaBuffer(png, "image/png");
-    const screenshot = {
-      ...makeUserMessage("What is in this screenshot?", 1),
-      __openclaw: {
-        media: [{ kind: "image", url: `media://inbound/${saved.id}` }],
-        mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
-      },
-    };
-    await parent.appendMessageAsync(screenshot);
-    const reply = await appendInjectedAssistantMessageToTranscript({
-      ...sessionTarget,
-      message: "A pink square.",
-    });
-    expect(reply.ok).toBe(true);
-    const sessionKey = "agent:main:subagent:gemini-fork";
-    const fork = await forkSessionEntryFromParent({
-      agentId: sessionTarget.agentId,
-      fallbackEntry: { sessionId: "", updatedAt: 2 },
-      storePath: sessionTarget.storePath,
-      parentSessionKey: sessionTarget.sessionKey,
-      sessionKey,
-    });
-    if (fork.status !== "forked") {
-      throw new Error(`Expected a transcript fork, got ${fork.status}`);
-    }
-    const prompt = "Describe the screenshot the user sent earlier.";
-    const child = {
-      provider: "google-gemini-cli",
-      sessionId: fork.fork.sessionId,
-      sessionFile: fork.fork.sessionFile,
-      sessionKey,
-      sessionEntry: fork.sessionEntry,
-      sessionTarget: { ...sessionTarget, sessionId: fork.fork.sessionId, sessionKey },
-      prompt,
-    };
-    const recorder = createUserTurnTranscriptRecorder({
-      input: { text: prompt, idempotencyKey: "gemini-fork-opening" },
-      target: { ...child.sessionTarget, sessionEntry: fork.sessionEntry },
-    });
-    await recorder.persistApproved();
+  it.each([
+    { provider: "claude-cli", requester: false, older: 1 },
+    { provider: "claude-cli", requester: true, older: 1 },
+    { provider: "claude-cli", requester: true, older: 8 },
+    { provider: "google-gemini-cli", requester: false, older: 1 },
+    { provider: "google-gemini-cli", requester: true, older: 1 },
+    { provider: "claude-cli", requester: false, older: 8, stopped: true },
+    { provider: "claude-cli", requester: true, older: 8, stopped: true },
+    { provider: "claude-cli", requester: true, older: 1, longCaption: true },
+    { provider: "claude-cli", requester: true, older: 7, longCaption: true, separateOlder: true },
+    {
+      provider: "claude-cli",
+      requester: false,
+      older: 8,
+      stopped: true,
+      separateOlder: true,
+      stoppedFirst: true,
+    },
+  ])(
+    "gives a fresh $provider fork screenshots from answered parent turns (requester: $requester, older: $older, stopped: $stopped, stoppedFirst: $stoppedFirst, caption: $longCaption)",
+    async ({ provider, requester, older, stopped, longCaption, separateOlder, stoppedFirst }) => {
+      const { dir, sessionTarget } = fixture.session;
+      setCliBackendForPrepareTest(
+        provider === "claude-cli"
+          ? { prepareExecution: async () => ({ executeV2: vi.fn<CliBackendExecuteV2>() }) }
+          : {
+              id: "google-gemini-cli",
+              pluginId: "google",
+              modelProvider: "google",
+              imageArg: "@",
+              reseedFromRawTranscriptWhenUncompacted: true,
+            },
+      );
+      const parent = SessionManager.open(sessionTarget, dir);
+      const pngs = Array.from({ length: older }, (_, index) =>
+        createSolidPngBuffer(1, 1, { r: 200, g: 40, b: 90 + index }),
+      );
+      const saved = await Promise.all(pngs.map((png) => saveMediaBuffer(png, "image/png")));
+      const olderCaption = longCaption
+        ? "What is in this screenshot?".padEnd(11_000, "o")
+        : "What is in this screenshot?";
+      const stoppedPng = createSolidPngBuffer(1, 1, { r: 15, g: 125, b: 255 });
+      const appendStopped = async () => {
+        const savedStopped = await saveMediaBuffer(stoppedPng, "image/png");
+        const stoppedMessage = {
+          ...makeUserMessage("Read the stopped screenshot.", stoppedFirst ? 1 : 2),
+          idempotencyKey: "stopped:user",
+          __openclaw: {
+            media: [{ kind: "image", url: `media://inbound/${savedStopped.id}` }],
+            mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+          },
+        };
+        await parent.appendMessageAsync(stoppedMessage);
+        const partial = await appendInjectedAssistantMessageToTranscript({
+          ...sessionTarget,
+          message: "The stopped picture shows",
+          abortMeta: { aborted: true, origin: "rpc", runId: "stopped" },
+        });
+        expect(partial.ok).toBe(true);
+      };
+      if (stopped && stoppedFirst) {
+        await appendStopped();
+      }
+      for (const media of separateOlder ? saved.map((image) => [image]) : [saved]) {
+        const screenshot = {
+          ...makeUserMessage(olderCaption, stoppedFirst ? 2 : 1),
+          __openclaw: {
+            media: media.map((image) => ({ kind: "image", url: `media://inbound/${image.id}` })),
+            mediaImageLayout: {
+              slots: media.map((_, factIndex) => ({ kind: "inline", factIndex })),
+            },
+          },
+        };
+        await parent.appendMessageAsync(screenshot);
+        const reply = await appendInjectedAssistantMessageToTranscript({
+          ...sessionTarget,
+          message: "A pink square.",
+        });
+        expect(reply.ok).toBe(true);
+      }
+      if (stopped && !stoppedFirst) {
+        await appendStopped();
+      }
+      const sessionKey = "agent:main:subagent:screenshot-fork";
+      const currentPng = createSolidPngBuffer(1, 1, { r: 10, g: 180, b: 240 });
+      const current = requester ? await saveMediaBuffer(currentPng, "image/png") : undefined;
+      const finalInstruction = "Use only the new image for the final answer.";
+      const requestCaption = longCaption
+        ? "Spawn a fork to inspect the screenshot.".padEnd(4_000 - finalInstruction.length, "r") +
+          finalInstruction
+        : "Spawn a fork to inspect the screenshot.";
+      const forkRequesterUserEntryId = await parent.appendMessageAsync({
+        ...makeUserMessage(requestCaption, 3),
+        ...(current && {
+          __openclaw: {
+            media: [{ kind: "image", url: `media://inbound/${current.id}` }],
+            mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+          },
+        }),
+      });
+      const fork = await forkSessionEntryFromParent({
+        entryPatch: { forked: { forkRequesterUserEntryId } },
+        agentId: sessionTarget.agentId,
+        fallbackEntry: { sessionId: "", updatedAt: 2 },
+        storePath: sessionTarget.storePath,
+        parentSessionKey: sessionTarget.sessionKey,
+        sessionKey,
+      });
+      if (fork.status !== "forked") {
+        throw new Error(`Expected a transcript fork, got ${fork.status}`);
+      }
+      const prompt = "Describe the screenshot the user sent earlier.";
+      const child = {
+        provider,
+        sessionId: fork.fork.sessionId,
+        sessionFile: fork.fork.sessionFile,
+        sessionKey,
+        sessionEntry: fork.sessionEntry,
+        sessionTarget: { ...sessionTarget, sessionId: fork.fork.sessionId, sessionKey },
+        prompt,
+      };
+      const recorder = createUserTurnTranscriptRecorder({
+        input: { text: prompt, idempotencyKey: "screenshot-fork-opening" },
+        target: { ...child.sessionTarget, sessionEntry: fork.sessionEntry },
+      });
+      await recorder.persistApproved();
 
-    const fresh = await fixture.prepare({ ...child, userTurnTranscriptRecorder: recorder });
-    expect(fresh.openClawHistoryPrompt).toContain("[Screenshot 1]");
-    expect(fresh.historyImages?.map((image) => image.data)).toEqual([png.toString("base64")]);
+      const fresh = await fixture.prepare({ ...child, userTurnTranscriptRecorder: recorder });
+      expect(fresh.openClawHistoryPrompt).toContain("What is in this screenshot?");
+      expect([fresh.openClawHistoryPrompt, fresh.resumeContext].join("\n")).toContain(
+        requestCaption,
+      );
+      const images = fresh.historyImages ?? fresh.forkImages;
+      const expectedAnswered = stoppedFirst ? pngs.slice(-7) : pngs;
+      expect(images?.map((image) => image.data)).toEqual(
+        [...(requester ? [currentPng] : []), ...(stopped ? [stoppedPng] : []), ...expectedAnswered]
+          .slice(0, 8)
+          .map((png) => png.toString("base64")),
+      );
 
-    const resumed = await fixture.prepare({ ...child, cliSessionId: "child-native-session" });
-    expect(resumed.historyImages).toBeUndefined();
-  });
+      if (provider === "google-gemini-cli") {
+        expect(fresh.openClawHistoryPrompt).toContain(`${olderCaption}\n[Screenshot 1]`);
+        if (requester) {
+          expect(fresh.openClawHistoryPrompt).toContain(`${requestCaption}\n[Screenshot 2]`);
+        }
+      }
+      if (provider === "claude-cli") {
+        const context = expectDefined(fresh.resumeContext, "image captions");
+        const json = expectDefined(
+          context.match(/```json\n([\s\S]*?)\n```/u)?.[1],
+          "quoted captions",
+        );
+        const captions: unknown = JSON.parse(json);
+        expect(captions).toMatchObject([
+          ...(stopped && stoppedFirst
+            ? [{ content: expect.stringContaining("Read the stopped screenshot."), images: [1] }]
+            : []),
+          ...(separateOlder
+            ? expectedAnswered.map((_, index) => ({ images: [index + (stoppedFirst ? 2 : 1)] }))
+            : [
+                {
+                  reference: "[Image message 1]",
+                  images: pngs.map((_, index) => index + 1),
+                },
+              ]),
+          ...(stopped && !stoppedFirst
+            ? [
+                {
+                  content: expect.stringContaining("Read the stopped screenshot."),
+                  images: [older + 1],
+                },
+              ]
+            : []),
+          ...(requester
+            ? [
+                {
+                  content: expect.stringContaining(requestCaption),
+                  images: [older + (stopped ? 1 : 0) + 1],
+                },
+              ]
+            : []),
+        ]);
+      }
+      setCliRunnerPrepareTestDeps({
+        claudeCliSessionTranscriptHasContent: vi.fn(async () => true),
+        claudeCliSessionTranscriptHasOrphanedToolUse: vi.fn(async () => false),
+      });
+      const resumed = await fixture.prepare({ ...child, cliSessionId: "child-native-session" });
+      expect(resumed.reusableCliSession.mode).toBe("reuse");
+      expect(resumed.historyImages ?? resumed.forkImages).toBeUndefined();
+    },
+  );
 
   it("does not replay the already-admitted current user turn during fresh CLI recovery", async () => {
     await withAuthenticatedHistory("claude-cli", async (prepare) => {

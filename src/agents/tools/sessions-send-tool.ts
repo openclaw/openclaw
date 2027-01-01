@@ -19,14 +19,10 @@ import {
   PLACED_SESSIONS_SEND_DESCRIPTION,
 } from "./sessions-placement-tool-contract.js";
 import { executeSessionsSend } from "./sessions-send-executor.js";
-import { sendFailure } from "./sessions-send-helpers.js";
+import { resolveSessionsSendRunId } from "./sessions-send-run-id.js";
 import { createSelfHeldSendRetainer } from "./sessions-send-self-hold.js";
 import { withSessionsSendRequesterSource } from "./sessions-send-session-source.js";
-import {
-  readSessionsSendMode,
-  readSessionsSendTimeout,
-  readSessionsSendTarget,
-} from "./sessions-send-tool.input.js";
+import { readSessionsSendMode, readSessionsSendTimeout } from "./sessions-send-tool.input.js";
 import {
   SessionsSendToolSchema,
   SessionsSendOutputSchema,
@@ -35,9 +31,9 @@ import {
 import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 import { jsonResult } from "./tool-results.js";
 
-const SESSIONS_SEND_ADMISSION_TIMEOUT_MS = 30_000;
+const SESSIONS_SEND_UNREAD_WAIT_MS = 30_000;
 const SESSIONS_SEND_UNREAD_NOTE =
-  "Sent, but not confirmed as read yet. Do not send it again while that run is active. sessions_history may not show it yet, so a missing entry does not mean it was lost. If that run fails or is stopped first, it may not be delivered.";
+  "Queued in the running turn, not read yet. Do not send it again while that turn is active. sessions_history may not show it yet. If that turn ends first, it normally starts its own turn; check the chat before sending it again.";
 
 export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgentTool {
   const ownerMode =
@@ -45,6 +41,7 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
   const retain = createSelfHeldSendRetainer(opts, (options, args) =>
     executeSessionsSendWithDeadline(options, "retained", args),
   );
+  const usedRunIds = new Set<string>();
   return {
     label: "Session Send",
     name: "sessions_send",
@@ -63,9 +60,19 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
         ? WorkerSendSchema
         : SessionsSendToolSchema,
     outputSchema: SessionsSendOutputSchema,
-    execute: wrapGatewayPersonalToolExecution((toolCallId, args) =>
-      executeSessionsSendWithDeadline(opts, toolCallId, args, retain),
-    ),
+    execute: wrapGatewayPersonalToolExecution((toolCallId, args) => {
+      const runId = resolveSessionsSendRunId(opts?.requesterTurnRunId, toolCallId, args);
+      if (!runId || opts?.idempotencyKey || usedRunIds.has(runId)) {
+        return executeSessionsSendWithDeadline(opts, toolCallId, args, retain);
+      }
+      usedRunIds.add(runId);
+      return executeSessionsSendWithDeadline(
+        { ...opts, idempotencyKey: runId },
+        toolCallId,
+        args,
+        retain,
+      );
+    }),
   };
 }
 
@@ -78,9 +85,7 @@ async function executeSessionsSendWithDeadline(
   const params = isRecord(args) ? args : {};
   const mode = readSessionsSendMode(params);
   const timeoutSeconds = readSessionsSendTimeout(params, mode);
-  const timeoutMs =
-    SESSIONS_SEND_ADMISSION_TIMEOUT_MS +
-    (finiteSecondsToTimerSafeMilliseconds(timeoutSeconds) ?? 0);
+  const replyTimeoutMs = finiteSecondsToTimerSafeMilliseconds(timeoutSeconds) ?? 0;
   const runId = opts?.idempotencyKey ?? crypto.randomUUID();
   const controller = new AbortController();
   const signal = opts?.signal
@@ -95,63 +100,63 @@ async function executeSessionsSendWithDeadline(
       opts?.assertSourceCurrent?.();
     },
   };
-  const admissionComplete = createDeferredCore();
+  const admissionComplete = createDeferredCore<string>();
   let unreadSteerKey: string | undefined;
-  const timeout = () => {
-    const error =
-      "sessions_send timed out; the message may have been accepted. Inspect the target before retrying.";
-    controller.abort(new Error(error));
-    if (unreadSteerKey !== undefined) {
-      return jsonResult({
-        runId,
-        status: "accepted",
-        sessionKey: unreadSteerKey,
-        targetDisposition: "steered",
-        delivery: { status: "skipped" },
-        note: SESSIONS_SEND_UNREAD_NOTE,
-      });
-    }
-    const target = readSessionsSendTarget(params);
-    return sendFailure("error", error, target.ok ? target.sessionKeyParam : undefined, runId);
+  const receipt = (sessionKey: string, unread: boolean) => {
+    controller.abort(new Error("sessions_send stopped waiting for the target"));
+    return jsonResult({
+      runId,
+      status: "accepted",
+      sessionKey,
+      targetDisposition: unread ? "steered" : "queued",
+      delivery: { status: "skipped" },
+      ...(unread ? { note: SESSIONS_SEND_UNREAD_NOTE } : {}),
+    });
   };
-  const deadlineAtMs = Date.now() + timeoutMs;
-  const releaseDeadline = registerDiagnosticToolExecutionDeadline(deadlineAtMs);
+  const execution = withSessionsSendRequesterSource(boundedOptions, () =>
+    withOrchestratorOwner({ agentId: opts?.agentId, sessionId: opts?.agentSessionId, signal }, () =>
+      executeSessionsSend(
+        boundedOptions,
+        toolCallId,
+        {
+          params,
+          mode,
+          timeoutSeconds,
+          onAdmissionComplete: admissionComplete.resolve,
+          onSteerPending: (sessionKey) => {
+            unreadSteerKey = sessionKey;
+          },
+        },
+        retain,
+      ),
+    ),
+  );
+  const admitted = Promise.race([execution.then(() => ""), admissionComplete.promise]).then(
+    (sessionKey) => ({ sessionKey }),
+  );
+  const waitMs = SESSIONS_SEND_UNREAD_WAIT_MS + replyTimeoutMs;
+  const watch = () => registerDiagnosticToolExecutionDeadline(Date.now() + waitMs);
+  let releaseDeadline = watch();
   try {
+    let admission: { sessionKey: string } | undefined;
+    while (!admission) {
+      admission = await raceWithTimeout(
+        () => admitted,
+        SESSIONS_SEND_UNREAD_WAIT_MS,
+        () => undefined,
+      );
+      if (!admission && unreadSteerKey !== undefined) {
+        execution.catch(() => {});
+        return receipt(unreadSteerKey, true);
+      }
+      releaseDeadline?.();
+      releaseDeadline = watch();
+    }
+    const { sessionKey } = admission;
     return await raceWithTimeout(
-      async () => {
-        const execution = withSessionsSendRequesterSource(boundedOptions, () =>
-          withOrchestratorOwner(
-            { agentId: opts?.agentId, sessionId: opts?.agentSessionId, signal },
-            () =>
-              executeSessionsSend(
-                boundedOptions,
-                toolCallId,
-                {
-                  params,
-                  mode,
-                  timeoutSeconds,
-                  onAdmissionComplete: admissionComplete.resolve,
-                  onSteerPending: (sessionKey) => {
-                    unreadSteerKey = sessionKey;
-                  },
-                },
-                retain,
-              ),
-          ),
-        );
-        const admissionExpired = await raceWithTimeout(
-          () =>
-            Promise.race([
-              execution.then(() => false),
-              admissionComplete.promise.then(() => false),
-            ]),
-          SESSIONS_SEND_ADMISSION_TIMEOUT_MS,
-          () => true,
-        );
-        return admissionExpired ? timeout() : await execution;
-      },
-      timeoutMs,
-      timeout,
+      () => execution,
+      waitMs,
+      () => receipt(sessionKey, false),
     );
   } finally {
     releaseDeadline?.();

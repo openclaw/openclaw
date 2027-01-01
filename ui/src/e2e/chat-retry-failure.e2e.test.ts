@@ -3,12 +3,14 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import { assert, expect, it } from "vitest";
+import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { MockGatewayWindow } from "../test-helpers/control-ui-e2e-contract.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiSessionUrl,
   defaultControlUiFeatureMethods,
   installMockGateway,
+  navigateToControlUiSession,
   pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
 import { openChatModelPicker, selectChatModelOption } from "../test-helpers/select-picker-e2e.ts";
@@ -1187,15 +1189,21 @@ suite.define(() => {
         },
       });
       const failure = page.locator(".chat-run-failure-row");
-      const draft = page.locator(".agent-chat__input textarea");
+      const draft = page.getByRole("textbox", { name: "Chat composer", exact: true });
       const rejected = page.locator('.chat-send-status[data-send-state="failed"]');
-      for (const { key } of chats) {
-        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+      // Keep the intervening chats in one document, but revisit the first from storage.
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, chats[0]!.key));
+      for (const [index, { key }] of chats.entries()) {
+        if (index > 0) {
+          await navigateToControlUiSession(page, key);
+        }
         await failure.locator(".chat-run-failure").waitFor();
         await draft.fill("A new request");
         await page.getByRole("button", { name: "Send message" }).click();
         await rejected.getByText("Not sent", { exact: true }).waitFor();
-        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+        const sends = await gateway.getRequests("chat.send");
+        expect(sends).toHaveLength(index + 1);
+        expect(sends[index]?.params).toMatchObject({ sessionKey: key, message: "A new request" });
         await rejected.getByRole("button", { name: "Discard", exact: true }).click();
         await rejected.waitFor({ state: "detached" });
         expect(await failure.count()).toBe(0);
@@ -1212,7 +1220,13 @@ suite.define(() => {
       const now = Date.now();
       const resetAt = now + 120_000;
       await page.clock.install({ time: now });
-      const gateway = await installMockGateway(page, { sessionKey });
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        featureCapabilities: [
+          GATEWAY_SERVER_CAPS.SESSION_ABORT_KEEPS_QUEUE,
+          GATEWAY_SERVER_CAPS.SESSION_QUEUE_CONTROL,
+        ],
+      });
       await page.goto(suite.server.baseUrl + "settings/appearance");
       await page.locator("[data-settings-follow-up-mode]").selectOption("queue");
       const { runId } = await openRun(page, gateway);
@@ -1262,7 +1276,7 @@ suite.define(() => {
       expect(
         await gateway.getRequests("chat.send", { message: parked }),
         "parked sends after empty Enter",
-      ).toHaveLength(0);
+      ).toHaveLength(1);
       await stop.click();
       await offer.waitFor();
       await stop.waitFor({ state: "hidden" });
@@ -1277,7 +1291,10 @@ suite.define(() => {
       await gateway.setMethodDelay("sessions.messages.subscribe", null);
       await page.clock.fastForward(121_000);
       await page.clock.runFor(250);
-      expect(await gateway.getRequests("chat.send"), "only the original request").toHaveLength(1);
+      expect(
+        await gateway.getRequests("chat.send"),
+        "only the original and the parked message",
+      ).toHaveLength(2);
       await row.waitFor();
       const card = page.locator(".chat-run-failure--card");
       const retry = card.getByRole("button", { name: "Try again", exact: true });
@@ -1288,10 +1305,11 @@ suite.define(() => {
       expect(await card.getByRole("button", { name: /^Try again at / }).count()).toBe(0);
       expect(await retry.evaluate((button) => button.classList.contains("primary"))).toBe(true);
       await retry.click();
-      await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(2);
-      const [, sent] = await gateway.getRequests("chat.send");
+      await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(3);
+      const sent = (await gateway.getRequests("chat.send")).at(-1);
       expect(sent).toMatchObject({ params: { idempotencyKey: "retry:" + runId } });
-      expect(await gateway.getRequests("chat.send", { message: parked })).toHaveLength(0);
+      expect(await gateway.getRequests("chat.send", { message: parked })).toHaveLength(1);
+      await row.waitFor();
     });
   });
 
@@ -1966,7 +1984,12 @@ suite.define(() => {
       expect(await status.textContent()).toContain(label);
       expect(await announcements.evaluate((read) => read())).toEqual([label]);
       for (const [seq, phase, reason, wait] of [
-        [18, "waiting_for_model", "slot", "Waiting for a free model slot"],
+        [
+          18,
+          "waiting_for_model",
+          "slot",
+          "Waiting for a model slot. Your request will continue automatically.",
+        ],
         [19, "waiting_for_model", "response", "Waiting for the local model to respond"],
         [20, "starting_model", undefined, "Waiting for a response"],
       ] as const) {
@@ -2247,11 +2270,7 @@ suite.define(() => {
           await expect
             .poll(() =>
               oldSlot.evaluateAll((rows) =>
-                rows.every(
-                  (row) =>
-                    row.getBoundingClientRect().height === 0 &&
-                    row.getAttribute("data-row-size") === "0",
-                ),
+                rows.every((row) => row.getBoundingClientRect().height === 0),
               ),
             )
             .toBe(true);

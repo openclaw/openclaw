@@ -48,12 +48,10 @@ export function resolveGatewayPluginSubagentToolPolicy(client: AgentTurnPrincipa
     client.internal.pluginRuntimeOwnerId === client.internal.runtimePluginToolGrant?.pluginId
       ? client.internal.runtimePluginToolGrant
       : undefined;
-  const pluginSubagentToolsAllow =
-    client?.internal?.agentRunTracking === "plugin_subagent" &&
-    Array.isArray(client.internal.pluginSubagentToolsAllow)
-      ? [...client.internal.pluginSubagentToolsAllow]
-      : undefined;
-  return { runtimePluginToolGrant, pluginSubagentToolsAllow };
+  return {
+    runtimePluginToolGrant,
+    pluginSubagentToolsAllow: client?.internal?.pluginSubagentToolsAllow,
+  };
 }
 
 export async function prepareGatewaySubagentRun(params: {
@@ -158,6 +156,7 @@ export async function prepareGatewaySubagentRun(params: {
               task: params.request.message.trim(),
               requester: params.client?.internal?.pluginSubagentRequester,
               pluginId: normalizeOptionalString(params.client?.internal?.pluginRuntimeOwnerId),
+              toolsAllow: params.client?.internal?.pluginSubagentToolsAllow,
               assertCurrent: params.assertResumeAdmissionCurrent,
               retainAdmission: params.retainPluginSubagentAdmission,
               admittedSession: {
@@ -202,6 +201,7 @@ export function settleUnstartedGatewayParentResume(
     const settled = await runtime.markSubagentRunTerminated({
       runId: adopted.runId,
       reason: failure ?? "Parent resume admission ended before acceptance.",
+      rejectedRecovery: true,
       suppressTaskDelivery: true,
       suppressSessionEffects: true,
       assertCurrent: () => {

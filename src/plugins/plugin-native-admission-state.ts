@@ -96,8 +96,6 @@ function registerAdmissionConsumer(state: AdmissionState): AdmissionConsumerReco
   return record;
 }
 
-// A worker can reuse a directory from an unrelated receipt. Keep the roots in
-// the sent snapshot alive until the reply identifies which ones it actually used.
 export function capturePluginNativeAdmissionInputs(state: AdmissionState) {
   const record = registerAdmissionConsumer(state);
   const namespaces = new Map(state.namespaces);
@@ -175,7 +173,13 @@ export function acquirePluginNativeAdmissionConsumer(
         return;
       }
       try {
-        await disposeNativeRootsAsync(detachAndPrune());
+        const roots = detachAndPrune();
+        if (roots.length > 0) {
+          await trackNativeRetirement(
+            state,
+            Promise.resolve().then(() => disposeNativeRootsAsync(roots)),
+          );
+        }
       } finally {
         await retireInvalidatedScopesIfIdle(state);
       }
@@ -530,12 +534,17 @@ function warnNativeCaptureCleanup(error: unknown): void {
   process.emitWarning(`Plugin native capture cleanup failed: ${String(error)}`);
 }
 
+function trackNativeRetirement(state: AdmissionState, cleanup: Promise<void>): Promise<void> {
+  const remove = () => {
+    state.retiring.delete(settled);
+  };
+  const settled = cleanup.then(remove, remove);
+  state.retiring.add(settled);
+  return cleanup;
+}
+
 function trackBackgroundPromise(state: AdmissionState, promise: Promise<void>): Promise<void> {
-  const tracked = promise.catch(warnNativeCaptureCleanup).finally(() => {
-    state.retiring.delete(tracked);
-  });
-  state.retiring.add(tracked);
-  return tracked;
+  return trackNativeRetirement(state, promise.catch(warnNativeCaptureCleanup));
 }
 
 function trackScopeRetirement(scope: AdmissionScope, promise: Promise<void>): void {

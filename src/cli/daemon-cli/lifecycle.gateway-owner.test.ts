@@ -33,6 +33,8 @@ const mocks = vi.hoisted(() => ({
   writeIntent: vi.fn(() => true),
   clearIntent: vi.fn(),
   signalPid: vi.fn(),
+  findListenerPids: vi.fn<() => number[]>(),
+  holdsPort: vi.fn<(pid: number, port: number) => Promise<boolean>>(),
   callGatewayCli: vi.fn(async () => ({ pid: owner.pid })),
   waitForGatewayHealthyListener: vi.fn(async () => ({ healthy: true })),
 }));
@@ -55,6 +57,13 @@ const command = {
   environment: {},
 };
 
+const readAncestry = vi.hoisted(() =>
+  vi.fn<typeof import("@openclaw/proc-safe/identity").readProcessAncestry>(),
+);
+vi.mock("@openclaw/proc-safe/identity", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@openclaw/proc-safe/identity")>()),
+  readProcessAncestry: readAncestry,
+}));
 vi.mock("../../runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../runtime.js")>()),
   defaultRuntime: lifecycleTestRuntime,
@@ -86,10 +95,15 @@ vi.mock("../../infra/gateway-lock.js", () => ({
 }));
 // mock-isolation: The fixture owns process identities and signals without native process discovery.
 vi.mock("../../infra/gateway-processes.js", () => ({
-  findVerifiedGatewayListenerPidsOnPortSync: () => [owner.pid],
+  findVerifiedGatewayListenerPidsOnPortSync: mocks.findListenerPids,
   findVerifiedGatewayListenerPidsOnPort: async () => [owner.pid],
   signalVerifiedGatewayPidSync: mocks.signalPid,
   formatGatewayPidList: (pids: number[]) => pids.join(", "),
+}));
+// mock-isolation: The fixture owns process identities; restart-health-external.test.ts covers /proc.
+vi.mock("./restart-port-ownership.js", async (original) => ({
+  ...(await original<typeof import("./restart-port-ownership.js")>()),
+  processHoldsLoopbackPort: mocks.holdsPort,
 }));
 vi.mock("../../gateway/probe.js", () => ({
   probeGateway: mocks.probeGateway,
@@ -131,6 +145,8 @@ beforeEach(() => {
     configSnapshot: { commands: { restart: true } },
   });
   mocks.writeIntent.mockReset().mockReturnValue(true);
+  mocks.findListenerPids.mockReset().mockReturnValue([owner.pid]);
+  mocks.holdsPort.mockReset().mockResolvedValue(true);
   vi.spyOn(process, "platform", "get").mockReturnValue("win32");
   service.readCommand.mockResolvedValue(command);
   service.readRuntime.mockResolvedValue({ status: "stopped" });
@@ -213,10 +229,72 @@ it("restarts the selected foreground owner before reporting healthy recovery", a
   expect(after).toBeLessThan(lifecycleTestRuntime.writeJson.mock.invocationCallOrder[0]!);
 });
 
-it.each(["scheduled", "failed"] as const)(
-  "hands the update restart to the native service after its startup maintenance (%s)",
-  async (outcome) => {
-    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
+it("restarts the recorded foreground owner when no listener can be identified", async () => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  mocks.findListenerPids.mockReturnValue([]);
+  const { runDaemonRestart } = await import("./lifecycle.js");
+  await expect(runDaemonRestart({ json: true })).resolves.toBe(true);
+  expect(mocks.callGatewayCli).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      method: "gateway.restart.request",
+      params: expect.objectContaining({
+        target: { pid: owner.pid, ownerId: owner.owner, port: owner.port },
+      }),
+    }),
+  );
+  expect(mocks.holdsPort).toHaveBeenCalledWith(owner.pid, owner.port);
+  expect(mocks.waitForGatewayHealthyListener).toHaveBeenLastCalledWith(
+    expect.objectContaining({ requireVerifiedListener: true }),
+  );
+  expect(mocks.signalPid).not.toHaveBeenCalled();
+});
+
+it.each([
+  [
+    "another process holds the port",
+    () => {
+      mocks.findListenerPids.mockReturnValue([]);
+      mocks.holdsPort.mockResolvedValue(false);
+    },
+  ],
+  ["another Gateway listens", () => mocks.findListenerPids.mockReturnValue([owner.pid + 1])],
+  [
+    "the owner runs this command",
+    () => {
+      mocks.findListenerPids.mockReturnValue([]);
+      mocks.readOwner.mockReturnValue({ ...owner, pid: process.ppid });
+      mocks.readLock.mockResolvedValue({ ...lock, pid: process.ppid });
+    },
+  ],
+  [
+    "the owner is replaced",
+    () => {
+      mocks.findListenerPids.mockReturnValue([]);
+      mocks.probeGateway.mockImplementationOnce(async () => {
+        mocks.readOwner.mockReturnValue({ ...owner, owner: "replacement-owner" });
+        return { ok: true, configSnapshot: { commands: { restart: true } } };
+      });
+    },
+  ],
+])("refuses to restart the recorded foreground owner when %s", async (_case, arrange) => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  arrange();
+  const { runDaemonRestart } = await import("./lifecycle.js");
+  await expect(runDaemonRestart({ json: true })).rejects.toThrow("__exit__:1");
+  expect(mocks.callGatewayCli).not.toHaveBeenCalled();
+  expect(mocks.signalPid).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["scheduled", "1"],
+  ["failed", "1"],
+  ["scheduled", ""],
+  ["scheduled", "", "child"],
+] as const)(
+  "hands the restart to the native service after its startup maintenance (%s, update=%s, holder=%s)",
+  async (outcome, updateMarker, holder: "child" | "service" = "service") => {
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", updateMarker);
+    readAncestry.mockReturnValue({ chain: [], complete: false, stoppedBy: "through-pid" });
     service.readRuntime.mockResolvedValue({ status: "running", pid: owner.pid });
     if (outcome === "scheduled") {
       service.restart.mockResolvedValue({ outcome });
@@ -227,7 +305,7 @@ it.each(["scheduled", "failed"] as const)(
       throw new StateDatabaseOfflineMaintenanceError(
         "gateway.sqlite",
         "startup maintenance",
-        owner.pid,
+        holder === "child" ? owner.pid + 1 : owner.pid,
         true,
       );
     });
@@ -245,5 +323,25 @@ it.each(["scheduled", "failed"] as const)(
     }
     expect(mocks.readOwner).toHaveBeenCalledTimes(2);
     expect(service.restart).toHaveBeenCalledOnce();
+  },
+);
+
+it.each([null, { chain: [], complete: true, stoppedBy: "root" as const }])(
+  "refuses the restart while an unrelated process holds startup maintenance (%j)",
+  async (ancestry) => {
+    readAncestry.mockReturnValue(ancestry);
+    service.readRuntime.mockResolvedValue({ status: "running", pid: owner.pid });
+    mocks.readOwner.mockImplementation(() => {
+      throw new StateDatabaseOfflineMaintenanceError(
+        "gateway.sqlite",
+        "offline maintenance",
+        owner.pid + 1,
+        true,
+      );
+    });
+
+    const { runDaemonRestart } = await import("./lifecycle.js");
+    await expect(runDaemonRestart({ json: true })).rejects.toThrow("__exit__:1");
+    expect(service.restart).not.toHaveBeenCalled();
   },
 );

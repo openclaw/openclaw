@@ -173,6 +173,7 @@ run_remote_prepare_gates() {
   local log_file="$2"
   local lease_label="$3"
   local check_base="${5:-}"
+  local include_test_types="${7:-false}"
   local provider_args=() command_env=(env)
   case "${6:-testbox}" in
     boat)
@@ -192,6 +193,9 @@ run_remote_prepare_gates() {
     return 2
   fi
   local gate_command="corepack pnpm build && corepack pnpm check --base $check_base"
+  if [ "$include_test_types" = "true" ]; then
+    gate_command="$gate_command --include-test-types"
+  fi
   if [ "${4:-false}" != "true" ]; then
     gate_command="$gate_command && corepack pnpm test"
   fi
@@ -503,12 +507,29 @@ require_correction_publication_gates() (
   esac
 )
 
+file_list_includes_test_typecheck_inputs() {
+  local path
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    case "$path" in
+      test/*|*/test/*|*/test-support/*|*.test.[cm][jt]s|*.test.[jt]s|*.test.[jt]sx|*.spec.[cm][jt]s|*.spec.[jt]s|*.spec.[jt]sx|*.test-compat.d.ts|*test-helpers.[cm][jt]s|*test-helpers.[jt]s|*test-helpers.[jt]sx|*test-harness.[cm][jt]s|*test-harness.[jt]s|*test-harness.[jt]sx|*test-support.[cm][jt]s|*test-support.[jt]s|*test-support.[jt]sx|*test-utils.[cm][jt]s|*test-utils.[jt]s|*test-utils.[jt]sx)
+        return 0
+        ;;
+    esac
+  done <<< "$1"
+  return 1
+}
+
 derive_prepare_gate_change_plan() {
   PREPARE_GATE_BASE_SHA=$(pr_git merge-base "$PR_MAIN_SHA" "${1:-HEAD}") || return 1
   PREPARE_GATE_CHANGED_FILES=$(pr_git diff --name-only "$PREPARE_GATE_BASE_SHA" "${1:-HEAD}") || return 1
   PREPARE_GATE_DOCS_ONLY=false
   if file_list_is_docsish_only "$PREPARE_GATE_CHANGED_FILES"; then
     PREPARE_GATE_DOCS_ONLY=true
+  fi
+  PREPARE_GATE_INCLUDE_TEST_TYPES=false
+  if file_list_includes_test_typecheck_inputs "$PREPARE_GATE_CHANGED_FILES"; then
+    PREPARE_GATE_INCLUDE_TEST_TYPES=true
   fi
   PREPARE_GATE_CHANGELOG_ONLY=false
   local changelog_mode=none
@@ -671,7 +692,8 @@ prepare_gates() {
       run_remote_prepare_gates \
         "prepare gates ($gates_remote_mode)" \
         ".local/gates-test.log" \
-        "pr-$pr-gates" "$docs_only" "$check_base" "$gates_remote_mode" || return $?
+        "pr-$pr-gates" "$docs_only" "$check_base" "$gates_remote_mode" \
+        "${PREPARE_GATE_INCLUDE_TEST_TYPES:-false}" || return $?
       local remote_stamp
       if [ "$gates_remote_mode" = boat ]; then
         remote_stamp=$(require_remote_boat_gate_stamp ".local/gates-test.log") || return $?
@@ -691,7 +713,11 @@ prepare_gates() {
         build_command=(env OPENCLAW_BUILD_PRIVATE_QA=1 pnpm build)
       fi
       run_quiet_logged "pnpm build" ".local/gates-build.log" "${build_command[@]}" || return $?
-      run_quiet_logged "pnpm check" ".local/gates-check.log" pnpm check --base "$check_base"
+      local check_args=(--base "$check_base")
+      if [ "${PREPARE_GATE_INCLUDE_TEST_TYPES:-false}" = "true" ]; then
+        check_args+=(--include-test-types)
+      fi
+      run_quiet_logged "pnpm check" ".local/gates-check.log" pnpm check "${check_args[@]}"
     fi
 
     if [ "$docs_only" = "true" ]; then

@@ -32,7 +32,6 @@ import { createDiagnosticMessageLifecycle } from "../../logging/message-lifecycl
 import { stripLegacyMediaContextFields } from "../../media/media-facts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { PluginHookReplyDispatchContext } from "../../plugins/hook-types.js";
-import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { resolveSessionDispatchKind } from "../../sessions/session-key-utils.js";
@@ -41,7 +40,6 @@ import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-ad
 import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
 import { normalizeTtsAutoMode } from "../../tts/tts-config.js";
 import { prepareTtsPreferences, type PreparedTtsPreferences } from "../../tts/tts-preferences.js";
-import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import { readChannelOperatorRefusal } from "../requester-profile.js";
 import type { FinalizedRuntimeMsgContext as FinalizedMsgContext } from "../templating.js";
@@ -50,6 +48,7 @@ import { throwIfDispatchInterrupted } from "./dispatch-from-config.abort.js";
 import {
   resolveBoundAcpDispatchRuntimeOwner,
   resolveBoundAcpDispatchSessionKey,
+  resolveDispatchSendPolicy,
   resolveSessionStoreLookup,
 } from "./dispatch-from-config.context.js";
 import { createShouldEmitVerboseProgress } from "./dispatch-from-config.harness-defaults.js";
@@ -68,6 +67,7 @@ import type {
 import { noteDispatchProcessedOutcome } from "./dispatch-processed-outcome.js";
 import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import type { ReplySessionBinding } from "./get-reply.types.js";
+import { admitGroupSender } from "./group-sender-allowlist.js";
 import { finalizeInboundContext, isFinalizedInboundContext } from "./inbound-context.js";
 import { hasInboundAudio } from "./inbound-media.js";
 import { bindReplyDispatcherConversationContext } from "./reply-dispatcher.js";
@@ -91,6 +91,15 @@ export async function gatherDispatchRequest(
   const ctx = isFinalizedInboundContext(params.ctx)
     ? params.ctx
     : finalizeInboundContext(params.ctx);
+  if (!(await admitGroupSender(params.cfg, ctx))) {
+    const reason = "group-sender-not-allowed";
+    noteDispatchProcessedOutcome({ outcome: "skipped", reason });
+    messageAuditTerminal?.note("skipped", { reason });
+    return {
+      status: "complete" as const,
+      result: { queuedFinal: false, counts: params.dispatcher.getQueuedCounts() },
+    };
+  }
   const turnAdoptionLifecycle = params.replyOptions?.turnAdoptionLifecycle;
   prepareChannelParticipantObservation(ctx);
   const turnAdoptionState = { adopted: false };
@@ -205,18 +214,16 @@ export async function gatherDispatchRequest(
   const canTrackSession = diagnosticsEnabled && Boolean(sessionKey);
   const initialSessionStoreEntry = await resolveSessionStoreLookup(ctx, cfg);
   const lifecycleSessionId =
-    initialSessionStoreEntry.sessionKey === sessionKey
+    initialSessionStoreEntry.routedSessionKey === sessionKey
       ? initialSessionStoreEntry.entry?.sessionId
       : undefined;
   const operatorRefusal = readChannelOperatorRefusal(ctx);
   if (operatorRefusal) {
-    const entry = initialSessionStoreEntry.entry;
-    const sendPolicy = resolveSendPolicy({
+    const sendPolicy = resolveDispatchSendPolicy({
       cfg,
-      entry,
-      sessionKey: initialSessionStoreEntry.sessionKey ?? sessionKey,
-      channel: sessionDeliveryChannel(entry) ?? ctx.Surface ?? ctx.Provider,
-      chatType: entry?.chatType,
+      ctx,
+      stored: initialSessionStoreEntry,
+      sessionKey,
     });
     const queuedFinal =
       operatorRefusal.text !== undefined &&
@@ -295,7 +302,7 @@ export async function gatherDispatchRequest(
     }
     const admittedTurnOwner = replyOperationRunState.agentTurnOwner;
     const admittedSessionId =
-      admittedTurnOwner && admittedTurnOwner.key === sessionKey
+      admittedTurnOwner && admittedTurnOwner.key === dispatchOperationSessionKey
         ? admittedTurnOwner.sessionId
         : undefined;
     messageLifecycle.markProcessed(outcome, {
@@ -364,13 +371,13 @@ export async function gatherDispatchRequest(
     : undefined;
   const acpDispatchSessionKey =
     boundAcpDispatchSessionKey ?? initialSessionStoreEntry.sessionKey ?? sessionKey;
+  const hookSessionKey =
+    boundAcpDispatchSessionKey ?? initialSessionStoreEntry.routedSessionKey ?? sessionKey;
   const sourceSessionKey = normalizeOptionalString(ctx.SessionKey);
-  const dispatchOperationSessionKey =
-    sourceSessionKey ?? initialSessionStoreEntry.sessionKey ?? sessionKey ?? acpDispatchSessionKey;
   const operationSessionStoreEntry =
     sourceSessionKey &&
-    initialSessionStoreEntry.sessionKey &&
-    sourceSessionKey !== initialSessionStoreEntry.sessionKey
+    initialSessionStoreEntry.routedSessionKey &&
+    sourceSessionKey !== initialSessionStoreEntry.routedSessionKey
       ? await resolveSessionStoreLookup(
           {
             ...ctx,
@@ -379,6 +386,8 @@ export async function gatherDispatchRequest(
           cfg,
         )
       : initialSessionStoreEntry;
+  const dispatchOperationSessionKey =
+    operationSessionStoreEntry.sessionKey ?? sessionKey ?? acpDispatchSessionKey;
   if (params.replyOptions?.abortSignal?.aborted) {
     return finishReplyOperationAborted();
   }
@@ -624,6 +633,7 @@ export async function gatherDispatchRequest(
     markInboundDedupeReplayUnsafe,
     boundAcpDispatchSessionKey,
     acpDispatchSessionKey,
+    hookSessionKey,
     dispatchKind,
     markProgress,
     sessionStoreEntry,

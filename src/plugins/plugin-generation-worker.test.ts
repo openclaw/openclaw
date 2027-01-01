@@ -377,7 +377,6 @@ it.each(["rotation", "invalidation", "shared dependency invalidation"] as const)
         const view = nativeAdmissionStateFor(cache);
         const original = view.files.get(fixture.filename)!.namespace;
         if (shared) {
-          // Evict the only receipt naming the dependency as the host takes the worker reply.
           const third = createFixture(state.path("third"), false);
           const release = vi.spyOn(GenerationCodec.prototype, "releaseReceivedHandles");
           release.mockImplementationOnce(function (this: GenerationCodec, handles) {

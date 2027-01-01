@@ -202,7 +202,6 @@ export function createNativeWorkerResource(
       entry.root.commit();
     } else {
       const entry = owned.roots.get(command.rootId);
-      // Disposal consumes the root even if the staging instance needs a later retry.
       owned.roots.delete(command.rootId);
       await entry?.root.disposeAsync();
     }

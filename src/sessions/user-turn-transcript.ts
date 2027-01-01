@@ -9,6 +9,7 @@ import {
 import {
   bindSessionPendingInputMentionInvitation,
   prepareCollectedInputOrigin,
+  readRedeliveredPendingInputMedia,
   readSessionPendingInputRequesterOrigin,
   readWithdrawnSessionPendingInputId,
 } from "../config/sessions/session-accessor.pending-inputs.js";
@@ -21,6 +22,7 @@ import {
   composeSessionSourceAssertion,
   createDynamicSessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import { isTemporaryStorageFailure } from "../config/sessions/storage-wait.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { cancelSelfSnooze, isOriginalVisibleUserInput } from "./session-self-snooze.js";
@@ -137,6 +139,7 @@ export function createUserTurnTranscriptRecorder(
   let pendingInput: Awaited<ReturnType<typeof stageUserTurnPendingInput>>;
   let acceptedPendingInputRunId: string | undefined;
   let acceptedPendingInputId: string | undefined;
+  let acceptedPendingInputMedia: ReturnType<typeof readRedeliveredPendingInputMedia>;
   let staging: Promise<boolean> | undefined;
   const processing = createUserTurnProcessingCompletion(
     () => pendingInput,
@@ -580,7 +583,10 @@ export function createUserTurnTranscriptRecorder(
       }
       return result;
     } catch (error) {
-      if ((committedInput || pendingInput) && selfPersistencePromise === persistencePromise) {
+      if (
+        (committedInput || pendingInput || isTemporaryStorageFailure(error)) &&
+        selfPersistencePromise === persistencePromise
+      ) {
         selfPersistencePromise = undefined;
       }
       handlePersistenceError(error);
@@ -624,12 +630,14 @@ export function createUserTurnTranscriptRecorder(
           const adopt = (receipt: NonNullable<typeof pendingInput>) => {
             acceptedPendingInputRunId ??= runId;
             acceptedPendingInputId ??= receipt.inputId;
+            acceptedPendingInputMedia = readRedeliveredPendingInputMedia(receipt);
             adoptPendingInput(receipt);
           };
           pendingInput = await stageUserTurnPendingInput(recorder, target, {
             ...options,
             runId,
             reattachInputId: acceptedPendingInputId,
+            reattachMedia: acceptedPendingInputMedia,
             requestFingerprint: params.pendingInputRequestFingerprint,
             reclaimCancelledSourceTurn: params.reclaimCancelledSourceTurn,
             trackCompletion: params.trackInputCompletion,
@@ -742,7 +750,8 @@ export function createUserTurnTranscriptRecorder(
         const { appended, committed } = persistence;
         admissionWrite = runInDetachedAsyncContext(() =>
           resolveRuntimeAdmission(persistedMessage, appended, committed),
-        ).catch(handlePersistenceError);
+        );
+        void admissionWrite.catch(handlePersistenceError);
       }
       if (persistedMessage && persistedResult) {
         persistedResult = {

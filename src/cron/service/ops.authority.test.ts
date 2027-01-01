@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
-import { toPublicCronJob } from "../public-job.js";
 import { readCronJobScratchState } from "../scratch-store.js";
 import { setupCronServiceSuite, writeCronStoreSnapshot } from "../service.test-harness.js";
 import { loadCronStore } from "../store.js";
@@ -31,87 +30,48 @@ function requireDeclarativeAddResult(result: CronAddResult) {
 }
 
 describe("scheduled tool policy provenance", () => {
-  it.each(["agentTurn", "script"] as const)(
-    "retains a %s continuation source privately until an executable edit retires it",
-    async (kind) => {
-      const { storePath } = await makeStorePath();
-      const state = createOkIsolatedCronState({ storePath, now: Date.now() });
-      const sessionKey = "agent:main:continuation";
-      const source = {
-        version: 1,
-        agentId: "main",
-        sessionKey,
-        sessionId: "source-session",
-        sourceRunId: "creator-run",
-        snapshot: {
-          profileId: "fixture-operator",
-          ...(kind === "script"
-            ? {
-                openclawIdPrincipal: {
-                  kind: "member" as const,
-                  peerKey: `iroh:${"fa".repeat(32)}`,
-                  accountId: "script-member",
-                  role: "operator" as const,
-                  authority: { clawId: "script-claw", rootPub: "script-root", listedSeq: 1 },
-                },
-              }
-            : {}),
-          scopes: ["operator.write"],
-          assignedRole: null,
-          githubLogin: null,
-          grant: null,
-          aliasBindingIds: [],
-          authPolicy: {
-            generation: "",
-            grantGeneration: "fixture-generation",
-            role: "operator",
-            authMethod: "token",
-          },
-          controlUiAdmin: true,
-          localOperator: false,
-          sourceIngress: "control-ui",
-        },
-      } satisfies NonNullable<CronAddOptions["operatorSource"]>;
-      const created = await add(
+  it("checks a keyed match before reading its destination and again before saving", async () => {
+    const { storePath } = await makeStorePath();
+    const state = createOkIsolatedCronState({ storePath, now: Date.now() });
+    const webhook = { mode: "webhook", to: "https://example.test/alerts" } as const;
+    state.deps.cronConfig = { failureAlert: webhook };
+    const input = { ...jobInput, agentId: "main", declarationKey: "guarded-report" };
+    const job = await add(state, {
+      ...input,
+      delivery: { mode: "announce", failureDestination: webhook },
+    });
+    const before = await loadCronStore(storePath);
+    const origin = vi.fn(async () => ({ channel: "telegram" }));
+    const report = vi.fn(async () => ({ channel: "telegram", to: "123", accountId: "default" }));
+    state.deps.resolveOriginDeliveryContext = origin;
+    state.deps.resolveReportDestination = report;
+    const checkDeclarationMatch = vi.fn<NonNullable<CronAddOptions["checkDeclarationMatch"]>>(
+      () => {
+        throw new Error("not the automation owner");
+      },
+    );
+    const onPlanRejected = vi.fn();
+    const declare = () =>
+      add(
         state,
         {
-          ...jobInput,
-          agentId: "main",
-          sessionTarget: kind === "script" ? "isolated" : `session:${sessionKey}`,
-          owner: { agentId: "main", sessionKey, accountId: "default" },
-          payload:
-            kind === "agentTurn"
-              ? { ...jobInput.payload, toolsAllow: ["*"] }
-              : { kind: "script", script: "return {}", toolsAllow: ["*"] },
+          ...input,
+          delivery: { mode: "announce", failureDestination: { mode: "announce" } },
         },
-        {
-          operatorSource: source,
-          sourceConversation: { sessionKey, sessionId: source.sessionId },
-          scheduledToolPolicy: {
-            version: 1,
-            mode: "account",
-            ownerSessionKey: sessionKey,
-            ownerAccountId: "default",
-          },
-        },
+        { checkDeclarationMatch, onPlanRejected },
       );
-      expect(created.operatorSource?.source).toEqual(source);
-      const stored = (await loadCronStore(storePath)).jobs[0];
-      expect(stored?.operatorSource).toEqual(created.operatorSource);
-      expect(toPublicCronJob(created)).not.toHaveProperty("operatorSource");
-      const display = await update(state, created.id, { description: "Readable description" });
-      expect(display.operatorSource).toEqual(created.operatorSource);
-      const edited = await update(state, created.id, {
-        payload: { kind: "agentTurn", message: "A different task" },
-      });
-      expect(edited.operatorSource).toBeUndefined();
-      const reverted = await update(state, created.id, {
-        payload: { kind: "agentTurn", message: jobInput.payload.message },
-      });
-      expect(reverted.operatorSource).toBeUndefined();
-      expect((await loadCronStore(storePath)).jobs[0]?.operatorSource).toBeUndefined();
-    },
-  );
+    await expect(declare()).rejects.toThrow("not the automation owner");
+    expect(checkDeclarationMatch).toHaveBeenCalledWith(expect.objectContaining({ id: job.id }));
+    expect(onPlanRejected).toHaveBeenCalledOnce();
+    expect(origin).not.toHaveBeenCalled();
+    expect(report).not.toHaveBeenCalled();
+    checkDeclarationMatch.mockImplementationOnce(() => undefined);
+    await expect(declare()).rejects.toThrow("not the automation owner");
+    expect(origin).toHaveBeenCalledOnce();
+    expect(report).toHaveBeenCalledOnce();
+    expect(await loadCronStore(storePath)).toStrictEqual(before);
+  });
+
   it("guards scratch and removal at their locked mutation owners", async () => {
     const { storePath } = await makeStorePath();
     const state = createOkIsolatedCronState({ storePath, now: Date.now() });

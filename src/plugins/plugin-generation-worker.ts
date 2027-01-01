@@ -305,8 +305,6 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
   const readOnly = isArtifactPreservingStateRead();
   const admission = nativeAdmissionStateFor();
   const nativeRoots = createPluginGenerationNativeRoots();
-  // A child can outlive the cache that supplied a native directory. A worker may
-  // first identify a reused dependency in its reply, even with no input receipt.
   const admissionConsumer = acquirePluginNativeAdmissionConsumer(admission, (root) => {
     nativeRoots.adopt(retainPluginNativeRoot(root));
   });

@@ -69,6 +69,29 @@ final class ChatRunFailureTests: XCTestCase {
         XCTAssertTrue(OpenClawChatDisplayOptions.assistantTrace.isMessageVisible(rows[3], activeRunIDs: []))
     }
 
+    func testFailureShowsTheReasonTheGatewayGives() throws {
+        func title(_ notice: String) throws -> String {
+            let rows = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+            [{"role":"custom","customType":"run-failed-before-reply","content":"Failed",
+              "openclawRunError":{"runId":"a",\#(notice)}}]
+            """#.utf8))
+            let cached = try JSONDecoder().decode([OpenClawChatMessage].self, from: JSONEncoder().encode(rows))
+            return try XCTUnwrap(ChatRunFailure(cached)).title
+        }
+        let summary = #""summary":"⚠️ Model settings changed during this reply. Check what finished before retrying.""#
+        XCTAssertEqual(try title(summary + #","summaryAsTitle":true"#), "Model settings changed during this reply")
+        XCTAssertEqual(
+            try title(#""summary":"Busy","presentation":{"title":"The device runner is offline."}"#),
+            "The device runner is offline")
+        XCTAssertEqual(
+            try title(summary + #","summaryAsTitle":true,"cause":{"provider":"openai","failoverReason":"rate_limit"}"#),
+            "Rate limit reached")
+        XCTAssertEqual(try title(summary), "Couldn’t finish this reply")
+        XCTAssertEqual(
+            try title(#""summaryAsTitle":true,"summary":"\#(String(repeating: "long ", count: 40))""#),
+            "Couldn’t finish this reply")
+    }
+
     func testSecondModelChangeDoesNotRestoreResolvedFailure() async throws {
         let transport = LocalFixtureChatTransport(fixture: .appScreenshots)
         let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)

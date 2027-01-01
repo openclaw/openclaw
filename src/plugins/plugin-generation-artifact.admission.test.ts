@@ -36,6 +36,7 @@ import {
   nativeAdmissionStateFor,
   preparePluginNativeAdmissions,
   settlePluginNativeAdmissions,
+  settlePluginNativeAdmissionState,
 } from "./plugin-native-admission-state.js";
 import {
   auditOpenClawPeerDependenciesInManagedNpmRoot,
@@ -942,6 +943,52 @@ it("bounds unindexed admission state across distinct plugin roots while preservi
     expect(afterDispose.namespaces.size).toBe(1);
     expect(afterDispose.roots.size).toBe(1);
     expect(afterDispose.pins.size).toBe(2);
+  });
+});
+
+it("waits for a detached native directory when invalidation races async eviction", async () => {
+  await withOpenClawTestState({ label: "native-eviction-in-flight" }, async (state) => {
+    await using resources = captureResources();
+    const cache = resources.cache();
+    const previous = resources.capture(cache, createFixture(state.path("first"), false).root);
+    const view = nativeAdmissionStateFor(cache);
+    const [root] = view.roots;
+    if (!root) {
+      throw new Error("Expected a live native capture");
+    }
+    await resources.capture(cache, createFixture(state.path("second"), false).root).disposeAsync();
+
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const dispose = root.disposeAsync.bind(root);
+    root.disposeAsync = async () => {
+      started.resolve();
+      await resume.promise;
+      await dispose();
+    };
+
+    const releasing = previous.disposeAsync();
+    await started.promise;
+    const viewSettled = vi.fn();
+    const settlingView = settlePluginNativeAdmissionState(view).then(viewSettled);
+    await setImmediate();
+    invalidatePluginCacheMetadata(cache);
+    const settled = vi.fn();
+    const retired = vi.fn();
+    const settlement = settlePluginNativeAdmissions(cache).then(settled);
+    const retirement = retirePluginCache(cache).then(retired);
+    try {
+      await setImmediate();
+      expect(fs.existsSync(root.directory)).toBe(true);
+      expect(viewSettled).not.toHaveBeenCalled();
+      expect(settled).not.toHaveBeenCalled();
+      expect(retired).not.toHaveBeenCalled();
+    } finally {
+      resume.resolve();
+      await Promise.all([releasing, settlingView, settlement, retirement]);
+    }
+    expect(fs.existsSync(root.directory)).toBe(false);
+    expect(view.retiring.size).toBe(0);
   });
 });
 

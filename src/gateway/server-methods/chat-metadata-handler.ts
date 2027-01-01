@@ -5,7 +5,10 @@ import {
   validateChatMetadataParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { ChatMetadataParams } from "../../../packages/gateway-protocol/src/index.js";
-import { gatewayStartupUnavailableDetails } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
+import {
+  GATEWAY_STARTUP_RETRY_AFTER_MS,
+  gatewayStartupUnavailableDetails,
+} from "../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -232,7 +235,7 @@ export const handleChatMetadataRequest = createPreparedReadHandler(
         undefined,
         errorShape(ErrorCodes.UNAVAILABLE, error.message, {
           retryable: true,
-          retryAfterMs: 0,
+          retryAfterMs: GATEWAY_STARTUP_RETRY_AFTER_MS,
           details: { ...gatewayStartupUnavailableDetails(), method: req.method },
         }),
       );
