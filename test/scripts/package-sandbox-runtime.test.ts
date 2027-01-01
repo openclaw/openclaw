@@ -130,8 +130,9 @@ it("verifies retained bytes without creating or repairing a generation", async (
   await expect(verifyExistingSandboxNode(targetRoot, "x64", current)).rejects.toThrow();
   expect(await fs.readdir(directory)).toEqual([]);
   const relative = `.openclaw-runtime/${sandboxNodeGeneration("x64")}`;
+  const binary = path.join(directory, relative, "bin/node");
   await fs.mkdir(path.join(directory, relative, "bin"), { recursive: true });
-  await fs.writeFile(path.join(directory, relative, "bin/node"), executable);
+  await fs.writeFile(binary, executable, { mode: 0o700 });
   await fs.writeFile(path.join(directory, relative, "LICENSE"), license);
   const verified = await verifyExistingSandboxNode(targetRoot, "x64", current);
   expect(verified.executable).toBe(`${relative}/bin/node`);
@@ -142,14 +143,12 @@ it("verifies retained bytes without creating or repairing a generation", async (
     expect(read).not.toHaveBeenCalled();
     await fs.rm(path.join(directory, relative, "bin/node"));
     await expect(reuse()).rejects.toThrow();
-    await fs.writeFile(path.join(directory, relative, "bin/node"), "node-tamper!");
+    await fs.writeFile(binary, "node-tamper!");
     await expect(reuse()).rejects.toThrow("bytes changed");
   } finally {
     read.mockRestore();
   }
-  expect(await fs.readFile(path.join(directory, relative, "bin/node"), "utf8")).toBe(
-    "node-tamper!",
-  );
+  expect(await fs.readFile(binary, "utf8")).toBe("node-tamper!");
   expect(current).toHaveBeenCalledTimes(2);
 });
 
