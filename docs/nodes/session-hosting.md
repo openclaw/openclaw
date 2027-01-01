@@ -74,10 +74,10 @@ If the plugin is installed but disabled, run `openclaw plugins enable codex` bef
 
 Use a session with its own workspace. You cannot dispatch an ordinary session that uses the agent's folder. This example assumes the `main` agent uses the OpenClaw harness and you can choose the device.
 
-Find the device you want to use. In `nodes`, copy the exact `nodeId` of a device with `paired`, `connected`, and `sessionHost` all set to `true`.
+In `environments`, choose a row with `type: "node"`, `status: "available"`, `sessionHost: true`, and no `issues`. Copy its `id` without the leading `node:`.
 
 ```bash
-openclaw gateway call node.list --json
+openclaw gateway call environments.list --json --params '{"runtimeId":"openclaw"}'
 ```
 
 Create an empty workspace for the `main` agent. Save the returned `key` and leave the first message until the device is ready.
@@ -87,7 +87,7 @@ openclaw gateway call sessions.create \
   --params '{"agentId":"main","worktree":true,"worktreeSource":"empty"}'
 ```
 
-Replace `<session-key>` with that key and `<device-id>` with the `nodeId` you copied. To let the Gateway pick a device, replace `"deviceId":"<device-id>"` with `"autoDevice":true`. The longer timeout gives the device time to start.
+Replace `<session-key>` with that key and `<device-id>` with the device ID you copied. To let the Gateway pick a device, replace `"deviceId":"<device-id>"` with `"autoDevice":true`. The longer timeout gives the device time to start.
 
 ```bash
 openclaw gateway call sessions.dispatch --timeout 1500000 \
