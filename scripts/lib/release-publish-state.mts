@@ -175,7 +175,16 @@ export async function observeReleaseNpmState(input: {
         let plan: ReturnType<typeof resolveNpmPublishPlan>;
         let route: ReleaseNpmDecision["route"];
         let supersededBy: string | null;
-        if (sealed) {
+        const recheckStableMirror =
+          !core &&
+          input.npmDistTag === "latest" &&
+          sealed?.decision === "already-published" &&
+          sealed.route === "npm-mirror" &&
+          sealed.plan.channel === "stable" &&
+          sealed.plan.publishTag === "latest" &&
+          sealed.plan.mirrorDistTags.length === 1 &&
+          sealed.plan.mirrorDistTags[0] === "beta";
+        if (sealed && !recheckStableMirror) {
           published = sealed.decision !== "plan";
           bootstrap = sealed.bootstrap;
           plan = sealed.plan;
@@ -204,6 +213,9 @@ export async function observeReleaseNpmState(input: {
           const packument = isRecord(registry.packument) ? registry.packument : {};
           const versions = isRecord(packument.versions) ? packument.versions : {};
           published = Object.hasOwn(versions, pkg.version);
+          if (sealed && !published) {
+            throw new Error("The sealed published version is no longer visible in npm.");
+          }
           bootstrap = registry.status === 404;
           const tags = isRecord(packument["dist-tags"]) ? packument["dist-tags"] : {};
           plan = resolveNpmPublishPlan(

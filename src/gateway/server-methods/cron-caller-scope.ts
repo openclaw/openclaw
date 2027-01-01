@@ -1,4 +1,6 @@
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
+import { requesterCreatorProfileId } from "../../agents/requester-origin.js";
+import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { sessionCreatorProfileId } from "../../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
@@ -6,6 +8,7 @@ import {
   tryResolveCronJobEffectiveAgentId,
 } from "../../cron/agent-id.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
+import { readPersonalScopes } from "../../cron/personal-management.js";
 import { resolveCronRunAdmissionSource } from "../../cron/run-authority.js";
 import type { CronRuntimeAuthority } from "../../cron/runtime-authority.js";
 import {
@@ -229,6 +232,7 @@ export type CronCallerScope = {
   kind: "agentTool";
   creatorProfileId?: string;
   personalProfileId?: string;
+  personalScopes?: readonly string[];
   personalOwner?: OpenClawIdTunnelPrincipal["authority"];
   personalRunsAllowed?: true;
   personalEditsOnly?: true;
@@ -305,11 +309,17 @@ export function readCronCallerScope(
         ...(channelRequester ? { channelRequester } : {}),
       }
     : authenticatedRequesterProvenance;
+  const creatorProfileId =
+    grantProvenance?.creatorProfileId ??
+    requesterCreatorProfileId(getGatewayToolCallerIdentity()?.requesterOrigin);
   return {
     kind: "agentTool",
     ...(grantProvenance?.personalProfileId
       ? {
           personalProfileId: grantProvenance.personalProfileId,
+          personalScopes:
+            grantProvenance.personalScopes ??
+            readPersonalScopes(grantProvenance.personalProfileId, operator),
           ...(grantProvenance.personalProfileId === GATEWAY_OWNER_PROFILE_ID &&
           operator?.canonicalIdentity?.profileId === GATEWAY_OWNER_PROFILE_ID &&
           operator.openclawIdPrincipal?.kind === "owner" &&
@@ -325,9 +335,7 @@ export function readCronCallerScope(
     client?.internal?.operatorRunAuthority?.participationCeiling
       ? { personalEditsOnly: true }
       : {}),
-    ...(grantProvenance?.creatorProfileId
-      ? { creatorProfileId: grantProvenance.creatorProfileId }
-      : {}),
+    ...(creatorProfileId ? { creatorProfileId } : {}),
     agentId: normalizeAgentId(identity.agentId),
     sessionKey: identity.sessionKey?.trim() || undefined,
     accountId: normalizeAccountId(identity.turnSourceAccountId),
@@ -550,7 +558,7 @@ export function cronJobMatchesDeclarationScope(params: {
   defaultAgentId?: string;
 }): boolean {
   if (
-    params.job.operatorSource?.source.snapshot.participationCeiling &&
+    params.job.guestLimit &&
     (!params.creatorProfileId || params.job.ownerProfileId !== params.creatorProfileId)
   ) {
     return false;

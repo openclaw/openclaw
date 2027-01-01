@@ -200,6 +200,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         (gatewaySnapshot.selfUser === null
           ? null
           : (this.context.sessions.presentation.profileId ?? null)),
+      ownerChannelSenders: selfUser?.ownerChannelSenders,
       userName: selfUser?.name ?? state.userName,
       userAvatar: selfUser?.avatarUrl ?? state.userAvatar,
       channelAvatar: selectedSession ?? undefined,
@@ -445,6 +446,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       sending: state.chatSending || this.collaboration.addOperation !== undefined,
       placementStartup: placementStartup ?? placementComposer.startup,
       guestWelcome: this.context.guestWelcome,
+      onNewSideChat: this.sideChatBehindAction(),
       onRetrySessionPlacementStartup: placementStartup?.retryable
         ? this.retrySessionPlacementStartup
         : undefined,
@@ -671,7 +673,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       cameraActive: this.conversationPresented,
       onRemoveAttachment: this.removeBrowserAnnotation,
       retryTimer: state.chatModelSwitchPromises[state.sessionKey] ? undefined : retryTimer,
-      ...(chatFailureRunId(state.chatRunError, selectedSession) &&
+      ...(chatFailureRunId(state.chatRunError, selectedSession, state.chatMessages) &&
         this.runRecoveryActions(state, {
           canSend: state.connected && composerAvailability.canSend && nativeConversation,
           canRetry: !requiredReason && !state.chatModelSwitchPromises[state.sessionKey],

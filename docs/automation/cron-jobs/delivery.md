@@ -38,7 +38,7 @@ Main-chat reminders can still reply to the last chat saved for that session even
 
 ### Webhook results
 
-- A successful run with an empty summary skips the POST and records `deliverySuppressionReason: "empty"`. Execution errors send the error event; trigger script errors can only send a [failure alert](#failure-notifications).
+- A successful run with an empty summary skips the POST and records `deliverySuppressionReason: "empty"`. Execution errors send the error event. Without an event, a [failure alert](#failure-notifications) can still use the same URL.
 - HTTP 2xx records **Delivered**. A rejection records **Not delivered**. Lost or timed-out responses record **Unknown** and are not retried.
 - If a Gateway restart interrupts a script before delivery, OpenClaw tries once to send a `finished` / `error` event. The script is not rerun. Operator cancellation sends no event.
 
@@ -188,8 +188,8 @@ Failure notification routes resolve in this order:
 
 | Setting                               | Effect                                                                                                  |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `job.failureAlert: false`             | Disables execution and required-delivery failure alerts for the job                                     |
-| `cron.failureAlert.enabled: false`    | Disables inherited notifications; a per-job `failureAlert` object re-enables the job                    |
+| `job.failureAlert: false`             | Disables start, execution and required-delivery failure alerts. Renewal reminders still arrive.         |
+| `cron.failureAlert.enabled: false`    | Disables inherited alerts, not renewal reminders. A job’s `failureAlert` object re-enables alerts.      |
 | `failureAlert` object (job or global) | Activates and tunes the policy even without an existing route                                           |
 | `failureAlert.after`                  | Consecutive-failure threshold                                                                           |
 | `failureAlert.cooldownMs`             | Cooldown between alerts for changed failures (default 1 hour)                                           |

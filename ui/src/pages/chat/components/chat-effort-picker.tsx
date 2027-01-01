@@ -92,6 +92,7 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
       effortFraction,
       effortAngle: -120 + effortFraction * 240,
       hasThinkingOverride,
+      adjusted: props.thinking.adjusted,
       selectedThinkingValue: hasThinkingOverride ? selection.value : "",
       sliderIndex,
       sliderUnanchored,

@@ -38,12 +38,11 @@ export function busyConversationCronJobIds(state: CronServiceState): string[] {
     .map((job) => job.id);
 }
 
-export async function captureCronSchedulerSnapshot(
+export function captureCronSchedulerSnapshot(
   state: CronServiceState,
   configuredChannels?: readonly string[],
   preparedOwner?: { defaultAgentId: string | undefined },
-): Promise<CronSchedulerSnapshot> {
-  const channels = configuredChannels ?? (await state.deps.listConfiguredChannels?.());
+): CronSchedulerSnapshot {
   const needsDefault =
     !state.store || state.store.jobs.some((job) => !tryResolveCronJobEffectiveAgentId(job));
   return {
@@ -60,7 +59,7 @@ export async function captureCronSchedulerSnapshot(
         : needsDefault && state.deps.resolveDefaultAgentId
           ? state.deps.resolveDefaultAgentId()
           : state.deps.defaultAgentId,
-      configuredChannels: channels ? [...channels] : undefined,
+      configuredChannels: configuredChannels ? [...configuredChannels] : undefined,
       maxMissedJobsPerRestart: state.deps.maxMissedJobsPerRestart,
       missedJobStaggerMs: state.deps.missedJobStaggerMs,
       startupDeferredMissedAgentJobDelayMs: state.deps.startupDeferredMissedAgentJobDelayMs,

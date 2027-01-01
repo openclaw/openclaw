@@ -1,5 +1,6 @@
 import type { ProgressContinuationDraft } from "../channels/progress-continuation.js";
 import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
+import { matchesExecRequestTurn } from "../infra/exec-request-context.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -17,6 +18,7 @@ export type MediaGenerationOperation = {
   requesterSessionKey: string;
   requesterAgentId?: string;
   requesterSessionId?: string;
+  requesterRunId?: string;
   requesterStorePath?: string;
   requesterLifecycleRevision?: string | null;
   boundReplyOrigin?: DeliveryContext;
@@ -281,6 +283,15 @@ export function hasPendingGeneratedMediaTaskForSessionKey(
       activity.sessionKey === sessionKey &&
       activity.agentId === agentId &&
       activity.generation === getAgentRunLifecycleGeneration(),
+  );
+}
+export function hasPendingMediaGenerationFromRun(runId: string): boolean {
+  return [...state.operations.values()].some(
+    (operation) =>
+      matchesExecRequestTurn({ runId: operation.requesterRunId }, { runId }) &&
+      !operation.superseded &&
+      operation.endedAt === undefined &&
+      Boolean(operation.runId && isMediaGenerationOperationCurrent(operation.runId)),
   );
 }
 export function buildPendingGeneratedMediaSessionKeySet(): Set<string> {

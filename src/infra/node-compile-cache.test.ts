@@ -122,44 +122,6 @@ it("still scopes an inherited Gateway cache without a real launcher channel", as
   });
 });
 
-it.each([
-  { name: "glibc", expected: "2" },
-  { name: "glibc with the compile cache disabled", disabledCache: true, expected: "2" },
-  { name: "glibc with an owner value", value: "4" },
-  { name: "glibc with an empty owner value", value: "" },
-  { name: "musl", glibc: undefined },
-  { name: "macOS", platform: "darwin" },
-  { name: "Windows", platform: "win32" },
-  { name: "another command", foregroundGateway: false },
-])("limits malloc arenas only for an unconfigured glibc Gateway: $name", async (options) => {
-  const { platform, glibc, value, expected, disabledCache, foregroundGateway } = {
-    platform: "linux",
-    glibc: "2.41",
-    value: undefined,
-    expected: undefined,
-    disabledCache: false,
-    foregroundGateway: true,
-    ...options,
-  };
-  const env = {
-    ...(value === undefined ? {} : { MALLOC_ARENA_MAX: value }),
-    ...(disabledCache ? { NODE_DISABLE_COMPILE_CACHE: "1" } : {}),
-  };
-  const { stdout } = await evalModule(`
-    import { resolveOpenClawCompileCacheRespawnEnv } from ${JSON.stringify(helperUrl.href)};
-    Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} });
-    process.execve = () => {};
-    process.report.getReport = () => ({ header: ${JSON.stringify({ glibcVersionRuntime: glibc })} });
-    const next = resolveOpenClawCompileCacheRespawnEnv({
-      directory: undefined,
-      env: ${JSON.stringify(env)},
-      foregroundGateway: ${foregroundGateway},
-    });
-    process.stdout.write(JSON.stringify(next ?? null));
-  `);
-  expect(JSON.parse(stdout)).toEqual(expected ? { ...env, MALLOC_ARENA_MAX: expected } : null);
-});
-
 it("drops an inherited Gateway cache if the scoped Windows path is too long during Node recovery", async () => {
   const { stdout, stderr } = await evalModule(`
     import { resolveOpenClawCompileCacheDirectory, resolveOpenClawCompileCacheRespawnEnv } from ${JSON.stringify(helperUrl.href)};

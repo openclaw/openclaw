@@ -1,7 +1,10 @@
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
-import type { SessionTranscriptAccountingSnapshot } from "../../config/sessions/session-transcript-accounting.types.js";
+import type {
+  SessionTranscriptAccountingOptions,
+  SessionTranscriptAccountingSnapshot,
+} from "../../config/sessions/session-transcript-accounting.types.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions/types.js";
 import {
   clearMemoryPluginState,
@@ -17,7 +20,13 @@ import {
 } from "./agent-runner.test-fixtures.js";
 
 const { accounting, compact, flush, runEntry, increment } = vi.hoisted(() => ({
-  accounting: vi.fn<() => Promise<SessionTranscriptAccountingSnapshot>>(),
+  accounting:
+    vi.fn<
+      (
+        scope: unknown,
+        options: SessionTranscriptAccountingOptions,
+      ) => Promise<SessionTranscriptAccountingSnapshot>
+    >(),
   compact: vi.fn(),
   flush: vi.fn(),
   runEntry: vi.fn(),
@@ -79,22 +88,26 @@ function runAccounting(
 }
 
 it.each([
-  { state: "unavailable accounting", alreadyFlushed: false, reads: 2 },
-  { state: "already flushed", alreadyFlushed: true, reads: 2 },
-])("skips memory flush with $state without retrying history", async ({ alreadyFlushed, reads }) => {
+  { state: "unavailable accounting", alreadyFlushed: false },
+  { state: "already flushed", alreadyFlushed: true },
+])("skips memory flush with $state after one read from memory", async ({ alreadyFlushed }) => {
   accounting.mockRejectedValue(new Error("accounting worker unavailable"));
   const result = await runAccounting(alreadyFlushed);
-  expect(accounting).toHaveBeenCalledTimes(reads);
+  expect(accounting.mock.calls.map(([, options]) => options.includeContextBoundary)).toEqual([
+    undefined,
+  ]);
   expect(result).toMatchObject({ outcome: "skipped" });
   expect(flush).not.toHaveBeenCalled();
   expect(runEntry).not.toHaveBeenCalled();
 });
 
 it("does not take a failed history read for an already saved cycle", async () => {
-  accounting
-    .mockReset()
-    .mockRejectedValueOnce(new Error("accounting worker unavailable"))
-    .mockResolvedValue({});
+  accounting.mockReset().mockImplementation(async (_scope, options) => {
+    if (options.includeContextBoundary) {
+      throw new Error("accounting worker unavailable");
+    }
+    return {};
+  });
   const beforeFlush = vi.fn(async () => {});
   await runAccounting(true, {
     beforeFlush,

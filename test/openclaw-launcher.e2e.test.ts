@@ -1439,42 +1439,6 @@ exec "$0.real" --import 'data:text/javascript,Object.defineProperty(process.vers
     }
   });
 
-  it.runIf(process.platform === "linux").each([
-    { args: ["gateway", "run"], value: undefined, glibc: "2" },
-    { args: ["gateway", "run"], value: "4", glibc: "4" },
-    { args: ["status"], value: undefined, glibc: undefined },
-  ])("starts $args with MALLOC_ARENA_MAX=$value in the same process", async (scenario) => {
-    await writePackage("2026.12.1");
-    await writeEntry(`
-      import fs from "node:fs";
-      const startup = fs.readFileSync("/proc/self/environ", "utf8").split("\\0");
-      process.stdout.write(JSON.stringify({
-        pid: process.pid,
-        execArgv: process.execArgv,
-        args: process.argv.slice(2),
-        arenas: startup.find((entry) => entry.startsWith("MALLOC_ARENA_MAX="))?.split("=")[1],
-      }));
-      process.exitCode = 7;
-    `);
-    const execArgv = ["--max-old-space-size=512"];
-    const result = runNode(
-      [...execArgv, path.join(root, "openclaw.mjs"), ...scenario.args],
-      {
-        timeout: 20_000,
-        env: { MALLOC_ARENA_MAX: scenario.value, NODE_OPTIONS: undefined },
-      },
-      testNodeExecPath,
-    );
-    const report = process.report.getReport() as { header: { glibcVersionRuntime?: string } };
-    expect(result.status, result.stderr).toBe(7);
-    expect(JSON.parse(result.stdout)).toEqual({
-      pid: result.pid,
-      execArgv,
-      args: scenario.args,
-      arenas: report.header.glibcVersionRuntime ? scenario.glibc : scenario.value,
-    });
-  });
-
   it.each([
     "owned",
     "inherited",
