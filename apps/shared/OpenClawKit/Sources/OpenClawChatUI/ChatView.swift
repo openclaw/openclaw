@@ -1499,7 +1499,7 @@ extension OpenClawChatView {
                 inlineWidgetScope: self.inlineWidgetScope,
                 mediaPlaybackAllowed: self.mediaPlaybackAllowed)
                 .environment(\.openClawChatForwardedRun, true)
-            if let error = item.sent.error {
+            if let error = self.viewModel.error(of: item.sent) {
                 Text(verbatim: error)
                     .font(OpenClawChatTypography.footnote)
                     .foregroundStyle(OpenClawChatTheme.placeholder)

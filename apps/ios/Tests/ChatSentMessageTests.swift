@@ -12,12 +12,13 @@ struct ChatSentMessageTests {
 
     private func transcript(
         _ rows: [String],
+        sessionKey: String = "main",
         live: [[String: Any]] = [],
         activity: [OpenClawChatHistoryActivity] = []) async throws
         -> (ChatTranscriptPresentation, OpenClawChatViewModel)
     {
         let model = OpenClawChatViewModel(
-            sessionKey: "main",
+            sessionKey: sessionKey,
             transport: LocalFixtureChatTransport(fixture: .appScreenshots))
         let wire = try JSONDecoder().decode(
             [AnyCodable].self, from: Data("[\(([Self.user] + rows).joined(separator: ","))]".utf8))
@@ -141,11 +142,41 @@ struct ChatSentMessageTests {
         #expect(Self.tools(transcript).isEmpty)
     }
 
+    @Test(arguments: ["timeout", "error"])
+    func `a message whose reply failed gives the reason without the advice for the agent`(
+        status: String) async throws
+    {
+        let receipt = #"{"status":"\#(status)","sentBeforeError":true,"error":"The run failed.\n\nFor the agent"}"#
+        let (transcript, model) = try await self.transcript(
+            [Self.call("s1"), Self.result("s1", receipt, failed: status == "error"), Self.answer])
+        defer { model.detachTransport() }
+        #expect(Self.sent(transcript).map(model.error) == ["The run failed."])
+    }
+
+    @Test func `a message sent again elsewhere no longer counts as failed`() async throws {
+        let receipt = #"{"status":"error","notSent":true,"runId":"r1","error":"The chat is full."}"#
+        let (transcript, model) = try await self.transcript(
+            [Self.call("s1"), Self.result("s1", receipt, failed: true), Self.answer])
+        defer { model.detachTransport() }
+        let sent = try #require(Self.sent(transcript).first)
+        #expect(model.error(of: sent) == "The chat is full.")
+        for (state, title) in [("pending", "Queued message"), ("consumed", "Sent message")] {
+            let answer = #"{"inputReceipts":[{"runId":"r1","state":"pending","cancelled":true},"#
+                + #"{"runId":"r1:resend","state":"\#(state)"}]}"#
+            await model.settle(sent, sentAt: nil, access: OpenClawForwardedSessionAccess(
+                generation: 1, readSend: { _, _ in Data(answer.utf8) }, canRead: { _ in true }))
+            #expect(model.recipient(of: sent).sentTitle == title)
+            #expect(model.error(of: sent) == nil)
+        }
+    }
+
     @Test(arguments: [
         (#"{"inputReceipts":[{"runId":"r1","state":"pending"}],"sessionCreatedAt":1}"#, "Queued message"),
         (#"{"inputReceipts":[{"runId":"r1","state":"consumed"}],"sessionCreatedAt":1}"#, "Sent message"),
         (#"{"inputReceipts":[{"runId":"r1","state":"pending","cancelled":true}]}"#, "Message not sent"),
         (#"{"inputReceipts":[],"sessionCreatedAt":null}"#, "Chat deleted"),
+        (#"{"inputReceipts":[],"sessionCreatedAt":1795640001500}"#, "Chat deleted"),
+        (#"{"inputReceipts":[{"runId":"r1","state":"consumed"}],"sessionCreatedAt":1795640001500}"#, "Sent message"),
         (#"{"messages":[]}"#, "Queued message"),
     ])
     func `a queued message shows what became of it`(answer: String, title: String) async throws {
@@ -169,14 +200,49 @@ struct ChatSentMessageTests {
         #expect(model.recipient(of: sent).sentTitle == title)
         #expect(reads == ["\(Self.target) r1"])
         await model.settle(sent, sentAt: 1_795_640_001_000, access: access)
-        #expect(reads.count == (title == "Queued message" ? 2 : 1))
+        #expect(reads.count == (["Queued message", "Message not sent"].contains(title) ? 2 : 1))
     }
 
-    @Test func `a confirmed message is not asked about`() async throws {
-        let (transcript, model) = try await self.transcript(
-            [Self.call("s1"), Self.result("s1", #"{"status":"accepted","runId":"r1"}"#)])
+    @Test(arguments: ["main", "research"])
+    func `a message to a main chat follows that chat under its full key`(agent: String) async throws {
+        let call = Self.call("s1", "sessions_send", #"{"sessionKey":"main","message":"Pick the toast fix"}"#)
+        let (transcript, model) = try await self.transcript([
+            call, Self.result("s1", #"{"status":"accepted","targetDisposition":"queued","runId":"r1"}"#), Self.answer,
+        ], sessionKey: "agent:\(agent):dashboard:1")
         defer { model.detachTransport() }
-        #expect(try !model.isUnsettled(#require(Self.sent(transcript).first)))
+        let sent = try #require(Self.sent(transcript).first)
+        #expect(sent.sessionKey == "main")
+        #expect(model.isUnsettled(sent, changedKey: "agent:\(agent):main"))
+        #expect(!model.isUnsettled(sent, changedKey: "agent:other:main"))
+        #expect(!model.isUnsettled(sent, changedKey: Self.target))
+        var reads: [String] = []
+        await model.settle(sent, sentAt: nil, access: OpenClawForwardedSessionAccess(
+            generation: 1,
+            readSend: { key, _ in
+                reads.append(key)
+                return nil
+            },
+            canRead: { _ in true }))
+        #expect(reads == ["agent:\(agent):main"])
+    }
+
+    @Test func `a message accepted behind a busy chat is followed until it was read`() async throws {
+        let (transcript, model) = try await self.transcript([
+            Self.call("s1"),
+            Self.result("s1", #"{"status":"accepted","targetDisposition":"queued","runId":"r1"}"#),
+            Self.answer,
+        ])
+        defer { model.detachTransport() }
+        let sent = try #require(Self.sent(transcript).first)
+        #expect(model.recipient(of: sent).sentTitle == "Sent message")
+        for (state, title) in [("pending", "Queued message"), ("consumed", "Sent message")] {
+            #expect(model.isUnsettled(sent))
+            let answer = #"{"inputReceipts":[{"runId":"r1","state":"\#(state)"}],"sessionCreatedAt":1}"#
+            await model.settle(sent, sentAt: 1_795_640_001_000, access: OpenClawForwardedSessionAccess(
+                generation: 1, readSend: { _, _ in Data(answer.utf8) }, canRead: { _ in true }))
+            #expect(model.recipient(of: sent).sentTitle == title)
+        }
+        #expect(!model.isUnsettled(sent))
     }
 
     @Test func `a message sent beside a repeated failure stays`() async throws {

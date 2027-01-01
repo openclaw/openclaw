@@ -357,7 +357,8 @@ extension ChatToolActivityItem {
         let requestedKey = ChatPayloadDecoding.trimmedNonEmptyString(args["sessionKey"]?.stringValue)
         guard let key = ChatPayloadDecoding.trimmedNonEmptyString(receipt["sessionKey"] as? String) ?? requestedKey
         else { return nil }
-        let error = action == "failed" ? (receipt["error"] as? String)?.components(separatedBy: "\n\n").first : nil
+        let error = action == "failed" || receipt["sentBeforeError"] as? Bool == true
+            ? (receipt["error"] as? String)?.components(separatedBy: "\n\n").first : nil
         return ChatSentMessage(
             text: text,
             action: action,

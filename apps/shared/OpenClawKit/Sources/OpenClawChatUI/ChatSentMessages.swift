@@ -62,7 +62,7 @@ extension ChatTranscriptRow {
 extension OpenClawChatViewModel {
     func recipient(of sent: ChatSentMessage) -> ChatForwardedSource {
         let name = sent.label ?? self.addressedChatName(for: sent.sessionKey)
-        let key = "sessionSend.\(sent.runID.flatMap { self.settledSends[$0] } ?? sent.action)"
+        let key = "sessionSend.\(self.state(of: sent))"
         return ChatForwardedSource(
             name: name,
             link: OpenClawChatSessionLink.key(sent.sessionKey),
@@ -70,15 +70,33 @@ extension OpenClawChatViewModel {
                 ?? ToolOperationCatalog.text(key))
     }
 
+    private func state(of sent: ChatSentMessage) -> String {
+        sent.runID.flatMap { self.settledSends[$0] } ?? sent.action
+    }
+
+    func error(of sent: ChatSentMessage) -> String? {
+        sent.action == "failed" && self.state(of: sent) != "failed" ? nil : sent.error
+    }
+
     func isUnsettled(_ sent: ChatSentMessage) -> Bool {
-        sent.action == "queued" && sent.runID.map { self.settledSends[$0] == nil } == true
+        guard let runID = sent.runID, self.settledSends[runID] != "sent" else { return false }
+        return ["queued", "sent", "failed"].contains(self.state(of: sent))
+    }
+
+    func isUnsettled(_ sent: ChatSentMessage, changedKey: String) -> Bool {
+        self.isUnsettled(sent) && self.matchesCurrentSessionKey(incoming: changedKey, current: self.targetKey(of: sent))
+    }
+
+    private func targetKey(of sent: ChatSentMessage) -> String {
+        sent.sessionKey == "main" ? self.selectedAgentMainSessionKey : sent.sessionKey
     }
 
     func settle(_ sent: ChatSentMessage, sentAt: Double?, access: OpenClawForwardedSessionAccess) async {
         guard self.isUnsettled(sent), let runID = sent.runID,
-              let data = await access.readSend(sent.sessionKey, runID),
+              let data = await access.readSend(self.targetKey(of: sent), runID),
               let receipt = try? JSONDecoder().decode(ChatSendReceipt.self, from: data),
-              let action = receipt.action(runID: runID, sentAt: sentAt) else { return }
+              let action = receipt.action(runID: runID, sentAt: sentAt), action != self.settledSends[runID]
+        else { return }
         self.settledSends[runID] = action
     }
 }
@@ -107,10 +125,14 @@ struct ChatSendReceipt: Decodable {
 
     func action(runID: String, sentAt: Double?) -> String? {
         if self.isMissing { return "deleted" }
-        if let createdAt, let sentAt, createdAt > sentAt { return "deleted" }
         let latest = self.inputs.first { $0.runId == runID + ":resend" } ?? self.inputs.first { $0.runId == runID }
         if latest?.cancelled == true { return "failed" }
-        return latest?.state == "consumed" ? "sent" : nil
+        return switch latest?.state {
+        case "consumed": "sent"
+        case "pending": "queued"
+        case nil where self.createdAt.flatMap { created in sentAt.map { created > $0 } } == true: "deleted"
+        default: nil
+        }
     }
 }
 
@@ -127,7 +149,7 @@ struct ChatSentMessageTitle: View {
             sharingChanges: self.viewModel.forwardedSharingChanges,
             showsAssistantAvatar: false)
             .onReceive(self.viewModel.sessionChanges) { key in
-                if key == self.sent.sessionKey, self.viewModel.isUnsettled(self.sent) { self.changes &+= 1 }
+                if self.viewModel.isUnsettled(self.sent, changedKey: key) { self.changes &+= 1 }
             }
             .task(id: self.access.map { [$0.generation, self.changes] }) {
                 guard let access else { return }
