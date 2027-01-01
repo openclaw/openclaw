@@ -5,6 +5,7 @@ import ai.openclaw.app.chat.ChatReactionSummary
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.MessageSpeechPhase
 import ai.openclaw.app.chat.MessageSpeechState
+import ai.openclaw.app.chat.parseYouTubeVideo
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
 import ai.openclaw.app.gateway.GatewayMediaKind
@@ -115,6 +116,7 @@ internal fun ChatBubble(
   loadMediaArtifact: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   codeReaders: ChatCodeReaderRow? = null,
   inboundMediaBasePath: String? = null,
+  embedScriptsAllowed: Boolean = false,
   senderLabel: String? = null,
   metadata: List<Pair<String, String>> = emptyList(),
   interrupted: Boolean = false,
@@ -139,8 +141,9 @@ internal fun ChatBubble(
       peerSenderLabel != null -> peerSenderLabel
       else -> null
     }
+  val shownContent = remember(content, normalizedRole) { if (normalizedRole == "assistant") projectYouTubeEmbeds(content) else content }
   val visibleContent =
-    content.filter { part ->
+    shownContent.filter { part ->
       when (part.type) {
         "text" -> {
           !part.text.isNullOrBlank()
@@ -274,11 +277,22 @@ internal fun ChatBubble(
               }
 
               part.type == "canvas" && normalizedRole == "assistant" -> {
-                ChatInlineWidget(
-                  preview = checkNotNull(part.widget),
-                  resolverReady = inlineWidgetResolverReady,
-                  resolveResource = resolveInlineWidgetResource,
-                )
+                val preview = checkNotNull(part.widget)
+                val video = remember(preview.path) { parseYouTubeVideo(preview.path) }
+                if (video == null) {
+                  ChatInlineWidget(
+                    preview = preview,
+                    resolverReady = inlineWidgetResolverReady,
+                    resolveResource = resolveInlineWidgetResource,
+                  )
+                } else {
+                  ChatYouTubeCard(
+                    video = video,
+                    title = preview.title?.trim()?.takeIf(String::isNotEmpty),
+                    playbackAllowed = embedScriptsAllowed && preview.sandbox == "scripts",
+                    playbackBlocked = inlineMediaPlaybackBlocked,
+                  )
+                }
               }
 
               else -> {
