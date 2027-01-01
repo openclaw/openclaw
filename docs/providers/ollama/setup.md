@@ -73,6 +73,8 @@ sidebarTitle: "Setup"
 
     `--custom-base-url` and `--custom-model-id` are optional. The defaults are the
     local host and an installed model with tool support and at least 16K of context.
+    Without `--reset`, automatic selection also respects saved model limits and skips
+    models below the 4,000-token chat minimum.
 
     - Without `--custom-model-id`, setup downloads `gemma4` if no installed model
       qualifies. If the installed models cannot chat, setup stops instead. Pull a

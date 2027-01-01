@@ -541,7 +541,11 @@ export async function configureOllamaNonInteractive(params: {
 
   const requestedDefaultModelId =
     explicitModel ??
-    selectAppGuidedOllamaModelFromDiscovery(discoveredModelsByName.values()) ??
+    selectAppGuidedOllamaModelFromDiscovery(
+      [...discoveredModelsByName.values()].filter(
+        (model) => params.opts.reset || isUsableOllamaChatModel(params.nextConfig, baseUrl, model),
+      ),
+    ) ??
     expectDefined(OLLAMA_SUGGESTED_MODELS_LOCAL[0], "default suggested Ollama model");
   const availableModelNames = new Set(modelNames);
   const availableDefaultModelId = findAvailableOllamaModelName(
