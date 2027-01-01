@@ -27,12 +27,12 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
     if (!metadata.internal || !onGroupEnd) {
       return runtime.resolvedParentContext(evt, metadata);
     }
+    const parent = runtime.resolvedParentContext(evt, metadata);
+    if (parent && trace.getSpanContext(parent)) {
+      return parent;
+    }
     let group = runtime.activeMessageGroups.get(onGroupEnd);
     if (!group) {
-      const parent = runtime.resolvedParentContext(evt, metadata);
-      if (parent && trace.getSpanContext(parent)) {
-        return parent;
-      }
       group = runtime.spanWithDuration(
         "openclaw.message.group",
         {

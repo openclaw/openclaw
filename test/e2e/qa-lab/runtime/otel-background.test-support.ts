@@ -212,12 +212,13 @@ export function sendOtelCronAnnouncement() {
 }
 
 export async function sendGroupOtelReplies(
-  mode: "sequential" | "parallel" | "deferred" | "rounds" | "external" | "nested",
+  mode: "sequential" | "parallel" | "deferred" | "rounds" | "external" | "nested" | "twice",
   operation?: DiagnosticTraceContext,
   beforeBobReply?: () => Promise<void>,
 ) {
-  const strategy = mode === "rounds" || mode === "sequential" ? "sequential" : "parallel";
-  const deferred = mode === "deferred" || mode === "rounds";
+  const single = mode === "twice" || mode === "rounds";
+  const strategy = single || mode === "sequential" ? "sequential" : "parallel";
+  const deferred = mode === "deferred" || single;
   const senders: DiagnosticTraceContext[] = [];
   const { dispatchInboundMessageWithBufferedDispatcher } =
     await import("../../../../src/auto-reply/dispatch.js");
@@ -303,7 +304,7 @@ export async function sendGroupOtelReplies(
       recordInboundSession: async () => {},
       runDispatch,
     });
-  if (mode === "external" || mode === "nested") {
+  if (mode === "external" || mode === "nested" || mode === "twice") {
     const { runGroupThread } = await import("../../../../src/auto-reply/group-thread.js");
     const group = () =>
       runGroupThread({
@@ -313,24 +314,28 @@ export async function sendGroupOtelReplies(
         messageId: mode,
         text: "hello",
         group: {
-          agents: ["alice", "bob"],
+          agents: single ? ["alice"] : ["alice", "bob"],
           unknownAgentIds: [],
           qualified: true,
-          configuredAgentCount: 2,
+          configuredAgentCount: single ? 1 : 2,
           mentionGating: false,
           maxRounds: 1,
           maxTurns: 2,
-          strategy: "parallel",
+          strategy,
         },
         runTurn: async ({ agentId }) => {
-          if (mode === "nested") {
-            await prepared(() => dispatch(agentId));
-          } else {
+          if (mode === "external") {
             await dispatch(agentId);
+            return;
+          }
+          const start = () => prepared(() => dispatch(agentId));
+          await (operation ? runWithDiagnosticSpanParent(operation, "01", start) : start());
+          if (mode === "twice") {
+            await start();
           }
         },
       });
-    if (mode === "nested") {
+    if (mode !== "external") {
       await group();
     } else {
       await prepared(async () => {

@@ -887,6 +887,8 @@ test.each([
   "rounds",
   "external",
   "nested",
+  "nested-operation",
+  "twice",
 ] as const)(
   "keeps group replies in one trace under their queued participant: %s",
   async (origin) => {
@@ -894,7 +896,8 @@ test.each([
     const remote =
       origin === "remote" ? parseDiagnosticTraceparent(`00-${TRACE_ID}-${SPAN_ID}-01`) : undefined;
     const run = { ...runBase, trace: createDiagnosticTraceContext() };
-    const hasRun = origin === "run" || origin === "operation";
+    const operation = origin === "operation" || origin === "nested-operation";
+    const hasRun = origin === "run" || operation;
     if (hasRun) {
       emit({ type: "run.started", ...run });
       await waitForDiagnosticEventsDrained();
@@ -905,12 +908,14 @@ test.each([
         sendGroupOtelReplies(
           origin === "root" || origin === "remote" || origin === "run" || origin === "operation"
             ? "parallel"
-            : origin,
-          origin === "operation" ? run.trace : undefined,
+            : origin === "nested-operation"
+              ? "nested"
+              : origin,
+          operation ? run.trace : undefined,
         ),
     );
     const order =
-      origin === "rounds"
+      origin === "rounds" || origin === "twice"
         ? ["alice", "alice"]
         : origin === "sequential"
           ? ["alice", "bob"]

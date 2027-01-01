@@ -71,13 +71,16 @@ import {
   type DiagnosticToolExecutionLiveness,
 } from "./diagnostic-tool-execution-liveness.js";
 import {
+  createDiagnosticTraceContext,
   createDiagnosticTraceContextFromActiveScope,
   getActiveDiagnosticTraceContext,
+  getDiagnosticTraceParent,
   runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
 import { isLocalDiagnosticSpan } from "./diagnostic-trace-origin.js";
 import {
+  getActivePropagatedDiagnosticTraceContext,
   hasDiagnosticTracePropagationConsumer,
   noteDashboardHarnessTrace,
   prepareDiagnosticTracePropagation,
@@ -874,10 +877,16 @@ export function runWithPreparedMessageTrace<T>(
   signals?: { turnAdoptionLifecycle?: { abortSignal?: AbortSignal } },
 ): Promise<T> {
   const owner = messageTraceScope.getStore();
-  const dispatch = () => runWithQueuedMessageTrace(run, signals);
-  return owner?.onGroupEnd && owner.trace === getActiveDiagnosticTraceContext()
-    ? dispatch()
-    : runWithDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope(), dispatch);
+  const parent = getDiagnosticTraceParent();
+  const group =
+    owner?.onGroupEnd && owner.trace === getActiveDiagnosticTraceContext() ? owner : undefined;
+  const trace =
+    group && parent && group.trace === parent && !getActivePropagatedDiagnosticTraceContext()
+      ? createDiagnosticTraceContext({ ...parent, spanId: undefined })
+      : createDiagnosticTraceContextFromActiveScope();
+  return runWithDiagnosticTraceContext(trace, () =>
+    runWithQueuedMessageTrace(run, signals, group?.onGroupEnd),
+  );
 }
 
 export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
