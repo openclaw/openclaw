@@ -7,6 +7,7 @@ import type {
   WASocket,
 } from "baileys";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import { isWhatsAppNewsletterJid } from "../normalize-target.js";
 import {
   DEFAULT_RECONNECT_POLICY,
   computeBackoff,
@@ -226,6 +227,9 @@ export function createWhatsAppSocketSender(
             trackedOptions,
           );
           rememberOutboundMessage(jid, result);
+          if (!("react" in content) && !isWhatsAppNewsletterJid(jid)) {
+            void socketOperations.sendPresenceUpdate("paused", jid).catch(() => {});
+          }
           return result;
         } catch (error) {
           if (!shouldRetryDisconnect() || !isRetryableSendDisconnectError(error)) {

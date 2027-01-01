@@ -267,16 +267,33 @@ export async function mirrorPromptAtTurnStartBestEffort(params: {
           params.upstreamUserText,
         ),
       });
+      const recorder = params.params.userTurnTranscriptRecorder;
       const annotate = params.params.hostCapabilities.annotateCurrentUserTurn;
       if (annotate) {
-        await annotate({
-          mirrorIdentity: `${params.turnId}:prompt`,
-          upstreamUserText: params.upstreamUserText,
-          mirrorOrigin: "codex-app-server",
-          mirrorSourceFingerprint: fingerprintCodexMirrorSourceMessage(userPromptMessage),
-        });
+        const entryId = recorder?.getAdmissionReceipt()?.entryId;
+        try {
+          await annotate({
+            mirrorIdentity: `${params.turnId}:prompt`,
+            upstreamUserText: params.upstreamUserText,
+            mirrorOrigin: "codex-app-server",
+            mirrorSourceFingerprint: fingerprintCodexMirrorSourceMessage(userPromptMessage),
+          });
+        } catch (error) {
+          if (
+            !entryId ||
+            recorder !== params.params.userTurnTranscriptRecorder ||
+            recorder?.isBlocked() ||
+            recorder?.getAdmissionReceipt()?.entryId !== entryId
+          ) {
+            throw error;
+          }
+          embeddedAgentLog.warn("failed to annotate codex app-server prompt at turn start", {
+            error: formatErrorMessage(error),
+            runId: params.params.runId,
+            sessionId: params.params.sessionId,
+          });
+        }
       }
-      const recorder = params.params.userTurnTranscriptRecorder;
       const admission = recorder?.getAdmissionReceipt();
       if (admission) {
         const message = recorder?.getPersistedMessage?.();
@@ -306,6 +323,10 @@ export async function mirrorPromptAtTurnStartBestEffort(params: {
     })();
     params.params.userTurnTranscriptRecorder?.markRuntimePersistencePending(mirrorPromise);
     await mirrorPromise;
+    const recorder = params.params.userTurnTranscriptRecorder;
+    if (recorder?.getPersistedMessage?.()?.["__openclaw"]?.chatSendRuntime?.recordingRevision) {
+      await recorder.waitForRuntimePersistence();
+    }
   } catch (error) {
     embeddedAgentLog.warn("failed to mirror codex app-server prompt at turn start", {
       error: formatErrorMessage(error),

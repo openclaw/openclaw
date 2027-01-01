@@ -909,7 +909,7 @@ NODE
     expect(result.stdout).not.toContain("install_node returned success");
   });
 
-  it.each([true, false])("selects Git packages for Alpine=%s", (alpine) => {
+  it.each(["alpine", "apt", "none"] as const)("handles Git package selection for %s", (manager) => {
     const tmp = tempDirs.make("openclaw-install-git-native-");
     const bin = join(tmp, "bin");
     const apkLog = join(tmp, "apk-args.txt");
@@ -917,28 +917,30 @@ NODE
     const fakeApk = join(bin, "apk");
     const fakeApt = join(bin, "apt-get");
     writeFileSync(apkLog, "");
-    writeFileSync(
-      fakeApk,
-      [
-        "#!/usr/bin/env bash",
-        "set -euo pipefail",
-        `printf '%s\\n' "$*" >> ${JSON.stringify(apkLog)}`,
-        "",
-      ].join("\n"),
-    );
-    chmodSync(fakeApk, 0o755);
-    if (!alpine) {
+    if (manager !== "none") {
+      writeFileSync(
+        fakeApk,
+        [
+          "#!/usr/bin/env bash",
+          "set -euo pipefail",
+          `printf '%s\\n' "$*" >> ${JSON.stringify(apkLog)}`,
+          "",
+        ].join("\n"),
+      );
+      chmodSync(fakeApk, 0o755);
+    }
+    if (manager === "apt") {
       writeFileSync(fakeApt, "#!/usr/bin/env bash\nexit 0\n");
       chmodSync(fakeApt, 0o755);
     }
 
-    const result = runSuccessfulInstall(`${strictInstaller}
-      PATH=${JSON.stringify(`${bin}:/bin`)}
+    const result = runInstallShell(`${strictInstaller}
+      PATH=${JSON.stringify(manager === "none" ? bin : `${bin}:/bin`)}
       OS=linux
       require_sudo() { :; }
       is_root() { return 0; }
-      is_alpine_linux() { return ${alpine ? 0 : 1}; }
-      if [[ ${alpine} == false ]]; then
+      is_alpine_linux() { return ${manager === "alpine" ? 0 : 1}; }
+      if [[ ${manager === "apt"} == true ]]; then
         apt_get_update() { printf 'apt-update\\n'; }
         apt_get_install() { printf 'apt-install:%s\\n' "$*"; }
       fi
@@ -950,16 +952,22 @@ NODE
       }
       install_git
     `);
-    if (alpine) {
+    expect(result.status, result.stdout + result.stderr).toBe(manager === "none" ? 1 : 0);
+    if (manager === "alpine") {
       expect(result.stdout).toContain("step:Installing Git|apk add --no-cache git");
       expect(result.stdout).toContain("success:Git installed");
       expect(readFileSync(apkLog, "utf8").trim()).toBe("add --no-cache git");
-    } else {
+    } else if (manager === "apt") {
       expect(result.stdout).toContain("step:Updating package index|apt_get_update");
       expect(result.stdout).toContain("apt-update");
       expect(result.stdout).toContain("step:Installing Git|apt_get_install git");
       expect(result.stdout).toContain("apt-install:git");
       expect(readFileSync(apkLog, "utf8")).toBe("");
+    } else {
+      expect(result.stdout).toContain("error:Could not detect package manager for Git");
+      expect(result.stdout).toContain(
+        "Install git with your system package manager, then rerun the installer.",
+      );
     }
   });
 
@@ -1973,6 +1981,14 @@ EOF
       noOnboard: true,
       message: "Skipping onboard (requested); run openclaw onboard later",
     },
+    { name: "resumes when only the profile was kept", upgrade: false, resumed: true },
+    {
+      name: "skips onboarding when a kept profile is finished",
+      upgrade: false,
+      status: "complete",
+      message: "Config already present; skipping onboarding",
+      dashboard: true,
+    },
     { name: "keeps the upgrade path for finished setup", status: "complete", dashboard: true },
     {
       name: "keeps the upgrade path for a CLI without the query",
@@ -1980,11 +1996,12 @@ EOF
       dashboard: true,
     },
   ])(
-    "unfinished setup on an upgrade: $name",
+    "unfinished setup on a rerun: $name",
     ({
       answer = "",
       promptable = true,
       noOnboard = false,
+      upgrade = true,
       status = "pending",
       resumed = false,
       message,
@@ -2013,13 +2030,14 @@ fi
             source "${SCRIPT_PATH}"
             for name in bootstrap_gum_temp print_installer_banner print_gum_status show_install_plan \\
               load_nvm_for_node_detection promote_supported_node_binary ensure_default_node_active_shell \\
-              check_existing_openclaw check_node install_openclaw_from_git npm_global_bin_dir \\
+              check_node install_openclaw_from_git npm_global_bin_dir \\
               warn_duplicate_openclaw_global_installs warn_shell_path_missing_dir has_openclaw_config \\
               refresh_gateway_service_if_loaded verify_installation show_footer_links; do
               eval "$name() { :; }"
             done
             detect_os_or_die() { OS=linux; }
             detect_openclaw_checkout() { return 1; }
+            check_existing_openclaw() { [[ "$SCENARIO_UPGRADE" == 1 ]]; }
             npm() { return 1; }
             resolve_installed_openclaw_bin() { printf '%s\\n' "$SCENARIO_CLI"; }
             openclaw_command_for_user() { echo openclaw; }
@@ -2041,13 +2059,14 @@ fi
             SCENARIO_LOG: log,
             SCENARIO_PROMPTABLE: promptable ? "1" : "0",
             SCENARIO_STATUS: status,
+            SCENARIO_UPGRADE: upgrade ? "1" : "0",
             TERM: "dumb",
           },
         );
         expect(result.status, result.stderr || result.stdout).toBe(0);
         expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([
-          noOnboard || !promptable ? "doctor --fix --non-interactive" : "doctor --fix",
-          ...(promptable ? ["plugins update --all"] : []),
+          !upgrade || noOnboard || !promptable ? "doctor --fix --non-interactive" : "doctor --fix",
+          ...(upgrade && promptable ? ["plugins update --all"] : []),
           "onboard --status --json",
           ...(resumed ? ["onboard"] : []),
         ]);
@@ -2057,6 +2076,7 @@ fi
         } else {
           expect(result.stdout).not.toContain("Setup is not finished; run");
         }
+        expect(result.stdout.includes("skipping onboarding")).toBe(!upgrade && !resumed);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
@@ -2416,7 +2436,14 @@ fi
       expect(output).not.toContain("unexpected-system-install");
       expect(output).not.toContain("unexpected-homebrew");
       expect(result.status, output).toBe(expected === "refuse" ? 1 : 0);
-      if (expected === "refuse") {
+      if (location === "hook") {
+        expect(output).toContain("could not load nvm");
+        expect(output).toContain(join(home, ".bashrc"));
+        expect(output).toContain(join(home, ".zshrc"));
+        expect(output).toContain("export NVM_DIR");
+        expect(output).toContain("resume Node.js setup");
+        expect(output).not.toMatch(/nvm (?:install|use) /);
+      } else if (expected === "refuse") {
         expect(output).toContain("nvm install 26");
       } else {
         const selectedBin =
@@ -2767,14 +2794,59 @@ fi
     expect(result.stdout).toContain(`node=${installedNode}`);
   });
 
-  it("preserves nvm when a system npm prefix is not writable", () => {
-    const result = runSuccessfulInstall(
-      `
-      source "${SCRIPT_PATH}"
-      OS=linux
-      NVM_DETECTED=1
+  it("stops cleanly when only a cached nvm command was detected", () => {
+    const result = runInstallShell(
+      `${strictInstaller}
       NO_PROMPT=1
-      printf 'fund=false\\n' > "$HOME/.npmrc"
+      unset -f nvm || :
+      hash -p /usr/bin/true nvm
+      load_nvm_for_node_detection
+      [[ "$NVM_DETECTED" == 1 ]] || exit 97
+      if command -v nvm >/dev/null 2>&1; then exit 98; fi
+      install_node_with_existing_nvm`,
+      { PATH: "/usr/bin:/bin", NVM_DIR: undefined },
+    );
+    const output = result.stdout + result.stderr;
+    expect(result.status, output).toBe(1);
+    expect(output).toContain("The nvm command is no longer available");
+    expect(output).toContain("Rerun the installer to resume Node.js setup.");
+    expect(output).toContain("Installation stopped without changing Node.js or npm settings");
+    expect(output).not.toMatch(/unbound variable|settings listed below|unset NVM_DIR/);
+  });
+
+  it("preserves an unused nvm directory and reports the detected profiles without sourcing them", () => {
+    const home = tempDirs.make("openclaw-install-nvm-traces-");
+    const zdot = join(home, "zsh config");
+    mkdirSync(join(home, ".nvm"));
+    mkdirSync(zdot);
+    const profile = join(zdot, ".zprofile");
+    const hook = 'export NVM_DIR="$HOME/.nvm"\nexit 93\n';
+    writeFileSync(profile, hook);
+    writeFileSync(join(home, ".bashrc"), "# source nvm.sh\n");
+    const result = runInstallShell(
+      `${strictInstaller}
+      NO_PROMPT=1
+      load_nvm_for_node_detection
+      install_node_with_existing_nvm`,
+      { HOME: home, PATH: "/usr/bin:/bin", NVM_DIR: "", ZDOTDIR: zdot },
+    );
+    const output = result.stdout + result.stderr;
+    expect(result.status, output).toBe(1);
+    expect(output).toContain("~/.nvm");
+    expect(output).toContain(profile);
+    expect(output).not.toContain(".bashrc");
+    expect(output).not.toMatch(/unset NVM_DIR|nvm (?:install|use) /);
+    expect(readFileSync(profile, "utf8")).toBe(hook);
+    expect(readdirSync(join(home, ".nvm"))).toEqual([]);
+  });
+
+  it("preserves npm settings until a stale nvm export is cleared", () => {
+    const home = tempDirs.make("openclaw-install-nvm-prefix-");
+    const npmrc = join(home, ".npmrc");
+    writeFileSync(npmrc, "fund=false\n");
+    const prefixScript = `${strictInstaller}
+      OS=linux
+      NO_PROMPT=1
       npm() {
         case "$*" in
           'config get prefix --global') printf '%s' "$HOME/missing-system-prefix" ;;
@@ -2782,16 +2854,22 @@ fi
           *) return 1 ;;
         esac
       }
-      fix_npm_permissions || result=$?
-      printf 'result=%s\\n' "\${result:-0}"
-      cat "$HOME/.npmrc"
-    `,
-      { NVM_DIR: "" },
-    );
-    expect(result.stdout).toContain("result=1");
-    expect(result.stdout).toContain("nvm install 26");
-    expect(result.stdout).not.toContain("prefix=");
-    expect(result.stdout).toContain("fund=false");
+      load_nvm_for_node_detection
+      fix_npm_permissions`;
+    const env = { HOME: home, PATH: "/usr/bin:/bin", SHELL: "/bin/bash" };
+    const stale = runInstallShell(prefixScript, { ...env, NVM_DIR: join(home, "removed-nvm") });
+    const output = stale.stdout + stale.stderr;
+    expect(stale.status, output).toBe(1);
+    expect(output).toContain("the active npm prefix is not writable");
+    expect(output).toContain("unset NVM_DIR");
+    expect(output).toContain("~/.npm-global");
+    expect(output).not.toMatch(/nvm (?:install|use) |resume Node.js setup/);
+    expect(readFileSync(npmrc, "utf8")).toBe("fund=false\n");
+    expect(existsSync(join(home, ".npm-global"))).toBe(false);
+
+    const retry = runSuccessfulInstall(prefixScript, { ...env, NVM_DIR: undefined });
+    expect(retry.stdout).toContain("npm configured for user installs");
+    expect(readFileSync(npmrc, "utf8")).toBe(`fund=false\nprefix=${join(home, ".npm-global")}\n`);
   });
 
   it.each(["success", "mkdir", "config"] as const)(
@@ -4716,6 +4794,41 @@ SH
 
   defineInstallerPnpmContract(installerContract);
 
+  it.each([
+    [
+      "fail",
+      "Fix the npm error above, then rerun the installer. If npm printed nothing, rerun with npm_config_loglevel=error to see the error.",
+    ],
+    [
+      "silent",
+      "Fix the npm error above, then rerun the installer. If npm printed nothing, rerun with npm_config_loglevel=error to see the error.",
+    ],
+    [
+      "success",
+      "npm finished without a usable pnpm; rerun the installer, and if it still fails, share the pnpm version and a short description of the failure at https://community.openclaw.ai/",
+    ],
+  ])("prints the pnpm provisioning remedy when npm install returns %s", (outcome, remedy) => {
+    const tmp = tempDirs.make("openclaw-pnpm-remedy-");
+    const bin = join(tmp, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(tmp, "package.json"), '{"packageManager":"pnpm@12.0.0"}');
+    writeFileSync(join(bin, "corepack"), "#!/usr/bin/env bash\nexit 1\n", { mode: 0o755 });
+    writeNpmInstallRetryFixture(join(bin, "npm"));
+    linkNodeExecutable(bin);
+    const result = runInstallShell(`${strictInstaller}\nensure_pnpm ${JSON.stringify(tmp)}`, {
+      PATH: `${bin}:/usr/bin:/bin`,
+      TMPDIR: tmp,
+      HOME: tmp,
+      NPM_FAKE_OUTCOME: outcome,
+      NPM_FAKE_ERROR: "npm ERR! code EACCES",
+      NPM_FAKE_CALLS: join(tmp, "calls"),
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(result.stdout).toContain("Could not provision pnpm 12.0.0");
+    expect(result.stdout).toContain("Support: https://community.openclaw.ai/");
+    expect(result.stdout).toContain(remedy);
+  });
+
   it("does not treat /dev/tty permissions as a controlling terminal", () => {
     const result = runSuccessfulInstall(`${strictInstaller}
       if has_controlling_tty; then echo "has_tty=1"; else echo "has_tty=0"; fi
@@ -5100,6 +5213,82 @@ describe("install.sh Windows-side OpenClaw on WSL", () => {
     const clean = warn("/usr/bin:/bin");
     expect(clean).toContain("PATH missing npm global bin dir");
     expect(clean).not.toContain("Until then");
+  });
+});
+
+describe("install.sh with another openclaw earlier on PATH", () => {
+  it.each([
+    { name: "another install", linked: false, nvm: false, staged: false },
+    { name: "another install ahead of nvm", linked: false, nvm: true, staged: false },
+    { name: "another install, Gateway stopped", linked: false, nvm: false, staged: true },
+    { name: "a link to the new install", linked: true, nvm: false, staged: false },
+  ])("names the openclaw that comes first: $name", ({ linked, nvm, staged }) => {
+    const home = tempDirs.make("openclaw-install-path-order-");
+    const newBin = join(home, nvm ? ".nvm/versions/node/v24.19.0/bin" : ".npm-global/bin");
+    const firstBin = join(home, "first-bin");
+    for (const [bin, label] of [
+      [newBin, "new"],
+      [firstBin, "other"],
+    ] as const) {
+      mkdirSync(bin, { recursive: true });
+      if (linked && bin === firstBin) {
+        symlinkSync(join(newBin, "openclaw"), join(bin, "openclaw"));
+      } else {
+        writeFileSync(join(bin, "openclaw"), `#!/bin/sh\necho ${label}-openclaw\n`, {
+          mode: 0o755,
+        });
+      }
+    }
+    const env = {
+      HOME: home,
+      PATH: `${firstBin}:${newBin}:/usr/bin:/bin`,
+      SHELL: "/bin/bash",
+      NVM_DIR: nvm ? join(home, ".nvm") : "",
+      NEW_BIN: newBin,
+    };
+    const { stdout } = runSuccessfulInstall(
+      `${strictInstaller}
+      PATH="$NEW_BIN:$PATH"
+      INSTALL_METHOD=npm NO_ONBOARD=1 OPENCLAW_BIN="$NEW_BIN/openclaw"
+      npm_global_bin_dir() { printf '%s\\n' "$NEW_BIN"; }
+      if ${staged}; then
+        verify_mode=stopped NPM_GATEWAY_RELEASE='{"version":"2026.12.18"}'
+        node() { printf '2026.12.18'; }
+      fi
+      finish_install true true "" false`,
+      env,
+    );
+
+    if (staged) {
+      expect(stdout).toContain("OpenClaw 2026.12.18 is prepared for the next Gateway start.");
+      expect(stdout).toContain("The Gateway is still stopped.");
+    } else {
+      expect(stdout.includes("Upgrade complete")).toBe(linked);
+      expect(stdout.includes("Installed; one shell setup step remains")).toBe(!linked);
+    }
+    if (linked) {
+      expect(stdout).not.toContain("Another openclaw");
+      return;
+    }
+    expect(stdout).toContain("Another openclaw comes before the new install on PATH");
+    expect(stdout).toContain(`First on PATH: ${join(firstBin, "openclaw")}\n`);
+    expect(stdout).toContain(`New install: ${join(newBin, "openclaw")}\n`);
+    expect(stdout.includes("For future shells, add the command")).toBe(!nvm);
+    if (nvm) {
+      expect(stdout).toContain(
+        `If a new terminal does not inherit an nvm bin directory on PATH, load nvm after any startup file line that adds ${firstBin}.`,
+      );
+      expect(stdout).toContain(
+        "If the older OpenClaw still comes first in a new terminal, run the command above there.",
+      );
+    } else {
+      expect(stdout).toContain(`after any line that adds ${firstBin}.`);
+    }
+    expect(stdout).not.toMatch(/not on PATH|run: nvm use/);
+    const command = stdout.match(/For this shell, run:\n {4}(.+)/)?.[1];
+    expect(runSuccessfulInstall(`openclaw; ${command}; openclaw`, env).stdout).toBe(
+      "other-openclaw\nnew-openclaw\n",
+    );
   });
 });
 

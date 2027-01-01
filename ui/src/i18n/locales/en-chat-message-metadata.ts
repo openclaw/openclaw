@@ -80,6 +80,7 @@ const enChatMessageMetadata = {
       interSessionUpdatesFrom: "{count} updates from",
       interSessionUpdate: "1 update",
       interSessionUpdates: "{count} updates",
+      replyTo: "Reply to",
       forwardedAutomation: "Automation",
       forwardedFromAgent: "Forwarded from {agentId}",
       forwardedMessage: "Forwarded message",
@@ -92,8 +93,6 @@ const enChatMessageMetadata = {
       contextFor: "Message context for {timestamp}",
     },
     systemNotice: {
-      commandDenied: "Command denied with the note “{note}”",
-      commandAllowed: "Command approved with the note “{note}”",
       modelChanged: "Model changed from {from} to {to}.",
       contextHandoff: "Context handoff {from} → {to}",
       contextHandoffDone: "Context handoff done",

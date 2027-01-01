@@ -206,7 +206,7 @@ it.each([
         ? { state: 15, agent: 21 }
         : {
             state: newerSchema
-              ? OPENCLAW_STATE_SCHEMA_VERSION + 1
+              ? OPENCLAW_STATE_SCHEMA_VERSION + 2
               : independentPlugin
                 ? OPENCLAW_STATE_SCHEMA_VERSION
                 : 18,

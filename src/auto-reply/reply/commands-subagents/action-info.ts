@@ -8,7 +8,10 @@ import {
   isSameSubagentRunOwner,
 } from "../../../agents/subagents/registry/subagent-run-generation.js";
 import { hasSubagentRunEnded } from "../../../agents/subagents/registry/subagent-run-liveness.js";
-import { resolveSubagentDisplayStatus } from "../../../agents/subagents/registry/subagent-session-metrics.js";
+import {
+  resolveSubagentCollectorCompletion,
+  resolveSubagentDisplayStatus,
+} from "../../../agents/subagents/registry/subagent-session-metrics.js";
 import { withSubagentSessionEntry } from "../../../agents/subagents/registry/subagent-session-reconciliation.js";
 import { formatDurationCompact } from "../../../infra/format-time/format-duration.js";
 import { formatTimeAgo } from "../../../infra/format-time/format-relative.ts";
@@ -72,13 +75,24 @@ export async function handleSubagentsInfoAction(
               (run.execution.endedAt ?? Date.now()) - run.execution.startedAt,
             ) ?? "n/a")
           : "n/a";
-      const ended = subagentWorkerOutcomeStatus(run.endedReason, run.execution.outcome);
+      const completion = resolveSubagentCollectorCompletion(run);
+      const ended = completion
+        ? completion.status === "done"
+          ? "ok"
+          : completion.status === "failed"
+            ? "error"
+            : completion.status
+        : subagentWorkerOutcomeStatus(run.endedReason, run.execution.outcome);
       const outcomeError =
         ended === "killed"
           ? ""
-          : sanitizeRunStatusText(run.execution.outcome?.error, { errorContext: true });
+          : sanitizeRunStatusText(
+              run.execution.outcome?.error ??
+                (completion?.status === "failed" ? completion.schemaError : undefined),
+              { errorContext: true },
+            );
       const outcome =
-        run.execution.outcome || run.endedReason
+        completion || run.execution.outcome || run.endedReason
           ? `${ended}${outcomeError ? ` (${outcomeError})` : ""}`
           : "n/a";
       const taskText = sanitizeRunStatusText(run.task) || "n/a";
@@ -98,6 +112,7 @@ export async function handleSubagentsInfoAction(
           ? undefined
           : formatExecutionObservation(observation ?? { state: "unknown" });
 
+      const delivery = run.delivery;
       const lines = [
         "ℹ️ Subagent info",
         ...(activity && activity !== status
@@ -119,12 +134,17 @@ export async function handleSubagentsInfoAction(
         progressText ? `Progress: ${progressText}` : undefined,
         taskSummaryText ? `Task summary: ${taskSummaryText}` : undefined,
         outcomeError ? `Task error: ${outcomeError}` : undefined,
-        run.delivery ? `Delivery: ${run.delivery.status}` : undefined,
-        run.delivery?.discardReason
-          ? `Delivery disposition: ${run.delivery.discardReason}`
+        delivery
+          ? `Completion handling: ${delivery.status === "delivered" ? "settled" : delivery.status}`
           : undefined,
-        run.delivery?.discardedAt
-          ? `Delivery retired: ${formatTimestampWithAge(run.delivery.discardedAt)}`
+        delivery?.requesterDelivery?.state === "consumed"
+          ? "Parent input: marked consumed"
+          : delivery?.requesterDelivery?.state === "waiting" && delivery.status !== "discarded"
+            ? "Parent input: waiting"
+            : undefined,
+        delivery?.discardReason ? `Delivery disposition: ${delivery.discardReason}` : undefined,
+        delivery?.discardedAt
+          ? `Delivery retired: ${formatTimestampWithAge(delivery.discardedAt)}`
           : undefined,
       ].filter(Boolean);
 

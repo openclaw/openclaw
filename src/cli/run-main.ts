@@ -68,7 +68,6 @@ import {
 } from "./run-main-options.js";
 import { withCliPluginInvocation } from "./run-main-plugin-cache.js";
 import {
-  isAgentExecInvocation,
   isGatewayRunFastPathArgv,
   loadCliStartupDotEnv,
   resolveBareRootLaunchPolicy,
@@ -76,7 +75,7 @@ import {
   shouldHandleBareRoot,
   shouldBootstrapCliProxyBeforeFastPath,
   shouldEnsureCliPath,
-  shouldLoadCliDotEnv,
+  shouldLoadCliStartupDotEnv,
   shouldStartProxyForCli,
   shouldUseRootHelpFastPath,
   shouldUseSetupOnboardConfigureHelpFastPath,
@@ -100,8 +99,8 @@ import type {
 } from "./run-main.gateway-types.js";
 import type { CliHarnessCleanup } from "./runtime-cleanup-scope.js";
 import {
-  closeCliResources,
-  pauseNonTtyStdinForCliExit,
+  closeCliInvocationResources,
+  parseCliCommandWithRegistrations,
   runCliDisposer,
 } from "./runtime-cleanup.js";
 import { exitAfterSignalExitBarriers, registerSignalExitBarrier } from "./signal-exit-barrier.js";
@@ -609,7 +608,7 @@ export async function runCli(
           try {
             const invokeCommand = () =>
               withGatewayServiceInstallation(serviceInstallation, () =>
-                withCliStateReadScope(originalInvocation.primary, () =>
+                withCliStateReadScope(originalArgv, originalInvocation.primary, () =>
                   runCliWithPreparedOutputMode(originalArgv, {
                     ...options,
                     runtimeRecoveryEnv,
@@ -635,17 +634,7 @@ export async function runCli(
             }
             throw error;
           } finally {
-            const resources = harnessCleanup?.pluginResources;
-            try {
-              if (gatewayCleanup === undefined) {
-                await closeCliResources(harnessCleanup);
-              }
-            } finally {
-              if (resources) {
-                await runCliDisposer("plugin-registration-resources", () => resources.release());
-              }
-              pauseNonTtyStdinForCliExit();
-            }
+            await closeCliInvocationResources(harnessCleanup, gatewayCleanup === undefined);
           }
         };
         const gatewayRun = isGatewayRunInvocationArgv(originalArgv);
@@ -661,12 +650,18 @@ export async function runCli(
 }
 
 async function withCliStateReadScope<T>(
+  argv: string[],
   primary: string | null | undefined,
   run: () => Promise<T>,
 ): Promise<T> {
   if (primary === "status") {
     const { withLiveStateReads } = await import("../state/artifact-preserving-state-reads.js");
     return withLiveStateReads(run);
+  }
+  if (primary === "onboard" && hasFlag(argv, "--status")) {
+    const { withArtifactPreservingStateReads } =
+      await import("../state/artifact-preserving-state-reads.js");
+    return withArtifactPreservingStateReads(run);
   }
   if (primary !== "doctor" && primary !== "update") {
     return run();
@@ -801,13 +796,7 @@ async function runCliWithPreparedOutputMode(
     await initializeSqliteRuntime();
   }
 
-  if (
-    !isHelpOrVersionInvocation &&
-    !isDatabaseInvocation &&
-    !offlineSetup &&
-    !isAgentExecInvocation(normalizedInvocation.commandPath) &&
-    shouldLoadCliDotEnv(loadGlobalEnv)
-  ) {
+  if (shouldLoadCliStartupDotEnv(normalizedInvocation, { loadGlobalEnv, offlineSetup })) {
     await startupTrace.measure("dotenv", () =>
       loadCliStartupDotEnv(normalizedInvocation, loadGlobalEnv),
     );
@@ -1269,8 +1258,7 @@ async function runCliWithPreparedOutputMode(
           startupTrace.measure("parse", () => program.parseAsync(parseArgv), {
             timeline: false,
           });
-        await (resources ? resources.run(parse) : parse());
-        await resources?.waitForRegistrations();
+        await parseCliCommandWithRegistrations(options.harnessCleanup, parse);
         completedHelpOrVersion = isHelpOrVersionInvocation;
       } catch (error) {
         if (!isCommanderParseExit(error)) {

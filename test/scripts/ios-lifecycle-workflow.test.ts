@@ -16,8 +16,15 @@ import {
 } from "../../scripts/lib/ci-ios-smoke-plan.mjs";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { evaluateWorkflowExpression } from "./ci-workflow.test-support.js";
+import { requireSwiftCacheToolchain } from "./swift-build-cache.test-support.js";
 
-type Command = { tool: string; args: string[]; destination?: string; settings?: string };
+type Command = {
+  tool: string;
+  args: string[];
+  destination?: string;
+  settings?: string;
+  inputMtimeNs?: string;
+};
 
 function isTestCommand(command: Command) {
   return (
@@ -72,8 +79,9 @@ function runSimulatorStep(
   for (const file of [
     "lib/swift-toolchain.sh",
     "lib/ci-ios-smoke-plan.mjs",
-    "ci-xcodebuild.py",
-    "swift-build-cache-metadata.py",
+    "ci-xcodebuild.mjs",
+    "swift-build-cache-metadata.mjs",
+    "lib/swift-build-cache-posix.c",
     "ci-collect-checks.sh",
   ]) {
     copyFileSync(path.join("scripts", file), path.join(harnessLib, "..", file));
@@ -82,13 +90,16 @@ function runSimulatorStep(
   writeFileSync(
     runner,
     String.raw`
-import { appendFileSync, copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 const [tool, ...args] = process.argv.slice(2);
 const root = process.env.WATCH_FIXTURE_ROOT;
 const mode = process.env.WATCH_FIXTURE_MODE;
+const cacheInput = process.env.WATCH_FIXTURE_CACHE_INPUT;
 appendFileSync(path.join(root, "commands.jsonl"), JSON.stringify({
   tool, args, destination: process.env.IOS_DEST,
+  inputMtimeNs: cacheInput && tool === "xcodebuild" && args.includes("build-for-testing")
+    ? statSync(path.join(root, cacheInput), { bigint: true }).mtimeNs.toString() : undefined,
   settings: process.env.XCODE_XCCONFIG_FILE ? readFileSync(process.env.XCODE_XCCONFIG_FILE, "utf8") : undefined,
 }) + "\n");
 if (tool === "installer") {
@@ -194,6 +205,37 @@ exec '${pythonExecutable}' "$@"
 }
 
 describe.skipIf(process.platform === "win32")("iOS Access simulator workflow", () => {
+  it("restores a verified iOS input from the staged workflow helpers before the main-tier build", (context) => {
+    requireSwiftCacheToolchain(context);
+    const source = "apps/ios/Sources/CacheFixture.swift";
+    const { result, commands } = runSimulatorStep(
+      "cached",
+      [
+        {
+          run: `mkdir -p apps/ios/build apps/ios/Sources
+echo 'struct CacheFixture {}' > "${source}"
+touch -t 200001010000.00 "${source}"`,
+        },
+        findStep("Record iOS build-cache input metadata"),
+        { run: `touch -t 200101010000.00 "${source}"` },
+        buildStep,
+      ],
+      {
+        IOS_CI_PHASE: "tests",
+        IOS_MAIN_TIER: "true",
+        TZ: "UTC",
+        WATCH_FIXTURE_CACHE_INPUT: source,
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("record: 1 verified input timestamps");
+    expect(result.stdout).toContain("restore: 1 verified input timestamps");
+    const build = commands.find(
+      ({ tool, args }) => tool === "xcodebuild" && args.includes("build-for-testing"),
+    );
+    expect(build?.inputMtimeNs).toBe("946684800000000000");
+  });
+
   it.each([
     ["smoke", "voice"],
     ["tests", "voice"],
@@ -215,9 +257,9 @@ describe.skipIf(process.platform === "win32")("iOS Access simulator workflow", (
       "never",
       "-resultBundlePath",
       resultBundle("OpenClawLifecycleTests"),
-      "-only-testing:OpenClawTests/ChatComposerTextViewIOSTests",
     ]);
     const lifecycleSelectors = selectors("OpenClawTests", [
+      "ChatComposerTextViewIOSTests",
       "CloudflareAccessClientTests",
       "CloudflareAccessBrowserPresenterTests",
       "CloudflareAccessTransferTests",
@@ -229,10 +271,10 @@ describe.skipIf(process.platform === "win32")("iOS Access simulator workflow", (
       "GatewayConnectionSecurityTests",
       "QRScannerResultHandoffTests",
     ]);
-    expect(tests[0]?.args).toEqual(expect.arrayContaining(lifecycleSelectors));
-    expect(selectedTests(tests[0]!.args).join("\n")).not.toMatch(/\/(?:ESPSetup|Security2)/u);
     expect(commands.filter((command) => command.tool === "python3")).toHaveLength(1);
     if (phase === "smoke") {
+      expect(tests[0]?.args).toEqual(expect.arrayContaining(lifecycleSelectors));
+      expect(selectedTests(tests[0]!.args).join("\n")).not.toMatch(/\/(?:ESPSetup|Security2)/u);
       expect(commands.at(-1)).toEqual({
         tool: "python3",
         args: ["scripts/ios-access-restart-proof.py", "watch-fixture"],
@@ -241,10 +283,16 @@ describe.skipIf(process.platform === "win32")("iOS Access simulator workflow", (
       });
       return;
     }
-    expectArgs(tests[0]?.args, [
-      ...lifecycleSelectors,
+    expect(selectedTests(tests[0]!.args)).toEqual([
+      "-only-testing:OpenClawTests",
       "-only-testing:OpenClawLogicTests/WatchVoiceTurnTrackerTests",
-      "-only-testing:OpenClawTests/NodeAppModelInvokeTests",
+    ]);
+    expect(tests[0]?.args.filter((arg) => arg.startsWith("-skip-testing:"))).toEqual([
+      "-skip-testing:OpenClawTests/ChatWidgetScreenRegistryTests/`third provisional row evicts oldest and leaving chat releases remaining pages`()",
+      "-skip-testing:OpenClawTests/ESPSetupGatewayPreviewTests",
+      "-skip-testing:OpenClawTests/ESPSetupSessionTests",
+      "-skip-testing:OpenClawTests/ESPSetupWireTests",
+      "-skip-testing:OpenClawTests/Security2AdvertisementTests",
     ]);
     const restart = commands.findIndex((command) => command.tool === "python3");
     expect(restart).toBeGreaterThan(commands.indexOf(tests[0]!));
@@ -317,6 +365,7 @@ it.skipIf(process.platform === "win32")(
 describe("iOS simulator owner selection", () => {
   it.each([
     "apps/swabble/Sources/SwabbleKit/Speech.swift",
+    "scripts/ci-xcodebuild.mjs",
     "scripts/lib/swift-toolchain.sh",
     "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer.swift",
     "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer+CleanControls.swift",

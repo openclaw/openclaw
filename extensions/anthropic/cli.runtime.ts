@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { PassThrough } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import { CliBackendWorktreeRefusalError } from "openclaw/plugin-sdk/cli-backend";
 import type {
   CliBackendExecuteContextV2,
@@ -12,8 +13,13 @@ import type {
 import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import {
+  clampPositiveTimerTimeoutMs,
+  parseStrictPositiveInteger,
+} from "openclaw/plugin-sdk/number-runtime";
 import { OwnedStdioCleanupError } from "openclaw/plugin-sdk/process-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { createClaudeUserInput } from "./cli-input-message.js";
 import { isFailedClaudeResult } from "./cli-output.js";
 import type { ClaudeCliSecretInput } from "./cli-process.js";
@@ -21,7 +27,7 @@ import { prepareClaudeCliTransportArgs } from "./cli-runtime-args.js";
 import * as promptHooks from "./cli-runtime-prompt-context.js";
 import { createClaudeTurnStatus } from "./cli-runtime-status.js";
 import * as tasks from "./cli-runtime-tasks.js";
-import { createClaudeCliTransport } from "./cli-transport.js";
+import { createClaudeCliTransport, type ClaudeCliTransport } from "./cli-transport.js";
 import { createClaudeCliUserInputAuthorizer } from "./cli-user-input.js";
 
 const IDLE_TIMEOUT_MS = 10 * 60 * 1_000;
@@ -63,7 +69,7 @@ type ClaudeCliTurn = {
 type ClaudeCliSession = {
   handle: CliBackendLiveSessionHandle;
   capability?: CliBackendLiveSessionCapability;
-  transport?: Awaited<ReturnType<typeof createClaudeCliTransport>>;
+  transport?: ClaudeCliTransport;
   transportStartup?: ReturnType<typeof createClaudeCliTransport>;
   currentTurn?: ClaudeCliTurn;
   idleTimer?: ReturnType<typeof setTimeout>;
@@ -357,6 +363,16 @@ function closeSession(session: ClaudeCliSession, error?: unknown) {
   session.transport?.close();
 }
 
+function armIdleTimeout(session: ClaudeCliSession) {
+  if (session.closed || session.currentTurn || session.idleTimer) {
+    return;
+  }
+  session.idleTimer = runInDetachedAsyncContext(() =>
+    setTimeout(() => session.handle.close("idle"), IDLE_TIMEOUT_MS),
+  );
+  session.idleTimer.unref();
+}
+
 function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn, failed = false) {
   const holdsBackgroundTasks =
     turn.pendingBackgroundTaskIds.size > 0 || session.runningDescendants.size > 0;
@@ -371,10 +387,7 @@ function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn, failed = f
   if (!session.capability || holdsBackgroundTasks || orphanedInput || failed) {
     session.handle.close(holdsBackgroundTasks || orphanedInput ? "abort" : "idle");
   } else {
-    session.idleTimer = runInDetachedAsyncContext(() =>
-      setTimeout(() => session.handle.close("idle"), IDLE_TIMEOUT_MS),
-    );
-    session.idleTimer.unref();
+    armIdleTimeout(session);
   }
 }
 
@@ -395,19 +408,49 @@ function childRunKey(message: Record<string, unknown>, taskId: string) {
     : `task:${taskId}`;
 }
 
+function openClawMcpStatus(servers: unknown) {
+  const server = Array.isArray(servers)
+    ? servers.find((entry) => isRecord(entry) && entry.name === "openclaw")
+    : undefined;
+  return isRecord(server) ? String(server.status) : undefined;
+}
+
+async function waitForOpenClawMcp(
+  transport: ClaudeCliTransport,
+  signal: AbortSignal,
+  timeoutMs: number | undefined,
+) {
+  const deadline = Date.now() + (timeoutMs ?? 30_000);
+  let status: string | undefined;
+  let interval = 25;
+  do {
+    const reply = await raceWithTimeout(
+      transport.mcpStatus(),
+      status === "pending" ? deadline - Date.now() : (timeoutMs ?? 5_000),
+      () => undefined,
+      { signal },
+    );
+    if (!reply) {
+      return status;
+    }
+    status = openClawMcpStatus(reply.mcpServers);
+    if (status !== "pending") {
+      return status;
+    }
+    await delay(Math.min(interval, deadline - Date.now()), undefined, { signal });
+    interval = Math.min(interval * 2, 500);
+  } while (Date.now() < deadline);
+  return status;
+}
+
 async function acceptMessage(session: ClaudeCliSession, message: Record<string, unknown>) {
   if (message.type === "system" && message.subtype === "init") {
-    const openClawServer = Array.isArray(message.mcp_servers)
-      ? message.mcp_servers.find(
-          (server): server is Record<string, unknown> =>
-            isRecord(server) && server.name === "openclaw",
-        )
-      : undefined;
-    if (openClawServer && openClawServer.status !== "connected") {
+    const status = openClawMcpStatus(message.mcp_servers);
+    if (status !== undefined && status !== "connected") {
       closeSession(
         session,
         new Error(
-          `Claude Code started without the OpenClaw MCP server (status ${String(openClawServer.status)}). The CLI process was retired; retry the request to start a fresh process.`,
+          `Claude Code started without the OpenClaw MCP server (status ${status}). The CLI process was retired; retry the request to start a fresh process.`,
         ),
       );
       return;
@@ -662,6 +705,11 @@ function createSession(capability?: CliBackendLiveSessionCapability): ClaudeCliS
       generation: randomUUID(),
       fingerprint: capability?.fingerprint ?? randomUUID(),
       isIdle: () => !session.closed && !session.currentTurn,
+      holdIdleTimeout: () => {
+        clearTimeout(session.idleTimer);
+        session.idleTimer = undefined;
+        return () => armIdleTimeout(session);
+      },
       close: (_reason, error) => closeSession(session, error),
       waitForExit: async () => {
         const startup = session.transportStartup?.catch((error: unknown) =>
@@ -745,6 +793,45 @@ function startSessionTransport(
   );
 }
 
+async function openSessionTransport(
+  session: ClaudeCliSession,
+  turn: ClaudeCliTurn,
+  secretInput?: ClaudeCliSecretInput,
+) {
+  const { context } = turn;
+  const timeoutMs = clampPositiveTimerTimeoutMs(
+    parseStrictPositiveInteger(context.env.MCP_TIMEOUT),
+  );
+  for (let attempt = 1; ; attempt++) {
+    turn.controller.signal.throwIfAborted();
+    context.assertCurrent?.();
+    session.transportStartup = startSessionTransport(session, context, secretInput);
+    const transport = await session.transportStartup;
+    session.transportStartup = undefined;
+    session.transport = transport;
+    if (session.closed) {
+      transport.close();
+      throw turn.error ?? new Error("Claude CLI closed during startup.");
+    }
+    await transport.initialize();
+    const status = context.args.includes("--mcp-config")
+      ? await waitForOpenClawMcp(transport, turn.controller.signal, timeoutMs)
+      : undefined;
+    if (status === undefined || status === "connected") {
+      return transport;
+    }
+    if (attempt === 2 || (status !== "failed" && status !== "pending")) {
+      const attempts = attempt === 2 ? " after two attempts" : "";
+      throw new Error(
+        `Claude Code could not connect to the OpenClaw MCP server${attempts} (status ${status}). Your message was not sent. Resend it when the connection is available.`,
+      );
+    }
+    transport.close();
+    await transport.waitForExit();
+    session.transport = undefined;
+  }
+}
+
 export async function* executeClaudeCli(
   context: ClaudeCliExecuteContext,
   secretInput?: ClaudeCliSecretInput,
@@ -800,15 +887,8 @@ export async function* executeClaudeCli(
       capability?.activate(session.handle);
       let transport = session.transport;
       if (!transport) {
-        session.transportStartup = startSessionTransport(session, context, secretInput);
-        transport = await session.transportStartup;
-        session.transportStartup = undefined;
-        session.transport = transport;
-        if (session.closed) {
-          transport.close();
-          throw turn.error ?? new Error("Claude CLI closed during startup.");
-        }
-        await transport.initialize();
+        transport = await openSessionTransport(session, turn, secretInput);
+        capability?.markReady?.(session.handle);
       }
       await context.prepareCredentialUse?.();
       context.assertCurrent?.();

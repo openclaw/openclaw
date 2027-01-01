@@ -1,11 +1,10 @@
 import type { StatementSync } from "node:sqlite";
-import { afterEach, expect, it, vi } from "vitest";
-import { cleanupTempDirs, makeTempDir } from "../../test/helpers/temp-dir.js";
+import { expect, it, vi } from "vitest";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import { migrateHistoricalTranscriptDirectives } from "./state-migrations.transcript-directives.js";
@@ -17,16 +16,12 @@ import {
   textEvent,
 } from "./state-migrations.transcript-directives.test-support.js";
 
-const tempDirs: string[] = [];
-afterEach(() => {
+const tempDirs = useAgentDatabaseDirectories(() => {
   vi.restoreAllMocks();
-  closeOpenClawAgentDatabasesForTest();
-  closeOpenClawStateDatabaseForTest();
-  cleanupTempDirs(tempDirs);
 });
 
 it("resumes a partially committed session without skipping repairs or duplicating provider receipts", async () => {
-  const env = { OPENCLAW_STATE_DIR: makeTempDir(tempDirs, "transcript-batch-") };
+  const env = { OPENCLAW_STATE_DIR: tempDirs.make("transcript-batch-") };
   const opened = openOpenClawAgentDatabase({ agentId: "main", env });
   const database = requireNativeSqliteDatabase(opened.db);
   const databasePath = opened.path;

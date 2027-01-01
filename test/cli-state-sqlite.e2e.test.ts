@@ -4,6 +4,7 @@ import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { describe, expect, it } from "vitest";
 import { requireGitCommand as requireGit } from "../src/infra/git-exec.js";
+import { beginLocalOnboarding } from "../src/state/local-onboarding-state.js";
 import {
   closeOpenClawAgentDatabaseByPath,
   openOpenClawAgentDatabase,
@@ -109,6 +110,44 @@ describe("SQLite CLI maintenance ownership", () => {
     },
     90_000,
   );
+
+  it("reads pending setup without changing a stopped profile", async () => {
+    await withCliHome("openclaw-onboard-status-cli-", async (tempHome, stateDir, env) => {
+      const configPath = path.join(stateDir, "openclaw.json");
+      const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
+      const securityAcknowledgedAt = "2026-12-24T00:00:00.000Z";
+      const config = JSON.stringify({
+        gateway: { mode: "local" },
+        wizard: { securityAcknowledgedAt },
+      });
+      fs.mkdirSync(stateDir, { recursive: true });
+      fs.writeFileSync(configPath, config);
+      try {
+        beginLocalOnboarding({
+          configPath,
+          workspace: path.join(tempHome, "workspace"),
+          securityAcknowledgedAt,
+          runId: "stopped-profile",
+          database: { env },
+        });
+      } finally {
+        closeOpenClawStateDatabase();
+      }
+      const stateFiles = () => fs.readdirSync(path.dirname(databasePath)).toSorted();
+      const before = { database: fs.readFileSync(databasePath), files: stateFiles() };
+      const walFormatVersions = [2, 2];
+      expect([...before.database.subarray(18, 20)]).toEqual(walFormatVersions);
+      expect(before.files).not.toContain("openclaw.sqlite-wal");
+
+      const result = runCli(["onboard", "--status", "--json"], env);
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({ pending: true });
+      expect(stateFiles()).toEqual(before.files);
+      expect(fs.readFileSync(databasePath).equals(before.database)).toBe(true);
+      expect(fs.readFileSync(configPath, "utf8")).toBe(config);
+    });
+  }, 90_000);
 
   it("compacts after full CLI startup without retaining a config-health database handle", async () => {
     await withCliHome("openclaw-state-sqlite-cli-", async (_tempHome, stateDir, env) => {

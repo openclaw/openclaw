@@ -215,7 +215,7 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
                 resumeInput: restarting,
                 ordinal: requestOrdinal,
               });
-              gate(`${restarting ? "resume" : "ready"}:0:stream`).resolve();
+              gate(restarting ? "memory:resumed" : "memory:started").resolve();
               return;
             }
             text("Synthetic restart resume session");
@@ -1308,7 +1308,7 @@ it
             idempotencyKey: randomUUID(),
             toolBindings: { knowledge_scribe: memoryImport },
           });
-          await provider.wait("ready:0:stream");
+          await provider.wait("memory:started");
           await instance.crashGateway();
           await client.close();
           client = undefined;
@@ -1321,7 +1321,12 @@ it
           });
           provider.restart();
           await instance.startGateway();
-          await provider.wait("resume:0:stream");
+          await provider.wait("memory:resumed");
+          expect(
+            provider.calls.find(
+              (call) => call.resumeInput && call.input.includes(MEMORY_IMPORT_NOTE),
+            )?.input,
+          ).toContain(marker(0, "stream"));
           await instance.crashGateway();
           const successor = saved();
           expect(successor?.lifecycleRunId).toEqual(expect.any(String));
@@ -1350,11 +1355,14 @@ it
           return;
         }
         const crash = scenario === "crashed task and dashboard runs";
-        const cycles = crash ? [0, 1, 2] : [0, 1];
-        const sessionKeyFor = (cycle: number) =>
-          crash
-            ? `agent:other:${cycle === 2 ? "dashboard" : "task"}:restart-${cycle}`
-            : key(cycle, "stream");
+        const crashKeys = [
+          "agent:other:task-fix-login-s1a2b3c4d",
+          "agent:other:task-update-docs-s5e6f7a8b",
+          "agent:other:dashboard:restart-2",
+          "agent:other:task:restart-3",
+        ];
+        const cycles = crash ? [0, 1, 2, 3] : [0, 1];
+        const sessionKeyFor = (cycle: number) => (crash ? crashKeys[cycle]! : key(cycle, "stream"));
         for (const cycle of cycles) {
           client = await connectAs(cycle === 0 ? deniedUser : healthyUser);
           if (cycle === 0) {
@@ -1431,26 +1439,11 @@ it
           storePath: resolveOpenClawAgentSqlitePath({ agentId: "other", env: instance.env }),
         };
         const rows = await readSessionEntrySummariesInWorker(scope);
-        const saved = (cycle: number) =>
+        const savedEntries = cycles.map((cycle) =>
           crash
             ? readRestartSession(instance.state.agentDir("other"), sessionKeyFor(cycle))
-            : rows.find((row) => row.sessionKey === sessionKeyFor(cycle))?.entry;
-        expect(saved(0)).toHaveProperty(
-          `resumeAfterRestart.${crash ? "admittedSource" : "operatorSource"}.snapshot.profileId`,
-          deniedProfileId,
+            : rows.find((row) => row.sessionKey === sessionKeyFor(cycle))?.entry,
         );
-        for (const cycle of cycles) {
-          if (crash) {
-            const savedMarker = asRecord(saved(cycle)?.resumeAfterRestart);
-            expect(savedMarker).toMatchObject({
-              sourceRunId: runIds.get(cycle),
-              admittedSource: { kind: "gateway" },
-            });
-            expect(savedMarker?.operatorSource).toBeUndefined();
-          } else {
-            expect(saved(cycle)?.resumeAfterRestart).toBeDefined();
-          }
-        }
         assert(deniedProfileId);
         setUserProfileRole(deniedProfileId, "reader", { env: instance.env });
         await closeOpenClawAgentDatabasesAsync();
@@ -1470,6 +1463,22 @@ it
             ).toEqual(cycles.slice(1)),
           { timeout: 15_000 },
         );
+        expect(savedEntries[0]).toHaveProperty(
+          `resumeAfterRestart.${crash ? "admittedSource" : "operatorSource"}.snapshot.profileId`,
+          deniedProfileId,
+        );
+        for (const cycle of cycles) {
+          if (crash) {
+            const savedMarker = asRecord(savedEntries[cycle]?.resumeAfterRestart);
+            expect(savedMarker).toMatchObject({
+              sourceRunId: runIds.get(cycle),
+              admittedSource: { kind: "gateway" },
+            });
+            expect(savedMarker?.operatorSource).toBeUndefined();
+          } else {
+            expect(savedEntries[cycle]?.resumeAfterRestart).toBeDefined();
+          }
+        }
         for (const cycle of cycles.slice(1)) {
           provider.release(cycle);
         }

@@ -120,7 +120,7 @@ Run it on the Gateway host, where the same plugins and secret commands are insta
 
 ## Values
 
-`config set` reads values as JSON5, and treats anything else as text. `--strict-json` accepts only standard JSON. `--json` is an old name for `--strict-json`, except with `--dry-run`, where it also prints the result as JSON.
+`config set` reads JSON5 or falls back to text. `--strict-json` requires standard JSON. Its legacy alias `--json` also prints JSON with `--dry-run`.
 
 ```bash
 openclaw config set agents.defaults.typingMode "never"
@@ -128,17 +128,17 @@ openclaw config set gateway.port 19001 --strict-json
 openclaw config set channels.whatsapp.groups '{"*":{"requireMention":true}}' --strict-json
 ```
 
-For values that are hard to quote, use [`config patch --file`](#config-patch).
+Avoid shell quoting with [`config patch --file`](#config-patch).
 
 ### Merge or replace
 
-Setting an object replaces the whole object. Use `--merge` to add to it:
+`config set` replaces objects. `--merge` keeps siblings and merges provider models by ID:
 
 ```bash
 openclaw config set models.providers.ollama.models '[{"id":"llama3.2","name":"Llama 3.2"}]' --strict-json --merge
 ```
 
-These paths refuse to drop existing entries unless you pass `--replace`: `agents.defaults.models`, `agents.entries`, `models.providers`, `models.providers.<id>`, `models.providers.<id>.models`, `plugins.entries`, and `auth.profiles`.
+To drop entries here, use `--replace` or `config set` exits `1` without writing: `agents.defaults.models`, `agents.entries`, `agents.entries.<id>.models`, `agents.list[<index>].models`, `channels.<id>.accounts`, `mcp.servers`, `models.providers`, `models.providers.<id>`, `models.providers.<id>.models`, `plugins.entries`, `secrets.providers`, and `auth.profiles`.
 
 ### Models
 
@@ -146,14 +146,14 @@ Changes to `agents.defaults.model` and `agents.entries.*.model` are checked, and
 
 ### Conditional writes
 
-In automation, write only if the value is still what you expect:
+Write only if the value matches:
 
 ```bash
 openclaw config set gateway.port 19001 --strict-json --expect-current-json 18789
 openclaw config set gateway.port 19001 --strict-json --expect-current-absent
 ```
 
-If it differs, nothing is saved and the command exits `1`. `null` does not count as absent. You cannot combine these flags with each other, a batch, or `--dry-run`.
+A mismatch exits `1` without writing. `null` isn't absent. Don't combine these flags with each other, a batch, or `--dry-run`.
 
 ## `config set` modes
 

@@ -7,7 +7,6 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   LEGACY_WORKSPACE_ATTESTATION_HEADER,
@@ -26,6 +25,7 @@ import { hasNodeErrorCode } from "../infra/path-guards.js";
 import type { RuntimeEnv } from "../runtime.js";
 import * as agentDatabaseRegistry from "../state/openclaw-agent-db-registry-listing.js";
 import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
+import { pauseRemovalAt } from "./cleanup-removal.test-support.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -83,6 +83,13 @@ const fsSafeMocks = vi.hoisted(() => ({
   movePathToTrash: vi.fn(async (targetPath: string) => `${targetPath}.trashed`),
 }));
 
+const packageSlotMocks = vi.hoisted(() => ({ ownedPrefix: false }));
+
+vi.mock("../infra/package-release-slot.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/package-release-slot.js")>()),
+  isOpenClawOwnedPackagePrefix: () => packageSlotMocks.ownedPrefix,
+}));
+
 vi.mock("../infra/fs-safe.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/fs-safe.js")>()),
   movePathToTrash: fsSafeMocks.movePathToTrash,
@@ -137,30 +144,6 @@ async function cleanupFixture(configOutside = false, configRaw = "{}") {
       options?: Parameters<typeof removeStateAndLinkedPaths>[2],
     ) => removeStateAndLinkedPaths({ ...paths, ...overrides }, runtime, options),
   };
-}
-
-function pauseRemovalAt(pathname: string, operation: "rm" | "unlink" = "rm") {
-  const started = createDeferred(),
-    resumed = createDeferred();
-  const pause = async (target: fsSync.PathLike) => {
-    if (target === pathname) {
-      started.resolve();
-      await resumed.promise;
-    }
-  };
-  const rm = fs.rm;
-  const unlink = fs.unlink;
-  const spy =
-    operation === "unlink"
-      ? vi.spyOn(fs, "unlink").mockImplementation(async (target) => {
-          await pause(target);
-          return unlink(target);
-        })
-      : vi.spyOn(fs, "rm").mockImplementation(async (target, options) => {
-          await pause(target);
-          return rm(target, options);
-        });
-  return { started: started.promise, resume: resumed.resolve, restore: () => spy.mockRestore() };
 }
 
 function createRuntimeMock() {
@@ -822,6 +805,32 @@ describe("cleanup path removals", () => {
     expect(fixture.runtime.log).toHaveBeenCalledWith(
       expect.stringContaining(path.basename(launcher)),
     );
+  });
+
+  it("keeps the installer-provisioned CLI when only state is removed", async () => {
+    const fixture = await cleanupFixture();
+    packageSlotMocks.ownedPrefix = true;
+    const launcher = path.join(fixture.stateDir, "bin", "openclaw");
+    const tools = path.join(fixture.stateDir, "tools");
+    const node = path.join(tools, "node");
+    const packageRoot = path.join(node, "lib", "node_modules", "openclaw");
+    await fs.mkdir(path.dirname(launcher), { recursive: true });
+    await fs.writeFile(launcher, "#!/bin/sh\n");
+    await fs.mkdir(packageRoot, { recursive: true });
+    await fs.writeFile(
+      path.join(packageRoot, "package.json"),
+      JSON.stringify({ name: "openclaw" }),
+    );
+
+    const removed = await fixture.remove({}, { preserveInstallation: "service" });
+
+    expect(fixture.runtime.error).not.toHaveBeenCalled();
+    expect(removed).toBe(true);
+    await expect(fs.access(launcher)).resolves.toBeUndefined();
+    await expect(fs.access(node)).resolves.toBeUndefined();
+    await expect(fs.access(path.join(fixture.stateDir, "openclaw.json"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   });
 
   it("keeps the canonical state lock visible until state removal completes", async () => {

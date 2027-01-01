@@ -2,6 +2,7 @@ import { resolveCronTriggerMinIntervalMs } from "../config/cron-limits.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { describeCronHostExecutionRestriction } from "../cron/service/state.js";
 import { assertCanonicalCronDeliveryMode } from "../cron/store/delivery-codec.js";
+import { cronStreamScheduleKey } from "../cron/stream-schedule.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { getSpawnBroker } from "../process/spawn-broker/context.js";
 import {
@@ -12,6 +13,7 @@ import {
   type CronStreamStopReason,
 } from "./cron-stream-job-owner.js";
 import type { CronStreamJob } from "./cron-stream-output.js";
+import { isOwnerStop } from "./cron-stream-source-authority.js";
 
 export type { CronStreamFireDisposition } from "./cron-stream-output.js";
 
@@ -194,12 +196,19 @@ export function createCronStreamWatchers({
     }
 
     for (const job of streamJobs) {
+      const stale = !owners.has(job.id) && isOwnerStop(job.state.streamError);
       const owner = await getOrCreateOwner(job);
       if (!owner) {
         return;
       }
       if (stopped) {
         return;
+      }
+      if (stale && resolveStreamStopReason(job, enabled, triggersEnabled) === "restart-exhausted") {
+        const patch = { streamConsecutiveFailures: 0, streamRestartExhausted: undefined };
+        const key = cronStreamScheduleKey(job.schedule, job.streamSandbox);
+        await params.updateState(job.id, patch, key, owner.snapshot().sourceIdentity);
+        Object.assign(job.state, patch);
       }
       const stopReason = resolveStreamStopReason(job, enabled, triggersEnabled);
       if (stopReason) {

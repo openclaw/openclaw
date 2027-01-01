@@ -210,6 +210,28 @@ describe("handleInlineActions", () => {
     );
   });
 
+  it("answers /commands with text as a search without reaching the model", async () => {
+    const body = "/commands summarize the last reply";
+    const ctx = commandCtx(body);
+    handleCommandsMock.mockResolvedValue({ shouldContinue: false, reply: { text: "Matches" } });
+    const routing = await routeReplyDirectivesForTest(ctx, { isGroup: false });
+    const result = await runTestInlineActions({
+      ctx,
+      cleanedBody: routing.cleanedBody,
+      command: { rawBodyNormalized: body, commandBodyNormalized: body },
+      overrides: {
+        cfg: { commands: { text: true } },
+        directives: routing.directives,
+        inlineCommand: routing.inlineCommand,
+      },
+    });
+    expect(routing.inlineCommand).toBeUndefined();
+    expect(result).toEqual({ kind: "reply", reply: { text: "Matches" } });
+    expect(
+      handleCommandsMock.mock.calls.map(([params]) => params.command.commandBodyNormalized),
+    ).toEqual([body]);
+  });
+
   it("notifies session metadata changes before continuing after a command", async () => {
     const ctx = commandCtx("/goal build the thing");
     const onSessionMetadataChanges = vi.fn();
