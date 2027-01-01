@@ -202,13 +202,13 @@ export async function acquireTtsRequest(
         params.isTalk ? undefined : prefs,
         providerRegistry,
       );
-      if (!params.disableFallback) {
-        providers = await resolveConfiguredSpeechProviders(cfg, providers, (providerId) =>
-          queries.resolveProvider({ providerId, cfg }),
-        );
-        for (const fallback of providers) {
-          lookups.set(fallback.id, fallback);
-        }
+      providers = params.disableFallback
+        ? [providerRegistry.getSpeechProvider(provider, cfg)].filter((entry) => entry !== undefined)
+        : await resolveConfiguredSpeechProviders(cfg, providers, (providerId) =>
+            queries.resolveProvider({ providerId, cfg }),
+          );
+      for (const fallback of providers) {
+        lookups.set(fallback.id, fallback);
       }
       return {
         chosenProvider,
