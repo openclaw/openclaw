@@ -83,10 +83,6 @@ export type SessionActorMemoryReportsWrites = {
     };
     output: TranscriptReportWorkerOperations["append"]["output"];
   };
-  "session.report.repairUnreadActivity": {
-    input: Target & TranscriptReportWorkerOperations["repairUnreadActivity"]["input"];
-    output: TranscriptReportWorkerOperations["repairUnreadActivity"]["output"];
-  };
   "session.rewrite.commit": {
     input: SessionActorMemoryReportsReads["session.rewrite.prepare"]["input"] & {
       expected: SessionMessageRewriteSnapshot;

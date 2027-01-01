@@ -171,8 +171,6 @@ export function findLatestCustomReport(
           customType,
           content: record.content,
           details: record.details,
-          display: record.display,
-          timestamp: record.timestamp,
         },
       };
     }

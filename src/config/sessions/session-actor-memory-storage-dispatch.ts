@@ -195,7 +195,6 @@ export function mutateSessionActorMemoryStorage(
     case "session.report.assistant":
     case "session.report.abortedPartial":
     case "session.report.append":
-    case "session.report.repairUnreadActivity":
     case "session.correction.commit":
     case "session.workerTranscript.commit":
     case "session.transcript.manualCompact":

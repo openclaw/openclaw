@@ -90,10 +90,6 @@ export type TranscriptReportWorkerOperations = {
     };
     output: Result<TranscriptReportCommit, TranscriptAppendRefusal>;
   };
-  repairUnreadActivity: {
-    input: { noticeAt: number };
-    output: Result<TranscriptReportCommit, TranscriptAppendRefusal>;
-  };
   assistant: {
     input: Extract<TranscriptReport, { kind: "assistant" }> & {
       preparedMessage: PreparedTranscriptMessageAppend<

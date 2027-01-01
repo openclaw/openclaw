@@ -47,8 +47,7 @@ export async function withMemoryReportWorker<T>(
     Key extends
       | "session.report.assistant"
       | "session.report.abortedPartial"
-      | "session.report.append"
-      | "session.report.repairUnreadActivity",
+      | "session.report.append",
   >(
     type: Key,
     input: import("./session-actor-memory-reports-contract.js").SessionActorMemoryReportsWrites[Key]["input"],
@@ -80,8 +79,6 @@ export async function withMemoryReportWorker<T>(
     },
     assistant: (report) => commit("session.report.assistant", { scope: fenced, report }),
     abortedPartial: (report) => commit("session.report.abortedPartial", { scope: fenced, report }),
-    repairUnreadActivity: (input) =>
-      commit("session.report.repairUnreadActivity", { scope: fenced, ...input }),
   };
   const result = await run(
     { execute: ({ type, input }) => commands[type](input) },

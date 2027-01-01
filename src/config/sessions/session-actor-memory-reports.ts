@@ -201,12 +201,6 @@ export function executeSessionActorMemoryReportCommand(
       }
       return commit(true);
     }
-    case "session.report.repairUnreadActivity": {
-      const updated = advanceMemoryUnreadActivity(state, { timestamp: command.input.noticeAt });
-      return updated
-        ? commit(true, { entry: updated, fullEntry: updated, sessionEntryChanged: true })
-        : commit(false);
-    }
     case "session.report.assistant": {
       const { report } = command.input;
       const facts = selectTranscriptReport(branch(), readEvent, {

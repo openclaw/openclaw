@@ -194,15 +194,6 @@ export function bindSqliteWorkerBackend(
                 command.input.preparedMessage,
               );
             }
-          } else if (command.type === "repairUnreadActivity") {
-            const updated = advanceUnreadActivityInTransaction(
-              database,
-              resolved,
-              command.input.noticeAt,
-            );
-            if (updated) {
-              onEntryUpdated(updated);
-            }
           } else {
             const plan = prepared;
             prepared = undefined;
