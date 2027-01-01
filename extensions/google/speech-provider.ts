@@ -6,7 +6,11 @@ import type {
   SpeechProviderPlugin,
   SpeechSynthesisRequest,
 } from "openclaw/plugin-sdk/speech-core";
-import { createSpeechDirectiveParser, retryAsync } from "openclaw/plugin-sdk/speech-provider";
+import {
+  createSpeechDirectiveParser,
+  resolveSpeechModelApiKey,
+  retryAsync,
+} from "openclaw/plugin-sdk/speech-provider";
 import {
   asOptionalRecord,
   normalizeOptionalString,
@@ -313,16 +317,20 @@ const parseDirectiveToken = createSpeechDirectiveParser({
 
 type GoogleTtsSynthesisRequest = Pick<
   SpeechSynthesisRequest,
-  "cfg" | "providerConfig" | "providerOverrides" | "text" | "timeoutMs" | "signal"
+  "cfg" | "agentDir" | "providerConfig" | "providerOverrides" | "text" | "timeoutMs" | "signal"
 >;
 
 async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Promise<Buffer> {
   const config = readGoogleTtsProviderConfig(req.providerConfig);
   const overrides = readGoogleTtsOverrides(req.providerOverrides);
-  const apiKey = resolveGoogleTtsApiKey({
-    cfg: req.cfg,
-    providerConfig: config,
-  });
+  const apiKey =
+    config.apiKey ??
+    (await resolveSpeechModelApiKey({
+      cfg: req.cfg,
+      provider: "google",
+      agentDir: req.agentDir,
+    })) ??
+    resolveGoogleEnvApiKey();
   if (!apiKey) {
     throw new Error("Google API key missing");
   }

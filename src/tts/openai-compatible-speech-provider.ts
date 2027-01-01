@@ -8,6 +8,7 @@ import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-i
 import type { SpeechProviderPlugin } from "../plugins/types.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
 import { createSpeechDirectiveParser } from "./directive-parser.js";
+import { resolveSpeechModelApiKey } from "./speech-model-api-key.js";
 import type { SpeechProviderConfig } from "./tts-runtime-types.js";
 
 type OpenAiCompatibleSpeechProviderBaseConfig = {
@@ -255,7 +256,14 @@ export function createOpenAiCompatibleSpeechProvider<
       );
       const voice = trimToUndefined(overrides?.voice ?? overrides?.voiceId);
       const speed = asFiniteNumber(overrides?.speed) ?? config.speed;
-      const apiKey = resolveApiKey({ cfg: req.cfg, providerConfig: config });
+      const apiKey =
+        config.apiKey ??
+        (await resolveSpeechModelApiKey({
+          cfg: req.cfg,
+          provider: providerConfigKey,
+          agentDir: req.agentDir,
+        })) ??
+        trimToUndefined(process.env[options.envKey]);
       if (!apiKey) {
         throw new Error(options.missingApiKeyError ?? `${options.label} API key missing`);
       }
@@ -306,6 +314,7 @@ export function createOpenAiCompatibleSpeechProvider<
         await assertOkOrThrowHttpError(
           response,
           options.apiErrorLabel ?? `${options.label} TTS API error`,
+          { requestHeaders: headers },
         );
         return {
           audioBuffer: await readProviderBinaryResponse(
