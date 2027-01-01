@@ -73,7 +73,10 @@ export function settleQueuedChatSendFailure(
     !prepared.replacesQueued && isVisible() && restoreRejectedChatDelivery(host, prepared, options);
   const storageMode = options?.storageMode ?? "durable";
   const setState = deliveryStateWriter(host, storageMode, id);
-  const rejectionState = queuedChatRejectionState(queued);
+  const reason =
+    err instanceof GatewayRequestError ? asOptionalRecord(err.details)?.reason : undefined;
+  const rejectionState =
+    reason === "chat-request-conflict" ? "held" : queuedChatRejectionState(queued);
   const activeLeafChanged = isActiveLeafChangedError(err);
   if (recordingTarget(prepared.attachments) && activeLeafChanged) {
     finishSending();
@@ -81,9 +84,7 @@ export function settleQueuedChatSendFailure(
       ? "failed"
       : "storage-failed";
   }
-  const originalGone =
-    err instanceof GatewayRequestError &&
-    asOptionalRecord(err.details)?.reason === "queued-message-gone";
+  const originalGone = reason === "queued-message-gone";
   const error = activeLeafChanged
     ? t("chat.sendErrors.activeLeafChanged")
     : formatConnectError(err);

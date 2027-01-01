@@ -540,6 +540,24 @@ it("keeps the ID of a message that an earlier page had started to send", async (
   ]);
 });
 
+it("keeps that ID on every Retry when the Gateway already knows the message", async () => {
+  const { host, started } = await restoreFromEarlierPage({
+    "chat.send": () =>
+      Promise.reject(
+        gatewayRequestError("INVALID_REQUEST", "This message ID was already used", {
+          details: { reason: "chat-request-conflict" },
+        }),
+      ),
+  });
+  for (const attempt of [1, 2, 3]) {
+    await retryQueuedChatMessage(host, started.id, { source: "user" });
+    await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(attempt));
+    await waitForFast(() => expect(host.chatQueue[0]?.sendError).toContain("already used"));
+  }
+  const ids = requestCalls(host.request, "chat.send").map(([, params]) => params);
+  expect(ids).toMatchObject(Array(3).fill({ idempotencyKey: started.sendRunId }));
+});
+
 it("drops a message that an earlier page had sent once its receipt arrives", async () => {
   const history = { ...idleChatHistory(), sessionId: "original" };
   history.sessionInfo.sessionId = "original";
