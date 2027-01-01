@@ -493,6 +493,9 @@ suite.define(() => {
                   ).toBe(0);
                   await gate.reconnect();
                   await waitForControlUiGatewayReady(page);
+                  expect(
+                    await pane.getByRole("button", { name: "Retry queued message" }).count(),
+                  ).toBe(0);
                   await payloads?.evaluate((release) => release());
                 }
                 if (firstOnly) {

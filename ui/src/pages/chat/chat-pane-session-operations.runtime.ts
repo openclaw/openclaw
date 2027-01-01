@@ -106,7 +106,6 @@ export async function sendCapturedChatSessionMessage({
     admission.scope,
     {
       id: generateUUID(),
-      sendRunId: generateUUID(),
       storageScope: outboxStorageScope(state),
       text,
       attachments: attachments.filter((attachment) => !attachment.workContext),
@@ -126,11 +125,7 @@ export async function sendCapturedChatSessionMessage({
   try {
     const payload = await prepareOutboxPayload(state, queued);
     const retained = owner.locate(state, queued.id)?.item;
-    const expected =
-      retained?.sendState === "waiting-reconnect"
-        ? { ...queued, sendState: "waiting-reconnect" as const }
-        : queued;
-    if (!ownsPayloads() || !retained || !sameQueuedDeliveryVersion(retained, expected)) {
+    if (!ownsPayloads() || !retained || !sameQueuedDeliveryVersion(retained, queued)) {
       if (payload.status === "ready") {
         retireOutboxPayload(payload.update);
       }
@@ -149,7 +144,12 @@ export async function sendCapturedChatSessionMessage({
       );
       return;
     }
-    queued = { ...queued, ...payload.update, sendState: reconnectSafeQueuedSendState(state) };
+    queued = {
+      ...queued,
+      ...payload.update,
+      sendRunId: generateUUID(),
+      sendState: reconnectSafeQueuedSendState(state),
+    };
     const result = owner.admit(state, admission, queued);
     if (result !== "admitted") {
       if (result === "unverified" || queued.attachments?.length) {
@@ -171,6 +171,9 @@ export async function sendCapturedChatSessionMessage({
       storageMode = "memory";
     }
   } finally {
+    if (owner.locate(state, queued.id)?.item.sendState === "submitting") {
+      owner.change(state, queued.id, (item) => ({ ...item, sendState: "held" }), true);
+    }
     owner.admissions.release(queued.id);
   }
   state.autoRetryRunId = queued.sendRunId;

@@ -186,7 +186,11 @@ class ChatOutboxGatewayOwner {
     this.resetSending(host);
     this.hosts.delete(host);
     for (const entry of this.volatile.values()) {
-      if (entry.owner === host && !["failed", "held"].includes(entry.item.sendState ?? "")) {
+      if (
+        entry.owner === host &&
+        !["failed", "held"].includes(entry.item.sendState ?? "") &&
+        !(entry.item.sendState === "submitting" && this.admissions.has(entry.scope, entry.item.id))
+      ) {
         entry.item = {
           ...entry.item,
           sendState:

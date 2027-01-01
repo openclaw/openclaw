@@ -2,11 +2,14 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import * as outboxPayloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
+import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { publishMcpAppContext } from "../../lib/mcp-app-context.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import { setChatHistoryLoad } from "./chat-history-state.ts";
 import { findRequestPayload, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
+import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import {
   createCapturedChatSession,
@@ -251,7 +254,7 @@ describe("createCapturedChatSession on a chat with a board", () => {
 });
 
 describe("createCapturedChatSession on a chat without a board", () => {
-  it("sends submitted files without newer input or removed work references", async () => {
+  it("keeps submitted files through reconnect without newer input or removed references", async (test) => {
     const text = "Write a checklist for moving house";
     const nextSessionKey = "agent:main:new-chat";
     const started = Promise.withResolvers<void>();
@@ -302,11 +305,35 @@ describe("createCapturedChatSession on a chat without a board", () => {
         "chat.send": { status: "ok" },
       },
     });
-    await sendCapturedChatSessionMessage({
+    const saving = Promise.withResolvers<void>();
+    const saved = Promise.withResolvers<void>();
+    const write = outboxPayloadStore.writeOutboxPayload;
+    vi.spyOn(outboxPayloadStore, "writeOutboxPayload").mockImplementation(async (...args) => {
+      saving.resolve();
+      await saved.promise;
+      return write(...args);
+    });
+    test.onTestFinished(chatOutboxOwner(destination).subscribe(destination));
+    const delivery = sendCapturedChatSessionMessage({
       state: destination,
       text: handoff.send.text,
       submittedAttachments: handoff.send.attachments,
     });
+    try {
+      await saving.promise;
+      const item = expectDefined(destination.chatQueue[0], "pending first message");
+      const ready = vi.spyOn(destination.client!, "recoveryScopeReady", "get");
+      ready.mockReturnValue(false);
+      chatOutboxOwner(destination).syncHost(destination);
+      expect(destination.chatQueue).toEqual([]);
+      ready.mockReturnValue(true);
+      chatOutboxOwner(destination).syncHost(destination);
+      await retryQueuedChatMessage(destination, item.id, { source: "user" });
+      expect(listStoredChatOutboxes(destination)).toEqual([]);
+    } finally {
+      saved.resolve();
+      await delivery;
+    }
     expect(destination.chatMessage).toBe("Keep this newer draft");
     expect(destination.chatAttachments).toEqual([
       expect.objectContaining({
