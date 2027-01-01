@@ -100,6 +100,25 @@ describe("prepared model catalog view", () => {
     expect(view.variantsOf(variant)).toEqual([canonical[0], variant]);
   });
 
+  it("selects a normalized runtime variant without loading unrelated provider policies", () => {
+    vi.spyOn(providerPolicySurface, "resolveDirectBundledProviderPolicySurface").mockImplementation(
+      (provider) => {
+        if (provider !== "fixture") {
+          throw new Error(`Unrelated provider unavailable: ${provider}`);
+        }
+        return { normalizeModelCatalogId: ({ modelId }) => modelId.replace(/^vendor\//u, "") };
+      },
+    );
+    const native = { ...row(" FIXTURE ", "vendor/model@work"), nativeRuntime: "native-test" };
+    const selected = selectModelCatalogRuntimeEntry({
+      entry: row("fixture", "model"),
+      routeVariants: [row("other", "model"), native, row("fixture", "distinct")],
+      runtimeId: "native-test",
+    });
+    expect(selected.entry).toBe(native);
+    expect(selected.variants).toEqual([native]);
+  });
+
   it("captures provider overrides until a new view is prepared", () => {
     const providers: Record<string, ModelProviderConfig> = { fixture: { baseUrl: "", models: [] } };
     const cfg = { models: { providers } };

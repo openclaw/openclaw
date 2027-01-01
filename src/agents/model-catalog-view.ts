@@ -53,9 +53,12 @@ export function selectModelCatalogRuntimeEntry(params: {
   runtimeId: string;
   allowApiFallback?: boolean;
 }): { entry: ModelCatalogEntry; variants: ModelCatalogEntry[] } {
+  const provider = normalizeProviderId(params.entry.provider);
   const keyOf = createModelCatalogIdentityKeyResolver();
   const key = keyOf(params.entry);
-  const observed = params.routeVariants.filter((variant) => keyOf(variant) === key);
+  const observed = params.routeVariants.filter(
+    (variant) => normalizeProviderId(variant.provider) === provider && keyOf(variant) === key,
+  );
   return selectRuntimeEntry(params, observed);
 }
 
