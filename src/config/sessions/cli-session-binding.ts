@@ -79,6 +79,7 @@ export function resolveCliTranscriptResumeStart(params: {
   windowStart: number;
 }): number | undefined {
   const { entries, binding, localSessionId, lastOrdinaryReply, windowStart } = params;
+  let forkStart: number | undefined;
   if (binding?.forkNextResume) {
     const checkpointId = binding.resumeCheckpointId;
     if (!checkpointId) {
@@ -92,19 +93,20 @@ export function resolveCliTranscriptResumeStart(params: {
           readCliTranscriptCheckpointId(entry.message, binding.sessionId) === checkpointId),
     );
     if (checkpoint >= windowStart) {
-      return checkpoint + 1;
+      forkStart = checkpoint + 1;
+    } else {
+      const marker = entries[checkpoint];
+      return marker?.type === "reset" &&
+        checkpoint + 1 === windowStart &&
+        marker === entries.findLast((entry) => entry.type === "reset")
+        ? windowStart
+        : undefined;
     }
-    const marker = entries[checkpoint];
-    return marker?.type === "reset" &&
-      checkpoint + 1 === windowStart &&
-      marker === entries.findLast((entry) => entry.type === "reset")
-      ? windowStart
-      : undefined;
   }
 
   const cursor = binding?.transcriptCursor;
   if (cursor && cursor.localSessionId !== localSessionId) {
-    return undefined;
+    return forkStart;
   }
   const since = cursor
     ? cursor.entryId === null
@@ -116,9 +118,11 @@ export function resolveCliTranscriptResumeStart(params: {
     since < windowStart - 1 ||
     (cursor && cursor.entryId !== null && since < 0)
   ) {
-    return undefined;
+    return forkStart;
   }
-  return since + 1;
+  return cursor && forkStart !== undefined
+    ? Math.min(forkStart, since + 1)
+    : (forkStart ?? since + 1);
 }
 
 export function normalizeCliSessionReseedReceipt(
@@ -212,8 +216,9 @@ export function getCliSessionBinding(
 }
 
 export function forkCliSessionBindings(
-  parent: CliSessionBindingEntry | undefined,
+  parent: (CliSessionBindingEntry & Pick<SessionEntry, "sessionId">) | undefined,
   supportsFork: (provider: string) => boolean,
+  localSessionId: string,
 ): Record<string, CliSessionBinding> | undefined {
   const providers = new Set([
     ...Object.keys(parent?.cliSessionBindings ?? {}),
@@ -223,13 +228,16 @@ export function forkCliSessionBindings(
   for (const provider of providers) {
     const binding = getCliSessionBinding(parent, provider);
     if (binding?.resumeCheckpointId && supportsFork(provider)) {
-      const {
-        reseedReceipt: _reseedReceipt,
-        transcriptCursor: _transcriptCursor,
-        forceReuse: _forceReuse,
-        ...inherited
-      } = binding;
-      forked[normalizeProviderId(provider)] = { ...inherited, forkNextResume: true };
+      const { reseedReceipt: _reseedReceipt, forceReuse: _forceReuse, ...inherited } = binding;
+      forked[normalizeProviderId(provider)] = {
+        ...inherited,
+        forkNextResume: true,
+        transcriptCursor:
+          inherited.transcriptCursor &&
+          inherited.transcriptCursor.localSessionId === parent?.sessionId
+            ? { ...inherited.transcriptCursor, localSessionId }
+            : undefined,
+      };
     }
   }
   return Object.keys(forked).length > 0 ? forked : undefined;

@@ -245,6 +245,8 @@ export function selectCliResumeEntries(
       const key = stoppedPromptKey(message);
       if (key !== undefined) {
         stoppedInputs.add(key);
+      }
+      if (key !== undefined || isOpenClawAutomationResultMessage(message)) {
         turns.push(entry);
       }
     } else if (message.role === "user") {
