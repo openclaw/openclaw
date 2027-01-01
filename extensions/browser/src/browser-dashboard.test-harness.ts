@@ -8,6 +8,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, vi, type Mock } from "vitest";
 import { getBrowserStateRuntime } from "./browser-runtime-state.js";
@@ -30,7 +31,12 @@ export function useBrowserDashboardTestHarness(
   browser: { open: Mock; tabs: Mock; ownership: Mock; closeOwned: Mock },
   sessionKey: string,
 ) {
-  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+    afterEach(async () => {
+      await closeOpenClawStateDatabaseAsync();
+      cleanup();
+    }),
+  );
   let previousStateDir: string | undefined;
   let nextTarget = 0;
   const fixture = {

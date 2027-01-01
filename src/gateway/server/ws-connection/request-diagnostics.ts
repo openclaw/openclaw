@@ -2,6 +2,10 @@ import { channel } from "node:diagnostics_channel";
 import { performance } from "node:perf_hooks";
 import { isMainThread } from "node:worker_threads";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  ErrorCodes,
+  type ErrorCode,
+} from "../../../../packages/gateway-protocol/src/gateway-error-codes.js";
 import { SESSION_LIST_SOURCES } from "../../../../packages/gateway-protocol/src/schema/sessions-list.js";
 import { WORKER_PROTOCOL_METHODS } from "../../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_INFERENCE_METHODS } from "../../../../packages/gateway-protocol/src/schema/worker-inference.js";
@@ -46,6 +50,9 @@ const workerMethods = new Set<string>([
   WORKER_MODEL_OBSERVATION_METHOD,
   WORKER_TURN_STEER_RECEIPT_METHOD,
 ]);
+const protocolErrorCodes: ReadonlySet<string> = new Set(Object.values(ErrorCodes));
+const isProtocolErrorCode = (code: unknown): code is ErrorCode =>
+  typeof code === "string" && protocolErrorCodes.has(code);
 const rpcDiagnostics = channel("openclaw.gateway.rpc");
 let activeHandlers = 0;
 let exclusiveHandler: GatewayRpcDiagnostics | undefined;
@@ -130,7 +137,7 @@ export class GatewayRpcDiagnostics {
   response(
     outcome: Extract<RpcEvent, { phase: "response" }>["outcome"],
     responseBytes?: number,
-    response?: { payload: unknown; params: unknown },
+    response?: { payload?: unknown; params?: unknown; errorCode?: string },
   ): void {
     const sent = outcome === "ok" || outcome === "error";
     const firstResponse = this.responseState !== "sent";
@@ -190,11 +197,15 @@ export class GatewayRpcDiagnostics {
             : params?.ifRowsRevision === undefined || params.ifRowsRevision === ""
               ? "full-no-base"
               : "full-with-base";
+    const errorCode = response?.errorCode;
     this.emit({
       type: "gateway.rpc",
       method: this.method,
       phase: "response",
       outcome,
+      ...(outcome === "error"
+        ? { errorCode: isProtocolErrorCode(errorCode) ? errorCode : "other" }
+        : {}),
       firstResponse: sent ? firstResponse : undefined,
       responseBytes,
       ...(this.sessionsList && result

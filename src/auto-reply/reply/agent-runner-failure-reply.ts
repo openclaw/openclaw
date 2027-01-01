@@ -49,7 +49,10 @@ import {
   type ReplyFallbackAttempt,
 } from "../../agents/failover/user-copy.js";
 import { isAgentHarnessPreflightError } from "../../agents/harness/errors.js";
-import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
+import {
+  InlineProviderApiKeyCooldownError,
+  isProviderAuthError,
+} from "../../agents/model-auth-runtime-shared.js";
 import { TranscriptContinuationUnsupportedError } from "../../agents/model-fallback-transcript-continuation.js";
 import {
   createMissingReplyNotice,
@@ -75,6 +78,7 @@ import {
   resolveSettledProviderRefusalNotice,
 } from "../../shared/assistant-error-format.js";
 import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
+import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../shared/run-failure-notice.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
 import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
 import {
@@ -368,7 +372,13 @@ export function buildExternalRunFailureReply(
       ? renderRuntimeCoordinationFailureCopy(failoverFacts.code)
       : undefined;
   if (runtimeCoordinationFailure) {
-    return { text: runtimeCoordinationFailure, isGenericRunnerFailure: false };
+    return {
+      text: runtimeCoordinationFailure,
+      isGenericRunnerFailure: false,
+      ...(failoverFacts.code === "PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED"
+        ? { summaryAsTitle: true }
+        : {}),
+    };
   }
   const oauthRefreshFailure =
     classifyOAuthRefreshFailureError(error) ?? classifyOAuthRefreshFailure(normalizedMessage);
@@ -472,10 +482,32 @@ export function buildExternalRunFailureReply(
   if (codexAppServerFailure) {
     return { text: codexAppServerFailure, isGenericRunnerFailure: false };
   }
+  const ownError = failoverFacts.requestedAttempt?.error ?? normalizedMessage;
+  if (ownError.includes(HISTORY_SUMMARY_FAILED_MESSAGE)) {
+    return {
+      text: `⚠️ ${HISTORY_SUMMARY_FAILED_MESSAGE}`,
+      isGenericRunnerFailure: false,
+      summaryAsTitle: true,
+    };
+  }
   const classifiedFailure =
     failoverFacts.requestFailureText ?? renderAssistantRequestFailureCopy(failoverFacts);
   if (classifiedFailure) {
     return { text: classifiedFailure, isGenericRunnerFailure: false };
+  }
+  const keyCooldown =
+    options?.includeDetails && !options.shouldSurfaceToControlUi
+      ? undefined
+      : collectErrorGraphCandidates(error, readErrorCauses).find(
+          (candidate) => candidate instanceof InlineProviderApiKeyCooldownError,
+        );
+  if (keyCooldown) {
+    const minutes = `${keyCooldown.waitMinutes} minute${keyCooldown.waitMinutes === 1 ? "" : "s"}`;
+    return {
+      text: `⚠️ This API key is paused. Please try again in about ${minutes}.`,
+      isGenericRunnerFailure: false,
+      summaryAsTitle: true,
+    };
   }
   return {
     text: options?.shouldSurfaceToControlUi

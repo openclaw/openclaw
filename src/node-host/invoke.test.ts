@@ -14,6 +14,7 @@ import {
 import type { GatewayClient } from "../gateway/client.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import type { ExecApprovalsSnapshot } from "../infra/exec-approvals.js";
+import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import { logWarn } from "../logger.js";
 import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { createPluginRecord } from "../plugins/loader-records.js";
@@ -617,6 +618,63 @@ describe("node host invoke", () => {
       expect(payload.allowAlwaysCoverage?.patterns?.[0]?.pattern).toBe(
         fs.realpathSync("/bin/echo"),
       );
+      const wrapped = await invokeCommand("system.run.prepare", {
+        command: ["/usr/bin/nice", "-n", "1", "/bin/sh", "-c", "/bin/echo ok"],
+      });
+      expect(JSON.parse(wrapped.result?.payloadJSON ?? "{}").allowAlwaysCoverage).toMatchObject({
+        complete: true,
+        patterns: [{ pattern: "/usr/bin/nice" }, { pattern: fs.realpathSync("/bin/echo") }],
+      });
+    },
+  );
+
+  it("refuses unbound PowerShell startup files before requesting approval", async () => {
+    const cwd = fs.realpathSync(tempDirs.make("node-powershell-startup-"));
+    const receiver = path.join(cwd, process.platform === "win32" ? "pwsh.exe" : "pwsh");
+    fs.writeFileSync(receiver, "", { mode: 0o755 });
+    fs.writeFileSync(path.join(cwd, "report.ps1"), "");
+    for (const [flag, file] of [
+      ["-ConfigurationFile", "session.pssc"],
+      ["-Settings", "settings.json"],
+    ] as const) {
+      fs.writeFileSync(path.join(cwd, file), "");
+      const command = [receiver, flag, file, "-NoProfile", "-File", "report.ps1"];
+      const { result } = await invokeCommand("system.run.prepare", { command, cwd });
+      expect(result, flag).toMatchObject({
+        ok: false,
+        error: {
+          code: "INVALID_REQUEST",
+          message: expect.stringMatching(/startup file.*-NoProfile -File/i),
+        },
+      });
+    }
+  });
+
+  it.each([true, false])(
+    "reports prepared PowerShell file coverage with NoProfile=%s",
+    async (noProfile) => {
+      const cwd = fs.realpathSync(tempDirs.make("node-powershell-"));
+      const receiver = path.join(cwd, process.platform === "win32" ? "pwsh.exe" : "pwsh");
+      fs.writeFileSync(receiver, "", { mode: 0o755 });
+      fs.writeFileSync(path.join(cwd, "report.ps1"), "");
+      const command = [
+        receiver,
+        ...(noProfile ? ["-NoProfile"] : []),
+        "-File",
+        "report.ps1",
+        "-ConfigurationFile",
+        "",
+      ];
+      const { result } = await invokeCommand("system.run.prepare", { command, cwd });
+      expect(JSON.parse(result?.payloadJSON ?? "{}")).toMatchObject({
+        plan: { argv: command, cwd },
+        allowAlwaysCoverage: {
+          complete: noProfile,
+          patterns: [
+            { pattern: receiver, argPattern: buildCwdBoundHashedArgPattern(command, cwd) },
+          ],
+        },
+      });
     },
   );
 
@@ -657,6 +715,7 @@ describe("node host invoke", () => {
 
   it.runIf(process.platform !== "win32").each([
     { env: { PATH: "/tmp/mismatch" }, blocked: "PATH" },
+    { env: { PYTHONPLATLIBDIR: "lib64" }, blocked: "PYTHONPLATLIBDIR" },
     { env: { GIT_PAGER: "cat; id" }, blocked: "GIT_PAGER" },
   ])("validates forwarded env overrides in system.run.prepare: $env", async ({ env, blocked }) => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-prepare-env-"));
@@ -686,6 +745,40 @@ describe("node host invoke", () => {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it.runIf(process.platform !== "win32")(
+    "rejects blocked layout assignments before approval",
+    async () => {
+      const { result } = await invokeCommand("system.run.prepare", {
+        command: ["env", "PYTHONPLATLIBDIR=lib64", "echo", "ready"],
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          message: expect.stringContaining(
+            "blocked env assignment keys: PYTHONPLATLIBDIR) Remove the assignment and retry",
+          ),
+        },
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "explains how to retry a blocked PATH assignment before approval",
+    async () => {
+      const { result } = await invokeCommand("system.run.prepare", {
+        command: ["env", "PATH=/usr/bin", "echo", "ready"],
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          message: expect.stringContaining(
+            "blocked env assignment keys: PATH) Remove the listed assignments and retry.",
+          ),
+        },
+      });
+    },
+  );
 
   it("wraps malformed paramsJSON for built-in commands", async () => {
     const { result } = await invokeCommand("system.run", undefined, { paramsJSON: "{not json" });

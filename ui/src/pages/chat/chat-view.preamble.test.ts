@@ -157,7 +157,6 @@ it("announces a run preamble and its later terminal answer separately", async ()
     key,
     startedAt,
     runId: announcementRun,
-    boundaryId: "send:run-announcement",
   });
   const renderItems = (items: ReturnType<typeof chatThread.buildCachedChatItems>) => {
     vi.mocked(chatThread.buildCachedChatItems).mockReturnValue(items);
@@ -173,7 +172,6 @@ it("announces a run preamble and its later terminal answer separately", async ()
     startedAt: 2,
     isStreaming: true,
     runId: announcementRun,
-    boundaryId: "send:run-announcement",
   };
   renderItems([initialUser, stream, reading("reading:announcement", 2)]);
 

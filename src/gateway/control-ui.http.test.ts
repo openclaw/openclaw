@@ -25,6 +25,7 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plug
 import { AVATAR_MAX_DATA_URL_CHARS } from "../shared/avatar-limits.js";
 import { AVATAR_MAX_BYTES } from "../shared/avatar-policy.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -75,7 +76,12 @@ const REAL_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
   "base64",
 );
-const testTempDirs = useAutoCleanupTempDirTracker(afterEach);
+const testTempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    await closeOpenClawStateDatabaseAsync();
+    cleanup();
+  }),
+);
 const tokenAuth = { mode: "token", token: "test-token", allowTailscale: false } as const;
 const sharedAuth = { ...tokenAuth, token: "shared-token" };
 const authenticated = { auth: tokenAuth, headers: { authorization: "Bearer test-token" } };
@@ -405,6 +411,21 @@ it("uses effective terminal availability instead of raw restart-pending config",
   expect(parseBootstrapPayload(bootstrap.end).terminalEnabled).toBe(true);
 });
 
+it("allows WebAssembly in the ML-DSA worker without allowing it on the page", async () => {
+  const tmp = await createControlUiRoot();
+  await fs.mkdir(path.join(tmp, "assets"));
+  const request = async (name: string) => {
+    await fs.writeFile(path.join(tmp, "assets", name), "");
+    const reply = await runControlUiRequest(tmp, `/assets/${name}`, { terminalEnabled: false });
+    return String(reply.headers["Content-Security-Policy"]);
+  };
+  const worker = await request("ml-dsa.worker-AbC_1-2.js");
+  expect(worker).toContain("default-src 'none'");
+  expect(worker).toContain("script-src 'self' 'wasm-unsafe-eval'");
+  expect(worker).toContain("connect-src 'self'");
+  expect(await request("index-AbC.js")).not.toContain("wasm-unsafe-eval");
+});
+
 it("offers Control UI browser telemetry only when the OTel trace exporter opts in", async () => {
   const tmp = await createControlUiRoot();
   const readTelemetry = async (otel: NonNullable<OpenClawConfig["diagnostics"]>["otel"]) =>
@@ -468,6 +489,15 @@ it("serves a bounded inbound photo preview without replacing its original", asyn
     expect(Buffer.isBuffer(body)).toBe(true);
     expect(body.byteLength).toBeLessThanOrEqual(256 * 1024);
     expect(preview.headers).toMatchObject({ "Content-Type": "image/webp" });
+    const etag = String(preview.headers.etag);
+    const revalidate = () =>
+      readMedia(source, "variant=thumbnail", {
+        headers: { ...authenticated.headers, "if-none-match": etag },
+      });
+    const unchanged = await revalidate();
+    expect(unchanged.res.statusCode).toBe(304);
+    expect(unchanged.body).toBeUndefined();
+    expect(unchanged.headers).toMatchObject({ etag, "Cache-Control": "private, no-cache" });
     expect(body.byteLength).toBeLessThan(bytes.byteLength);
     expect(await createImageProcessor().probe(body)).toMatchObject({
       format: "webp",
@@ -490,8 +520,9 @@ it("serves a bounded inbound photo preview without replacing its original", asyn
     const replacement = Buffer.concat([solid, Buffer.alloc(bytes.byteLength - solid.byteLength)]);
     await fs.writeFile(photoPath, replacement);
     await fs.utimes(photoPath, modified, modified);
-    const refreshed = await read();
+    const refreshed = await revalidate();
     expect(refreshed.res.statusCode).toBe(200);
+    expect(refreshed.headers.etag).not.toBe(etag);
     expect(refreshed.body).not.toEqual(body);
   });
 });

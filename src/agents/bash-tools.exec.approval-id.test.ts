@@ -14,6 +14,7 @@ import type { SpawnInput } from "../process/supervisor/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { buildSystemRunPreparePayload } from "../test-utils/system-run-prepare-payload.js";
+import { toToolDefinitions } from "./agent-tool-definition-adapter.js";
 import { createExecTool as createExecToolImpl } from "./bash-tools.exec-run.js";
 import { callGatewayTool } from "./tools/gateway.js";
 import { listNodes } from "./tools/nodes-utils.js";
@@ -690,18 +691,31 @@ describe("placed device sessions", () => {
       "node.invoke": (params: unknown) => {
         const invoke = requireRecord(params, "node invoke");
         if (invoke.command === "system.run.prepare") {
-          const { command, security, ask } = requireRecord(invoke.params, "prepare params");
+          const { command, security, ask, env } = requireRecord(invoke.params, "prepare params");
+          expect(env).toMatchObject({ PROJECT_NAME: "demo" });
+          expect(env).not.toHaveProperty("PYTHONPLATLIBDIR");
           prepared.push({ command, security, ask });
         }
         return node.handle(params);
       },
     });
     const { tool, buildExecSpec } = placedTool("node-1");
-    expectCompleted(await tool.execute("placed-argv", { command: "node --version" }), "ok");
+    expectCompleted(
+      await tool.execute("placed-argv", {
+        command: "node --version",
+        env: { PYTHONPLATLIBDIR: "lib64", PROJECT_NAME: "demo" },
+      }),
+      "ok",
+    );
     expect(prepared).toEqual([
       { command: expect.arrayContaining(["node --version"]), security: "full", ask: "off" },
     ]);
     expectDeviceReview();
+    expect(buildExecSpec).toHaveBeenCalledWith(
+      expect.objectContaining({
+        env: expect.objectContaining({ PYTHONPLATLIBDIR: "lib64", PROJECT_NAME: "demo" }),
+      }),
+    );
     expect(buildExecSpec).toHaveBeenCalledOnce();
     expect(node.runs).toEqual([]);
   });
@@ -841,4 +855,20 @@ describe("placed device sessions", () => {
     expect(buildExecSpec).not.toHaveBeenCalled();
     expect(calls).toEqual([]);
   });
+});
+
+it("asks for approval with the folder a command named by cwd will run in", async () => {
+  mockApproval("deny");
+  const [definition] = toToolDefinitions([approvalTool({ cwd: process.cwd() })], {
+    agentId: "main",
+    sessionKey: "agent:main:main",
+  });
+  await definition?.execute(
+    "cwd-approval",
+    { command: "echo ok", cwd: tempDir },
+    undefined,
+    undefined,
+    {} as never,
+  );
+  expect(gatewayParams(requestApproval)[0]).toMatchObject({ cwd: tempDir });
 });

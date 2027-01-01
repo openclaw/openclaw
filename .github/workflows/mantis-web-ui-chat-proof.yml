@@ -297,6 +297,11 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           install-bun: "false"
           install-deps: "true"
+      - name: Test the Mantis Podman UI bundle reader
+        env:
+          GO111MODULE: "off"
+          GOTOOLCHAIN: local
+        run: go test scripts/mantis/read-ui-bundle.go scripts/mantis/read-ui-bundle_test.go
       - name: Ensure rootless networking helper
         shell: bash
         run: |

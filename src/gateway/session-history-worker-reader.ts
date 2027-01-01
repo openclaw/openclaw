@@ -40,10 +40,11 @@ export async function readSessionHistoryRequest(
     };
   }
   if (request.kind === "active-accounting") {
-    return {
-      kind: "active-accounting",
-      result: options.readers.readTranscriptAccounting(request.params.options),
-    };
+    let seed: Extract<SessionHistoryWorkerResult, { kind: "active-accounting" }>["seed"];
+    const result = options.readers.readTranscriptAccounting(request.params.options, (value) => {
+      seed = value;
+    });
+    return { kind: "active-accounting", result, seed };
   }
   if (request.kind === "bounded-tail") {
     return {
@@ -153,6 +154,13 @@ export async function readSessionHistoryRequest(
     return {
       kind: "message-by-id",
       result: await options.readers.readSessionMessageByIdAsync(target, messageId, lookupOptions),
+    };
+  }
+  if (request.kind === "messages-by-ids") {
+    const { target, batch } = request.params;
+    return {
+      kind: "messages-by-ids",
+      result: await options.readers.readSessionMessagesByIdsAsync(target, batch),
     };
   }
   if (request.kind === "message-count") {

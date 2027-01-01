@@ -100,6 +100,7 @@ export type CronActiveJobMarker = {
     | { kind: "bound"; cancel: (reason: string) => void }
     | { kind: "requested"; reason: string };
   scheduleMutated?: true;
+  oneShotMoved?: true;
   deferredNoticeIds?: Set<string>;
   unreadNoticeThroughMs?: number;
   exposedNoticeThroughMs?: number;
@@ -248,6 +249,13 @@ export function noteActiveCronJobScheduleMutation(
         ? undefined
         : onceIntervalChangeId;
     marker.scheduleMutated = true;
+  }
+}
+
+export function noteActiveCronJobOneShotMove(jobId: string): void {
+  const marker = getCurrentCronActiveJobMarker(jobId);
+  if (marker) {
+    marker.oneShotMoved = true;
   }
 }
 

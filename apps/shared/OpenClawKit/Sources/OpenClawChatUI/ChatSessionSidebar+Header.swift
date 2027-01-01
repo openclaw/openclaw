@@ -174,45 +174,56 @@ extension ChatSessionSidebar {
 struct ChatSidebarAgentAvatar: View {
     let agent: OpenClawChatAgentChoice
     var size: CGFloat = 28
+
+    var body: some View {
+        ChatSidebarAgentPortrait(agent: self.agent) { image in
+            ZStack {
+                if let image {
+                    Image(nsImage: image).resizable().scaledToFill()
+                } else {
+                    Text(verbatim: self.agent.avatarText)
+                        .font(OpenClawChatTypography.navigationAvatar(size: self.size * 0.5))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+            }
+            .frame(width: self.size, height: self.size)
+            .background(.quaternary)
+            .clipShape(RoundedRectangle(cornerRadius: self.size * 0.3))
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+struct ChatSidebarAgentPortrait<Content: View>: View {
+    let agent: OpenClawChatAgentChoice?
+    @ViewBuilder let content: (NSImage?) -> Content
     @Environment(\.sidebarAgentAvatarProvider) private var provider
     @State private var image: NSImage?
     @State private var loadedRequest: Request?
 
     private struct Request: Equatable {
         let scope: ChatSidebarAgentAvatarProvider.Scope?
-        let agentID: String
+        let agentID: String?
         let source: String?
     }
 
     var body: some View {
-        let request = Request(scope: self.provider?.scope, agentID: self.agent.id, source: self.agent.avatar)
-        ZStack {
-            if self.loadedRequest == request, let image {
-                Image(nsImage: image).resizable().scaledToFill()
-            } else {
-                Text(verbatim: self.agent.avatarText)
-                    .font(OpenClawChatTypography.navigationAvatar(size: self.size * 0.5))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+        let request = Request(scope: self.provider?.scope, agentID: self.agent?.id, source: self.agent?.avatar)
+        self.content(self.loadedRequest == request ? self.image : nil)
+            .task(id: request) {
+                self.image = nil
+                self.loadedRequest = nil
+                guard let provider, let source = request.source else { return }
+                let data: Data? = if let inline = OpenClawSidebarAgentAvatarSource.inlineData(source) {
+                    inline
+                } else {
+                    await provider.transport.loadSidebarAgentAvatar(source)
+                }
+                guard let data, !Task.isCancelled else { return }
+                self.image = NSImage(data: data)
+                self.loadedRequest = request
             }
-        }
-        .frame(width: self.size, height: self.size)
-        .background(.quaternary)
-        .clipShape(RoundedRectangle(cornerRadius: self.size * 0.3))
-        .accessibilityHidden(true)
-        .task(id: request) {
-            self.image = nil
-            self.loadedRequest = nil
-            guard let provider, let source = request.source else { return }
-            let data: Data? = if let inline = OpenClawSidebarAgentAvatarSource.inlineData(source) {
-                inline
-            } else {
-                await provider.transport.loadSidebarAgentAvatar(source)
-            }
-            guard let data, !Task.isCancelled else { return }
-            self.image = NSImage(data: data)
-            self.loadedRequest = request
-        }
     }
 }
 #endif

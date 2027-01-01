@@ -16,7 +16,10 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { createGatewayWorkerPlacementRuntime } from "./server-worker-placement-startup.js";
 import { createRuntimeFactory } from "./server-worker-placement.test-support.js";
-import { REQUEST } from "./worker-environments/placement-dispatch-test-fixtures.js";
+import {
+  PLACEMENT_CREATED_AT_MS,
+  REQUEST,
+} from "./worker-environments/placement-dispatch-test-fixtures.js";
 import { createHarness } from "./worker-environments/placement-dispatch-test-harness.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 import * as support from "./worker-environments/service.test-support.js";
@@ -82,7 +85,10 @@ it.each([
       targetOwner.resolveWorkerPlacementSessionTarget,
     );
 
-    const placements = createWorkerSessionPlacementStore({ database: stateDb });
+    const placements = createWorkerSessionPlacementStore({
+      database: stateDb,
+      now: () => PLACEMENT_CREATED_AT_MS,
+    });
     const previous = await createHarness(stateDb, placements, { workspacePath: root });
     const active = await previous.service.dispatch({ ...REQUEST, executionMode });
     if (state === "failed") {

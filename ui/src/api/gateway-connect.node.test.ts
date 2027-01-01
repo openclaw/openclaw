@@ -1,7 +1,6 @@
 /** @vitest-environment node */
 import { webcrypto } from "node:crypto";
 import {
-  DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
   GATEWAY_CLIENT_CAPS,
   MIN_CLIENT_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
@@ -232,12 +231,84 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     expect(wsInstances).toHaveLength(5);
   });
 
+  it("finishes a slow Control UI handshake on the original socket", async () => {
+    const onHello = vi.fn();
+    client = createClient({ clientName: "openclaw-control-ui", onHello });
+    client.start();
+    const ws = getLatestWebSocket();
+    await vi.advanceTimersByTimeAsync(62_250);
+    expect(ws.lastClose).toBeNull();
+    ws.emitOpen();
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(ws.lastClose).toBeNull();
+    ws.emitConnectChallenge({ nonce: "slow", ts: Date.now() });
+    await client.connectSent;
+    expect(ws.sent).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(ws.lastClose).toBeNull();
+    ws.emitMessage(
+      gatewaySuccessFrame(JSON.parse(ws.sent[0]!).id, {
+        type: "hello-ok",
+        protocol: PROTOCOL_VERSION,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onHello).toHaveBeenCalledOnce();
+    expect(wsInstances).toHaveLength(1);
+  });
+
+  it.each([
+    { clientName: "openclaw-control-ui", native: false, deadline: 65_000 },
+    { clientName: "openclaw-ios", native: false, deadline: 30_000 },
+    { clientName: "openclaw-control-ui", native: true, deadline: 30_000 },
+  ] as const)(
+    "bounds the challenge wait for $clientName with native auth $native",
+    async ({ clientName, native, deadline }) => {
+      client = createClient({ clientName, nativeConnectAuth: native ? vi.fn() : undefined });
+      client.start();
+      const ws = getLatestWebSocket();
+      ws.emitOpen();
+      await vi.advanceTimersByTimeAsync(deadline - 1);
+      expect(ws.lastClose).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ws.lastClose?.reason).toBe("connect challenge timeout");
+    },
+  );
+
+  it("reconnects quickly after hello, then backs off until another hello", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    client = createClient();
+    const first = await startConnect(client);
+    const auth = { role: "operator", scopes: ["operator.read"] };
+    await acceptConnect(first, auth);
+    first.ws.emitClose(1006, "connection lost");
+    await vi.advanceTimersByTimeAsync(49);
+    expect(wsInstances).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wsInstances).toHaveLength(2);
+    for (const delay of [800, 1_360]) {
+      const { ws } = await challengeConnect(client, `interrupted-${delay}`);
+      ws.emitClose(1006, "handshake interrupted");
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(getLatestWebSocket()).toBe(ws);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(getLatestWebSocket()).not.toBe(ws);
+    }
+    const recovered = await challengeConnect(client, "recovered");
+    await acceptConnect(recovered, auth);
+    recovered.ws.emitClose(1006, "connection lost");
+    await vi.advanceTimersByTimeAsync(49);
+    expect(wsInstances).toHaveLength(4);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(wsInstances).toHaveLength(5);
+  });
+
   it("retries after an error-only opening when native close throws", async () => {
     const onClose = vi.fn();
     const onReconnectScheduled = vi.fn();
     vi.spyOn(Math, "random").mockReturnValue(0);
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    client = createClient({ onClose, onReconnectScheduled });
+    client = createClient({ clientName: "openclaw-control-ui", onClose, onReconnectScheduled });
     client.start();
     const ws = getLatestWebSocket();
     const close = vi.spyOn(ws, "close").mockImplementationOnce(() => {
@@ -248,7 +319,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     }
 
     try {
-      await vi.advanceTimersByTimeAsync(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(65_000);
     } finally {
       close.mockRestore();
     }
@@ -484,6 +555,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
       GATEWAY_CLIENT_CAPS.HELLO_PRESENCE_SELF,
       GATEWAY_CLIENT_CAPS.SECRET_STORE_OWNER,
       GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS,
+      GATEWAY_CLIENT_CAPS.SESSION_FILE_STAT_RETRY,
       GATEWAY_CLIENT_CAPS.SESSION_EDITOR_ATTACHMENT_WARNINGS,
       GATEWAY_CLIENT_CAPS.SESSION_EDITOR_INLINE_VIDEO,
       GATEWAY_CLIENT_CAPS.PERSONAL_SESSION_PINS,

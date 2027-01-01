@@ -56,6 +56,7 @@ export async function modelsAliasesAddCommand(
   aliasRaw: string,
   modelRaw: string,
   runtime: RuntimeEnv,
+  opts: { json?: boolean } = {},
 ) {
   const alias = normalizeAlias(aliasRaw);
   const normalizedAlias = alias.toLowerCase();
@@ -90,11 +91,19 @@ export async function modelsAliasesAddCommand(
   if (warning) {
     runtime.error?.(terminalText`${warning}`);
   }
+  if (opts.json) {
+    writeRuntimeJson(runtime, { ok: true, alias, model: target });
+    return;
+  }
   logConfigUpdated(runtime);
   runtime.log(terminalText`Alias ${alias} -> ${target}`);
 }
 
-export async function modelsAliasesRemoveCommand(aliasRaw: string, runtime: RuntimeEnv) {
+export async function modelsAliasesRemoveCommand(
+  aliasRaw: string,
+  runtime: RuntimeEnv,
+  opts: { json?: boolean } = {},
+) {
   const normalizedAlias = aliasRaw.trim().toLowerCase();
   try {
     normalizeAlias(aliasRaw);
@@ -139,6 +148,10 @@ export async function modelsAliasesRemoveCommand(aliasRaw: string, runtime: Runt
     return cfg;
   });
 
+  if (opts.json) {
+    writeRuntimeJson(runtime, { ok: true, alias: normalizedAlias, removed: true });
+    return;
+  }
   logConfigUpdated(runtime);
   if (
     Object.values(updated.agents?.defaults?.models ?? {}).every((entry) => !entry?.alias?.trim())

@@ -10,6 +10,7 @@ import {
 import { validateChatHistoryParams } from "../../../packages/gateway-protocol/src/index.js";
 import { ChatHistoryDeltaResultSchema } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
+import * as markdownCodeRegions from "../../../packages/markdown-core/src/markdown-code-regions.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { loadChatHistory } from "../../../ui/src/pages/chat/chat-history.ts";
@@ -39,6 +40,7 @@ import {
 } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "../chat-abort.js";
+import { requiresChannelMentionDisplayRead } from "../chat-display-projection.channel-mentions.js";
 import { withMentionInbox } from "../mention-inbox.test-support.js";
 import { serializeGatewayFrame } from "../serialized-json.js";
 import { broadcastFor, createBroadcastPeer } from "../server-broadcast.test-support.js";
@@ -602,6 +604,33 @@ it.each([false, true])(
     }),
 );
 
+it.each(["chat.history", "chat.startup"] as const)(
+  "%s starts the projection while the first transcript page is still loading",
+  historyCase(async (method) => {
+    const session = await seedSession("parallel-page");
+    await appendText(session, "First turn", 1);
+    let readingPage = false;
+    let overlapped = false;
+    const context = await createHistoryReadContext({
+      readChatStartupProjection: async () => {
+        overlapped = readingPage;
+        return undefined;
+      },
+    });
+    const readPage = historyPages.readChatHistoryPage;
+    using page = vi.spyOn(historyPages, "readChatHistoryPage");
+    page.mockImplementationOnce(async (...args) => {
+      readingPage = true;
+      const result = await readPage(...args);
+      readingPage = false;
+      return result;
+    });
+    const result = await requestHistory(method, { sessionKey: session.sessionKey }, context);
+    expect(expectSuccess(result).messages).toHaveLength(1);
+    expect(overlapped).toBe(true);
+  }),
+);
+
 it("keeps an unreceived command catalog out of an opted-in cursor delta", () =>
   withHistoryState(async () => {
     const session = await seedSession("cursor-catalog");
@@ -1034,6 +1063,8 @@ it.each(["chat.history", "chat.startup"] as const)(
       );
     }
     const context = await createHistoryReadContext();
+    const client = adminClient("history-bytes");
+    client.connect.caps = ["chat-history-unclipped-run"];
     const call = async (params: Record<string, unknown> = {}, wire = false) => {
       let json: string | undefined;
       const respond = vi.fn<RespondFn>();
@@ -1052,7 +1083,7 @@ it.each(["chat.history", "chat.startup"] as const)(
         method,
         { sessionKey: scope.sessionKey, ...params },
         context,
-        null,
+        client,
         respond,
         false,
         undefined,
@@ -1093,8 +1124,10 @@ it.each(["chat.history", "chat.startup"] as const)(
       const bounded = await call({ maxBytes: exactBytes - 1 }, true);
       expect(bounded.messages).toEqual(inactive.messages);
       expect(bounded.inFlightRun).toEqual({ ...expected, text: "" });
+      expect(bounded.inFlightRunUnclipped).toBeUndefined();
       const exact = await call({ maxBytes: exactBytes });
       expect(exact.messages).toEqual(inactive.messages);
+      expect(exact.inFlightRunUnclipped).toBe(method === "chat.history" ? true : undefined);
       expect(exact.inFlightRun).toEqual(expected);
       const stringify = vi.spyOn(JSON, "stringify");
       try {
@@ -1112,6 +1145,7 @@ it.each(["chat.history", "chat.startup"] as const)(
         stringify.mockRestore();
       }
       const delta = await call({ cursor: exact.deltaCursor, maxBytes: exactBytes }, true);
+      expect(delta.inFlightRunUnclipped).toBeUndefined();
       expect(delta).toMatchObject({ kind: "delta", messages: [], inFlightRun: expected });
       await appendText(scope, `${marker}: ${'漢字\n"\\🤖'.repeat(100)}`, 13, "user", "delta-user");
       await sessions.appendTranscriptMessage(scope, {
@@ -1145,6 +1179,17 @@ it.each(["chat.history", "chat.startup"] as const)(
         expect(page).not.toHaveProperty("messagesBytes");
         expect(page).not.toHaveProperty("activityBytes");
       }
+      context.chatRunState.recordProgressEvent("run-history-bytes", {
+        runId: "run-history-bytes",
+        seq: 1,
+        ts: 1_000,
+        stream: "lifecycle",
+        data: { phase: "start", continuation: { source: "exec" } },
+      });
+      const full = deltaBytes - Buffer.byteLength(JSON.stringify(expected)) + 50;
+      expect(await call({ cursor: exact.deltaCursor, maxBytes: full }, true)).toEqual({
+        kind: "reset",
+      });
       expect(delta).not.toHaveProperty("messagesBytes");
       expect(delta).not.toHaveProperty("activityBytes");
       expect(JSON.stringify(inactive.messages)).toBe(historyJson);
@@ -1356,6 +1401,20 @@ it("projects manually linked Slack mentions for the captured account without rew
     }
     const context = await createHistoryReadContext({ mentionInbox: inbox });
     expect(getChannelPlugin("slack")).toBe(channelPlugin);
+    {
+      using spans = vi.spyOn(markdownCodeRegions, "findMarkdownCodeSpans");
+      const message = {
+        role: "user",
+        __openclaw: { transport: { channel: "slack", accountId: "work" } },
+      };
+      const content = [
+        { type: "text", text: "Run `pnpm build`." },
+        { type: "text", text: "`<@U3333333333>`" },
+      ];
+      expect(requiresChannelMentionDisplayRead({ ...message, content })).toBe(false);
+      expect(spans.mock.calls).toEqual([["`<@U3333333333>`"]]);
+      expect(requiresChannelMentionDisplayRead({ ...message, content: source })).toBe(true);
+    }
     const response = expectSuccess(
       await requestHistory("chat.history", { sessionKey: scope.sessionKey }, context, aliceClient),
     );

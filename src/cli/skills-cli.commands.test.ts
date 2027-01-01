@@ -200,7 +200,9 @@ describe("skills cli commands", () => {
       await fs.mkdir(path.dirname(installed), { recursive: true });
       await fs.symlink(skillDir, installed, "junction");
       await fs.writeFile(path.join(path.dirname(installed), "installed.md"), "");
+      await fs.writeFile(path.join(skillDir, "guide"), "");
       await fs.writeFile(path.join(skillDir, "guide#v2.md"), "");
+      await fs.writeFile(path.join(skillDir, "guide.md"), "# Guide\n\n## Setup\n");
       await fs.mkdir(path.join(skillDir, "directory.md"));
       await fs.mkdir(path.join(peer, "scripts"), { recursive: true });
       await fs.mkdir(path.join(workspace, "src"));
@@ -226,6 +228,10 @@ describe("skills cli commands", () => {
           "![icon][assets]",
           "",
           "[assets]: directory.md/",
+          "",
+          "See [setup](./guide.md#setup), `./guide.md#setup`, and `{baseDir}/guide.md#setup`.",
+          "Also see `./missing.md#setup`.",
+          "Read `{baseDir}/guide#v3.md` and `./guide.md#v2.md`.",
         ].join("\r\n"),
       );
       await expectFailure(["lint", "--agent", "reader", "--json"]);
@@ -242,6 +248,9 @@ describe("skills cli commands", () => {
           { skill: "sample", file, line: 13, target: "gone/" },
           { skill: "sample", file, line: 13, target: "SKILL.md/" },
           { skill: "sample", file, line: 16, target: "directory.md/" },
+          { skill: "sample", file, line: 19, target: "./missing.md#setup" },
+          { skill: "sample", file, line: 20, target: "{baseDir}/guide#v3.md" },
+          { skill: "sample", file, line: 20, target: "./guide.md#v2.md" },
         ],
       });
     });
@@ -361,6 +370,29 @@ describe("skills cli commands", () => {
     await expectFailure(["install", spec, "--as", alias, "--force"], "--as must not be blank");
     expectUnused(mocks.install, mocks.sourceInstall);
   });
+  it.each([
+    ["./local-skill", ""],
+    ["@owner/calendar", "   "],
+  ])("rejects a blank --version before a forced install of %s", async (spec, version) => {
+    await expectFailure(
+      ["install", spec, "--version", version, "--force"],
+      "--version must not be blank",
+    );
+    expectUnused(mocks.install, mocks.sourceInstall);
+  });
+  it.each([
+    ["@owner/calendar", "--version", ""],
+    ["@owner/calendar", "--version", "   "],
+    ["@owner/calendar", "--tag", ""],
+    ["@owner/calendar", "--tag", "   "],
+  ])("rejects a blank %s %s before verifying a skill", async (slug, flag, value) => {
+    const expected =
+      flag === "--version" ? "--version must not be blank" : "--tag must not be blank";
+    await expectFailure(["verify", slug, flag, value]);
+    expect(stdout.join("\n")).toContain(expected);
+    expectUnused(mocks.target, mocks.verify);
+  });
+
   it.each([
     ["git:owner/tools", "git"],
     [".", "path"],
@@ -692,7 +724,7 @@ describe("skills cli commands", () => {
       await fs.mkdir(path.dirname(databasePath), { recursive: true });
       {
         using database = new DatabaseSync(databasePath);
-        database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+        database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`);
       }
       const before = await fs.readFile(databasePath);
       const { readBestEffortConfig } =
