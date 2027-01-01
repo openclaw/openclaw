@@ -200,17 +200,27 @@ export async function executeWorkspaceFilesystemOperation(
           assertScope();
         }
         switch (effect.type) {
-          case "write": {
+          case "write":
+          case "create": {
             const parent = path.dirname(absolutePath);
             const before =
-              process.platform === "win32"
-                ? undefined
-                : lstatSync(parent, { bigint: true, throwIfNoEntry: false });
-            await root.write(absolutePath, effect.content, {
-              mkdir: operation.boundary === "workspace" ? true : undefined,
-              mutationSymlinks: "reject",
-              assertBeforeMutation,
-            });
+              process.platform !== "win32" && (effect.type === "write" || effect.executableBits)
+                ? lstatSync(parent, { bigint: true, throwIfNoEntry: false })
+                : undefined;
+            if (effect.type === "create") {
+              await root.create(absolutePath, effect.content, {
+                mode:
+                  effect.executableBits === undefined ? undefined : 0o600 | effect.executableBits,
+                mutationSymlinks: "reject",
+                assertBeforeMutation,
+              });
+            } else {
+              await root.write(absolutePath, effect.content, {
+                mkdir: operation.boundary === "workspace" ? true : undefined,
+                mutationSymlinks: "reject",
+                assertBeforeMutation,
+              });
+            }
             if (before) {
               const object = publishedShellObject(absolutePath);
               if (
@@ -223,13 +233,6 @@ export async function executeWorkspaceFilesystemOperation(
             }
             break;
           }
-          case "create":
-            await root.create(absolutePath, effect.content, {
-              mode: effect.executableBits === undefined ? undefined : 0o600 | effect.executableBits,
-              mutationSymlinks: "reject",
-              assertBeforeMutation,
-            });
-            break;
           case "remove":
             await root.remove(relative, { assertBeforeMutation });
             break;

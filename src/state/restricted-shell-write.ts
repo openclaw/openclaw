@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { statSync, type BigIntStats } from "node:fs";
+import { lstatSync, statSync, type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { resolvePathPrefix } from "@openclaw/fs-safe/advanced";
+import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isNotFoundPathError } from "../infra/path-guards.js";
@@ -157,11 +158,15 @@ async function withPreviousFile<T>(
   file: string,
   run: (guard?: ShellWriteGuard) => Promise<T>,
   record?: PendingWrite,
+  exclusive = false,
 ) {
   let published: string | undefined;
-  const previous = await fs
-    .open(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW)
-    .catch(() => undefined);
+  let admitted = !exclusive;
+  const previous = exclusive
+    ? undefined
+    : await fs
+        .open(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW)
+        .catch(() => undefined);
   try {
     if (record) {
       await changeShellWrites({ add: record });
@@ -174,6 +179,10 @@ async function withPreviousFile<T>(
                 if (entryKey(file, record.pending.depth) !== record.location) {
                   throw new Error("Destination directory changed. Check the path and retry.");
                 }
+                if (exclusive && lstatSync(file, { throwIfNoEntry: false })) {
+                  throw new FsSafeError("already-exists", "file already exists");
+                }
+                admitted = true;
               },
               onPublished: (object) => {
                 published = object;
@@ -184,8 +193,12 @@ async function withPreviousFile<T>(
     } finally {
       const old = await previous?.stat({ bigint: true });
       const unlinked = old?.nlink === 0n ? restrictedShellObjectKey(old) : undefined;
-      if (record && published) {
-        await changeShellWrites({ remove: record.id, unlinked, add: { object: published } });
+      if (record && (published || !admitted)) {
+        await changeShellWrites({
+          remove: record.id,
+          unlinked,
+          add: published ? { object: published } : undefined,
+        });
       } else if (record) {
         await settleWrite(record, file, unlinked);
       } else if (unlinked) {
@@ -217,14 +230,15 @@ export async function withRestrictedShellWrite<T>(
   file: string,
   contents: string | Buffer | undefined,
   write: (guard?: ShellWriteGuard) => Promise<T>,
+  operation: "write" | "create" = "write",
 ): Promise<T> {
   if (process.platform === "win32") {
     return await write();
   }
-  const before = await statIfPresent(file);
+  const before = operation === "create" ? undefined : await statIfPresent(file);
   if (
     (before && !before.isFile()) ||
-    (contents !== undefined && (!before || !(before.mode & 0o111n)))
+    (operation === "write" && contents !== undefined && (!before || !(before.mode & 0o111n)))
   ) {
     return await write({
       assertCurrent: () => {
@@ -242,17 +256,22 @@ export async function withRestrictedShellWrite<T>(
   if (!location) {
     throw new Error("Cannot verify the destination directory. Check the path and retry.");
   }
-  return await withPreviousFile(file, write, {
-    id: randomUUID(),
-    location,
-    object: before ? revisionKey(before) : sha256Hex("missing"),
-    pending: {
-      pid: process.pid,
-      start: getProcessInstanceStartTime(process.pid),
-      ...(contents === undefined ? {} : { digest: sha256Hex(contents) }),
-      ...(depth === 1 ? {} : { depth }),
+  return await withPreviousFile(
+    file,
+    write,
+    {
+      id: randomUUID(),
+      location,
+      object: before ? revisionKey(before) : sha256Hex("missing"),
+      pending: {
+        pid: process.pid,
+        start: getProcessInstanceStartTime(process.pid),
+        ...(contents === undefined ? {} : { digest: sha256Hex(contents) }),
+        ...(depth === 1 ? {} : { depth }),
+      },
     },
-  });
+    operation === "create",
+  );
 }
 
 export async function reconcileRestrictedShellWrites(writes: ShellWrite[], file: string) {

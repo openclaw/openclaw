@@ -11,6 +11,7 @@ import { isHostRootEscapeError } from "./sandbox-paths.js";
 import { resolveSandboxFileMutationQueueKey } from "./sandbox/file-mutation-identity.js";
 import { createSandboxFsBridgeFromResolver } from "./test-helpers/host-sandbox-fs-bridge.js";
 import { isTrustedToolInputError } from "./tool-input-error.js";
+import { verifyGatewayShellFile } from "./workspace-write-scope.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 function makeDir(workspace = false) {
@@ -280,6 +281,41 @@ describe("applyPatch", () => {
     expect(memory.files.has("/sandbox/source.txt")).toBe(false);
     expect(result.details.summary.modified).toEqual(["dest.txt"]);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "tracks only the executable published by a restricted move after its directory moves",
+    async () => {
+      const { dir, file } = await makeFile("before\n", "source");
+      await fs.chmod(file, 0o700);
+      const move = () => buildUpdatePatch("source", "-before\n+after", "bin/sh");
+      await applyPatch(move(), { cwd: dir, workspaceOnly: true });
+      await fs.rename(path.join(dir, "bin"), path.join(dir, "held"));
+      const changed = path.join(dir, "held", "sh");
+      await expect(verifyGatewayShellFile(changed)).rejects.toThrow(/restore/i);
+
+      await makeFile("before\n", "source", dir);
+      await fs.chmod(file, 0o700);
+      const target = path.join(dir, "bin", "sh");
+      await fs.mkdir(path.dirname(target));
+      let installed = false;
+      await expect(
+        applyPatch(move(), {
+          cwd: dir,
+          workspaceOnly: true,
+          prepareHostFileMutation: async () => ({
+            assertCurrent() {
+              if (!installed) {
+                syncFs.writeFileSync(target, "after\n", { flag: "wx", mode: 0o700 });
+                installed = true;
+              }
+            },
+          }),
+        }),
+      ).rejects.toThrow(/already exists/i);
+      expect(await fs.readFile(file, "utf8")).toBe("before\n");
+      await expect(verifyGatewayShellFile(target)).resolves.toBeDefined();
+    },
+  );
 
   it.runIf(process.platform !== "win32").each([false, true])(
     "keeps moved scripts executable and writable within destination defaults (workspaceOnly=%s)",

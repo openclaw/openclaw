@@ -60,8 +60,11 @@ export async function mutateWorkspaceToolFile(
       signal,
     );
   const file = path.resolve(root.canonical, relativePath);
-  if (input.effect.type === "write") {
-    await withRestrictedShellWrite(file, input.effect.content, run);
+  if (
+    input.effect.type === "write" ||
+    (input.effect.type === "create" && input.effect.executableBits)
+  ) {
+    await withRestrictedShellWrite(file, input.effect.content, run, input.effect.type);
   } else if (input.effect.type === "remove") {
     await withRestrictedShellRemoval(file, run);
   } else {

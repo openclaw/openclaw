@@ -12,24 +12,22 @@ title: "Exec approvals"
 sidebarTitle: "Exec approvals"
 ---
 
-An agent can run a command on the Gateway or a node only when policy, the allowlist and any required approval agree.
-Tool policy and [elevated mode](/tools/elevated) also apply.
+Commands on a Gateway or node must satisfy policy, allowlists, approvals, tool policy and [elevated mode](/tools/elevated).
 
 <Note>
-The **stricter** of `tools.exec.*` and the host's approvals policy wins. For example, the host's
-`ask: "always"` overrides `ask: "on-miss"`. For the full-permission Gateway exception, see
-[Permission modes](/tools/permission-modes).
+The **stricter** host or `tools.exec.*` policy wins. Host `ask: "always"` overrides `ask: "on-miss"`.
+See [Permission modes](/tools/permission-modes) for the full-permission Gateway exception.
 </Note>
 
 ## Who can review session approvals
 
-Gateway clients need `operator.approvals` to resolve approvals. Collaborators with
-`sessions.others: "invited"` can see and resolve only their own turns' approvals. Session creators,
-administrators and teammates with role-wide access can review all turns. Agents cannot approve their own actions.
+Resolving approvals requires `operator.approvals`. Collaborators with `sessions.others: "invited"` see
+and resolve only their own turns' approvals. Session creators, administrators and teammates with
+role-wide access can review all turns. Agents cannot approve their own actions.
 
 ## Where it applies
 
-The host running the command checks approvals: the Gateway or a node (the macOS app or a headless node).
+The executing host (Gateway, macOS app or headless node) checks approvals.
 
 ### Trust model
 
@@ -39,14 +37,15 @@ The host running the command checks approvals: the Gateway or a node (the macOS 
 - Approval covers the command, working directory and environment. OpenClaw blocks changes to
   the [selected script](/tools/exec-approvals#interpreter%2Fruntime-commands), writable executables
   and launcher paths (including earlier `PATH` matches) before launch.
-- Keep the Gateway shell, its hard links and startup files outside agent-writable directories.
-  Unrestricted host writes can affect later commands. After exposure, restrict the writer and verify or
-  restore a trusted installation before reuse. Removing a link or container or restarting won't undo edits.
-- After an upgrade, a running sandbox may lack a record of its writable directory. Let active work finish.
-  Wait for idle stop or stop that sandbox normally, then retry so OpenClaw can start it and verify the mount.
-  Affected scheduled runs may be missed in the meantime.
-- If OpenClaw can't verify a writable Docker bind, expose its source directory to the Gateway without
-  a covering mount. Verify the source and recreate the sandbox, or choose read-only access if you don't need writes.
+- Keep the Gateway shell, hard links and startup files outside agent-writable directories.
+  Unrestricted writes can affect future commands. After exposure, restrict access and verify
+  or restore a trusted installation. Restarting or removing links or containers
+  won't undo edits.
+- After an upgrade, an unverified writable directory can block access to a running sandbox. Scheduled runs may
+  be missed. Let work finish, wait for idle stop or stop the sandbox normally, then retry for
+  a verified start.
+- If Docker bind verification fails, expose the source directory to the Gateway without covering
+  mounts. Verify it and recreate the sandbox, or use read-only access when possible.
 
 ### macOS split
 
@@ -58,7 +57,7 @@ Older nodes can ignore `nice`, leaving priority unchanged. Older apps can reject
 approved wrappers from updated nodes with `allowlist miss`. Unattended jobs may miss runs.
 Keep grants, update the app and verify the wrapper's effect before resuming.
 
-Native computer use blocks clicks on pending approvals. Browser and other automation can still click.
+Native computer use blocks approval clicks. Browser and other automation can still click.
 Avoid unrestricted computer use with ask mode for untrusted models.
 
 <a id="macos-ipc-flow" />
