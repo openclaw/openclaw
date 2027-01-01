@@ -349,7 +349,6 @@ describe("isDeliveredMessageToolOnlySourceReplyResult", () => {
   it.each<Case>([
     ["confirmed poll", poll, confirmed({ ok: true, pollId: "poll-1" }), true],
     ["unconfirmed poll", poll, { details: { ok: true, pollId: "poll-1" } }, false],
-    // A roll is outside the reply-action names; only the producer's recorded route accepts it.
     ["confirmed dice", dice, confirmed({ ok: true }), true],
     ["unconfirmed dice", { ...dice, to: "direct:someone-else" }, { details: { ok: true } }, false],
     ["implicit send", send, sent, true, { deliveryConfirmed: true }],

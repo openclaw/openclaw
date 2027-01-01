@@ -744,7 +744,6 @@ describe("Telegram registered action authority and input contracts", () => {
   );
 
   it("forwards the silent option to a dice roll and withdraws dice with the send gate", async () => {
-    // Bot API supports silent rolls, and dice rides the sendMessage gate rather than one of its own.
     await invoke("dice", { to: "-1001", diceEmoji: "\u{1F3B2}", silent: true });
 
     expect(endpoints).toEqual(["/bot123456:telegram-send-http-fixture/sendDice"]);
@@ -767,7 +766,6 @@ describe("Telegram registered action authority and input contracts", () => {
   });
 
   it("reports a dice roll's topic receipt so a roll into a forum topic completes its reply", async () => {
-    // Only receipt.threadId can match a topic-addressed roll back to its source conversation.
     await expect(invoke("dice", { to: "-1001", messageThreadId: 77 })).resolves.toMatchObject({
       details: { ok: true, receipt: { threadId: "77" } },
     });

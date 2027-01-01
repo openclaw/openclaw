@@ -352,8 +352,6 @@ it("saves the text a current-source poll delivered with its question", async () 
   );
 });
 
-// Unlike the poll above, a roll is a current-source delivery, yet it still owns no transcript:
-// the send text it carries reaches no recipient.
 it("keeps a dice delivery out of the transcript while it carries ignored send text", async () => {
   const params = source("testchat", "direct:user-1", {
     action: "dice",
@@ -361,7 +359,6 @@ it("keeps a dice delivery out of the transcript while it carries ignored send te
     deliveredPayload: { ok: true, messageId: "dice-1" },
   });
   expect(isDeliveredCurrentSourceReply(params)).toBe(true);
-  // The gateway warns about a final reply it expected to mirror; a roll must not be one.
   expect(shouldMirrorDeliveredSourceReplyToTranscript(params)).toBe(false);
   await expect(mirrorDeliveredSourceReplyToTranscript(params)).resolves.toBe(false);
   expect(transcriptMocks.append).not.toHaveBeenCalled();

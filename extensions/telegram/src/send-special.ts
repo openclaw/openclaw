@@ -104,7 +104,6 @@ export async function sendDiceTelegram(
   emoji: string | undefined,
   opts: TelegramDiceOpts,
 ): Promise<TelegramDiceSendResult> {
-  // Telegram rejects sendDice faces that carry an emoji presentation selector.
   const normalized = (emoji ?? "").trim().replace(/[\uFE0E\uFE0F]/gu, "") || "\u{1F3B2}";
   const face = TELEGRAM_DICE_EMOJI.find((candidate) => candidate === normalized);
   if (!face) {

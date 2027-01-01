@@ -110,7 +110,6 @@ describe("outbound policy helpers", () => {
   });
 
   it("guards a dice roll like any other target-addressed send", () => {
-    // A roll is recipient-visible and addressed by `to`, so it clears the same guard.
     expectCrossContextPolicyResult(/target="C999" while bound to "C123"/, {
       cfg: {
         channels: { workspace: { botToken: "workspace-test", appToken: "workspace-app-test" } },
