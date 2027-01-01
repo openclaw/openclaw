@@ -1,0 +1,58 @@
+.openclaw-native-android {
+  --native-scrim: color-mix(in srgb, black 80%, transparent);
+
+  &[data-theme-mode="light"] {
+    --native-scrim: color-mix(in srgb, black 56%, transparent);
+  }
+
+  .confirm-dialog--compact {
+    --openclaw-modal-backdrop-color: var(--native-scrim);
+    --overlay-modal-radius: 28px;
+    --overlay-modal-title-size: 21px;
+
+    .oc-modal-dialog {
+      width: fit-content;
+      min-width: min(280px, calc(100vw - 40px));
+      max-width: min(390px, calc(100vw - 40px));
+      corner-shape: round;
+    }
+
+    .oc-dialog__header {
+      row-gap: 16px;
+      padding: 22px 22px 0;
+    }
+
+    .oc-dialog__title {
+      line-height: 1.3;
+      letter-spacing: -0.5px;
+    }
+
+    .oc-dialog__description {
+      font-size: 14px;
+      font-weight: 500;
+      line-height: 21px;
+    }
+
+    .oc-modal-dialog .oc-dialog__footer {
+      gap: 8px;
+      width: auto;
+      padding: 22px 22px 16px;
+    }
+
+    .oc-modal-dialog .oc-dialog__footer .btn {
+      flex: none;
+      min-height: 48px;
+      padding: 8px 12px;
+      border-radius: 24px;
+      background: transparent;
+      box-shadow: none;
+      color: var(--text-strong);
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    .oc-modal-dialog .oc-dialog__footer .btn.danger {
+      color: var(--danger);
+    }
+  }
+}

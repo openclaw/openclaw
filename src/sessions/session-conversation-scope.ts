@@ -1,7 +1,11 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { SessionConversationScope } from "../config/sessions/types.js";
-import { parseRawSessionConversationRef, parseThreadSessionSuffix } from "./session-key-utils.js";
+import {
+  parseRawSessionConversationRef,
+  parseSessionDeliveryRoute,
+  parseThreadSessionSuffix,
+} from "./session-key-utils.js";
 
 /** The channel group or channel a session key names, if any. */
 export function resolveSessionKeyConversationScope(
@@ -9,6 +13,10 @@ export function resolveSessionKeyConversationScope(
 ): SessionConversationScope | undefined {
   const raw = (sessionKey ?? "").trim();
   if (!raw) {
+    return undefined;
+  }
+  const peerKind = parseSessionDeliveryRoute(raw)?.peerKind;
+  if (peerKind === "direct" || peerKind === "dm") {
     return undefined;
   }
   const { baseSessionKey, threadId } = parseThreadSessionSuffix(raw);

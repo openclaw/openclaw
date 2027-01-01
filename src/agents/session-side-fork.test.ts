@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { CLI_FORK_HISTORY_REFUSAL } from "./cli-runner/history-boundary.js";
 
 const sessionKey = "agent:main:dashboard:btw-in-progress";
 const inProgressPrompt = "Run the migration and report the row count.";
@@ -11,11 +12,28 @@ const nativeOwnership = vi.hoisted(() => ({
   current: undefined as { modelRef: { provider: string; model: string } } | undefined,
 }));
 const cliExecutionProvider = vi.hoisted(() =>
-  vi.fn<(params: { authProfileId?: string }) => string | undefined>(() => undefined),
+  vi.fn<
+    (
+      params: Parameters<
+        typeof import("./model-runtime-aliases.js").resolveCliRuntimeExecutionProvider
+      >[0],
+    ) => string | undefined
+  >(() => undefined),
 );
 const cliBackends = vi.hoisted(() =>
-  vi.fn<() => { id: string; subscriptionAuthDispatch?: boolean }[]>(() => []),
+  vi.fn<
+    () => {
+      id: string;
+      modelProvider?: string;
+      subscriptionAuthDispatch?: boolean;
+      config?: { command: string };
+    }[]
+  >(() => []),
 );
+const sideAuthStore = vi.hoisted(() => ({
+  version: 1,
+  profiles: {} as Record<string, { provider: string; type: "api_key"; key: string }>,
+}));
 const sessionAuthSelection = vi.hoisted(() =>
   vi.fn<() => Promise<{ profileId: string; source: "auto" | "user" } | undefined>>(
     async () => undefined,
@@ -29,6 +47,10 @@ vi.mock("./model-runtime-aliases.js", async (importOriginal) => ({
 vi.mock("../plugins/cli-backends.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/cli-backends.runtime.js")>()),
   resolveRuntimeCliBackends: cliBackends,
+}));
+vi.mock("./auth-profiles/store-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./auth-profiles/store-runtime.js")>()),
+  ensureAuthProfileStoreAsync: async () => sideAuthStore,
 }));
 vi.mock("./auth-profiles/session-override.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./auth-profiles/session-override.js")>()),
@@ -83,8 +105,6 @@ vi.mock("./session-side-fork-runtime.js", async (importOriginal) => ({
 const { createTestOperatorAuthority } = await import("./admitted-run-context.test-support.js");
 const { runSessionSideFork, SideQuestionUnavailableError } = await import("./session-side-fork.js");
 const { SessionForkNoContextError } = await import("./session-fork-run.js");
-const { resolveEmbeddedCliBackendDispatchEligibilityAsync } =
-  await import("./embedded-agent-runner/cli-backend-dispatch-eligibility.js");
 
 const sideQuestion = (
   cfg: OpenClawConfig = {},
@@ -93,7 +113,16 @@ const sideQuestion = (
     "operatorAuthority" | "assertCurrent" | "sideForkHistory"
   > &
     Partial<
-      Pick<Parameters<typeof runSessionSideFork>[0], "owner" | "prompt" | "optionalTools">
+      Pick<
+        Parameters<typeof runSessionSideFork>[0],
+        | "owner"
+        | "prompt"
+        | "optionalTools"
+        | "provider"
+        | "model"
+        | "sessionEntry"
+        | "explicitModel"
+      >
     > = {},
 ) =>
   runSessionSideFork({
@@ -257,6 +286,17 @@ describe("runSessionSideFork", () => {
       message: "The side question produced no answer. Try asking again.",
     });
   });
+  it("explains an account refusal only for side questions", async () => {
+    const error = new Error(CLI_FORK_HISTORY_REFUSAL);
+    forkLatestTurn.mockRejectedValue(error);
+    await expect(sideQuestion()).rejects.toMatchObject({
+      cause: error,
+      userMessage: expect.stringContaining("Start a new chat"),
+    });
+    await expect(
+      sideQuestion({}, { owner: "plugin:reviewer", prompt: "Review the work." }),
+    ).rejects.toBe(error);
+  });
   it("decides CLI eligibility with the session's selected auth profile", async () => {
     activePrompt.mockReturnValue(undefined);
     forkLatestTurn.mockResolvedValue({ status: "settled", value: { text: "ok" } });
@@ -281,23 +321,132 @@ describe("runSessionSideFork", () => {
     }
   });
 
-  it("agrees with CLI dispatch when a directly registered provider has a CLI alias", async () => {
+  it.each([
+    { runtime: "config", account: "auto", expectedBackend: "claude-cli" },
+    { runtime: "session", account: "auto", expectedBackend: "claude-cli" },
+    { runtime: "session", account: "none", expectedBackend: "claude-cli" },
+    { runtime: "direct", account: "user", expectedBackend: undefined },
+    { runtime: "explicit-other", account: "auto", expectedBackend: undefined },
+    { runtime: "explicit-same", account: "auto", expectedBackend: "claude-cli" },
+  ] as const)(
+    "keeps the selected route for $runtime runtime with $account account selection",
+    async ({ runtime, account, expectedBackend }) => {
+      const actual = await vi.importActual<typeof import("./model-runtime-aliases.js")>(
+        "./model-runtime-aliases.js",
+      );
+      cliExecutionProvider.mockImplementation(actual.resolveCliRuntimeExecutionProvider);
+      cliBackends.mockReturnValue([
+        {
+          id: "claude-cli",
+          modelProvider: "anthropic",
+          subscriptionAuthDispatch: true,
+          config: { command: "claude" },
+        },
+      ]);
+      sessionAuthSelection.mockResolvedValue(
+        account === "none" ? undefined : { profileId: "anthropic:api", source: account },
+      );
+      forkLatestTurn.mockClear();
+      forkLatestTurn.mockResolvedValue({ status: "settled", value: { text: "answer" } });
+      const cfg: OpenClawConfig = {
+        agents: {
+          defaults: {
+            models: {
+              "anthropic/claude-opus-5-6": {
+                agentRuntime: { id: runtime === "explicit-same" ? "openclaw" : "claude-cli" },
+              },
+              "anthropic/claude-sonnet-5-5": { agentRuntime: { id: "openclaw" } },
+            },
+          },
+        },
+      };
+      if (runtime === "session") {
+        cfg.agents = {};
+      }
+      try {
+        await expect(
+          sideQuestion(cfg, {
+            provider: "anthropic",
+            model: runtime === "explicit-other" ? "claude-sonnet-5-5" : "claude-opus-5-6",
+            explicitModel:
+              runtime === "explicit-other" || runtime === "explicit-same" ? true : undefined,
+            sessionEntry: {
+              sessionId: "fixture-session",
+              updatedAt: 1,
+              providerOverride: "anthropic",
+              modelOverride: "claude-opus-5-6",
+              ...(runtime === "config"
+                ? {}
+                : { agentRuntimeOverride: runtime === "direct" ? "openclaw" : "claude-cli" }),
+            },
+          }),
+        ).resolves.toEqual({ text: "answer" });
+        const selected = forkLatestTurn.mock.calls[0]?.[0].currentModel;
+        expect(selected.cliBackend).toBe(expectedBackend);
+        if (expectedBackend) {
+          expect(selected.auth).toEqual({
+            profileId: account === "none" ? undefined : "anthropic:api",
+            source: account === "none" ? undefined : account,
+          });
+        }
+      } finally {
+        cliBackends.mockReturnValue([]);
+        cliExecutionProvider.mockReturnValue(undefined);
+        sessionAuthSelection.mockResolvedValue(undefined);
+      }
+    },
+  );
+
+  it.each([
+    { source: "auto", provider: "openai", expected: undefined },
+    { source: "user", provider: "openai", expected: undefined },
+    { source: "user", provider: "anthropic", expected: "source:account" },
+    { source: "user", provider: undefined, expected: "source:account" },
+  ] as const)(
+    "filters only the side question’s incompatible $source pin for $provider",
+    async ({ source, provider, expected }) => {
+      const entry = {
+        sessionId: "source-session",
+        updatedAt: 1,
+        authProfileOverride: "source:account",
+        authProfileOverrideSource: source,
+        agentRuntimeOverride: "claude-cli",
+      };
+      const before = structuredClone(entry);
+      sideAuthStore.profiles = provider
+        ? { "source:account": { provider, type: "api_key", key: "synthetic" } }
+        : {};
+      sessionAuthSelection.mockResolvedValue({ profileId: "source:account", source });
+      cliBackends.mockReturnValue([{ id: "claude-cli", subscriptionAuthDispatch: true }]);
+      forkLatestTurn.mockResolvedValue({ status: "settled", value: { text: "answer" } });
+      try {
+        await expect(
+          sideQuestion({}, { provider: "anthropic", sessionEntry: entry }),
+        ).resolves.toEqual({ text: "answer" });
+        expect(forkLatestTurn.mock.lastCall?.[0].currentModel).toMatchObject({
+          cliBackend: "claude-cli",
+          auth: { profileId: expected, source: expected ? source : undefined },
+        });
+        expect(entry).toEqual(before);
+      } finally {
+        sideAuthStore.profiles = {};
+        sessionAuthSelection.mockResolvedValue(undefined);
+        cliBackends.mockReturnValue([]);
+      }
+    },
+  );
+
+  it("uses the run-entry CLI alias when the provider is also registered directly", async () => {
     activePrompt.mockReturnValue(undefined);
     forkLatestTurn.mockResolvedValue({ status: "settled", value: { text: "ok" } });
     cliBackends.mockReturnValue([
-      { id: "fixture-cli" },
+      { id: "fixture-cli", subscriptionAuthDispatch: true },
       { id: "fixture", subscriptionAuthDispatch: true },
     ]);
     cliExecutionProvider.mockReturnValue("fixture-cli");
     try {
       await expect(sideQuestion()).resolves.toEqual({ text: "ok" });
-      await expect(
-        resolveEmbeddedCliBackendDispatchEligibilityAsync({
-          provider: "fixture",
-          model: "model",
-          preparedAuthStore: { version: 1, profiles: {} },
-        }),
-      ).resolves.toEqual({ provider: "fixture" });
+      expect(forkLatestTurn.mock.lastCall?.[0].currentModel.cliBackend).toBe("fixture-cli");
     } finally {
       cliBackends.mockReturnValue([]);
       cliExecutionProvider.mockReturnValue(undefined);

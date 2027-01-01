@@ -16,7 +16,9 @@ import {
   renderTerminalSafeTable,
 } from "../../packages/terminal-core/src/table.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
-import { formatGatewayTransportErrorJson } from "../gateway/call.js";
+import type { GatewayCallBinding } from "../gateway/call-options.js";
+import { formatGatewayTransportErrorJson, gatewayCallBindingFor } from "../gateway/call.js";
+import { projectGatewayUrlForDiagnostics } from "../gateway/connection-details.js";
 import type {
   DevicePairingList,
   DeviceTokenSummary,
@@ -108,14 +110,126 @@ function redactLocalPairedDevice(device: InfraPairedDevice): PairedDevice {
   };
 }
 
+type AdminReadFailure = { reason: string; nextStep: string };
+
+function approveCommandFor(requestId: string, opts: DevicesRpcOpts) {
+  const url = normalizeOptionalString(opts.url);
+  const fromEnv = !url && normalizeOptionalString(process.env.OPENCLAW_GATEWAY_URL);
+  const hideUrl = url !== undefined && projectGatewayUrlForDiagnostics(url) !== url;
+  const explicit = normalizeOptionalString(opts.token) ?? normalizeOptionalString(opts.password);
+  const envCredentials =
+    !fromEnv || explicit
+      ? []
+      : ["OPENCLAW_GATEWAY_TOKEN", "OPENCLAW_GATEWAY_PASSWORD"].filter((name) =>
+          normalizeOptionalString(process.env[name]),
+        );
+  return {
+    command: formatPairingApproveCommand("devices", requestId, {
+      ...opts,
+      url: hideUrl ? "<original-gateway-url>" : url,
+    }),
+    reuse: [
+      ...(fromEnv ? ["OPENCLAW_GATEWAY_URL"] : []),
+      ...envCredentials,
+      ...(hideUrl ? ["--url"] : []),
+      ...(normalizeOptionalString(opts.token) ? ["--token"] : []),
+      ...(normalizeOptionalString(opts.password) ? ["--password"] : []),
+    ],
+  };
+}
+
+async function readGatewayPairingList(
+  opts: DevicesRpcOpts,
+  signal: AbortSignal | undefined,
+  onAdminReadFailed: ((failure: AdminReadFailure) => void) | undefined,
+): Promise<DevicePairingList> {
+  const admitted: {
+    method?: string;
+    scopes?: readonly string[];
+    roleAllowsAdmin?: boolean;
+    binding?: GatewayCallBinding;
+  } = {};
+  const list = parseDevicePairingList(
+    await callGatewayCli(
+      "device.pair.list",
+      opts,
+      {},
+      {
+        scopes: [PAIRING_SCOPE],
+        signal,
+        onHelloOk: (hello) => {
+          admitted.method = hello.auth?.method;
+          admitted.scopes = hello.auth?.scopes;
+          admitted.roleAllowsAdmin = hello.auth?.roleAllowsAdmin;
+          admitted.binding = gatewayCallBindingFor(hello);
+        },
+      },
+    ),
+  );
+  const [own, ...others] = list.paired;
+  const ownToken = own?.tokens?.find((token) => token.role === OPERATOR_ROLE && !token.revokedAtMs);
+  if (
+    !onAdminReadFailed ||
+    admitted.method !== "device-token" ||
+    admitted.scopes?.includes(ADMIN_SCOPE) ||
+    admitted.roleAllowsAdmin === false ||
+    others.length > 0 ||
+    !ownToken?.scopes?.includes(ADMIN_SCOPE)
+  ) {
+    return list;
+  }
+  if (!admitted.binding) {
+    onAdminReadFailed({
+      reason: "The Gateway's reply did not identify this device sign-in.",
+      nextStep: "Pass the Gateway token or password with --token or --password.",
+    });
+    return list;
+  }
+  signal?.throwIfAborted();
+  const adminRead: { scopes?: readonly string[] } = {};
+  try {
+    const full = parseDevicePairingList(
+      await callGatewayCli(
+        "device.pair.list",
+        opts,
+        {},
+        {
+          scopes: [ADMIN_SCOPE],
+          boundTo: admitted.binding,
+          signal,
+          onHelloOk: (hello) => {
+            adminRead.scopes = hello.auth?.scopes;
+          },
+        },
+      ),
+    );
+    if (adminRead.scopes?.some((scope) => scope === ADMIN_SCOPE || scope === PAIRING_SCOPE)) {
+      return full;
+    }
+    onAdminReadFailed({
+      reason: "The Gateway admitted this device's connection without operator.admin.",
+      nextStep:
+        "Use a device that is already an administrator, or pass the Gateway token or password with --token or --password.",
+    });
+    return list;
+  } catch (error) {
+    signal?.throwIfAborted();
+    const [firstLine = ""] = normalizeErrorMessage(error).split(/\r?\n/u, 1);
+    onAdminReadFailed({
+      reason: projectGatewayUrlForDiagnostics(sanitizeForLog(firstLine)),
+      nextStep: "Run the command again to retry.",
+    });
+    return list;
+  }
+}
+
 async function listPairingWithFallback(
   opts: DevicesRpcOpts,
   signal?: AbortSignal,
+  onAdminReadFailed?: (failure: AdminReadFailure) => void,
 ): Promise<DevicePairingList> {
   try {
-    return parseDevicePairingList(
-      await callGatewayCli("device.pair.list", opts, {}, { scopes: [PAIRING_SCOPE], signal }),
-    );
+    return await readGatewayPairingList(opts, signal, onAdminReadFailed);
   } catch (error) {
     signal?.throwIfAborted();
     const fallback = await resolveLocalPairingFallback(opts, error, signal);
@@ -522,7 +636,18 @@ function failDevicesCommand(json: boolean | undefined, ...lines: string[]): void
 export async function runDevicesListCommand(opts: DevicesRpcOpts): Promise<void> {
   let list: DevicePairingList | null;
   try {
-    list = await readUnlessAborted((signal) => listPairingWithFallback(opts, signal));
+    list = await readUnlessAborted((signal) =>
+      listPairingWithFallback(opts, signal, ({ reason, nextStep }) => {
+        defaultRuntime.error(
+          [
+            theme.warn(
+              `Could not read other devices with operator.admin, so only this device's entries are shown. ${nextStep}`,
+            ),
+            terminalText`Reason: ${reason}`,
+          ].join("\n"),
+        );
+      }),
+    );
   } catch (error) {
     if (opts.json) {
       const payload = formatGatewayTransportErrorJson(error);
@@ -719,8 +844,21 @@ export async function runDevicesApproveCommand(
   const usingImplicitSelection = !resolvedRequestId || Boolean(opts.latest);
   let selectedRequest: PendingDevice | null = null;
   if (usingImplicitSelection) {
-    pairingList = await readUnlessAborted((signal) => listPairingWithFallback(opts, signal));
+    const adminRead: { failure?: AdminReadFailure } = {};
+    pairingList = await readUnlessAborted((signal) =>
+      listPairingWithFallback(opts, signal, (failure) => {
+        adminRead.failure = failure;
+      }),
+    );
     if (!pairingList) {
+      return;
+    }
+    if (adminRead.failure !== undefined) {
+      failDevicesCommand(
+        opts.json,
+        terminalText`Could not read pending requests with operator.admin, so no request was selected. ${adminRead.failure.nextStep} To approve a request you already know, rerun this command in the same shell with the request ID instead of --latest.`,
+        terminalText`Reason: ${adminRead.failure.reason}`,
+      );
       return;
     }
     selectedRequest = selectLatestPendingRequest(pairingList.pending);
@@ -736,14 +874,7 @@ export async function runDevicesApproveCommand(
       req,
       lookupPairedDevice(indexPairedDevices(pairingList?.paired), req),
     );
-    const approveCommand = formatPairingApproveCommand("devices", req.requestId, opts);
-    const flags: string[] = [];
-    if (normalizeOptionalString(opts.token)) {
-      flags.push("--token");
-    }
-    if (normalizeOptionalString(opts.password)) {
-      flags.push("--password");
-    }
+    const { command: approveCommand, reuse: flags } = approveCommandFor(req.requestId, opts);
     const authReminder =
       flags.length === 0
         ? ""
@@ -760,6 +891,7 @@ export async function runDevicesApproveCommand(
         requiresAuthFlags: {
           token: Boolean(normalizeOptionalString(opts.token)),
           password: Boolean(normalizeOptionalString(opts.password)),
+          ...(flags.includes("--url") ? { url: true } : {}),
         },
       });
       defaultRuntime.exit(1);

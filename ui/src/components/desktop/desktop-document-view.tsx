@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { registerDesktopEnglish } from "../../i18n/locales/en-desktop.ts";
+import { createDocumentTitle } from "../../lib/reactive/document-title.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { Icon } from "../solid/icon.tsx";
 import { PanelLoadingSkeleton } from "../solid/panel-loading-skeleton.tsx";
@@ -16,6 +17,7 @@ registerEnglishCatalog(registerDesktopEnglish);
 
 type DesktopDocumentViewOptions = Omit<Parameters<typeof DesktopPanelContent>[0], "connection"> & {
   surfaceRef: (element: HTMLElement | undefined) => void;
+  machineName: string | null;
   controlling: boolean;
   sizing: DesktopSizingOptions;
   keyboard: DesktopMobileKeyboard;
@@ -27,6 +29,13 @@ type DesktopDocumentViewOptions = Omit<Parameters<typeof DesktopPanelContent>[0]
 };
 
 export function DesktopDocumentView(props: DesktopDocumentViewOptions) {
+  createDocumentTitle(() => {
+    const viewing =
+      props.state === "connecting" || props.state === "connected" || props.state === "disconnected";
+    return viewing && props.machineName
+      ? `${t("desktop.title")} · ${props.machineName}`
+      : t("desktop.title");
+  });
   return (
     <section class="desktop-document" aria-label={t("desktop.title")}>
       <DesktopPanelContent

@@ -363,7 +363,8 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
       (row.status === "failed" || row.status === "timeout") &&
       (row.lastReadAt == null || failureAt > row.lastReadAt);
     const agentStatusActive = Boolean(row.agentStatus && row.agentStatus.expiresAt > Date.now());
-    const unread = row.unread === true || unreadFailure || agentStatusActive;
+    const neverRead = row.lastActivityAt != null && row.createdAt == null && row.lastReadAt == null;
+    const unread = row.unread === true || unreadFailure || agentStatusActive || neverRead;
     const ready =
       this.secondarySessionReadsReady() && !(state.client && pendingReconnectReply(state.client));
     if (!unread && (ready || this.unreadPatchGuard.hasPendingPatch(state.sessionKey))) {

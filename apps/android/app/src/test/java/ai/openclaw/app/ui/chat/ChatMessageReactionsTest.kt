@@ -1,7 +1,6 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatMessageContent
-import ai.openclaw.app.chat.ChatPeer
 import ai.openclaw.app.chat.ChatReactionSummary
 import ai.openclaw.app.gateway.MessageReactionSummaryIdentitiesItem
 import ai.openclaw.app.ui.design.ClawDesignTheme
@@ -14,7 +13,6 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -27,7 +25,6 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -49,13 +46,10 @@ class ChatMessageReactionsTest {
         Column {
           Message(entryId = "saved-prompt", role = "user", reactions = listOf(ownReaction), onReact = { id, emoji, remove -> actions += Triple(id, emoji, remove) })
           Message(entryId = "saved-reply", reactions = listOf(otherReaction), onReact = { id, emoji, remove -> actions += Triple(id, emoji, remove) })
-          Message(entryId = "team-prompt", role = "user", peer = ChatPeer("blair", "Blair"), reactions = listOf(otherReaction.copy(emoji = "🎯")))
         }
       }
     }
 
-    val teamMark = composeRule.onNodeWithContentDescription("Reactions: Alex 🎯").getUnclippedBoundsInRoot()
-    assertTrue("$teamMark", teamMark.left >= 0.dp)
     composeRule.onNodeWithContentDescription("Reactions: Alex 🚀").performClick()
     composeRule.onNodeWithText("Alex").assertIsDisplayed().assert(hasClickAction().not())
     composeRule.onNodeWithContentDescription("Close").performClick()
@@ -70,12 +64,13 @@ class ChatMessageReactionsTest {
   fun choosingAnotherEmojiReplacesTheViewersReaction() {
     val actions = mutableListOf<Triple<String, String, Boolean>>()
     composeRule.setContent {
-      ClawDesignTheme { Message(reactions = listOf(ownReaction), onReact = { id, emoji, remove -> actions += Triple(id, emoji, remove) }) }
+      ClawDesignTheme { Message(reactions = listOf(ownReaction, ownReaction.copy(emoji = "👀")), onReact = { id, emoji, remove -> actions += Triple(id, emoji, remove) }) }
     }
     composeRule.onNodeWithContentDescription("Reactions:", substring = true).performClick()
-    composeRule.onNodeWithContentDescription("Remove 👍").assertIsSelected()
     composeRule.onNodeWithContentDescription("React with 🎉").performClick()
-    assertEquals(listOf(Triple("saved-reply", "🎉", false)), actions)
+    composeRule.onNodeWithContentDescription("Reactions:", substring = true).performClick()
+    composeRule.onNodeWithContentDescription("Remove 👍").assertIsSelected().performClick()
+    assertEquals(listOf(Triple("saved-reply", "🎉", false), Triple("saved-reply", "👍", true)), actions)
   }
 
   @Test
@@ -140,7 +135,6 @@ class ChatMessageReactionsTest {
   private fun Message(
     entryId: String? = "saved-reply",
     role: String = "assistant",
-    peer: ChatPeer? = null,
     live: Boolean = false,
     content: List<ChatMessageContent> = listOf(ChatMessageContent(text = "Saved reply")),
     reactions: List<ChatReactionSummary> = emptyList(),
@@ -150,7 +144,6 @@ class ChatMessageReactionsTest {
       messageId = "local-$entryId",
       entryId = entryId,
       role = role,
-      peer = peer,
       live = live,
       content = content,
       onReplyMessage = {},

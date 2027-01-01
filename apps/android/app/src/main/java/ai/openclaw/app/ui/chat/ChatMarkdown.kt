@@ -139,7 +139,6 @@ fun ChatMarkdown(
   textColor: Color,
   isStreaming: Boolean = false,
   bodyStyle: TextStyle = ClawTheme.type.body.copy(lineHeight = 25.sp),
-  linkColor: Color = ClawTheme.colors.accent,
   progressBars: Boolean = false,
 ) {
   val blocks = remember(text, isStreaming) { segmentChatMarkdown(text, isStreaming) }
@@ -148,7 +147,7 @@ fun ChatMarkdown(
     InlineStyles(
       inlineCodeBg = ClawTheme.colors.codeBg,
       inlineCodeColor = ClawTheme.colors.codeText,
-      linkColor = linkColor,
+      linkColor = textColor,
       baseCallout = bodyStyle,
     )
 
@@ -1158,7 +1157,7 @@ internal fun ChatMarkdownText(
           }
         }
     }
-  Text(text = text, style = style, color = color, modifier = modifier, textAlign = textAlign, inlineContent = swatches, onTextLayout = onTextLayout)
+  ChatLinkText(text = text, style = style, color = color, modifier = modifier, textAlign = textAlign, inlineContent = swatches, onTextLayout = onTextLayout)
 }
 
 private val hexColorRegex = Regex("#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})")

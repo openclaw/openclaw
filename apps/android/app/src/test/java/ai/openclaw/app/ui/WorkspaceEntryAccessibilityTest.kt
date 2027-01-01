@@ -99,9 +99,11 @@ class WorkspaceEntryAccessibilityTest {
     folder.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Folder"))
     file.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "File"))
 
+    composeRule.onNodeWithText("main").assertIsDisplayed()
     folder.performClick()
     composeRule.waitForIdle()
     awaitEntry("nested")
+    composeRule.onNodeWithText("main / Files").assertIsDisplayed()
     val nested = composeRule.onNode(hasText("nested") and hasClickAction())
     nested.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "File"))
     nested.performClick()

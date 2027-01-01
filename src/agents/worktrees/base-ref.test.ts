@@ -4,9 +4,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -18,10 +17,6 @@ import {
   readCommandProcessFailure,
   recordCommandProcessFailure,
 } from "../../process/exec-result.js";
-import {
-  closeOpenClawStateDatabaseAsync,
-  closeOpenClawStateDatabaseForTest,
-} from "../../state/openclaw-state-db.js";
 import {
   createTestCheckpoint,
   createEnteredGate,
@@ -41,34 +36,29 @@ import { ManagedWorktreeService } from "./service.js";
 import { useManagedWorktreeTestRepository } from "./service.test-support.js";
 import { useWorktreeStateRoots } from "./state-fixture.test-support.js";
 
-const lookupTempDirs = useAutoCleanupTempDirTracker(afterEach);
-
 describe("worktree default-base preparation", () => {
   let root: string;
-  let repo: string;
-  let createRemote: (mainCommit?: string) => Promise<string>;
-  let createChildCommit: (tree?: string, message?: string) => Promise<string>;
+  const lookupTempDirs = useWorktreeStateRoots(undefined, clearRuntimeConfigSnapshot);
 
   beforeEach(async () => {
     root = lookupTempDirs.make("openclaw-worktree-branches-", await fs.realpath(os.tmpdir()));
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
     vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(root, "global.gitconfig"));
-    ({ repo, createRemote, createChildCommit } = await createWorktreeBranchGitFixture(root));
     setRuntimeConfigSnapshot({});
   });
 
-  afterEach(async () => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-    await closeOpenClawStateDatabaseAsync();
-    closeOpenClawStateDatabaseForTest();
-    clearRuntimeConfigSnapshot();
-    await fs.rm(root, { recursive: true, force: true });
-  });
+  async function createTrackedOrigin() {
+    const { repo, createRemote, createChildCommit } = await createWorktreeBranchGitFixture(root);
+    const remote = await createRemote();
+    await git(repo, "fetch", "origin");
+    await git(repo, "remote", "set-head", "origin", "main");
+    return { repo, remote, createChildCommit };
+  }
 
   it("coalesces default discovery and refreshes settled refs after their freshness window", async ({
     signal,
   }) => {
+    const { repo, createRemote } = await createWorktreeBranchGitFixture(root);
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     const remote = await createRemote();
@@ -140,9 +130,7 @@ describe("worktree default-base preparation", () => {
   });
 
   it("keeps an explicit default branch after origin renames its default", async () => {
-    const remote = await createRemote();
-    await git(repo, "fetch", "origin");
-    await git(repo, "remote", "set-head", "origin", "main");
+    const { repo, remote, createChildCommit } = await createTrackedOrigin();
     const main = await git(repo, "rev-parse", "origin/main");
     const next = await createChildCommit(undefined, "next");
     await git(repo, "push", "-q", "origin", `${next}:refs/heads/next`);
@@ -154,9 +142,7 @@ describe("worktree default-base preparation", () => {
   });
 
   it("keeps a local default branch that has commits origin lacks", async () => {
-    await createRemote();
-    await git(repo, "fetch", "origin");
-    await git(repo, "remote", "set-head", "origin", "main");
+    const { repo, createChildCommit } = await createTrackedOrigin();
     const local = await createChildCommit(undefined, "local work");
     await git(repo, "update-ref", "refs/heads/main", local);
     await expect(resolveWorktreeBase(repo, "main")).resolves.toMatchObject({
@@ -166,9 +152,7 @@ describe("worktree default-base preparation", () => {
   });
 
   it("resolves refs/heads/<default> as the local branch", async () => {
-    await createRemote();
-    await git(repo, "fetch", "origin");
-    await git(repo, "remote", "set-head", "origin", "main");
+    const { repo, createChildCommit } = await createTrackedOrigin();
     const local = await git(repo, "rev-parse", "main");
     const advanced = await createChildCommit();
     await git(repo, "push", "-q", "origin", `${advanced}:refs/heads/main`);
@@ -179,9 +163,7 @@ describe("worktree default-base preparation", () => {
   });
 
   it("resolves refs/remotes/origin/<default> next to a tag named origin/<default>", async () => {
-    await createRemote();
-    await git(repo, "fetch", "origin");
-    await git(repo, "remote", "set-head", "origin", "main");
+    const { repo, createChildCommit } = await createTrackedOrigin();
     const main = await git(repo, "rev-parse", "origin/main");
     await git(repo, "tag", "origin/main", await createChildCommit(undefined, "tag"));
     await expect(resolveWorktreeBase(repo, "refs/remotes/origin/main")).resolves.toMatchObject({
@@ -190,9 +172,7 @@ describe("worktree default-base preparation", () => {
   });
 
   it("negotiates from the cached default when origin has a detached HEAD", async () => {
-    const remote = await createRemote();
-    await git(repo, "fetch", "origin");
-    await git(repo, "remote", "set-head", "origin", "main");
+    const { repo, remote } = await createTrackedOrigin();
     const base = await git(repo, "rev-parse", "origin/main");
     const advanced = await git(
       remote,
@@ -218,6 +198,7 @@ describe("worktree default-base preparation", () => {
   });
 
   it("confirms an unchanged default from origin's advertisement without fetching", async () => {
+    const { repo, createRemote, createChildCommit } = await createWorktreeBranchGitFixture(root);
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     const remote = await createRemote();
@@ -304,6 +285,7 @@ describe("worktree default-base preparation", () => {
   });
 
   it("removes only its own temporary packs when a default fetch fails, then finishes a killed fetch's publish", async () => {
+    const { repo, createRemote } = await createWorktreeBranchGitFixture(root);
     const remote = await createRemote();
     await git(repo, "fetch", "-q", "origin");
     const head = await git(repo, "rev-parse", "HEAD");
@@ -504,6 +486,7 @@ describe("worktree default-base preparation", () => {
   );
 
   it("closes an unused base preparation without allowing later Git effects", async () => {
+    const { repo } = await createWorktreeBranchGitFixture(root);
     let expired: WorktreeBasePreparation | undefined;
     const execute = vi.spyOn(gitExec, "executeGitCommand");
     await withWorktreeBasePreparation(
@@ -548,6 +531,7 @@ describe("worktree default-base preparation", () => {
   ])(
     "settles shared default fetching after its owner is $mode ($command, $outcome)",
     async ({ mode, outcome, command }, { signal }) => {
+      const { repo, createRemote } = await createWorktreeBranchGitFixture(root);
       await createRemote();
       const entered = createTestCheckpoint();
       const joined = createTestCheckpoint();
@@ -704,6 +688,7 @@ describe("worktree default-base preparation", () => {
   it("bounds a recovering follower without cancelling the replacement owner", async ({
     signal,
   }) => {
+    const { repo, createRemote } = await createWorktreeBranchGitFixture(root);
     await createRemote();
     const repository = { repoRoot: repo, commonDir: path.join(repo, ".git") };
     const owner = new AbortController();
@@ -762,6 +747,7 @@ describe("worktree default-base preparation", () => {
   it.for(["survivors", "late", "follower", "all", "closed", "budget"] as const)(
     "retains consumer authority while recovering a settled default attempt (%s)",
     async (mode, { signal }) => {
+      const { repo, createRemote, createChildCommit } = await createWorktreeBranchGitFixture(root);
       const localHead = await git(repo, "rev-parse", "HEAD");
       const remoteHead = await createChildCommit();
       await createRemote(remoteHead);
