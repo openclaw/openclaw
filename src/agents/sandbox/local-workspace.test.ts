@@ -395,26 +395,64 @@ describe("deferred workspace sync", () => {
     expect(checkpoint).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["settle", "finish"] as const)(
-    "saves a running command's changes on %s",
-    async (boundary) => {
-      let contents = "initial";
-      let saved = contents;
-      const { backend, sync, released } = setup(async () => {
-        saved = contents;
-      });
-      const spec = await backend.buildExecSpec(execParams);
-      contents = "updated while running";
-      await sync[boundary]();
-      expect(saved).toBe("updated while running");
-      expect(released).not.toHaveBeenCalled();
-      contents = "updated before exit";
-      await backend.finalizeExec!(finalization("completed", spec.finalizeToken));
+  it.each([
+    ["settle", false],
+    ["settle", true],
+    ["finish", false],
+    ["finish", true],
+  ] as const)("saves a running command's changes on %s (queued=%s)", async (boundary, queued) => {
+    let contents = "initial";
+    let saved = contents;
+    const checkpoint = vi.fn(async () => {
+      saved = contents;
+    });
+    const { backend, sync, exec, released } = setup(checkpoint);
+    if (queued) {
+      await exec();
+    }
+    const spec = await backend.buildExecSpec(execParams);
+    contents = "updated while running";
+    expect(checkpoint).not.toHaveBeenCalled();
+    await sync[boundary]();
+    expect(saved).toBe("updated while running");
+    expect(checkpoint).toHaveBeenCalledOnce();
+    expect(released).toHaveBeenCalledTimes(queued ? 1 : 0);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(checkpoint).toHaveBeenCalledOnce();
+    contents = "updated before exit";
+    await backend.finalizeExec!(finalization("completed", spec.finalizeToken));
+    if (boundary === "settle") {
       await sync.finish();
-      expect(saved).toBe("updated before exit");
-      expect(released).toHaveBeenCalledOnce();
-    },
-  );
+    }
+    expect(saved).toBe("updated before exit");
+    expect(released).toHaveBeenCalledTimes(queued ? 2 : 1);
+  });
+
+  it("waits for an earlier copy before saving active writes", async () => {
+    const copying = createDeferred();
+    let contents = "initial";
+    let saved = contents;
+    const checkpoint = vi.fn(async () => {
+      const snapshot = contents;
+      if (checkpoint.mock.calls.length === 1) {
+        await copying.promise;
+      }
+      saved = snapshot;
+    });
+    const { backend, exec, sync } = setup(checkpoint);
+    await exec();
+    const spec = await backend.buildExecSpec(execParams);
+    await vi.advanceTimersByTimeAsync(5_000);
+    contents = "updated while copying";
+    const waiting = sync.finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(checkpoint).toHaveBeenCalledOnce();
+    copying.resolve();
+    await waiting;
+    expect(saved).toBe("updated while copying");
+    expect(checkpoint).toHaveBeenCalledTimes(2);
+    await backend.finalizeExec!(finalization("completed", spec.finalizeToken));
+  });
 
   it("does not copy during a short command", async () => {
     const checkpoint = vi.fn(async () => {});

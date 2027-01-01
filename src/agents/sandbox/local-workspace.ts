@@ -378,11 +378,11 @@ function createWorkspaceSync(projection: {
   };
   const copyAll = async () => {
     await (earlierChecked ??= checkEarlier());
-    await drain();
     if (active > 0) {
+      await running;
       await start();
-      await drain();
     }
+    await drain();
     if (failure) {
       await start();
       await drain();
