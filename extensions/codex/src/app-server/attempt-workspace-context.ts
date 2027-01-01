@@ -100,6 +100,7 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
     params.params.bootstrapContextMode !== "lightweight";
   const includeAgentWorkspaceInstructions =
     injectOpenClawContext &&
+    params.params.bootstrapContextMode !== "none" &&
     !params.ringZeroActive &&
     (inheritsAgentWorkspace || projectDocNeedsOpenClawCarrier);
   // Turns that leave out the workspace AGENTS.md leave out the shared one too.

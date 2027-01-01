@@ -630,6 +630,11 @@ describe("Codex app-server attempt context", () => {
       overrides: { disableTools: true },
     },
     {
+      name: "no bootstrap",
+      ringZeroActive: false,
+      overrides: { bootstrapContextMode: "none" as const },
+    },
+    {
       name: "lightweight bootstrap",
       ringZeroActive: false,
       overrides: { bootstrapContextMode: "lightweight" as const },
@@ -650,7 +655,12 @@ describe("Codex app-server attempt context", () => {
 
       const context = await workspaceContext(
         workspaceDir,
-        { ringZeroActive, tools: [], nativeFileTools: [] },
+        {
+          ringZeroActive,
+          tools: [],
+          nativeFileTools: [],
+          agentWorkspaceDeveloperInstructions: "Saved ordinary thread instructions",
+        },
         overrides,
       );
 
