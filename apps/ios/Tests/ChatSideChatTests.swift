@@ -223,14 +223,18 @@ struct ChatSideChatTests {
     }
 
     @Test func `only a saved, idle side chat can be archived`() throws {
-        func canArchive(_ json: String, isReplying: Bool = false) throws -> Bool {
+        func canArchive(
+            _ json: String, isReplying: Bool = false, holdsVoiceNote: Bool = false) throws -> Bool
+        {
             try ChatSideChat.canArchive(
                 JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(json.utf8)),
-                isReplying: isReplying)
+                isReplying: isReplying,
+                holdsVoiceNote: holdsVoiceNote)
         }
         #expect(try canArchive(#"{"key":"side","sessionId":"s1"}"#))
         #expect(try !canArchive(#"{"key":"side"}"#))
         #expect(try !canArchive(#"{"key":"side","sessionId":"s1"}"#, isReplying: true))
+        #expect(try !canArchive(#"{"key":"side","sessionId":"s1"}"#, holdsVoiceNote: true))
         #expect(try !canArchive(#"{"key":"side","sessionId":"s1","hasActiveRun":true}"#))
         #expect(try !canArchive(#"{"key":"side","sessionId":"s1","hasActiveSubagentRun":true}"#))
         #expect(try !canArchive(#"{"key":"side","sessionId":"s1","archived":true}"#))

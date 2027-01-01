@@ -160,6 +160,7 @@ struct ChatProTab: View {
         return ChatSideChatSwitcher(
             chats: self.sideChats(of: row.key, in: model),
             parent: row,
+            holdsVoiceNote: self.sideChatOwnsVoiceNote,
             select: { key in
                 guard self.sideChat?.model.sessionKey != key else { return }
                 self.sideChatDraft?.isSetAside = true
@@ -181,7 +182,8 @@ struct ChatProTab: View {
         target: OpenClawChatSessionTarget,
         owner: ChatSideChatOwner)
     {
-        guard !self.areSessionActionsDisabled, !self.archivingSideChats.contains(chat.key),
+        guard !self.areSessionActionsDisabled, !self.sideChatOwnsVoiceNote,
+              !self.archivingSideChats.contains(chat.key),
               let archive = model.setSessionArchived(chat, archived: true) else { return }
         self.archivingSideChats.insert(chat.key)
         Task { @MainActor in

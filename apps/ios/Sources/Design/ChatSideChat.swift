@@ -12,8 +12,13 @@ enum ChatSideChat {
     }
 
     /// Archiving stops a chat's work, so one that is still working waits, as it does in the other chat menus.
-    static func canArchive(_ chat: OpenClawChatSessionEntry, isReplying: Bool = false) -> Bool {
-        !chat.isArchived && !isReplying &&
+    /// Closing the side chat discards its unsent voice note, so that waits too.
+    static func canArchive(
+        _ chat: OpenClawChatSessionEntry,
+        isReplying: Bool = false,
+        holdsVoiceNote: Bool = false) -> Bool
+    {
+        !chat.isArchived && !isReplying && !holdsVoiceNote &&
             ChatSessionSidebarModel.canArchiveSession(chat, mainSessionKey: chat.parentSessionKey ?? "main")
     }
 
@@ -338,6 +343,7 @@ struct ChatSideChatVisit: Identifiable {
 struct ChatSideChatSwitcher {
     let chats: [OpenClawChatSessionEntry]
     let parent: OpenClawChatSessionEntry?
+    let holdsVoiceNote: Bool
     let select: (String) -> Void
     let startNew: () -> Void
     let archive: (OpenClawChatSessionEntry) -> Void
@@ -456,7 +462,8 @@ struct ChatSideChatSheet: View {
                     Button("Archive this side chat", systemImage: "archivebox") { switcher.archive(chat) }
                         .disabled(!ChatSideChat.canArchive(
                             self.visit.model.activeSessionEntry() ?? chat,
-                            isReplying: ChatSideChat.parentIsReplying(self.visit.model)))
+                            isReplying: ChatSideChat.parentIsReplying(self.visit.model),
+                            holdsVoiceNote: switcher.holdsVoiceNote))
                         .accessibilityIdentifier("chat-side-chat-archive")
                 }
             }
