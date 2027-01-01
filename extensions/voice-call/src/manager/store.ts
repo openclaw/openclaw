@@ -241,7 +241,14 @@ function readCallRecordEvent(
   }
   const serialized = Buffer.concat(chunks, meta.byteLength).toString("utf8");
   try {
-    return CallRecordSchema.parse(JSON.parse(serialized));
+    const call = CallRecordSchema.parse(JSON.parse(serialized));
+    if (
+      call.metadata?.requesterConsult === true &&
+      typeof call.metadata.requesterCarrierId === "string"
+    ) {
+      call.providerCallId = call.metadata.requesterCarrierId;
+    }
+    return call;
   } catch {
     return null;
   }
@@ -305,39 +312,23 @@ export async function persistCallRecord(
     const stores = createCallRecordStateStores(storePath, stateRuntime);
     const order = nextCallRecordOrder();
     const eventKey = `event:${order.persistedAt.toString(36)}:${String(order.sequence).padStart(6, "0")}:${randomUUID()}`;
-    const nonResumable =
-      call.direction === "outbound" &&
-      call.metadata?.requesterConsult === true &&
-      !TerminalStates.has(call.state);
-    const deliveryOnly =
-      call.direction === "inbound" &&
-      typeof call.metadata?.callbackReportKey === "string" &&
-      !TerminalStates.has(call.state);
     const encoded = encodeCallRecordEvent(
-      deliveryOnly
+      call.metadata?.requesterConsult === true
         ? {
             ...call,
+            providerCallId: undefined,
             agentId: undefined,
+            sessionKey: undefined,
             metadata: {
               ...call.metadata,
-              callbackAgentId: call.agentId ?? call.metadata?.callbackAgentId,
+              requesterCarrierId: call.providerCallId,
+              reportAgentId: call.agentId ?? call.metadata.reportAgentId,
+              reportSessionKey: call.metadata.requesterSessionKey ?? call.metadata.reportSessionKey,
+              requesterSessionKey: undefined,
+              originRequesterSessionKey: undefined,
             },
           }
-        : nonResumable
-          ? {
-              ...call,
-              agentId: undefined,
-              sessionKey: undefined,
-              metadata: {
-                ...call.metadata,
-                callbackAgentId: call.agentId ?? call.metadata?.callbackAgentId,
-                callbackRequesterKey:
-                  call.metadata?.requesterSessionKey ?? call.metadata?.callbackRequesterKey,
-                requesterSessionKey: undefined,
-                originRequesterSessionKey: undefined,
-              },
-            }
-          : call,
+        : call,
     );
     for (let index = 0; index < encoded.meta.chunkCount; index += 1) {
       await stores.chunks.register(buildChunkKey(eventKey, index), encoded.chunk(index));
@@ -394,13 +385,6 @@ export async function loadActiveCallsFromStore(
     }
     if (TerminalStates.has(call.state)) {
       continue;
-    }
-    if (
-      call.direction === "inbound" &&
-      typeof call.metadata?.callbackReportKey === "string" &&
-      typeof call.metadata.callbackAgentId === "string"
-    ) {
-      call.agentId = call.metadata.callbackAgentId;
     }
     activeCalls.set(callId, call);
   }

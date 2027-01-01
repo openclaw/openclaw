@@ -227,7 +227,8 @@ conversation, the agent can pass `consultSession: "requester"` to
 `voice_call` with `action: "initiate_call"` and `mode: "conversation"`.
 
 If `callbacks.enabled` is true, the tool rejects requester consults before
-dialing. Omit `consultSession` to place a normal call with callbacks enabled.
+dialing. Enabling callbacks later does not make a requester call eligible.
+Omit `consultSession` for normal calls with callbacks.
 
 Only an authorized owner can request this. The tool selects its own current
 chat, not a supplied key. Consults write guest turns into that chat. The
@@ -235,9 +236,9 @@ Gateway rechecks the owner and chat before each consult. A reset, access
 loss, or restart stops further requester consults. These calls cannot resume
 after a restart or rollback. The current version checks the carrier on
 startup and ends any interrupted requester call. Before rolling back, end
-these calls and their callbacks, let the current version finish recovery,
+these calls, let the current version finish recovery,
 and confirm the reports reached their original chats. Then restore the
-previous version's saved configuration with its binary. An older reader cannot resume a callback with a delivery-only route. Older versions reject
+previous version's saved configuration with its binary. Older versions reject
 `allowRequesterConsult`. Ordinary calls keep their usual recovery behavior. A missing or
 ineligible chat or disabled consult policy prevents dialing with this option.
 Consults skip fast search and stop if the chat is replaced. The recipient

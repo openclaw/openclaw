@@ -325,7 +325,7 @@ it("keeps interrupted requester cleanup retryable without blocking ordinary call
   }
 });
 
-it("releases an interrupted leg only on the matching terminal event and preserves callbacks", async () => {
+it("releases only the matching leg and never grants callback admission retroactively", async () => {
   const store = await createDelayedStore({ initialize: false, realtime: true });
   Object.assign(store.config, {
     callbacks: { enabled: true, windowMinutes: 60, brief: {} },
@@ -362,13 +362,8 @@ it("releases an interrupted leg only on the matching terminal event and preserve
     to: "+15550000000",
     timestamp: Date.now(),
   });
-  expect(
-    store.manager.getCallByProviderCallId("prov-return")?.metadata?.requesterSessionKey,
-  ).toBeUndefined();
-  expect(store.manager.getCallByProviderCallId("prov-return")).toMatchObject({
-    agentId: "support",
-    metadata: { callbackOfCallId: "held", callbackReportKey: "agent:support:desk" },
-  });
+  expect(store.manager.getCallByProviderCallId("prov-return")).toBeUndefined();
+  expect((await store.read("held"))?.providerCallId).toBe("prov-held");
 });
 
 it("preserves the confirmed carrier result while cleanup is in flight", async () => {
@@ -411,6 +406,26 @@ it("reconciles a transient status failure on the next dial", async () => {
     success: true,
   });
   expect((await store.read("stale-leg"))?.state).toBe("hangup-bot");
+});
+it("releases an unbound dial after the ringing and call windows without redialing it", async () => {
+  const store = await createDelayedStore({ initialize: false });
+  const dial = vi.spyOn(store.provider, "initiateCall");
+  await store.persist("unsubmitted", "unused", {
+    providerCallId: undefined,
+    state: "initiated",
+    metadata: { requesterConsult: true },
+  });
+  await store.initialize();
+  expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
+  const deadline = Date.now() + store.config.ringTimeoutMs + store.config.maxDurationSeconds * 1000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(deadline);
+  try {
+    expect((await store.manager.initiateCall("+15550000002")).success).toBe(true);
+    expect((await store.read("unsubmitted"))?.endReason).toBe("timeout");
+    expect(dial).toHaveBeenCalledTimes(1);
+  } finally {
+    clock.mockRestore();
+  }
 });
 it("holds an unbound recovered call until carrier correlation and keeps the carrier outcome", async () => {
   const store = await createDelayedStore({ initialize: false });

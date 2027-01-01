@@ -33,10 +33,7 @@ type LiveCallDelivery = {
 };
 
 function requesterSession(call: CallRecord, config: VoiceCallConfig): string | undefined {
-  const session =
-    call.metadata?.callbackReportKey ??
-    call.metadata?.requesterSessionKey ??
-    call.metadata?.callbackRequesterKey;
+  const session = call.metadata?.requesterSessionKey ?? call.metadata?.reportSessionKey;
   return typeof session === "string" && session.trim()
     ? session.trim()
     : call.direction === "inbound"
@@ -226,8 +223,8 @@ export function createCallDeliveryRuntime(params: {
     const result = await params.runtime.subagent.complete({
       agentId:
         call.agentId ??
-        (typeof call.metadata?.callbackAgentId === "string"
-          ? call.metadata.callbackAgentId
+        (typeof call.metadata?.reportAgentId === "string"
+          ? call.metadata.reportAgentId
           : resolveVoiceCallAgentId(params.config, params.coreConfig)),
       message: JSON.stringify({
         brief: call.metadata?.brief ?? null,

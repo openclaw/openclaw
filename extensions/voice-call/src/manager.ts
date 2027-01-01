@@ -344,15 +344,22 @@ export class CallManager {
     const { callId } = call;
     try {
       const providerCallId = call.providerCallId;
-      if (!providerCallId) {
+      let reason: EndReason = "timeout";
+      if (providerCallId) {
+        const status = await provider.getCallStatus({ providerCallId });
+        reason = status.isTerminal
+          ? (mapProviderStatusToEndReason(status.status) ?? "completed")
+          : "hangup-bot";
+        if (!status.isTerminal) {
+          await provider.hangupCall({ callId, providerCallId, reason });
+        }
+      } else if (
+        Date.now() - call.startedAt <
+        this.config.ringTimeoutMs +
+          resolveVoiceCallSecondsTimerDelayMs(this.config.maxDurationSeconds)
+      ) {
+        this.retrySettlement.set(callId, call);
         return;
-      }
-      const status = await provider.getCallStatus({ providerCallId });
-      const reason = status.isTerminal
-        ? (mapProviderStatusToEndReason(status.status) ?? "completed")
-        : "hangup-bot";
-      if (!status.isTerminal) {
-        await provider.hangupCall({ callId, providerCallId, reason: "hangup-bot" });
       }
       await this.mutationQueue.enqueue("state", async () => {
         if (!this.pendingCallAdmissions.has(callId)) {
@@ -361,6 +368,9 @@ export class CallManager {
         const current = await findCallInStore(this.storePath, callId, this.stateRuntime);
         if (!current) {
           throw new Error("Missing interrupted call");
+        }
+        if (current.providerCallId !== providerCallId) {
+          return;
         }
         if (!TerminalStates.has(current.state)) {
           markRestoredCallSkipped(current, reason);
@@ -581,6 +591,7 @@ export class CallManager {
       pendingCallAdmissions: this.pendingCallAdmissions,
       reconcileInterrupted: (call) => {
         if (this.provider && !this.closing) {
+          this.retrySettlement.delete(call.callId);
           this.trackCallWork(this.settleInterruptedRequester(this.provider, call));
         }
       },
