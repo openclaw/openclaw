@@ -924,7 +924,7 @@ export function createBackgroundCompactionHarness() {
     requests.length = 0;
     const chatRequest = answers.at(-1)!;
     await send(key, "Asked at the trigger", 5_000);
-    expect(requests).toEqual(["notes", "summary", "answer"]);
+    await until(() => expect(requests).toEqual(["summary", "answer", "notes"]));
     expectReusedPrefix(chatRequest, notesBodies.at(-1)!);
     expect(compactions(key)).toBe(1);
   };

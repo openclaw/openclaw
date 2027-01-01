@@ -44,7 +44,7 @@ function storedIdleSummary(
     },
     expiresAt,
     endedAt,
-    ...(idle.notesDue ? { notesOwed: true } : {}),
+    notesOwed: idle.notesDue === true,
     result: {
       summary: result.summary,
       firstKeptEntryId: result.firstKeptEntryId,
@@ -152,7 +152,7 @@ export function restoreHeldIdleSummary(params: {
     ...stored,
     row,
     stored: true,
-    ...(stored.notesOwed ? { notesDue: true as const } : {}),
+    ...(stored.notesOwed === false ? {} : { notesDue: true as const }),
   };
   {
     using preparation = held.prepare(key, target);

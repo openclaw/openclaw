@@ -3046,7 +3046,7 @@ describe("keep-warm eligibility", () => {
           );
           if ("nativeMemory" in row && !("group" in row)) {
             expect(scheduled).not.toHaveBeenCalled();
-            expect(held?.notesDue).toBe("return");
+            expect(held?.notesDue).toBe(true);
           } else if ("append" in row) {
             expect(scheduled).not.toHaveBeenCalled();
           } else {
@@ -3177,15 +3177,15 @@ describe("keep-warm eligibility", () => {
           reads.mock.calls.filter(([, options]) => !options?.limits && !options?.forkRead),
         ).toEqual([]);
         if ("persists" in row) {
-          // Notes that could not be prepared stay due; the summary is stored once they settle.
           expect(
             (await sessionEntryRead.readSessionEntryReadOnlyInWorker(target))?.idleSummary,
-          ).toBeUndefined();
+          ).toMatchObject({ notesOwed: true });
           await settleIdleSummaryNotes(key, target);
           const stillHeld = expectDefined(promptCacheKeepWarmState.held.get(key, target), "held");
           const stored = await sessionEntryRead.readSessionEntryReadOnlyInWorker(target);
           expect(stored?.idleSummary?.source.entryId).toBe(stillHeld.source.entryId);
           expect(stored?.idleSummary?.result.summary).toBe(stillHeld.result.summary);
+          expect(stored?.idleSummary?.notesOwed).toBe(false);
           // A restart forgets what memory held; the row keeps it.
           promptCacheKeepWarmState.held.clear();
           expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
@@ -3211,6 +3211,15 @@ describe("keep-warm eligibility", () => {
               config: undefined,
             }),
           ).toBeUndefined();
+          const fromOlderRelease = restoreHeldIdleSummary({
+            key,
+            target,
+            entry: { idleSummary: { ...stored?.idleSummary, notesOwed: undefined } },
+            row: sessionRow,
+            config: undefined,
+          });
+          expect(fromOlderRelease?.notesDue).toBe(true);
+          promptCacheKeepWarmState.held.clear();
           const restored = expectDefined(
             restoreHeldIdleSummary({
               key,
@@ -3223,6 +3232,7 @@ describe("keep-warm eligibility", () => {
           );
           expect(restored.source.entryId).toBe(stillHeld.source.entryId);
           expect(restored.result.summary).toBe(stillHeld.result.summary);
+          expect(restored.notesDue).toBeUndefined();
           expect(promptCacheKeepWarmState.held.get(key, target)).toBe(restored);
           // Compaction turned off while the Gateway runs: the next request drops the held
           // summary and its row.

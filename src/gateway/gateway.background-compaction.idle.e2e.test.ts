@@ -115,7 +115,7 @@ describe("shared memory idle gateway (400k)", () => {
     180_000,
   );
 
-  it("saves the notes that failed beside an idle summary before it applies it", async () => {
+  it("applies an idle summary without waiting for its failed notes and saves them afterwards", async () => {
     fx.contextWindow = 400_000;
     await start("memory");
     const key = "agent:main:idle-notes-failed";
@@ -132,7 +132,9 @@ describe("shared memory idle gateway (400k)", () => {
     fx.notes = "write";
     requests.length = 0;
     await send(key, "Asked at the trigger", 5_000);
-    expect(requests).toEqual(["notes", "answer"]);
+    await until(() => expect(requests).toEqual(["answer", "notes"]));
+    await waitForSessionMaintenance(key);
+    expect(stored(key)?.idleSummary).toBeUndefined();
     expect(compactions(key)).toBe(1);
   }, 180_000);
 
@@ -454,7 +456,7 @@ describe("shared memory idle gateway (400k)", () => {
     180_000,
   );
 
-  it("saves notes that a restart stopped beside an idle summary before it replaces the history", async () => {
+  it("saves notes once that a restart stopped beside an idle summary", async () => {
     fx.contextWindow = 400_000;
     await start("memory");
     const key = "agent:main:idle-notes-stopped";
@@ -464,20 +466,22 @@ describe("shared memory idle gateway (400k)", () => {
     const { idle } = await runIdleSummary(key);
     await idle;
     await until(() => expect(held).toHaveLength(1));
-    expect(stored(key)?.idleSummary).toBeUndefined();
+    expect(stored(key)?.idleSummary).toMatchObject({ notesOwed: true });
     fx.notes = "write";
     vi.useRealTimers();
     markGatewayRestartDraining();
     await chat.restart();
     promptCacheKeepWarmState.held.clear();
     requests.length = 0;
+    expect(stored(key)?.idleSummary).toMatchObject({ notesOwed: true });
     await send(key, "Asked after the restart", 330_000);
-    await until(() => expect(stored(key)?.idleSummary).toBeDefined());
-    expect(requests).toEqual(["answer", "summary", "notes"]);
+    await waitForSessionMaintenance(key);
     await send(key, "Asked with the summary ready", 345_000);
-    requests.length = 0;
+    await waitForSessionMaintenance(key);
     await send(key, "Asked at the trigger", 5_000);
-    expect(requests).toEqual(["answer"]);
+    await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
+    await waitForSessionMaintenance(key);
+    expect(requests.filter((kind) => kind === "notes")).toHaveLength(1);
     expect(compactions(key)).toBe(1);
   }, 180_000);
 });

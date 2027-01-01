@@ -22,6 +22,7 @@ const {
   requests,
   answers,
   summaryBodies,
+  notesBodies,
   held,
   toolSteps,
   stored,
@@ -419,20 +420,54 @@ describe("shared small-window gateway", () => {
 describe("shared memory gateway", () => {
   useSharedGateway({ plugins: "memory" });
 
-  it("saves notes once when a long turn reaches the trigger", async () => {
+  it.each([
+    {
+      summary: "ready",
+      steps: [
+        { size: ABOVE_EARLY_MARK },
+        { size: ABOVE_TRIGGER, before: finishSummary },
+        { size: ABOVE_TRIGGER + 1_000 },
+      ],
+    },
+    { summary: "missing", steps: [{ size: ABOVE_TRIGGER }] },
+  ])(
+    "answers a long turn at the trigger before its notes read the whole history (summary $summary)",
+    async ({ summary, steps }) => {
+      await start("memory");
+      const key = `agent:main:long-turn-notes-${summary}`;
+      fx.notes = "hold";
+      fx.summaries = summary === "ready" ? "hold" : "write";
+      await runLongTurn(key, steps);
+      await until(() => expect(notesBodies).toHaveLength(1));
+      expect(requests.indexOf("notes")).toBe(requests.length - 1);
+      expect(count("summary")).toBe(1);
+      expect(answers.at(-1)).toContain("carried-by-checkpoint");
+      expect(compactions(key)).toBe(1);
+      expect(notesBodies[0]).not.toContain("carried-by-checkpoint");
+      expectReusedPrefix(answers[0]!, notesBodies[0]!);
+      expect(stored(key)?.idleSummary).toMatchObject({ applied: true, notesOwed: true });
+      held.shift()?.();
+      await waitForSessionMaintenance(key);
+      expect(stored(key)?.idleSummary).toBeUndefined();
+      expect(count("notes")).toBe(1);
+    },
+    180_000,
+  );
+
+  it("keeps failed notes owed and saves them after the next turn", async () => {
     await start("memory");
-    const key = "agent:main:long-turn-notes";
-    await runLongTurn(key, [
-      { size: ABOVE_EARLY_MARK },
-      { size: ABOVE_TRIGGER, before: finishSummary },
-      { size: ABOVE_TRIGGER + 1_000 },
-    ]);
+    const key = "agent:main:long-turn-notes-failed";
+    fx.notes = "fail";
+    fx.summaries = "write";
+    await runLongTurn(key, [{ size: ABOVE_TRIGGER }]);
+    await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
     await waitForSessionMaintenance(key);
-    expect(count("summary")).toBe(1);
-    expect(count("notes")).toBe(1);
-    expect(requests.indexOf("summary")).toBeLessThan(requests.indexOf("notes"));
-    expect(answers.at(-1)).toContain("carried-by-checkpoint");
-    expect(compactions(key)).toBe(1);
+    expect(stored(key)?.idleSummary).toMatchObject({ applied: true });
+    fx.notes = "write";
+    await send(key, "Next question", 5_000);
+    await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
+    expect(notesBodies.at(-1)).not.toContain("carried-by-checkpoint");
+    expectReusedPrefix(answers[0]!, notesBodies.at(-1)!);
   }, 180_000);
 
   it("saves notes once after a long turn that ends before the trigger", async () => {

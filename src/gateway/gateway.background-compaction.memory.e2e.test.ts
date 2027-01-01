@@ -233,7 +233,7 @@ describe("shared memory gateway (200k)", () => {
       "summary",
     ]);
     expect(compactions(key)).toBe(1);
-    expect(stored(key)?.memoryFlush?.compactionCount).toBe(0);
+    expect(stored(key)?.idleSummary).toBeUndefined();
   }, 180_000);
 
   it("keeps a summary over a restart only after its notes are saved", async () => {
@@ -254,11 +254,10 @@ describe("shared memory gateway (200k)", () => {
     promptCacheKeepWarmState.held.clear();
     requests.length = 0;
     await send(key, "Asked after the restart", ABOVE_TRIGGER);
-    await until(() => expect(requests).toEqual(["answer", "notes"]));
     await waitForSessionMaintenance(key);
-    requests.length = 0;
     await send(key, "Asked at the trigger", 5_000);
-    expect(requests).toEqual(["answer"]);
+    await waitForSessionMaintenance(key);
+    expect(requests).toEqual(["answer", "answer"]);
     expect(compactions(key)).toBe(1);
   }, 180_000);
 
