@@ -1427,10 +1427,8 @@ function openCreate(
   const { state } = createRepositoryFixture();
   const control = managed.track(state.modelControl);
   control.load(context, "main", true, { agent, preference });
-  const slider = () =>
-    renderControl(control, context, "main", agent).querySelector<HTMLInputElement>(
-      "[data-chat-thinking-slider]",
-    );
+  const render = () => renderControl(control, context, "main", agent);
+  const slider = () => render().querySelector<HTMLInputElement>("[data-chat-thinking-slider]");
   const stops = () => slider()?.dataset.chatThinkingValues?.split(",") ?? [];
   const settle = async () => {
     await control.metadataRead?.catch(() => undefined);
@@ -1439,6 +1437,7 @@ function openCreate(
   return {
     stops,
     settle,
+    onlyStop: () => render().querySelector<HTMLButtonElement>("[data-chat-thinking-option]"),
     refresh: async (next: Promise<object>) => {
       const calls = request.mock.calls.length;
       request.mockImplementationOnce(() => next);
@@ -1555,6 +1554,33 @@ it("sends a saved level while the first list lacks the default model", async () 
   await draft.refresh(Promise.resolve({ models: [recoveredSol] }));
   expect(draft.stops()).toContain("xhigh");
   expect(draft.sent()).toBe("xhigh");
+});
+
+it("sends a saved level while a listed default model still has placeholder levels", async () => {
+  const provisional = {
+    ...recoveredSol,
+    thinkingLevels: placeholderLevels(["off", "low", "medium", "high"]),
+  };
+  const draft = openCreate(
+    { models: [provisional], pendingProviders: ["openai"] },
+    { thinkingLevel: "xhigh" },
+  );
+  await draft.settle();
+  expect(draft.sent()).toBe("xhigh");
+  await draft.refresh(Promise.resolve({ models: [recoveredSol] }));
+  expect(draft.sent()).toBe("xhigh");
+});
+
+it("clears a picked Off with Default once the model lists only Off", async () => {
+  const row = { ...recoveredSol, reasoning: false };
+  const draft = openCreate({ models: [{ ...row, thinkingLevels: levels(["off", "low"]) }] }, {});
+  await draft.settle();
+  draft.pick("off");
+  await draft.refresh(Promise.resolve({ models: [{ ...row, thinkingLevels: levels(["off"]) }] }));
+  expect(draft.sent()).toBe("off");
+  expect(draft.onlyStop()?.disabled).toBe(false);
+  draft.onlyStop()?.click();
+  expect(draft.sent()).toBeUndefined();
 });
 
 it.each([

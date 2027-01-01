@@ -355,6 +355,7 @@ export function reconcileDraftModelSelection(params: {
   catalog: ModelCatalogEntry[];
   modelSelectionPolicy?: ModelCatalogResult["modelSelectionPolicy"];
   recoverEffortLevels?: boolean;
+  catalogIncomplete?: boolean;
 }): {
   model: string;
   agentRuntime?: string;
@@ -425,10 +426,14 @@ export function reconcileDraftModelSelection(params: {
   const display = params.recoverEffortLevels
     ? resolveThinkingDisplayProfile(...thinkingArgs)
     : undefined;
-  const recovered = targetEntry
-    ? offers(display) &&
-      (targetEntry.reasoning !== false || display?.thinkingLevels?.some(({ id }) => id !== "off"))
-    : display?.thinkingLevels?.some((level) => level.fallback);
+  const provisional =
+    (!targetEntry || params.catalogIncomplete) &&
+    display?.thinkingLevels?.some((level) => level.fallback);
+  const recovered =
+    provisional ||
+    (offers(display) &&
+      (targetEntry?.reasoning !== false ||
+        display?.thinkingLevels?.some(({ id }) => id !== "off")));
   const supported = offers(resolveThinkingProfileForSession(...thinkingArgs));
   if (!recovered && (targetEntry?.reasoning === false || supported === false)) {
     return { ...selection, thinkingLevel: "", repaired: true };

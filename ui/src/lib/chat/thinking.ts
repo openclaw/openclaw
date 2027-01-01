@@ -287,7 +287,10 @@ export function resolveChatThinkingSelectState(params: {
     options.push(ultra);
   }
   const defaultLevel = profile?.thinkingDefault ?? "";
-  const effectiveOverride = nonReasoningOffOnly && currentOverride === "off" ? "" : currentOverride;
+  const effectiveOverride =
+    nonReasoningOffOnly && !params.defaults?.keepThinkingReset && currentOverride === "off"
+      ? ""
+      : currentOverride;
   const defaultValue = normalizeThinkingOptionValue(defaultLevel);
   const named = !useDefault || (ultra !== undefined && defaultValue === "ultra");
   const inherited = {
