@@ -464,7 +464,7 @@ export async function createVoiceCallRuntime(params: {
             : undefined;
           const toolPolicyCeilingSessionKey = readCallToolPolicyCeilingSessionKey(call);
           const runInServiceContext = params.runInServiceContext ?? (<T>(run: () => T): T => run());
-          const consult = () =>
+          const consult = (selected = responseModel) =>
             runInServiceContext(() =>
               consultRealtimeVoiceAgent({
                 cfg,
@@ -485,8 +485,8 @@ export async function createVoiceCallRuntime(params: {
                 assistantLabel: "Agent",
                 questionSourceLabel: "caller",
                 runner: "agent-turn",
-                provider: responseModel?.provider,
-                model: responseModel?.model,
+                provider: selected?.provider,
+                model: selected?.model,
                 thinkLevel: effectiveConfig.realtime.consultThinkingLevel,
                 fastMode: effectiveConfig.realtime.consultFastMode,
                 timeoutMs: effectiveConfig.responseTimeoutMs,
@@ -511,9 +511,9 @@ export async function createVoiceCallRuntime(params: {
             return consult();
           }
           try {
-            return await pin.run(() => {
+            return await pin.run((selected) => {
               assertCallCurrent();
-              return consult();
+              return consult(selected);
             }, responseModel);
           } catch {
             return { error: "The requesting chat is unavailable. Continue the call without it." };

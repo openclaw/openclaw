@@ -629,7 +629,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
             if (scenario === "hangup") {
               mocks.managerGetCall.mockReturnValue(undefined);
             }
-            return work();
+            return work({ provider: "openai", model: "gpt-5.5" });
           },
         });
       }
@@ -661,6 +661,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
         expect(consultParamsFrom(run)).toMatchObject({
           sessionKey: key,
           sessionId: "original",
+          model: "gpt-5.5",
           messageProvider: "voice",
           senderIsOwner: false,
           toolPolicyCeilingSessionKey: key,

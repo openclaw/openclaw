@@ -71,7 +71,7 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
     };
     const revision = (await read()).lifecycleRevision;
     async function run<T>(
-      work: () => Promise<T>,
+      work: (selection: { provider: string; model: string }) => Promise<T>,
       model?: { provider: string; model: string },
     ): Promise<T> {
       const context = getInProcessGatewayRequestContext(resolve);
@@ -95,30 +95,29 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
           throw unavailable();
         }
         assertAdmittedRunOperatorAuthority(admitted.authority);
-        admitOperatorTurnModel(
-          admitted.authority,
+        const selected =
           model ??
-            resolveOperatorModelDefault({
+          resolveOperatorModelDefault({
+            cfg: admitted.config,
+            agentId,
+            policy: admitted.authority.modelPolicy,
+            model: resolveEffectiveSessionModelRef({
+              cfg: admitted.config,
+              entry,
+              agentId,
+              sessionKey,
+            }),
+            allows: createModelVisibilityPolicy({
               cfg: admitted.config,
               agentId,
-              policy: admitted.authority.modelPolicy,
-              model: resolveEffectiveSessionModelRef({
-                cfg: admitted.config,
-                entry,
-                agentId,
-                sessionKey,
-              }),
-              allows: createModelVisibilityPolicy({
-                cfg: admitted.config,
-                agentId,
-                catalog: [],
-                defaultProvider: DEFAULT_PROVIDER,
-              }).allows,
-            }),
-        );
+              catalog: [],
+              defaultProvider: DEFAULT_PROVIDER,
+            }).allows,
+          });
+        admitOperatorTurnModel(admitted.authority, selected);
         const result = await voiceConsultScope.run(
           { agentId, sessionKey, sessionId, authority: admitted.authority },
-          work,
+          () => work(selected),
         );
         assertAdmittedRunOperatorAuthority(admitted.authority);
         return result;
