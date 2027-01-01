@@ -1,5 +1,5 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-error.js";
 import {
   createAgentHarnessToolCallMessage,
@@ -9,11 +9,16 @@ import {
 import { resolveStorePath, upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../../plugin-sdk/session-transcript-runtime.js";
 import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import {
+  rewindSessionToMessage,
+  switchSessionBranch,
+} from "./session-accessor.sqlite-message-cut.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { runWithSessionActorStorage } from "./session-actor-storage-binding.js";
 import { createSessionTurnHistory } from "./session-turn-history.js";
@@ -137,6 +142,13 @@ it("rejects later saves once one failed, so no later text hides a gap", async ()
   expect(await savedKeys()).toEqual(["a1"]);
 });
 
+it("saves nothing once the chat belongs to another session", async () => {
+  const history = createSessionTurnHistory({ ...scope, runId: "run-1" });
+  await upsertSessionEntry({ ...scope, entry: { sessionId: "replaced", updatedAt: 2 } });
+  await expect(history.append([answer("late", "a1")])).rejects.toThrow("Session changed");
+  expect(await savedKeys()).toEqual([]);
+});
+
 it.each([
   ["locked", () => Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" })],
   ["full", () => new SqliteWorkerError("database or disk is full", "outcome-unknown")],
@@ -155,6 +167,26 @@ it.each([
   });
   await Promise.all([history.append([answer("first", "a1")]), history.append(toolGroup())]);
   expect(await savedKeys()).toEqual(["a1", "t1:call", "t1:result"]);
+});
+
+it("keeps a message sent during the turn when the disk is full for a while", async () => {
+  let full = true;
+  const recorder = createUserTurnTranscriptRecorder({
+    input: { text: "one more thing", idempotencyKey: "u1" },
+    target: { ...scope, sessionEntry: undefined },
+    assertOriginalInputCommit: () => {
+      if (full) {
+        full = false;
+        throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
+      }
+    },
+  });
+  const history = createSessionTurnHistory({ ...scope, signal: new AbortController().signal });
+  await Promise.all([
+    history.user(() => recorder.persistApproved()),
+    history.append([answer("reply", "a1")]),
+  ]);
+  expect(await savedKeys()).toEqual(["u1", "a1"]);
 });
 
 it("stops waiting for a locked database once the turn is stopped", async () => {
@@ -183,10 +215,82 @@ it("saves again once a refused source allows it", async () => {
       }
     },
   });
+  const prepare = (message: ReturnType<typeof answer>) => message;
   await expect(history.append([answer("refused", "a1")])).rejects.toThrow("turn is stopped");
+  await expect(history.append([answer("refused", "a1")], { prepare })).rejects.toThrow(
+    "turn is stopped",
+  );
   allowed = true;
-  await history.append([answer("final", "a2")]);
+  await history.append([answer("final", "a2")], { prepare });
   expect(await savedKeys()).toEqual(["a2"]);
+});
+
+it("prepares only unsaved messages and keeps saved ones as they are", async () => {
+  const [call, result] = toolGroup();
+  await createSessionTurnHistory(scope).append([call!, result!]);
+  const saved = await readVisibleSessionTranscriptMessageEntries(scope);
+  const history = createSessionTurnHistory({ ...scope, runId: "run-1" });
+  const prepare = vi.fn((message: ReturnType<typeof answer>) => ({
+    ...message,
+    content: [{ type: "text" as const, text: "prepared" }],
+  }));
+  const unwanted = vi.fn(() => undefined);
+
+  expect(await history.append(toolGroup(), { prepare: unwanted })).toMatchObject([
+    { appended: false },
+    { appended: false },
+  ]);
+  expect(unwanted).not.toHaveBeenCalled();
+  expect(await readVisibleSessionTranscriptMessageEntries(scope)).toEqual(saved);
+
+  expect(
+    await history.append([answer("dropped", "a1"), answer("kept", "a2")], {
+      prepare: (message) => (message.idempotencyKey === "a1" ? undefined : message),
+    }),
+  ).toEqual([]);
+  await history.append([answer("original", "a3")], { prepare });
+  expect(prepare).toHaveBeenCalledOnce();
+  expect(await savedKeys()).toEqual(["t1:call", "t1:result", "a3"]);
+  expect((await readVisibleSessionTranscriptMessageEntries(scope)).at(-1)?.message).toMatchObject({
+    content: [{ type: "text", text: "prepared" }],
+    __openclaw: { runId: "run-1" },
+  });
+});
+
+it.each([
+  ["worker", undefined],
+  ["direct", () => {}],
+])("rejects a half-saved tool group before preparing it on the %s path", async (_path, source) => {
+  const [call, result] = toolGroup();
+  await createSessionTurnHistory(scope).append([call!]);
+  const history = createSessionTurnHistory({ ...scope, runId: "run-1", source });
+  const prepare = vi.fn(() => undefined);
+  await expect(history.append([call!, result!], { prepare })).rejects.toThrow(
+    "not wholly inserted or replayed",
+  );
+  expect(prepare).not.toHaveBeenCalled();
+  await expect(history.append([answer("later", "a1")])).rejects.toThrow("not wholly inserted");
+  expect(await savedKeys()).toEqual(["t1:call"]);
+});
+
+it("never splits a saved tool group between two branches", async () => {
+  const history = createSessionTurnHistory({ ...scope, runId: "run-1" });
+  await history.append([answer("before", "a1")]);
+  const group = await history.append(toolGroup());
+  const entry = {
+    sessionKey: scope.sessionKey,
+    agentId: scope.agentId,
+    storePath: scope.storePath,
+  };
+  for (const { messageId } of group) {
+    expect(await rewindSessionToMessage({ ...entry, entryId: messageId })).toEqual({
+      status: "not-user-message",
+    });
+  }
+  expect(await switchSessionBranch({ ...entry, leafEntryId: group[0]!.messageId })).toEqual({
+    status: "not-branch-tip",
+  });
+  expect(await savedKeys()).toEqual(["a1", "t1:call", "t1:result"]);
 });
 
 it("skips saved rows and fills gaps when only unsaved rows are wanted", async () => {

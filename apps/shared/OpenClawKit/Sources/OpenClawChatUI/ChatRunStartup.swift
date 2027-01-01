@@ -55,7 +55,7 @@ struct ChatRunStartup: Equatable {
         }
         let text: String? = switch phase {
         case "waiting_for_state": String(localized: "Temporarily busy—retrying…")
-        case "preparing_workspace": String(localized: "Preparing workspace…")
+        case "preparing_workspace", "preparing_worktree_base": String(localized: "Preparing workspace…")
         case "naming_worktree": String(localized: "Naming worktree…")
         case "creating_worktree": String(localized: "Creating worktree…")
         case "running_setup": String(localized: "Running setup…")

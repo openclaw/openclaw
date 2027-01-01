@@ -304,7 +304,9 @@ describe("readApprovalOutcome", () => {
       throw error;
     });
     const outcome = readApprovalOutcome({ request }, "approval-1", 1_000);
-    await (expected ? expect(outcome).resolves.toBe("gone") : expect(outcome).rejects.toBe(error));
+    await (expected
+      ? expect(outcome).resolves.toEqual({ status: "gone" })
+      : expect(outcome).rejects.toBe(error));
   });
 });
 

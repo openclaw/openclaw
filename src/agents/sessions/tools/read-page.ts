@@ -5,7 +5,7 @@ import {
 } from "../../embedded-agent-runner/tool-result-text-budget.js";
 import { toolResultFitsBudget, type ToolResultBudget } from "../../tool-result-limits.js";
 import type { ReadToolContinuation, ReadToolDetails } from "./tool-contracts.js";
-import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, truncateHead } from "./truncate.js";
+import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateHead } from "./truncate.js";
 
 type BoundedReadTextPage = {
   details: Extract<ReadToolDetails, { kind: "text" | "truncated" }>;
@@ -14,21 +14,19 @@ type BoundedReadTextPage = {
 
 export function formatReadContinuationNotice(
   continuation: ReadToolContinuation,
-  maxBytes: number,
   range?: { startLine: number; totalLines: number },
 ): string {
   const cursor = continuation.kind === "cursor" ? `, cursor=${continuation.cursor}` : "";
   const limit = continuation.limit === undefined ? "" : `, limit=${continuation.limit}`;
   if (!range) {
-    const budget = formatSize(maxBytes).replace(/\.0(?=KB)/, "");
-    return `\n\n[Read output capped at ${budget} for this call. Use offset=${continuation.offset}${cursor}${limit} to continue.]`;
+    return `\n\n[Read output capped for this call. Use offset=${continuation.offset}${cursor}${limit} to continue.]`;
   }
   const label =
     continuation.kind === "cursor"
       ? `part of line ${range.startLine}`
       : `lines ${range.startLine}-${continuation.offset - 1} of ${range.totalLines}`;
   const action = continuation.kind === "cursor" ? "Use read with" : "Use";
-  return `\n\n[Showing ${label} (${formatSize(maxBytes)} limit). ${action} offset=${continuation.offset}${cursor}${limit} to continue.]`;
+  return `\n\n[Showing ${label}. ${action} offset=${continuation.offset}${cursor}${limit} to continue.]`;
 }
 
 export function createBoundedReadTextPage(params: {
@@ -59,10 +57,9 @@ export function createBoundedReadTextPage(params: {
   };
   const remainingLines =
     params.totalLines === undefined ? undefined : params.totalLines - params.endLine;
-  const limitNotice = params.continuation
-    ? formatReadContinuationNotice(nextPage, params.maxBytes)
-    : remainingLines === undefined
-      ? formatReadContinuationNotice(nextPage, params.maxBytes)
+  const limitNotice =
+    params.continuation || remainingLines === undefined
+      ? formatReadContinuationNotice(nextPage)
       : params.limit !== undefined && remainingLines > 0
         ? `\n\n[${remainingLines} more line${remainingLines === 1 ? "" : "s"} in file. Use offset=${params.endLine + 1} to continue.]`
         : "";
@@ -125,8 +122,8 @@ export function createBoundedReadTextPage(params: {
     ...boundedLimit,
   };
   const reservedBytes = Math.max(
-    Buffer.byteLength(formatReadContinuationNotice(cursorEstimate, params.maxBytes, range), "utf8"),
-    Buffer.byteLength(formatReadContinuationNotice(lineEstimate, params.maxBytes, range), "utf8"),
+    Buffer.byteLength(formatReadContinuationNotice(cursorEstimate, range), "utf8"),
+    Buffer.byteLength(formatReadContinuationNotice(lineEstimate, range), "utf8"),
   );
   let prefix = truncateUtf8Prefix(params.content, Math.max(0, maxBytes - reservedBytes));
   if (params.modelBudget) {
@@ -195,7 +192,7 @@ export function createBoundedReadTextPage(params: {
     ...truncationDetails
   } = truncation;
   return {
-    text: `${content}${formatReadContinuationNotice(continuation, params.maxBytes, range)}`,
+    text: `${content}${formatReadContinuationNotice(continuation, range)}`,
     details: {
       kind: "truncated",
       content,

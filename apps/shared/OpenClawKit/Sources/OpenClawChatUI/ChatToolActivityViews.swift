@@ -357,7 +357,7 @@ extension ChatToolActivityItem {
         let requestedKey = ChatPayloadDecoding.trimmedNonEmptyString(args["sessionKey"]?.stringValue)
         guard let key = ChatPayloadDecoding.trimmedNonEmptyString(receipt["sessionKey"] as? String) ?? requestedKey
         else { return nil }
-        let uncertainty = ["replyTimedOut", "unconfirmed"].contains(action)
+        let error = action == "failed" || receipt["sentBeforeError"] as? Bool == true
             ? (receipt["error"] as? String)?.components(separatedBy: "\n\n").first : nil
         return ChatSentMessage(
             text: text,
@@ -365,7 +365,8 @@ extension ChatToolActivityItem {
             sessionKey: key,
             label: requestedKey == nil ? self.callLabel : nil,
             hasReply: ChatPayloadDecoding.trimmedNonEmptyString(receipt["reply"] as? String) != nil,
-            uncertainty: ChatPayloadDecoding.trimmedNonEmptyString(uncertainty))
+            error: ChatPayloadDecoding.trimmedNonEmptyString(error),
+            runID: ChatPayloadDecoding.trimmedNonEmptyString(receipt["runId"] as? String))
     }
 
     private var isShownAsMessage: Bool {

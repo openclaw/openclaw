@@ -31,6 +31,7 @@ import {
 import { executeAgentTurn } from "./agent-runner-execution.js";
 import { runMemoryFlushIfNeeded } from "./agent-runner-memory.js";
 import { executeFollowupTurn } from "./followup-turn-execution.js";
+import { buildInboundUserContext } from "./inbound-meta.js";
 import {
   admitFollowupRunLifecycle,
   enqueueFollowupRun,
@@ -138,8 +139,8 @@ describe("followup queue durable input consumption", () => {
     expect(failures).toEqual([]);
     return calls;
   };
-  const loadMessages = async () =>
-    (await loadTranscriptEvents(scope()))
+  const loadMessages = async (target = scope()) =>
+    (await loadTranscriptEvents(target))
       .filter(isRecord)
       .filter((event) => event.type === "message");
   const expectWrites = (...sources: Awaited<ReturnType<typeof createStagedRun>>[]) => {
@@ -310,16 +311,23 @@ describe("followup queue durable input consumption", () => {
     expectWrites(first, second);
   });
 
-  it.for(["/updated", ""])(
-    "rereads a waiting caption after failed staging: %j",
-    async (latest, { signal }) => {
+  it.for([
+    ["/updated", false],
+    ["", false],
+    ["/updated", true],
+  ] as const)(
+    "refreshes a waiting caption: %j (rebind=%s)",
+    async ([latest, rebind], { signal }) => {
+      const executionSessionId = rebind ? sessionId + "-rebound" : sessionId;
       const { createFollowupRunner } = await import("./followup-runner.js");
       const beforeMessageWrite = vi.fn(
         ({ message }: { message: PersistedUserTurnMessage }) => message,
       );
-      beforeMessageWrite.mockImplementationOnce(() => {
-        throw new Error("busy");
-      });
+      if (!rebind) {
+        beforeMessageWrite.mockImplementationOnce(() => {
+          throw new Error("busy");
+        });
+      }
       const recorder = createUserTurnTranscriptRecorder({
         input: {
           text: "",
@@ -331,32 +339,87 @@ describe("followup queue durable input consumption", () => {
         updateMode: "none",
       });
       recorders.push(recorder);
-      const read = vi.fn(async () => latest).mockResolvedValueOnce("temporary caption");
+      const promptThreadId = latest ? "survivor" : undefined;
+      let replyTarget = {
+        messageId: "temporary",
+        threadId: "temporary-thread",
+        promptThreadId: latest ? "temporary" : undefined,
+        timestamp: 2000,
+      };
+      const read = vi.fn(async (): Promise<string> => {
+        replyTarget = {
+          messageId: "survivor",
+          threadId: "surviving-thread",
+          promptThreadId,
+          timestamp: 1000,
+        };
+        return latest;
+      });
+      if (!rebind) {
+        read.mockResolvedValueOnce("temporary caption");
+      }
+      const turnAdoptionLifecycle = {
+        admission: "exclusive" as const,
+        onAdopted() {},
+        queuedMessage: { original: "", read },
+        readQueuedReplyTarget: () => replyTarget,
+      };
       const prefix = "[media attached: photo.png]\n";
       const prompt = prefix + MEDIA_ONLY_USER_TEXT;
+      const messageContext = {
+        Provider: "slack",
+        ChatType: "direct",
+        MessageSid: "edit",
+        MessageThreadId: latest ? "edit" : undefined,
+        ReplyToId: "original-reply",
+        Timestamp: 2000,
+      };
+      const context = buildInboundUserContext(messageContext).text;
+      const expectedContext = buildInboundUserContext({
+        ...messageContext,
+        MessageSid: "survivor",
+        MessageThreadId: promptThreadId,
+        ReplyToId: undefined,
+        Timestamp: 1000,
+      }).text;
       const run = createQueueTestRun(
         {
           prompt,
           transcriptPrompt: prompt,
           summaryLine: "",
           messageId: "edit",
-          userTurnTranscriptRecorder: recorder,
-          turnAdoptionLifecycle: {
-            admission: "exclusive",
-            onAdopted() {},
-            queuedMessage: { original: "", read },
+          sourceTurnId: "original-source",
+          originatingThreadId: "original-thread",
+          originatingReplyToId: "original-reply",
+          currentInboundContext: {
+            text: context,
+            fragments: [{ kind: "conversation-data", text: context }],
           },
+          userTurnTranscriptRecorder: recorder,
+          turnAdoptionLifecycle,
         },
-        { agentId: "main", sessionKey, sessionId, config },
+        {
+          agentId: "main",
+          sessionKey,
+          sessionId,
+          config,
+          messageThreadId: latest ? "edit" : undefined,
+        },
       );
-      bindQueuedMessageRefresh(run, {});
+      bindQueuedMessageRefresh(run, messageContext);
       vi.mocked(executeAgentTurn).mockImplementation(async ({ followupRun }) => {
         const message = await followupRun.userTurnTranscriptRecorder?.resolveMessage();
         assert(message);
-        await appendTranscriptMessage(scope(), { message });
+        await appendTranscriptMessage(
+          { ...scope(), sessionId: followupRun.run.sessionId },
+          { message },
+        );
         return { runId: "edited", outcome: { kind: "rejected", payload: { text: "done" } } };
       });
       enqueue(run);
+      if (rebind) {
+        await upsertSessionEntryCore(scope(), { sessionId: executionSessionId, updatedAt: 2 });
+      }
       scheduleFollowupDrain(
         sessionKey,
         createFollowupRunner({
@@ -365,14 +428,44 @@ describe("followup queue durable input consumption", () => {
           typingMode: "never",
           defaultModel: "gpt-test",
         }),
+        undefined,
+        rebind ? { from: sessionId, to: executionSessionId } : undefined,
       );
       await withinTest(run.controllerInput!.settlement.promise, signal);
       const expected = latest ? prefix + latest : prompt;
-      expect(executeAgentTurn).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ commandBody: expected, transcriptCommandBody: expected }),
+      expect(vi.mocked(executeAgentTurn).mock.calls[0]?.[0].followupRun.run.sessionId).toBe(
+        executionSessionId,
       );
-      expect(await loadMessages()).toMatchObject([{ message: { content: latest } }]);
-      expect(read).toHaveBeenCalledTimes(2);
+      expect(run.admissionSessionId).toBeUndefined();
+      expect(run.currentInboundContext?.text).toContain('"message_id":"survivor"');
+      expect(executeAgentTurn).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          commandBody: expected,
+          transcriptCommandBody: expected,
+          followupRun: expect.objectContaining({
+            messageId: "survivor",
+            sourceTurnId: "original-source",
+            originatingThreadId: "surviving-thread",
+            originatingReplyToId: undefined,
+            run: expect.objectContaining({
+              messageThreadId: latest ? "surviving-thread" : undefined,
+            }),
+            currentInboundContext: expect.objectContaining({
+              text: expect.stringContaining(expectedContext),
+              fragments: [
+                expect.objectContaining({
+                  kind: "conversation-data",
+                  text: expect.stringContaining(expectedContext),
+                }),
+              ],
+            }),
+          }),
+        }),
+      );
+      expect(await loadMessages({ ...scope(), sessionId: executionSessionId })).toMatchObject([
+        { message: { content: latest } },
+      ]);
+      expect(read).toHaveBeenCalledTimes(rebind ? 1 : 2);
     },
   );
 

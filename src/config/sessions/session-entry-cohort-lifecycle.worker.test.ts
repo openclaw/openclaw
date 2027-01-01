@@ -289,7 +289,7 @@ it.each(["reset", "delete"] as const)(
 );
 
 it.each(["native mutation", "caller revocation"] as const)(
-  "rejects %s after the worker reply and before cohort consumption",
+  "never consumes stale rows after %s between the worker reply and consumption",
   async (change) => {
     const { scope, database } = fixture(`late-${change.replaceAll(" ", "-")}`);
     if (change === "native mutation") {
@@ -314,11 +314,15 @@ it.each(["native mutation", "caller revocation"] as const)(
       allowed = false;
     }
     gate.release.resolve();
-    await expect(reading).rejects.toThrow(
-      change === "native mutation" ? /changed during read/u : /caller was revoked/u,
-    );
-    expect(consume).not.toHaveBeenCalled();
-    if (change === "native mutation") {
+    if (change === "caller revocation") {
+      await expect(reading).rejects.toThrow("caller was revoked");
+      expect(consume).not.toHaveBeenCalled();
+    } else {
+      await reading;
+      expect(consume).toHaveBeenCalledOnce();
+      expect(consume.mock.calls[0]?.[0].members[scope.sessionKey]).toContainEqual(
+        expect.objectContaining({ identityId: "native-member", addedAt: 2 }),
+      );
       const mutateDuringConsumption = vi.fn(() => {
         mutate();
         return "must not escape the final witness";
