@@ -108,7 +108,8 @@ export function resolveMSTeamsGroupToolPolicy(
       senderE164: params.senderE164,
     });
   const resolved = resolve(team, channel);
-  if (resolved !== undefined || channel) {
+  const ownerSkipsSenderRules = params.requesterIsOwner && !team?.tools;
+  if (channel || (resolved !== undefined && !ownerSkipsSenderRules)) {
     return { ...resolved, deny: resolved?.deny ?? [] };
   }
   if (params.groupId?.trim()) {

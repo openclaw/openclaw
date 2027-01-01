@@ -148,6 +148,41 @@ describe("msteams policy", () => {
       expect(toolPolicy(teams, groupSpace, "target")).toEqual(expected);
     });
 
+    it.each([
+      {
+        name: "applies the channel's own limits to an owner behind wildcard sender rules",
+        wildcard: { toolsBySender: { "id:42": { allow: ["exec"] } } },
+        channel: { tools: { deny: ["shell"] } },
+        expected: { deny: ["shell"] },
+      },
+      {
+        name: "lifts the channel's limits for an owner when the channel has sender rules",
+        wildcard: { toolsBySender: { "id:42": { allow: ["exec"] } } },
+        channel: {
+          tools: { deny: ["shell"] },
+          toolsBySender: { "id:42": { allow: ["shell"] } },
+        },
+        expected: { alsoAllow: [], deny: [] },
+      },
+      {
+        name: "stops at a wildcard team that has its own tools",
+        wildcard: {
+          tools: { alsoAllow: ["llm-task"] },
+          toolsBySender: { "id:42": { allow: ["exec"] } },
+        },
+        channel: { tools: { deny: ["shell"] } },
+        expected: { alsoAllow: ["llm-task"], deny: [] },
+      },
+    ])("$name", ({ wildcard, channel, expected }) => {
+      expect(
+        resolveMSTeamsGroupToolPolicy({
+          cfg: toolConfig({ "*": wildcard, actual: { channels: { target: channel } } }),
+          groupId: "target",
+          requesterIsOwner: true,
+        }),
+      ).toEqual(expected);
+    });
+
     it("falls from a fieldless channel entry to its team policy", () => {
       expect(
         toolPolicy(
