@@ -139,6 +139,35 @@ describe("collectTelegramStatusIssues", () => {
     expect(issues.map((issue) => issue.accountId)).toEqual(["private"]);
   });
 
+  it.each([
+    [0, 600_000, false],
+    [119_999, 600_000, false],
+    [120_000, 600_000, true],
+    [-1, 600_000, true],
+    [30_000, 270_000, true],
+    [30_000, 45_000, true],
+  ] as const)(
+    "checks recovery poll status at %i ms with a %i ms allowance",
+    (offset, timeout, warn) => {
+      const at = 200_000;
+      using now = vi.spyOn(Date, "now").mockReturnValue(at + 300_000);
+      const startedAt = at + offset;
+      const polling = {
+        running: true,
+        mode: "polling",
+        connected: false,
+        lifecycle: "recovering",
+        lastStartAt: 1_000,
+        lastConnectedAt: at - 1,
+        lastDisconnect: { at },
+        activeTransportRequest: { startedAt, deadlineAt: startedAt + timeout },
+      } as const;
+      expect(collectIssues(polling)).toHaveLength(warn ? 1 : 0);
+      now.mockReturnValue(startedAt + timeout);
+      expect(collectIssues(polling)).toHaveLength(1);
+    },
+  );
+
   it("warns about a stale poll when its own request expires or belongs to a prior start", () => {
     const startedAt = 1_000;
     const deadlineAt = startedAt + 45 * 60_000;

@@ -22,6 +22,7 @@ const TELEGRAM_ACCOUNT_STATUS_FIELDS = [
   "activeTransportRequest",
   "lifecycle",
   "lastConnectedAt",
+  "lastDisconnect",
   "lastError",
   "allowUnmentionedGroups",
   "probe",

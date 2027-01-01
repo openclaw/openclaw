@@ -3,7 +3,10 @@ import {
   resolveNonNegativeIntegerOption,
 } from "@openclaw/normalization-core/number-coercion";
 import type { ChannelAccountSnapshot, ChannelId } from "../channels/plugins/types.public.js";
-import { hasActiveTransportRequest } from "../channels/status/transport-request.js";
+import {
+  hasActiveTransportRequest,
+  resolveChannelReconnectWindow,
+} from "../channels/status/transport-request.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeOptionalAccountId } from "../routing/account-id.js";
 import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
@@ -88,7 +91,6 @@ export function resolveChannelHealthState(
 }
 
 const BUSY_ACTIVITY_STALE_THRESHOLD_MS = 25 * 60_000;
-const CHANNEL_RECONNECT_GRACE_MS = 120_000;
 export const DEFAULT_CHANNEL_STALE_EVENT_THRESHOLD_MS = 30 * 60_000;
 export const DEFAULT_CHANNEL_CONNECT_GRACE_MS = 120_000;
 
@@ -157,22 +159,20 @@ export function evaluateChannelHealth(
     }
   }
   if (hasActiveTransportRequest(snapshot, policy)) {
+    if (snapshot.connected) {
+      return { healthy: true, reason: "healthy" as const };
+    }
     return {
       healthy: true,
-      reason: snapshot.connected ? ("healthy" as const) : ("startup-connect-grace" as const),
+      reason:
+        snapshot.lifecycle === "recovering"
+          ? ("reconnect-grace" as const)
+          : ("startup-connect-grace" as const),
     };
   }
   if (snapshot.connected === false) {
-    const lastDisconnectAt =
-      snapshot.lastDisconnect && typeof snapshot.lastDisconnect !== "string"
-        ? (asFiniteNumber(snapshot.lastDisconnect.at) ?? null)
-        : null;
-    const disconnectBelongsToLifecycle =
-      lastDisconnectAt != null && (lastStartAt == null || lastDisconnectAt >= lastStartAt);
-    if (
-      disconnectBelongsToLifecycle &&
-      Math.max(0, policy.now - lastDisconnectAt) < CHANNEL_RECONNECT_GRACE_MS
-    ) {
+    const reconnect = resolveChannelReconnectWindow(snapshot);
+    if (reconnect && policy.now < reconnect.deadlineAt) {
       return { healthy: true, reason: "reconnect-grace" as const };
     }
     return { healthy: false, reason: "disconnected" as const };

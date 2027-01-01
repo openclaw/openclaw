@@ -115,6 +115,56 @@ it.each([
   },
 );
 
+it.each([
+  [0, 600_000, true],
+  [119_999, 600_000, true],
+  [120_000, 600_000, false],
+  [120_001, 600_000, false],
+  [-1, 600_000, false],
+  [30_000, 270_000, false],
+  [30_000, 270_001, true],
+  [30_000, 45_000, false],
+] as const)(
+  "checks recovery poll admission at %i ms and expiry after %i ms",
+  (offset, timeout, healthy) => {
+    const at = 200_000;
+    const startedAt = at + offset;
+    const snapshot = {
+      ...reconnect({ at }, 1_000),
+      lastConnectedAt: at - 1,
+      mode: "polling",
+      activeTransportRequest: { startedAt, deadlineAt: startedAt + timeout },
+    };
+    expect(evaluateHealth(snapshot, { now: at + 300_000, channelId: "telegram" })).toEqual({
+      healthy,
+      reason: healthy ? "reconnect-grace" : "disconnected",
+    });
+  },
+);
+
+it.each([
+  { mode: "webhook" },
+  { lifecycle: "ready" },
+  { lastStartAt: 200_001 },
+  { lastConnectedAt: 200_001 },
+  { lastDisconnect: "unavailable" },
+  { lastDisconnect: { at: Number.NaN } },
+  { lastDisconnect: { at: 210_001 } },
+  { activeTransportRequest: undefined },
+] as const)("rejects a recovery request outside its transport lifetime: %j", (patch) => {
+  expect(
+    evaluateHealth(
+      {
+        ...reconnect({ at: 200_000 }, 1_000),
+        mode: "polling",
+        activeTransportRequest: { startedAt: 210_000, deadlineAt: 810_000 },
+        ...patch,
+      },
+      { now: 500_000, channelId: "telegram" },
+    ),
+  ).toEqual({ healthy: false, reason: "disconnected" });
+});
+
 it("preserves authored terminal detail above the shared blocked projection", () => {
   const snapshot = {
     enabled: true,
