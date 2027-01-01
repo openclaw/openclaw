@@ -93,6 +93,7 @@ describe("snapshot write serialization and scheduling", () => {
   it.each([
     { hasMore: false as const, completeSnapshot: true as const, totalMessages: 1_100 },
     { hasMore: true as const, nextOffset: 1_100, totalMessages: 1_500 },
+    { hasMore: true as const, boundedTail: true as const, nextOffset: 1_100, totalMessages: 1_500 },
   ])("persists a resumable first-screen tail from %j", async (pagination) => {
     const firstSeq = pagination.totalMessages - 1_100 + 1;
     const messages = Array.from({ length: 1_100 }, (_, index) => ({

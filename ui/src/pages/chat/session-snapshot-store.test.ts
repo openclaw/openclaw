@@ -217,6 +217,36 @@ describe("persistent chat session snapshots", () => {
     writer = makeStore();
   });
 
+  it("keeps bounded opening hints in memory without changing v21 paging on disk", async () => {
+    const pagination = {
+      hasMore: true,
+      olderCursor: "earlier",
+      nextOffset: 1,
+      totalMessages: 2,
+    } as const;
+    const row = untimedMessage("assistant", "Saved answer", { id: "answer", seq: 2 });
+    const saved = { ...snapshot(row), pagination, deltaCursor: "initial" };
+    await putRawRecord(sessionKey, saved, { projectionVersion: 21 });
+    expect(await readSnapshot()).toEqual(saved);
+
+    const memory: ChatMessageCache = new Map();
+    const store = makeStore(memory);
+    const next = { ...saved, deltaCursor: "latest" };
+    cacheSnapshot(memory, sessionKey, {
+      ...next,
+      pagination: { ...pagination, boundedTail: true },
+    });
+    await store.flush();
+    expect(memory.get(sessionKey)?.snapshot.pagination).toEqual({
+      ...pagination,
+      boundedTail: true,
+    });
+    const record = await readStoredChatSnapshotRecord(sessionKey);
+    expect(record).toMatchObject({ projectionVersion: 21, snapshot: next });
+    expect(record).not.toHaveProperty("snapshot.pagination.boundedTail");
+    expect(await readSnapshot()).toEqual(next);
+  });
+
   it("releases one read scope without retiring another reader or its replacement", () => {
     const first = writer.captureReadScope(sessionKey);
     const second = writer.captureReadScope(sessionKey);

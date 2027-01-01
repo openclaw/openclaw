@@ -38,6 +38,11 @@ export async function createSnapshotRecord(
       changes.messages = messages.slice(start);
       changes.pagination = trimmedChatHistoryPagination(source.pagination);
     }
+    const pagination = changes.pagination ?? source.pagination;
+    if (pagination.hasMore && pagination.boundedTail) {
+      const { boundedTail: _boundedTail, ...stored } = pagination;
+      changes.pagination = stored;
+    }
     let historyChanged = false;
     const retainedMessages = changes.messages ?? source.messages;
     if (retainedMessages.some((message) => readLiveTerminalRunId(message))) {
