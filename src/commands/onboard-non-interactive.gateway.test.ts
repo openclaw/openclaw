@@ -313,6 +313,7 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
 
   it("points users to the configured remote probe result without checking the connection", async () => {
     await withStateDir("state-remote-probe-", async () => {
+      unreachable();
       const log = vi.fn();
       await withEnvAsync({ OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined }, () =>
         runNonInteractiveSetup(
@@ -325,6 +326,7 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
       expect(output).toContain("Remote settings saved. Connection not checked.");
       expect(output).toContain("openclaw --profile work gateway probe");
       expect(output).toContain("Remote (configured)");
+      expect(gatewayReachableState.mock).not.toHaveBeenCalled();
       expect(waitForGatewayReachableMock).not.toHaveBeenCalled();
     });
   });

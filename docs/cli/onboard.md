@@ -142,7 +142,9 @@ leave it blank and confirm **Continue without a Gateway secret?**. If you change
 query, saved credentials are not reused.
 
 With `--non-interactive --mode remote`, onboarding saves the settings without checking the connection.
-Run [`openclaw gateway probe`](/cli/gateway/query#gateway-probe) and check **Remote (configured)**.
+Run the [Gateway probe](/cli/gateway/query#gateway-probe) command printed by onboarding to use
+the same profile or container. Check **Remote (configured)** even if the overall result says
+**Reachable: yes**.
 
 If the Gateway must restart, the wizard waits up to 45 seconds. If that expires, your settings are
 already saved: check the remote Gateway, then run `openclaw` again. If the error says that the Gateway
