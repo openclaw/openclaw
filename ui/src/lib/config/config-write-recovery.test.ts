@@ -7,6 +7,7 @@ import {
   stubGatewayStoreTestGlobals,
 } from "../../app/gateway-store.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { REDACTED_SENTINEL } from "../config-form-utils.ts";
 import { setAvatarGatewayOrigin } from "../identity-avatar-context.ts";
 import { expectCalls, expectStoredConfig } from "./config-suite.test-support.ts";
 import {
@@ -439,6 +440,66 @@ describe("config write recovery", () => {
       }
     },
   );
+  it.each([
+    {
+      name: "its own save",
+      stored: { count: 2, meta: { version: "new" } },
+      sends: 1,
+      settled: true,
+    },
+    { name: "a save that never arrived", stored: { count: 1 }, sends: 2, settled: true },
+    { name: "someone else's change", stored: { count: 9 }, sends: 1, settled: false },
+    {
+      name: "a hidden secret",
+      edit: { path: ["token"], value: "typed" },
+      stored: { count: 1, token: REDACTED_SENTINEL },
+      sends: 1,
+      settled: false,
+    },
+  ])("recognizes $name after a dropped connection", async ({ edit, stored, sends, settled }) => {
+    let config: Record<string, unknown> = { count: 1 };
+    let hash = "before";
+    const submissions: Array<{ raw: string; baseHash: string }> = [];
+    const answer = deferred<unknown>();
+    const { runtimeConfig, publish, state } = createHarness(async (method, params) => {
+      if (method === "config.get") {
+        const raw = JSON.stringify(config);
+        return { config, sourceConfig: config, raw, hash, valid: true, issues: [] };
+      }
+      if (method !== "config.set") {
+        return {};
+      }
+      submissions.push(params as { raw: string; baseHash: string });
+      if (submissions.length === 1) {
+        return answer.promise;
+      }
+      config = JSON.parse(submissions[1]!.raw) as Record<string, unknown>;
+      hash = "resent";
+      return { config, hash };
+    });
+    await runtimeConfig.ensureLoaded();
+    runtimeConfig.patchForm(edit?.path ?? ["count"], edit?.value ?? 2);
+    await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS);
+    expect(submissions).toHaveLength(1);
+    if (sends === 1) {
+      config = stored;
+      hash = "after";
+    }
+    answer.reject(new Error("socket closed"));
+    publish(false);
+    publish(true);
+    await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS * 2);
+    expect(submissions).toHaveLength(sends);
+    expect(new Set(submissions.map(({ baseHash }) => baseHash))).toEqual(new Set(["before"]));
+    expect(state.configFormDirty).toBe(!settled);
+    if (settled) {
+      expect(state.lastError).toBeNull();
+      expect(config).toMatchObject({ count: 2 });
+    } else {
+      expect(state.configAutoSaveStatus).toBe("conflict");
+      expect(config).toEqual(stored);
+    }
+  });
   it.each([false, true])("pauses raw-first drafts (rejected edit: %s)", async (rejectFormEdit) => {
     const server = createConfigServerMock();
     const { runtimeConfig, publish, state } = createHarness(server.request);
