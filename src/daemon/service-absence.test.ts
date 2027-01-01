@@ -83,10 +83,17 @@ it.skipIf(!process.geteuid)(
     for (const XDG_RUNTIME_DIR of [" /mnt/user-runtime", " "]) {
       expect(await areSystemdServicePathsAbsent({ ...env, XDG_RUNTIME_DIR })).toBe(false);
     }
+    expect(await areSystemdServicePathsAbsent({ ...env, XDG_RUNTIME_DIR: "/run " })).toBe(true);
     installed = true;
     expect(await absent()).toBe(false);
     installed = false;
+    await fs.rename(`${root}/container`, `${root}/other`);
+    expect(await absent()).toBe(false);
+    await fs.rename(`${root}/other`, `${root}/container`);
     await fs.mkdir(`${root}/system`);
+    expect(await absent()).toBe(false);
+    await fs.unlink(`${root}/container`);
+    await fs.rename(`${root}/system`, `${root}/container`);
     expect(await absent()).toBe(false);
   },
 );
@@ -120,16 +127,13 @@ it
       "lookup error": runtimeBus,
       system: "/run/dbus/system_bus_socket",
       "trimmed runtime": runtimeBus,
-      "trimmed private": `${env.XDG_RUNTIME_DIR}/systemd/private`,
+      "trimmed private": `${env.XDG_RUNTIME_DIR}/systemd`,
     }[kind];
     if (kind.startsWith("trimmed")) {
       env.XDG_RUNTIME_DIR += " ";
     }
     vi.spyOn(fs, "lstat").mockImplementation(async (file) => {
       if (file === "/run/systemd") {
-        return directory;
-      }
-      if (kind === "trimmed private" && file === `${env.XDG_RUNTIME_DIR.trim()}/systemd`) {
         return directory;
       }
       if (file !== busPath) {

@@ -26,7 +26,6 @@ import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { SystemdProfileConflictError } from "../infra/gateway-supervision.js";
 import { GIT_RELEASE_LAUNCHER } from "../infra/git-release-paths.js";
-import { pathEntryExists } from "../infra/path-existence.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { readDatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
@@ -165,7 +164,7 @@ export async function areSystemdServicePathsAbsent(
   if (![...runtimeRoots, ...userRoots].every((dir) => path.posix.isAbsolute(dir))) {
     return false;
   }
-  const absentPaths = [
+  const absentPaths = new Set([
     "/run/systemd",
     ...runtimeRoots.map((dir) => path.posix.join(dir, "systemd")),
     ...userRoots.flatMap((dir) =>
@@ -180,7 +179,7 @@ export async function areSystemdServicePathsAbsent(
           path.posix.join(dir, "systemd", scope, unitName),
         ),
       ),
-  ];
+  ]);
   for (const candidate of absentPaths) {
     checkDeadline?.();
     try {
@@ -188,22 +187,14 @@ export async function areSystemdServicePathsAbsent(
       if (candidate === "/run/systemd" && stat.isDirectory()) {
         const entries = await fs.readdir(candidate, { withFileTypes: true });
         if (entries.length === 1 && entries[0]?.name === "container" && entries[0].isFile()) {
-          const managerPaths = [
-            ...runtimeRoots.map((dir) => path.posix.join(dir, "bus")),
-            "/run/dbus/system_bus_socket",
-          ];
+          for (const dir of runtimeRoots) {
+            absentPaths.add(path.posix.join(dir, "bus"));
+          }
+          absentPaths.add("/run/dbus/system_bus_socket");
           const runtimeDir = env.XDG_RUNTIME_DIR?.trim();
           if (runtimeDir && !runtimeRoots.includes(runtimeDir)) {
-            managerPaths.push(
-              path.posix.join(runtimeDir, "bus"),
-              path.posix.join(runtimeDir, "systemd"),
-            );
-          }
-          for (const managerPath of managerPaths) {
-            checkDeadline?.();
-            if (await pathEntryExists(managerPath)) {
-              return false;
-            }
+            absentPaths.add(path.posix.join(runtimeDir, "bus"));
+            absentPaths.add(path.posix.join(runtimeDir, "systemd"));
           }
           continue;
         }
