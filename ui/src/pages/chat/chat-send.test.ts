@@ -118,8 +118,9 @@ import {
 } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
-import { loadChatComposerState } from "./composer-draft-storage.ts";
+import { loadChatComposerState, persistChatComposerState } from "./composer-draft-storage.ts";
 import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
+import { chatDraftForPersistence, handleChatInputHistoryKey } from "./input-history.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
 import {
@@ -638,7 +639,7 @@ describe("refreshChat", () => {
       await refreshPageChat(asChatPageHost(host), { scheduleScroll: false });
       await sendRequested.promise;
       await resumeStoredChatOutboxes(host);
-      expectRpc(host.request, "chat.send", expect.objectContaining(expectedSend));
+      expectRpc(host.request, "chat.send", expect.objectContaining(expectedSend), global);
       expect(host.chatQueue).toEqual([]);
 
       if (expectedSend.sessionKey === "global") {
@@ -712,7 +713,7 @@ describe("refreshChat", () => {
     }
   });
 
-  it("drains a message submitted during startup after stale active history becomes idle", async () => {
+  it("sends a message submitted during startup once the history has arrived", async () => {
     const sessionKey = "agent:main:dashboard";
     const message = "Continue after history loads";
     const startup = createDeferred<ChatHistoryResult>();
@@ -757,22 +758,145 @@ describe("refreshChat", () => {
     });
 
     expect(host.chatQueue).toEqual([]);
-    await handleSendChat(host);
+    const sending = handleSendChat(host);
+    await waitForFast(() => expectItems(host.chatQueue, { text: message }));
     expect(host.chatMessage).toBe("");
-    expectItems(host.chatQueue, { text: message, sendState: "waiting-idle" });
     expectNoRpc(host.request, "chat.send");
 
     startup.resolve(idleHistory);
     await refresh;
-    await waitForFast(() => {
-      expectRpc(
-        host.request,
-        "chat.send",
-        expect.objectContaining({ sessionKey, sessionId: "dashboard-session", message }),
-      );
-      expect(host.chatQueue).toEqual([]);
-    });
+    await sending;
+    await waitForFast(() => expect(host.chatQueue).toEqual([]));
+    expectRpc(
+      host.request,
+      "chat.send",
+      expect.objectContaining({ sessionKey, sessionId: "dashboard-session", message }),
+    );
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+  });
+
+  it.each([
+    { mode: "queue", queueMode: "followup" },
+    { mode: "followup", queueMode: "followup" },
+    { mode: "steer", queueMode: "steer" },
+  ] as const)("sends in $mode mode while the agent waits for a command", async (follow) => {
+    const sessionKey = "agent:main:dashboard";
+    const waitedForRun: unknown[] = [];
+    const recordQueue = () =>
+      waitedForRun.push(...host.chatQueue.map((item) => item.waitingForInjection));
+    const host = makeChatHost({
+      sessionKey,
+      chatMessage: "Next task",
+      chatFollowUpMode: follow.mode,
+      sessionsResult: createSessionsResult([
+        row(sessionKey, {
+          hasActiveRun: false,
+          status: "done",
+          updatedAt: 10,
+          yieldWaitReasons: ["background-command"],
+        }),
+      ]),
+      requestHandlers: {
+        "chat.history": () => {
+          recordQueue();
+          return {
+            messages: [],
+            sessionInfo: row(sessionKey, {
+              hasActiveRun: false,
+              status: "done",
+              updatedAt: 10,
+              yieldWaitReasons: ["background-command"],
+            }),
+          };
+        },
+        "chat.send": (params: unknown) => {
+          recordQueue();
+          return sendAck(params, "send payload", "started", 1);
+        },
+      },
+    });
+    onTestFinished(() => host.sessions.dispose());
+    const sending = handleSendChat(host);
+    recordQueue();
+    await sending;
+    expect(waitedForRun).not.toContain(true);
+    expect(waitedForRun.length).toBeGreaterThan(0);
+    expect(requestCalls(host.request, "chat.send").map((call) => call[1])).toMatchObject([
+      { message: "Next task", queueMode: follow.queueMode },
+    ]);
+    expect(host.chatQueue).toEqual([]);
+  });
+
+  it.each(["Steer", "Goal"] as const)(
+    "sends %s when only the saved history knows the agent waits for a command",
+    async (kind) => {
+      const sessionKey = "agent:main:dashboard";
+      const idle = row(sessionKey, { hasActiveRun: false, status: "done", updatedAt: 1 });
+      const host = makeChatHost({
+        sessionKey,
+        sessionsResult: createSessionsResult([idle]),
+        requestHandlers: {
+          "chat.history": {
+            sessionId: "session-main",
+            messages: [],
+            sessionInfo: {
+              ...idle,
+              sessionId: "session-main",
+              updatedAt: 10,
+              yieldWaitReasons: ["background-command"],
+            },
+          },
+          "chat.send": (params: unknown) => sendAck(params, "send payload", "started", 1),
+        },
+      });
+      onTestFinished(() => host.sessions.dispose());
+      await loadChatHistory(host);
+      host.sessionsResult = createSessionsResult([idle]);
+      host.chatMessage = "Read this now";
+      const intent = { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() } as const;
+      await handleSendChat(
+        host,
+        undefined,
+        kind === "Goal" ? { intent, followUpMode: "queue" } : { followUpMode: "steer" },
+      );
+      const requests = requestCalls(host.request, "chat.send");
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.[1]).toMatchObject({
+        message: "Read this now",
+        ...(kind === "Goal" ? { intent } : { queueMode: "steer" }),
+      });
+      if (kind === "Goal") {
+        expect(requests[0]?.[1]).not.toHaveProperty("queueMode");
+      }
+    },
+  );
+
+  it("sends an explicit steer past a message held for the agent's result", async () => {
+    const sessionKey = "agent:main:dashboard";
+    const waiting = row(sessionKey, {
+      hasActiveRun: false,
+      status: "done",
+      updatedAt: 10,
+      yieldWaitReasons: ["background-command"],
+    });
+    const host = makeChatHost({
+      sessionKey,
+      chatMessage: "Held for the end",
+      chatFollowUpMode: "queue",
+      sessionsResult: createSessionsResult([waiting]),
+      requestHandlers: {
+        "chat.history": { messages: [], sessionInfo: waiting },
+        "chat.send": (params: unknown) => sendAck(params, "send payload", "started", 1),
+      },
+    });
+    onTestFinished(() => host.sessions.dispose());
+    await handleSendChat(host);
+    host.chatMessage = "Read this now";
+    await handleSendChat(host, undefined, { followUpMode: "steer" });
+    expect(requestCalls(host.request, "chat.send").map((call) => call[1])).toEqual([
+      expect.objectContaining({ message: "Held for the end", queueMode: "followup" }),
+      expect.objectContaining({ message: "Read this now", queueMode: "steer" }),
+    ]);
   });
 
   it("keeps a restored queue when newer session state is active", async () => {
@@ -930,6 +1054,7 @@ describe("handleSendChat", () => {
         host.request,
         "chat.send",
         expect.objectContaining({ message, sessionKey: "agent:main" }),
+        false,
       );
       expect(host.request).not.toHaveBeenCalledWith("chat.abort", expect.anything());
       expect(host.chatMessage).toBe("");
@@ -966,7 +1091,12 @@ describe("handleSendChat", () => {
 
       if (attached) {
         expect(dispatchClientPresentation).not.toHaveBeenCalled();
-        expectRpc(host.request, "chat.send", expect.objectContaining({ message: chatMessage }));
+        expectRpc(
+          host.request,
+          "chat.send",
+          expect.objectContaining({ message: chatMessage }),
+          false,
+        );
       } else {
         if (chatMessage.startsWith("/btw")) {
           expect(openSessionCompanion).toHaveBeenCalledWith("summarize this");
@@ -1047,12 +1177,17 @@ describe("handleSendChat", () => {
       settingsPatch.resolve(success);
       await send;
       if (success) {
-        expectRpc(host.request, "chat.send", {
-          sessionKey: "agent:main",
-          message: "start over",
-          queueMode: "interrupt",
-          idempotencyKey: expect.any(String),
-        });
+        expectRpc(
+          host.request,
+          "chat.send",
+          {
+            sessionKey: "agent:main",
+            message: "start over",
+            queueMode: "interrupt",
+            idempotencyKey: expect.any(String),
+          },
+          false,
+        );
         expect(host.request).toHaveBeenCalledTimes(1);
         expect(host).toMatchObject({ chatMessage: "new draft", chatRunId: "redirect-run" });
       } else {
@@ -1259,6 +1394,30 @@ describe("handleSendChat", () => {
     },
   );
 
+  it("sends a typed command when storage fits its queue entry but not a duplicate saved draft", async () => {
+    const args = "Keep project decisions and unresolved questions. ".repeat(256);
+    const message = `/compact ${args}`.trim();
+    rejectStorageWritesWhen((_key, value) => value.length > message.length * 2 + 2048);
+    const host = makeChatHost({
+      requestHandlers: {
+        "chat.send": (params: unknown) => sendAck(params, "quota-command", "ok"),
+      },
+      chatMessage: message,
+    });
+    host.composerDraftChanged = () => {
+      persistChatComposerState(host);
+    };
+    expect(persistChatComposerState(host)).toBe(true);
+
+    await handleSendChat(host);
+
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    expect(findRequestPayload(host.request, "chat.send", "quota command").message).toBe(message);
+    expect(host.chatMessage).toBe("");
+    expect(host.chatQueue).toStrictEqual([]);
+    expect(host.lastError).toBeNull();
+  });
+
   it("does not gate a queued local command on an unrelated picker update", async () => {
     const settingsUpdate = createDeferred<boolean>();
     executeSlashCommandMock.mockResolvedValue({ content: "Compaction complete." });
@@ -1416,6 +1575,32 @@ describe("handleSendChat", () => {
     },
   );
 
+  it("leaves the reader in place behind a failed command in an idle chat", async () => {
+    const scrollToEnd = vi.fn(() => true);
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      callback(0);
+      return 1;
+    });
+    const host = makeChatHost({
+      requestHandlers: { "chat.history": idleChatHistory() },
+      chatMessage: "send while reading",
+      chatQueue: [
+        { ...createQueuedLocalCommand("failed-command", "/compact"), sendState: "failed" },
+      ],
+      chatRunId: null,
+      chatFollowUpMode: "steer",
+      chatHasAutoScrolled: true,
+      chatFollowLocked: true,
+      chatScrollElement: () => document.createElement("div"),
+      chatScrollToEnd: scrollToEnd,
+    });
+    admitHostQueueItems(host);
+    await handleSendChat(host);
+    expect(host.chatQueue.map((item) => item.text)).toEqual(["/compact", "send while reading"]);
+    expectNoRpc(host.request, "chat.send");
+    expect(scrollToEnd).not.toHaveBeenCalled();
+  });
+
   it("preserves reader ownership across a settings-delayed send", async () => {
     const settings = createDeferred<boolean>();
     const ack = createDeferred<{ status: string; runId: string }>();
@@ -1453,7 +1638,7 @@ describe("handleSendChat", () => {
     scrollToEnd.mockClear();
 
     settings.resolve(true);
-    await waitForFast(() => expectRpc(host.request, "chat.send"));
+    await waitForFast(() => expectRpc(host.request, "chat.send", expect.anything(), false));
     ack.resolve({ status: "started", runId: "accepted-run" });
     await send;
     await Promise.resolve();
@@ -1862,7 +2047,7 @@ describe("handleSendChat", () => {
         emitActivity(previousRunId);
       }
       const sending = handleSendChat(host);
-      await waitForFast(() => expectRpc(host.request, "chat.send"));
+      await waitForFast(() => expectRpc(host.request, "chat.send", expect.anything(), false));
       const payload = findRequestPayload(host.request, "chat.send", "pending send");
       const runId = payload.idempotencyKey;
       if (typeof runId !== "string") {
@@ -1976,7 +2161,7 @@ describe("handleSendChat", () => {
     expect(cards()).toMatchObject(expected);
     host.chatMessage = "Which template?";
     const sending = handleSendChat(host);
-    await waitForFast(() => expectRpc(host.request, "chat.send"));
+    await waitForFast(() => expectRpc(host.request, "chat.send", expect.anything(), false));
     const pending = cards();
     ack.resolve({ status: "started", runId: "next" });
     await sending;
@@ -3756,6 +3941,15 @@ describe("handleSendChat", () => {
         chatAttachments: attachments,
         ...(kind === "file" || kind === "offline command" ? { chatReplyTarget: replyTarget } : {}),
       });
+      if (kind === "file" || kind === "offline command") {
+        host.chatMessages = [{ role: "user", content: message }];
+        host.chatMessage = "Unsent draft";
+        await handleChatInputHistoryKey(host, {
+          key: "ArrowUp",
+          selectionStart: 0,
+          selectionEnd: 0,
+        });
+      }
       await handleSendChat(host);
       expect(host.chatMessage).toBe(message);
       expect(host.chatQueue).toStrictEqual([]);
@@ -3773,8 +3967,15 @@ describe("handleSendChat", () => {
       if (kind === "file" || kind === "offline command") {
         expect(host.chatReplyTarget).toEqual(replyTarget);
       }
-      if (kind === "file") {
+      if (kind === "file" || kind === "offline command") {
         expect(host.chatRunId).toBeNull();
+        expect(chatDraftForPersistence(host).chatMessage).toBe("Unsent draft");
+        await handleChatInputHistoryKey(host, {
+          key: "ArrowDown",
+          selectionStart: message.length,
+          selectionEnd: message.length,
+        });
+        expect(host.chatMessage).toBe("Unsent draft");
       }
     },
   );
@@ -3914,6 +4115,130 @@ describe("handleSendChat", () => {
     expect(sends[1]).toMatchObject({ message: "second message" });
     expect(sends[1]).toMatchObject({ expectedLeafEntryId: "leaf-before-queue" });
   });
+
+  it.each([false, true, "active", "active summary", "reconnect", "edit", "refused"] as const)(
+    "checks ordinary sends after a model settings repair (reconcile: %s)",
+    async (reconcile) => {
+      const active = reconcile === "active" || reconcile === "active summary";
+      const opened = retryHistory("original", "Previous turn");
+      const session = {
+        ...opened.sessionInfo,
+        modelProvider: "openai",
+        model: "sample-model",
+        cyberAccessProgram: "daybreak_blue" as const,
+      };
+      const repaired = { ...session, cyberAccessProgram: "standard" as const };
+      const repair = createDeferred<unknown>();
+      const patch = vi.fn(() => repair.promise);
+      const history = createDeferred<ChatHistoryResult>();
+      const host = makeChatHost({
+        sessionsResult: createSessionsResult([session]),
+        currentSessionId: session.sessionId,
+        requestHandlers: {
+          "chat.startup": { ...opened, sessionInfo: session },
+          "chat.history": () => history.promise,
+          "sessions.patch": patch,
+          "sessions.list": createSessionsResult([repaired]),
+          "chat.send": (params: unknown) => sendAck(params, "ordinary submit", "started", 1),
+        },
+      });
+      await loadChatHistory(host, startupOptions);
+      host.chatModelCatalog = [
+        {
+          id: session.model,
+          provider: session.modelProvider,
+          name: "Sample model",
+          available: true,
+          availableAccessPrograms: { cyber: ["standard"] },
+          cyberAccessProgramDefault: "daybreak_blue",
+        },
+      ];
+      const initial = loadChatHistory(host, { deferBranches: true });
+      const sending = handleSendChat(host, "Continue on this branch");
+      let replacement: ReturnType<typeof loadChatHistory> | undefined;
+      try {
+        await waitForFast(() => expect(patch).toHaveBeenCalledOnce());
+        if (reconcile === "refused") {
+          repair.resolve(null);
+          await sending;
+          expectNoRpc(host.request, "chat.send");
+          expectItems(host.chatQueue, {
+            sendAttempts: 0,
+            sendState: "failed",
+            sendError: "Models unavailable",
+          });
+          return;
+        }
+        if (reconcile === "reconnect" || reconcile === "edit") {
+          const item = expectDefined(host.chatQueue[0], "original input");
+          host.chatMessage = "Newer draft";
+          if (reconcile === "reconnect") {
+            host.connectionEpoch++;
+            markQueuedChatSendsWaitingForReconnect(host);
+          } else {
+            updateQueuedMessage(host, item.id, (current) => ({ ...current, text: "Revised" }));
+          }
+          repair.resolve(null);
+          await sending;
+          expectNoRpc(host.request, "chat.send");
+          expect(host.chatMessage).toBe("Newer draft");
+          expectItems(host.chatQueue, {
+            sendRunId: item.sendRunId,
+            sendAttempts: 0,
+            sendState: reconcile === "reconnect" ? "waiting-reconnect" : "waiting-idle",
+            text: reconcile === "reconnect" ? "Continue on this branch" : "Revised",
+          });
+          return;
+        }
+        if (reconcile) {
+          replacement = loadChatHistory(host, { deferBranches: true, reconcileBeforeSend: true });
+        }
+        repair.resolve({ ok: true, path: "", key: session.key, entry: repaired });
+        await waitForFast(() =>
+          expect(getPendingChatPickerPatch(host, session.key)).toBeUndefined(),
+        );
+        await nextMacrotask();
+        expect(host.chatLoading).toBe(true);
+        expect(requestCalls(host.request, "chat.send")).toHaveLength(reconcile ? 0 : 1);
+      } finally {
+        repair.resolve(null);
+        const next = reconcile ? retryHistory("original", "Next turn") : opened;
+        if (active) {
+          next.sessionInfo.hasActiveRun = true;
+          next.sessionInfo.activeRunIds = ["other-tab"];
+          next.sessionInfo.status = "running";
+        }
+        history.resolve(
+          reconcile === "active"
+            ? { ...next, inFlightRun: activeHistory("other-tab").inFlightRun }
+            : next,
+        );
+        await Promise.all([initial, replacement, sending]);
+        host.sessions.dispose();
+      }
+      expect(patch).toHaveBeenCalledOnce();
+      if (reconcile === "active") {
+        expect(host.chatRunId).toBe("other-tab");
+      }
+      if (active) {
+        expect(getChatHistoryLoadState(host)).toMatchObject({
+          phase: "committed",
+          sessionInfo: { hasActiveRun: true },
+        });
+        expectNoRpc(host.request, "chat.send");
+        expectItems(host.chatQueue, {
+          sendState: "waiting-idle",
+          sendAttempts: 0,
+          text: "Continue on this branch",
+        });
+        return;
+      }
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+      expect(findRequestPayload(host.request, "chat.send", "ordinary submit")).toMatchObject({
+        expectedLeafEntryId: reconcile ? "new-leaf" : "old-leaf",
+      });
+    },
+  );
 
   it.each([
     { reset: false, replay: false, advance: true },
@@ -4596,12 +4921,17 @@ describe("handleSendChat", () => {
             sendAttempts: 1,
             sendState: "failed",
             queueMode: "steer",
+            waitingForInjection: true,
           }),
         ],
         requestHandlers: {
           "chat.startup": retryHistory("original", "Previous turn"),
           "chat.history": () => history.promise,
-          "chat.send": (params: unknown) => sendAck(params, "steer retry", "started"),
+          "chat.send": (params: unknown) => {
+            const retry = listStoredChatOutboxes(host)[0]?.queue[0];
+            expect.soft(retry?.waitingForInjection).toBeUndefined();
+            return sendAck(params, "steer retry", "started");
+          },
         },
       });
       admitHostQueueItems(host);
@@ -4988,10 +5318,11 @@ describe("handleSendChat", () => {
     }
   });
 
-  it.each(["lost acknowledgment", "earlier row", "earlier row and reset"] as const)(
+  it.each(["lost acknowledgment", "earlier row", "earlier row and reset", "held reset"] as const)(
     "retains the reviewed target after the Retry lane settles (%s)",
     async (scenario) => {
       const uncertain = scenario === "lost acknowledgment";
+      const held = scenario === "held reset";
       const reset = scenario !== "earlier row";
       const send = vi.fn((params: unknown) => sendAck(params, "queued retry", "started"));
       if (uncertain) {
@@ -5013,7 +5344,8 @@ describe("handleSendChat", () => {
             sessionKey: "agent:main",
             routingSessionKey: "agent:main",
             sendRunId: "original",
-            sendState: "failed",
+            ...(held ? { sessionId: "same-id", sendAttempts: 1 } : {}),
+            sendState: held ? "held" : "failed",
           }),
         ],
         requestHandlers: {
@@ -5039,17 +5371,46 @@ describe("handleSendChat", () => {
         expectItems(host.chatQueue, {
           id: "retry",
           sendRunId: retained.sendRunId,
-          sendState: uncertain ? "held" : "failed",
+          sendState: uncertain || held ? "held" : "failed",
         });
         await retryQueuedChatMessage(host, "retry", { source: "user" });
       }
       expect(send).toHaveBeenCalledTimes(uncertain ? 2 : 1);
       const sent = requireRecord(send.mock.calls.at(-1)?.[0], "retry request");
       expect(sent.message).toBe("Retry this");
-      if (uncertain || !reset) {
+      if (uncertain || held || !reset) {
         expect(sent.idempotencyKey).toBe(retained.sendRunId);
       }
       expect(host.chatMessage).toBe("Keep the draft");
+    },
+  );
+
+  it.each([false, true])(
+    "keeps an unconfirmed write for manual Retry after the matching error (first: %s)",
+    async (first) => {
+      const error = gatewayRequestError("UNAVAILABLE", "Check history", {
+        details: { code: "session_actor_reconciliation" },
+      });
+      const send = vi.fn((params: unknown) => sendAck(params, "retry", "started"));
+      send.mockRejectedValueOnce(error);
+      const history = first ? { messages: [] } : retryHistory("original", "Previous turn");
+      const host = makeChatHost({
+        chatMessage: "Review this",
+        requestHandlers: { "chat.startup": history, "chat.history": history, "chat.send": send },
+      });
+      await loadChatHistory(host, startupOptions);
+      await handleSendChat(host);
+      const item = expectDefined(host.chatQueue[0], "unconfirmed message");
+      handlePageGatewayEvent(asChatPageHost(host), {
+        type: "event",
+        event: "chat",
+        payload: { sessionKey: host.sessionKey, runId: item.sendRunId, state: "error" },
+      });
+      expect(host.chatMessages).not.toContainEqual(expect.objectContaining({ role: "user" }));
+      expectItems(host.chatQueue, { sendState: "held" });
+      await retryQueuedChatMessage(host, item.id, { source: "user" });
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send.mock.calls[1]?.[0]).toMatchObject({ idempotencyKey: item.sendRunId });
     },
   );
 

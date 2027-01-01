@@ -1,9 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { lstatSync } from "node:fs";
-import { isMainThread } from "node:worker_threads";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { hasErrnoCode } from "../infra/errno.js";
+import { withStateDatabaseColdAdmission } from "../infra/gateway-state-owner.js";
 import { SqliteCoordinatorError } from "../infra/sqlite-lifecycle-errors.js";
 import { hasVerifiedLiveSqliteOwner } from "../infra/sqlite-live-owner.js";
 import { retainSnapshotWork } from "../infra/sqlite-readonly-location-cleanup.js";
@@ -19,6 +19,7 @@ import {
   artifactPreservingReads,
   isLiveStateRead,
   isArtifactPreservingStateRead,
+  cliStateReadTimeoutMs,
   withArtifactPreservingStateReads,
 } from "./artifact-preserving-state-reads.js";
 import {
@@ -365,7 +366,14 @@ function withFreshOpenClawStateDatabaseReadOnly<T>(
   pathname: string,
 ): T {
   const env = options.env ?? process.env;
-  openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(pathname, env);
+  const admit = () =>
+    openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(pathname, env);
+  const busyTimeoutMs = cliStateReadTimeoutMs();
+  if (busyTimeoutMs !== undefined) {
+    withStateDatabaseColdAdmission({ databasePath: pathname, busyTimeoutMs }, admit);
+  } else {
+    admit();
+  }
   if (synchronousReadSnapshots.currentAuthorityPath === pathname) {
     const maintained = withMaintenanceOpenClawStateDatabaseReadOnly(operation, pathname);
     if (maintained.reused) {
@@ -392,15 +400,9 @@ function withFreshOpenClawStateDatabaseReadOnly<T>(
   const prepared = requiresArtifactPreservingSnapshot(pathname)
     ? prepareSqliteReadOnlyLocationSync(pathname, undefined, REUSE_IMAGE)
     : undefined;
-  return withOpenClawStateReadOnlyLocation(
-    operation,
-    pathname,
-    prepared ?? pathname,
-    undefined,
-    undefined,
-    undefined,
-    !isMainThread && !getOpenClawDatabaseMaintenanceScope(),
-  );
+  // Only a reader pool or explicit scope can join database shutdown. An
+  // unrelated worker can outlive the file and keep its old WAL open.
+  return withOpenClawStateReadOnlyLocation(operation, pathname, prepared ?? pathname);
 }
 
 export function withOpenClawStateDatabaseReadOnly<T>(

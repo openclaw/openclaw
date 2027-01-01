@@ -19,6 +19,11 @@ export function withSessionSkillResources<T>(
 ): Promise<T> {
   return resources.run(context, run);
 }
+
+export function withoutSessionSkillResources<T>(run: () => Promise<T>): Promise<T> {
+  return resources.exit(run);
+}
+
 export function resolveSessionSkillResourceSnapshot(
   source?: SkillSnapshot,
 ): SkillSnapshot | undefined {

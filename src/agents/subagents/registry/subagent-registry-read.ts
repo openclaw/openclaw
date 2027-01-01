@@ -7,6 +7,10 @@ import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { QueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.codec.js";
 import { listLiveAgentRunIds } from "../../../infra/agent-run-registry.js";
+import {
+  sessionTargetOwnersMatch,
+  type SessionTarget,
+} from "../../../sessions/session-controller.target.js";
 import { normalizeDeliveryContext } from "../../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.types.js";
 import { hasExecYieldWake } from "../../bash-process-registry.js";
@@ -53,6 +57,8 @@ import {
   latestSubagentRun,
 } from "./subagent-run-generation.js";
 import {
+  isRetainedUnendedSubagentRun,
+  isSubagentRunAwaitingStart,
   isSubagentRunLive,
   isSubagentRunQueued,
   isYieldedSubagentRun,
@@ -105,7 +111,10 @@ export async function resolveRootSubagentRequester(
       ...root,
       projection: "list",
     });
-    if (!matchesSubagentChildSessionIdentity(entry, session ?? null)) {
+    if (
+      session?.createdIndependently ||
+      !matchesSubagentChildSessionIdentity(entry, session ?? null)
+    ) {
       return root;
     }
     const spawnedBy = normalizeOptionalString(session?.spawnedBy);
@@ -150,9 +159,8 @@ export async function resolveRootSubagentRequester(
 export function* listLiveSubagentSessions(): Generator<
   SubagentRootRequester & { sessionId?: string; operatorSource?: QueuedOperatorRecoverySource }
 > {
-  for (const runId of listLiveAgentRunIds()) {
-    const entry = subagentRuns.get(runId);
-    if (entry && isSubagentRunLive(entry)) {
+  for (const entry of subagentRuns.values()) {
+    if (isSubagentRunLive(entry) || isSubagentRunAwaitingStart(entry)) {
       yield {
         sessionKey: entry.childSessionKey,
         agentId: entry.childAgentId,
@@ -173,7 +181,7 @@ export function hasRequesterWakeForRun(child: SubagentRunRecord, runId: string):
 
 type YieldWaitSource = "waiting" | "resume" | undefined;
 
-function resolveYieldWaitingChild(
+export function resolveYieldWaitingChild(
   sessionKey: string,
   agentId: string,
   runId: string,
@@ -183,10 +191,20 @@ function resolveYieldWaitingChild(
   for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
     if (
       resolveRecordedRequester(child) !== agentId ||
-      child.requesterSettleWake?.requesterYieldBatch !== true ||
-      (child.requesterSettleWake.requesterRunId && !hasRequesterWakeForRun(child, runId))
+      child.requesterSettleWake?.requesterYieldBatch !== true
     ) {
       continue;
+    }
+    const wakeRunId = child.requesterSettleWake.requesterRunId;
+    if (wakeRunId && !hasRequesterWakeForRun(child, runId)) {
+      const owner = subagentRuns.getRequesterCompletion(child);
+      const requester = subagentRuns.get(runId);
+      if (
+        (!owner || !isSameSubagentTask(owner, { runId })) &&
+        (!requester || !isSameSubagentTask(requester, { runId: wakeRunId }))
+      ) {
+        continue;
+      }
     }
     const childSource = subagentRuns.isCompletionAuthorityRetired(child)
       ? "resume"
@@ -283,17 +301,18 @@ export function resolveSessionYieldedRequesterRunId(
     : undefined;
 }
 
-export function readLiveSessionSubagentYieldWait({
-  sessionKey,
-  agentId,
-  storePath,
-  entry,
-}: {
+type SessionWaitTarget = {
+  goalTarget?: SessionTarget;
   sessionKey: string;
   agentId: string;
   storePath: string;
   entry: InternalSessionEntry | undefined;
-}): "children" | "message" | undefined {
+};
+
+export function readLiveSessionSubagentYieldWait(
+  target: SessionWaitTarget,
+): "children" | "message" | undefined {
+  const { sessionKey, agentId, entry } = target;
   const runId = entry && resolveSessionYieldedRequesterRunId(entry);
   if (!entry || !runId || entry.archivedAt !== undefined) {
     return undefined;
@@ -309,15 +328,43 @@ export function readLiveSessionSubagentYieldWait({
   ) {
     return "message";
   }
-  for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
+  return hasLiveRequesterChildWait(target, "batch") ? "children" : undefined;
+}
+
+export function hasLiveRequesterChildWait(
+  { sessionKey, agentId, storePath, entry, goalTarget }: SessionWaitTarget,
+  mode: "batch" | { now: number },
+  children?: Set<string>,
+): boolean {
+  if (!entry || entry.archivedAt !== undefined) {
+    return false;
+  }
+  const runId = resolveSessionYieldedRequesterRunId(entry);
+  return getSubagentRunsForRequesterSession(sessionKey).some((child) => {
     const wake = child.requesterSettleWake;
-    const sameTurn = hasRequesterWakeForRun(child, runId);
-    if (
-      wake?.requesterYieldBatch === true &&
-      wake.requesterRunId &&
-      wake.batchRunIds?.includes(child.runId) &&
+    const sameTurn = runId !== undefined && hasRequesterWakeForRun(child, runId);
+    const pending =
+      mode === "batch"
+        ? wake?.requesterYieldBatch &&
+          wake.requesterRunId &&
+          wake.batchRunIds?.includes(child.runId)
+        : !child.collect &&
+          (wake ||
+            isRetainedUnendedSubagentRun(child, mode.now) ||
+            isYieldedSubagentRun(child) ||
+            child.delivery?.status === "pending" ||
+            child.delivery?.status === "in_progress");
+    const matches =
+      Boolean(pending) &&
       resolveRecordedRequester(child) === agentId &&
-      ((sameTurn && !child.requesterStorePath) || child.requesterStorePath === storePath) &&
+      (child.requesterStorePath
+        ? child.requesterStorePath === storePath ||
+          (goalTarget &&
+            sessionTargetOwnersMatch(goalTarget, {
+              ...goalTarget,
+              storeScope: child.requesterStorePath,
+            }))
+        : sameTurn) &&
       owesRequesterCompletion(child) &&
       !subagentRuns.isCompletionAuthorityRetired(child) &&
       matchesSessionGeneration(
@@ -329,12 +376,12 @@ export function readLiveSessionSubagentYieldWait({
             (sameTurn ? entry.lifecycleRevision : undefined),
         },
         entry,
-      )
-    ) {
-      return "children";
+      );
+    if (matches) {
+      children?.add(JSON.stringify([resolveSubagentChildAgentId(child), child.childSessionKey]));
     }
-  }
-  return undefined;
+    return matches && !children;
+  });
 }
 
 export function resolveSessionYieldWait(
@@ -538,15 +585,18 @@ export function isSubagentSessionRunActive(
 export function listSubagentRunsForRequester(
   requesterSessionKey: string,
   options?: Parameters<typeof listRunsForRequesterFromRuns>[2],
+  runIds?: readonly string[],
 ): SubagentRunRecord[] {
   const lookup = getSubagentSessionReadLookup(subagentRuns);
   return listRunsForRequesterFromRuns(
     subagentRuns,
     requesterSessionKey,
     options,
-    lookup
-      .selectReadScope([requesterSessionKey], lookup, false)
-      .map((runId) => subagentRuns.get(runId)!),
+    runIds
+      ? runIds.map((runId) => subagentRuns.get(runId)).filter((entry) => entry !== undefined)
+      : lookup
+          .selectReadScope([requesterSessionKey], lookup, false)
+          .map((runId) => subagentRuns.get(runId)!),
   );
 }
 

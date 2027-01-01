@@ -13,7 +13,7 @@ import { CronService } from "../../cron/service.js";
 import { createCronStoreHarness, createNoopLogger } from "../../cron/service.test-harness.js";
 import type { CronJob } from "../../cron/types.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
-import { projectCronListJobs } from "../../gateway/server-methods/cron-list-projection.js";
+import { projectCronListPage } from "../../gateway/server-methods/cron-list-projection.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { applyCodeModeCatalog } from "../code-mode.js";
@@ -218,8 +218,10 @@ describe("automations output contract", () => {
     const blocked: CronJob = {
       ...job,
       enabled: false,
+      lifetime: "temporary",
       schedule: { kind: "at", at: new Date(1000).toISOString() },
       state: {
+        retiredAtMs: 1100,
         oneShotEnded: true,
         review: {
           reviewedAtMs: 1000,
@@ -238,9 +240,11 @@ describe("automations output contract", () => {
       jobs: [freezeJsonSnapshot(structuredClone(blocked))],
       snapshotRevision: "blocked-inventory",
     };
-    const compactList = { ...source, jobs: projectCronListJobs(cron, source, true) };
+    const compactList = projectCronListPage(cron, source, true);
     const details = cronJobReadView(blocked);
     expect(compactList.jobs[0]).toMatchObject({
+      lifetime: "temporary",
+      retiredAtMs: 1100,
       oneShotEnded: true,
       reauthorizationRequired: true,
       review: blocked.state.review,
@@ -251,7 +255,7 @@ describe("automations output contract", () => {
       .mockResolvedValueOnce(await cron.status())
       .mockResolvedValueOnce(details)
       .mockResolvedValueOnce(compactList)
-      .mockResolvedValueOnce({ ...source, jobs: projectCronListJobs(cron, source, false) });
+      .mockResolvedValueOnce(projectCronListPage(cron, source, false));
     const gatewaySpy = vi.spyOn(gatewayModule, "callGatewayTool").mockImplementation(gatewayCall);
     onTestFinished(() => gatewaySpy.mockRestore());
     const tool = createCronTool();
@@ -367,7 +371,7 @@ describe("automations output contract", () => {
       jobs: [freezeJsonSnapshot(structuredClone(compactSourceJob))],
       snapshotRevision: "inventory-revision",
     };
-    const list = { ...source, jobs: projectCronListJobs(cron, source, true) };
+    const list = projectCronListPage(cron, source, true);
     const replies: Record<string, unknown> = {
       "cron.list": list,
       "cron.status": { enabled: true, jobs: 1 },

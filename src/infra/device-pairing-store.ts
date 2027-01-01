@@ -17,6 +17,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { sha256Base64Url } from "./crypto-digest.js";
 import { resolveDeviceBootstrapTokenExpiresAtMs } from "./device-bootstrap.worker-types.js";
+import { pairedDeviceMetadataChanged } from "./device-pairing-access.js";
 import { bindCloudWorkerSetupCompletion } from "./device-pairing-cloud-worker.js";
 import type { PairedDeviceMetadataPatch } from "./device-pairing-core.types.js";
 import { invalidateDevicePairingNodeSnapshot } from "./device-pairing-publication.js";
@@ -62,7 +63,9 @@ type DevicePairingStoreMutation<T> = {
 
 type PairedDeviceUpdate<T> = {
   value: T;
-  patch?: Partial<PairedDeviceMetadataPatch & Pick<PairedDevice, "tokens" | "nodeSurface">>;
+  patch?: Partial<PairedDeviceMetadataPatch & Pick<PairedDevice, "tokens" | "nodeSurface">> & {
+    tokenUse?: { role: string; atMs: number };
+  };
 };
 
 const boundDatabase = new AsyncLocalStorage<{
@@ -300,6 +303,13 @@ export function updatePairedDeviceInTransaction<T>(
       ...("tokens" in patch ? { tokens_json: toJsonColumn(patch.tokens) } : {}),
       ...("nodeSurface" in patch ? { node_surface_json: toJsonColumn(patch.nodeSurface) } : {}),
     };
+    if (patch.tokenUse) {
+      const { role, atMs } = patch.tokenUse;
+      columns.tokens_json = toJsonColumn({
+        ...device.tokens,
+        [role]: { ...device.tokens![role], lastUsedAtMs: atMs },
+      });
+    }
     executeSqliteQuerySync(
       db,
       kysely
@@ -310,7 +320,9 @@ export function updatePairedDeviceInTransaction<T>(
     if (paired && stored) {
       paired[normalizedDeviceId] = fromPairedRow({ ...toPairedRow(stored), ...columns });
     }
-    return { mutated: true, pairedChanged: true, value: result.value };
+    const pairedChanged =
+      "tokens" in patch || "nodeSurface" in patch || pairedDeviceMetadataChanged(device, patch);
+    return { mutated: true, pairedChanged, value: result.value };
   });
 }
 

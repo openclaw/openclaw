@@ -86,6 +86,7 @@ type ConfigViewOptions = Partial<
     | "openLinksInControlUiBrowser"
   >
 > & {
+  secretFields: ConfigPageProps["secretFields"] | undefined;
   textScale: number;
   hiddenSessionCatalogIds: ReadonlySet<string>;
   hiddenSessionCatalogLabels: {

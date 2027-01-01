@@ -110,6 +110,9 @@ const RUN_NODE_SKIP_DTS_BUILD = process.env.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD ===
 const workerDeployEntries = shouldBuildWorkerDeployBundle()
   ? Object.entries(runtimeProcessDeployManifest)
   : [];
+const sharedWorkerDeployEntries = workerDeployEntries.filter(
+  ([, entry]) => entry.split === "shared",
+);
 const TSDOWN_DECLARATIONS = !RUN_NODE_SKIP_DTS_BUILD;
 const TSDOWN_PACKAGE_DECLARATIONS = TSDOWN_DECLARATIONS
   ? { tsconfig: "tsconfig.packages.json" }
@@ -612,6 +615,7 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
   return {
     index: "src/index.ts",
     entry: "src/entry.ts",
+    "cli/profile-launcher": "src/cli/profile-launcher.ts",
     "runtime-artifacts": "src/runtime-artifacts.ts",
     "gateway-prewarm": "src/gateway/server-start.ts",
     "infra/package-lifecycle": "src/infra/package-lifecycle.ts",
@@ -1179,8 +1183,18 @@ const configs: UserConfig[] = [
     },
     false,
   ),
+  ...(sharedWorkerDeployEntries.length > 0
+    ? [
+        workerDeployBuildConfig(
+          Object.fromEntries(
+            sharedWorkerDeployEntries.map(([name, entry]) => ["worker/" + name, entry.source]),
+          ),
+          true,
+        ),
+      ]
+    : []),
   ...workerDeployEntries
-    .filter(([name]) => name !== "sqlite-store.worker")
+    .filter(([name, entry]) => name !== "sqlite-store.worker" && entry.split !== "shared")
     .map(([name, entry]) =>
       workerDeployBuildConfig(
         {
@@ -1225,7 +1239,7 @@ const configs: UserConfig[] = [
                 },
               ],
             }
-          : entry.split,
+          : entry.split === true,
       ),
     ),
   ...createManagedHandoffBuildConfigs().map((config) =>

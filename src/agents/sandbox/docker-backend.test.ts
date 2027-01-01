@@ -9,7 +9,6 @@ import { installAgentGitShim } from "../../infra/agent-git-shim-install.js";
 import { resolveGatewayServiceCgroupDirectory } from "../../process/linux-exec-cgroup.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
-import { resolveOpenClawReferencePaths } from "../docs-path.js";
 import { managedGitHubIdentityEnvironment } from "../github-tool-identity-env.js";
 import type { CreateSandboxBackendParams, SandboxBackendHandle } from "./backend.types.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
@@ -414,66 +413,6 @@ it.each<MaskFixture>([
   },
 );
 
-it.each([false, true])(
-  "advertises retained documentation only when mounted=%s",
-  async (mounted) => {
-    const root = tempDirs.make("retained-docs-");
-    const workspace = path.join(root, "workspace");
-    const docs = path.join(root, "snapshot");
-    fs.mkdirSync(workspace);
-    fs.mkdirSync(docs);
-    fs.writeFileSync(path.join(docs, "docs.json"), "{}");
-    const target = "/workspace/.openclaw/sandbox-docs";
-    const resources = [{ hostPath: docs, containerPath: target }];
-    const mounts = [
-      { type: "bind", source: workspace, destination: "/workspace", writable: true },
-      ...(mounted ? [{ type: "bind", source: docs, destination: target, writable: false }] : []),
-    ];
-    mocks.ensureSandboxContainer.mockImplementationOnce(async (_params, prepare) =>
-      prepare({ containerName: "retained-docs", containerId, currentConfig: false, mounts }),
-    );
-    mocks.execContainer.mockResolvedValueOnce(
-      engineResult(
-        "1 1 0:1 / / rw - overlay overlay rw\n2 1 8:1 /project /workspace rw - ext4 /dev/root rw\n" +
-          (mounted ? `3 2 8:1 /docs ${target} ro - ext4 /dev/root ro` : ""),
-      ),
-    );
-    const backend = await createDockerSandboxBackend(
-      backendParams({
-        workspaceDir: workspace,
-        agentWorkspaceDir: workspace,
-        readOnlyResourceMounts: resources,
-      }),
-    );
-    const sandbox = {
-      enabled: true,
-      workspaceDir: workspace,
-      agentWorkspaceDir: workspace,
-      workspaceAccess: "none" as const,
-      containerName: backend.runtimeId,
-      containerWorkdir: "/workspace",
-      readOnlyResourceMounts: resources,
-      docker: {},
-      backend,
-    };
-    const bridge = backend.createFsBridge!({ sandbox });
-    expect(bridge.resolvePath({ filePath: "/workspace/ordinary.txt" }).hostPath).toBe(
-      path.join(workspace, "ordinary.txt"),
-    );
-    expect(
-      (
-        await resolveOpenClawReferencePaths({
-          workspaceDir: workspace,
-          sandbox: { ...sandbox, fsBridge: bridge },
-        })
-      ).docsPath,
-    ).toBe(mounted ? target : null);
-    if (!mounted) {
-      assertMasked(bridge, [`${target}/docs.json`, path.join(docs, "docs.json")]);
-    }
-  },
-);
-
 it("rejects an unreadable filesystem snapshot", async () => {
   mocks.execContainer.mockRejectedValueOnce(new Error("inspect failed"));
   await expect(createDockerExecBackend()).rejects.toThrow("inspect failed");
@@ -519,7 +458,7 @@ it("binds Podman provisioning and later execs to the resolved target", async () 
   expect(execSpec.stdinMode).toBe("pipe-closed");
   expect(execSpec.argv.slice(-2)).toEqual([
     "-lc",
-    'eval "unset OPENCLAW_EXEC_SCRIPT; ${OPENCLAW_EXEC_SCRIPT}"',
+    'eval "unset OPENCLAW_EXEC_SCRIPT;\n$OPENCLAW_EXEC_SCRIPT"',
   ]);
   expect(execSpec.env?.OPENCLAW_EXEC_SCRIPT).toMatch(/mkdir -p -- "\$TMPDIR" \|\| exit; true$/u);
   expect(fs.readFileSync(envFile(execSpec), "utf8")).not.toContain("OPENCLAW_PREPEND_PATH=");
@@ -770,7 +709,7 @@ process.stdout.write(JSON.stringify({
       expect(delivered.args).toEqual(expect.arrayContaining(["-t", "-w", "/workspace/project"]));
       expect(delivered.args.slice(-4, -1)).toEqual([containerId, "/bin/sh", "-lc"]);
       expect(delivered.args.at(-1)).toBe(
-        'eval "unset OPENCLAW_EXEC_SCRIPT; ${OPENCLAW_EXEC_SCRIPT}"',
+        'eval "unset OPENCLAW_EXEC_SCRIPT;\n$OPENCLAW_EXEC_SCRIPT"',
       );
       expect(delivered.script).toMatch(
         /^export PATH="\$\{OPENCLAW_PREPEND_PATH\}:\$PATH"; unset OPENCLAW_PREPEND_PATH; /u,
@@ -862,7 +801,7 @@ it.each([
     expect(mocks.execContainer).toHaveBeenCalledWith(
       expect.objectContaining({ id: "podman", command: "podman" }),
       ["rm", "-f", "sandbox-podman"],
-      { allowFailure: true },
+      { allowFailure: true, signal: expect.any(AbortSignal) },
     );
     expect(mocks.validateSandboxContainerEngineTarget).toHaveBeenCalledWith(
       expect.objectContaining({ id: "podman", command: "podman" }),

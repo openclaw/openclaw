@@ -1,6 +1,10 @@
 import { createEffect, createMemo, onCleanup, onSettled } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
-import { mergeChatPageChrome, mobileNavLayoutMediaQuery } from "../../app/mobile-nav-layout.ts";
+import {
+  isMobileNavLayout,
+  listenNavigationLayout,
+  mergeChatPageChrome,
+} from "../../app/mobile-nav-layout.ts";
 import { nativeEmbedHost } from "../../app/native-web-chrome.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { createMcpAppUnmountGate } from "../../components/mcp-app-unmount.ts";
@@ -13,7 +17,7 @@ import {
   isUiGlobalSessionKey,
   resolveUiGlobalAliasAgentId,
 } from "../../lib/sessions/session-key.ts";
-import { stillOwnsCanonicalLocation } from "./chat-canonical-location.ts";
+import { currentRouteLocation, stillOwnsCanonicalLocation } from "./chat-canonical-location.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import { ChatPageCloseFocus } from "./chat-page-close-focus.ts";
 import { createChatPageDropIndicator } from "./chat-page-drop-indicator.ts";
@@ -32,7 +36,7 @@ import { ChatPageRetainedSessions } from "./chat-page-retained-sessions.ts";
 import type { ChatPageHost, ChatPageProps } from "./chat-page-types.ts";
 import { resumeStagedPanes } from "./chat-pane-attachment-handoff.ts";
 import { chatPanesWithin } from "./chat-pane-elements.ts";
-import { preparePaneSessionHandoff, type PaneSessionChangeOptions } from "./chat-pane-shared.ts";
+import type { PaneSessionChangeOptions } from "./chat-pane-shared.ts";
 import { bindChatPageSession } from "./chat-state-route.ts";
 import { createChatViewerPresence } from "./chat-viewer-presence.ts";
 import { RouteDraftComposerFocus } from "./route-draft-focus-handoff.ts";
@@ -42,7 +46,8 @@ import { observeChatCache, type ChatMessageCache } from "./session-message-cache
 import { createSessionPrefetch } from "./session-prefetch.ts";
 import { SessionSnapshotStore } from "./session-snapshot-store.ts";
 import type { SplitDropZone } from "./split-drop-zone.ts";
-import type { ChatSplitLayout, ChatSplitPane } from "./split-layout-types.ts";
+import { CHAT_SPLIT_NARROW_QUERY } from "./split-layout-persistence.ts";
+import type { ChatSplitLayout, ChatSplitPane, SplitPaneSource } from "./split-layout-types.ts";
 import {
   applyUiCommandToSplitLayout,
   closePane,
@@ -77,8 +82,9 @@ export function createChatPageState(
     ];
   });
   const nativeConversation = nativeEmbedHost()?.surface === "conversation";
-  const mediaQuery = window.matchMedia("(max-width: 1099px)");
-  const mobileNavMediaQuery = window.matchMedia(mobileNavLayoutMediaQuery());
+  const ipad = document.documentElement.hasAttribute("data-ipad-browser");
+  const mediaQuery = window.matchMedia(ipad ? "all" : CHAT_SPLIT_NARROW_QUERY);
+  const webNavigation = () => !nativeConversation && (ipad || isMobileNavLayout());
   const state: {
     splitLayout: ChatSplitLayout | undefined;
     narrow: boolean;
@@ -90,7 +96,7 @@ export function createChatPageState(
   } = projectChatFields({
     splitLayout: nativeConversation ? undefined : loadSettings().chatSplitLayout,
     narrow: mediaQuery.matches,
-    webNavigation: mobileNavMediaQuery.matches && !nativeConversation,
+    webNavigation: webNavigation(),
     mounted: host.isConnected,
     consumedDraftData: null,
     classicColumnId: "c1",
@@ -117,6 +123,7 @@ export function createChatPageState(
     selectReplacement: (paneId, sourceSessionKey, sessionKey) =>
       handlePaneSessionChange(paneId, sourceSessionKey, sessionKey),
     adoptNavigation: adoptPaneNavigation,
+    warmSnapshot: (sessionKey, agentId) => prefetch.warm(sessionKey, agentId),
   });
   const retention = projectOwner(retainedSessions, (owner) => owner);
   const sessionDrop = createChatPageDropIndicator(host, {
@@ -124,7 +131,13 @@ export function createChatPageState(
     sessionSplitAvailable,
     applySessionDrop,
   });
-  const prefetch = createSessionPrefetch(host, messageCache, snapshotStore, context);
+  const prefetch = createSessionPrefetch(
+    host,
+    messageCache,
+    snapshotStore,
+    context,
+    conversationPresented,
+  );
 
   function conversationPresented(presented = host.presented): boolean {
     const presentation = context().nativeConversation?.presentation;
@@ -164,7 +177,7 @@ export function createChatPageState(
   }
 
   function updated(presentationChanged: boolean, renderedSnapshot: ChatPageSnapshot | null) {
-    prefetch();
+    prefetch.sync();
     if (wasConversationPresented && !conversationPresented()) {
       retainedSessions.suspend();
       sessionDrop.clear();
@@ -177,7 +190,7 @@ export function createChatPageState(
     }
     const layout = routeLayout();
     resumeStagedPanes(chatPanesWithin(host), layout, state.narrow);
-    viewerPresence.sync(context().gateway, layout, state.narrow, retainedSessions.unboundPaneIds);
+    viewerPresence.sync(context().gateway, layout, state.narrow, unwatchedPaneIds(layout));
     closeFocus.restore(state.splitLayout, mcpAppUnmountGate.retiring);
     const data = paneData();
     const activePane = state.splitLayout
@@ -202,6 +215,7 @@ export function createChatPageState(
           state.consumedDraftData === data
             ? locationWithoutDraft(data.canonicalLocation)
             : data.canonicalLocation,
+          currentRouteLocation(),
         );
         return;
       }
@@ -215,7 +229,7 @@ export function createChatPageState(
         ) {
           const canonical =
             state.consumedDraftData === data ? locationWithoutDraft(location) : location;
-          context().replace(data.face ?? "chat", canonical);
+          context().replace(data.face ?? "chat", canonical, currentRouteLocation());
         }
       });
       if (routeChanged || !singleBoundPane()) {
@@ -223,6 +237,15 @@ export function createChatPageState(
       }
       syncRouteBindings();
       retainedSessions.settleRoute();
+    }
+    if (data) {
+      const pane = retainedSessions.findPane(layout.activePaneId, data.sessionKey);
+      const shownHref = routeHref;
+      void pane?.updateComplete?.then(() => {
+        if (!disposed && conversationPresented() && window.location.href === shownHref) {
+          pane.settleSessionSwitch?.();
+        }
+      });
     }
     if (data && routeHandoffRendered && renderedSnapshot?.options.pane.data === data) {
       const pane = retainedSessions.findPane(renderedSnapshot.layout.activePaneId, data.sessionKey);
@@ -257,12 +280,25 @@ export function createChatPageState(
     }
   }
 
+  const keepFocusedDraftInFront = () => {
+    const layout = state.splitLayout;
+    const focused = document.activeElement?.closest("openclaw-pending-session-create");
+    if (!layout || !focused || !("sessionKey" in focused) || !host.contains(focused)) {
+      return;
+    }
+    const pane = panesOf(layout).find((candidate) => candidate.sessionKey === focused.sessionKey);
+    if (pane && paneCreating(pane)) {
+      persistLayout(setActivePane(layout, pane.id));
+    }
+  };
+
   const handleViewportChange = () => {
     if (!state.narrow && mediaQuery.matches) {
       sessionDrop.clear();
+      keepFocusedDraftInFront();
     }
     state.narrow = mediaQuery.matches;
-    state.webNavigation = mobileNavMediaQuery.matches && !nativeConversation;
+    state.webNavigation = webNavigation();
   };
 
   const handleUiCommand = (event: Event) => {
@@ -339,6 +375,25 @@ export function createChatPageState(
     if (!activePane || activePane.sessionKey === sessionKey) {
       return;
     }
+    if (paneCreating(activePane)) {
+      const routed = panesOf(layout).find((pane) =>
+        areUiSessionKeysEquivalent(pane.sessionKey, sessionKey),
+      );
+      if (routed) {
+        persistLayout(setActivePane(layout, routed.id));
+        return;
+      }
+      const target =
+        findPane(layout, draftSources.get(activePane.id)?.paneId ?? "")?.pane ??
+        panesOf(layout).find((pane) => !paneCreating(pane));
+      if (target) {
+        retainedSessions.bindPane(target.id);
+        persistLayout(setActivePane(setPaneSession(layout, target.id, sessionKey), target.id));
+      } else {
+        persistLayout(insertPane(layout, activePane.id, sessionKey, "left"));
+      }
+      return;
+    }
     if (
       retainedSessions.unboundPaneIds.has(activePane.id) &&
       retainedSessions.wasPendingAtFocus()
@@ -362,7 +417,25 @@ export function createChatPageState(
     const activePane =
       state.splitLayout && findPane(state.splitLayout, state.splitLayout.activePaneId)?.pane;
     const routeKey = (activePane?.sessionKey ?? host.data?.sessionKey)?.trim();
-    if (routeKey && (!activePane || !retainedSessions.unboundPaneIds.has(activePane.id))) {
+    if (
+      routeKey &&
+      (!activePane ||
+        (!retainedSessions.unboundPaneIds.has(activePane.id) && !paneCreating(activePane)))
+    ) {
+      const layout = state.splitLayout;
+      context().sessions.reconcileOpeningLayout?.(
+        (key) =>
+          areUiSessionKeysEquivalent(routeKey, key) ||
+          Boolean(
+            layout &&
+            panesOf(layout).some(
+              (pane) =>
+                !retainedSessions.unboundPaneIds.has(pane.id) &&
+                !paneCreating(pane) &&
+                areUiSessionKeysEquivalent(pane.sessionKey, key),
+            ),
+          ),
+      );
       bindChatPageSession(context(), routeKey, agentId);
     }
   }
@@ -385,7 +458,9 @@ export function createChatPageState(
 
   function persistLayout(layout: ChatSplitLayout | undefined, agentId?: string) {
     state.splitLayout = layout;
-    patchSettings({ chatSplitLayout: singleBoundPane() ? undefined : layout });
+    patchSettings({
+      chatSplitLayout: singleBoundPane() ? undefined : withoutCreatingPanes(layout),
+    });
     syncRouteBindings(agentId);
   }
 
@@ -400,7 +475,53 @@ export function createChatPageState(
     }
   }
 
+  const draftSources = new Map<string, SplitPaneSource>();
+
+  function creatingPaneIds(layout: ChatSplitLayout | undefined) {
+    return (layout ? panesOf(layout) : []).filter(paneCreating).map((pane) => pane.id);
+  }
+
+  function unwatchedPaneIds(layout: ChatSplitLayout): ReadonlySet<string> {
+    return new Set([...retainedSessions.unboundPaneIds, ...creatingPaneIds(layout)]);
+  }
+
+  function closeCreatingPane(layout: ChatSplitLayout, paneId: string) {
+    const source = draftSources.get(paneId);
+    return closePane(
+      layout,
+      paneId,
+      retainedSessions.unboundPaneIds,
+      source?.replacedSessionKey ? undefined : (source ?? {}),
+    );
+  }
+
+  function withoutCreatingPanes(layout: ChatSplitLayout | undefined) {
+    let saved = layout;
+    for (const id of creatingPaneIds(layout)) {
+      const replaced = draftSources.get(id)?.replacedSessionKey;
+      saved =
+        saved && (replaced ? setPaneSession(saved, id, replaced) : closeCreatingPane(saved, id));
+    }
+    if (saved && layout && saved !== layout && !findPane(saved, layout.activePaneId)) {
+      const routeKey = paneData()?.sessionKey ?? "";
+      const routed =
+        panesOf(saved).find((pane) => areUiSessionKeysEquivalent(pane.sessionKey, routeKey)) ??
+        findPane(saved, draftSources.get(layout.activePaneId)?.paneId ?? "")?.pane;
+      if (routed) {
+        saved = setActivePane(saved, routed.id);
+      }
+    }
+    return saved;
+  }
+
+  function paneCreating(pane: ChatSplitPane): boolean {
+    return context().chatSubmissions.creationFor(pane.sessionKey)?.admitted === false;
+  }
+
   function updateRouteToPane(pane: ChatSplitPane): void {
+    if (paneCreating(pane)) {
+      return;
+    }
     if (retainedSessions.unboundPaneIds.has(pane.id)) {
       retainedSessions.capturePendingNavigation();
       unboundRoute = paneData();
@@ -441,7 +562,7 @@ export function createChatPageState(
       return;
     }
     const pane = findPane(layout, paneId)?.pane;
-    if (!pane) {
+    if (!pane || paneCreating(pane)) {
       return;
     }
     persistLayout(setActivePane(layout, paneId));
@@ -463,22 +584,34 @@ export function createChatPageState(
     if (!pane || !areUiSessionKeysEquivalent(pane.sessionKey, sourceSessionKey)) {
       return false;
     }
-    if (options?.splitRight) {
+    const openPane = options?.takeOver ?? options?.splitRight;
+    if (openPane) {
       if (resolvedLayout.activePaneId !== paneId) {
         return false;
       }
       const parentLayout =
         state.splitLayout ??
         classicLayout(ownedChatPaneRouteData(context(), props.data)?.sessionKey);
-      const next = insertPane(parentLayout, paneId, trimmed, "right");
-      preparePaneSessionHandoff(context(), next.activePaneId, trimmed, {
-        draft: options.splitRight.draft,
-        focus: true,
-        attachments: [],
+      return openPane({
+        context,
+        paneId,
+        sourceSessionKey,
+        sessionKey: trimmed,
+        next: options?.takeOver
+          ? setPaneSession(parentLayout, paneId, trimmed)
+          : insertPane(parentLayout, paneId, trimmed, "right"),
+        sources: draftSources,
+        layout: () => state.splitLayout,
+        narrow: () => state.narrow,
+        navigable: () => props.presented && window.location.href === routeHref,
+        routeSessionKey: () => paneData()?.sessionKey ?? "",
+        persist: persistLayout,
+        forget: (id, key) => retainedSessions.forgetSession(id, key),
+        focus: (id, key) =>
+          requestAnimationFrame(() => retainedSessions.findPane(id, key)?.focusComposerInput?.()),
+        navigate: (key) => updateRoute(key, true),
+        close: closeSplitPane,
       });
-      persistLayout(next);
-      updateRoute(trimmed, true);
-      return true;
     }
     if (
       isUiGlobalSessionKey(trimmed) &&
@@ -549,14 +682,23 @@ export function createChatPageState(
   const handleSplitRight = (paneId: string) => handleSplit(paneId, "right");
   const handleSplitDown = (paneId: string) => handleSplit(paneId, "down");
 
-  function closeSplitPane(layout: ChatSplitLayout, paneId: string): void {
-    if (singleBoundPane()) {
+  function closeSplitPane(layout: ChatSplitLayout, paneId: string, provisional = false): void {
+    const single = singleBoundPane();
+    if (single) {
+      if (single.id === paneId && (provisional || paneCreating(single))) {
+        retainedSessions.discardPane(paneId);
+        persistLayout(undefined);
+      }
       return;
     }
     const source = closeFocus.capture(paneId);
     const survivingPane = panesOf(layout).find((candidate) => candidate.id !== paneId);
     retainedSessions.discardPane(paneId);
-    let next = closePane(layout, paneId, retainedSessions.unboundPaneIds);
+    const closing = findPane(layout, paneId)?.pane;
+    let next =
+      closing && (provisional || paneCreating(closing))
+        ? closeCreatingPane(layout, paneId)
+        : closePane(layout, paneId, retainedSessions.unboundPaneIds);
     if (!next && survivingPane) {
       const survivingLocation = findPane(layout, survivingPane.id);
       if (survivingLocation) {
@@ -625,6 +767,10 @@ export function createChatPageState(
           onSplitDown: splitMode ? handleSplitDown : undefined,
           onSplitRight: splitMode ? handleSplitRight : undefined,
           splitMode,
+          shownSessionKeys:
+            splitMode && !state.narrow
+              ? panesOf(snapshotLayout).map((pane) => pane.sessionKey)
+              : [],
         },
         onResizePanes: (columnId, paneIndex, ratio) => {
           state.splitLayout = state.splitLayout
@@ -657,12 +803,8 @@ export function createChatPageState(
     syncRouteToActivePane();
     syncRouteBindings();
     if (conversationPresented() && !pendingCreate()) {
-      viewerPresence.sync(
-        context().gateway,
-        state.splitLayout ?? classicLayout(),
-        state.narrow,
-        retainedSessions.unboundPaneIds,
-      );
+      const layout = state.splitLayout ?? classicLayout();
+      viewerPresence.sync(context().gateway, layout, state.narrow, unwatchedPaneIds(layout));
     }
   }
   const snapshot = createMemo(() => {
@@ -673,7 +815,7 @@ export function createChatPageState(
   onSettled(() => {
     state.mounted = host.isConnected;
     const stopViewport = listen(mediaQuery, "change", handleViewportChange);
-    const stopNavigation = listen(mobileNavMediaQuery, "change", handleViewportChange);
+    const stopNavigation = listenNavigationLayout(handleViewportChange);
     handleViewportChange();
     return () => {
       stopViewport();

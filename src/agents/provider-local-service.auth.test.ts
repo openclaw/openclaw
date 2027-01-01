@@ -1,11 +1,10 @@
-import { channel } from "node:diagnostics_channel";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { DiagnosticsChannel } from "undici";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   closeHttpServer,
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
+import * as runtimeFetch from "../infra/net/runtime-fetch.js";
 import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
 import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -56,28 +55,17 @@ async function createFixture() {
     response.end("ok");
   });
   const origin = await listenLoopback(server);
-  const requests = channel("undici:request:create");
-  const onRequest = (message: unknown) => {
-    const { request } = message as DiagnosticsChannel.RequestCreateMessage;
-    if (
-      String(request.origin) !== origin ||
-      (request.path !== "/v1/models" && request.path !== "/healthy")
-    ) {
-      return;
+  const dispatch = runtimeFetch.fetchWithRuntimeDispatcher;
+  vi.spyOn(runtimeFetch, "fetchWithRuntimeDispatcher").mockImplementation((input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url === `${origin}/v1/models` || url === `${origin}/healthy`) {
+      state.probes.push(new Headers(init?.headers).get("authorization") ?? "");
+      if (!state.current) {
+        state.revokedProbes += 1;
+      }
     }
-    const rawHeaders: unknown = request.headers;
-    const requestHeaders: readonly unknown[] = Array.isArray(rawHeaders) ? rawHeaders : [];
-    const authIndex = requestHeaders.findIndex(
-      (name, index) =>
-        index % 2 === 0 && typeof name === "string" && name.toLowerCase() === "authorization",
-    );
-    const authorization = requestHeaders[authIndex + 1];
-    state.probes.push(authIndex >= 0 && typeof authorization === "string" ? authorization : "");
-    if (!state.current) {
-      state.revokedProbes += 1;
-    }
-  };
-  requests.subscribe(onRequest);
+    return dispatch(input, init);
+  });
   const serviceModel = attachModelProviderLocalService(
     makeProviderModelFixture({
       id: "fixture-model",
@@ -104,13 +92,7 @@ async function createFixture() {
     model,
     acquire: (key?: string, target = model) =>
       ensureModelProviderLocalService(target, key ? headers(key) : undefined),
-    close: async () => {
-      try {
-        await closeHttpServer(server);
-      } finally {
-        requests.unsubscribe(onRequest);
-      }
-    },
+    close: () => closeHttpServer(server),
   };
 }
 
@@ -234,7 +216,9 @@ describe("local service credential authority", () => {
     "revalidates every health redirect while preserving a live credential (revoke=%s)",
     async (revoke) => {
       const { state, acquire } = fixture;
+      const received: (string | undefined)[] = [];
       state.onProbe = (request, response) => {
+        received.push(request.headers.authorization);
         if (request.url === "/v1/models") {
           state.current = !revoke;
           response.writeHead(302, { location: "/healthy" });
@@ -252,6 +236,7 @@ describe("local service credential authority", () => {
         expect(state.probes).toEqual(["Bearer redirect-key", "Bearer redirect-key"]);
         lease?.release();
       }
+      expect(received).toEqual(state.probes);
       expect(state.revokedProbes).toBe(0);
     },
   );

@@ -3,6 +3,7 @@ export type UsageWindow = {
   groupLabel?: string;
   usedPercent: number;
   resetAt?: number;
+  durationMs?: number;
 };
 
 export type ProviderUsageBilling =
@@ -65,6 +66,9 @@ export type ProviderUsageSnapshot = {
   plan?: string;
   accountEmail?: string;
   authProfileId?: string;
+  usageSource?: "profile" | "provider";
+  accountUsage?: boolean;
+  updatedAt?: number;
   error?: string;
 };
 

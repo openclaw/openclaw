@@ -43,21 +43,14 @@ for redirect-app requirements.
 
 ## Discovery and pricing
 
-With Chutes auth (OAuth or API key), OpenClaw queries `GET /v1/models` and
-caches the result for 5 minutes per credential. A rejected credential is a
-catalog auth failure (no anonymous retry); other failures mark the catalog
-unavailable; an empty response stays empty.
+With Chutes auth, OpenClaw lists models from Chutes and caches the result for 5 minutes. If your
+credential is rejected or the request fails, the catalog shows as unavailable.
 
-Prices come from the [Chutes model catalog](https://llm.chutes.ai/v1/models).
-Its prompt, completion, and cached-input rates are already USD per million
-tokens (not per-token like OpenRouter). Missing or invalid price metadata does
+Prices come from the [Chutes model catalog](https://llm.chutes.ai/v1/models). A missing price does
 not mean a model is free.
 
-In the default `models.mode: "merge"`, onboarding records the provider and
-aliases without copying model rows or prices into config, so live prices
-refresh without overwriting costs you wrote. `models.mode: "replace"` disables
-discovery, so onboarding writes the bundled catalog as an offline seed.
-Re-running setup keeps existing model rows and prices.
+With `models.mode: "replace"`, discovery is off and onboarding writes the bundled catalog into
+config. Re-running setup keeps your model rows and prices.
 
 ## Models
 
@@ -78,13 +71,11 @@ Bundled fallback catalog:
 | `chutes/Qwen/Qwen3.6-27B-TEE`          | Visible       |
 | `chutes/Qwen/Qwen3.5-397B-A17B-TEE`    | Hidden        |
 
-The hidden prior-generation ref stays selectable. A model missing from the live
-feed keeps its seed entry and picker status. A listed model is not proof your
-account can invoke it. Run `openclaw models list --all --provider chutes` for
+Hidden models stay selectable. A listed model is not proof that your
+account can use it. Run `openclaw models list --all --provider chutes` for
 the full list.
 
-Chutes does not report token usage while streaming
-(`supportsUsageInStreaming: false`); totals appear when the stream completes.
+Chutes reports token usage only when a stream completes.
 
 ```json5
 {

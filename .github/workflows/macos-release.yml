@@ -89,7 +89,25 @@ jobs:
           export RELEASE_SHA RELEASE_TAG RELEASE_MAIN_REF
           python3 -I -S "$CI_GIT_OWNER" --checkout-git 120 fetch --no-tags origin \
             "+refs/heads/${PUBLIC_RELEASE_BRANCH}:refs/remotes/origin/${PUBLIC_RELEASE_BRANCH}"
-          pnpm release:openclaw:npm:check
+          if [[ "$RELEASE_TAG" == v2026.12.21 ]]; then
+            # The immutable tag rejects Playwright's bundled starter specs. Full history
+            # contains the reviewed checker blob; keep all imports and build inputs on-tag.
+            checker=scripts/openclaw-npm-release-check.ts
+            original=$(python3 -I -S "$CI_GIT_OWNER" --git 0 hash-object "$checker")
+            if [[ "$RELEASE_SHA" != 65b513ad40242d1357f02104f3d2a30d1681f6d6 ]]; then
+              echo "Verify the selected tag: unexpected v2026.12.21 commit $RELEASE_SHA" >&2
+              exit 1
+            fi
+            if [[ "$original" != 43d5cc0b4e2f1d5247fb5ec059df12a9b85be976 ]]; then
+              echo "Verify the tagged npm release checker: unexpected blob $original" >&2
+              exit 1
+            fi
+            fixed=scripts/openclaw-npm-release-check-2026.12.21.ts
+            python3 -I -S "$CI_GIT_OWNER" --git 0 cat-file blob 701801b0bb186c35534a7d64c102805db10c88ee > "$fixed"
+            node --import ./scripts/tsx.mjs "$fixed"
+          else
+            pnpm release:openclaw:npm:check
+          fi
 
       - name: Summarize next step
         env:

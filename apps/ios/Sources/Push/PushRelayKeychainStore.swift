@@ -15,7 +15,7 @@ enum PushRelayRegistrationStore {
         var proofPolicy: String
     }
 
-    struct RegistrationState: Codable {
+    struct RegistrationState: Codable, Equatable {
         var relayHandle: String
         var sendGrant: String
         var relayOrigin: String?

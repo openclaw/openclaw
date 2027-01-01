@@ -9,6 +9,7 @@ import { type SelectedAgentSource, watchSelectedAgent } from "../agents/watch-se
 import { createGatewayConnectionLifecycle } from "../gateway-connection-lifecycle.ts";
 import { isSessionRunStateActive } from "../session-run-state.ts";
 import type { SessionCreateOutcome } from "./create.ts";
+import { deliverToSessionListener } from "./listener-delivery.ts";
 import { captureBootRoster } from "./session-boot-roster.ts";
 import { createSessionBootSnapshot } from "./session-boot-snapshot.ts";
 import {
@@ -23,7 +24,7 @@ import { createSessionDeletions } from "./session-deletions.ts";
 import { createSessionEventSubscriptionOwner } from "./session-event-subscription.ts";
 import { createSessionGitHubPublication } from "./session-github-publication.ts";
 import { createSessionGroupCatalog } from "./session-group-catalog.ts";
-import { normalizeAgentId, parseAgentSessionKey } from "./session-key.ts";
+import { isSubagentSessionKey, normalizeAgentId, parseAgentSessionKey } from "./session-key.ts";
 import {
   agentActivityKeys,
   isPrimarySessionListQuery,
@@ -144,6 +145,8 @@ export function createSessionCapability(
   const createdListeners = new Set<(key: string) => void>();
   const thinkingClaims = createSessionThinkingClaims(gateway, () => roster.requestRevision);
   let publicationRevision = 0;
+  /** Moves when a per-row fact outside the rows changes: see sidebarFactsRevision. */
+  let sidebarFacts = { key: "", revision: 0 };
   let canonicalListRevision = 0;
   let canonicalListScopeKey: number | undefined;
   let hydratedClient: SessionGateway["snapshot"]["client"] = null;
@@ -155,7 +158,7 @@ export function createSessionCapability(
   const notifySubscribers = () => {
     publicationRevision += 1;
     for (const listener of listeners) {
-      listener(state);
+      deliverToSessionListener(() => listener(state));
     }
   };
 
@@ -636,8 +639,16 @@ export function createSessionCapability(
         parseAgentSessionKey(eventInfo?.key)?.agentId ??
         (typeof payload?.agentId === "string" ? payload.agentId : undefined),
       primarySnapshotApplied,
+      bindingsLoaded:
+        event.event === "sessions.changed" && payload?.reason === "cron-bindings-loaded",
       affectsPrimary: eventObservation.affectsPrimary,
       affectedLists: eventObservation.lists,
+      workingOwners:
+        isSubagentSessionKey(eventInfo?.key) &&
+        (status === "queued" || status === "running" || eventInfo?.hasActiveRun === true) &&
+        Array.isArray(session?.childOwnerSessionKeys)
+          ? session.childOwnerSessionKeys
+          : undefined,
       readAt:
         session?.unread === false &&
         payload?.reason === "patch" &&
@@ -651,6 +662,21 @@ export function createSessionCapability(
   return {
     get revision() {
       return publicationRevision;
+    },
+    get sidebarFactsRevision() {
+      const factsKey = [
+        ...[...pullRequestSummaries].map(
+          ([key, summary]) => `pr\0${key}\0${summary.state}\0${summary.numbers.join(",")}`,
+        ),
+        ...mutations.sidebarFacts(),
+        ...deletions.facts(),
+      ]
+        .toSorted()
+        .join("\n");
+      if (factsKey !== sidebarFacts.key) {
+        sidebarFacts = { key: factsKey, revision: sidebarFacts.revision + 1 };
+      }
+      return sidebarFacts.revision;
     },
     get state() {
       return state;
@@ -690,6 +716,7 @@ export function createSessionCapability(
     observeList: roster.observeList,
     listSnapshot: roster.listSnapshot,
     setNavigationRosterVisible: roster.setNavigationRosterVisible,
+    setBackgroundLists: roster.setBackgroundLists,
     subscribeList: (scope, listener) => {
       if (!roster.isPrimaryList(scope)) {
         return roster.subscribeList(scope, listener);

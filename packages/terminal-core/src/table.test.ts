@@ -7,7 +7,7 @@ import {
 } from "../../../src/infra/runtime-worker-url.js";
 import { sanitizeForLog, stripAnsi, visibleWidth } from "./ansi.js";
 import { tableStackEntrypoint } from "./table-runtime.test-support.js";
-import { renderTable, type TableColumn } from "./table.js";
+import { renderTable, renderTerminalSafeTable, type TableColumn } from "./table.js";
 
 const linkOpen = "\x1b]8;;https://openclaw.ai\x07";
 const linkClose = "\x1b]8;;\x07";
@@ -81,6 +81,19 @@ describe("renderTable", () => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
+
+  for (const render of [renderTable, renderTerminalSafeTable]) {
+    it(`${render.name} renders only own cell values`, () => {
+      const keys = ["name", "constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"];
+      const columns = keys.map((key) => column(key));
+      const own = { name: "second", constructor: "ctor", toString: "text", ["__proto__"]: "own" };
+      const out = render({ columns, rows: [{ name: "first" }, own], width: 120 });
+      expect(cells(linesOf(out).slice(3, -1), stripAnsi, "|")).toEqual([
+        ["first", "", "", "", "", ""],
+        ["second", "ctor", "text", "", "", "own"],
+      ]);
+    });
+  }
 
   it("materializes executable tabs as table spacing in CSI-only cells", () => {
     expect(renderCell("\x1b[31\tm", 9)).toBe(

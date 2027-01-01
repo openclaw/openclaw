@@ -94,6 +94,7 @@ class SecurePrefs(
   private val gatewayCredentialRevisions = mutableMapOf<String, Long>()
 
   companion object {
+    private const val noBrowserProfilesKey = "gateway.noBrowserProfiles"
     private const val displayNameKey = "node.displayName"
     private const val locationModeKey = "location.enabledMode"
     private const val plainPrefsName = "openclaw.node"
@@ -124,6 +125,8 @@ class SecurePrefs(
     private const val appearanceThemeModeKey = "appearance.themeMode"
     private const val appearanceThemeFamilyKey = "appearance.themeFamily"
     private const val appearanceAccentArgbKey = "appearance.accentArgb"
+    private const val gatewayAccentArgbKey = "appearance.gatewayAccentArgb"
+    private const val gatewayAccentOwnerKey = "appearance.gatewayAccentOwner"
     private const val appearancePendingPreferencesKey = "appearance.pendingPreferences"
     private const val appearanceLocalOnlyKeysKey = "appearance.localOnlyKeys"
     private const val appearanceSyncMigrationVersionKey = "appearance.syncMigrationVersion"
@@ -299,6 +302,11 @@ class SecurePrefs(
 
   private val _appearanceAccentArgb = MutableStateFlow(plainPrefs.takeIf { it.contains(appearanceAccentArgbKey) }?.getLong(appearanceAccentArgbKey, 0L))
   val appearanceAccentArgb: StateFlow<Long?> = _appearanceAccentArgb
+
+  private val _gatewayAccentArgb by lazy {
+    MutableStateFlow(if (plainPrefs.contains(gatewayAccentOwnerKey)) savedGatewayAccent(gatewayRegistry.activeStableId.value) else null)
+  }
+  val gatewayAccentArgb: StateFlow<Long?> get() = _gatewayAccentArgb
   private var pendingAppearancePreferences: List<PendingAppearancePreference> = loadPendingAppearancePreferences()
   private var localOnlyAppearancePreferenceKeys: Set<String> = loadLocalOnlyAppearancePreferenceKeys()
   private val appearancePreferenceRevisions = appearanceSyncKeys.associateWith { 0L }.toMutableMap()
@@ -534,6 +542,10 @@ class SecurePrefs(
         }
       }.toMap()
 
+  internal fun mayHaveBrowserProfiles(): Boolean = !plainPrefs.contains(noBrowserProfilesKey)
+
+  internal fun recordNoBrowserProfiles() = plainPrefs.edit { putString(noBrowserProfilesKey, "checked") }
+
   internal fun saveBrowserSessionProfile(
     origin: String,
     profileName: String?,
@@ -545,6 +557,7 @@ class SecurePrefs(
     if (directGateways.isNotEmpty() && !commitSecureStrings(directGateways.associate { directGatewayKey(it) to "direct" })) return false
     val updates = mutableMapOf(key to profileName)
     if (pendingSignOut || profileName == null) updates["gateway.browserSignOut.$origin"] = if (pendingSignOut) "pending" else null
+    if (profileName != null) updates[noBrowserProfilesKey] = null
     if (!commitStrings(plainPrefs, updates)) return false
     if (!previous.isNullOrEmpty() && previous != profileName) removeSecureKeys(listOf(browserEpochKey(previous), browserCleanupKey(previous)))
     return true
@@ -966,6 +979,38 @@ class SecurePrefs(
           !preference.profileId.isNullOrBlank()
       },
     )
+  }
+
+  private fun savedGatewayAccent(stableId: String?): Long? =
+    if (stableId != null && gatewayAccentOwner() == stableId && plainPrefs.contains(gatewayAccentArgbKey)) {
+      plainPrefs.getLong(gatewayAccentArgbKey, 0L)
+    } else {
+      null
+    }
+
+  internal fun selectGatewayAccent(stableId: String?) {
+    if (stableId == null) return clearGatewayAccent()
+    _gatewayAccentArgb.value = savedGatewayAccent(stableId)
+  }
+
+  internal fun gatewayAccentOwner(): String? = plainPrefs.getString(gatewayAccentOwnerKey, null)
+
+  internal fun clearGatewayAccent() =
+    _gatewayAccentArgb.persist(null) {
+      remove(gatewayAccentOwnerKey)
+      remove(gatewayAccentArgbKey)
+    }
+
+  internal fun setGatewayAccentArgb(
+    stableId: String,
+    argb: Long?,
+  ) {
+    if (stableId != gatewayRegistry.activeStableId.value) return
+    if (argb == null) return clearGatewayAccent()
+    _gatewayAccentArgb.persist(argb) {
+      putString(gatewayAccentOwnerKey, stableId)
+      putLong(gatewayAccentArgbKey, argb)
+    }
   }
 
   @Synchronized

@@ -33,8 +33,7 @@ import { killPidIfAlive } from "../../src/test-utils/process-tree.js";
 import {
   fixturePidBeforeSettlement,
   fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
+  useFixtureReceipts,
 } from "../helpers/fixture-receipts.js";
 import { isProcessAlive } from "../helpers/process-wait.js";
 import { startProcessWatchdogFixture } from "../helpers/process-watchdog.js";
@@ -58,13 +57,7 @@ beforeEach(() => {
 const autoTempDirs = useAutoCleanupTempDirTracker((cleanup) => {
   beforeEach(({ onTestFinished }) => onTestFinished(cleanup));
 });
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
 async function waitForFixtureExit(pid: number, signal: AbortSignal) {
   while (isProcessAlive(pid)) {
@@ -659,7 +652,7 @@ printf '[{"filename":"openclaw-%s.tgz"}]\\n' "$version"
       const childPidPath = path.join(dir, "child.pid");
       const cleanupPath = path.join(dir, "child.cleanup");
       const childScript = [
-        fixtureReceiptClientSource(receipts.endpoint),
+        fixtureReceiptClientSource(getReceipts().endpoint),
         "import fs from 'node:fs';",
         kind === "forced"
           ? "process.on('SIGTERM', () => {});"
@@ -700,7 +693,7 @@ printf '[{"filename":"openclaw-%s.tgz"}]\\n' "$version"
       onTestFinished(cleanup);
       try {
         childPid = await withinTest(
-          fixturePidBeforeSettlement(receipts, childPidPath, command),
+          fixturePidBeforeSettlement(getReceipts(), childPidPath, command),
           signal,
         );
         if (kind === "forced") {
@@ -738,7 +731,7 @@ printf '[{"filename":"openclaw-%s.tgz"}]\\n' "$version"
       path.resolve("scripts/resolve-openclaw-package-candidate.mts"),
     ).href;
     const childScript = [
-      fixtureReceiptClientSource(receipts.endpoint),
+      fixtureReceiptClientSource(getReceipts().endpoint),
       "import fs from 'node:fs';",
       "process.on('SIGTERM', () => {});",
       "setInterval(() => {}, 1000);",
@@ -797,7 +790,7 @@ printf '[{"filename":"openclaw-%s.tgz"}]\\n' "$version"
     onTestFinished(cleanup);
     try {
       childPid = await withinTest(
-        fixturePidBeforeSettlement(receipts, childPidPath, closed),
+        fixturePidBeforeSettlement(getReceipts(), childPidPath, closed),
         signal,
       );
       expect(isProcessAlive(childPid)).toBe(true);

@@ -179,6 +179,31 @@ describe("resolveDiscordChannelAllowlist", () => {
     });
   });
 
+  it.each(["222222222222222222", "#222222222222222222"])(
+    "keeps %s unresolved beside a channel with that name",
+    async (key) => {
+      const res = await resolve([`111/${key}`], {
+        channels: [channel("c1", "222222222222222222")],
+      });
+      expect(res[0]).toMatchObject({ resolved: false, guildId: "111" });
+    },
+  );
+
+  it.each([
+    ["📌-222222222222222222", "📌-222222222222222222"],
+    ["222222222222222222222", "222222222222222222222"],
+  ])("resolves %s by name", async (key, name) => {
+    const res = await resolve([`111/${key}`], { channels: [channel("c1", name)] });
+    expect(res[0]).toMatchObject({ resolved: true, guildId: "111", channelId: "c1" });
+  });
+
+  it("resolves a # ID to the channel with that ID", async () => {
+    const res = await resolve(["111/#222222222222222222"], {
+      channels: [channel("c1", "222222222222222222"), channel("222222222222222222", "ops")],
+    });
+    expect(res[0]).toMatchObject({ resolved: true, channelId: "222222222222222222" });
+  });
+
   it("does not fall back to name matching when channel payload is malformed", async () => {
     const res = await resolve(["111/2024"], {
       channels: [channel("c1", "2024")],

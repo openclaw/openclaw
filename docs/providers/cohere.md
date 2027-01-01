@@ -23,8 +23,7 @@ and config; Cohere-specific values are below.
 | Default model   | `cohere/command-a-plus-05-2026`          |
 | Context window  | 128,000 tokens                           |
 
-Onboarding sets Cohere as primary only when no primary model is configured. It
-keeps your model entries and leaves catalog rows to discovery; with
+Onboarding sets Cohere as primary only when no primary model is configured. With
 `models.mode: "replace"` it also writes the built-in catalog, because that mode
 skips discovery.
 
@@ -38,6 +37,5 @@ skips discovery.
 | `cohere/command-a-vision-07-2025`    | hidden     | text, image | 128,000 | 8,000      | Previous generation; replaced by Command A+   |
 | `cohere/north-mini-code-1-0`         | visible    | text        | 256,000 | 64,000     | Agentic coding; reasoning; free limits        |
 
-Reasoning models use the two Compatibility API modes: **off** maps to `none`
-and every enabled thinking level maps to `high`. Command A Vision has no tool
-use, so agent tools stay disabled for it.
+Reasoning is either **off** or `high`: every enabled thinking level maps to `high`.
+Command A Vision has no tool use, so agent tools stay disabled for it.

@@ -15,6 +15,7 @@ import { workerService } from "./server-methods/environments.test-support.js";
 import { setupSessionCreateHandlerTestHarness } from "./server.sessions.create.test-support.js";
 import { gatewayConnect } from "./server/client-fixtures.test-support.js";
 import { dispatchInboundMessageMock } from "./test-helpers.js";
+import { PLACEMENT_CREATED_AT_MS } from "./worker-environments/placement-dispatch-test-fixtures.js";
 import { createHarness } from "./worker-environments/placement-dispatch-test-harness.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 import { writePlacementEnvironmentFixture } from "./worker-environments/placement-test-fixtures.js";
@@ -56,7 +57,7 @@ test("dispatch keeps a fresh session while its queued first turn and read marker
       ...harness.service,
       dispatch: (request, transition, authorize, ...rest) => {
         return harness.service.dispatch(
-          { ...request, idempotencyKey: "session-dispatch:session-1:1" },
+          { ...request, idempotencyKey: `session-dispatch:session-1:${PLACEMENT_CREATED_AT_MS}:1` },
           transition,
           authorize,
           ...rest,
