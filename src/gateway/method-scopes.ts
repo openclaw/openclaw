@@ -13,7 +13,7 @@ import {
   type SessionOperatorScope,
 } from "../shared/session-method-scopes-base.js";
 import { resolveDynamicSessionMutationRequiredScope } from "../shared/session-method-scopes.js";
-import { isAgentSessionResetCommand } from "./agent-command-policy.js";
+import { matchAgentSessionResetCommand } from "./agent-command-policy.js";
 import {
   isCoreGatewayMethodClassified,
   isDynamicOperatorGatewayMethod,
@@ -145,7 +145,9 @@ function resolveDynamicLeastPrivilegeOperatorScopesForMethod(
     return [record?.action === "merge" ? WRITE_SCOPE : SESSION_WRITE_SCOPE];
   }
   if (method === "agent") {
-    return isAgentSessionResetCommand(record?.message) ? [ADMIN_SCOPE] : [WRITE_SCOPE];
+    return matchAgentSessionResetCommand(record?.message, record?.idempotencyKey)
+      ? [ADMIN_SCOPE]
+      : [WRITE_SCOPE];
   }
   if (method === "node.invoke") {
     const command = record?.command;
