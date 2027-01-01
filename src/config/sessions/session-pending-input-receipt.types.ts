@@ -11,7 +11,7 @@ export type SessionPendingInputReceipt = {
   run: <T>(operation: () => T) => T;
   runAsync?: <T>(operation: () => T) => Promise<Awaited<T>>;
   assertLifetimeCurrent?: () => void;
-  validateCommittedReplay?: () => Promise<void>;
+  validateCommittedReplay?: () => Promise<string | undefined>;
   finish: (
     disposition: Exclude<SessionPendingInputState, "queued">,
     endCause: SessionPendingInputEndCause,

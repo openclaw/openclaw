@@ -738,11 +738,11 @@ Telegram bot accounts and a forum supergroup:
       accounts: {
         default: {
           name: "Primary bot",
-          botToken: "env:TELEGRAM_PRIMARY_BOT_TOKEN",
+          botToken: "${TELEGRAM_PRIMARY_BOT_TOKEN}",
         },
         "ops-bot": {
           name: "Operations bot",
-          botToken: "env:TELEGRAM_OPS_BOT_TOKEN",
+          botToken: "${TELEGRAM_OPS_BOT_TOKEN}",
         },
       },
     },

@@ -829,10 +829,15 @@ async function stagePreparedPendingInput(
           replayOwner.assertCurrent();
           if (!options.trackCompletion && !previous && !existing) {
             await assertCurrent();
-            resolveCommittedPendingInputRequestHash({ ...options, message }, committed.message);
+            if (
+              !resolveCommittedPendingInputRequestHash({ ...options, message }, committed.message)
+            ) {
+              return undefined;
+            }
             await assertCurrent();
           }
           replayOwner.assertCurrent();
+          return committed.messageId;
         },
       });
     }

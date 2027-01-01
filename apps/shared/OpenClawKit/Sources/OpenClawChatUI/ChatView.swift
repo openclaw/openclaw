@@ -359,6 +359,8 @@ extension OpenClawChatView {
                     .onChange(of: self.isSearchPresented) { wasPresented, isPresented in
                         if wasPresented, !isPresented { self.composerFocusRequest += 1 }
                     }
+                #else
+                    .preference(key: ChatSlashPanelAnchor.self, value: .init())
                 #endif
             if !self.usesFloatingComposer {
                 self.composerDock(column: column, bottom: composerBottom)
