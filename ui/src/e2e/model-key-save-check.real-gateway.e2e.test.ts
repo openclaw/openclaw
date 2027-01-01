@@ -258,7 +258,7 @@ suite.define(() => {
           [
             "sk-synthetic-servererror",
             "status",
-            /check didn’t finish\. The connection check failed\./u,
+            /check didn’t finish\. The chat access check failed\./u,
           ],
         ] as const) {
           await enterKey(key);
