@@ -1,15 +1,5 @@
-package ai.openclaw.app.ui.chat
+package ai.openclaw.app.ui.image
 
-import ai.openclaw.app.ui.image.PublicOnlyDns
-import ai.openclaw.app.ui.image.REMOTE_IMAGE_BODY_MAX_BYTES
-import ai.openclaw.app.ui.image.REMOTE_IMAGE_MAX_DIMENSION
-import ai.openclaw.app.ui.image.RemoteImageResult
-import ai.openclaw.app.ui.image.SafeRemoteImageFetcher
-import ai.openclaw.app.ui.image.SafeRemoteImageStore
-import ai.openclaw.app.ui.image.SafeWebFetcher
-import ai.openclaw.app.ui.image.decodeRemoteImageBitmap
-import ai.openclaw.app.ui.image.isPubliclyRoutableHost
-import ai.openclaw.app.ui.image.resolveRedirect
 import android.graphics.Bitmap
 import android.graphics.Color
 import kotlinx.coroutines.CompletableDeferred
@@ -23,12 +13,9 @@ import okhttp3.Call
 import okhttp3.Dns
 import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody
-import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -53,23 +40,7 @@ import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
-class ChatLinkPreviewTest {
-  @Test
-  fun extractsFirstHttpLinkOutsideCode() {
-    assertEquals("https://example.com/path", extractFirstBareUrl("See https://example.com/path now"))
-    assertEquals("https://example.com/docs", extractFirstBareUrl("Read [the docs](https://example.com/docs)"))
-    assertEquals(
-      "https://after.example",
-      extractFirstBareUrl("`https://inline.example`\n```\nhttps://fenced.example\n```\nhttps://after.example"),
-    )
-  }
-
-  @Test
-  fun extractionSkipsMissingAndNonHttpLinks() {
-    assertNull(extractFirstBareUrl("No URL here"))
-    assertNull(extractFirstBareUrl("[mail](mailto:test@example.com) and ftp://example.com/file"))
-  }
-
+class SafeRemoteImageTest {
   @Test
   fun rejectsNonPublicLiteralAndLocalHosts() {
     val rejected =
@@ -116,15 +87,6 @@ class ChatLinkPreviewTest {
   }
 
   @Test
-  fun privateLiteralInitialUrlFailsWithoutNetworkCall() =
-    withServer { server ->
-      server.enqueue(MockResponse().setHeader("Content-Type", "text/html").setBody("<title>Private</title>"))
-
-      assertSame(LinkPreviewResult.Failed, realPolicyFetcher().fetch(server.url("/private").toString()))
-      assertEquals(0, server.requestCount)
-    }
-
-  @Test
   fun redirectPolicyRejectsPrivateLiteralTarget() {
     val target = resolveRedirect("https://example.com/start".toHttpUrl(), "http://127.0.0.1:1/private")
 
@@ -132,166 +94,7 @@ class ChatLinkPreviewTest {
   }
 
   @Test
-  fun parsesOpenGraphWithAttributeOrderAndRelativeImage() {
-    val result =
-      parseOpenGraph(
-        html =
-          """
-          <html><head>
-          <meta content='A title' property='og:title'>
-          <meta name="og:description" content="One &amp; two">
-          <meta content=/images/card.png property=og:image>
-          </head></html>
-          """.trimIndent(),
-        baseUrl = "https://example.com/articles/one",
-      ) as LinkPreviewResult.Loaded
-
-    assertEquals("A title", result.metadata.title)
-    assertEquals("One & two", result.metadata.description)
-    assertEquals("https://example.com/images/card.png", result.metadata.imageUrl)
-  }
-
-  @Test
-  fun fallsBackToTitleAndFailsWhenMetadataIsMissing() {
-    val fallback = parseOpenGraph("<html><title>Fallback title</title></html>", "https://example.com")
-
-    assertEquals("Fallback title", (fallback as LinkPreviewResult.Loaded).metadata.title)
-    assertSame(LinkPreviewResult.Failed, parseOpenGraph("<html><body>Nothing</body></html>", "https://example.com"))
-  }
-
-  @Test
-  fun stripsControlsAndCapsMetadataLengths() {
-    val title = "T\u0000" + "x".repeat(LINK_PREVIEW_TITLE_MAX_CHARS + 20)
-    val description = "D\u0007" + "y".repeat(LINK_PREVIEW_DESCRIPTION_MAX_CHARS + 20)
-    val result =
-      parseOpenGraph(
-        "<meta property='og:title' content='$title'><meta content=\"$description\" property=\"og:description\">",
-        "https://example.com",
-      ) as LinkPreviewResult.Loaded
-
-    assertEquals(LINK_PREVIEW_TITLE_MAX_CHARS, result.metadata.title?.length)
-    assertEquals(LINK_PREVIEW_DESCRIPTION_MAX_CHARS, result.metadata.description?.length)
-    assertTrue(
-      result.metadata.title
-        .orEmpty()
-        .none(Character::isISOControl),
-    )
-    assertTrue(
-      result.metadata.description
-        .orEmpty()
-        .none(Character::isISOControl),
-    )
-  }
-
-  @Test
-  fun metadataTruncationPreservesUtf16Boundaries() {
-    val titlePrefix = "t".repeat(LINK_PREVIEW_TITLE_MAX_CHARS - 1)
-    val descriptionPrefix = "d".repeat(LINK_PREVIEW_DESCRIPTION_MAX_CHARS - 2)
-    val result =
-      parseOpenGraph(
-        "<meta property='og:title' content='$titlePrefix\uD83D\uDE80 trailing'>" +
-          "<meta property='og:description' content='$descriptionPrefix\uD83D\uDE80 trailing'>",
-        "https://example.com",
-      ) as LinkPreviewResult.Loaded
-
-    assertEquals(titlePrefix, result.metadata.title)
-    assertEquals("$descriptionPrefix\uD83D\uDE80", result.metadata.description)
-  }
-
-  @Test
-  fun fetchesHtmlWithoutAmbientHeaders() =
-    withServer { server ->
-      server.enqueue(
-        MockResponse()
-          .setHeader("Content-Type", "text/html; charset=utf-8")
-          .setBody("<meta property='og:title' content='Fetched'>"),
-      )
-
-      val result = fetcher().fetch(server.url("/page").toString()) as LinkPreviewResult.Loaded
-
-      assertEquals("Fetched", result.metadata.title)
-      val request = server.takeRequest()
-      assertEquals("text/html, application/xhtml+xml;q=0.9", request.getHeader("Accept"))
-      assertNull(request.getHeader("Cookie"))
-      assertNull(request.getHeader("Authorization"))
-    }
-
-  @Test
-  fun followsThreeRedirectsButRejectsAFourth() {
-    withServer { server ->
-      repeat(3) { index -> server.enqueue(redirect("/hop${index + 1}")) }
-      server.enqueue(
-        MockResponse()
-          .setHeader("Content-Type", "text/html")
-          .setBody("<title>After three</title>"),
-      )
-
-      val loaded = fetcher().fetch(server.url("/start").toString()) as LinkPreviewResult.Loaded
-      assertEquals("After three", loaded.metadata.title)
-      assertEquals(4, server.requestCount)
-    }
-
-    withServer { server ->
-      repeat(4) { index -> server.enqueue(redirect("/hop${index + 1}")) }
-      server.enqueue(
-        MockResponse()
-          .setHeader("Content-Type", "text/html")
-          .setBody("<title>Too far</title>"),
-      )
-
-      assertSame(LinkPreviewResult.Failed, fetcher().fetch(server.url("/start").toString()))
-      assertEquals(4, server.requestCount)
-    }
-  }
-
-  @Test
-  fun parsesOnlyTheFirst512KiB() =
-    withServer { server ->
-      val prefix = "<meta property='og:title' content='Early'>"
-      server.enqueue(
-        MockResponse()
-          .setHeader("Content-Type", "text/html")
-          .setBody(prefix + "x".repeat(LINK_PREVIEW_BODY_MAX_BYTES + 1_024)),
-      )
-
-      val result = fetcher().fetch(server.url("/large").toString()) as LinkPreviewResult.Loaded
-
-      assertEquals("Early", result.metadata.title)
-    }
-
-  @Test
-  fun rejectsNonHtmlAndTimesOutQuickly() {
-    withServer { server ->
-      server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody("{}"))
-      assertSame(LinkPreviewResult.Failed, fetcher().fetch(server.url("/json").toString()))
-    }
-
-    withServer { server ->
-      server.enqueue(
-        MockResponse()
-          .setHeadersDelay(500, TimeUnit.MILLISECONDS)
-          .setHeader("Content-Type", "text/html")
-          .setBody("<title>Late</title>"),
-      )
-      assertSame(LinkPreviewResult.Failed, fetcher(timeoutMillis = 75).fetch(server.url("/slow").toString()))
-    }
-  }
-
-  @Test
-  fun responseBodyDisconnectReturnsFailed() =
-    withServer { server ->
-      server.enqueue(
-        MockResponse()
-          .setHeader("Content-Type", "text/html")
-          .setBody("x".repeat(16_384) + "<title>Never complete</title>")
-          .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY),
-      )
-
-      assertSame(LinkPreviewResult.Failed, fetcher().fetch(server.url("/disconnect").toString()))
-    }
-
-  @Test
-  fun cancellationCancelsActiveMetadataAndImageCalls() {
+  fun cancellationStopsImageCallsBeforeAndDuringTheBody() {
     withServer { server ->
       coroutineScope {
         val requestReceived = CompletableDeferred<Unit>()
@@ -302,18 +105,18 @@ class ChatLinkPreviewTest {
               requestReceived.complete(Unit)
               return MockResponse()
                 // Cancel before OkHttp produces a Response.
-                .setHeader("Content-Type", "text/html")
+                .setHeader("Content-Type", "image/png")
                 .setHeadersDelay(30, TimeUnit.SECONDS)
-                .setBody("<title>Never delivered</title>")
+                .setBody("Never delivered")
             }
           }
 
-        val metadataFetch = async { fetcher(timeoutMillis = 60_000, eventListener = events).fetch(server.url("/slow-page").toString()) }
+        val pendingFetch = async { imageFetcher(timeoutMillis = 60_000, eventListener = events).fetch(server.url("/pending.png").toString()) }
         select<Unit> {
-          metadataFetch.onAwait { error("Metadata fetch completed before the server received its request: $it") }
+          pendingFetch.onAwait { error("Image fetch completed before the server received its request: $it") }
           requestReceived.onAwait { }
         }
-        assertCancelsCall(metadataFetch, events)
+        assertCancelsCall(pendingFetch, events)
       }
     }
 
@@ -370,61 +173,6 @@ class ChatLinkPreviewTest {
       }
     }
   }
-
-  @Test
-  fun allowsHttpToHttpsRedirectAndRejectsFileRedirect() {
-    withServer { server ->
-      server.enqueue(redirect("https://secure.example/target"))
-      val client =
-        baseClient()
-          .addInterceptor { chain ->
-            val request = chain.request()
-            if (!request.url.isHttps) {
-              chain.proceed(request)
-            } else {
-              Response
-                .Builder()
-                .request(request)
-                .protocol(Protocol.HTTP_1_1)
-                .code(200)
-                .message("OK")
-                .body("<title>Secure target</title>".toResponseBody("text/html".toMediaType()))
-                .build()
-            }
-          }.build()
-
-      val result =
-        LinkPreviewFetcher(client, hostPolicy = permissiveHostPolicy)
-          .fetch(server.url("/start").toString()) as LinkPreviewResult.Loaded
-
-      assertEquals("Secure target", result.metadata.title)
-      assertEquals(1, server.requestCount)
-    }
-
-    withServer { server ->
-      server.enqueue(redirect("file:///tmp/private"))
-      assertSame(LinkPreviewResult.Failed, fetcher().fetch(server.url("/start").toString()))
-      assertEquals(1, server.requestCount)
-    }
-  }
-
-  @Test
-  fun cacheHitAvoidsSecondFetchIncludingFailures() =
-    withServer { server ->
-      server.enqueue(MockResponse().setHeader("Content-Type", "text/html").setBody("<title>Cached</title>"))
-      server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody("{}"))
-      val store = LinkPreviewStore(fetcher = fetcher()::fetch)
-      val loadedUrl = server.url("/loaded").toString()
-      val failedUrl = server.url("/failed").toString()
-
-      assertTrue(store.get(loadedUrl) is LinkPreviewResult.Loaded)
-      assertTrue(store.get(loadedUrl) is LinkPreviewResult.Loaded)
-      assertEquals(1, server.requestCount)
-
-      assertSame(LinkPreviewResult.Failed, store.get(failedUrl))
-      assertSame(LinkPreviewResult.Failed, store.get(failedUrl))
-      assertEquals(2, server.requestCount)
-    }
 
   @Test
   fun imageFetchStartsOnlyWhenStoreIsRequestedAndCacheHitAvoidsSecondRequest() =
@@ -538,6 +286,24 @@ class ChatLinkPreviewTest {
     }
 
   @Test
+  fun slowOrInterruptedImagesFail() {
+    withServer { server ->
+      server.enqueue(imageResponse(pngBytes(width = 10, height = 10)).setHeadersDelay(500, TimeUnit.MILLISECONDS))
+      assertSame(RemoteImageResult.Failed, imageFetcher(timeoutMillis = 75).fetch(server.url("/slow.png").toString()))
+    }
+
+    withServer { server ->
+      server.enqueue(
+        MockResponse()
+          .setHeader("Content-Type", "image/png")
+          .setBody("x".repeat(16_384))
+          .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY),
+      )
+      assertSame(RemoteImageResult.Failed, imageFetcher().fetch(server.url("/disconnect.png").toString()))
+    }
+  }
+
+  @Test
   fun privateLiteralImageUrlFailsWithoutNetworkCall() =
     withServer { server ->
       server.enqueue(imageResponse(pngBytes(width = 10, height = 10)))
@@ -634,14 +400,10 @@ class ChatLinkPreviewTest {
     }
   }
 
-  private fun fetcher(
+  private fun imageFetcher(
     timeoutMillis: Long = 6_000,
     eventListener: EventListener = EventListener.NONE,
-  ): LinkPreviewFetcher = LinkPreviewFetcher(baseClient(eventListener).build(), timeoutMillis, permissiveHostPolicy)
-
-  private fun realPolicyFetcher(): LinkPreviewFetcher = LinkPreviewFetcher(baseClient().build())
-
-  private fun imageFetcher(timeoutMillis: Long = 6_000): SafeRemoteImageFetcher = SafeRemoteImageFetcher(SafeWebFetcher(baseClient().build(), timeoutMillis, permissiveHostPolicy))
+  ): SafeRemoteImageFetcher = SafeRemoteImageFetcher(SafeWebFetcher(baseClient(eventListener).build(), timeoutMillis, permissiveHostPolicy))
 
   private fun realPolicyImageFetcher(): SafeRemoteImageFetcher = SafeRemoteImageFetcher(SafeWebFetcher(baseClient().build()))
 

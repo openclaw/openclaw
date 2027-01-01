@@ -20,7 +20,6 @@ import ai.openclaw.app.chat.MessageSpeechState
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
 import ai.openclaw.app.gateway.GatewayMediaKind
-import ai.openclaw.app.gateway.GatewaySourcePreviewConfig
 import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.nativeText
@@ -174,8 +173,7 @@ internal fun ChatMessageList(
   onToggleListen: (String, String) -> Unit,
   inlineMediaPlaybackBlocked: Boolean,
   resolveInlineWidgetResource: suspend (String, ChatWidgetResource?) -> ChatWidgetResource?,
-  sourcePreviewConfig: GatewaySourcePreviewConfig?,
-  loadSourceFavicon: suspend (GatewaySourcePreviewConfig, String) -> GatewayLoadedImage?,
+  inboundMediaBasePath: String?,
   loadImageArtifact: suspend (String) -> GatewayLoadedImage?,
   loadMediaArtifact: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   loadOutboxImagePreview: suspend (ChatOutboxAttachment) -> ByteArray?,
@@ -367,20 +365,7 @@ internal fun ChatMessageList(
                           resolveInlineWidgetResource = resolveInlineWidgetResource,
                           loadImageArtifact = loadImageArtifact,
                           loadMediaArtifact = loadMediaArtifact,
-                          sourcePreviews =
-                            remember(messages, item.message, sourcePreviewConfig, activeRunId) {
-                              if (item.message.runId == activeRunId || item.hasUnresolvedTools) {
-                                emptyList()
-                              } else {
-                                extractChatSourcePreviews(
-                                  messages,
-                                  item.message,
-                                  ChatSourceLinkContext(sourcePreviewConfig?.gatewayUrl, sourcePreviewConfig?.basePath.orEmpty(), sourcePreviewConfig?.publicOrigin),
-                                )
-                              }
-                            },
-                          sourcePreviewConfig = sourcePreviewConfig,
-                          loadSourceFavicon = loadSourceFavicon,
+                          inboundMediaBasePath = inboundMediaBasePath,
                           senderLabel = item.message.senderLabel,
                           disclosure = { disclosure(item.message) },
                         )

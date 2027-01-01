@@ -18,6 +18,21 @@ description: Working skill
   ).toThrow(/invalid frontmatter.*YAML_EXCEPTION: Unresolved alias/);
 });
 
+it("accepts only the literal bundled sandbox runtime requirement", () => {
+  for (const sandboxRuntime of [
+    "node",
+    "/usr/bin/node",
+    "https://example.com/node",
+    { path: "node" },
+    true,
+  ]) {
+    expect(
+      resolveSkillManifestMetadata({ metadata: JSON.stringify({ openclaw: { sandboxRuntime } }) })
+        ?.sandboxRuntime,
+    ).toBe(sandboxRuntime === "node" ? "node" : undefined);
+  }
+});
+
 describe("resolveSkillManifestMetadata install validation", () => {
   function resolveInstall(...install: unknown[]) {
     return resolveSkillManifestMetadata({ metadata: JSON.stringify({ openclaw: { install } }) })

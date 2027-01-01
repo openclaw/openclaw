@@ -274,6 +274,8 @@ class ConversationNotificationsTest {
     )
     assertTrue(notification.publicVersion.actions.isNullOrEmpty())
     assertEquals(1, notification.actions.size)
+    assertEquals(R.drawable.ic_notification, notification.smallIcon.resId)
+    assertEquals(R.drawable.ic_notification, notification.publicVersion.smallIcon.resId)
     assertEquals("Reply", action.title.toString())
     assertEquals(1, action.remoteInputs.size)
   }
