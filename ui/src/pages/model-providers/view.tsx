@@ -64,6 +64,7 @@ export function AddProvider(
     | "onAddProviderKeyChange"
     | "messages"
     | "onAddProvider"
+    | "onRetryAddedKey"
     | "modelRequired"
     | "onAddStartChat"
     | "canViewProfiles"
@@ -73,6 +74,7 @@ export function AddProvider(
   > & { onNewFirstKey?: () => void },
 ) {
   let keyInput: HTMLInputElement | undefined;
+  let retryButton: HTMLButtonElement | undefined;
   const displayLabel = useProviderDisplayLabel();
   const busy = () => Boolean(props.busy.add);
   const close = () => {
@@ -83,7 +85,10 @@ export function AddProvider(
   const disabled = () => configMutationDisabled(props) || busy();
   const replacement = createKeyReplacement(
     props,
-    () => (props.addProviderOpen && !props.addStartChat ? props.addProviderId : ""),
+    () =>
+      props.addProviderOpen && !props.addStartChat && !props.onRetryAddedKey
+        ? props.addProviderId
+        : "",
     () => props.addProviderProfileId,
   );
   const provider = () =>
@@ -92,7 +97,12 @@ export function AddProvider(
     const label = replacement.label();
     const shared = replacement.shared();
     const agent = props.credentialAgentLabel;
-    if (props.addStartChat || replacement.needsChoice() || shared === undefined) {
+    if (
+      props.addStartChat ||
+      props.onRetryAddedKey ||
+      replacement.needsChoice() ||
+      shared === undefined
+    ) {
       return label ?? t("modelProviders.credentials.label", { agent });
     }
     const scope = shared
@@ -108,7 +118,7 @@ export function AddProvider(
             ? "modelProviders.apiKey.replaceNamed"
             : "modelProviders.add.title",
         )}
-        initialFocus={() => keyInput ?? null}
+        initialFocus={() => (props.onRetryAddedKey ? retryButton : keyInput) ?? null}
         onBack={close}
         onCancel={(event: Event) => {
           event.preventDefault();
@@ -135,12 +145,18 @@ export function AddProvider(
               <Show
                 when={props.modelRequired && !props.addProviderProfileId && !props.addStartChat}
               >
-                <p>{t("modelProviders.catalog.firstKey")}</p>
+                <p>
+                  {t(
+                    props.onRetryAddedKey
+                      ? "modelSetup.discovery.useForAgent"
+                      : "modelProviders.catalog.firstKey",
+                  )}
+                </p>
               </Show>
             </div>
           </div>
           <div class="oc-dialog__body model-setup-wizard__body">
-            <Show when={!props.addStartChat}>
+            <Show when={!props.addStartChat && !props.onRetryAddedKey}>
               {replacement.picker(disabled())}
               <ApiKeyInput
                 value={props.addProviderKey}
@@ -156,36 +172,48 @@ export function AddProvider(
           </div>
           <openclaw-modal-actions class="oc-dialog__footer model-setup-wizard__footer">
             <button class="btn" disabled={busy()} onClick={() => props.onAddProviderToggle()}>
-              {t(props.addStartChat ? "common.close" : "common.cancel")}
+              {t(props.addStartChat || props.onRetryAddedKey ? "common.close" : "common.cancel")}
             </button>
             <Show
               when={props.addStartChat}
               fallback={
                 <button
+                  ref={(button) => {
+                    retryButton = button;
+                  }}
                   class="btn primary"
                   disabled={
                     disabled() ||
-                    replacement.needsChoice() ||
-                    !props.addProviderId ||
-                    !props.addProviderKey.trim()
+                    (!props.onRetryAddedKey &&
+                      (replacement.needsChoice() ||
+                        !props.addProviderId ||
+                        !props.addProviderKey.trim()))
                   }
                   onClick={() => {
-                    if (props.modelRequired && !replacement.hasTarget() && props.onNewFirstKey) {
+                    if (props.onRetryAddedKey) {
+                      void props.onRetryAddedKey(props.modelRequired);
+                    } else if (
+                      props.modelRequired &&
+                      !replacement.hasTarget() &&
+                      props.onNewFirstKey
+                    ) {
                       props.onNewFirstKey();
                     } else {
                       props.onAddProvider(props.modelRequired, replacement.profileId());
                     }
                   }}
                 >
-                  {props.busy["check:add"]
+                  {props.busy["check:add"] || (busy() && props.onRetryAddedKey)
                     ? t("modelProviders.apiKey.checking")
                     : busy()
                       ? t("modelProviders.saving")
-                      : t(
-                          replacement.label()
-                            ? "modelProviders.apiKey.replaceNamed"
-                            : "modelProviders.add.save",
-                        )}
+                      : props.onRetryAddedKey
+                        ? t("modelProviders.probe.test")
+                        : t(
+                            replacement.label()
+                              ? "modelProviders.apiKey.replaceNamed"
+                              : "modelProviders.add.save",
+                          )}
                 </button>
               }
             >

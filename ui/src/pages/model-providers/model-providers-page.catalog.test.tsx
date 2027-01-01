@@ -545,13 +545,27 @@ it.each([
   "open early",
   "replace early",
   "submit early",
-  "retry early",
+  "timeout early",
+  "unavailable early",
+  "error early",
+  "rejected early",
   "confirm early",
   "disconnect early",
 ] as const)("distinguishes saving a key from cancellable verification: %s", async (scenario) => {
   const configured = scenario === "configured";
   const early = scenario.endsWith("early");
   const replace = scenario === "replace early";
+  const failure = {
+    "timeout early": "The check timed out.",
+    "unavailable early": "The service is unavailable.",
+    "error early": "The request failed.",
+    "rejected early": "The key was refused.",
+  };
+  const failedCheck =
+    scenario === "timeout early" ||
+    scenario === "unavailable early" ||
+    scenario === "error early" ||
+    scenario === "rejected early";
   const saved = early && scenario !== "open early";
   let answers = 0;
   let attempts = 0;
@@ -571,7 +585,7 @@ it.each([
   const original = harness.request.getMockImplementation()!;
   harness.request.mockImplementation(async (method, ...args) => {
     if (method === "openclaw.setup.activate.start") {
-      if (scenario === "retry early" && ++attempts === 2) {
+      if (failedCheck && ++attempts === 2) {
         return {
           done: true,
           status: "done",
@@ -720,12 +734,38 @@ it.each([
     const cancel = () =>
       page.querySelector<HTMLButtonElement>('.model-provider-flow__close[aria-label="Cancel"]');
     await waitForSolid(() => expect(cancel()?.disabled).toBe(false));
-    if (scenario === "retry early") {
-      verification.resolve({ done: true, status: "error", error: "The check timed out." });
-      await waitForSolid(() => expect(page.view.props.messages.add?.kind).toBe("warning"));
+    if (failedCheck) {
       const active = () => page.querySelector("[data-models-key-dialog]");
-      expect(active()?.textContent).toContain("API key saved, but the check didn’t finish.");
-      expect(active()?.textContent).toContain("The check timed out.");
+      if (scenario === "error early") {
+        verification.reject(new Error(failure[scenario]));
+      } else {
+        verification.resolve({
+          done: true,
+          status: "error",
+          error: failure[scenario],
+          activationRejection: {
+            disposition: "rejected-before-promotion",
+            status:
+              scenario === "rejected early"
+                ? "auth"
+                : scenario === "timeout early"
+                  ? "timeout"
+                  : "unavailable",
+          },
+        });
+      }
+      if (scenario === "rejected early") {
+        await waitForSolid(() =>
+          expect(active()?.textContent).toContain("Check the key and its permissions."),
+        );
+        expect(input()?.disabled).toBe(false);
+        expect(calls("models.authSetApiKey")).toHaveLength(1);
+        expect(calls("openclaw.setup.activate.start")).toHaveLength(1);
+        return;
+      }
+      await waitForSolid(() => expect(active()?.textContent).toContain("API key saved"));
+      expect(page.view.props.messages.add?.kind).toBe("warning");
+      expect(active()?.textContent).toContain(failure[scenario]);
       expect(input()?.value).toBeFalsy();
       expect(submit()?.textContent?.trim()).toBe("Test access");
       expect(submit()?.disabled).toBe(false);

@@ -753,6 +753,7 @@ export function createModelProviders(
       addProviderId: state.addProvider?.provider ?? "",
       ...(state.addProvider?.profileId && { addProviderProfileId: state.addProvider.profileId }),
       addProviderKey: state.addProviderKey,
+      ...(state.addProvider?.retryProfileId && { onRetryAddedKey: configActions.retryAddedKey }),
       onRefresh: () =>
         void (rosterError
           ? context.agents.refreshList()
@@ -799,15 +800,18 @@ export function createModelProviders(
         canBrowse: canBrowse(),
         browseOnly: !profilesVisible,
         agentLabel,
-        credentialChoices:
-          data.authStatus?.providerCapabilities?.flatMap(
-            (provider) =>
-              provider.loginOptions?.map((option) =>
-                option.kind === "secret" && option.requiresSetup
-                  ? decodeURIComponent(option.id.slice(option.id.indexOf("/") + 1))
-                  : option.id,
-              ) ?? [],
-          ) ?? [],
+        get credentialChoices() {
+          return (
+            data.authStatus?.providerCapabilities?.flatMap(
+              (provider) =>
+                provider.loginOptions?.map((option) =>
+                  option.kind === "secret" && option.requiresSetup
+                    ? decodeURIComponent(option.id.slice(option.id.indexOf("/") + 1))
+                    : option.id,
+                ) ?? [],
+            ) ?? []
+          );
+        },
       },
     };
   }
