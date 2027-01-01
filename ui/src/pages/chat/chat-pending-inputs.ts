@@ -254,15 +254,16 @@ function settleSteerFeedback(
         (pending.steerOutcome &&
           (pending.steerOutcome.reason === note.outcome?.reason ||
             pending.steerOutcome.reason !== note.previousOutcome?.reason)));
+    const ended = receipt?.state === "consumed" || receipt?.cancelled;
+    if (!ended && newerOutcome && pending.paused && pending.steerOutcome) {
+      if (note.kind !== "recorded") {
+        setSteerFeedback(view, runId, { ...note, kind: "recorded", previousOutcome: undefined });
+      }
+      continue;
+    }
     const absent =
       !receipt && page && isCompletePendingInputPage(page) && queriedRunIds?.includes(runId);
-    if (
-      receipt?.state === "consumed" ||
-      receipt?.cancelled ||
-      joined ||
-      newerOutcome ||
-      (pending ? pending.state !== "queued" : absent)
-    ) {
+    if (ended || joined || newerOutcome || (pending ? pending.state !== "queued" : absent)) {
       setSteerFeedback(view, runId);
     }
   }

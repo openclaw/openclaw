@@ -30,7 +30,7 @@ export type PendingInputRequest = {
 };
 
 export type ChatSteerNote = {
-  kind: "queued" | "refused" | "unconfirmed";
+  kind: "queued" | "refused" | "unconfirmed" | "recorded";
   label: string;
   text: string;
   outcome?: ChatPendingInputsPage["items"][number]["steerOutcome"];

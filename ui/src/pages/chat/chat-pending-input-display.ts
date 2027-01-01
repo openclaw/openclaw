@@ -79,6 +79,9 @@ function describeSteer(
   if (!note) {
     return input.steering || input.paused ? undefined : recorded;
   }
+  if (note.kind === "recorded") {
+    return recorded;
+  }
   const { label, text } = note;
   if (!recorded || note.kind === "queued") {
     return { label, text };
