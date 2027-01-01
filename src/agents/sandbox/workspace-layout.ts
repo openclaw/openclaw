@@ -20,6 +20,7 @@ import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { ensureSandboxWorkspace } from "../workspace.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
+import { getSandboxBackendCapabilities } from "./backend.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import { acquireSandboxRuntimeUse, type SandboxRuntimeUse } from "./registry-lifecycle.js";
 import type { resolveSandboxSession } from "./session-selection.js";
@@ -110,7 +111,10 @@ export async function ensureSandboxWorkspaceLayout(
   const { config, execOverrides, skillsSnapshot } = params;
   const agentId = runtime.agentId;
   const containerSkills = cfg.backend === "docker" || cfg.backend === "podman";
-  const managedSshSkills = cfg.backend === "ssh" && cfg.workspaceAccess === "rw";
+  const managedRemoteSkills =
+    cfg.workspaceAccess === "rw" &&
+    getSandboxBackendCapabilities(cfg.backend)?.managedSkillRuntime === true;
+  const managedSshSkills = managedRemoteSkills && cfg.backend === "ssh";
   const contextKey = sha256Hex(
     JSON.stringify([
       scopeKey,
@@ -183,7 +187,7 @@ export async function ensureSandboxWorkspaceLayout(
         skillsSnapshot,
         assertCurrent,
         stateOwnerPath: guard?.stateOwnerPath,
-        ...(containerSkills || managedSshSkills
+        ...(containerSkills || managedRemoteSkills
           ? {
               sandboxRuntime: {
                 backend,

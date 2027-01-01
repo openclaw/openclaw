@@ -74,6 +74,7 @@ export default definePluginEntry({
         getPublicationStore,
       }),
       resolveWorkdir: () => pluginConfig.remoteWorkspaceDir,
+      capabilities: { managedSkillRuntime: true },
     });
     api.lifecycle.registerRuntimeLifecycle({
       id: "openshell-sandbox-cleanup",

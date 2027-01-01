@@ -4,7 +4,6 @@ import path from "node:path";
 import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { enqueueKeyedTask } from "../../plugin-sdk/keyed-async-queue.js";
-import { buildSandboxEnv } from "../bash-tools.shared.js";
 import type {
   SandboxBackendCommandParams,
   SandboxBackendCommandResult,
@@ -25,15 +24,12 @@ import {
 } from "./remote-shell-bootstrap-python.js";
 import {
   buildRemoteCommand,
-  remoteExecEnvironment,
-  shellEscape,
   buildRemoteWorkdirValidationCommand,
   buildValidatedExecRemoteCommand,
   ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT,
 } from "./remote-shell-command.js";
 import type { RemoteShellSandboxSession } from "./remote-shell-transport.js";
 import { describeSkillsWorkspace } from "./remote-skills-manifest.js";
-import { bindSandboxSkillRuntimeOwner } from "./skill-runtime.js";
 
 type PendingExec = { session: RemoteShellSandboxSession; cleanup: () => Promise<void> };
 
@@ -136,38 +132,11 @@ export async function createRemoteShellSandboxBackend(
     runtimePaths,
   });
   const handle = backend.asHandle();
-  if (
-    handle.id === "ssh" &&
-    params.cfg.workspaceAccess === "rw" &&
-    !options.preprovisionedWorkdir
-  ) {
-    bindSandboxSkillRuntimeOwner(handle, {
-      prepareRuntime: (signal) => backend.ensureRuntime(signal),
-      runRuntimeProbe: ({ script, args, pathPrepend, ...probeOptions }) => {
-        const workdir = handle.workdir;
-        const validate = buildRemoteWorkdirValidationCommand({ workdir, root: workdir });
-        const env = buildSandboxEnv({
-          containerWorkdir: workdir,
-          sandboxEnv: handle.env,
-          pathPrepend,
-        });
-        return backend.runRemoteShellScript(
-          {
-            ...probeOptions,
-            script: "exec /bin/sh -s",
-            stdin: [
-              "imagePath=$PATH",
-              ...remoteExecEnvironment(env),
-              `${validate} >/dev/null && cd ${shellEscape(workdir)} || exit 3`,
-              buildRemoteCommand(["set", "--", ...(args ?? [])]),
-              script,
-              "",
-            ].join("\n"),
-          },
-          "probe",
-        );
-      },
-    });
+  if (params.cfg.workspaceAccess === "rw" && !options.preprovisionedWorkdir) {
+    handle.skillRuntimeTransport = {
+      prepare: (signal) => backend.ensureRuntime(signal),
+      runCommand: (command) => backend.runRemoteShellScript(command, "probe"),
+    };
   }
   return handle;
 }

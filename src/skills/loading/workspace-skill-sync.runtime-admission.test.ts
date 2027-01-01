@@ -622,6 +622,54 @@ it("preserves an unowned retirement until each registered guest qualifies its ow
   await expect(fs.access(helper)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+it("keeps a released remote helper until the guest can run the replacement", async () => {
+  const f = await createFixture();
+  f.admission.mockRestore();
+  const { helper, revision, readPath } = await seedReleased(f);
+  const backend = guest("managed-guest");
+  backend.id = "managed";
+  const prepare = vi.fn(async () => {});
+  const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>();
+  backend.skillRuntimeTransport = { prepare, runCommand };
+  const sync = () => syncWorkspaceSkills({ ...f.syncOptions(), readOnlyTarget: false });
+  await sync();
+  expect(f.bound).toHaveBeenCalledWith("qualify");
+  await fs.access(helper);
+  f.selection.backend = backend;
+  runCommand.mockImplementation(async ({ script, stdin }) => {
+    expect(script).toBe("exec /bin/sh -s");
+    expect(stdin).toContain("imagePath=$PATH");
+    const legacy = String(stdin).includes("for name in python3 python");
+    return {
+      code: legacy ? 0 : 3,
+      stdout: Buffer.from(legacy ? "ready" : ""),
+      stderr: Buffer.alloc(0),
+    };
+  });
+  f.pending.mockClear();
+  expect(await sync()).toMatchObject([{ readPath, sourceRevision: revision }]);
+  expect(f.pending).not.toHaveBeenCalled();
+  expect(prepare).toHaveBeenCalledBefore(runCommand);
+  expect(backend.runShellCommand).not.toHaveBeenCalled();
+  runCommand.mockResolvedValue({
+    code: 0,
+    stdout: Buffer.from(
+      JSON.stringify({
+        platform: "linux",
+        supported: true,
+        family: "node",
+        executable: "/usr/bin/node",
+      }),
+    ),
+    stderr: Buffer.alloc(0),
+  });
+  const [current] = await sync();
+  expect(current?.sourceRevision).toBe(f.revision);
+  expect(await fs.readFile(current!.readPath, "utf8")).toContain("'/usr/bin/node'");
+  await fs.access(helper);
+  expect(backend.runShellCommand).not.toHaveBeenCalled();
+});
+
 describe("registered guests upgrading a released workspace", () => {
   useSandboxRegistryState("sandbox-released-peers-");
 

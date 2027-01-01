@@ -163,6 +163,7 @@ describe("sandbox backend registry", () => {
     expect(getSandboxBackendCapabilities("docker")?.readOnlyResourceMounts).toBe(true);
     expect(getSandboxBackendCapabilities("podman")?.readOnlyResourceMounts).toBe(true);
     expect(getSandboxBackendCapabilities("ssh")?.readOnlyResourceMounts).not.toBe(true);
+    expect(getSandboxBackendCapabilities("ssh")?.managedSkillRuntime).toBe(true);
 
     const restore = registerSandboxBackend("test-capabilities", {
       factory: createGenerationRegistration("capabilities").factory,

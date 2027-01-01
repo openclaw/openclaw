@@ -754,6 +754,53 @@ it.each(["same handle", "another handle"])(
   },
 );
 
+it.each(["mirror", "remote"] as const)(
+  "qualifies %s skills without publishing a workspace first",
+  async (mode) => {
+    const skillsWorkspaceDir = await createWorkspace("runtime-skills");
+    const workspaceDir = await createWorkspace("runtime-workspace");
+    await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "old" });
+    await writeFiles(workspaceDir, { "seed.txt": "seed" });
+    const backend = await createBackend("agent:probe-" + mode, workspaceDir, {
+      mode,
+      skillsWorkspaceDir,
+    });
+    const transport = backend.skillRuntimeTransport!;
+    expect(transport).toBeDefined();
+    sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand, stdin }) =>
+      sshResult(
+        String(remoteCommand).includes("ls -A") ? "1\n" : stdin === "printf ready" ? "ready" : "",
+      ),
+    );
+    await transport.prepare();
+    const reply = await transport.runCommand({ script: "exec /bin/sh -s", stdin: "printf ready" });
+    expect(reply.stdout.toString()).toBe("ready");
+    expect(seedUploadCalls()).toHaveLength(0);
+    expect(sshCalls("rm -rf")).toHaveLength(0);
+    expect(sshCalls("exec /bin/sh -s")).toHaveLength(1);
+    await writeFiles(skillsWorkspaceDir, { "skills/demo/helper.mjs": "current" });
+    await withExec(backend, () => {
+      expect(seedUploadCalls().some(([{ args }]) => args.at(-2)?.endsWith("/helper.mjs"))).toBe(
+        true,
+      );
+      expectRuntimeLookups(backend);
+    });
+  },
+);
+
+it("preserves non-materialized workspaces when selecting a runtime", async () => {
+  const workspaceDir = await createWorkspace();
+  const skillsWorkspaceDir = await createWorkspace("skills");
+  for (const options of [
+    { workspaceAccess: "ro", skillsWorkspaceDir },
+    { workspaceAccess: "rw" },
+  ] as const) {
+    const backend = await createBackend("agent:unmanaged", workspaceDir, options);
+    expect(backend.skillRuntimeTransport).toBeUndefined();
+  }
+  expectNoRemoteWork();
+});
+
 it("refreshes materialized skills once per handle, not between remote operations", async () => {
   const skillsWorkspaceDir = await createWorkspace("remote-skills");
   await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Demo\n" });

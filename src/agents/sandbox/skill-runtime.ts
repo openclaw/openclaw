@@ -16,6 +16,7 @@ import {
   type SandboxSkillRuntimeInvocation,
   type VerifiedSandboxNode,
 } from "../../shared/sandbox-node-runtime.js";
+import { buildSandboxEnv } from "../bash-tools.shared.js";
 import type {
   SandboxBackendHandle,
   SandboxBackendCommandParams,
@@ -26,6 +27,12 @@ import { execContainer, type SandboxContainerEngine } from "./container-engine.j
 import type { SandboxMountPlan } from "./mount-plan.js";
 import { compareSandboxMountPlan } from "./mount-plan.js";
 import { isPathInsideContainerRoot } from "./path-utils.js";
+import {
+  buildRemoteCommand,
+  buildRemoteWorkdirValidationCommand,
+  remoteExecEnvironment,
+  shellEscape,
+} from "./remote-shell-command.js";
 
 type ContainerSkillRuntimeOwner = {
   engine: SandboxContainerEngine;
@@ -57,12 +64,43 @@ export function bindSandboxSkillRuntimeOwner(
   runtimeOwners.set(backend, owner);
 }
 
+function remoteRuntimeOwner(backend: SandboxBackendHandle): SandboxSkillRuntimeOwner | undefined {
+  const transport = backend.skillRuntimeTransport;
+  if (!transport) {
+    return;
+  }
+  return {
+    prepareRuntime: transport.prepare,
+    runRuntimeProbe: ({ script, args, pathPrepend, ...probeOptions }) => {
+      const workdir = backend.workdir;
+      const validate = buildRemoteWorkdirValidationCommand({ workdir, root: workdir });
+      const env = buildSandboxEnv({
+        containerWorkdir: workdir,
+        sandboxEnv: backend.env,
+        pathPrepend,
+      });
+      return transport.runCommand({
+        ...probeOptions,
+        script: "exec /bin/sh -s",
+        stdin: [
+          "imagePath=$PATH",
+          ...remoteExecEnvironment(env),
+          `${validate} >/dev/null && cd ${shellEscape(workdir)} || exit 3`,
+          buildRemoteCommand(["set", "--", ...(args ?? [])]),
+          script,
+          "",
+        ].join("\n"),
+      });
+    },
+  };
+}
+
 async function prepareRuntimeOwner(
   backend: SandboxBackendHandle,
   parent?: AbortSignal,
   pathPrepend?: string[],
 ): Promise<SandboxSkillRuntimeOwner | undefined> {
-  const owner = runtimeOwners.get(backend);
+  const owner = runtimeOwners.get(backend) ?? remoteRuntimeOwner(backend);
   if (owner && "prepareRuntime" in owner) {
     await owner.prepareRuntime?.(parent);
     parent?.throwIfAborted();
@@ -299,7 +337,7 @@ export async function admitSandboxSkillRuntime(params: {
       ? { kind: "installed", container: backend.runtimeId, ...installed }
       : {
           kind: "pending",
-          reason: `Provide ${INSTALLED_RUNTIME} on the remote host for non-interactive SSH commands, then resume a sandboxed turn.`,
+          reason: `Provide ${INSTALLED_RUNTIME} on the remote host for non-interactive sandbox commands, then resume a sandboxed turn.`,
         };
   }
   owner.assertCurrent();

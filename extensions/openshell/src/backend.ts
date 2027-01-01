@@ -455,7 +455,8 @@ export function createOpenShellSandboxBackendManager(params: {
 
 class OpenShellSandboxBackendImpl {
   private handle: OpenShellSandboxBackend | null = null;
-  private ensurePromise: Promise<void> | null = null;
+  private creationPromise: Promise<void> | null = null;
+  private remoteWorkspaceReady = false;
   private remoteSeedPending = false;
 
   private getSkillsWorkspacePublication(): OpenShellSkillsWorkspacePublication | undefined {
@@ -745,6 +746,22 @@ class OpenShellSandboxBackendImpl {
           : this.createMirrorFsBridge(sandbox),
       runRemoteShellScript,
     };
+    const { cfg, skillsWorkspaceDir } = this.params.createParams;
+    if (cfg.workspaceAccess === "rw" && skillsWorkspaceDir) {
+      handle.skillRuntimeTransport = {
+        prepare: (signal) => this.runWorkspaceOperation(() => this.ensureSandboxCreated(), signal),
+        runCommand: (command) =>
+          this.runWorkspaceOperation(
+            () =>
+              this.runRemoteShellScriptInternal({
+                ...command,
+                script: `${ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT}\n${command.script}`,
+                args: [handle.workdir],
+              }),
+            command.signal,
+          ),
+      };
+    }
     this.handle = handle;
     return handle;
   }
@@ -1189,29 +1206,30 @@ class OpenShellSandboxBackendImpl {
     throw new Error(`Remote path escapes OpenShell managed roots: ${remotePath}`);
   }
 
+  private ensureSandboxCreated(): Promise<void> {
+    return (this.creationPromise ??= this.ensureSandboxExistsInner().catch((error: unknown) => {
+      this.creationPromise = null;
+      throw error;
+    }));
+  }
+
   private async ensureSandboxExists(): Promise<void> {
-    if (this.ensurePromise) {
-      return await this.ensurePromise;
+    if (this.params.execContext.config.mode === "mirror") {
+      return this.ensureSandboxCreated();
     }
-    const initialize = async () => {
-      await this.ensureSandboxExistsInner();
-      if (
-        this.params.execContext.config.mode === "remote" &&
-        !(await this.maybeSeedRemoteWorkspace())
-      ) {
+    if (this.remoteWorkspaceReady) {
+      return;
+    }
+    await this.runWorkspaceOperation(async () => {
+      if (this.remoteWorkspaceReady) {
+        return;
+      }
+      await this.ensureSandboxCreated();
+      if (!(await this.maybeSeedRemoteWorkspace())) {
         await this.syncSkillsWorkspaceToRemote();
       }
-    };
-    this.ensurePromise =
-      this.params.execContext.config.mode === "remote"
-        ? this.runWorkspaceOperation(initialize)
-        : initialize();
-    try {
-      await this.ensurePromise;
-    } catch (error) {
-      this.ensurePromise = null;
-      throw error;
-    }
+      this.remoteWorkspaceReady = true;
+    });
   }
 
   private async ensureSandboxExistsInner(): Promise<void> {

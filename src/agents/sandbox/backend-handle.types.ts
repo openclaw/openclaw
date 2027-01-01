@@ -67,6 +67,10 @@ export type SandboxBackendHandle = {
     browser?: boolean;
     readOnlyResourceMounts?: boolean;
   };
+  skillRuntimeTransport?: {
+    prepare: (signal?: AbortSignal) => Promise<void>;
+    runCommand: (params: SandboxBackendCommandParams) => Promise<SandboxBackendCommandResult>;
+  };
   buildExecSpec(params: {
     command: string;
     argv?: readonly string[];

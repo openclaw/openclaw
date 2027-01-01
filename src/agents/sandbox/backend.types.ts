@@ -59,6 +59,7 @@ export type RegisteredSandboxBackend = {
   resolveWorkdir?: SandboxBackendWorkdirResolver;
   capabilities?: {
     readOnlyResourceMounts?: boolean;
+    managedSkillRuntime?: boolean;
   };
 } & (
   | { factory: SandboxBackendFactory; reserveRuntimeId?: undefined }
