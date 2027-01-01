@@ -90,7 +90,11 @@ function recovery(runtime: Runtime, cause: unknown, confirmPodmanStore = false):
   );
 }
 
-function recoveryNotice(errors: readonly unknown[], unpinned: Runtime[] = []): unknown {
+function recoveryNotice(
+  errors: readonly unknown[],
+  unpinned: Runtime[] = [],
+  primaryFailureIndex = 0,
+): unknown {
   if (!unpinned.length && errors.length === 1) {
     return errors[0];
   }
@@ -103,6 +107,9 @@ function recoveryNotice(errors: readonly unknown[], unpinned: Runtime[] = []): u
       ? error.cause
       : error;
   });
+  if (primaryFailureIndex > 0) {
+    causes.unshift(...causes.splice(primaryFailureIndex, 1));
+  }
   let warningIncluded = unpinned.length > 0;
   let message = [...messages]
     .map((detail) => {
@@ -914,7 +921,11 @@ export async function retireLegacySharedSandboxes(
       }
     }
     throw new SandboxWorkspaceRecoveryError(
-      recoveryNotice(scopedFailure ? [...failures, ...scopedFailure.errors] : failures, unpinned),
+      recoveryNotice(
+        scopedFailure ? [...failures, ...scopedFailure.errors] : failures,
+        unpinned,
+        primaryFailureIndex,
+      ),
     );
   }
   if (failures.length) {

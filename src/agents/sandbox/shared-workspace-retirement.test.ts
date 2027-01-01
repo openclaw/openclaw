@@ -1873,6 +1873,21 @@ it("retires a recorded runtime independently of a previous browser with no recor
     prepare("agent:shared:chat"),
     /old-browser-shared.*--original-docker-daemon <id>/su,
   );
+  listed = false;
+  {
+    using unavailable = vi
+      .spyOn(await import("./persistent-exec-store.js"), "createSandboxPersistentExecStore")
+      .mockImplementationOnce(() => {
+        throw new SqliteWorkerError("Persistent stream custody unavailable", "unavailable");
+      });
+    const error = await expectSandboxWorkspaceRecovery(
+      prepare(),
+      /previous-podman --original-podman-store <path>.*Persistent stream custody unavailable/su,
+    );
+    expect(unavailable).toHaveBeenCalledOnce();
+    expect(classifyGatewayStorageFailure(error)).toBe("unavailable");
+  }
+  listed = true;
   expect({ running, restart }).toEqual({ running: false, restart: "no" });
   expect((await readBrowserRegistry()).entries.map((entry) => entry.containerName)).toEqual([
     "old-browser-shared",
