@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { enqueueKeyedTask } from "../../plugin-sdk/keyed-async-queue.js";
 import { buildSandboxEnv } from "../bash-tools.shared.js";
@@ -37,7 +38,9 @@ import { bindSandboxSkillRuntimeOwner } from "./skill-runtime.js";
 type PendingExec = { session: RemoteShellSandboxSession; cleanup: () => Promise<void> };
 
 const remoteSkillsRefreshTails = new Map<string, Promise<void>>();
-const REMOTE_SKILLS_CLEANUP_TIMEOUT_MS = 5_000;
+function remoteStageDeadline() {
+  return AbortSignal.timeout(resolveTimeoutMs("sandbox.remote-stage-control", 5_000));
+}
 
 type PreprovisionedRemoteWorkdir = { runtimeId: string; remoteWorkspaceDir: string };
 type ResolvedRemoteRuntimePaths = {
@@ -73,6 +76,7 @@ async function createWorkspaceStage(
     buildRemoteCommand(["/bin/sh", "-c", script, "openclaw-sandbox-stage", directory, claim]);
   try {
     await session.runCommand({
+      signal: remoteStageDeadline(),
       remoteCommand: command(
         `umask 077
 trap '' HUP
@@ -83,6 +87,7 @@ mkdir -- "$2" || { rmdir -- "$1"; exit 1; }`,
   } catch (error) {
     const cleanup = await session
       .runCommand({
+        signal: remoteStageDeadline(),
         remoteCommand: command('[ ! -L "$1" ] && rmdir -- "$2" && rmdir -- "$1"'),
         allowFailure: true,
       })
@@ -466,12 +471,10 @@ class RemoteShellSandboxBackendImpl {
             });
             staged = true;
           } catch (error) {
-            const recovery = await this.cleanupRemoteStage(
-              session,
-              RECOVER_REMOTE_SKILLS_UPLOAD,
-              [...scriptArgs, signal?.aborted ? "stage" : "reclaim"],
-              AbortSignal.timeout(REMOTE_SKILLS_CLEANUP_TIMEOUT_MS),
-            );
+            const recovery = await this.cleanupRemoteStage(session, RECOVER_REMOTE_SKILLS_UPLOAD, [
+              ...scriptArgs,
+              signal?.aborted ? "stage" : "reclaim",
+            ]);
             if (recovery === "full") {
               throw new Error(
                 "The sandbox host has no disk space to update changed skills. The current skills were kept. Free some space on the sandbox host and try again.",
@@ -513,13 +516,12 @@ class RemoteShellSandboxBackendImpl {
     session: RemoteShellSandboxSession,
     script: string,
     args: string[],
-    signal?: AbortSignal,
   ): Promise<string> {
     const result = await session
       .runCommand({
         remoteCommand: buildRemoteCommand(["python3", "-c", script, ...args]),
         allowFailure: true,
-        signal,
+        signal: remoteStageDeadline(),
       })
       .catch(() => undefined);
     return result?.stdout.toString("utf8").trim() ?? "";

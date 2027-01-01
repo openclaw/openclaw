@@ -28,6 +28,7 @@ import { admitSandboxSkillRuntime, canRunReleasedSkill } from "./skill-runtime.j
 type RemoteShellUploadParams = Parameters<RemoteShellSandboxSession["uploadDirectory"]>[0];
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+afterEach(() => vi.unstubAllEnvs());
 
 function sandboxConfig(workspaceRoot: string, scope?: "session") {
   const sandbox = {
@@ -418,7 +419,8 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
             throw interrupted;
           }
           controller.abort(interrupted);
-          expect(input.signal).toBeUndefined();
+          expect(input.signal).toBeInstanceOf(AbortSignal);
+          expect(input.signal?.aborted).toBe(false);
           return result;
         };
         const operation = backend.runShellCommand({ script: "true", signal: controller.signal });
@@ -703,6 +705,51 @@ it.runIf(process.platform === "linux" || process.platform === "darwin").each([fa
   },
 );
 
+it.each([
+  [undefined, 5_000],
+  [0, 5_000],
+  [900, 900],
+  [45_000, 45_000],
+] as const)(
+  "bounds stalled bootstrap and recovery separately with %s ms",
+  async (configured, expected) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "sandbox.remote-stage-control": configured }));
+    const caller = new AbortController();
+    const create = new AbortController();
+    const cleanup = new AbortController();
+    using timeout = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockReturnValueOnce(create.signal)
+      .mockReturnValueOnce(cleanup.signal);
+    const session = {
+      runCommand: vi.fn<RemoteShellSandboxSession["runCommand"]>(async () => emptyResult()),
+      uploadDirectory: vi.fn(),
+      prepareExec: vi.fn(),
+      dispose: vi.fn(async () => {}),
+    };
+    session.runCommand.mockResolvedValueOnce(emptyResult());
+    for (const phase of [create, cleanup]) {
+      session.runCommand.mockImplementationOnce(async ({ signal }) => {
+        caller.abort();
+        phase.abort();
+        signal?.throwIfAborted();
+        return emptyResult();
+      });
+    }
+    const backend = await createBackend(tempDirs.make("remote-stage-"), async () => session);
+    await expect(
+      backend.runShellCommand({ script: "true", signal: caller.signal }),
+    ).rejects.toThrow("Could not confirm remote workspace creation");
+    expect(timeout.mock.calls).toEqual([[expected], [expected]]);
+    expect(session.runCommand.mock.calls[1]?.[0].signal).toBe(create.signal);
+    expect(session.runCommand.mock.calls[2]?.[0].signal).toBe(cleanup.signal);
+    expect(create.signal.aborted).toBe(true);
+    expect(cleanup.signal.aborted).toBe(true);
+    expect(session.uploadDirectory).not.toHaveBeenCalled();
+    expect(session.dispose).toHaveBeenCalledOnce();
+  },
+);
+
 it.each(["installed", "released", "cancelled", "timed out"] as const)(
   "starts the SSH interpreter deadline only after the cold upload (%s)",
   async (mode) => {
@@ -744,7 +791,10 @@ it.each(["installed", "released", "cancelled", "timed out"] as const)(
     const backend = await createBackend(tempDirs.make("remote-skill-seed-"), create, {
       skillsWorkspaceDir: undefined,
     });
-    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    const timeout = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockReturnValueOnce(new AbortController().signal)
+      .mockReturnValue(deadline.signal);
     const operation = (
       mode === "released"
         ? canRunReleasedSkill(backend, controller.signal)
@@ -757,7 +807,7 @@ it.each(["installed", "released", "cancelled", "timed out"] as const)(
     ).catch((error: unknown) => error);
     try {
       await upload.waitForEntry(operation, "SSH probe skipped bootstrap");
-      expect(timeout).not.toHaveBeenCalled();
+      expect(timeout.mock.calls).toEqual([[5_000]]);
       expect(bootstrap.uploadDirectory.mock.calls[0]?.[0].signal).toBe(controller.signal);
       if (mode === "installed") {
         const joining = new AbortController();
@@ -767,7 +817,7 @@ it.each(["installed", "released", "cancelled", "timed out"] as const)(
         expect(await Promise.race([other, setImmediate("still waiting")])).toBe(interrupted);
         expect(controller.signal.aborted).toBe(false);
         expect(bootstrap.dispose).not.toHaveBeenCalled();
-        expect(timeout).not.toHaveBeenCalled();
+        expect(timeout.mock.calls).toEqual([[5_000]]);
       }
       if (mode === "cancelled") {
         controller.abort(stop);
@@ -777,7 +827,7 @@ it.each(["installed", "released", "cancelled", "timed out"] as const)(
       expect(bootstrap.dispose).toHaveBeenCalledOnce();
       if (mode === "cancelled") {
         expect(result).toBe(stop);
-        expect(timeout).not.toHaveBeenCalled();
+        expect(timeout.mock.calls).toEqual([[5_000], [5_000]]);
         expect(probe.runCommand).not.toHaveBeenCalled();
         expect(
           bootstrap.runCommand.mock.calls.some(([input]) =>
@@ -789,7 +839,7 @@ it.each(["installed", "released", "cancelled", "timed out"] as const)(
         );
         return;
       }
-      expect(timeout).toHaveBeenCalledOnce();
+      expect(timeout.mock.calls).toEqual([[5_000], [30_000]]);
       expect(probe.runCommand).toHaveBeenCalledOnce();
       expect(probe.dispose).toHaveBeenCalledOnce();
       if (mode === "timed out") {
