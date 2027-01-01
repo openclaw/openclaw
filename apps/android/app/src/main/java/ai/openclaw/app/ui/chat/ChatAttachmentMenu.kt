@@ -12,7 +12,6 @@ import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.foldAwareSheet
 import android.Manifest
 import android.content.pm.PackageManager
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
@@ -69,8 +68,6 @@ internal fun ChatAddSheet(
     onBack = if (locating) ({ if (admit()) locating = false }) else null,
     footer = location?.let { preview -> { LocationPreviewAction(preview) { if (admit()) onLocation(it) } } },
   ) {
-    // Inside the sheet, so system Back reaches its window before the sheet closes.
-    BackHandler(enabled = locating) { if (admit()) locating = false }
     if (location != null) {
       LocationPreviewRow(location)
     } else {

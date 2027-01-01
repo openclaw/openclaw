@@ -76,6 +76,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import java.util.Base64
 import java.util.Locale
@@ -2898,6 +2899,30 @@ class ChatController internal constructor(
     }
   }
 
+  /** People already in this chat. Naming someone else would invite them, which belongs to sharing. */
+  internal suspend fun loadMentionCandidates(
+    sessionKey: String,
+    query: String,
+  ): List<ChatMentionCandidate> {
+    val key = sessionSettingsKey(normalizeRequestedSessionKey(sessionKey))
+    val lease = captureRequestLease(key.gatewayScope)?.takeIf { it.supportsMethod("users.mentionable") } ?: return emptyList()
+    val params =
+      buildJsonObject {
+        put("sessionKey", JsonPrimitive(key.sessionKey))
+        key.ownerAgentId?.let { put("agentId", JsonPrimitive(it)) }
+        if (query.isNotEmpty()) put("query", JsonPrimitive(query))
+      }
+    val result =
+      runCatchingCancellable { json.parseToJsonElement(lease.request("users.mentionable", params.toString())).asObjectOrNull() }.getOrNull()
+    return result
+      ?.get("users")
+      .asArrayOrNull()
+      .orEmpty()
+      .mapNotNull { it.asObjectOrNull() }
+      .filter { "inviteAccessOptions" !in it && it["invitePending"].asBooleanOrNull() != true }
+      .mapNotNull { person -> ChatMentionCandidate(person.nonBlankString("profileId") ?: return@mapNotNull null, person.nonBlankString("displayName") ?: return@mapNotNull null) }
+  }
+
   internal suspend fun loadSessionConnectors(sessionKey: String): ChatConnectorCatalog {
     val key = sessionSettingsKey(normalizeRequestedSessionKey(sessionKey))
     val lease = captureRequestLease(key.gatewayScope) ?: return ChatConnectorCatalog.Failed
@@ -3706,6 +3731,7 @@ class ChatController internal constructor(
     attachments: List<OutgoingAttachment>,
     expectedOwner: ChatComposerOwner? = null,
     idempotencyKey: String? = null,
+    mentions: List<ChatHumanMention> = emptyList(),
     canAdmit: () -> Boolean = { true },
   ): Boolean {
     val sendCacheScope = currentCacheScope()
@@ -3774,6 +3800,7 @@ class ChatController internal constructor(
         canAdmit = canAdmit,
         ownerAgentId = capturedOwner.agentId,
         idempotencyKey = idempotencyKey,
+        mentions = mentions.afterTrim(message),
       ) ?: return false
     if (!ownsCapturedUi()) {
       // Restore the draft only when the still-queued row is atomically removed. A reconnect
@@ -4191,9 +4218,11 @@ class ChatController internal constructor(
     thinking: String,
     idempotencyKey: String,
     attachments: List<OutgoingAttachment>,
+    mentions: List<ChatHumanMention>,
   ): String =
     sessionRequestParams(sessionKey, ownerAgentId) {
       put("message", JsonPrimitive(text))
+      if (mentions.isNotEmpty()) put("mentions", json.encodeToJsonElement(mentions))
       put("thinking", JsonPrimitive(thinking))
       // No timeoutMs override: it becomes the server-side run expiry, and agent
       // turns can legitimately run for many minutes. Omitting it applies the
@@ -6311,6 +6340,7 @@ class ChatController internal constructor(
     canAdmit: () -> Boolean,
     ownerAgentId: String,
     idempotencyKey: String?,
+    mentions: List<ChatHumanMention>,
   ): ChatOutboxItem? {
     if (outboxScope == null) {
       if (canPublishUi()) updateLocalizedErrorText(nativeText("Gateway health not OK; cannot send"))
@@ -6347,6 +6377,7 @@ class ChatController internal constructor(
               gatedEpoch = if (text.startsWith("/")) outboxScope.connectionGeneration else null,
               ownerAgentId = ownerAgentId,
               idempotencyKey = idempotencyKey,
+              mentions = mentions,
             ).also { queued ->
               if (queued is ChatOutboxEnqueueResult.Queued && rename != null) {
                 synchronized(gatewayScopeApplyLock) {
@@ -7131,7 +7162,7 @@ class ChatController internal constructor(
       // Reconnect rechecks the visible model; other queued owners keep their captured level.
       val thinking =
         if (direct == null && sessionKey == _sessionKey.value && !shouldSendThinkingLevel()) "off" else item.thinkingLevel
-      val params = buildChatSendParams(sessionKey, ownerAgentId, item.text, thinking, item.id, attachments)
+      val params = buildChatSendParams(sessionKey, ownerAgentId, item.text, thinking, item.id, attachments, item.mentions)
       val response =
         when {
           renameLease == null -> requestGatewayBound(gatewayId, "chat.send", params)

@@ -722,6 +722,7 @@ internal fun ChatScreen(
     )
   }
 
+  val mentionable = rememberChatMentionCandidates(viewModel, composerOwner, inputDrafts)
   val shareImportNotice =
     attachmentNotices[composerOwner]?.let(::attachmentOmissionGuidance) ?: when {
       sendMessageTooLong -> {
@@ -1099,6 +1100,8 @@ internal fun ChatScreen(
         composerState.clearAttachmentOmission(composerOwner)
       },
       commands = chatCommands,
+      people = mentionable,
+      onMention = { person -> if (viewModel.isCurrentChatComposerOwner(composerOwner)) inputDrafts.mention(composerOwner, person) },
       onOpenModelPicker = { modelPicker.open(composerOwner, sessionKey) },
       onOpenPermissions = { accessPicker.open(composerOwner, sessionKey) },
       onOpenAttachments = { attachmentPicker.open(composerOwner, sessionKey) },
