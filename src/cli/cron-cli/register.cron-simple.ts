@@ -107,9 +107,10 @@ async function waitForCronRunCompletion(params: {
   }
   const message = `timed out waiting for cron run ${params.runId}`;
   const historyCommand = formatCliCommand("openclaw automations runs");
-  const target = params.opts.url ? "--url" : params.opts.port ? "--port" : undefined;
-  const auth = params.opts.token || params.opts.password ? " and authentication options" : "";
-  const reminder = target ? ` Reuse the same ${target}${auth}.` : "";
+  const options = (["url", "port", "token", "password"] as const)
+    .filter((name) => params.opts[name]?.trim())
+    .map((name) => `--${name}`);
+  const reminder = options.length ? ` Reuse the same Gateway options: ${options.join(", ")}.` : "";
   throw new ExpectedCliError({
     message,
     machineOutput: message,

@@ -277,15 +277,12 @@ it("reports the queued run ID only when the wait deadline limits a timed-out his
 });
 
 it.each([
-  [["--port", "65267"], "Reuse the same --port."],
-  [
-    ["--port", "65267", "--password", "private-value"],
-    "Reuse the same --port and authentication options.",
-  ],
-  [
-    ["--url", "wss://private-value@localhost", "--token", "private-value"],
-    "Reuse the same --url and authentication options.",
-  ],
+  [["--port", "65267"], "--port"],
+  [["--port", "65267", "--password", "private-value"], "--port, --password"],
+  [["--url", "wss://private-value@localhost", "--token", "private-value"], "--url, --token"],
+  [["--token", "private-value"], "--token"],
+  [["--password", "private-value"], "--password"],
+  [["--url", " ", "--port", "65267", "--token", " "], "--port"],
 ] as const)("keeps the Gateway selection in the wait hint for %j", async (options, hint) => {
   mockQueuedRun();
   callGatewayFromCli.mockRejectedValueOnce(new Error("gateway timeout after 1ms"));
@@ -293,7 +290,7 @@ it.each([
     (err: unknown) => err,
   );
   const lines = formatCliFailureLines({ title: "CLI failure", error }).map(stripAnsi);
-  expect(lines.join(" ")).toContain(hint);
+  expect(lines.join(" ")).toContain(`Reuse the same Gateway options: ${hint}.`);
   expect(JSON.stringify([lines, formatCliJsonFailure(error)])).not.toContain("private-value");
 });
 
