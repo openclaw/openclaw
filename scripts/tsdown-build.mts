@@ -267,8 +267,6 @@ function listExistingGeneratedDeclarationOutputPaths(
 
 function listExistingPreservedOutputPaths(cwd: string, env: NodeJS.ProcessEnv, fsImpl: typeof fs) {
   const protectedPaths = new Set([path.resolve(cwd, "dist/control-ui")]);
-  // Postbuild owns and revalidates this pinned payload. Keeping it through compiler
-  // cleanup lets an unchanged source rebuild stay offline; withdrawn declarations remove it.
   const sandboxArchive = path.resolve(cwd, SANDBOX_NODE_ASSETS, SANDBOX_NODE_ARCHIVE);
   try {
     if (fsImpl.lstatSync(sandboxArchive).isFile()) {

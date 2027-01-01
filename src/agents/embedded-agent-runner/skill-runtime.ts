@@ -159,7 +159,6 @@ export async function preparePluginHarnessSkills(
     skillFile: path.join(mount.hostPath, "SKILL.md"),
     readPath: path.posix.join(mount.containerPath, "SKILL.md"),
   }));
-  // Unrelated resource mounts do not replace the admitted container skill selection.
   if (
     sandbox?.enabled &&
     (sandbox.skillsSelectionBound || !sandbox.readOnlyResourceMounts?.length) &&

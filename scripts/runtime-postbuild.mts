@@ -235,9 +235,7 @@ export function listCoreRuntimePostBuildOutputs(params: RuntimeFsParams = {}) {
     if (Object.keys(manifest.skills).length > 0) {
       sandboxOutputs.push(`${SANDBOX_NODE_ASSETS}/${SANDBOX_NODE_ARCHIVE}`);
     }
-  } catch {
-    // A missing manifest is itself a required output; the producer owns repair.
-  }
+  } catch {}
   return [
     "dist/build-info.json",
     ...sandboxOutputs,
@@ -624,8 +622,6 @@ export async function runRuntimePostBuild(params: RuntimePostBuildParams = {}) {
     verifyBuiltPluginControlPlaneModules(phaseParams),
   );
   await runPhase("build provenance", () => writeBuildInfo({ rootDir, env: params.env }));
-  // Git/source installs activate dist without prepack. Publish the same verified
-  // skill manifest and offline archive before any runtime stamp can be written.
   await runPhase("bundled sandbox skill runtime", () =>
     preparePackagedSandboxRuntime(rootDir, params.signal),
   );
@@ -634,8 +630,6 @@ export async function runRuntimePostBuild(params: RuntimePostBuildParams = {}) {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   process.exitCode = await runCancelableCommand(async (signal) => {
-    // A managed build child still owns its asynchronous download and retirement.
-    // Join those operations before releasing dist ownership on a process signal.
     await withDistArtifactOwnership(process.cwd(), () => runRuntimePostBuild({ signal }), signal);
     return 0;
   });

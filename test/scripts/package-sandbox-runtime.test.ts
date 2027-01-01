@@ -66,7 +66,6 @@ const licenseEntry = () => entry(`${prefix}LICENSE`, license);
 it("reads effective GNU names before validating the pinned payload", () => {
   const rawName = `${"x".repeat(99)}/`;
   const unrelated = entry(rawName, Buffer.from("ignored"));
-  // GNU writers truncate this field at 100 bytes; the preceding record owns the full name.
   unrelated.fill(0, 0, 100);
   unrelated.write(rawName, 0, 100);
   unrelated.fill(32, 148, 156);
@@ -134,18 +133,24 @@ it("verifies retained bytes without creating or repairing a generation", async (
   await fs.mkdir(path.join(directory, relative, "bin"), { recursive: true });
   await fs.writeFile(path.join(directory, relative, "bin/node"), executable);
   await fs.writeFile(path.join(directory, relative, "LICENSE"), license);
-  await expect(verifyExistingSandboxNode(targetRoot, "x64", current)).resolves.toBe(
-    `${relative}/bin/node`,
-  );
-  expect(current).toHaveBeenCalledOnce();
-  await fs.writeFile(path.join(directory, relative, "bin/node"), "node-tamper!");
-  await expect(verifyExistingSandboxNode(targetRoot, "x64", current)).rejects.toThrow(
-    "bytes changed",
-  );
+  const verified = await verifyExistingSandboxNode(targetRoot, "x64", current);
+  expect(verified.executable).toBe(`${relative}/bin/node`);
+  const reuse = () => verifyExistingSandboxNode(targetRoot, "x64", current, verified.stamp);
+  const read = vi.spyOn(targetRoot, "read");
+  try {
+    await expect(reuse()).resolves.toEqual(verified);
+    expect(read).not.toHaveBeenCalled();
+    await fs.rm(path.join(directory, relative, "bin/node"));
+    await expect(reuse()).rejects.toThrow();
+    await fs.writeFile(path.join(directory, relative, "bin/node"), "node-tamper!");
+    await expect(reuse()).rejects.toThrow("bytes changed");
+  } finally {
+    read.mockRestore();
+  }
   expect(await fs.readFile(path.join(directory, relative, "bin/node"), "utf8")).toBe(
     "node-tamper!",
   );
-  expect(current).toHaveBeenCalledOnce();
+  expect(current).toHaveBeenCalledTimes(2);
 });
 
 async function packageFixture(declared: boolean) {
