@@ -512,6 +512,7 @@ async function deleteGatewaySessionInScope(
           context,
           mainChat,
           purge ? { purge } : { deleteTranscript },
+          memory ? assertCurrent : assertRefreshable,
         );
         if (sideChatErrors.length > 0) {
           throw new SessionDeletionError(

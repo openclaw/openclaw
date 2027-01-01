@@ -1,9 +1,6 @@
-import { finishInterruptedSessionPurges } from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
 import { listSideChats } from "../../config/sessions/session-subagent-archive.js";
-import { resolveAllAgentSessionStoreTargetsAsync } from "../../config/sessions/targets-runtime.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
-import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { sessionLog } from "./sessions-shared.js";
 import type { GatewayRequestContext } from "./types.js";
 
@@ -90,24 +87,12 @@ export function deleteSideChats(
   context: GatewayRequestContext,
   mainChat: MainChat,
   history: { purge: true } | { deleteTranscript: boolean },
+  assertMainChatCurrent: () => void,
 ): Promise<string[]> {
   return queue.enqueue(queueKey(mainChat), async () => {
     const { deleteGatewaySession } = await import("./sessions-delete.js");
+    assertMainChatCurrent();
     const errors: string[] = [];
-    if ("purge" in history && parseAgentSessionKey(mainChat.sessionKey)) {
-      for (const store of await resolveAllAgentSessionStoreTargetsAsync(
-        context.getRuntimeConfig(),
-      )) {
-        if (store.storePath === mainChat.storePath) {
-          continue;
-        }
-        try {
-          await finishInterruptedSessionPurges(store, () => {});
-        } catch (error) {
-          errors.push(formatErrorMessage(error));
-        }
-      }
-    }
     for (const { sessionKey, entry, store } of await listSideChats(
       context.getRuntimeConfig(),
       mainChat,
@@ -121,11 +106,13 @@ export function deleteSideChats(
         },
         client: null,
         context,
+        assertCurrent: assertMainChatCurrent,
       });
       if (!result.ok) {
         errors.push(result.error.message);
       }
     }
+    assertMainChatCurrent();
     return errors;
   });
 }

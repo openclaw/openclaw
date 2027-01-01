@@ -733,6 +733,30 @@ test("sessions.delete finishes while a change to the main chat and its side chat
   expect([read(mainChat), read(sideChat)]).toEqual([undefined, undefined]);
 });
 
+test("sessions.delete keeps side chats when their main chat is replaced meanwhile", async () => {
+  const mainChat = "agent:main:dashboard:main-chat";
+  const sideChat = "agent:main:dashboard:side-chat";
+  const { storePath } = await seedSessions(
+    [mainChat, "main-chat"],
+    [sideChat, "side-chat", { parentSessionKey: mainChat, createdSurface: "side-chat" }],
+  );
+  const target = (sessionKey: string) => ({ agentId: "main", storePath, sessionKey });
+  const hold = lifecycleHold(undefined);
+  disposeRuntime.mockImplementation(async (...args: unknown[]) => {
+    if (JSON.stringify(args).includes("side-chat")) {
+      await hold.run();
+    }
+  });
+  onTestFinished(() => disposeRuntime.mockReset());
+  const deletion = deleteSession({ key: mainChat, expectedSessionId: "main-chat" });
+  await hold.started;
+  await replaceSessionEntry(target(mainChat), sessionStoreEntry("replacement"));
+  hold.release();
+  expect((await deletion).ok).toBe(false);
+  expect(loadSessionEntry(target(mainChat))?.sessionId).toBe("replacement");
+  expect(loadSessionEntry(target(sideChat))?.sessionId).toBe("side-chat");
+});
+
 test("sessions.delete removes an incognito main chat's side chats", async () => {
   const mainChat = await seedIncognito("main");
   const sideChat = await seedIncognito("side", {
