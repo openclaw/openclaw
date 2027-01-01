@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
+import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import type { HostedOutboundMediaChunkRecord } from "openclaw/plugin-sdk/outbound-media";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import type {
@@ -269,7 +270,9 @@ describe("Synology Chat hosted outbound media", () => {
     loadWebMediaMock.mockImplementation(async (_url, options) => {
       const signal = typeof options === "object" ? options.requestInit?.signal : undefined;
       return await new Promise((_resolve, reject) => {
-        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        signal?.addEventListener("abort", () => reject(toErrorObject(signal.reason, "stopped")), {
+          once: true,
+        });
       });
     });
     const pending = prepareSynologyHostedMedia({

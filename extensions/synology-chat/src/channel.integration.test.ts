@@ -328,6 +328,7 @@ describe("Synology channel wiring integration", () => {
       options: {
         load?: (file: string, signal?: AbortSignal) => void;
         sendText?: (text: string) => { messageIds: string[] } | false | void | Promise<never>;
+        fileStatus?: "accepted" | "rejected" | "indeterminate";
         beforeNotice?: () => void;
         abortSignal?: AbortSignal;
         kind?: "block" | "final";
@@ -342,7 +343,7 @@ describe("Synology channel wiring integration", () => {
       vi.mocked(sendHostedFileUrl).mockImplementation(async (...args) => {
         await args[4]?.();
         posts.push({ file: args[1].split("/").at(-1), to: args[2] });
-        return { status: "accepted" };
+        return { status: options.fileStatus ?? "accepted" };
       });
       vi.mocked(sendMessage).mockImplementation(async (...args) => {
         if (args[4]) {
@@ -517,12 +518,25 @@ describe("Synology channel wiring integration", () => {
       },
     );
 
+    it.each(noticeFailures)(
+      "never leaves a file to the final reply once it may have arrived and the notice $failure",
+      async ({ sendNotice }) => {
+        const { posts, outcome } = await deliverReply(
+          { mediaUrls: ["chart"] },
+          { kind: "block", fileStatus: "indeterminate", sendText: sendNotice },
+        );
+        expect(posts).toEqual([file("chart"), notice]);
+        expect(outcome).toBeInstanceOf(Error);
+        expect(isChannelPartialDeliveryError(outcome)).toBe(false);
+      },
+    );
+
     it("leaves a streamed file to the final reply when the file and the notice are refused", async () => {
       const { posts, outcome } = await deliverReply(
         { mediaUrls: ["chart"] },
-        { kind: "block", sendText: () => false, load: loadWithoutChart },
+        { kind: "block", fileStatus: "rejected", sendText: () => false },
       );
-      expect(posts).toEqual([notice]);
+      expect(posts).toEqual([file("chart"), notice]);
       expect(outcome).toEqual({ visibleReplySent: false });
     });
 

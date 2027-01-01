@@ -1,6 +1,9 @@
 import type { ChannelMessageSendMediaContext } from "openclaw/plugin-sdk/channel-outbound";
 import { sendHostedFileUrl } from "./client.js";
-import { SynologyAttachmentError } from "./hosted-media-route.js";
+import {
+  SynologyAttachmentError,
+  SynologyAttachmentUnconfirmedError,
+} from "./hosted-media-route.js";
 import { prepareSynologyHostedMedia } from "./outbound-media.js";
 import type { ResolvedSynologyChatAccount } from "./types.js";
 
@@ -50,7 +53,7 @@ export async function sendSynologyAttachment(
     throw new SynologyAttachmentError("Synology Chat rejected the attachment request");
   }
   if (sendResult.status === "indeterminate") {
-    throw new SynologyAttachmentError(
+    throw new SynologyAttachmentUnconfirmedError(
       "Synology Chat attachment request acceptance could not be confirmed",
     );
   }

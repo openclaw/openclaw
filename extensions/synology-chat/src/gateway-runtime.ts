@@ -3,7 +3,7 @@ import {
   createChannelPartialDeliveryError,
   isChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";
-import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
+import { extractErrorCode, toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-local-roots";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import { resolveOutboundMediaUrls, type ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
@@ -14,6 +14,7 @@ import { sendMessage } from "./client.js";
 import {
   resolveSynologyPublicWebhookRouteKey,
   SynologyAttachmentError,
+  SynologyAttachmentUnconfirmedError,
 } from "./hosted-media-route.js";
 import { getSynologyRuntime } from "./runtime.js";
 import { sendSynologyAttachment } from "./send-media.js";
@@ -238,7 +239,7 @@ async function deliverSynologyReply(
       ),
     );
   let visibleReplySent = false;
-  let partialError: unknown;
+  let partialError: Error | undefined;
   if (payload.text) {
     try {
       visibleReplySent = await sendText(payload.text);
@@ -255,11 +256,12 @@ async function deliverSynologyReply(
       if (!isChannelPartialDeliveryError(error)) {
         throw error;
       }
-      partialError = error;
+      partialError = toErrorObject(error, "Synology Chat partial reply delivery failed");
       visibleReplySent = true;
     }
   }
   let attachmentFailed = false;
+  let attachmentUnconfirmed = false;
   for (const mediaUrl of resolveOutboundMediaUrls(payload)) {
     if (target.signal?.aborted) {
       break;
@@ -272,6 +274,7 @@ async function deliverSynologyReply(
         break;
       }
       attachmentFailed = true;
+      attachmentUnconfirmed ||= error instanceof SynologyAttachmentUnconfirmedError;
       log?.error?.(`Reply attachment failed: ${describeAttachmentFailure(error)}`);
     }
   }
@@ -286,9 +289,10 @@ async function deliverSynologyReply(
       noticeError = error;
     }
     if (!noticeSent && !target.signal?.aborted) {
-      const failure =
-        noticeError ?? new Error("Synology Chat did not accept the attachment failure notice");
-      if (!visibleReplySent && (isFinal || noticeError)) {
+      const failure = attachmentUnconfirmed
+        ? new Error("Synology Chat did not confirm an attachment or accept the failure notice")
+        : toErrorObject(noticeError, "Synology Chat did not accept the attachment failure notice");
+      if (!visibleReplySent && (isFinal || noticeError || attachmentUnconfirmed)) {
         throw failure;
       }
       partialError ??= createChannelPartialDeliveryError(failure, {

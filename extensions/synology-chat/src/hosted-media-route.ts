@@ -1,6 +1,7 @@
 export const SYNOLOGY_HOSTED_MEDIA_TOKEN_PARAM_PREFIX = "__openclaw_synology_media_token";
 
 export class SynologyAttachmentError extends Error {}
+export class SynologyAttachmentUnconfirmedError extends SynologyAttachmentError {}
 
 function normalizeExactPath(path: string): string {
   const trimmed = path.trim();
