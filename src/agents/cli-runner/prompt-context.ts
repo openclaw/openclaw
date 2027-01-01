@@ -322,7 +322,7 @@ export async function prepareCliSystemPrompt({
       }).then((repoRoot) => ({
         repoRoot: repoRoot ?? null,
         projectKey: null,
-        activeProjectKeys: [] as readonly string[],
+        activeProjectKeys: [],
       }));
   const [, preparedProjects, preparedGitCoauthorPrompt, preparedTtsPreferences] =
     await settleCurrentReadPreparations([
