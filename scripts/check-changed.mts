@@ -864,6 +864,22 @@ export function createChangedCheckPlan(
       options.base ?? (options.staged ? "HEAD" : "origin/main"),
     ]);
   }
+  if (
+    result.paths.some(
+      (file) =>
+        file === SHRINK_RATCHET_OWNER_PATH ||
+        file === "config/model-profiles-lint-baseline.txt" ||
+        file === "scripts/check-model-profiles-lint.mts" ||
+        /model-profiles\/|profile.*\.(?:generated|test)\.ts$/u.test(file),
+    )
+  ) {
+    add("model profile lint", [
+      "check:model-profiles-lint",
+      ...(options.staged ? ["--staged"] : []),
+      "--base",
+      options.base ?? (options.staged ? "HEAD" : "origin/main"),
+    ]);
+  }
   add("changelog attributions", ["check:changelog-attributions"]);
   add("doctor deprecation registry", ["check:doctor-deprecation-registry"]);
   add("guarded extension wildcard re-exports", ["lint:extensions:no-guarded-wildcard-reexports"]);

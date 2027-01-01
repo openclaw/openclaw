@@ -1,0 +1,134 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import { afterEach, expect, it, vi } from "vitest";
+import { main } from "../../scripts/check-model-profiles-lint.mts";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { createNestedGitEnv } from "../helpers/temp-repo.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
+
+const dirs = useAutoCleanupTempDirTracker(afterEach);
+const baseline = "config/model-profiles-lint-baseline.txt";
+const family = "extensions/demo/model-profiles/family.yml";
+const chat = "extends: openclaw/base\nappliesTo: { tasks: [chat] }\n";
+const behavior =
+  "spec: { common: { behavior: { chat: { defaults: { limit: 1024, cache: short } } } } }";
+const url = "https://github.com/openclaw/openclaw/blob/main/defaults.ts";
+afterEach(() => vi.restoreAllMocks());
+
+function repo() {
+  const root = dirs.make("openclaw-profile-lint-");
+  const files = fixtureFiles(root);
+  const git = (...args: string[]) =>
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        ...args,
+      ],
+      { cwd: root, env: createNestedGitEnv(), stdio: "ignore" },
+    );
+  const commit = () => {
+    git("add", ".");
+    git("commit", "-m", "profile fixture");
+  };
+  git("init");
+  files.write(baseline, "");
+  commit();
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  function check(status: number, ...args: string[]) {
+    errors.mockClear();
+    const result = main(root, ["--base", "HEAD", ...args]);
+    const output = errors.mock.calls.flat().join("\n");
+    expect(result, output).toBe(status);
+    return output;
+  }
+  return { ...files, check, git, commit };
+}
+
+it("reports actionable corrections for each new profile violation, including untracked files", () => {
+  const { write, check } = repo();
+  write(family, `${chat}metadata: { sources: [{uri: '${url}'}] }\nspec: {}`);
+  write(
+    "extensions/demo/model-profiles/leaf.yml",
+    `${chat}spec: { common: { behavior: { chat: { defaults: { cache: { retention: short } } } } } }`,
+  );
+  write(
+    "src/agents/model-profiles/base.generated.ts",
+    `export const data = JSON.parse('{"metadata":{"sources":[]}}');`,
+  );
+  write(
+    "test/scripts/demo-profile.test.ts",
+    `it('checks YAML', () => expect(parseYaml(input).spec).toEqual({}));
+    it('checks class', () => expect(classes).toEqual(['openclaw:demo']));
+    it('checks actual request', () => { const p = parseYaml(input); expect(buildRequest(p).body).toEqual({}); });`,
+  );
+  const output = check(1);
+  for (const [rule, fix] of [
+    ["no-self-blob-url", "git log"],
+    ["no-empty-profile-spec", "Bind models directly"],
+    ["no-scalar-leaf-wrapper", "resolved runtime modelProfile"],
+    ["no-sources-in-generated-runtime", "scripts/generate-model-profile-base.mjs"],
+    ["no-tautological-profile-mirror-test", "observable runtime/wire behavior"],
+    ["profile-leaf-count-ratchet", "family -> gen/route"],
+  ]) {
+    expect(output).toContain(`[${rule}]`);
+    expect(output).toContain(fix);
+  }
+  expect(output).toContain("demo-profile.test.ts: 2 > 0");
+  expect(output).toContain("extensions/demo/model-profiles: 2 > 0");
+});
+
+it("rejects commit revisions, inheritance-only specs, plugin constants and both generated source formats independently", () => {
+  const { write, check } = repo();
+  write(
+    family,
+    `metadata: {sources: [{revision: '${"a".repeat(40)}'}]}\nspec: { extends: openclaw/base }`,
+  );
+  write(
+    "extensions/demo/model-profiles/plugin.yml",
+    "pluginOnly: true\nspec: { defaultMaxOutputTokens: 2048 }",
+  );
+  write(
+    "src/agents/model-profiles/base.generated.ts",
+    `export const yaml = "metadata:\\n  name: base\\n  sources: []";`,
+  );
+  write("src/agents/model-profiles/other.generated.ts", `export const uri = "${url}";`);
+  const output = check(1, "--prune");
+  expect(output).toContain("[no-self-blob-url]");
+  expect(output).toContain("[no-empty-profile-spec]");
+  expect(output).toContain("plugin.yml: 1 > 0");
+  expect(output).toContain("base.generated.ts: 1 > 0");
+  expect(output).toContain("other.generated.ts: 1 > 0");
+});
+
+it("isolates staged sources and requires pruning without allowing a provider transfer or baseline expansion", () => {
+  const { write, read, check, commit, git, file } = repo();
+  const allowance = "profile-leaf-count-ratchet extensions/demo/model-profiles\t1\n";
+  write(baseline, allowance);
+  write(
+    family,
+    `${chat}metadata: {sources: [{uri: 'https://example.org/model-card'}]}\n${behavior}`,
+  );
+  expect(check(1)).toContain("Baseline may only shrink");
+  commit();
+  check(0);
+  write(family, `${chat}spec: {}`);
+  git("add", family);
+  fs.rmSync(file(family));
+  expect(check(1, "--staged")).toContain("[no-empty-profile-spec]");
+  write("extensions/other/model-profiles/new.yml", chat + behavior);
+  expect(check(1, "--prune")).toContain("extensions/other/model-profiles: 1 > 0");
+  expect(read(baseline)).toBe(allowance);
+  fs.rmSync(file("extensions/other/model-profiles/new.yml"));
+  expect(check(1)).toContain("--prune");
+  check(0, "--prune");
+  check(0);
+  write(family, chat + behavior);
+  expect(check(1)).toContain("[profile-leaf-count-ratchet]");
+});
