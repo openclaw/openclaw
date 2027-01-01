@@ -8,8 +8,8 @@ import { sniffImageMimeType } from "../../image-generation/image-assets.js";
 import { normalizeImageGenerationResolution } from "../../image-generation/resolution.js";
 import {
   generateImage,
+  resolveImageGenerationInferredResolutionSupport,
   resolveImageGenerationModelCapabilities,
-  resolveImageGenerationModelResolutions,
 } from "../../image-generation/runtime.js";
 import type {
   ImageGenerationOpenAIOptions,
@@ -504,8 +504,6 @@ export function createImageGenerateTool(
               bytes: buffer.byteLength,
               mimeType,
             }));
-            const modeCaps =
-              inputImages.length > 0 ? selectedCapabilities?.edit : selectedCapabilities?.generate;
             const inferredResolution =
               size || explicitResolution
                 ? undefined
@@ -514,11 +512,21 @@ export function createImageGenerateTool(
                   : undefined;
             const resolution =
               explicitResolution ??
-              (modeCaps?.supportsResolution === false ||
-              resolveImageGenerationModelResolutions(selectedCapabilities, selectedModelId)
-                ?.length === 0
-                ? undefined
-                : inferredResolution);
+              (inferredResolution !== undefined &&
+              (await resolveImageGenerationInferredResolutionSupport({
+                cfg: effectiveCfg,
+                agentDir: options?.agentDir,
+                modelOverride: model,
+                autoProviderFallback: explicitModelConfig ? false : undefined,
+                providers: imageGenerationProviders,
+                operatorAuthority,
+                inputImageCount: inputImages.length,
+                aspectRatio,
+                fallbackCapabilities: selectedCapabilities,
+                fallbackModel: selectedModelId,
+              }))
+                ? inferredResolution
+                : undefined);
             const requestKey = buildMediaGenerationRequestKey({
               tool: "image_generate",
               deliveryMode,

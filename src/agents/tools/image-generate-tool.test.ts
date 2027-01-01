@@ -2407,4 +2407,288 @@ describe("createImageGenerateTool", () => {
       });
     },
   );
+
+  it.each(["geometry disabled", "empty default", "own resolution", "fallback"])(
+    "matches active edit resolution to effective support with %s",
+    async (scenario) => {
+      const fallback = scenario === "fallback";
+      const disabled = scenario === "geometry disabled";
+      const reuse = fallback || scenario === "own resolution";
+      const model = fallback ? "fal-ai/flux/dev" : "toString";
+      const started = createDeferred();
+      const generateImage = vi.fn<ImageGenerationProvider["generateImage"]>(async () => {
+        started.resolve();
+        return { images: [imageAsset("edited", "edited.png")] };
+      });
+      const primary: ImageGenerationProvider = {
+        id: fallback ? "fal" : "test",
+        models: [model],
+        capabilities: {
+          generate: {},
+          edit: {
+            enabled: true,
+            maxInputImages: 1,
+            supportsResolution: true,
+            supportsGeometryByModel: disabled || fallback ? { [model]: false } : undefined,
+          },
+          geometry: {
+            resolutions: disabled || fallback ? ["1K", "2K"] : [],
+            resolutionsByModel:
+              scenario === "own resolution"
+                ? { toString: ["2K" as const] }
+                : { "model-no-res": [] },
+          },
+        },
+        generateImage: fallback ? vi.fn() : generateImage,
+      };
+      const router: ImageGenerationProvider = {
+        id: "router",
+        models: ["normal"],
+        capabilities: {
+          generate: {},
+          edit: { enabled: true, maxInputImages: 2, supportsResolution: true },
+          geometry: { resolutions: ["2K"] },
+        },
+        generateImage,
+      };
+      vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue(
+        fallback ? [primary, router] : [primary],
+      );
+      const { imageGenerationTaskLifecycle } = await import("./media-generate-background.js");
+      const wake = vi.spyOn(imageGenerationTaskLifecycle, "wakeTaskCompletion");
+      taskRuntimeMocks.createOperation
+        .mockReturnValueOnce({ taskId: "task-inferred" })
+        .mockReturnValueOnce({ taskId: "task-explicit" });
+      mockReferenceImage("reference", "image/png", { width: 2048, height: 2048 });
+      vi.spyOn(mediaStore, "saveMediaBuffer").mockResolvedValue(savedMedia("edited.png", 6));
+      const tool = createToolWithPrimaryImageModel(`${primary.id}/${model}`, {
+        agentSessionKey: "agent:main:main",
+        workspaceDir: process.cwd(),
+        fallbacks: fallback ? ["router/normal"] : undefined,
+      });
+      const edit = {
+        prompt: "Edit the portrait",
+        images: fallback ? ["./reference.png", "./second.png"] : ["./reference.png"],
+      };
+      await withHeldMediaGenerationResult(generateImage, taskRuntimeMocks, async () => {
+        const first = await tool.execute("inferred", edit);
+        await started.promise;
+        const second = await tool.execute("explicit", { ...edit, resolution: "2K" });
+        expect(resultDetails(first).resolution).toBe(reuse ? "2K" : undefined);
+        expect(resultDetails(second)).toMatchObject(
+          reuse
+            ? { status: "running", duplicateGuard: true, task: { taskId: "task-inferred" } }
+            : { status: "started", taskId: "task-explicit", resolution: "2K" },
+        );
+      });
+      if (fallback) {
+        expect(primary.generateImage).not.toHaveBeenCalled();
+      }
+      expect(generateImage).toHaveBeenCalledTimes(disabled || reuse ? 1 : 2);
+      for (const [request] of generateImage.mock.calls) {
+        expect(request.model).toBe(fallback ? "normal" : model);
+        expect(request.resolution).toBe(reuse ? "2K" : undefined);
+      }
+      expect(wake).toHaveBeenCalledWith(
+        expect.objectContaining({
+          handle: expect.objectContaining({ taskId: "task-inferred" }),
+          status: "ok",
+        }),
+      );
+      if (!reuse) {
+        expect(wake).toHaveBeenCalledWith(
+          expect.objectContaining({
+            handle: expect.objectContaining({ taskId: "task-explicit" }),
+            status: disabled ? "error" : "ok",
+            result: expect.stringContaining(
+              disabled
+                ? "toString does not support size, aspectRatio, or resolution overrides."
+                : "Warning: Ignored unsupported overrides for test/toString: resolution=2K.",
+            ),
+          }),
+        );
+      }
+    },
+  );
+
+  it.each([
+    { scenario: "default reference limit", count: 11, primary: "test/limited" },
+    { scenario: "alias with disabled geometry", count: 1, primary: "test/vendor/model" },
+    { scenario: "alias with empty resolutions", count: 1, primary: "test/vendor/model" },
+    { scenario: "unresolved configured provider", count: 1, primary: "vendor/model" },
+  ])(
+    "keys held edits by the eligible candidate for $scenario",
+    async ({ scenario, count, primary }) => {
+      const alias = primary === "test/vendor/model";
+      const model = alias ? "ALIAS/vendor/model" : "normal";
+      const started = createDeferred();
+      const generateImage = vi.fn<ImageGenerationProvider["generateImage"]>(async () => {
+        started.resolve();
+        return { images: [imageAsset("edited", "edited.png")] };
+      });
+      const competing = vi.fn<ImageGenerationProvider["generateImage"]>();
+      vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue([
+        {
+          id: "test",
+          aliases: ["alias"],
+          models: alias ? ["vendor/model"] : ["limited"],
+          capabilities: {
+            generate: {},
+            edit: {
+              enabled: true,
+              supportsResolution: true,
+              supportsGeometryByModel:
+                scenario === "alias with empty resolutions"
+                  ? undefined
+                  : { limited: false, "vendor/model": false },
+            },
+            geometry: { resolutions: scenario === "alias with empty resolutions" ? [] : ["2K"] },
+          },
+          generateImage: competing,
+        },
+        {
+          id: "router",
+          models: [model, "vendor/model"],
+          capabilities: {
+            generate: {},
+            edit: {
+              enabled: true,
+              maxInputImages: 16,
+              supportsResolution: true,
+              supportsGeometryByModel: { "vendor/model": false },
+            },
+            geometry: { resolutions: ["2K"] },
+          },
+          generateImage,
+        },
+      ]);
+      taskRuntimeMocks.createOperation
+        .mockReturnValueOnce({ taskId: "task-inferred" })
+        .mockReturnValueOnce({ taskId: "task-explicit" });
+      mockReferenceImage("reference", "image/png", { width: 2048, height: 2048 });
+      vi.spyOn(mediaStore, "saveMediaBuffer").mockResolvedValue(savedMedia("edited.png", 6));
+      const tool = createToolWithPrimaryImageModel(primary, {
+        agentSessionKey: "agent:main:main",
+        workspaceDir: process.cwd(),
+        fallbacks: alias ? undefined : ["router/normal"],
+      });
+      const edit = {
+        prompt: "Edit the portrait",
+        images: Array.from({ length: count }, (_, i) => `./reference-${i}.png`),
+        ...(alias ? { model } : {}),
+      };
+      await withHeldMediaGenerationResult(generateImage, taskRuntimeMocks, async (complete) => {
+        const first = await tool.execute("inferred", edit);
+        await started.promise;
+        const second = await tool.execute("explicit", { ...edit, resolution: "2K" });
+        expect(resultDetails(first).resolution).toBe("2K");
+        expect(resultDetails(second)).toMatchObject({
+          status: "running",
+          duplicateGuard: true,
+          task: { taskId: "task-inferred" },
+        });
+        await complete();
+        expect(competing).not.toHaveBeenCalled();
+        expect(generateImage).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ model, resolution: "2K" }),
+        );
+        expect(mockCallArg(generateImage, 0, "generateImage").inputImages).toHaveLength(count);
+      });
+    },
+  );
+
+  it.each([
+    { aspectRatio: "16:9", id: "router", model: "normal" },
+    { aspectRatio: undefined, id: "test", model: "toString" },
+  ])(
+    "uses the fallback's edit resolution support for $id/$model",
+    async ({ aspectRatio, id, model }) => {
+      const started = createDeferred();
+      const generateImage = vi.fn<ImageGenerationProvider["generateImage"]>(async () => {
+        started.resolve();
+        return { images: [imageAsset("edited", "edited.png")] };
+      });
+      const primary = vi.fn<ImageGenerationProvider["generateImage"]>();
+      vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue([
+        {
+          id: "fal",
+          models: ["fal-ai/flux/dev"],
+          capabilities: {
+            generate: {},
+            edit: {
+              enabled: Boolean(aspectRatio),
+              supportsResolution: Boolean(aspectRatio),
+              supportsGeometryByModel: { "fal-ai/flux/dev": false },
+            },
+          },
+          generateImage: primary,
+        },
+        {
+          id,
+          models: [model],
+          capabilities: {
+            generate: {},
+            edit: aspectRatio
+              ? { enabled: true, supportsResolution: true, supportsAspectRatio: true }
+              : { enabled: true },
+            geometry: { resolutions: ["2K"], aspectRatios: ["16:9"] },
+          },
+          generateImage,
+        },
+      ]);
+      const { imageGenerationTaskLifecycle } = await import("./media-generate-background.js");
+      const wake = vi.spyOn(imageGenerationTaskLifecycle, "wakeTaskCompletion");
+      taskRuntimeMocks.createOperation
+        .mockReturnValueOnce({ taskId: "task-inferred" })
+        .mockReturnValueOnce({ taskId: "task-explicit" });
+      mockReferenceImage("reference", "image/png", { width: 2048, height: 2048 });
+      vi.spyOn(mediaStore, "saveMediaBuffer").mockResolvedValue(savedMedia("edited.png", 6));
+      const tool = createToolWithPrimaryImageModel("fal/fal-ai/flux/dev", {
+        agentSessionKey: "agent:main:main",
+        workspaceDir: process.cwd(),
+        fallbacks: [`${id}/${model}`],
+      });
+      const edit = { prompt: "Edit the portrait", image: "./reference.png", aspectRatio };
+      await withHeldMediaGenerationResult(generateImage, taskRuntimeMocks, async (complete) => {
+        const first = await tool.execute("inferred", edit);
+        await started.promise;
+        const second = await tool.execute("explicit", { ...edit, resolution: "2K" });
+        expect(resultDetails(first).resolution).toBe(aspectRatio ? "2K" : undefined);
+        expect(primary).not.toHaveBeenCalled();
+        if (aspectRatio) {
+          expect(resultDetails(second)).toMatchObject({
+            status: "running",
+            duplicateGuard: true,
+            task: { taskId: "task-inferred" },
+          });
+          await complete();
+          expect(generateImage).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ model, resolution: "2K", aspectRatio }),
+          );
+          return;
+        }
+        expect(resultDetails(second)).toMatchObject({ status: "started", taskId: "task-explicit" });
+        await complete(2);
+        expect(generateImage).toHaveBeenCalledTimes(2);
+        for (const [request] of generateImage.mock.calls) {
+          expect(request.model).toBe(model);
+          expect(request.resolution).toBeUndefined();
+        }
+        expect(wake).toHaveBeenCalledWith(
+          expect.objectContaining({
+            handle: expect.objectContaining({ taskId: "task-inferred" }),
+            result: expect.not.stringContaining("Ignored unsupported overrides"),
+          }),
+        );
+        expect(wake).toHaveBeenCalledWith(
+          expect.objectContaining({
+            handle: expect.objectContaining({ taskId: "task-explicit" }),
+            result: expect.stringContaining(
+              "Warning: Ignored unsupported overrides for test/toString: resolution=2K.",
+            ),
+          }),
+        );
+      });
+    },
+  );
 });

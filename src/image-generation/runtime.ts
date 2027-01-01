@@ -1,3 +1,10 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  findCapabilityProviderById,
+  type CapabilityModelRef,
+} from "../../packages/media-generation-core/src/capability-model-ref.js";
+import { parseGenerationModelRef } from "../../packages/media-generation-core/src/model-ref.js";
 import {
   buildMediaGenerationNormalizationMetadata,
   resolveMediaGeometryOverrides,
@@ -15,6 +22,7 @@ import {
   withImageGenerationProviders,
 } from "../media-generation/registry.js";
 import {
+  resolveCapabilityModelCandidatesAsync,
   resolveMediaProviderRequestTimeoutMs,
   resolveReferenceImageCapabilityError,
   runMediaGenerationCandidates,
@@ -23,11 +31,7 @@ import { createCapabilityProviderLookup } from "../plugins/provider-registry-sha
 import { getProviderEnvVarsCore } from "../secrets/provider-env-vars.js";
 import type { ImageGenerationProvider } from "./provider-types.js";
 import type { GenerateImageParams, GenerateImageRuntimeResult } from "./runtime-types.js";
-import type {
-  ImageGenerationIgnoredOverride,
-  ImageGenerationResolution,
-  ImageGenerationResult,
-} from "./types.js";
+import type { ImageGenerationIgnoredOverride, ImageGenerationResult } from "./types.js";
 
 const log = createSubsystemLogger("image-generation");
 
@@ -46,11 +50,120 @@ export function resolveImageGenerationModelCapabilities(
   return getOwnModelEntry(model, provider.capabilitiesByModel) ?? provider.capabilities;
 }
 
-export function resolveImageGenerationModelResolutions(
-  capabilities: ImageGenerationProvider["capabilities"] | undefined,
-  model?: string,
-): ImageGenerationResolution[] | undefined {
-  return getOwnModelEntry(model, capabilities?.geometry?.resolutionsByModel);
+function resolveImageGenerationReferenceImageError(
+  candidate: CapabilityModelRef,
+  capabilities: ImageGenerationProvider["capabilities"],
+  inputImageCount: number,
+) {
+  const key = candidate.model.trim();
+  let prefixLimit: number | undefined;
+  let prefixLength = -1;
+  if (key) {
+    for (const [prefix, limit] of Object.entries(
+      capabilities.edit.maxInputImagesByModelPrefix ?? {},
+    )) {
+      if (prefix.length > prefixLength && key.startsWith(prefix)) {
+        prefixLimit = limit;
+        prefixLength = prefix.length;
+      }
+    }
+  }
+  const maxInputImages =
+    getOwnModelEntry(key, capabilities.edit.maxInputImagesByModel) ??
+    prefixLimit ??
+    capabilities.edit.maxInputImages;
+  return resolveReferenceImageCapabilityError({
+    candidateRef: `${candidate.provider}/${candidate.model}`,
+    inputImageCount,
+    edit: { enabled: capabilities.edit.enabled, maxInputImages },
+  });
+}
+
+function resolveImageGenerationModelResolutionSupport(params: {
+  capabilities: ImageGenerationProvider["capabilities"] | undefined;
+  model?: string;
+  inputImageCount: number;
+}) {
+  const mode =
+    params.inputImageCount > 0 ? params.capabilities?.edit : params.capabilities?.generate;
+  const supportsGeometry = getOwnModelEntry(params.model, mode?.supportsGeometryByModel);
+  const modelResolutions = getOwnModelEntry(
+    params.model,
+    params.capabilities?.geometry?.resolutionsByModel,
+  );
+  const resolutions = modelResolutions ?? params.capabilities?.geometry?.resolutions;
+  const supportsResolution =
+    supportsGeometry !== false &&
+    (params.capabilities === undefined || mode?.supportsResolution === true) &&
+    resolutions?.length !== 0;
+  return { supportsGeometry, resolutions, supportsResolution };
+}
+
+export async function resolveImageGenerationInferredResolutionSupport(
+  params: Pick<
+    GenerateImageParams,
+    "cfg" | "agentDir" | "modelOverride" | "autoProviderFallback"
+  > & {
+    providers: readonly ImageGenerationProvider[];
+    operatorAuthority?: AdmittedRunOperatorAuthority;
+    inputImageCount: number;
+    aspectRatio?: string;
+    fallbackCapabilities?: ImageGenerationProvider["capabilities"];
+    fallbackModel?: string;
+  },
+): Promise<boolean> {
+  const { cfg, agentDir, modelOverride, autoProviderFallback, providers, inputImageCount } = params;
+  let candidates: CapabilityModelRef[];
+  try {
+    candidates = await resolveCapabilityModelCandidatesAsync({
+      cfg,
+      agentDir,
+      modelOverride,
+      autoProviderFallback,
+      modelConfig: cfg.agents?.defaults?.mediaModels?.image,
+      parseModelRef: parseGenerationModelRef,
+      capability: "image",
+      listProviders: () => [...providers],
+    });
+  } catch {
+    candidates = [];
+  }
+  const policy = params.operatorAuthority?.modelPolicy;
+  if (policy) {
+    const configuredDefault = !normalizeOptionalString(modelOverride);
+    candidates = candidates.filter((candidate) =>
+      policy.allows({ ...candidate, configuredDefault }),
+    );
+  }
+  for (const candidate of candidates) {
+    const provider = findCapabilityProviderById({
+      providers,
+      providerId: candidate.provider,
+      normalizeProviderId,
+    });
+    if (!provider) {
+      continue;
+    }
+    const model = candidate.model.trim();
+    const capabilities = resolveImageGenerationModelCapabilities(provider, model);
+    if (resolveImageGenerationReferenceImageError(candidate, capabilities, inputImageCount)) {
+      continue;
+    }
+    const support = resolveImageGenerationModelResolutionSupport({
+      capabilities,
+      model,
+      inputImageCount,
+    });
+    if (support.supportsGeometry === false && params.aspectRatio !== undefined) {
+      continue;
+    }
+    return support.supportsResolution;
+  }
+  return resolveImageGenerationModelResolutionSupport({
+    capabilities: params.fallbackCapabilities,
+    model: params.fallbackModel,
+    inputImageCount,
+  }).supportsResolution;
 }
 
 type ImageGenerationRuntimeDeps = {
@@ -114,30 +227,11 @@ async function runImageGeneration(
       const inputImageCount = params.inputImages?.length ?? 0;
       const model = candidate.model.trim();
       const capabilities = resolveImageGenerationModelCapabilities(provider, model);
-      let prefixLimit: number | undefined;
-      let prefixLength = -1;
-      if (model) {
-        for (const [prefix, limit] of Object.entries(
-          capabilities.edit.maxInputImagesByModelPrefix ?? {},
-        )) {
-          if (prefix.length > prefixLength && model.startsWith(prefix)) {
-            prefixLimit = limit;
-            prefixLength = prefix.length;
-          }
-        }
-      }
-      const maxInputImages =
-        getOwnModelEntry(model, capabilities.edit.maxInputImagesByModel) ??
-        prefixLimit ??
-        capabilities.edit.maxInputImages;
-      const referenceImageError = resolveReferenceImageCapabilityError({
-        candidateRef: `${candidate.provider}/${candidate.model}`,
+      const referenceImageError = resolveImageGenerationReferenceImageError(
+        candidate,
+        capabilities,
         inputImageCount,
-        edit: {
-          enabled: capabilities.edit.enabled,
-          ...(maxInputImages !== undefined ? { maxInputImages } : {}),
-        },
-      });
+      );
       if (referenceImageError) {
         logger.warn(`image-generation candidate skipped: ${referenceImageError}`);
         return referenceImageError;
@@ -149,12 +243,11 @@ async function runImageGeneration(
           providerDefaultTimeoutMs: provider.defaultTimeoutMs,
         });
         const geometry = capabilities.geometry;
-        const resolutions =
-          resolveImageGenerationModelResolutions(capabilities, model) ?? geometry?.resolutions;
+        const { supportsGeometry, resolutions, supportsResolution } =
+          resolveImageGenerationModelResolutionSupport({ capabilities, model, inputImageCount });
         const modeCapabilities = params.inputImages?.length
           ? capabilities.edit
           : capabilities.generate;
-        const supportsGeometry = getOwnModelEntry(model, modeCapabilities.supportsGeometryByModel);
         if (
           supportsGeometry === false &&
           (params.size !== undefined ||
@@ -165,10 +258,6 @@ async function runImageGeneration(
             `${candidate.model} does not support size, aspectRatio, or resolution overrides.`,
           );
         }
-        const supportsResolution =
-          supportsGeometry !== false &&
-          modeCapabilities.supportsResolution !== false &&
-          resolutions?.length !== 0;
         const inferredResolution = supportsResolution ? params.inferredResolution : undefined;
         const sanitized = resolveMediaGeometryOverrides({
           size: params.size,
