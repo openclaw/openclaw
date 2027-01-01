@@ -413,7 +413,9 @@ async function evaluateSystemRunPolicyPhase(
     return parsed.deny("SYSTEM_RUN_DENIED: exec approval policy changed; request approval again");
   }
   const evaluationPolicySnapshot = parsed.delayedApprovalPolicySnapshot ?? currentPolicySnapshot;
-  const requireNodeAllowlist = opts.params.requireNodeAllowlist === true;
+  const requireNodeAllowlist =
+    opts.params.requireNodeAllowlist === true ||
+    opts.params.systemRunPlan?.requireNodeAllowlist === true;
   const baseSecurity = requireNodeAllowlist
     ? minSecurity(effectivePolicy.security, "allowlist")
     : effectivePolicy.security;
@@ -770,6 +772,7 @@ async function revalidateSystemRunApprovedPathBindings(
     return {
       ok: true as const,
       snapshot: null,
+      reviewedExecutables: undefined,
       receivers: undefined,
       boundArgv: undefined,
       lookupName: undefined,
@@ -787,6 +790,7 @@ async function revalidateSystemRunApprovedPathBindings(
     shellCommand: phase.shellPayload,
     env: phase.env,
     bindOperand,
+    plannedAllowlistArgv: phase.plannedAllowlistArgv,
     bindLaunchDirectory: bindOperand && Boolean(expected || phase.cwdBoundSegments?.size),
     approvedCwdSnapshot: phase.approvedCwdSnapshot,
     reviewed: phase.policy.approvedByAsk,
@@ -1049,9 +1053,6 @@ async function executeSystemRunPhase(
       );
       return;
     }
-    if (!(await revalidateSystemRunApprovedPathBindings(phase, files.snapshot))) {
-      return;
-    }
     let current;
     try {
       current = await readExecApprovalsSnapshotAsync(undefined, { current: true });
@@ -1076,6 +1077,10 @@ async function executeSystemRunPhase(
       );
       return;
     }
+    const confirmed = await revalidateSystemRunApprovedPathBindings(phase, files.snapshot);
+    if (!confirmed || opts.signal?.aborted) {
+      return;
+    }
     const dispatch = phase.plannedAllowlistArgv && phase.segments[0]?.resolution?.dispatch;
     const requestedExecutables: Record<number, string> = {};
     dispatch?.[0]?.argv.forEach((arg, index) => {
@@ -1085,6 +1090,7 @@ async function executeSystemRunPhase(
     });
     const execRequest: ExecHostRequest = {
       command: execArgv,
+      ...(files.reviewedExecutables ? { reviewedExecutables: files.reviewedExecutables } : {}),
       ...(Object.keys(requestedExecutables).length
         ? { requestedExecutables }
         : {

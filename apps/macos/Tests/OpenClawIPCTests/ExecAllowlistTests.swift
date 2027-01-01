@@ -207,7 +207,7 @@ struct ExecAllowlistTests {
         #expect(!matches())
     }
 
-    @Test func `forwarded timing snapshots follow launchers and ignore output and data arguments`() throws {
+    @Test func `forwarded timing snapshots follow launchers and ignore output and data arguments`() async throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try manager.createDirectory(at: root, withIntermediateDirectories: true)
@@ -219,17 +219,44 @@ struct ExecAllowlistTests {
         try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: target.path)
         try manager.createSymbolicLink(atPath: link, withDestinationPath: target.path)
         let nice = ["/usr/bin/nice", "-n", "1"]
-        let command = nice + ["/usr/bin/time", "-o", "/bin/cat", "/usr/bin/env", "-i"] + nice + [link, "/bin/date"]
-        let snapshots = try #require(ExecHostExecutor.wrappedExecutables(command, cwd: root.path, env: [:]))
-        #expect(snapshots.map(\.rawExecutable) == ["/usr/bin/time", "/usr/bin/env", "/usr/bin/nice", link])
+        let command = nice + ["/usr/bin/time", "-o", "/bin/cat", "/usr/bin/env", "-P", "/usr/bin"] + nice + [
+            link,
+            "/bin/date",
+        ]
+        let snapshots = try #require(await ExecHostExecutor.wrappedExecutables(command, cwd: root.path, env: [:]))
+        #expect(snapshots.map(\.rawExecutable) == [
+            "/usr/bin/nice",
+            "/usr/bin/time",
+            "/usr/bin/env",
+            "/usr/bin/nice",
+            link,
+        ])
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            ["/usr/bin/time", "/usr/bin/env", "-P"],
+            cwd: root.path,
+            env: [:]) == nil)
+        let child = try #require(snapshots.last)
+        let digest = try #require(child.contents).map { String(format: "%02x", $0) }.joined()
+        let reviewed = ExecReviewedExecutable(argvIndex: 0, path: child.path, sha256: digest)
+        func savedChild() async -> Bool {
+            await ExecHostExecutor.wrappedExecutables(
+                [child.path, "/bin/date"],
+                cwd: root.path,
+                env: [:],
+                reviewed: [reviewed],
+                requireReview: true) != nil
+        }
+        #expect(await savedChild())
         func current() -> Bool {
             snapshots.allSatisfy { ExecCommandResolution.revalidateApprovalExecutable($0, cwd: root.path, env: [:]) }
         }
         #expect(current())
         try Data("other".utf8).write(to: target)
         #expect(!current())
+        #expect(await !savedChild())
         try original.write(to: target)
         #expect(current())
+        #expect(await savedChild())
         try manager.removeItem(atPath: link)
         try manager.createSymbolicLink(atPath: link, withDestinationPath: "/bin/cat")
         #expect(!current())

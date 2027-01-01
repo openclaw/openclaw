@@ -1143,6 +1143,15 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const timed = ["/usr/bin/time", "-o", "/tmp/elapsed"];
       const split = [...timed, "/usr/bin/env", "-u", "date", "-S"];
       fs.writeFileSync(path.join(cwd, "date"), "unused");
+      expect(await prepareCwd([...split, "X=1\\_./report", "/bin/true"], cwd)).toMatchObject({
+        ok: false,
+      });
+      requireApprovalPlan(await prepareCwd(["/bin/sh", "-c", "env -S X=1 /bin/echo OK"], cwd));
+      expect(
+        await prepareCwd(["/bin/sh", "-c", "env -S BASH_ENV=x /bin/echo NO"], cwd),
+      ).toMatchObject({
+        ok: false,
+      });
       expect(await prepareCwd([...split, "./report a b"], cwd)).toMatchObject({ ok: false });
       expect(await prepareCwd([...split, "-S", "./report", "./report"], cwd)).toMatchObject({
         ok: false,
@@ -1159,10 +1168,14 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         security: "allowlist",
         runViaResponse: macSuccess(),
       });
-      expect(readMacCall(delegated.requestExecHost).request?.command).toEqual([
-        ...prefix,
-        report,
-        ...args,
+      const request = readMacCall(delegated.requestExecHost).request;
+      expect(request?.command).toEqual([...prefix, report, ...args]);
+      expect(request?.reviewedExecutables).toEqual([
+        {
+          argvIndex: prefix.length,
+          path: fs.realpathSync(report),
+          sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+        },
       ]);
       const changedLookup = [...prefix, "-P", "/usr/bin"];
       expect(await prepareCwd([...changedLookup, "report"], cwd)).toMatchObject({
@@ -1293,6 +1306,9 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         "test ok",
         "/usr/bin/basename report.txt",
         "/bin/ls --all /dev/null",
+        "/bin/ls --reverse /etc",
+        "/usr/bin/grep -q WORK /etc/hosts",
+        "/usr/bin/grep -e pattern -- /etc/hosts",
       ]) {
         requireApprovalPlan(await prepare(input));
       }
@@ -1302,6 +1318,9 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         "test /etc -ef note.txt",
         "test -n *",
         "/bin/ls --directory",
+        "/bin/ls --reverse",
+        "/usr/bin/grep -q WORK missing",
+        "/usr/bin/grep -f pattern /etc/hosts",
         "/bin/ln /tmp/input",
         "/bin/ln -s /tmp/input",
         "/bin/ln -s /tmp/input output",
@@ -5185,7 +5204,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
-    "keeps the approved directory for missing reader inputs",
+    "keeps the approved directory for missing inputs and new outputs",
     async () => {
       const cwd = fixtureDir("reader-");
       const shell = executable(cwd, "sh");
@@ -5201,6 +5220,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         ["cat", ""],
         ["head", "-n 1 "],
         ["cut", "-c 1 "],
+        ["touch", ""],
       ] as const) {
         const reader = executable(cwd, name);
         expect(await check(`${reader} ${flags}note`)).toMatchObject({ ok: false });

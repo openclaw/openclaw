@@ -317,8 +317,9 @@ Commands OpenClaw cannot analyze never match automatically. [Some always fail](/
 
 Replace unrestricted `python3` rules to allow only `python3 safe.py`.
 
-Update together or nodes first. Enforce node allowlists until senders and Gateways update.
-For paused Mac jobs, update the companion and retry.
+Older components can drop caller-only allowlists on timeout. Keep node allowlists or
+update the node, Gateway and sender. Retest preparation and expiry without changing permissions.
+Update unsupported Mac companions first.
 
 - Pause jobs relying solely on generated `cwd-argv:v1` rules marked `renew` by
   `openclaw approvals get` on macOS/Linux (`renew on POSIX` for unknown targets).
@@ -376,7 +377,7 @@ Shell `nice` or `env` may offer only **Allow once** and **Deny**.
 After `-` or `--`, only the selected script counts.
 `sh - -x report` or blank arguments may require one-time approval.
 
-Approve private launchers separately, including flags, arguments and directory.
+Approve private launchers separately with flags, arguments and directory.
 Prepare again after changes. Whole-shell permission allows startup directory changes.
 
 PowerShell script rules require verified installations, `-NoProfile` and the approved

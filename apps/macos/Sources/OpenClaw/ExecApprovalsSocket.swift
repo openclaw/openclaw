@@ -79,9 +79,39 @@ struct ExecHostSocketRequest: Codable {
     var requestJson: String
 }
 
+struct ExecReviewedExecutable: Codable, Sendable {
+    let argvIndex: Int
+    let path: String
+    let sha256: String
+}
+
+struct ExecHostDispatch: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case command, reviewed
+    }
+
+    let request: ExecHostRequest
+
+    init(from decoder: Decoder) throws {
+        let keys = try decoder.container(keyedBy: CodingKeys.self)
+        let reviewed = keys.contains(.reviewed)
+        self.request = try reviewed
+            ? keys.decode(ExecHostRequest.self, forKey: .reviewed)
+            : ExecHostRequest(from: decoder)
+        guard reviewed != keys.contains(.command),
+              reviewed == (self.request.reviewedExecutables != nil),
+              self.request.reviewedExecutables?.isEmpty != true
+        else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .reviewed, in: keys, debugDescription: "Invalid reviewed execution")
+        }
+    }
+}
+
 struct ExecHostRequest: Codable {
     var command: [String]
     var requestedExecutables: [Int: String]?
+    var reviewedExecutables: [ExecReviewedExecutable]?
     var lookupName: String?
     var rawCommand: String?
     var cwd: String?

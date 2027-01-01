@@ -89,6 +89,7 @@ struct ExecCommandResolution {
             defer { try? file.close() }
             var hash = SHA256()
             while let chunk = try file.read(upToCount: 65536), !chunk.isEmpty {
+                try Task.checkCancellation()
                 hash.update(data: chunk)
             }
             return hash.finalize()

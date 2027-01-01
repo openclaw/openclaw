@@ -465,6 +465,9 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
       return systemRunApprovalRequired(runId);
     }
     next.approvalSource = "ask-fallback";
+    if (approvalRequest.security === "allowlist") {
+      next.requireNodeAllowlist = true;
+    }
     return {
       ok: true,
       params: next,

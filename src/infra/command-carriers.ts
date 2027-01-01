@@ -22,7 +22,9 @@ const ENV_SPLIT_STRING_OPTIONS = new Set(["-S", "-s", "--split-string"]);
 const ENV_STANDALONE_OPTIONS = new Set([
   "-0",
   "-i",
+  "-v",
   "--block-signal",
+  "--debug",
   "--default-signal",
   "--ignore-environment",
   "--ignore-signal",
@@ -156,6 +158,9 @@ function resolveEnvSplitPayload(
   payloadIndex: number,
   depth: number,
 ) {
+  if (/[\\$#]|[^\S \t]/u.test(payload)) {
+    return null;
+  }
   const innerArgv = splitShellArgs(payload);
   if (!innerArgv || innerArgv.length === 0) {
     return null;

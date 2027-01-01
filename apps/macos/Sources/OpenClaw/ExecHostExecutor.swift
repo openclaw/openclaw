@@ -58,11 +58,11 @@ enum ExecHostExecutor {
         case let .allow(required), let .requiresPrompt(required):
             check = required
         }
-        let executableSnapshots = ExecCommandResolution.captureApprovalExecutables(
+        let captured = ExecCommandResolution.captureApprovalExecutables(
             context.allowlistResolutions + [ExecCommandResolution.resolve(
                 command: validatedRequest.command, cwd: effectiveCwd, env: context.env)].compactMap(\.self),
             check: check)
-        if executableSnapshots.isEmpty, context.allowlistResolutions.contains(where: \.retainsInvocation) {
+        if captured.isEmpty, context.allowlistResolutions.contains(where: \.retainsInvocation) {
             return self.errorResponse(
                 code: "UNAVAILABLE",
                 message: "SYSTEM_RUN_DENIED: cannot verify the selected command. " +
@@ -70,7 +70,32 @@ enum ExecHostExecutor {
                     "to the programs and any sandbox profile file.",
                 reason: "approval-required")
         }
-        if case .requiresPrompt = policy {
+        let needsPrompt = if case .requiresPrompt = policy {
+            true
+        } else {
+            false
+        }
+        let reusable = !needsPrompt && security == .allowlist && !explicitlyApproved && context
+            .authorizationBasis != nil
+        guard let executionCommand = reusable && wrapperRequest == nil ? context.boundCommand : validatedRequest.command else {
+            return self.errorResponse(
+                code: "UNAVAILABLE",
+                message: "SYSTEM_RUN_DENIED: reusable approval could not bind executable",
+                reason: "allowlist-unbound")
+        }
+        let requireReview = reusable || explicitlyApproved || approvalSource != nil
+        let wrapped = await self.wrappedExecutables(
+            executionCommand,
+            cwd: effectiveCwd,
+            env: context.env,
+            reviewed: request.reviewedExecutables,
+            requireReview: requireReview)
+        guard !Task.isCancelled else { return self.cancelledResponse() }
+        guard let wrapped else {
+            return self.unverifiedProgramResponse(missingReview: requireReview && request.reviewedExecutables == nil)
+        }
+        let executableSnapshots = wrapped + captured
+        if needsPrompt {
             let decisions = ExecApprovalPromptRequest.allowedDecisions(
                 forAsk: context.ask.rawValue,
                 allowAlwaysEligible: context.canPersistAllowAlways)
@@ -112,19 +137,6 @@ enum ExecHostExecutor {
                     message: "unexpected approval state",
                     reason: "invalid")
             }
-        }
-
-        let authorizationBasis = context.authorizationBasis
-        let reusableAuthorization = security == .allowlist &&
-            !explicitlyApproved &&
-            authorizationBasis != nil
-
-        let useLocalBinding = reusableAuthorization && wrapperRequest == nil
-        guard let executionCommand = useLocalBinding ? context.boundCommand : validatedRequest.command else {
-            return self.errorResponse(
-                code: "UNAVAILABLE",
-                message: "SYSTEM_RUN_DENIED: reusable approval could not bind executable",
-                reason: "allowlist-unbound")
         }
 
         if request.needsScreenRecording == true,
@@ -172,34 +184,71 @@ enum ExecHostExecutor {
         return await self.commandResponse(execution: execution)
     }
 
+    private static func unverifiedProgramResponse(missingReview: Bool) -> ExecHostResponse {
+        if missingReview {
+            return self.errorResponse(
+                code: "UNAVAILABLE",
+                message: "SYSTEM_RUN_DENIED: cannot verify the wrapped program. " +
+                    "If the node cannot provide program identities, update it before preparing the command again.",
+                reason: "allowlist-unbound")
+        }
+        return self.errorResponse(
+            code: "UNAVAILABLE",
+            message: "SYSTEM_RUN_DENIED: cannot verify the wrapped program. " +
+                "The program or its selection may have changed. Prepare and review the command again.",
+            reason: "allowlist-unbound")
+    }
+
+    @concurrent
     nonisolated static func wrappedExecutables(
         _ command: [String],
         cwd: String,
-        env: [String: String]) -> [ExecApprovalExecutableSnapshot]?
+        env: [String: String],
+        reviewed: [ExecReviewedExecutable]? = nil,
+        requireReview: Bool = false) async -> [ExecApprovalExecutableSnapshot]?
     {
-        guard let children = self.timedOrLockedChildren(command) else { return nil }
+        guard !command.isEmpty, let indices = self.wrappedProgramIndices(command) else { return nil }
+        var evidence = (reviewed ?? [])[...]
         var snapshots: [ExecApprovalExecutableSnapshot] = []
-        for selector in children {
-            guard let resolution = ExecCommandResolution.resolve(command: [selector], cwd: cwd, env: env),
+        let selected = indices.isEmpty && reviewed != nil ? [0] : indices
+        let requiresEvidence = reviewed != nil || (requireReview && indices.contains {
+            ["time", "flock"].contains(ExecCommandToken.basenameLower(command[$0]))
+        })
+        for index in selected {
+            guard !Task.isCancelled,
+                  let resolution = ExecCommandResolution.resolve(command: [command[index]], cwd: cwd, env: env),
+                  let path = resolution.resolvedPath,
                   let snapshot = ExecCommandResolution.approvalExecutable(resolution, check: .content)
             else { return nil }
+            if requiresEvidence,
+               !["/bin", "/usr/bin", "/sbin", "/usr/sbin"].contains((path as NSString).deletingLastPathComponent)
+            {
+                guard let expected = evidence.popFirst(),
+                      expected.argvIndex == index,
+                      expected.path.utf8.elementsEqual(snapshot.path.utf8),
+                      let digest = snapshot.content,
+                      expected.sha256 == digest.map({ String(format: "%02x", $0) }).joined()
+                else { return nil }
+            }
             snapshots.append(snapshot)
         }
-        return snapshots
+        return evidence.isEmpty ? snapshots : nil
     }
 
-    private nonisolated static func timedOrLockedChildren(_ command: [String]) -> [String]? {
+    private nonisolated static func wrappedProgramIndices(_ command: [String]) -> [Int]? {
         var current = command[...]
-        var children: [String] = []
+        var indices: [Int] = []
         var wrapped = false
         for _ in 0...32 {
-            guard let selector = current.first else { return wrapped ? children : [] }
-            if current.startIndex > 0 { children.append(selector) }
+            guard let selector = current.first else { return wrapped ? indices : [] }
+            indices.append(current.startIndex)
             let wrapper = ExecCommandToken.basenameLower(selector)
             switch wrapper {
             case "env":
-                guard let child = ExecEnvInvocationUnwrapper.unwrapWithMetadata(Array(current))
-                else { return wrapped ? children : [] }
+                guard let child = ExecEnvInvocationUnwrapper.unwrapWithMetadata(
+                    Array(current),
+                    inspectingDispatch: true)
+                else { return wrapped ? nil : [] }
                 current = current.suffix(child.command.count)
                 continue
             case "time", "flock", "timeout":
@@ -207,20 +256,20 @@ enum ExecHostExecutor {
             case "arch", "caffeinate", "nice", "nohup", "sandbox-exec", "script", "stdbuf", "xcrun":
                 break
             default:
-                return wrapped ? children : []
+                return wrapped ? indices : []
             }
             current = current.dropFirst()
             while let option = current.first, option.hasPrefix("-"), option != "-" {
                 current = current.dropFirst()
                 if option == "--" { break }
-                if wrapper == "xcrun", option == "--find" || option == "-f" { return wrapped ? children : [] }
+                if wrapper == "xcrun", option == "--find" || option == "-f" { return wrapped ? indices : [] }
                 if Self.consumesValue(option, wrapper: wrapper) {
                     current = current.dropFirst()
                 }
             }
             if wrapper == "flock" || wrapper == "timeout" || wrapper == "script" {
                 current = current.dropFirst()
-                if wrapper == "flock", current.first?.hasPrefix("-") == true { return children }
+                if wrapper == "flock", current.first?.hasPrefix("-") == true { return indices }
             }
         }
         return nil

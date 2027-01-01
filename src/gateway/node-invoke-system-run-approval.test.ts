@@ -483,7 +483,10 @@ describe("sanitizeSystemRunParamsForForwarding", () => {
       const approvalManager = createTestApprovalManager(testContext, {
         scheduler: createApprovalScheduler().scheduler,
       });
-      const record = approvalManager.create(makeTimedOutRecord().request, 60_000);
+      const record = approvalManager.create(
+        { ...makeTimedOutRecord().request, security: reason === "timeout" ? "allowlist" : "full" },
+        60_000,
+      );
       record.requestedByDeviceId = "dev-1";
       try {
         await approvalManager.register(record, 60_000);
@@ -498,7 +501,7 @@ describe("sanitizeSystemRunParamsForForwarding", () => {
             nodeId: "node-1",
             rawParams: {
               ...fallbackRunParams({ command: echoSafeArgv, runId: record.id }),
-              requireNodeAllowlist: true,
+              ...(reason === "no-approval-route" ? { requireNodeAllowlist: true } : {}),
             },
             client,
             execApprovalManager: approvalManager,

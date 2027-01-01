@@ -6,7 +6,7 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { NodePermissionDetails } from "../../packages/gateway-protocol/src/node-permissions.js";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
-import type { ExecApprovalPolicySnapshot } from "./exec-approvals.js";
+import type { ExecApprovalPolicySnapshot, SystemRunApprovalFileOperand } from "./exec-approvals.js";
 import { CWD_ARG_V2 } from "./exec-command-resolution.js";
 import { EXEC_HOST_INVOKE_GRACE_MS, EXEC_HOST_RESPONSE_GRACE_MS } from "./exec-host-timeout.js";
 import { requestJsonlSocket } from "./jsonl-socket.js";
@@ -16,6 +16,7 @@ const EXEC_HOST_MAX_REQUEST_BYTES = 1024 * 1024;
 export type ExecHostRequest = {
   command: string[];
   requestedExecutables?: Record<number, string>;
+  reviewedExecutables?: SystemRunApprovalFileOperand[];
   lookupName?: string;
   rawCommand?: string | null;
   cwd?: string | null;
@@ -131,7 +132,8 @@ export async function requestExecHostViaSocket(params: {
       ? 0
       : addTimerTimeoutGraceMs(request.timeoutMs, EXEC_HOST_RESPONSE_GRACE_MS)) ??
     EXEC_HOST_RESPONSE_GRACE_MS;
-  const payload = JSON.stringify(signedExecHostMessage("exec", token, JSON.stringify(request)));
+  const dispatch = request.reviewedExecutables ? { reviewed: request } : request;
+  const payload = JSON.stringify(signedExecHostMessage("exec", token, JSON.stringify(dispatch)));
   const payloadBytes = Buffer.byteLength(payload);
   if (payloadBytes > EXEC_HOST_MAX_REQUEST_BYTES) {
     return {
@@ -158,6 +160,22 @@ export async function requestExecHostViaSocket(params: {
         return { ok: true, payload: msg.payload as ExecHostRunResult };
       }
       if (msg.ok === false && msg.error) {
+        if (
+          request.reviewedExecutables &&
+          isRecord(msg.error) &&
+          msg.error.code === "INVALID_REQUEST" &&
+          msg.error.reason === "json"
+        ) {
+          return {
+            ok: false,
+            error: {
+              code: msg.error.code,
+              reason: msg.error.reason,
+              message:
+                "The companion could not read the reviewed program identities. Update the macOS app and prepare the command again.",
+            },
+          };
+        }
         return { ok: false, error: msg.error as ExecHostError };
       }
       return undefined;

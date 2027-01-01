@@ -80,6 +80,7 @@ let printfRealPath: string;
 let invokeCount: number;
 let rawPolicyReadable: boolean;
 let legacyPrepare: boolean;
+let legacyForwarding: boolean;
 let afterPrepare: (payload: {
   plan: { argv: string[]; commandText: string; cwd: string };
   allowAlwaysCoverage?: { complete: boolean; patterns: ExecAllowlistEntry[] };
@@ -110,6 +111,7 @@ beforeEach(async ({ onTestFinished }) => {
   invokeCount = 0;
   rawPolicyReadable = true;
   legacyPrepare = false;
+  legacyForwarding = false;
   afterPrepare = async () => {};
   request = {
     command: "/usr/bin/printf node-policy-proof",
@@ -164,6 +166,10 @@ beforeEach(async ({ onTestFinished }) => {
     if (params.command === "system.run") {
       invokeCount += 1;
     }
+    const forwarded = { ...params.params };
+    if (legacyForwarding && params.command === "system.run") {
+      delete forwarded.requireNodeAllowlist;
+    }
     let response:
       | { ok: boolean; payloadJSON?: string; error?: { code?: string; message?: string } }
       | undefined;
@@ -172,7 +178,7 @@ beforeEach(async ({ onTestFinished }) => {
         id: "invoke-1",
         nodeId: "node-1",
         command: params.command,
-        paramsJSON: JSON.stringify(params.params),
+        paramsJSON: JSON.stringify(forwarded),
         timeoutMs: params.timeoutMs,
       },
       {
@@ -1443,6 +1449,7 @@ it.skipIf(process.platform === "win32")(
     expect(invokeCount).toBe(0);
     const rules = [child, { pattern: launcher }];
     for (const entry of [undefined, ...rules]) {
+      legacyForwarding = entry === undefined;
       const save = (allowlist: ExecAllowlistEntry[]) =>
         saveExecApprovals({
           version: 1,

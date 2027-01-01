@@ -305,7 +305,9 @@ export function inspectDispatchInvocation(
   }
   if (
     argv.length === 2 &&
-    (argv[1] === "--help" || argv[1] === "--version") &&
+    (argv[1] === "--help" ||
+      argv[1] === "--version" ||
+      (wrapper === "flock" && argv[1] === "-V")) &&
     (wrapper === "nice" || wrapper === "stdbuf" || wrapper === "flock")
   ) {
     return { wrapper, command: null };

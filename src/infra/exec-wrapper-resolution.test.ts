@@ -171,6 +171,11 @@ describe("unwrapKnownDispatchWrapperInvocation", () => {
       expect(inspectDispatchEnvironment([...prefix, "true"]).incomplete).toBe(true);
     }
     expect(inspectDispatchEnvironment(["time", "--version"]).incomplete).toBe(false);
+    expect(inspectDispatchEnvironment(["flock", "-V"]).incomplete).toBe(false);
+    expect(inspectDispatchEnvironment(["env", "-v", "X=1", "true"])).toEqual({
+      assignmentKeys: ["X"],
+      incomplete: false,
+    });
     expect(inspectDispatchEnvironment(["nice", "--version"]).incomplete).toBe(false);
     expect(inspectDispatchEnvironment(["stdbuf", "--help"]).incomplete).toBe(false);
   });

@@ -485,6 +485,7 @@ export function buildNodeSystemRunInvoke(params: {
     return { invoke, invokeWaitMs };
   }
   const runId = params.runId ?? crypto.randomUUID();
+  const restrictPlan = params.requireNodeAllowlist && prepared.plan && !params.approvalSource;
   const invoke = {
     nodeId: params.target.nodeId,
     command: "system.run",
@@ -492,8 +493,14 @@ export function buildNodeSystemRunInvoke(params: {
     params: {
       command: prepared.argv,
       rawCommand: prepared.rawCommand,
-      ...(prepared.plan ? { systemRunPlan: prepared.plan } : {}),
-      ...(params.requireNodeAllowlist ? { requireNodeAllowlist: true } : {}),
+      ...(prepared.plan
+        ? {
+            systemRunPlan: restrictPlan
+              ? { ...prepared.plan, requireNodeAllowlist: true }
+              : prepared.plan,
+          }
+        : {}),
+      ...(params.requireNodeAllowlist && !restrictPlan ? { requireNodeAllowlist: true } : {}),
       ...(prepared.cwd != null ? { cwd: prepared.cwd } : {}),
       env: params.target.env,
       executionContext: params.target.executionContext,
