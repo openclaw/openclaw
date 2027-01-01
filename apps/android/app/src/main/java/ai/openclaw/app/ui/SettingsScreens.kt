@@ -97,7 +97,8 @@ internal fun SettingsDetailScreen(
     SettingsRoute.ThemeSync -> ThemeSyncSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
     SettingsRoute.Advanced -> AdvancedSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute, onOpenTab = onOpenTab)
     SettingsRoute.Health -> HealthLogsSettingsScreen(viewModel = viewModel, onBack = onBack)
-    SettingsRoute.About -> AboutSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenLicenses = { onOpenRoute(SettingsRoute.Licenses) })
+    SettingsRoute.About -> AboutSettingsScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute)
+    SettingsRoute.GatewayUpdate -> GatewayUpdateScreen(viewModel = viewModel, onBack = onBack, onOpenRoute = onOpenRoute, onOpenTab = onOpenTab)
     SettingsRoute.Licenses -> LicensesSettingsScreen(onBack = onBack)
   }
 }

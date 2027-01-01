@@ -51,6 +51,7 @@ internal enum class SettingsRoute(
   Advanced(nativeText("Advanced"), ClawIcons.Settings, SettingsCategory.Configuration),
   Health(nativeText("Health & logs"), ClawIcons.Health, SettingsCategory.Configuration),
   About(nativeText("About"), ClawIcons.About, SettingsCategory.About),
+  GatewayUpdate(nativeText("Gateway update"), ClawIcons.Gateway, SettingsCategory.About),
   Licenses(nativeText("Licenses"), ClawIcons.Licenses, SettingsCategory.About),
   ;
 
