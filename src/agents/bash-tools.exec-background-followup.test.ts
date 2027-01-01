@@ -2141,6 +2141,48 @@ test.for([
   expect(tries).toBe(1);
 });
 
+test("a streamed part of an answer is not repeated when its turn fails afterwards", async ({
+  signal,
+}) => {
+  setRuntimeConfigSnapshot({
+    ...config,
+    agents: {
+      ...config.agents,
+      defaults: {
+        ...config.agents?.defaults,
+        blockStreamingDefault: "on",
+        blockStreamingChunk: { minChars: 1, maxChars: 160 },
+        blockStreamingCoalesce: { minChars: 1, maxChars: 160, idleMs: 0 },
+      },
+    },
+  });
+  vi.spyOn(loadedChannels, "getLoadedChannelPluginForRead").mockReturnValue(
+    createChannelTestPluginBase({ id: "telegram" }),
+  );
+  const wait = await startYieldedWait("streamed", ["only"], signal);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  let tries = 0;
+  model.mockImplementation(async (params) => {
+    await admitModelTurn(params);
+    tries++;
+    await params.onBlockReply?.({ text: "First half." });
+    await params.onBlockReplyFlush?.({ reason: "terminal" });
+    return {
+      payloads: [{ text: "Model failed.", isError: true }],
+      meta: {
+        durationMs: 1,
+        error: { kind: "incomplete_turn", message: "Model failed.", fallbackSafe: false },
+      },
+    };
+  });
+  await wait.exit("only");
+  await wait.settled();
+  await vi.waitFor(() => expect(wait.draft.fail).toHaveBeenCalledOnce(), WAKE_WAIT);
+  expect(wait.sent.filter((text) => text?.includes("First half."))).toHaveLength(1);
+  expect(tries).toBe(1);
+  expect(wait.draft.fail).toHaveBeenCalledWith(expect.stringContaining("may not have reached you"));
+});
+
 test("an answer the chat app refused is sent again", async ({ signal }) => {
   const wait = await startYieldedWait("refused", ["only"], signal);
   expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
