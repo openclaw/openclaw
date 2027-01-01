@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import type { ApplicationGatewayDeferredIntent } from "../../app/gateway.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
 import { patchReceipt, sessionRow, sessionRpcHarness } from "./session-rpc.test-support.ts";
@@ -173,6 +174,59 @@ describe("session category mutations", () => {
     await second;
     expect(h.category()).toBe("Gamma");
     expect(h.describe).not.toHaveBeenCalled();
+  });
+
+  describe("after the connection drops", () => {
+    const drop = async () => {
+      const queue: ApplicationGatewayDeferredIntent[] = [];
+      Object.assign(h.gateway, {
+        defer: (intent: ApplicationGatewayDeferredIntent) => queue.push(intent) > 0,
+      });
+      const onConfirmed = vi.fn();
+      const pending = h.sessions.patch(
+        initial.key,
+        { category: "Beta" },
+        { ...options, deferListRefresh: true, onConfirmed },
+      );
+      h.publish(false);
+      h.replies[0]!.reject(new Error("connection lost"));
+      await expect(pending).resolves.toBeNull();
+      h.publish(true);
+      expect(queue).toHaveLength(1);
+      return { queue, onConfirmed };
+    };
+
+    it.each(["Alpha", "Beta"])(
+      "finishes the move and its follow-up when the chat is saved in %s",
+      async (saved) => {
+        const { queue, onConfirmed } = await drop();
+        h.describe.mockResolvedValue({ session: { ...initial, category: saved } });
+        h.confirm(1, "Beta");
+        await queue[0]!.run(h.client);
+        expect(onConfirmed).toHaveBeenCalledOnce();
+        expect(h.request).toHaveBeenCalledWith(
+          "sessions.patch",
+          expect.objectContaining({ category: "Beta", expectedCategory: saved }),
+        );
+      },
+    );
+
+    it("lets a newer move win over the check, even if the connection drops again", async () => {
+      const { queue } = await drop();
+      const read = createDeferred<unknown>();
+      h.describe.mockReturnValue(read.promise);
+      const finishing = queue[0]!.run(h.client);
+      const newer = h.move("Gamma");
+      h.confirm(1, "Gamma");
+      await newer;
+      h.publish(false);
+      read.reject(new Error("connection lost"));
+      await finishing;
+      expect(queue).toHaveLength(1);
+      expect(h.request.mock.calls.filter(([method]) => method === "sessions.patch")).toHaveLength(
+        2,
+      );
+    });
   });
 
   it.each(["session", "connection"])(

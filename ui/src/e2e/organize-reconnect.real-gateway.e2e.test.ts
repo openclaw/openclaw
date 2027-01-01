@@ -106,7 +106,7 @@ async function settled(page: Page, state: { connections: number }, lost: Lost) {
 
 function watchUncertain(page: Page) {
   return page
-    .getByText(/Couldn’t confirm/u)
+    .getByText(/Couldn’t (?:confirm|move|rename|remove)/u)
     .filter({ visible: true })
     .first()
     .waitFor({ timeout: 15_000 })
@@ -192,9 +192,7 @@ suite.define(() => {
         const failed = page.getByText(/Couldn’t move/u).filter({ visible: true });
         try {
           await moved.first().waitFor({ timeout: 30_000 });
-          await expect
-            .poll(() => state.writes, { timeout: 30_000 })
-            .toBe(lost === "connection" ? 1 : 2);
+          await expect.poll(() => state.writes, { timeout: 30_000 }).toBe(2);
           await expect.poll(() => savedCategory(key), { timeout: 30_000 }).toBe("Later");
           expect(await moved.count()).toBe(1);
           expect(await failed.count()).toBe(0);
@@ -205,7 +203,7 @@ suite.define(() => {
             animations: "disabled",
           });
         }
-        expect(state.writes).toBe(lost === "connection" ? 1 : 2);
+        expect(state.writes).toBe(2);
       });
     },
   );

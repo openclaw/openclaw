@@ -437,6 +437,8 @@ const enSessionOrganization = {
       renameRejected: "Couldn’t rename {name}.",
       removeRejected: "Couldn’t remove {name}.",
       deleteCheckoutRejected: "Couldn’t delete the checkout for {name}.",
+      checkoutUnchecked: "{name} was removed, but its folder may still be there.",
+      checkoutUncheckedPath: "Check {path} on the Gateway.",
       refreshFailed: "Change saved, but the project list didn’t refresh.",
       reloadList: "Reload this page to see the current project list.",
       dialogFailed: "Couldn’t open the project dialog.",

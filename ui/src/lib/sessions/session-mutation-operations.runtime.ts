@@ -103,7 +103,11 @@ function finishPlacementAfterReconnect(
   key: string,
   patch: SessionPatch,
   options: SessionPatchOptions,
-  owner: { placementBefore: GatewaySessionRow | undefined; ownsPlacement: () => boolean },
+  owner: {
+    placementBefore: GatewaySessionRow | undefined;
+    ownsPlacement: () => boolean;
+    resendPlacement: (patch: SessionPatch) => Promise<SessionPatchResult | null>;
+  },
   lost: unknown,
 ): void {
   const before = owner.placementBefore;
@@ -120,18 +124,28 @@ function finishPlacementAfterReconnect(
       if (!owner.ownsPlacement()) {
         return;
       }
+      let resend: SessionPatch;
       try {
         const retry = await readPlacementForRetry(client, key, patch, options, before, lost);
-        if (!retry.saved) {
-          await requestSessionPatch(client, key, retry.patch, options);
+        if (!owner.ownsPlacement()) {
+          return;
         }
-        await host.reconcileMutation(options.agentId);
+        resend = retry.patch;
       } catch (error) {
+        if (!owner.ownsPlacement()) {
+          return;
+        }
         if (host.snapshot().phase === "connected" || isRejectedSessionMutation(error)) {
           fail(error);
         } else {
           finishPlacementAfterReconnect(host, key, patch, options, owner, lost);
         }
+        return;
+      }
+      try {
+        await owner.resendPlacement(resend);
+      } catch (error) {
+        showToast({ severity: "error", message: formatUiError(error) });
       }
     },
   });
@@ -254,6 +268,7 @@ export async function runSessionPatch(
     releaseUncertainCategory: () => void;
     ownsPlacement: () => boolean;
     placementBefore: GatewaySessionRow | undefined;
+    resendPlacement: (patch: SessionPatch) => Promise<SessionPatchResult | null>;
     patchRowLocal: ReturnType<typeof createSessionRowLocalPatch>;
   },
 ): Promise<SessionPatchResult | null> {
@@ -305,6 +320,7 @@ export async function runSessionPatch(
   };
   let rowPatchConfirmed = false;
   let writeConfirmed = false;
+  let savedPlacement = false;
   let permissionProjection: SessionPermissionClaim | undefined;
   let finishPreview: ((uncertain: boolean) => void) | undefined;
   const settleOptimisticPatch = (completed: boolean) => {
@@ -379,7 +395,12 @@ export async function runSessionPatch(
         if (!owner.ownsPlacement()) {
           throw error;
         }
-        return requestSessionPatch(scope.client, key, retry.patch, requestOptions);
+        return requestSessionPatch(scope.client, key, retry.patch, requestOptions).catch(
+          (retryError: unknown) => {
+            savedPlacement = retry.saved;
+            throw retryError;
+          },
+        );
       },
     );
     writeConfirmed = true;
@@ -499,7 +520,8 @@ export async function runSessionPatch(
       }
       return null;
     }
-    if (uncertainPlacement && superseded) {
+    if (uncertainPlacement && (superseded || savedPlacement)) {
+      void host.reconcileMutation(options.agentId).catch(() => undefined);
       return null;
     }
     if (uncertainPlacement) {

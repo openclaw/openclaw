@@ -248,7 +248,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
         unreadPatchToken = optimisticUnread.prepare(() => false)(pendingTarget);
       }
     };
-    const placementBefore = host.publishedRow(key);
+    const placementBefore = options.placementBefore ?? host.publishedRow(key);
     const ownsPlacement = claimPlacement(key, patchParams, options.agentId);
     if (!options.waitFor) {
       startOptimisticPatch();
@@ -335,6 +335,13 @@ export function createSessionMutations(host: SessionMutationsHost) {
           ownsSettingsPatch,
           placementBefore,
           ownsPlacement,
+          resendPlacement: (resend) =>
+            patchNow(key, resend, {
+              ...options,
+              placementBefore,
+              waitFor: undefined,
+              predecessorReceipt: undefined,
+            }),
           releaseUncertainCategory() {
             if (categoryPatchToken && pendingTarget) {
               optimisticCategories.settle(pendingTarget, categoryPatchToken, false, false);

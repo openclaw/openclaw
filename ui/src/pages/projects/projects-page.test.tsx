@@ -635,6 +635,47 @@ describe("ProjectsPage", () => {
     expect(page.toastHost.toasts).toEqual([]);
   });
 
+  it("reports a failed checkout deletion even when the project left the list", async () => {
+    let projects = [SITE, DOCS];
+    const request = vi.fn(async (method: string) => {
+      if (method === "projects.remove") {
+        projects = [SITE];
+        const failure = new GatewayRequestError({ code: "UNAVAILABLE", message: "Disk error." });
+        retainGatewayResponsePayload(failure, undefined);
+        throw failure;
+      }
+      return { projects };
+    });
+    vi.mocked(showConfirmChoiceDialog).mockResolvedValue("alternative");
+    const page = createProjectsPage(request);
+    await page.ready();
+    await openDetails(page, DOCS.displayName);
+    page.button("Remove", page.dialog()!)!.click();
+    await expectErrorToast(page, "Couldn’t delete the checkout for docs.", "Disk error.");
+  });
+
+  it("names the folder to check when only the project's removal is certain", async () => {
+    let projects = [SITE, DOCS];
+    const request = vi.fn(async (method: string) => {
+      if (method === "projects.remove") {
+        projects = [SITE];
+        throw new Error("The answer was lost.");
+      }
+      return { projects };
+    });
+    vi.mocked(showConfirmChoiceDialog).mockResolvedValue("alternative");
+    const page = createProjectsPage(request);
+    await page.ready();
+    await openDetails(page, DOCS.displayName);
+    page.button("Remove", page.dialog()!)!.click();
+    await expectErrorToast(
+      page,
+      "docs was removed, but its folder may still be there.",
+      "Check /srv/openclaw/projects/docs on the Gateway.",
+    );
+    expect(request.mock.calls.filter(([method]) => method === "projects.remove")).toHaveLength(1);
+  });
+
   it("checks but never repeats deleting a checkout whose answer was lost", async () => {
     const request = vi.fn(async (method: string) => {
       if (method === "projects.remove") {

@@ -49,9 +49,14 @@ type ProjectWrite = {
   onFailed?: () => void;
 };
 
-const isProjectWriteRejection = (error: unknown) =>
+const latestProjectWrites = new Map<string, ProjectWrite>();
+const isLatestProjectWrite = (write: ProjectWrite) =>
+  latestProjectWrites.get(write.project.id) === write;
+
+const isProjectWriteRejection = (write: ProjectWrite, error: unknown) =>
   isGatewayProtocolResponseError(error) &&
-  (error.code === ErrorCodes.INVALID_REQUEST ||
+  (write.action === "deleteCheckout" ||
+    error.code === ErrorCodes.INVALID_REQUEST ||
     error.code === ErrorCodes.FORBIDDEN ||
     Boolean(readMissingScopeError(error)));
 
@@ -62,7 +67,21 @@ async function settleLostProjectWrite(
 ) {
   const { projects } = await client.request<ProjectsListResult>("projects.list", {});
   const record = projects.find((entry) => entry.id === write.project.id);
+  if (!isLatestProjectWrite(write)) {
+    return;
+  }
   if (write.saved(record)) {
+    if (write.action === "deleteCheckout") {
+      showToast({
+        severity: "error",
+        message: t("projectsPage.actionErrors.checkoutUnchecked", {
+          name: write.project.displayName,
+        }),
+        description: t("projectsPage.actionErrors.checkoutUncheckedPath", {
+          path: write.project.repoRoot,
+        }),
+      });
+    }
     return;
   }
   if (write.action === "deleteCheckout" || record?.displayName !== write.project.displayName) {
@@ -334,6 +353,9 @@ export class ProjectsModel {
   }
 
   private failWrite(write: ProjectWrite, error: unknown) {
+    if (!isLatestProjectWrite(write)) {
+      return;
+    }
     write.onFailed?.();
     showProjectWriteError(write.project, write.action, error);
   }
@@ -343,10 +365,13 @@ export class ProjectsModel {
     const queued = gateway.defer({
       key: `projects.${write.action}:${write.project.id}`,
       run: async (client) => {
+        if (!isLatestProjectWrite(write)) {
+          return;
+        }
         try {
           await settleLostProjectWrite(client, write, lost);
         } catch (error) {
-          if (gateway.snapshot.phase !== "connected" && !isProjectWriteRejection(error)) {
+          if (gateway.snapshot.phase !== "connected" && !isProjectWriteRejection(write, error)) {
             this.finishWriteAfterReconnect(write, lost);
             return;
           }
@@ -362,9 +387,10 @@ export class ProjectsModel {
   }
 
   private async write(scope: GatewayConnectionScope, write: ProjectWrite): Promise<boolean> {
+    latestProjectWrites.set(write.project.id, write);
     try {
       await write.send(scope.client).catch((error: unknown) => {
-        if (isProjectWriteRejection(error) || !this.gateway.isCurrent(scope)) {
+        if (isProjectWriteRejection(write, error) || !this.gateway.isCurrent(scope)) {
           throw error;
         }
         return settleLostProjectWrite(scope.client, write, error);
@@ -373,7 +399,7 @@ export class ProjectsModel {
     } catch (error) {
       if (this.gateway.isCurrent(scope)) {
         this.failWrite(write, error);
-      } else if (!isProjectWriteRejection(error)) {
+      } else if (!isProjectWriteRejection(write, error)) {
         this.finishWriteAfterReconnect(write, error);
       }
       return false;
