@@ -34,31 +34,53 @@ describe("retired plugin state admission", () => {
     ],
   });
 
-  it("refuses Doctor and runtime admission without parsing or changing retired bytes", async () => {
-    await expect(migration.detectLegacyState(input())).resolves.toBeNull();
-    await expect(migration.assertSupportedState(input())).resolves.toBeUndefined();
-    const source = path.join(stateDir, "state.json");
-    await fs.writeFile(source, "invalid JSON\n");
-    await fs.mkdir(path.join(stateDir, "records"));
-    await fs.writeFile(path.join(stateDir, "records", "state-old.json.migrated"), "archive");
-    await fs.writeFile(path.join(stateDir, "records", "unrelated.json"), "artifact");
-    const detection = await migration.detectLegacyState(input());
-    expect(detection?.preview).toEqual([expect.stringContaining("2026.9.7")]);
-    expect(detection?.preview[0]).not.toContain("unrelated.json");
-    expect(detection?.preview[0]).not.toContain(".migrated");
-    await expect(migration.migrateLegacyState(input())).resolves.toEqual({
-      changes: [],
-      warnings: detection?.preview,
-    });
-    await expect(migration.assertSupportedState(input())).rejects.toThrow(
-      "Move them to another folder, then try again.",
-    );
-    await expect(fs.readFile(source, "utf8")).resolves.toBe("invalid JSON\n");
-    await fs.rename(source, `${source}.saved`);
-    await expect(migration.detectLegacyState(input())).resolves.toBeNull();
-  });
+  it.each(["startup", undefined] as const)(
+    "moves retired files without changing them (%s)",
+    async (invocationPurpose) => {
+      const params = { ...input(), invocationPurpose };
+      await expect(migration.detectLegacyState(params)).resolves.toBeNull();
+      await expect(migration.migrateLegacyState(params)).resolves.toEqual({
+        changes: [],
+        warnings: [],
+      });
+      await expect(migration.assertSupportedState(params)).resolves.toBeUndefined();
+      const source = path.join(stateDir, "state.json");
+      const records = path.join(stateDir, "records");
+      await fs.mkdir(records);
+      await fs.writeFile(path.join(records, "state-1.json"), "record");
+      await fs.writeFile(path.join(records, "unrelated.json"), "other");
+      const kept = path.join(stateDir, "retired-before-july-2026");
+      for (const [contents, name] of [
+        ["invalid JSON\n", "state.json"],
+        ["second copy", "state.json.2"],
+      ] as const) {
+        await fs.writeFile(source, contents);
+        expect((await migration.detectLegacyState(params))?.preview[0]).toContain(source);
+        await expect(migration.assertSupportedState(params)).rejects.toThrow(
+          "Move them to another folder, then try again.",
+        );
+        const result = await migration.migrateLegacyState(params);
+        expect(result).toMatchObject({
+          changes: [expect.stringContaining(path.join(kept, name))],
+          warnings: [],
+        });
+        expect(result.changes[0]).toContain("2026.9.7");
+        await expect(fs.readFile(path.join(kept, name), "utf8")).resolves.toBe(contents);
+      }
+      await expect(fs.readFile(path.join(kept, "state.json"), "utf8")).resolves.toBe(
+        "invalid JSON\n",
+      );
+      await expect(
+        fs.readFile(path.join(records, "retired-before-july-2026", "state-1.json"), "utf8"),
+      ).resolves.toBe("record");
+      await expect(fs.readFile(path.join(records, "unrelated.json"), "utf8")).resolves.toBe(
+        "other",
+      );
+      await expect(migration.detectLegacyState(params)).resolves.toBeNull();
+    },
+  );
 
-  it.each(["directory", "symlink"])("refuses a %s without traversing it", async (kind) => {
+  it.each(["directory", "symlink"])("leaves a %s in place without traversing it", async (kind) => {
     const source = path.join(stateDir, "state.json");
     if (kind === "directory") {
       await fs.mkdir(source);
@@ -66,6 +88,11 @@ describe("retired plugin state admission", () => {
       await fs.symlink("missing-target", source);
     }
     await expect(migration.assertSupportedState(input())).rejects.toThrow(source);
+    await expect(migration.migrateLegacyState(input())).resolves.toEqual({
+      changes: [],
+      warnings: [expect.stringContaining(source)],
+      warningDisposition: "recoverable",
+    });
     expect((await fs.lstat(source)).isSymbolicLink()).toBe(kind === "symlink");
   });
 
