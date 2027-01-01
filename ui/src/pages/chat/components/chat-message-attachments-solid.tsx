@@ -1,5 +1,5 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
-import { For, Match, Show, Switch, createMemo, lazy, onCleanup, refresh } from "solid-js";
+import { For, Match, Show, Switch, createMemo, onCleanup, refresh } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
@@ -13,13 +13,13 @@ import {
   safePlainTextAttachmentHref,
   safeMediaAttachmentHref,
 } from "./chat-attachment-href.ts";
+import { DOCUMENT_PREVIEW_MAX_BYTES } from "./chat-document-preview.ts";
 import {
-  attachmentFilePluginPreviewName,
-  createFilePreviewRendererForName,
-  DOCUMENT_PREVIEW_MAX_BYTES,
-} from "./chat-file-preview-match.ts";
+  createRegisteredFilePreviewRenderer,
+  FilePluginPreview,
+} from "./chat-file-plugin-preview.tsx";
+import { isHtmlDocument } from "./chat-html-preview.ts";
 import { openResolvedImage } from "./chat-image-presentation.ts";
-import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import {
   shouldDeferAttachmentCard,
   type AttachmentAdmission,
@@ -27,6 +27,8 @@ import {
 import { ChatAttachmentAdmission } from "./chat-message-attachment-admission-solid.tsx";
 import { isManagedOutgoingMediaSource } from "./chat-message-attachment-availability.ts";
 import {
+  hasManagedAttachmentPreviewSource,
+  readManagedAttachmentPreviewBytes,
   resolveAttachmentSource,
   resolveAttachmentSidebarSource,
   readAttachmentSource,
@@ -379,12 +381,6 @@ function createAttachmentPresentation(
   return model;
 }
 
-const LazyInlinePluginAttachmentPreview = lazy(() =>
-  import("./chat-file-plugin-preview.tsx").then((module) => ({
-    default: module.InlinePluginAttachmentPreview,
-  })),
-);
-
 function AttachmentContent(
   props: AttachmentProps & {
     item: AttachmentItem;
@@ -432,27 +428,34 @@ function AttachmentContent(
       props.options.policyKey,
     ]);
   const title = () => attachment().label.trim() || t("chat.imageLightbox.untitled");
-  const previewSource = () => {
+  const pastedTextSource = () => {
     const sourceUrl = model().safeAttachmentUrl;
     return sourceUrl && !isCrossOriginHttpSource(sourceUrl) ? sourceUrl : undefined;
   };
   const ready = () => !props.admission || Boolean(model().media);
-  const pluginPreviewRenderer = createFilePreviewRendererForName(() => {
+  const renderer = createRegisteredFilePreviewRenderer(() => {
+    const file = attachment();
+    const media = model().media;
     if (
-      !ready() ||
-      !previewSource() ||
-      (props.presentation ?? "inline") !== "inline" ||
-      attachment().kind !== "document" ||
+      !media ||
       model().pastedText ||
-      model().imageAttachment
+      props.gallery ||
+      props.onPlay ||
+      file.kind !== "document" ||
+      resolveAttachmentImageKind(file) ||
+      isHtmlDocument(file.mimeType ?? "", file.label) ||
+      (media.sizeBytes ?? file.sizeBytes ?? 0) > DOCUMENT_PREVIEW_MAX_BYTES ||
+      !hasManagedAttachmentPreviewSource(file)
     ) {
       return undefined;
     }
-    const sizeBytes = model().media?.sizeBytes ?? attachment().sizeBytes;
-    if (sizeBytes !== undefined && sizeBytes > DOCUMENT_PREVIEW_MAX_BYTES) {
-      return undefined;
-    }
-    return attachmentFilePluginPreviewName(attachment().label, attachment().mimeType);
+    return file.label;
+  });
+  const pluginSource = createMemo(() => {
+    const file = props.item.attachment;
+    const options = props.options;
+    return (signal: AbortSignal) =>
+      readManagedAttachmentPreviewBytes(file, options, signal, DOCUMENT_PREVIEW_MAX_BYTES);
   });
   let localPoster: { scope: string; key: string; savedUrl?: string } | undefined;
   const videoScope = () =>
@@ -520,7 +523,24 @@ function AttachmentContent(
     return undefined;
   });
   return (
-    <Switch fallback={card()}>
+    <Switch
+      fallback={
+        <>
+          {card()}
+          <Show when={renderer()}>
+            {(selected) => (
+              <div class="chat-attachment-plugin-preview__frame">
+                <FilePluginPreview
+                  renderer={selected()}
+                  name={attachment().label}
+                  source={pluginSource()}
+                />
+              </div>
+            )}
+          </Show>
+        </>
+      }
+    >
       <Match when={tile()?.key}>
         {(key) => (
           <MessageVideoPreview
@@ -575,7 +595,7 @@ function AttachmentContent(
       </Match>
       <Match when={model().pastedText}>
         <ChatPastedText
-          src={previewSource()}
+          src={pastedTextSource()}
           sizeBytes={model().media?.sizeBytes ?? attachment().sizeBytes}
           scope={scope(attachment().url)}
           onOpen={model().openAttachmentSidebar}
@@ -658,23 +678,6 @@ function AttachmentContent(
           prop:onFallbackExpand={model().openAttachmentSidebar}
           prop:onMediaLoaded={props.onAssistantAttachmentLoaded}
         />
-      </Match>
-      <Match when={pluginPreviewRenderer()}>
-        {(renderer) => (
-          <ChatLazyBoundary fallback={card()}>
-            <LazyInlinePluginAttachmentPreview
-              renderer={renderer()}
-              label={attachment().label}
-              mimeType={attachment().mimeType}
-              sizeBytes={model().media?.sizeBytes ?? attachment().sizeBytes}
-              source={previewSource()}
-              downloadHref={model().safeAttachmentUrl}
-              onExpand={model().openAttachmentSidebar}
-              fallback={card()}
-              onLoaded={props.onAssistantAttachmentLoaded}
-            />
-          </ChatLazyBoundary>
-        )}
       </Match>
     </Switch>
   );

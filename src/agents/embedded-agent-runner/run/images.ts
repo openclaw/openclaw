@@ -727,10 +727,6 @@ async function materializeVideoFact(
   return { type: "video", data: loaded.buffer.toString("base64"), mimeType };
 }
 
-function hasRecordedMediaSource(meta: unknown): boolean {
-  return asNonArrayRecord(meta).mediaSourceRecorded === true;
-}
-
 async function materializePromptMediaMessages(
   messages: AgentMessage[],
   options: PromptMediaOptions,
@@ -749,6 +745,21 @@ async function materializePromptMediaMessages(
       beforeHistory = undefined;
     }
     const message = messages[index];
+    // Keep the tool's text in history, but only send frames in the turn that requested them.
+    if (
+      options.provider &&
+      index < activeUserIndex &&
+      message?.role === "toolResult" &&
+      message.toolName === "video_view" &&
+      Array.isArray(message.content) &&
+      message.content.some((block) => block.type === "image")
+    ) {
+      hydrated ??= messages.slice();
+      hydrated[index] = {
+        ...message,
+        content: message.content.filter((block) => block.type !== "image"),
+      };
+    }
     if (message?.role !== "user") {
       continue;
     }
@@ -833,14 +844,7 @@ async function materializePromptMediaMessages(
           projected.push(recordings.pop()!);
         } else if (isVideoMediaFact(fact)) {
           const uri = [fact.url, fact.path].find((value) => value?.startsWith("media://inbound/"));
-          if (
-            options.videoView &&
-            uri &&
-            hasRecordedMediaSource(meta) &&
-            fact.directUpload === true &&
-            !fact.source &&
-            !fact.unresolvedThisTurn
-          ) {
+          if (options.videoView && uri && !fact.unresolvedThisTurn) {
             projected.push(
               options.videoView(uri, async (signal) => {
                 const loaded = await loadMediaFromRef(

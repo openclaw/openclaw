@@ -1,7 +1,5 @@
-import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { convertToLlm } from "../../../packages/agent-core/src/harness/messages.js";
 import { projectSessionEntryMessage } from "../../../packages/agent-core/src/harness/session/session.js";
@@ -10,6 +8,8 @@ import { projectChatDisplayMessages } from "../../gateway/chat-display-projectio
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { runWithSqliteBusyTimeout } from "../../infra/sqlite-busy-timeout.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
+import { chatRef } from "../../sessions/chat-ref.js";
+import { owe } from "../../sessions/owed.js";
 import { onSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import {
@@ -880,31 +880,53 @@ it("atomically retires legacy owed output without model context or duplicate dis
   expect(await readReports()).toHaveLength(1);
 });
 
-const stageLimitedResult = () =>
-  stage("owed-limit", {
-    message: {
-      ...internalMessage("owed-limit", "exec"),
-      kind: "exec",
-      originFacts: {
-        sourceRunId: "launch",
-        sourcePolicy: { toolsAllow: ["read"], sender: { senderName: "Anna" } },
-      },
-    } as PersistedUserTurnMessage,
+const restartTraceparent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01";
+const operatorSource = {
+  kind: "channel-owner" as const,
+  sender: { channelId: "discord", accountId: "default", senderId: "111" },
+};
+const stageLimitedResult = async () => {
+  const id = "exec:owed-limit";
+  const text = "Exec stopped on shutdown";
+  await owe({
+    id,
+    to: chatRef(scope()),
+    kind: "exec",
+    text,
+    restartTraceparent,
+    originFacts: {
+      operatorSource,
+      sourceRunId: "launch",
+      sourcePolicy: { toolsAllow: ["read"], sender: { senderName: "Anna" } },
+    },
   });
+  return stage("owed-limit", {
+    message: {
+      ...message("owed-limit", text),
+      idempotencyKey: id,
+      provenance: { kind: "internal_system", sourceTool: "exec" },
+    },
+  });
+};
 
-it("leaves a result's saved limit and sender out of the chat history", async () => {
+it("leaves a result's private recovery fields out of the chat history", async () => {
   const receipt = await stageLimitedResult();
-  expect(JSON.stringify(pendingRows("message_json"))).toContain("Anna");
+  const stored = JSON.stringify(pendingRows("message_json"));
+  expect(stored).toContain("Anna");
+  expect(stored).not.toContain(restartTraceparent);
+  expect(JSON.stringify(pendingRows("origin_source_json"))).toContain(restartTraceparent);
+  expect(JSON.stringify(await listSessionPendingInputs(scope()))).not.toContain(restartTraceparent);
   expect(await promote(receipt)).toMatchObject({ appended: true });
   expect(await promote(receipt)).toMatchObject({ appended: false });
   const history = JSON.stringify(await loadTranscriptEvents(scope()));
   expect(history).toContain("launch");
   expect(history).not.toMatch(/sourcePolicy|Anna/);
+  expect(history).not.toContain(restartTraceparent);
   expect(pendingRows("message_json")).toEqual([]);
 });
 
 it.each(["ended", "withdrawn", "reset", "interrupted"] as const)(
-  "keeps a result's saved limit and sender only while it can still run: %s",
+  "keeps a result's private recovery fields only while it can still run: %s",
   async (ending) => {
     const receipt = await stageLimitedResult();
     if (ending === "withdrawn") {
@@ -918,11 +940,13 @@ it.each(["ended", "withdrawn", "reset", "interrupted"] as const)(
       receipt.finish(ending === "ended" ? "cancelled" : "interrupted", "failed");
       await receipt.settled?.();
     }
-    const [row] = pendingRows("state, message_json");
+    const [row] = pendingRows("state, message_json, origin_source_json");
+    expect(row?.origin_source_json).toBeNull();
     const { originFacts } = JSON.parse(String(row?.message_json));
     expect([row?.state, originFacts]).toEqual([
       ending === "interrupted" ? "interrupted" : "cancelled",
       {
+        operatorSource,
         sourceRunId: "launch",
         ...(ending === "interrupted" && {
           sourcePolicy: { toolsAllow: ["read"], sender: { senderName: "Anna" } },
@@ -975,474 +999,4 @@ it("publishes a legacy output retirement through ordinary transcript notificatio
   expect(pendingRows("state, end_cause")).toEqual([
     { state: "cancelled", end_cause: "restart-unrecoverable" },
   ]);
-});
-
-it("matches only unchanged committed attachments written before source tracking", async () => {
-  const { resolveCommittedPendingInputRequestHash: resolve } =
-    await import("./session-accessor.pending-input-request.js");
-  const fact = { kind: "video", url: "media://inbound/clip.mp4", contentType: "video/mp4" };
-  const old = {
-    role: "user" as const,
-    content: "check",
-    timestamp: 1,
-    idempotencyKey: "retry:user",
-    __openclaw: { media: [fact] },
-  };
-  const quoted = { ...fact, source: "quote" as const };
-  const retry = (incoming: PersistedUserTurnMessage, stored: PersistedUserTurnMessage = old) =>
-    resolve({ message: incoming, runId: "retry" }, stored);
-  const current = { ...old, __openclaw: { media: [quoted], mediaSourceRecorded: true } };
-  const direct = { ...old, __openclaw: { media: [fact], mediaSourceRecorded: true } };
-  expect(retry({ ...old, __openclaw: { media: [quoted] } })).toBeTruthy();
-  expect(retry(current, { ...old, __openclaw: { media: [quoted] } })).toBeTruthy();
-  expect(() => retry(direct, { ...old, __openclaw: { media: [quoted] } })).toThrow("conflicts");
-  expect(retry(current)).toBeTruthy();
-  expect(retry(direct)).toBeTruthy();
-  expect(() => retry({ ...current, content: "other" })).toThrow("conflicts");
-  expect(() =>
-    retry({
-      ...current,
-      __openclaw: {
-        ...current["__openclaw"],
-        media: [{ ...quoted, url: "media://inbound/changed.mp4" }],
-      },
-    }),
-  ).toThrow("conflicts");
-  expect(() => retry(current, direct)).toThrow("conflicts");
-  expect(() => retry(direct, current)).toThrow("conflicts");
-  expect(old["__openclaw"].media).toEqual([fact]);
-  expect(current["__openclaw"].media[0]?.source).toBe("quote");
-});
-
-it.each([false, true])(
-  "keeps the stored attachment after receipt retirement (video marker: %s)",
-  async (video) => {
-    const id = "legacy-attachment";
-    const fact = {
-      kind: video ? "video" : "audio",
-      url: video ? "media://inbound/clip.mp4" : "media://inbound/note.ogg",
-    };
-    const original = { ...message(id), __openclaw: { media: [fact] } };
-    const source = await stage(id, { message: original });
-    await promote(source);
-    await finish(source);
-    expect(pendingRows("input_id")).toEqual([]);
-    const incoming = (url: string) => ({
-      ...original,
-      __openclaw: {
-        ...(video ? { mediaSourceRecorded: true } : {}),
-        media: [{ ...fact, url, source: "quote" as const }],
-      },
-    });
-    const retry = await stage(id, { trackCompletion: true, message: incoming(fact.url) });
-    expect(retry.message).toEqual(original);
-    await finish(retry);
-    await expect(
-      request(id, { trackCompletion: true, message: incoming("media://inbound/other.mp4") }),
-    ).rejects.toThrow("conflicts with the committed input");
-  },
-);
-
-it.each([0, 1])(
-  "mixed origin: do not grant old media direct status after a new attachment is added (%i)",
-  async (index) => {
-    const { buildPersistedUserTurnMessage } =
-      await import("../../sessions/user-turn-transcript.js");
-    const { buildPersistedUserTurnMediaInputsFromFields: read } =
-      await import("../../sessions/user-turn-transcript.message.js");
-    const pair = [
-      { kind: "audio" as const, contentType: "audio/ogg", url: "media://inbound/note.ogg" },
-      { kind: "video" as const, contentType: "video/mp4", url: "media://inbound/clip.mp4" },
-    ] as const;
-    const old = buildPersistedUserTurnMessage({ text: "old", media: [pair[index === 0 ? 0 : 1]] });
-    Reflect.deleteProperty(old["__openclaw"]!, "mediaSourceRecorded");
-    const restored = read(old);
-    expect(restored).toHaveLength(1);
-    const next = buildPersistedUserTurnMessage({
-      text: "new",
-      media: [...restored, pair[index === 0 ? 1 : 0]],
-    });
-    expect(read(next).map((m) => m.source)).toEqual(["unknown", undefined]);
-  },
-);
-
-it.each(["audio", "video"] as const)(
-  "replays a restored legacy %s after receipt retirement",
-  async (kind) => {
-    const { buildPersistedUserTurnMessage } =
-      await import("../../sessions/user-turn-transcript.js");
-    const { buildPersistedUserTurnMediaInputsFromFields: read } =
-      await import("../../sessions/user-turn-transcript.message.js");
-    const id = `legacy-${kind}`;
-    const fact =
-      kind === "audio"
-        ? { kind, contentType: "audio/ogg", url: "media://inbound/note.ogg" }
-        : { kind, contentType: "video/mp4", url: "media://inbound/clip.mp4" };
-    const make = (media: ReturnType<typeof read>) =>
-      buildPersistedUserTurnMessage({ text: "old", idempotencyKey: id + ":user", media });
-    const original = make([fact]);
-    Reflect.deleteProperty(original["__openclaw"]!, "mediaSourceRecorded");
-    const source = await stage(id, { message: original });
-    await promote(source);
-    await finish(source);
-    expect(pendingRows("input_id")).toEqual([]);
-    const restored = read(original);
-    expect(restored[0]?.source).toBe("unknown");
-    await expect(
-      request(id, {
-        trackCompletion: true,
-        message: make([{ ...restored[0], url: "media://inbound/changed.ogg" }]),
-      }),
-    ).rejects.toThrow("conflicts with the committed input");
-    const retry = await stage(id, { trackCompletion: true, message: make(restored) });
-    expect(retry.message).toEqual(original);
-    await finish(retry);
-  },
-);
-
-it.each(["quote", "unknown"] as const)(
-  "checks image source (%s) against the accepted mixed record",
-  async (source) => {
-    const { resolveCommittedPendingInputRequestHash: resolve } =
-      await import("./session-accessor.pending-input-request.js");
-    const audio = { kind: "audio", url: "media://inbound/note.ogg", contentType: "audio/ogg" };
-    const image = { kind: "image", url: "media://inbound/photo.jpg", contentType: "image/jpeg" };
-    const old = { ...message("legacy-pair"), __openclaw: { media: [audio, image] } };
-    const retry = (picture: typeof image & { source?: string }) =>
-      resolve(
-        {
-          runId: "legacy-pair",
-          message: {
-            ...old,
-            __openclaw: {
-              mediaSourceRecorded: true,
-              media: [{ ...audio, source: "unknown" }, picture],
-            },
-          },
-        },
-        old,
-      );
-    expect(retry(image)).toBeTruthy();
-    if (source === "quote") {
-      expect(retry({ ...image, source })).toBeTruthy();
-    } else {
-      expect(() => retry({ ...image, source })).toThrow("conflicts with the committed input");
-    }
-    const current = {
-      ...old,
-      __openclaw: { mediaSourceRecorded: true, media: [{ ...audio, source: "unknown" }, image] },
-    };
-    expect(() =>
-      resolve(
-        {
-          runId: "legacy-pair",
-          message: {
-            ...current,
-            __openclaw: {
-              ...current["__openclaw"],
-              media: [current["__openclaw"].media[0], { ...image, source }],
-            },
-          },
-        },
-        current,
-      ),
-    ).toThrow("conflicts with the committed input");
-  },
-);
-
-it.each(["audio", "video"] as const)(
-  "keeps fresh standalone %s direct across storage and rejects changed provenance",
-  async (kind) => {
-    const { buildPersistedUserTurnMessage } =
-      await import("../../sessions/user-turn-transcript.js");
-    const { buildPersistedUserTurnMediaInputsFromFields: read } =
-      await import("../../sessions/user-turn-transcript.message.js");
-    const id = `fresh-${kind}`;
-    const fact =
-      kind === "audio"
-        ? { kind, contentType: "audio/ogg", url: "media://inbound/note.ogg" }
-        : { kind, contentType: "video/mp4", url: "media://inbound/clip.mp4" };
-    const make = (quoted: boolean) =>
-      buildPersistedUserTurnMessage({
-        text: "fresh",
-        idempotencyKey: id + ":user",
-        media: [quoted ? { ...fact, source: "quote" } : fact],
-      });
-    const original = make(false);
-    expect(read(original)).toMatchObject([{ url: fact.url }]);
-    expect(read(original)[0]?.source).toBeUndefined();
-    const source = await stage(id, { message: original });
-    await promote(source);
-    await finish(source);
-    expect(pendingRows("input_id")).toEqual([]);
-    await expect(request(id, { trackCompletion: true, message: make(true) })).rejects.toThrow(
-      "conflicts with the committed input",
-    );
-  },
-);
-
-it("replays an unchanged quoted image written before source tracking", async () => {
-  const { buildPersistedUserTurnMessage } = await import("../../sessions/user-turn-transcript.js");
-  const id = "quoted-image";
-  const make = (url: string) =>
-    buildPersistedUserTurnMessage({
-      text: "see",
-      idempotencyKey: id + ":user",
-      media: [{ kind: "image", contentType: "image/jpeg", url, source: "quote" }],
-    });
-  const url = "media://inbound/image.jpg";
-  const old = make(url);
-  const media = old["__openclaw"]?.media;
-  if (!Array.isArray(media)) {
-    throw new Error("missing image");
-  }
-  Reflect.deleteProperty(media[0], "source");
-  const original = await stage(id, { message: old });
-  await promote(original);
-  await finish(original);
-  expect(pendingRows("input_id")).toEqual([]);
-  await expect(
-    request(id, { trackCompletion: true, message: make("media://inbound/changed.jpg") }),
-  ).rejects.toThrow("conflicts with the committed input");
-  const retry = await stage(id, { trackCompletion: true, message: make(url) });
-  expect(retry.message).toEqual(old);
-  await finish(retry);
-});
-
-it("rejects changing a fresh direct image to a quote after receipt retirement", async () => {
-  const { buildPersistedUserTurnMessage } = await import("../../sessions/user-turn-transcript.js");
-  const id = "fresh-image";
-  const make = (quoted: boolean) =>
-    buildPersistedUserTurnMessage({
-      text: "see",
-      idempotencyKey: id + ":user",
-      media: [
-        {
-          kind: "image",
-          contentType: "image/jpeg",
-          url: "media://inbound/image.jpg",
-          ...(quoted ? { source: "quote" as const } : {}),
-        },
-      ],
-    });
-  const original = await stage(id, { message: make(false) });
-  await promote(original);
-  await finish(original);
-  expect(pendingRows("input_id")).toEqual([]);
-  await expect(request(id, { trackCompletion: true, message: make(true) })).rejects.toThrow(
-    "conflicts with the committed input",
-  );
-});
-it.each([
-  ["document", "application/pdf", "note.pdf"],
-  ["sticker", "image/webp", "badge.webp"],
-] as const)("binds %s source only when recorded at acceptance", async (kind, contentType, file) => {
-  const { buildPersistedUserTurnMessage } = await import("../../sessions/user-turn-transcript.js");
-  for (const legacy of [true, false]) {
-    const id = `${kind}-${legacy}`;
-    const make = (quoted: boolean, name: string = file) =>
-      buildPersistedUserTurnMessage({
-        text: "see",
-        idempotencyKey: id + ":user",
-        media: [
-          {
-            kind,
-            contentType,
-            url: `media://inbound/${name}`,
-            ...(quoted ? { source: "quote" as const } : {}),
-          },
-        ],
-      });
-    const accepted = make(false);
-    if (legacy) {
-      Reflect.deleteProperty(accepted["__openclaw"]!, "mediaSourceRecorded");
-    }
-    const original = await stage(id, { message: accepted });
-    await promote(original);
-    await finish(original);
-    expect(pendingRows("input_id")).toEqual([]);
-    await expect(
-      request(id, { trackCompletion: true, message: make(true, "other-" + file) }),
-    ).rejects.toThrow("conflicts with the committed input");
-    if (legacy) {
-      const retry = await stage(id, { trackCompletion: true, message: make(true) });
-      expect(retry.message).toEqual(accepted);
-      await finish(retry);
-    } else {
-      await expect(request(id, { trackCompletion: true, message: make(true) })).rejects.toThrow(
-        "conflicts with the committed input",
-      );
-    }
-  }
-});
-it.each([true, false])(
-  "keeps accepted video permission after retirement (legacy: %s)",
-  async (legacy) => {
-    const id = "direct-retry-" + legacy;
-    const fact = { kind: "video", contentType: "video/mp4", url: "media://inbound/clip.mp4" };
-    const original = {
-      ...message(id),
-      __openclaw: { media: [fact], ...(legacy ? {} : { mediaSourceRecorded: true }) },
-    };
-    const source = await stage(id, { message: original });
-    await promote(source);
-    await finish(source);
-    expect(pendingRows("input_id")).toEqual([]);
-    const incoming = {
-      ...original,
-      __openclaw: { media: [{ ...fact, directUpload: true }], mediaSourceRecorded: true },
-    };
-    if (legacy) {
-      const retry = await stage(id, { trackCompletion: true, message: incoming });
-      expect(retry.message).toEqual(original);
-      await finish(retry);
-    } else {
-      await expect(request(id, { trackCompletion: true, message: incoming })).rejects.toThrow(
-        "conflicts with the committed input",
-      );
-    }
-  },
-);
-it("keeps legacy mixed video replay unprivileged after retirement", async () => {
-  const id = "legacy-mixed-video";
-  const a = { kind: "video", contentType: "video/mp4", url: "media://inbound/a.mp4" };
-  const b = { ...a, url: "media://inbound/b.mp4", source: "quote" };
-  const accepted = { ...message(id), __openclaw: { media: [a, b] } };
-  const source = await stage(id, { message: accepted });
-  await promote(source);
-  await finish(source);
-  expect(pendingRows("input_id")).toEqual([]);
-  const incoming = (first: typeof a, second: typeof b) => ({
-    ...accepted,
-    __openclaw: { mediaSourceRecorded: true, media: [{ ...first, directUpload: true }, second] },
-  });
-  await expect(
-    request(id, {
-      trackCompletion: true,
-      message: incoming({ ...a, url: "media://inbound/changed.mp4" }, b),
-    }),
-  ).rejects.toThrow("conflicts with the committed input");
-  await expect(
-    request(id, { trackCompletion: true, message: incoming(a, { ...b, source: "unknown" }) }),
-  ).rejects.toThrow("conflicts with the committed input");
-  const retry = await stage(id, { trackCompletion: true, message: incoming(a, b) });
-  expect(retry.message).toEqual(accepted);
-  await finish(retry);
-});
-it("keeps retired messages readable without moving authority to reordered attachments", async () => {
-  const { buildPersistedUserTurnMessage: build } =
-    await import("../../sessions/user-turn-transcript.message.js");
-  const { restoreAttachmentSources } = await import("./transcript-attachment-sources.js");
-  const id = "retired-marked-pair";
-  const first = {
-    kind: "video" as const,
-    contentType: "video/mp4",
-    url: "media://inbound/direct.mp4",
-  };
-  const second = { ...first, url: "media://inbound/quoted.mp4" };
-  const current = build({
-    text: "check",
-    idempotencyKey: id + ":user",
-    media: [
-      { ...first, directUpload: true },
-      { ...second, source: "quote" },
-    ],
-  });
-  const accepted = await stage(id, { message: current });
-  await promote(accepted);
-  await finish(accepted);
-  expect(pendingRows("input_id")).toEqual([]);
-  await close();
-  const events = await loadTranscriptEvents(scope());
-  const event = events.find(
-    (e) => isRecord(e) && isRecord(e.message) && e.message.idempotencyKey === id + ":user",
-  );
-  assert(isRecord(event) && isRecord(event.message));
-  const legacy = { ...current, __openclaw: { media: [first, second] } };
-  expect(event.message).toEqual(legacy);
-  expect(await readSessionSubmittedInput(scope(), id + ":user")).toEqual(current);
-  const swapped = { ...legacy, __openclaw: { media: [second, first] } };
-  expect(restoreAttachmentSources(event, swapped)).toEqual(swapped);
-  const retry = await stage(id, { trackCompletion: true, message: current });
-  expect(retry.message).toEqual(current);
-  await finish(retry);
-});
-it.each([
-  ["image", "image/jpeg", "pic.jpg"],
-  ["document", "application/pdf", "note.pdf"],
-  ["sticker", "image/webp", "badge.webp"],
-] as const)(
-  "preserves a quoted %s without changing a legacy message",
-  async (kind, contentType, name) => {
-    const { separateAttachmentSources, restoreAttachmentSources } =
-      await import("./transcript-attachment-sources.js");
-    const item = { kind, contentType, url: `media://inbound/${name}` };
-    const legacy = { ...message("quoted-only"), __openclaw: { media: [item] } };
-    expect(separateAttachmentSources(legacy)).toBeUndefined();
-    const quoted = { ...legacy, __openclaw: { media: [{ ...item, source: "quote" as const }] } };
-    const event = separateAttachmentSources(quoted);
-    assert(event);
-    expect(event.message).toEqual(legacy);
-    expect(restoreAttachmentSources(event, event.message)).toEqual(quoted);
-  },
-);
-it.each([false, true])(
-  "keeps audio replay independent of runtime directUpload (initial: %s)",
-  async (initial) => {
-    const { buildPersistedUserTurnMessage: build } =
-      await import("../../sessions/user-turn-transcript.message.js");
-    const id = "same-note";
-    const make = (flag: boolean) =>
-      build({
-        text: "check",
-        idempotencyKey: id + ":user",
-        media: [
-          {
-            kind: "audio",
-            contentType: "audio/ogg",
-            url: "media://inbound/note.ogg",
-            ...(flag ? { directUpload: true as const } : {}),
-          },
-        ],
-      });
-    const original = await stage(id, { message: make(initial) });
-    await promote(original);
-    await finish(original);
-    expect(pendingRows("input_id")).toEqual([]);
-    await close();
-    const retry = await stage(id, { trackCompletion: true, message: make(!initial) });
-    expect(retry.message).toEqual(original.message);
-    await finish(retry);
-  },
-);
-it("keeps the source marker off pending message metadata until the current reader restores it", async () => {
-  const { buildPersistedUserTurnMessage } =
-    await import("../../sessions/user-turn-transcript.message.js");
-  const { parseSessionPendingInputMessage } = await import("./session-pending-input-value.js");
-  const id = "pending-attachment-handoff";
-  const input = buildPersistedUserTurnMessage({
-    text: "check",
-    idempotencyKey: id + ":user",
-    media: [
-      { kind: "image", contentType: "image/jpeg", url: "media://inbound/photo.jpg" },
-      {
-        kind: "video",
-        contentType: "video/mp4",
-        url: "media://inbound/clip.mp4",
-        directUpload: true,
-      },
-      { kind: "audio", contentType: "audio/ogg", url: "media://inbound/note.ogg", source: "quote" },
-    ],
-  });
-  const accepted = await stage(id, { message: input });
-  const [row] = pendingRows("message_json");
-  const json = String(row?.message_json);
-  expect(JSON.parse(json)["__openclaw"]).not.toHaveProperty("mediaSourceRecorded");
-  expect(parseSessionPendingInputMessage(json)).toEqual(input);
-  expect(accepted.message).toEqual(input);
-  await promote(accepted);
-  await finish(accepted);
-  expect(pendingRows("input_id")).toEqual([]);
-  await close();
-  expect(await readSessionSubmittedInput(scope(), id + ":user")).toEqual(input);
 });

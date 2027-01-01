@@ -357,14 +357,16 @@ describe("prepared status", () => {
     },
   );
 
-  it("still validates an explicitly named embedded profile on a native row", async () => {
+  it("still validates an agent's embedded profile on a native row", async () => {
     mocks.usage.mockResolvedValue(usageSummary(false));
     const provider = "google";
     const model = "gemini-3.5-flash";
     const nativeRuntime = "google-gemini-cli";
     await expect(
       prepared({
-        cfg: { agents: { defaults: { modelProfile: "openclaw/google-gemini-3-5-flash" } } },
+        cfg: {
+          agents: { entries: { main: { modelProfile: "openclaw/google-gemini-3-5-flash" } } },
+        },
         provider,
         model,
         resolvedHarness: nativeRuntime,

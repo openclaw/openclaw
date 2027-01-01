@@ -67,6 +67,9 @@ export function createVideoViewTool({
         throw new Error("Image reading is disabled.");
       }
       const { load } = source;
+      if (show === "sound" && !onAudio) {
+        throw new Error("Audio is disabled for this chat. Use frames.");
+      }
       if (show === "sound" && onAudio?.available?.() !== true) {
         throw new Error("The current model cannot hear sound. Use frames.");
       }

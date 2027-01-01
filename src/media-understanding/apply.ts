@@ -185,8 +185,6 @@ export async function applyMediaUnderstanding(params: {
     }
 
     const audioOutputs = outputs.filter((output) => output.kind === "audio.transcription");
-    const includeInTranscript = (index: number) =>
-      media[index]?.source !== "quote" || media[index]?.forwardedMedia;
     const prepared = ctx.MediaUnderstandingTranscriptText;
     const preflight = prepared === undefined ? ctx.Transcript?.trim() : undefined;
     if (audioOutputs.length > 0 || preflight) {
@@ -205,13 +203,13 @@ export async function applyMediaUnderstanding(params: {
           (attachment) =>
             attachment.alreadyTranscribed &&
             resolveAttachmentKind(attachment) === "audio" &&
-            !includeInTranscript(attachment.index),
+            media[attachment.index]?.source === "quote",
         );
       const current = formatAudioTranscripts(
         audioOutputs.filter(
           (output) =>
             audioAttachmentIndexes.has(output.attachmentIndex) &&
-            includeInTranscript(output.attachmentIndex),
+            media[output.attachmentIndex]?.source !== "quote",
         ),
       );
       ctx.MediaUnderstandingTranscriptText = [
@@ -250,16 +248,11 @@ export async function applyMediaUnderstanding(params: {
         ctx.CommandBody = originalUserText ?? senderTranscript;
         ctx.RawBody = originalUserText ?? senderTranscript;
         const audioCfg = cfg.tools?.media?.audio;
-        const echoTranscript = audioCfg?.echoTranscript
-          ? formatAudioTranscripts(
-              audioOutputs.filter(({ attachmentIndex }) => includeInTranscript(attachmentIndex)),
-            )
-          : "";
-        if (audioCfg?.echoTranscript && echoTranscript) {
+        if (audioCfg?.echoTranscript && senderTranscript) {
           await sendTranscriptEcho({
             ctx,
             cfg,
-            transcript: echoTranscript,
+            transcript: senderTranscript,
             format: audioCfg.echoFormat ?? DEFAULT_ECHO_TRANSCRIPT_FORMAT,
           });
         }

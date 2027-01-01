@@ -180,7 +180,6 @@ it.each(["CLI fallback", "ACP fallback"] as const)(
           .buildSessionContext()
           .messages.filter((message) => message.role === "user");
         expect(users).toHaveLength(1);
-        expect(users[0]).toHaveProperty("__openclaw.media.1.source", "quote");
         expect(users[0]).toMatchObject({
           content: canonical,
           __openclaw: {

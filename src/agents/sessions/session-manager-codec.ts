@@ -6,7 +6,6 @@ import {
   isIndexedSessionEntry,
   partitionSessionFileEntries,
 } from "../../config/sessions/session-entry-codec.js";
-import { restoreAttachmentSources } from "../../config/sessions/transcript-attachment-sources.js";
 import {
   isOwnedTranscriptPayload,
   retainOwnedTranscriptPayload,
@@ -294,7 +293,7 @@ function projectSessionModelContextEntry(entry: SessionEntry, owned: boolean): S
     return entry;
   }
   const message = projectModelContextMessages(
-    [restoreAttachmentSources(entry, entry.message)],
+    [entry.message],
     owned ? Object.freeze : undefined,
   )[0]!;
   if (message === entry.message) {

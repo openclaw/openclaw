@@ -187,7 +187,6 @@ export async function executePreparedReplyRun(
     { provider, model },
     opts?.modelOverride,
   );
-  const originatingThreadId = resolveRoutedDeliveryThreadId({ ctx, sessionKey });
   const queuedFollowupAbortSignal =
     opts?.turnAdoptionLifecycle || inboundEventKind === "room_event"
       ? (opts?.queuedFollowupAbortSignal ??
@@ -206,6 +205,11 @@ export async function executePreparedReplyRun(
       ChatType: ctx.ChatType ?? sessionCtx.ChatType,
     },
     entry: preparedSessionState.sessionEntry,
+  });
+  const originatingThreadId = resolveRoutedDeliveryThreadId({
+    ctx,
+    replyChannel: replyRoute.channel,
+    sessionKey,
   });
   const ingressProvider = ctx.Provider ?? ctx.Surface ?? promptSessionCtx.Provider;
   const messageProvider = resolveOriginMessageProvider({
@@ -768,7 +772,7 @@ export async function executePreparedReplyRun(
     },
   };
   if (opts?.turnAdoptionLifecycle?.queuedMessage) {
-    bindQueuedMessageRefresh(followupRun, ctx);
+    bindQueuedMessageRefresh(followupRun, ctx, params.selectPreparedLinks);
   }
   const { readEditedBodies } = state.promptBodies;
   if (userTurnTranscriptRecorder?.replaceTextBeforePersistence && readEditedBodies) {

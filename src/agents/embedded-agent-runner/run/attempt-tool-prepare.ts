@@ -286,6 +286,18 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           resolvedWorkspace: params.setup.resolvedWorkspace,
         });
   const toolConfig = toolSearchRuntimeConfig && captureRuntimeConfig(toolSearchRuntimeConfig);
+  const audioScope = attempt.config?.tools?.media?.audio?.scope;
+  const videoSoundDenied =
+    audioScope &&
+    (await import("../../../media-understanding/resolve.js")).resolveScopeDecision({
+      scope: audioScope,
+      ctx: {
+        Surface: attempt.messageChannel,
+        Provider: attempt.messageProvider,
+        ChatType: attempt.chatType,
+        SessionKey: attempt.sessionKey,
+      },
+    }) === "deny";
   const audioEnabled = attempt.config?.gateway?.controlUi?.experimental?.audioRecordings === true;
   const onReadAudio = createReadAudioReceiver(
     params.runAbortController.signal,
@@ -406,6 +418,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const toolHookContext = {
     getRunAbortDeadlineAtMs: () => getRunAbortDeadlineAtMs?.(),
     awaitSessionDiffBaseline,
+    settleSandboxWorkspace: params.setup.sandbox?.workspaceSync?.settle,
     watchdogAttempt: getGatewayToolCallerIdentity()?.watchdogAttempt,
     agentId: params.setup.sessionAgentId,
     config: toolConfig,
@@ -438,6 +451,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         exactToolGrant: exact,
         getCurrentUserMessages: params.getCurrentUserMessages,
         awaitSessionDiffBaseline,
+        settleSandboxWorkspace: toolHookContext.settleSandboxWorkspace,
         getRunAbortDeadlineAtMs: toolHookContext.getRunAbortDeadlineAtMs,
         watchdogAttempt: toolHookContext.watchdogAttempt,
         pluginExecutionSkillsSnapshot,
@@ -456,7 +470,11 @@ export async function prepareEmbeddedAttemptToolBase(params: {
             attempt.model.api === "openai-chatgpt-responses")
             ? {
                 owner: params.runAbortController.signal,
-                onAudio: createReadAudioReceiver(params.runAbortController.signal, true, "pending"),
+                onAudio: createReadAudioReceiver(
+                  params.runAbortController.signal,
+                  !videoSoundDenied,
+                  "pending",
+                ),
               }
             : undefined,
         toolBindings: {

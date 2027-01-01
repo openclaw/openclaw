@@ -173,31 +173,6 @@ const failFirstAppend = async (
   }
   return storedRow();
 };
-async function failBeforeSourceTracking(facts: MediaFact[], mixed = false) {
-  const receipt = await failFirstAppend(facts);
-  const message = parseSessionPendingInputMessage(String(receipt?.message_json));
-  const meta = message["__openclaw"];
-  assert(meta && Array.isArray(meta.media));
-  Reflect.deleteProperty(meta, "mediaSourceRecorded");
-  const verified = await identifyInboundMedia(
-    mixed ? [meta.media[0]] : meta.media,
-    path.resolve(fixture.sessionsDir(), "../../../workspace"),
-  );
-  assert(verified);
-  const identities = mixed
-    ? [verified.identities[0], { exact: meta.media[1] }]
-    : verified.identities;
-  openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())))
-    .db.prepare(
-      "UPDATE session_pending_inputs SET request_hash = ?, message_json = ? WHERE input_id = ?",
-    )
-    .run(
-      sourceTurnMediaRequestHash(message, identities),
-      JSON.stringify(message),
-      String(receipt?.input_id),
-    );
-}
-
 const answer = async (media?: MediaFact[]) => {
   const redelivery = attempt("ingress-attempt-2", media);
   expect(await redelivery.stage()).toBe(true);
@@ -424,33 +399,32 @@ it("keeps pre-upgrade workspace-staged receipt hashes valid", async () => {
   await settleUserTurnPendingInput(retry.recorder);
 });
 
-it.each(["none", "direct", "staged", "both"])(
-  "keeps the pre-upgrade mixed digest and exact-media receipt valid (quote: %s)",
-  async (quoted) => {
-    const direct = await download("abcd", false);
-    const staged = await download();
-    await failBeforeSourceTracking([direct.fact, staged.fact], true);
-    const legacyReceipt = storedRow();
-    const retryFacts = (second: MediaFact) =>
-      [direct.fact, second].map((fact, index) =>
-        quoted === "both" || quoted === (index ? "staged" : "direct")
-          ? Object.assign({}, fact, { source: "quote" as const })
-          : fact,
-      );
-    await expect(
-      attempt("replacement-path", retryFacts((await download()).fact)).stage(),
-    ).rejects.toThrow("idempotency key conflicts");
-    expect(storedRow()).toEqual(legacyReceipt);
-    const facts = retryFacts(staged.fact);
-    const retry = await answer(facts);
-    const restored = (await retry.recorder.resolveMessage())?.["__openclaw"]?.media;
-    assert(Array.isArray(restored));
-    expect(restored.map((fact) => fact.source)).toEqual(facts.map((fact) => fact.source));
-    expect(storedRow()).toEqual({ ...legacyReceipt, run_id: "ingress-attempt-2", state: "queued" });
-    await retry.recorder.persistApproved();
-    await settleUserTurnPendingInput(retry.recorder);
-  },
-);
+it("keeps the pre-upgrade mixed digest and exact-media receipt valid", async () => {
+  const direct = await download("abcd", false);
+  const staged = await download();
+  const receipt = await failFirstAppend([direct.fact, staged.fact]);
+  const message = parseSessionPendingInputMessage(String(receipt?.message_json));
+  const media = message["__openclaw"]?.media;
+  assert(Array.isArray(media) && media.length === 2);
+  const verified = await identifyInboundMedia([media[0]]);
+  assert(verified);
+  const legacyHash = sourceTurnMediaRequestHash(message, [
+    verified.identities[0],
+    { exact: media[1] },
+  ]);
+  openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())))
+    .db.prepare("UPDATE session_pending_inputs SET request_hash = ? WHERE input_id = ?")
+    .run(legacyHash, String(receipt?.input_id));
+  const legacyReceipt = storedRow();
+  await expect(
+    attempt("replacement-path", [direct.fact, (await download()).fact]).stage(),
+  ).rejects.toThrow("idempotency key conflicts");
+  expect(storedRow()).toEqual(legacyReceipt);
+  const retry = await answer([direct.fact, staged.fact]);
+  expect(storedRow()).toEqual({ ...legacyReceipt, run_id: "ingress-attempt-2", state: "queued" });
+  await retry.recorder.persistApproved();
+  await settleUserTurnPendingInput(retry.recorder);
+});
 
 it("does not reclaim media consumed by a collected turn", async () => {
   const original = await download();
@@ -546,244 +520,16 @@ it("collects a reclaimed first photo and a second queued attachment in source or
   }
 });
 
-it("rejects changing a current direct image to a quote before receipt retirement", async () => {
-  const original = await download();
-  await failFirstAppend([original.fact]);
-  const before = storedRow();
-  await expect(
-    attempt("changed-source", [{ ...original.fact, source: "quote" }]).stage(),
-  ).rejects.toThrow("idempotency key conflicts");
-  expect(storedRow()).toEqual(before);
-});
-
-it("reclaims a restaged attachment from before quote provenance and keeps it quoted", async () => {
-  const original = await download();
-  await failBeforeSourceTracking([original.fact]);
-  await original.remove();
-  const retry = await download();
-  const redelivery = await answer([{ ...retry.fact, source: "quote" }]);
-  expect((await redelivery.recorder.resolveMessage())?.["__openclaw"]?.media).toMatchObject([
-    { source: "quote" },
-  ]);
-});
-it("does not make an accepted quote direct on redelivery", async () => {
-  const original = await download();
-  await failFirstAppend([{ ...original.fact, source: "quote" }]);
-  await original.remove();
-  const retry = await download();
-  await expect(attempt("ingress-attempt-2", [retry.fact]).stage()).rejects.toThrow(/conflict/);
-});
-
-it.each([false, true])(
-  "reclaims a video receipt without mediaSourceRecorded (quoted: %s)",
-  async (quoted) => {
-    const file = await download("abcd", false);
-    const video = {
-      ...file.fact,
-      contentType: "video/mp4",
-      kind: "video" as const,
-      fileName: "sample.mp4",
-    };
-    const receipt = await failFirstAppend([video]);
-    const message = parseSessionPendingInputMessage(String(receipt?.message_json));
-    const meta = message["__openclaw"];
-    assert(meta && Array.isArray(meta.media));
-    expect(Reflect.get(meta, "mediaSourceRecorded")).toBe(true);
-    Reflect.deleteProperty(meta, "mediaSourceRecorded");
-    const verified = await identifyInboundMedia(meta.media);
-    assert(verified);
-    const legacy = sourceTurnMediaRequestHash(message, verified.identities);
-    openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())))
-      .db.prepare(
-        "UPDATE session_pending_inputs SET request_hash = ?, message_json = ? WHERE input_id = ?",
-      )
-      .run(legacy, JSON.stringify(message), String(receipt?.input_id));
-    const retry = await answer([quoted ? { ...video, source: "quote" } : video]);
-    const restored = (await retry.recorder.resolveMessage())?.["__openclaw"];
-    expect(restored?.mediaSourceRecorded).toBeUndefined();
-    expect(restored?.media).toMatchObject([quoted ? { source: "quote" } : { kind: "video" }]);
-    await retry.recorder.persistApproved();
-    await settleUserTurnPendingInput(retry.recorder);
-  },
-);
-
-it.each([false, true])(
-  "preserves exact video URLs across legacy redelivery (mixed: %s)",
-  async (mixed) => {
-    const files = mixed ? [(await download("abcd", false)).fact] : [];
-    const video = {
-      url: "https://example.invalid/old.mp4",
-      kind: "video" as const,
-      contentType: "video/mp4",
-    };
-    const receipt = await failFirstAppend([...files, video]);
-    const message = parseSessionPendingInputMessage(String(receipt?.message_json));
-    const meta = message["__openclaw"];
-    assert(meta && Array.isArray(meta.media));
-    expect(meta.mediaSourceRecorded).toBe(true);
-    delete meta.mediaSourceRecorded;
-    const verified = await identifyInboundMedia(meta.media);
-    expect(Boolean(verified)).toBe(mixed);
-    const legacy = sourceTurnMediaRequestHash(message, verified?.identities ?? meta.media);
-    openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())))
-      .db.prepare(
-        "UPDATE session_pending_inputs SET request_hash = ?, message_json = ? WHERE input_id = ?",
-      )
-      .run(legacy, JSON.stringify(message), String(receipt?.input_id));
-    const quoted = { ...video, source: "quote" as const };
-    await expect(
-      attempt("changed", [
-        ...files,
-        { ...quoted, url: "https://example.invalid/other.mp4" },
-      ]).stage(),
-    ).rejects.toThrow("idempotency key conflicts");
-    const retry = await answer([...files, quoted]);
-    const restored = (await retry.recorder.resolveMessage())?.["__openclaw"];
-    expect(restored?.mediaSourceRecorded).toBeUndefined();
-    expect(restored?.media).toContainEqual(expect.objectContaining(quoted));
-    await retry.recorder.persistApproved();
-    await settleUserTurnPendingInput(retry.recorder);
-  },
-);
-
-const clip = async () => ({
-  ...(await download("abcd", false)).fact,
-  contentType: "video/mp4",
-  kind: "video" as const,
-  fileName: "sample.mp4",
-});
-const writeAsReleased = async (media: MediaFact[]) => {
-  const row = storedRow();
-  const message = parseSessionPendingInputMessage(String(row?.message_json));
-  const meta = message["__openclaw"];
-  assert(meta && Array.isArray(meta.media));
-  Reflect.deleteProperty(meta, "mediaSourceRecorded");
-  const verified = await identifyInboundMedia(meta.media);
-  openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())))
-    .db.prepare(
-      "UPDATE session_pending_inputs SET request_hash = ?, message_json = ? WHERE input_id = ?",
-    )
-    .run(
-      sourceTurnMediaRequestHash(message, verified?.identities ?? media),
-      JSON.stringify(message),
-      String(row?.input_id),
-    );
-};
-
-it("replays an unchanged video already consumed by a collected turn before upgrade", async () => {
-  const video = await clip();
-  const first = attempt("source", [video]);
-  expect(await first.stage()).toBe(true);
-  const aggregate = createUserTurnTranscriptRecorder({
-    target: { ...scope(), sessionEntry: undefined },
-    input: { text: "collected", idempotencyKey: "aggregate:user" },
-    pendingInputSources: [first.recorder],
-  });
-  await aggregate.persistApproved();
-  await settleUserTurnPendingInput(aggregate);
-  await writeAsReleased([video]);
-  const receipt = storedRow();
-  await expect(attempt("source", [video]).stage()).resolves.toBeDefined();
-  expect(storedRow()).toEqual(receipt);
-});
-
-it("replays a reclaimed pre-upgrade quoted video after its receipt is retired", async () => {
-  const video = await clip();
-  await failFirstAppend([video]);
-  await writeAsReleased([video]);
-  const quoted = { ...video, source: "quote" as const };
-  const retry = await answer([quoted]);
-  await retry.recorder.persistApproved();
-  await settleUserTurnPendingInput(retry.recorder);
-  expect((await listSessionPendingInputs(scope())).items).toEqual([]);
-  const again = attempt("ingress-attempt-3", [quoted]);
-  await again.stage();
-  await again.recorder.persistApproved();
-  await settleUserTurnPendingInput(again.recorder);
-});
-
-it("restores the original transcript from a released receipt without source metadata", async () => {
-  const original = await voice();
-  const first = "Transcript:\nCheck the booking";
-  const row = await failFirstAppend([original], undefined, true, first);
-  const old = parseSessionPendingInputMessage(String(row?.message_json));
-  const meta = old["__openclaw"];
-  assert(meta && Array.isArray(meta.media));
-  Reflect.deleteProperty(meta, "mediaSourceRecorded");
-  const verified = await identifyInboundMedia(meta.media);
-  assert(verified);
-  openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())))
-    .db.prepare(
-      "UPDATE session_pending_inputs SET request_hash = ?, message_json = ? WHERE input_id = ?",
-    )
-    .run(
-      sourceTurnMediaRequestHash(old, verified.identities),
-      JSON.stringify(old),
-      String(row?.input_id),
-    );
-  const before = storedRow();
-  await unlink(original.path);
-  const restore = vi.fn();
-  const changed = "Check the booking.";
-  const retry = (runId: string, fact: MediaFact) =>
-    attempt(runId, [fact], `Transcript:\n${changed}`).recorder.stageApproved!({
-      runId,
-      assertCurrent() {},
-      voiceRedelivery: { transcript: changed, restore },
-    });
-  await expect(retry("wrong", await voice("xxxx"))).rejects.toThrow("conflicts");
-  expect(storedRow()).toEqual(before);
-  expect(restore).not.toHaveBeenCalled();
-  await expect(retry("retry", await voice())).resolves.toBe(true);
-  expect(restore).toHaveBeenCalledExactlyOnceWith("Check the booking");
-});
-it("does not promote a legacy pending video on a direct upload retry", async () => {
-  const file = await download("abcd", false);
-  const video = {
-    ...file.fact,
-    kind: "video" as const,
-    contentType: "video/mp4",
-    fileName: "sample.mp4",
-  };
-  await failBeforeSourceTracking([video]);
-  const retry = await answer([{ ...video, directUpload: true }]);
-  const restored = (await retry.recorder.resolveMessage())?.["__openclaw"];
-  expect(restored?.mediaSourceRecorded).toBeUndefined();
-  expect(restored?.media).toMatchObject([{ kind: "video" }]);
-  expect(JSON.stringify(restored)).not.toContain("directUpload");
-  await retry.recorder.persistApproved();
-  await settleUserTurnPendingInput(retry.recorder);
-});
-
-it.each(
-  ["current", "legacy-image", "legacy-video"].flatMap((format) =>
-    ["unchanged", "replaced bytes", "different path"].map((variant) => ({ format, variant })),
-  ),
-)(
-  "rechecks a reclaimed attachment when queued work resumes: $format $variant",
-  async ({ format, variant }) => {
+it.each(["unchanged", "replaced bytes", "different path"])(
+  "rechecks a reclaimed attachment when queued work resumes: %s",
+  async (variant) => {
     const original = await download();
-    const wrap = (fact: MediaFact) =>
-      format === "legacy-video"
-        ? { ...fact, kind: "video" as const, contentType: "video/mp4", fileName: "sample.mp4" }
-        : fact;
-    if (format === "current") {
-      await failFirstAppend([original.fact]);
-    } else {
-      await failBeforeSourceTracking([wrap(original.fact)]);
-    }
-    const accepted = storedRow();
+    const accepted = await failFirstAppend([original.fact]);
     await original.remove();
     const retry = await download();
-    const { recorder } = await answer([
-      format === "legacy-video" ? { ...wrap(retry.fact), directUpload: true } : retry.fact,
-    ]);
+    const { recorder } = await answer([retry.fact]);
     const message = recorder.getPendingInputMessage!()!;
     expect(message["__openclaw"]?.media).toMatchObject([{ path: retry.fact.path }]);
-    if (format !== "current") {
-      expect(message["__openclaw"]?.mediaSourceRecorded).toBeUndefined();
-      expect(JSON.stringify(message)).not.toContain("directUpload");
-    }
     recorder.relinquishPendingInput!();
     await recorder.waitForPendingInputSettlement!();
     const queued = { ...accepted, run_id: "ingress-attempt-2", state: "queued" };
@@ -894,147 +640,3 @@ it("sends and saves the accepted voice wording when a restart interrupts its red
     },
   ]);
 });
-it.each(["direct", "quote", "video"])(
-  "keeps pre-upgrade exact paths binding on verified retry: %s",
-  async (kind) => {
-    const original = await download();
-    const media = (fact: MediaFact) =>
-      kind === "video"
-        ? { ...fact, kind: "video" as const, contentType: "video/mp4", fileName: "clip.mp4" }
-        : fact;
-    const receipt = await failFirstAppend([media(original.fact)], undefined, false);
-    const message = parseSessionPendingInputMessage(String(receipt?.message_json));
-    const meta = message["__openclaw"];
-    assert(meta && Array.isArray(meta.media));
-    Reflect.deleteProperty(meta, "mediaSourceRecorded");
-    openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())))
-      .db.prepare(
-        "UPDATE session_pending_inputs SET request_hash = ?, message_json = ? WHERE input_id = ?",
-      )
-      .run(
-        sourceTurnMediaRequestHash(message, meta.media),
-        JSON.stringify(message),
-        String(receipt?.input_id),
-      );
-    const before = storedRow();
-    const retry = (fact: MediaFact) => ({
-      ...media(fact),
-      ...(kind === "quote"
-        ? { source: "quote" as const }
-        : kind === "video"
-          ? { directUpload: true as const }
-          : {}),
-    });
-    await expect(
-      attempt("different-path", [retry((await download()).fact)]).stage(),
-    ).rejects.toThrow("idempotency key conflicts");
-    expect(storedRow()).toEqual(before);
-    const delivered = await answer([retry(original.fact)]);
-    const restored = (await delivered.recorder.resolveMessage())?.["__openclaw"];
-    expect(restored?.mediaSourceRecorded).toBeUndefined();
-    expect(JSON.stringify(restored)).not.toContain("directUpload");
-    if (kind === "quote") {
-      expect(restored?.media).toMatchObject([{ source: "quote" }]);
-    }
-    await delivered.recorder.persistApproved();
-    await settleUserTurnPendingInput(delivered.recorder);
-  },
-);
-
-it.each(["digest", "exact"] as const)(
-  "resumes a reclaimed legacy quote without granting access: %s",
-  async (format) => {
-    const original = await download();
-    const wrap = (fact: MediaFact) => ({
-      ...fact,
-      kind: "video" as const,
-      contentType: "video/mp4",
-      fileName: "sample.mp4",
-    });
-    await failBeforeSourceTracking([wrap(original.fact)]);
-    let fresh = original;
-    if (format === "exact") {
-      const row = storedRow();
-      const message = parseSessionPendingInputMessage(String(row?.message_json));
-      const media = message["__openclaw"]?.media;
-      assert(Array.isArray(media));
-      openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())))
-        .db.prepare("UPDATE session_pending_inputs SET request_hash = ? WHERE input_id = ?")
-        .run(sourceTurnMediaRequestHash(message, media), String(row?.input_id));
-      await expect(
-        attempt("other", [{ ...wrap((await download()).fact), source: "quote" }]).stage(),
-      ).rejects.toThrow("idempotency key conflicts");
-    } else {
-      await original.remove();
-      fresh = await download();
-    }
-    const { recorder } = await answer([{ ...wrap(fresh.fact), source: "quote" }]);
-    const accepted = recorder.getPendingInputMessage!()!;
-    expect(accepted["__openclaw"]?.media).toMatchObject([
-      { path: fresh.fact.path, source: "quote" },
-    ]);
-    recorder.relinquishPendingInput!();
-    await recorder.waitForPendingInputSettlement!();
-    const queued = storedRow();
-    expect(queued?.state).toBe("queued");
-    expect(await recorder.stageApproved!({ runId: "resume", assertCurrent() {} })).toBe(true);
-    expect(storedRow()).toEqual(queued);
-    try {
-      const result = await recorder.persistApproved();
-      expect(result).toMatchObject({
-        appended: true,
-        message: { __openclaw: { media: [{ path: fresh.fact.path, source: "quote" }] } },
-      });
-      expect(JSON.stringify(result?.message)).not.toContain("directUpload");
-    } finally {
-      await settleUserTurnPendingInput(recorder);
-    }
-  },
-);
-it("keeps ordinary photo receipts readable after rollback", async () => {
-  const original = await download("jpeg", true, true);
-  const receipt = await failFirstAppend([original.fact]);
-  const message = parseSessionPendingInputMessage(String(receipt?.message_json));
-  const meta = message["__openclaw"];
-  assert(meta && Array.isArray(meta.media) && isRecord(meta.media[0]));
-  const { path: _path, url: _url, ...metadata } = meta.media[0];
-  expect(Reflect.get(meta, "mediaSourceRecorded")).toBe(true);
-  Reflect.deleteProperty(meta, "mediaSourceRecorded");
-  expect(receipt?.request_hash).toBe(
-    sourceTurnMediaRequestHash(message, [{ metadata, sha256: sha256Hex("jpeg") }]),
-  );
-});
-it.each([true, false])(
-  "keeps marked media readable after rollback (quoted: %s)",
-  async (quoted) => {
-    const file = await download("abcd", false);
-    const fact = {
-      ...file.fact,
-      kind: "video" as const,
-      contentType: "video/mp4",
-      fileName: "sample.mp4",
-    };
-    const receipt = await failFirstAppend([
-      quoted ? { ...fact, source: "quote" as const } : { ...fact, directUpload: true },
-    ]);
-    const message = parseSessionPendingInputMessage(String(receipt?.message_json));
-    const meta = message["__openclaw"];
-    assert(meta && Array.isArray(meta.media) && isRecord(meta.media[0]));
-    const entry = meta.media[0];
-    expect(quoted ? entry.source : entry.directUpload).toBe(quoted ? "quote" : true);
-    Reflect.deleteProperty(meta, "mediaSourceRecorded");
-    Reflect.deleteProperty(entry, "source");
-    Reflect.deleteProperty(entry, "directUpload");
-    const verified = await identifyInboundMedia(
-      meta.media,
-      path.resolve(fixture.sessionsDir(), "../../../workspace"),
-    );
-    assert(verified);
-    expect(receipt?.request_hash).toBe(sourceTurnMediaRequestHash(message, verified.identities));
-    await expect(
-      attempt("changed-source", [
-        quoted ? { ...fact, directUpload: true } : { ...fact, source: "quote" as const },
-      ]).stage(),
-    ).rejects.toThrow(/conflict/);
-  },
-);

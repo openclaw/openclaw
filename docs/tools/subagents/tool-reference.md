@@ -202,13 +202,13 @@ uses `suggest`.
   Blind trial: the child's prompt omits its model identity, the default model, its agent and session identities, and the agent workspace path, which appears as `<workspace>`. The requester still sees the real model. Hidden `runtime: "subagent"` children with `context: "isolated"` only; hidden native descendants stay blind. See [Blind native children](/plugins/sdk-runtime/background-work#blind-native-children).
 </ParamField>
 <ParamField path="visible" type="boolean" default="false">
-  Create a persistent dashboard session. Use it only when the user requests a separate session or needs to revisit and steer the work; a PR, report, long runtime, or worktree alone does not justify one. `runtime: "subagent"` only. See [Visible sessions](#visible-sessions).
+  For [sub-threads](#visible-sessions), set `visible: true`, use `label` for the title and omit `group` and `thread`. Home children appear at the top level. `runtime: "subagent"` only.
 </ParamField>
 <ParamField path="placement" type="object">
   Omit for local execution, or pass `{ kind: "local" }`, `{ kind: "profile", profileId, os?, machineClass? }`, or `{ kind: "device", deviceId }`. Omitted selectors use the profile defaults. See [Cloud placement](#cloud-placement).
 </ParamField>
 <ParamField path="group" type="string">
-  Custom sidebar group for a visible session; a new name creates the group. Empty values mean ungrouped. A nonempty group requires `visible: true`.
+  In Custom groups, a name places the child at that group's top level. Requires `visible: true`. Blank means omitted.
 </ParamField>
 <ParamField path="worktree" type="boolean" default="false">
   Provision a managed git worktree for a hidden or visible native sub-agent. The spawn returns before checkout finishes; the first turn waits for the workspace. [Repository setup](/concepts/managed-worktrees#run-repository-setup) is skipped. Without `cwd`, `projectId`, or `projectGitUrl`, the child inherits the same-agent parent's managed repository or registered project, otherwise the target agent workspace.

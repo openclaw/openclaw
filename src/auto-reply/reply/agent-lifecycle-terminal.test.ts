@@ -1,6 +1,6 @@
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { OAuthRefreshFailureError } from "../../agents/auth-profiles/oauth-refresh-failure.js";
-import { FailoverError } from "../../agents/failover-error.js";
+import { coerceToFailoverError, FailoverError } from "../../agents/failover-error.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
 import { ProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
@@ -10,7 +10,11 @@ import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnost
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { ProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
 import * as providerFailover from "../../plugins/provider-failover.js";
-import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
+import { readProviderRunFailurePresentation } from "../../shared/provider-run-failure-presentation.js";
+import {
+  createAgentLifecycleTerminalBackstop,
+  resolveDeferredLifecycleTerminal,
+} from "./agent-lifecycle-terminal.js";
 
 const { emitAgentEvent } = vi.hoisted(() => ({ emitAgentEvent: vi.fn() }));
 
@@ -44,6 +48,88 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     terminal.note({ stream: "lifecycle", data: { phase: "finishing", ...data } });
   }
 
+  function postToolRateLimit() {
+    const rateLimitResetAt = Date.now() + 3_200_000;
+    const error = new Error("quota reached");
+    const result = {
+      meta: {
+        durationMs: 1,
+        agentMeta: { provider: "fixture", model: "fixture-model", sessionId: "session" },
+        replayInvalid: true,
+        error: {
+          kind: "incomplete_turn" as const,
+          reason: "rate_limit" as const,
+          fallbackSafe: false,
+          message: error.message,
+          rateLimitResetAt,
+        },
+      },
+    };
+    return { result, error, rateLimitResetAt };
+  }
+
+  it("preserves the reset on a deferred post-tool rate limit", () => {
+    const { result, error, rateLimitResetAt } = postToolRateLimit();
+    const terminal = createTerminal();
+    const deferred = resolveDeferredLifecycleTerminal(result, terminal, error.message, {
+      replayInvalid: true,
+    });
+    terminal.emit("error", error, deferred.metadata);
+    expect(emitted().data).toMatchObject({
+      phase: "error",
+      replayInvalid: true,
+      errorObservation: {
+        provider: "fixture",
+        model: "fixture-model",
+        failoverReason: "rate_limit",
+        rateLimitResetAt,
+      },
+    });
+  });
+
+  it.each(["emit", "cron capture"])(
+    "keeps the finishing observation ahead of a synthesized post-tool rate limit on %s",
+    (route) => {
+      const { result, error, rateLimitResetAt } = postToolRateLimit();
+      const terminal = createTerminal();
+      const lifecycle = route === "cron capture" ? { ...terminal } : terminal;
+      const errorObservation = {
+        provider: "fixture",
+        model: "fixture-model",
+        failoverReason: "rate_limit",
+        providerErrorCode: "rate_limit_exceeded",
+        httpStatus: 429,
+        rateLimitResetAt: rateLimitResetAt + 60_000,
+      };
+      finishing(lifecycle, { errorObservation });
+      const deferred = resolveDeferredLifecycleTerminal(result, lifecycle, error.message);
+      if (route === "cron capture") {
+        lifecycle.capture("error", deferred.error, {
+          ...deferred.metadata,
+          executionStarted: true,
+        });
+        terminal.emit("end", result);
+      } else {
+        terminal.emit("error", error, deferred.metadata);
+      }
+      expect(emitted().data.errorObservation).toEqual(errorObservation);
+    },
+  );
+
+  it.each([{ provider: "other", failoverReason: "auth" }, undefined])(
+    "honors explicit observation replacement or suppression: %j",
+    (errorObservation) => {
+      const { result, error } = postToolRateLimit();
+      const terminal = createTerminal();
+      finishing(terminal, { errorObservation: { httpStatus: 429 } });
+      const deferred = resolveDeferredLifecycleTerminal(result, terminal, error.message, {
+        errorObservation,
+      });
+      terminal.emit("error", error, deferred.metadata);
+      expect(emitted().data.errorObservation).toEqual(errorObservation);
+    },
+  );
+
   it.each([
     {
       code: "unavailable",
@@ -72,6 +158,17 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     expect(event.data.error).toMatch(/check|reopen|retry/i);
     expect(event.data.error).toMatch(code === "57014" ? /cancel|timeout/i : /confirm|saved/i);
     expect(event.data.error).not.toContain("PRIVATE_");
+  });
+
+  it("reports a plain abort as an interruption without changing its retry policy", () => {
+    const error = coerceToFailoverError(AbortSignal.abort().reason, { provider: "fixture" });
+    createTerminal().emit("error", error);
+    const observation = emitted().data.errorObservation;
+    expect(observation.failoverReason).toBe("timeout");
+    expect(observation.httpStatus).toBeUndefined();
+    expect(readProviderRunFailurePresentation(observation)?.title).toBe(
+      "The request was interrupted.",
+    );
   });
 
   it("keeps opaque provider codes out of the classified terminal observation", () => {

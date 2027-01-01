@@ -712,6 +712,150 @@ it("offers the Control UI beneath an unavailable approval with the shared status
   expect(status.querySelector('[data-pose="error"]')?.getAttribute("aria-hidden")).toBe("true");
 });
 
+it.each([
+  ["denied", new Error("request timed out"), null],
+  ["pending", new Error("request timed out"), "Your decision wasn’t saved. Choose again."],
+  [
+    "pending",
+    new GatewayRequestError({ code: "INVALID_REQUEST", message: "Update this app to decide." }),
+    "Update this app to decide.",
+  ],
+] as const)(
+  "reads the record back at once when a decision fails: %s, %s",
+  async (status, failure, reason) => {
+    const recorded: ApprovalGetResult["approval"] =
+      status === "pending"
+        ? pendingApproval()
+        : {
+            ...pendingApproval(),
+            status,
+            decision: "deny",
+            reason: "user",
+            resolvedAtMs: 2_000,
+          };
+    let sent = false;
+    const request = vi.fn<GatewayRequestHandler>(async (method) => {
+      if (method === "approval.resolve") {
+        sent = true;
+        throw failure;
+      }
+      return get(sent ? recorded : pendingApproval());
+    });
+    const { page } = await createPage(request);
+    decision(page).click();
+    await waitForSolid(() => {
+      expect(request.mock.calls.filter(([method]) => method === "approval.get")).toHaveLength(2);
+      expect(busy(page)).toBe("false");
+    });
+    expect(page.querySelector('[role="alert"]')?.textContent?.trim() ?? null).toBe(reason);
+    if (status === "pending") {
+      expect(decision(page).disabled).toBe(false);
+    } else {
+      expect(text(page, "h1")).toBe("Denied");
+    }
+    expect(request.mock.calls.filter(([method]) => method === "approval.resolve")).toHaveLength(1);
+  },
+);
+
+it.each([
+  ["lost answer", "allowed", new Error("request timed out"), null],
+  [
+    "lost answer",
+    "pending",
+    new Error("request timed out"),
+    "Your decision wasn’t saved. Choose again.",
+  ],
+  [
+    "refusal",
+    "pending",
+    new GatewayRequestError({ code: "INVALID_REQUEST", message: "Update this app to decide." }),
+    "Update this app to decide.",
+  ],
+] as const)(
+  "calls a %s unknown until trying again finds the approval %s",
+  async (_name, status, failure, reason) => {
+    let readable = true;
+    let decided = false;
+    const request = vi.fn<GatewayRequestHandler>(async (method) => {
+      if (method === "approval.resolve") {
+        readable = false;
+        decided = true;
+        throw failure;
+      }
+      if (!readable) {
+        throw new Error("Gateway failure");
+      }
+      return get(decided && status === "allowed" ? terminal() : pendingApproval());
+    });
+    const { page } = await createPage(request);
+    decision(page).click();
+    await waitForSolid(() => expect(busy(page)).toBe("false"));
+    const alerts = () =>
+      [...page.querySelectorAll('[role="alert"]')].map((alert) => alert.textContent?.trim());
+    expect(alerts()).toEqual([
+      expect.stringContaining("Disconnected"),
+      "Couldn’t check whether your decision was saved.",
+    ]);
+    expect(decision(page).disabled).toBe(true);
+    readable = true;
+    [...page.querySelectorAll("button")]
+      .find((button) => button.textContent?.trim() === "Try again")!
+      .click();
+    await waitForSolid(() => expect(alerts()).toEqual(reason ? [reason] : []));
+    if (status === "allowed") {
+      expect(text(page, "h1")).toBe("Approved");
+    }
+    expect(request.mock.calls.filter(([method]) => method === "approval.resolve")).toHaveLength(1);
+  },
+);
+
+it("lets people try again within thirty seconds when the record never arrives", async () => {
+  vi.useFakeTimers();
+  let decided = false;
+  const request = vi.fn(
+    (method: string, _params?: unknown, options?: { timeoutMs?: number | null }) => {
+      if (method === "approval.resolve") {
+        decided = true;
+        return Promise.reject(new Error("request timed out"));
+      }
+      return decided
+        ? new Promise((_resolve, reject) => {
+            if (options?.timeoutMs) {
+              setTimeout(() => reject(new Error("request timed out")), options.timeoutMs);
+            }
+          })
+        : Promise.resolve(get());
+    },
+  );
+  const { page } = await createPage(request as unknown as GatewayRequestHandler);
+  decision(page).click();
+  await vi.advanceTimersByTimeAsync(30_000);
+  await settle(page, 3);
+  const retry = [...page.querySelectorAll("button")].find(
+    (button) => button.textContent?.trim() === "Try again",
+  );
+  expect(retry?.disabled).toBe(false);
+  expect(decision(page).disabled).toBe(true);
+  expect(page.textContent).toContain("Couldn’t check whether your decision was saved.");
+  expect(request.mock.calls.filter(([method]) => method === "approval.resolve")).toHaveLength(1);
+});
+
+it("calls a decision unknown while the connection is lost", async () => {
+  const held = Promise.withResolvers<ApprovalResolveResult>();
+  const { page, source } = await createPage(decisionRequest(held.promise));
+  decision(page).click();
+  await waitForSolid(() => expect(busy(page)).toBe("true"));
+  source.update({ phase: "reconnecting" });
+  held.reject(new Error("gateway closed (1006)"));
+  await settle(page, 3);
+  expect(page.textContent).not.toContain("wasn’t saved");
+  expect(page.textContent).toContain("Couldn’t check whether your decision was saved.");
+  source.update({ phase: "connected" });
+  await waitForSolid(() =>
+    expect(text(page, '[role="alert"]')).toBe("Your decision wasn’t saved. Choose again."),
+  );
+});
+
 it.each(["success", "failure"] as const)(
   "shows a held decision once and settles its %s feedback",
   async (outcome) => {
@@ -737,7 +881,8 @@ it.each(["success", "failure"] as const)(
     } else {
       held.reject(new Error("Synthetic resolution failure"));
       await waitForSolid(() => {
-        expect(page.querySelector('[role="alert"]')).not.toBeNull();
+        expect(text(page, '[role="alert"]')).toBe("Your decision wasn’t saved. Choose again.");
+        expect(decision(page).disabled).toBe(false);
         expect(decision(page).textContent).not.toContain("Recording");
       });
     }

@@ -14,6 +14,7 @@ import {
   isSameSubagentRun,
   isSameSubagentRunOwner,
 } from "./subagent-run-generation.js";
+import { isRequesterSettleMemberReady } from "./subagent-run-liveness.js";
 
 type RequesterSettleWakeBatch = {
   requesterSessionKey: string;
@@ -327,7 +328,7 @@ export function resolveCurrentRequesterSettleWakeBatch(params: {
       wake.rearmGeneration !== params.rearmGeneration ||
       (params.pause
         ? !isSubagentPausedByYield(entry) || !wake.pauseNotice
-        : isSubagentPausedByYield(entry))
+        : !isRequesterSettleMemberReady(entry))
     ) {
       return undefined;
     }

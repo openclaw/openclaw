@@ -130,6 +130,7 @@ function owed(
     admit?: () => Promise<{ target: SessionEventTarget; release?: () => void }>;
     requester?: string;
     diagnosticTrace?: DiagnosticTraceContext;
+    restartTraceparent?: string;
     request?: ExecRequestOwner;
     sourceRunId?: string;
     execDelivery?: SessionEventOptions["execDelivery"];
@@ -144,6 +145,7 @@ function owed(
       to: chatRef({ agentId: "main", sessionKey, storePath }),
       kind: "exec",
       text: id,
+      restartTraceparent: options.restartTraceparent,
       originFacts: {
         execDelivery: options.execDelivery,
         sourceRunId: options.sourceRunId,
@@ -161,10 +163,17 @@ function owed(
 
 const turns = () => mocks.enqueue.mock.calls.map(([text]) => text);
 
-test("results that finish close together share one turn", async () => {
-  const results = ["a", "b", "c"].map((id) => owed(id));
+test("a shared turn keeps the first available launch link for delivery and replay", async () => {
+  const restartTraceparent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01";
+  const results = [
+    owed("a"),
+    owed("b", { restartTraceparent }),
+    owed("c", { restartTraceparent: "00-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-2222222222222222-01" }),
+  ];
   await vi.advanceTimersByTimeAsync(1_000);
   expect(turns()).toEqual(["a\nb\nc"]);
+  expect(vi.mocked(owedStore.fold).mock.calls[0]?.[0].restartTraceparent).toBe(restartTraceparent);
+  expect(mocks.enqueue.mock.calls[0]?.[1].restartTraceparent).toBe(restartTraceparent);
   await expect(Promise.all(results.map((result) => result.settled))).resolves.toEqual([
     true,
     true,
@@ -174,6 +183,7 @@ test("results that finish close together share one turn", async () => {
   owed("d");
   await vi.advanceTimersByTimeAsync(1_000);
   expect(turns()).toEqual(["a\nb\nc", "d"]);
+  expect(mocks.enqueue.mock.calls[1]?.[1].restartTraceparent).toBeUndefined();
 });
 
 test("each wake retries under its launch trace without passing it to the next run", async () => {

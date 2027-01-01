@@ -41,16 +41,6 @@ For live voice conversations, use [Talk mode](/nodes/talk).
   </Card>
 </CardGroup>
 
-## Look at a video attachment
-
-`video_view` lets the reply model look at or listen to part of a video someone sent, such as "what happens at second 3?". It is off until you allow it by name:
-
-```json5
-{ tools: { alsoAllow: ["video_view"] } }
-```
-
-It needs a model on `openai-responses` or `openai-chatgpt-responses` with image input, and `ffmpeg` and `ffprobe` on the Gateway host. Each call returns up to 8 frames, or 30 seconds of sound for models that also have audio input. OpenClaw decodes that part locally and sends it to the reply model's provider. Frames stay in the conversation like other images. Sound is sent only in the current turn. Videos in quoted messages are not available, nor are videos sent before you upgraded to a version with this tool.
-
 ## Local media files
 
 `view_image`, `pdf`, and reference inputs for `image_generate`, `music_generate`, and
@@ -62,6 +52,12 @@ Git worktree.
 | Workspace-only access               | The session's approved root, plus the Gateway's media store (browser screenshots, inbound attachments). Other paths are rejected. |
 | Sandboxed                           | The sandbox filesystem only                                                                                                       |
 | Unsandboxed, without workspace-only | Also other host files, when tool policy allows `read`                                                                             |
+
+## Inspect an attached video
+
+Allow `video_view` for a compatible image-capable Responses model to inspect a video available in the conversation, including a quoted video. The Gateway needs local `ffmpeg` and `ffprobe`. The model can request up to eight frames or up to 30 seconds of sound per call. Sound requires an audio-capable model. If `tools.media.audio.scope` denies audio in this chat, the tool can still return frames but cannot extract sound. Disabling automatic transcription alone does not block sound.
+
+The Gateway decodes the requested part locally and sends the result to the reply provider. Later turns keep the text, not the extracted frames or audio. Ask about a specific time to inspect another part while the attachment is still available.
 
 ## Provider capability matrix
 

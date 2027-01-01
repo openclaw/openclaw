@@ -698,6 +698,7 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var lastRunError: String?
     public var hasActiveRun: Bool?
     public var activeRunIds: [String]?
+    private(set) var activeLeafEntryId: String?
     var lastRunId: String?
     var backgroundProcessCount: Int?
     var yieldWaitReasons: [String]?
@@ -724,6 +725,7 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var systemSent: Bool?
     public var abortedLastRun: Bool?
     public var thinkingLevel: String?
+    public var effectiveThinkingLevel: String?
     public var reasoningLevel: String?
     public var verboseLevel: String?
     public var fastMode: OpenClawChatFastMode?

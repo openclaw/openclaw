@@ -6,6 +6,7 @@ const EXEC_METADATA_PREFIXES = [
   ["finished", "exec finished (", "\n"],
   ["outcome-unknown", "exec outcome unknown (", "\n"],
   ["not-dispatched", "exec not dispatched (", "\n"],
+  ["approval-read-failed", "exec policy unread (", "\n"],
 ] as const;
 const EXEC_METADATA_PREFIX_MAX_LENGTH = Math.max(
   ...EXEC_METADATA_PREFIXES.map(([, prefix]) => prefix.length),

@@ -10,7 +10,6 @@ import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import {
   isMediaKind,
   readPersistedMediaFacts,
-  resolveMediaFactKind,
   type MediaFact,
   type MediaFactInput,
 } from "../media/media-facts.js";
@@ -82,17 +81,10 @@ function normalizeStructuredMediaEntryForTranscript(
     ...(width ? { width } : {}),
     ...(height ? { height } : {}),
     ...(media.nativeAudio === true ? { nativeAudio: true } : {}),
-    ...(media.directUpload === true &&
-    !media.source &&
-    resolveMediaFactKind({ kind, contentType, path: mediaPath, url: mediaUrl, fileName }) ===
-      "video"
-      ? { directUpload: true }
-      : {}),
     ...(media.audioUpload === true ? { audioUpload: true } : {}),
     ...(media.audioCaption ? { audioCaption: media.audioCaption } : {}),
     ...(media.transcribed === true ? { transcribed: true } : {}),
     ...(messageId ? { messageId } : {}),
-    ...(media.source === "quote" || media.source === "unknown" ? { source: media.source } : {}),
     ...(workspaceDir ? { workspaceDir } : {}),
     ...(media.hydrationSuppressed === true ? { hydrationSuppressed: true } : {}),
   };
@@ -127,19 +119,9 @@ export function buildPersistedUserTurnMediaInputsFromFields(
     set("kind", fact.kind);
     set("fileName", fact.fileName);
     set("nativeAudio", fact.nativeAudio);
-    set("directUpload", fact.directUpload);
     set("audioUpload", fact.audioUpload);
     set("audioCaption", fact.audioCaption);
     set("origin", fact.origin);
-    const kind = resolveMediaFactKind(fact);
-    set(
-      "source",
-      fact.source ??
-        ((kind === "audio" || kind === "video") &&
-        fields?.["__openclaw"]?.mediaSourceRecorded !== true
-          ? "unknown"
-          : undefined),
-    );
     set("sizeBytes", fact.sizeBytes);
     set("durationMs", fact.durationMs);
     set("width", fact.width);
@@ -348,13 +330,25 @@ export function mergePreparedUserTurnMessageForRuntime(params: {
   }
   const runtimeMeta = readOpenClawMessageMeta(params.runtimeMessage);
   const preparedMeta = readOpenClawMessageMeta(params.preparedMessage);
+  const runtime = params.runtimeMessage.content;
+  let content = params.preparedMessage.content;
+  if (
+    Array.isArray(runtime) &&
+    runtime.some((block) => asOptionalRecord(block)?.type === "image")
+  ) {
+    const first = runtime[0];
+    content =
+      preparedMeta?.mediaImageLayout &&
+      typeof content === "string" &&
+      first?.type === "text" &&
+      first.text !== content
+        ? runtime.with(0, { ...first, text: content })
+        : runtime;
+  }
   return {
     ...params.runtimeMessage,
     ...params.preparedMessage,
     ...(preparedMeta ? { __openclaw: { ...runtimeMeta, ...preparedMeta } } : {}),
-    ...(Array.isArray(params.runtimeMessage.content) &&
-    params.runtimeMessage.content.some((block) => asOptionalRecord(block)?.type === "image")
-      ? { content: params.runtimeMessage.content }
-      : {}),
+    content,
   };
 }

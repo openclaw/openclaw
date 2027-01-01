@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+import { createCronRegressionState } from "../../test/helpers/cron/service-regression-fixtures.js";
 import { operatorRefusalText } from "../gateway/operator-refusal.js";
+import {
+  getActiveDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { advanceCronActiveJobGeneration } from "./active-jobs.js";
 import { resolveCronRunErrorReason } from "./run-error-reason.js";
 import { cronScriptFailureMetadata } from "./script-failure.js";
@@ -11,6 +17,7 @@ import {
 } from "./service.failure-alert.test-helpers.js";
 import { cronTestJob } from "./service.fixture-builders.test-support.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./service/state.js";
+import { runPostPersistCronNotifications } from "./service/store.js";
 import { authorCronRunCompletion } from "./service/timer-job-runner.js";
 import { applyOutcomeToAuthoritativeJob } from "./service/timer-outcomes.js";
 import * as cronReads from "./store/read-only.js";
@@ -483,6 +490,51 @@ describe("CronService failure repair", () => {
     expect(deferredNotifications).toMatchObject([
       { kind: "failure-repair", text: expect.stringContaining("will not run again") },
     ]);
+  });
+
+  it("traces a quiet check repair at the check time, not the previous success", async ({
+    onTestFinished,
+  }) => {
+    const { job, deferredNotifications } = applyOutcome(
+      {
+        trigger: { script: "check" },
+        failureAlert: { after: 1 },
+        state: { lastRunAtMs: runningAtMs - 60_000, lastDurationMs: 42, lastRunStatus: "ok" },
+      },
+      {
+        status: "ok",
+        triggerEval: {
+          fired: false,
+          stateChanged: false,
+          checks: [{ id: "replies", requestRepair: "Reader stopped" }],
+        },
+      },
+    );
+    const record =
+      vi.fn<(trace: DiagnosticTraceContext, start: number, duration: number) => void>();
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        prepareEvent: () => {},
+        recordCronFailure: record,
+        resolveTraceContext: (trace) => trace,
+      }),
+    );
+    const state = createCronRegressionState({ storePath: "unused", runIsolatedAgentJob: vi.fn() });
+    state.store = { version: 1, jobs: [job] };
+    let repair: DiagnosticTraceContext | undefined;
+    state.deps.runCronFailureRepair = async () => {
+      repair = getActiveDiagnosticTraceContext();
+    };
+    await runPostPersistCronNotifications(state, structuredClone(deferredNotifications));
+    expect(record).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      runningAtMs,
+      1_000,
+      "check",
+      job.id,
+    );
+    const parent = record.mock.calls[0]![0];
+    expect(repair).toMatchObject({ traceId: parent.traceId, parentSpanId: parent.spanId });
   });
 
   it("rearms only the check verified by a scheduled run", () => {
