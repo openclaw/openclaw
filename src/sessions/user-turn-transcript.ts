@@ -760,6 +760,9 @@ export function createUserTurnTranscriptRecorder(
     },
     markBlocked: () => {
       blocked = true;
+      if (pendingInput) {
+        bindPendingChatRecovery(pendingInput, undefined);
+      }
     },
     hasPersisted: () =>
       committedInput !== undefined || persistedResult !== undefined || runtimePersisted,
@@ -784,7 +787,7 @@ export function createUserTurnTranscriptRecorder(
           })
         : undefined,
     persistBlocked: async (blockedMessage, options) => {
-      blocked = true;
+      recorder.markBlocked();
       return await persistPrepared({
         ...options,
         waitForRuntime: false,
@@ -806,6 +809,7 @@ export function createUserTurnTranscriptRecorder(
   deferredAdmissionBinders.set(recorder, (admission) => {
     deferredAdmission = admission;
     if (
+      !blocked &&
       pendingInput &&
       (!pendingInput.message.provenance || pendingInput.message.provenance.kind === "external_user")
     ) {
