@@ -671,7 +671,7 @@ it.each(["before", "after"] as const)(
       custodyScope,
       timing === "before" ? [slow, childId] : [childId, slow],
       undefined,
-      onInspectionError,
+      { onInspectionError },
     );
     const settled = discovery.then(
       (receipts) => ({ receipts }),
@@ -686,3 +686,28 @@ it.each(["before", "after"] as const)(
     );
   },
 );
+
+it("stops discovery when authority is lost during a successful inspection", async () => {
+  const f = runtime();
+  const second = "d".repeat(64);
+  const lost = new Error("sandbox owner changed");
+  let current = true;
+  interceptOnce(
+    (args) => args[0] === "inspect" && args.at(-1) === childId,
+    async () => {
+      current = false;
+      f.state.exists = false;
+    },
+    true,
+  );
+  await expect(
+    listDockerPersistentExecContainers(target, custodyScope, [childId, second], undefined, {
+      assertCurrent() {
+        if (!current) {
+          throw lost;
+        }
+      },
+    }),
+  ).rejects.toBe(lost);
+  expect(mocks.exec.mock.calls.some(([, args]) => args.at(-1) === second)).toBe(false);
+});

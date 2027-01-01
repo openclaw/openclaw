@@ -214,7 +214,7 @@ async function recoverOrphansOnTarget(
     store.custodyScope,
     containerIds,
     signal,
-    retainFailure,
+    { assertCurrent: store.assertCurrent, onInspectionError: retainFailure },
   )) {
     const current = await store.list();
     store.assertCurrent();

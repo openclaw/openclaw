@@ -1220,6 +1220,7 @@ it.each([
   "first cleanup failure",
   "first inspection failure",
   "foreign child",
+  "daemon change",
   "other registered parent",
   "workspace settlement",
 ] as const)(
@@ -1243,7 +1244,8 @@ it.each([
     const other = scenario === "other registered parent";
     const firstBlocked =
       scenario === "first cleanup failure" || scenario === "first inspection failure";
-    const partial = scenario === "partial cleanup" || firstBlocked;
+    const daemonChange = scenario === "daemon change";
+    const partial = scenario === "partial cleanup" || firstBlocked || daemonChange;
     if (other) {
       await updateRegistry({ ...legacy(), containerName: otherName });
       const reservation = await store.reserve(
@@ -1273,11 +1275,12 @@ it.each([
     );
     let childRunning = true;
     let secondRunning = partial;
-    let refuseSecond = partial && !firstBlocked;
+    let refuseSecond = partial && !firstBlocked && !daemonChange;
     let refuseRemoval = scenario === "cleanup failure" || scenario === "first cleanup failure";
     let failInspection = scenario === "first inspection failure";
     let failRefresh = false;
     let foreignChild = scenario === "foreign child";
+    let changeDaemon = daemonChange;
     listed = scenario !== "missing";
     const removed: string[] = [];
     const original = vi.mocked(execContainer).getMockImplementation()!;
@@ -1285,6 +1288,10 @@ it.each([
       options?.assertCurrent?.();
       const originalEngine = engine.globalArgs?.[1] === target.globalArgs[1];
       if (args[0] === "info") {
+        if (originalEngine && changeDaemon && removed.length) {
+          changeDaemon = false;
+          return result("replacement-daemon");
+        }
         return result(originalEngine ? "original" : "alternate");
       }
       if (args[0] === "ps" && args.includes("label=openclaw.sessionKey=shared")) {
@@ -1380,14 +1387,17 @@ it.each([
       );
       return runtime;
     };
+    const failedNotice = async () => {
+      const failed = await run();
+      expect(failed.exit).toHaveBeenCalledWith(1);
+      return failed.error.mock.calls.flat().join("\n");
+    };
     if (foreignChild) {
       for (const unavailable of [false, true]) {
         childRunning = true;
         failRefresh = unavailable;
         removed.length = 0;
-        const failed = await run();
-        expect(failed.exit).toHaveBeenCalledWith(1);
-        const notice = failed.error.mock.calls.flat().join("\n");
+        const notice = await failedNotice();
         expect(removed).toEqual([childId]);
         expect(notice).toContain("foreign-stream");
         if (unavailable) {
@@ -1397,14 +1407,38 @@ it.each([
           expect(notice).toContain("still depends on this registration");
           expect(notice).not.toContain(childName);
         }
-        expect(await readRegistryEntry(name)).toMatchObject(legacy());
-        expect((await readRegistryEntry(name))?.runtimeState).toBeUndefined();
+        const entry = await readRegistryEntry(name);
+        expect(entry).toMatchObject(legacy());
+        expect(entry?.runtimeState).toBeUndefined();
       }
       failRefresh = false;
       foreignChild = false;
       removed.length = 0;
     }
-    if (partial) {
+    if (daemonChange) {
+      const failure = await expectSandboxWorkspaceRecovery(prepare(), /daemon changed/u);
+      const expectRecheck = (notice: string) => {
+        expect(removed).toEqual([childId]);
+        for (const [streamName, streamId] of [
+          [childName, childId],
+          [`openclaw-stream-${otherAttempt}`, otherChild],
+        ]) {
+          expect(notice).toContain(
+            `${streamName} (${streamId}) was found without a matching registry owner`,
+          );
+        }
+        expect(secondRunning).toBe(true);
+      };
+      expectRecheck(administratorMessage(failure));
+      childRunning = true;
+      changeDaemon = true;
+      removed.length = 0;
+      const notice = await failedNotice();
+      expect(notice).toMatch(/daemon changed/u);
+      expectRecheck(notice);
+      expect(await readRegistryEntry(name)).toMatchObject({ containerName: name });
+      removed.length = 0;
+    } else if (partial) {
       const secondName = `openclaw-stream-${otherAttempt}`;
       const blocked = firstBlocked
         ? { name: childName, id: childId }
@@ -1429,9 +1463,7 @@ it.each([
         secondRunning = true;
         failRefresh = unavailable;
         removed.length = 0;
-        const failed = await run();
-        expect(failed.exit).toHaveBeenCalledWith(1);
-        const notice = failed.error.mock.calls.flat().join("\n");
+        const notice = await failedNotice();
         expect(notice).toMatch(detail);
         expect(removed).toEqual(attempted);
         if (unavailable) {
@@ -1457,9 +1489,7 @@ it.each([
       removed.length = 0;
     }
     if (refuseRemoval) {
-      const failed = await run();
-      expect(failed.exit).toHaveBeenCalledWith(1);
-      expect(failed.error.mock.calls.flat().join("\n")).toContain(childName);
+      expect(await failedNotice()).toContain(childName);
       expect(removed).toEqual([childId]);
       expect(await readRegistryEntry(name)).toMatchObject({ containerName: name });
       refuseRemoval = false;

@@ -448,7 +448,10 @@ export async function retirePreviousSharedStreams(params: {
       assertCurrent();
       signal.throwIfAborted();
       if (error instanceof DockerPersistentTargetChangedError) {
-        throw streamCleanupError(error);
+        throw recoveryNotice([
+          streamCleanupError(error),
+          ...rows.filter(relevant).map((row) => missingRegistryOwner(row, true)),
+        ]);
       }
       failures.push(streamCleanupError(error));
     }
@@ -877,7 +880,10 @@ export async function retireLegacySharedSandboxes(
         });
       } catch (error) {
         if (error instanceof DockerPersistentTargetChangedError) {
-          throw streamCleanupError(error);
+          throw recoveryNotice([
+            streamCleanupError(error),
+            ...listed.filter(unregistered).map((row) => missingRegistryOwner(row, true)),
+          ]);
         }
         retainFailure(streamCleanupError(error));
       }
