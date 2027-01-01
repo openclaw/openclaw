@@ -147,12 +147,13 @@ export class ConversationScribeWork {
     timezone?: string,
     now = Date.now(),
     startedAtMs?: number,
+    declared = false,
   ): ConversationScribeWork | undefined {
-    if (!prompt.includes("knowledge_plan_conversations")) {
+    if (!declared && !prompt.includes("knowledge_plan_conversations")) {
       return undefined;
     }
     const settings =
-      /^- Conversations: (active only|active and archived), (from any time|from the last (30|90) days|from today on \(new conversations only\))\.$/m.exec(
+      /^- Conversations: (active only|active and archived), (from any time|from the last (30|90) days|from today on \(new conversations only\))\.[ \t]*$/m.exec(
         prompt,
       );
     if (!settings) {
@@ -1139,7 +1140,7 @@ export function createConversationScribeToolBindings(
       const work = getWork();
       if (!work) {
         throw new Error(
-          "This Scribe run's '- Conversations: …' source settings don't match a supported option, so nothing was published. Restore a supported settings line, such as '- Conversations: active only, from any time.', in the Scribe's source settings, then run it again.",
+          "This Scribe run's '- Conversations: …' source settings don't match a supported option, so nothing was published. In Scribes, use Reset on the edited run message (or Start again for a one-time run), choose the date range you want, then run it again.",
         );
       }
       return work.finishWindow(key, through, partial);

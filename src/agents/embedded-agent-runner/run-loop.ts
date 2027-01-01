@@ -186,6 +186,7 @@ export async function runPreparedEmbeddedLoop(
       typeof params.toolBindings?.knowledge_scribe_started_at === "number"
         ? params.toolBindings.knowledge_scribe_started_at
         : undefined,
+      true,
     );
     work.conversationScribe?.resumeAfterRefresh();
     terminalRetryState.completionCheck.conversationScribe = work.conversationScribe;

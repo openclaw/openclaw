@@ -508,6 +508,24 @@ it("does not checkpoint a final history page reached across a gap", () => {
   expect(work.publicationWindow(key, 1000)).toBe(1046);
 });
 
+it("recognizes a declared conversation Scribe from its binding and tolerates trailing scope whitespace", () => {
+  const key = "agent:main:scribe";
+  const declared = (prompt: string) =>
+    ConversationScribeWork.fromPrompt(key, prompt, undefined, undefined, undefined, true);
+  const scope = "- Conversations: active only, from the last 30 days.";
+  const delegated = `${scope}\nFollow "Learn from conversations" in the knowledge-ingest skill.`;
+  expect(ConversationScribeWork.fromPrompt(key, delegated)).toBeUndefined();
+  expect(declared(delegated)).toBeDefined();
+  expect(
+    ConversationScribeWork.fromPrompt(key, `${scope} \nUse knowledge_plan_conversations.`),
+  ).toBeDefined();
+  expect(
+    declared(
+      "- Conversations: active only, since 1970-01-01T00:00:01.000Z.\nUse knowledge_plan_conversations.",
+    ),
+  ).toBeUndefined();
+});
+
 it.each([false, true, "unstamped", "stale", "lost"])("slots: %s", async (emptyRefill) => {
   const empty = "agent:main:empty";
   const readable = "agent:main:readable";

@@ -1880,15 +1880,15 @@ it("persists observed listing activity through the plugin-harness tool surface",
               totalMessages: 2,
             };
     });
+  let activeFixture = f;
   const pluginResolve = vi
     .spyOn(pluginTools, "resolveOpenClawPluginToolsForOptionsAsync")
     .mockImplementation(async ({ options }) => {
-      f.context.toolBindings = options?.toolBindings;
-      return f.registeredTools();
+      activeFixture.context.toolBindings = options?.toolBindings;
+      return activeFixture.registeredTools();
     });
   const { admittedAttempt, closeAdmissions } = admissionFixture();
   const config = { agents: { entries: { main: {} } }, plugins: { enabled: false } };
-  const base = { config, workspaceDir: f.f.stateRoot, cwd: f.f.stateRoot };
   setRuntimeConfigSnapshot(config);
   onTestFinished(() => {
     gateway.mockRestore();
@@ -1901,9 +1901,16 @@ it("persists observed listing activity through the plugin-harness tool surface",
     runId: string,
     extra?: Record<string, unknown>,
     prompt = "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+    targetFixture = f,
   ) => {
+    activeFixture = targetFixture;
+    const scopedBase = {
+      config,
+      workspaceDir: targetFixture.f.stateRoot,
+      cwd: targetFixture.f.stateRoot,
+    };
     const { attempt } = await admittedAttempt(runId, {
-      ...base,
+      ...scopedBase,
       sessionKey: "agent:main:scribe",
       prompt,
       toolBindings: { knowledge_scribe: "conversations" },
@@ -1911,7 +1918,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
     const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
     onTestFinished(host.close);
     const tools = await host.capabilities.createToolSurfaceAsync!({
-      ...base,
+      ...scopedBase,
       agentId: "main",
       sessionKey: attempt.sessionKey,
       toolBindings: { knowledge_scribe: "conversations", ...extra },
@@ -1962,14 +1969,42 @@ it("persists observed listing activity through the plugin-harness tool surface",
   });
   await expect(fin(s3, [])).rejects.toThrow("No complete read");
 
+  const unreadableStore = await register();
   const s4 = await open(
     "codex-scribe-4",
     undefined,
     "- Conversations: active only, since 1970-01-01T00:00:01.000Z.\nUse knowledge_plan_conversations.",
+    unreadableStore,
   );
   expect(await plan(s4)).toMatchObject({ pending: [src], covered: [] });
   await hist(s4, { offset: 0, limit: 1 });
   await hist(s4, { offset: 1, limit: 1 });
   await expect(fin(s4, [])).rejects.toThrow("source settings don't match a supported option");
-  expect(await plan(await open("codex-scribe-5"))).toMatchObject({ pending: [src], covered: [] });
+  expect(
+    await plan(await open("codex-scribe-5", undefined, undefined, unreadableStore)),
+  ).toMatchObject({ pending: [src], covered: [] });
+
+  const trailingStore = await register();
+  const s6 = await open(
+    "codex-scribe-6",
+    undefined,
+    "- Conversations: active only, from any time. \nUse knowledge_plan_conversations.",
+    trailingStore,
+  );
+  expect(await plan(s6)).toMatchObject({ pending: [src], covered: [] });
+  await hist(s6, { offset: 0, limit: 1 });
+  await hist(s6, { offset: 1, limit: 1 });
+  expect(await fin(s6)).toMatchObject({ state: "published", through: 1003 });
+
+  const delegatedStore = await register();
+  const s7 = await open(
+    "codex-scribe-7",
+    undefined,
+    '- Conversations: active only, from any time.\nFollow "Learn from conversations" in the "Scribe runs" section of the knowledge-ingest skill, for the conversations in the settings.',
+    delegatedStore,
+  );
+  expect(await plan(s7)).toMatchObject({ pending: [src], covered: [] });
+  await hist(s7, { offset: 0, limit: 1 });
+  await hist(s7, { offset: 1, limit: 1 });
+  expect(await fin(s7)).toMatchObject({ state: "published", through: 1003 });
 });

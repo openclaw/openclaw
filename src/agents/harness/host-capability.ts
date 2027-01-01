@@ -239,6 +239,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
               typeof attempt.toolBindings?.knowledge_scribe_started_at === "number"
                 ? attempt.toolBindings.knowledge_scribe_started_at
                 : undefined,
+              true,
             )
           : undefined))
       : undefined;
