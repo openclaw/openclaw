@@ -9,7 +9,7 @@ import {
   persistentTrials,
   summarizeFresh,
   summarizePersistent,
-} from "../../scripts/perf/sandbox-tmpfs-samples.mts";
+} from "../../scripts/perf/sandbox-measure-samples.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 function cycle(value: number) {
