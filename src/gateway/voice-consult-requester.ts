@@ -69,7 +69,7 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
         session: { agentId, sessionKey },
         context,
         assertCurrent: () => {
-          if (resolve() !== context) {
+          if (resolve?.() !== context) {
             throw unavailable();
           }
         },
@@ -89,7 +89,7 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
     await run(async () => {
       captured.assertInvocationCurrent?.();
     });
-    return { sessionId, sessionKey, run };
+    return { sessionId, sessionKey, lifecycleRevision: revision ?? null, run };
   } finally {
     captured.release?.();
   }

@@ -611,7 +611,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
     ).resolves.toContain("cannot consult");
   });
 
-  it.each(["original", "replaced", "disabled", "recovered"] as const)(
+  it.each(["original", "replaced", "disabled", "recovered", "reset"] as const)(
     "consults only the outbound tool's captured session (%s)",
     async (scenario) => {
       const key = "agent:main:project";
@@ -624,16 +624,17 @@ describe("createVoiceCallRuntime lifecycle", () => {
         requesterConsults.set(mocks.managerGetCall(), {
           sessionKey: key,
           sessionId: "original",
+          lifecycleRevision: null,
           run: async (work) => work(),
         });
       }
       const run = answeringAgent("Answer.");
       const runtime = createConsultRuntime(run, {
-        [key]: { sessionId: scenario === "replaced" ? "new" : "original", updatedAt: 1 },
-      });
-      Object.assign(runtime.session, {
-        runWithWorkAdmission: async (_: unknown, work: (signal: AbortSignal) => Promise<unknown>) =>
-          work(new AbortController().signal),
+        [key]: {
+          sessionId: scenario === "replaced" ? "new" : "original",
+          lifecycleRevision: scenario === "reset" ? "new-generation" : undefined,
+          updatedAt: 1,
+        },
       });
       const handler = await startConsult(
         createRealtimeConfig({
@@ -642,7 +643,14 @@ describe("createVoiceCallRuntime lifecycle", () => {
         }),
         runtime,
       );
-      const result = await handler({ question: "Status?" }, "call-1", {});
+      const pending = handler({ question: "Status?" }, "call-1", {});
+      if (scenario === "reset") {
+        await expect(pending).rejects.toThrow(/replaced/);
+        expect(runtime.session.prepareSessionEntryPatch).not.toHaveBeenCalled();
+        expect(run).not.toHaveBeenCalled();
+        return;
+      }
+      const result = await pending;
       if (scenario === "original") {
         expect(result).toEqual({ text: "Answer." });
         expect(consultParamsFrom(run)).toMatchObject({

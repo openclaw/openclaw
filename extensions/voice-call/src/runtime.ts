@@ -464,7 +464,7 @@ export async function createVoiceCallRuntime(params: {
             : undefined;
           const toolPolicyCeilingSessionKey = readCallToolPolicyCeilingSessionKey(call);
           const runInServiceContext = params.runInServiceContext ?? (<T>(run: () => T): T => run());
-          const consult = (signal?: AbortSignal) =>
+          const consult = () =>
             runInServiceContext(() =>
               consultRealtimeVoiceAgent({
                 cfg,
@@ -503,20 +503,11 @@ export async function createVoiceCallRuntime(params: {
                   voice_call: { kind: "active-call", callId: call.callId },
                 },
                 extraSystemPrompt: `${REALTIME_VOICE_CONSULT_SYSTEM_PROMPT} The bound call id is ${JSON.stringify(call.callId)}.\n\n${buildCallBriefInstructions(call)}`,
-                abortSignal: signal,
+                abortSignal: handlerContext.abortSignal,
+                expectedLifecycleRevision: pin?.lifecycleRevision,
               }),
             );
-          if (!pin) {
-            return consult(handlerContext.abortSignal);
-          }
-          return agentRuntime.session.runWithWorkAdmission(
-            {
-              sessionKey: pin.sessionKey,
-              storePath: agentRuntime.session.resolveStorePath(cfg.session?.store, { agentId }),
-              signal: handlerContext.abortSignal,
-            },
-            (signal) => pin.run(() => consult(signal)),
-          );
+          return pin ? pin.run(consult) : consult();
         },
       );
     }
