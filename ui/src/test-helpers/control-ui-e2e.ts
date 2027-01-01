@@ -800,20 +800,25 @@ function installControlUiMockGateway(
   };
   let configRevision = 0;
   let configFixture = scenario.methodResponses["config.get"];
-  const rawFileOnLoad = hasRawConfig(configFixture) ? configFixture : null;
+  let rawFileOnLoad = hasRawConfig(configFixture) ? configFixture : null;
   let configState: MockConfigSnapshot | null = null;
   try {
     const raw = window.sessionStorage.getItem(configStateKey);
     const stored: unknown = raw ? JSON.parse(raw) : null;
     if (isRecord(stored) && typeof stored.revision === "number") {
       configRevision = stored.revision;
-      if (!isConfigScript(configFixture)) {
-        configState = readMockSnapshot(stored.snapshot, true);
-        if (projectsConfigFile(configFixture, stored.fixture)) {
-          configFixture = stored.fixture;
-        } else if (!sameConfigFile(configFixture, stored.fixture)) {
-          configState = null;
-        }
+      configState = readMockSnapshot(stored.snapshot, true);
+      // A read script restarts at its first reply. Restore the backing file and its
+      // write rules first, so a status reply cannot replace them on reload.
+      if (
+        isConfigScript(configFixture) ||
+        fixtureRejected(configFixture) ||
+        projectsConfigFile(configFixture, stored.fixture)
+      ) {
+        configFixture = stored.fixture;
+        rawFileOnLoad = hasRawConfig(stored.rawFileOnLoad) ? stored.rawFileOnLoad : null;
+      } else if (!sameConfigFile(configFixture, stored.fixture)) {
+        configState = null;
       }
     }
   } catch {}
@@ -823,7 +828,12 @@ function installControlUiMockGateway(
     try {
       window.sessionStorage.setItem(
         configStateKey,
-        JSON.stringify({ snapshot, revision: configRevision, fixture: configFixture }),
+        JSON.stringify({
+          snapshot,
+          revision: configRevision,
+          fixture: configFixture,
+          rawFileOnLoad,
+        }),
       );
     } catch {}
   }
@@ -935,16 +945,19 @@ function installControlUiMockGateway(
         }
       }
       persistMockConfig();
-      return;
+      return false;
     }
     if (rawFileOnLoad && (!configHash(next) || !hasFileContents(next))) {
-      return;
+      return false;
     }
     const sameConfiguredFile = sameConfigFile(next, configFixture);
     configFixture = next;
     if (!sameConfiguredFile) {
       persistMockConfig(null);
     }
+    // Preserve a selected script reply verbatim. A projection or a miss still needs
+    // the backing file's derived configuration and revision fields.
+    return isRecord(next) && isRecord(next.config);
   }
 
   function mockConfigSource(snapshot: MockConfigSnapshot) {
@@ -1595,14 +1608,15 @@ function installControlUiMockGateway(
       }
       const scripted = isConfigScript(scenario.methodResponses[method]);
       const view = configured.found ? configured.value : rawFileOnLoad;
-      if (scripted && (configured.found || rawFileOnLoad)) {
-        selectConfigFixture(view);
+      if (scripted && !configured.found && !rawFileOnLoad) {
+        return {};
       }
+      const selectedFile = scripted && selectConfigFixture(view);
       if (isLimitedView(view)) {
         return view;
       }
-      if (scripted && !rawFileOnLoad) {
-        return configured.found ? (configState ?? configFixture) : {};
+      if (scripted && (!rawFileOnLoad || (configured.found && selectedFile))) {
+        return configState ?? configFixture;
       }
       const snapshot = configState ?? readMockSnapshot(configFixture);
       if (snapshot || rawFileOnLoad || hasFileContents(configFixture)) {
@@ -2554,8 +2568,12 @@ function installControlUiMockGateway(
       scenario.methodResponses[method] = payload;
       responseFixtures.resetSequence(method);
       methodResponseOverrides[method] = payload;
-      if (method === "config.get" && !isConfigScript(payload) && !fixtureRejected(payload)) {
-        selectConfigFixture(payload);
+      if (method === "config.get") {
+        if (isConfigScript(payload) || fixtureRejected(payload)) {
+          persistMockConfig();
+        } else {
+          selectConfigFixture(payload);
+        }
       }
       try {
         window.sessionStorage.setItem(

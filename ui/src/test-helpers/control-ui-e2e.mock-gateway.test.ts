@@ -972,6 +972,8 @@ it.for(["config.set", "config.apply"] as const)(
     const gateway = getGateway(gatewayPage.window);
     const { request, frames } = gatewayPage.connect();
     await flushMockTimers();
+    const original = await request("original", "config.get", {});
+    expect(original).toMatchObject(seed);
     gateway.setMethodResponse("config.get", { sequence: [{ config: {} }] });
     gateway.setMethodResponse(method, { sequence: [{ marker: "first" }, { marker: "second" }] });
     const read = await request("read", "config.get", {});
@@ -981,8 +983,56 @@ it.for(["config.set", "config.apply"] as const)(
       ok: false,
       error: { code: "INVALID_REQUEST" },
     });
-    expect(read).toMatchObject(seed);
+    expect(read).toEqual(original);
     expect(receipt).toMatchObject({ ok: true, marker: "first", hash: "mock-config-hash-1" });
+  },
+);
+
+it.for(
+  ["config.set", "config.apply"].flatMap((method) =>
+    ["direct", "sequence", "cases"].map((read) => ({ method, read })),
+  ),
+)(
+  "keeps the saved file and checks $method revisions across a $read status reload",
+  async ({ method, read }, { gatewayPage }) => {
+    const initial = { hash: "initial", raw: "{}", config: {} };
+    const script = createControlUiMockGatewayInitScript({
+      methodResponses: { "config.get": initial },
+    });
+    gatewayPage.execute(script);
+    const client = gatewayPage.connect();
+    await flushMockTimers();
+    const config = { logging: { level: "debug" } };
+    const raw = JSON.stringify(config);
+    const saved = await client.request("save", method, { baseHash: initial.hash, raw });
+    const gateway = getGateway(gatewayPage.window);
+    const status = { config: {} };
+    gateway.setMethodResponse(
+      "config.get",
+      read === "direct"
+        ? { hash: saved.hash, config }
+        : read === "sequence"
+          ? { sequence: [status] }
+          : { cases: [{ match: {}, response: status }] },
+    );
+    gateway.setMethodResponse(method, { sequence: [{ marker: "first" }, { marker: "second" }] });
+    const before = await client.request("before", "config.get", {});
+    expect(before).toMatchObject({ raw, config, hash: "mock-config-hash-1" });
+
+    gatewayPage.execute(script);
+    const { request, frames } = gatewayPage.connect();
+    await flushMockTimers();
+    expect(await request("after", "config.get", {})).toEqual(before);
+    await request("stale", method, { baseHash: initial.hash, raw: "{}" });
+    expect(frames.find((frame) => frame.id === "stale")).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_REQUEST" },
+    });
+    expect(await request("retry", method, { baseHash: saved.hash, raw: "{}" })).toMatchObject({
+      ok: true,
+      marker: "first",
+      hash: "mock-config-hash-2",
+    });
   },
 );
 
