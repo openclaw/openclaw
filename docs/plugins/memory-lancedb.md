@@ -148,20 +148,23 @@ If you remove the setting while the Gateway is running, the protection ends
 without a restart. To keep guests out, stop the Gateway first and keep it stopped
 until LanceDB is disabled:
 
-1. Run `openclaw gateway stop`.
+1. Stop the Gateway. If you use OpenClaw.app, quit it first, because it can start
+   the Gateway again. Then run `openclaw gateway stop`, or use whatever else runs
+   your Gateway. Continue only when `openclaw gateway status` shows a failed
+   connectivity check and no running service.
 2. Run `openclaw config unset plugins.entries.memory-lancedb.config.ownerOnly`.
 3. Install the older version. Do not let the install start the Gateway.
 4. Run `openclaw plugins disable memory-lancedb`.
-5. Run `openclaw gateway start`.
+5. Start the Gateway again, or reopen OpenClaw.app.
 
 Disabling LanceDB turns memory off for you too, and keeps the plugin's settings
 and stored memories.
 
-If the older version is already installed and the Gateway will not start, run
-`openclaw gateway stop` first, so the service cannot start again with LanceDB on.
-Then delete `ownerOnly` from `openclaw.json` by hand and continue with step 4. Do
-not use `openclaw doctor --fix` for this: it can turn the plugin off and remove
-all its settings.
+If the older version is already installed and the Gateway will not start, do
+step 1 first, so the Gateway cannot start again with LanceDB on. Then delete
+`ownerOnly` from `openclaw.json` by hand and continue with step 4. Do not use
+`openclaw doctor --fix` for this: it can turn the plugin off and remove all its
+settings.
 
 ## Embedding config
 
