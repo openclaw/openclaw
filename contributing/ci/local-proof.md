@@ -353,9 +353,11 @@ reinterpret project selectors or change the pinned executable.
 If no matching installation is available, pnpm runs the pinned package on
 platforms where it supplies a binary.
 
-The checker applies file filters once, including Python named groups and
-backreferences. A reference to a skipped optional group fails to match.
-A group that matched an empty string can match again, even inside a lookahead.
+The checker applies file filters once with [PCRE2](https://www.pcre.org/current/doc/html/pcre2pattern.html) through a development-only WebAssembly package.
+This keeps Python named groups and backreferences working inside repeats and
+lookaheads. A reference to a skipped group fails. An empty capture can match
+again, and a later iteration can still see a previous capture.
+The checker adjusts the word and whitespace classes to match Python.
 The checker gives prek a config with the pinned Go hook, its arguments,
 dependencies, language version and filename setting. This keeps a second
 regular expression engine from dropping selected workflows.

@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { accessSync, constants, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { basename } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { createPCRE2, EXTRA_FLAGS, FLAGS, type PCRE2 } from "pcre2-wasm";
 import { parse } from "yaml";
 import { z } from "zod";
 import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
@@ -139,106 +140,51 @@ const unicodeWord = "\\p{L}\\p{N}_";
 const word = `[${unicodeWord}]`;
 const boundary = `(?:(?<!${word})(?=${word})|(?<=${word})(?!${word}))`;
 
-function hookPattern(source: string) {
-  const flags = /^\(\?([imsx]+)\)/u.exec(source);
-  const mode = flags?.[1] ?? "";
-  const pattern = source.slice(flags?.[0].length ?? 0);
-  const verbose = mode.includes("x");
-  let compact = "";
+function hookPattern(engine: PCRE2, source: string, files: string[]) {
+  const verbose = /^\(\?[ims]*x[imsx]*\)/u.test(source);
+  let pattern = "";
   let inClass = false;
-  const hasReferences = /\\[1-9]|\(\?P=/u.test(pattern);
-  const names = new Map<string, number>();
-  const groups: number[] = [];
-  let captures = 0;
-  const capture = (name?: string) => {
-    const id = ++captures;
-    if (name) {
-      if (names.has(name)) {
-        throw new Error("Duplicate Python group name");
-      }
-      names.set(name, id);
-    }
-    if (!hasReferences) {
-      groups.push(0);
-      return "(";
-    }
-    groups.push(id);
-    return "(?:(?<g" + id + ">";
-  };
-  const reference = (id: number | undefined) => {
-    if (!id || id > captures || groups.includes(id)) {
-      throw new Error("Invalid Python group reference");
-    }
-    // JS lets a skipped group match empty. A capture on a nonempty workflow
-    // path always sees a neighbor, even if the capture itself was empty.
-    // Only a skipped group can replay both markers at the end of the path.
-    const neighbors = "\\k<prev" + id + ">\\k<next" + id + ">";
-    const participated = "(?=[\\s\\S]*$(?!" + neighbors + "))";
-    return "(?:" + participated + "\\k<g" + id + ">)";
-  };
-  for (let i = 0; i < pattern.length; i++) {
-    const char = pattern[i]!;
-    if (char === "\\" && i + 1 < pattern.length) {
-      const next = pattern[++i]!;
-      if (!inClass && /[1-9]/u.test(next)) {
-        const digits = /[0-9]/u.test(pattern[i + 1] ?? "") ? next + pattern[++i] : next;
-        compact += reference(Number(digits));
-      } else if (!inClass && next === "A") {
-        compact += "(?<![\\s\\S])";
-      } else if (!inClass && (next === "Z" || next === "z")) {
-        compact += "(?![\\s\\S])";
-      } else if (!inClass && (next === "b" || next === "B")) {
-        compact += next === "b" ? boundary : `(?!${boundary})`;
+  for (let i = 0; i < source.length; i++) {
+    const char = source[i]!;
+    if (char === "\\" && i + 1 < source.length) {
+      const next = source[++i]!;
+      if (!inClass && (next === "b" || next === "B")) {
+        pattern += next === "b" ? boundary : "(?!" + boundary + ")";
       } else if (next === "w" || next === "W") {
         if (inClass && next === "W") {
           throw new Error("Use a negated word class instead of nested \\W");
         }
-        compact += inClass ? unicodeWord : `[${next === "W" ? "^" : ""}${unicodeWord}]`;
+        pattern += inClass ? unicodeWord : "[" + (next === "W" ? "^" : "") + unicodeWord + "]";
       } else if (next === "s" || next === "S") {
         const ranges = pythonSpaces[next];
-        compact += inClass ? ranges : `[${ranges}]`;
-      } else if (next === "d" || next === "D") {
-        compact += next === "d" ? "\\p{Nd}" : "\\P{Nd}";
+        pattern += inClass ? ranges : "[" + ranges + "]";
       } else {
-        compact += /[ \t\v\f\r\n#]/u.test(next) ? next : char + next;
-      }
-    } else if (!inClass && pattern.startsWith("(?P", i)) {
-      const group =
-        /^\(\?P(?:<([_\p{XID_Start}]\p{XID_Continue}*)>|=([_\p{XID_Start}]\p{XID_Continue}*)\))/u.exec(
-          pattern.slice(i),
-        );
-      if (!group) {
-        throw new Error("Invalid Python group name");
-      }
-      compact += group[1] ? capture(group[1]) : reference(names.get(group[2]!));
-      i += group[0].length - 1;
-    } else if (!inClass && char === "(") {
-      if (pattern[i + 1] === "?") {
-        groups.push(0);
-        compact += char;
-      } else {
-        compact += capture();
-      }
-    } else if (!inClass && char === ")") {
-      const id = groups.pop();
-      compact += ")";
-      if (id) {
-        compact += "(?<=(?<prev" + id + ">[\\s\\S]?))(?=(?<next" + id + ">[\\s\\S]?)))";
+        pattern += char + next;
       }
     } else if (verbose && !inClass && char === "#") {
-      const end = pattern.indexOf("\n", i);
+      const end = source.indexOf("\n", i);
       if (end < 0) {
         break;
       }
       i = end;
-    } else if (!verbose || inClass || !/[ \t\v\f\r\n]/u.test(char)) {
+      pattern += "\n";
+    } else {
       if (char === "[" || char === "]") {
         inClass = char === "[";
       }
-      compact += char;
+      pattern += char;
     }
   }
-  return new RegExp(compact, mode.replace("x", "") + "u");
+  const matcher = engine.compile(
+    pattern,
+    FLAGS.UCP | FLAGS.NEVER_BACKSLASH_C,
+    EXTRA_FLAGS.ALT_BSUX,
+  );
+  try {
+    return new Set(files.filter((file) => matcher.test(file)));
+  } finally {
+    matcher.destroy();
+  }
 }
 
 function workflowType(file: string, type: string) {
@@ -263,6 +209,7 @@ function workflowType(file: string, type: string) {
 }
 
 function selectPinnedHook(
+  engine: PCRE2,
   config: z.infer<typeof workflowConfig>,
   repo: string,
   revision: string,
@@ -279,7 +226,7 @@ function selectPinnedHook(
     for (const pattern of [config[key], hook[key]]) {
       if (pattern !== undefined) {
         try {
-          result.push(hookPattern(pattern));
+          result.push(hookPattern(engine, pattern, files));
         } catch (error) {
           throw new Error(`Invalid ${key} pattern for ${id} in ${configPath}`, { cause: error });
         }
@@ -295,8 +242,8 @@ function selectPinnedHook(
     : files.filter((name) => {
         const matches = (type: string) => workflowType(name, type);
         return (
-          include.every((pattern) => pattern.test(name)) &&
-          !exclude.some((pattern) => pattern.test(name)) &&
+          include.every((pattern) => pattern.has(name)) &&
+          !exclude.some((pattern) => pattern.has(name)) &&
           hook.types.every(matches) &&
           (!hook.types_or.length || hook.types_or.some(matches)) &&
           !hook.exclude_types.some(matches)
@@ -545,14 +492,23 @@ try {
     .toSorted()
     .map((file) => `${WORKFLOW_DIR}/${file}`)
     .filter((file) => lstatSync(file).isFile());
+  const engine = await createPCRE2();
   const actionlint = selectPinnedHook(
+    engine,
     config,
     ACTIONLINT_REPO,
     ACTIONLINT_REVISION,
     "actionlint",
     workflows,
   );
-  const zizmor = selectPinnedHook(config, ZIZMOR_REPO, ZIZMOR_REVISION, "zizmor", workflows);
+  const zizmor = selectPinnedHook(
+    engine,
+    config,
+    ZIZMOR_REPO,
+    ZIZMOR_REVISION,
+    "zizmor",
+    workflows,
+  );
   runActionlint(actionlint);
   await runZizmor(zizmor);
 
