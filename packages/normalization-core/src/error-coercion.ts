@@ -2,6 +2,7 @@ export { toStringifiedError } from "./stringified-error.js";
 
 export type FormatErrorMessageOptions = {
   includeCode?: boolean;
+  readCauses?: typeof readErrorCauses;
   replacer?: (key: string, value: unknown) => unknown;
   redact?: (text: string) => string;
 };
@@ -145,7 +146,7 @@ export function formatErrorMessage(
     formatted = readErrorText(value, "message") || readErrorText(value, "name") || "Error";
     const seenMessages = new Set<string>([formatted]);
     const appendCauseMessage = (message: string | undefined): void => {
-      if (!message || seenMessages.has(message) || formatted.split(" | ").includes(message)) {
+      if (!message || seenMessages.has(message)) {
         return;
       }
       formatted += ` | ${message}`;
@@ -154,7 +155,7 @@ export function formatErrorMessage(
     if (options.includeCode) {
       appendCauseMessage(stringifyCodeOrStatus(readProperty(value, "code", options.replacer)));
     }
-    const causes = collectErrorGraphCandidates(value, readErrorCauses);
+    const causes = collectErrorGraphCandidates(value, options.readCauses ?? readErrorCauses);
     for (const cause of causes.slice(1)) {
       if (isErrorObject(cause)) {
         const message = readErrorText(cause, "message");

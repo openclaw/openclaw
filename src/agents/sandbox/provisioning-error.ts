@@ -1,6 +1,7 @@
 import {
   collectNestedErrorCandidates,
   formatErrorMessage as formatSharedErrorMessage,
+  readErrorCauses,
 } from "@openclaw/normalization-core/error-coercion";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { POSTGRES_QUERY_CANCELED_ERROR_NAME } from "../../infra/postgres-sync/protocol.js";
@@ -75,6 +76,14 @@ export function formatSandboxProvisioningMessage(
 ) {
   return formatSharedErrorMessage(error, {
     ...options,
+    readCauses: (current) => {
+      try {
+        if (current instanceof SandboxProvisioningError) {
+          return [];
+        }
+      } catch {}
+      return readErrorCauses(current);
+    },
     replacer: (key, value) =>
       key === "code" && value === SANDBOX_PROVISIONING_ERROR_CODE ? undefined : value,
     redact: redactSensitiveText,
@@ -86,8 +95,9 @@ export function toSandboxProvisioningError(error: unknown, backendId: string) {
     return error;
   }
   const detail =
-    formatSandboxProvisioningMessage(error) ||
-    `Sandbox backend "${backendId}" provisioning failed.`;
+    formatSandboxProvisioningMessage(error, {
+      includeCode: !(error instanceof AgentRunTerminalNoticeError),
+    }) || `Sandbox backend "${backendId}" provisioning failed.`;
   const message = isTrustedSecretSurfaceUnavailableError(error)
     ? `${detail} Fix the referenced secret, run \`${SECRET_DEGRADATION_RETRY_HINT}\`, then retry.`
     : detail;
