@@ -13,7 +13,7 @@ const modelCaptures = new WeakMap<
 >();
 
 type NativeAvailability = {
-  expiresAt: number;
+  expiresAt?: number;
   pending: ReturnType<typeof probeClaudeCliAuthStatus>;
 };
 const availability = new WeakMap<object, Map<string, NativeAvailability>>();
@@ -35,9 +35,14 @@ async function prepareClaudeCliAuth({
   );
   const now = Date.now();
   let capture = captures.get(key);
-  if (!capture || capture.expiresAt <= now) {
-    capture = { expiresAt: now + 60_000, pending: probeClaudeCliAuthStatus({ env }) };
-    captures.set(key, capture);
+  if (!capture || (capture.expiresAt !== undefined && capture.expiresAt <= now)) {
+    const next: NativeAvailability = {
+      pending: probeClaudeCliAuthStatus({ env }).finally(() => {
+        next.expiresAt = now + 60_000;
+      }),
+    };
+    captures.set(key, next);
+    capture = next;
   }
   const result = await capture.pending;
   signal?.throwIfAborted();
