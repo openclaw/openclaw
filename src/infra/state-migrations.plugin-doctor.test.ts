@@ -222,7 +222,8 @@ it.each([
 
   const kept = path.join(path.dirname(source), "retired-before-july-2026", path.basename(source));
   expect(result.changes).toContainEqual(expect.stringContaining(kept));
-  expect(result.warningDisposition).toBe(row.stops ? undefined : "recoverable");
+  expect(result.warningDisposition).toBeUndefined();
+  expect(result.warnings.length > 0).toBe(row.stops);
   expect(fs.existsSync(source)).toBe(false);
   expect(fs.readFileSync(kept, "utf8")).toBe("{}");
 });
