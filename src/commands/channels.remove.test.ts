@@ -715,6 +715,36 @@ describe("channelsRemoveCommand", () => {
     },
   );
 
+  it.each([
+    { name: "read-only", error: "OPENCLAW_NIX_MODE=1" },
+    { name: "changed during the prompt", error: "config changed since last load" },
+  ])("keeps the account running when the config is $name", async ({ name, error }) => {
+    const plugin = installWorkAccountChannel();
+    plugin.gateway = { startAccount: vi.fn() };
+    const onAccountConfigChanged = vi.fn();
+    plugin.lifecycle = { onAccountConfigChanged };
+    if (name === "read-only") {
+      vi.stubEnv("OPENCLAW_NIX_MODE", "1");
+    } else {
+      const snapshot = await configMocks.readConfigFileSnapshot();
+      configMocks.readConfigFileSnapshot.mockResolvedValue({ ...snapshot, hash: "loaded" });
+      prompterMocks.confirm.mockImplementationOnce(async () => {
+        configMocks.readConfigFileSnapshot.mockResolvedValue({ ...snapshot, hash: "edited" });
+        return true;
+      });
+    }
+
+    await expect(
+      channelsRemoveCommand({ channel: "external-chat", account: "work" }, runtime, {
+        hasFlags: true,
+      }),
+    ).rejects.toThrow(error);
+
+    expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
+    expect(onAccountConfigChanged).not.toHaveBeenCalled();
+    expect(configMocks.writeConfigFile).not.toHaveBeenCalled();
+  });
+
   it("channelsRemoveCommand refuses a colliding delete before runtime, lifecycle, or config effects", async () => {
     const plugin = installWorkAccountChannel();
     const cfg = {
