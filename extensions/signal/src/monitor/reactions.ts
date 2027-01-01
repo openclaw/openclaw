@@ -1,5 +1,6 @@
 import type { StatusReactionController } from "openclaw/plugin-sdk/channel-feedback";
 import type { SignalReactionNotificationMode } from "openclaw/plugin-sdk/config-contracts";
+import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeE164 } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -99,6 +100,18 @@ export function buildSignalReactionSystemEventText(params: {
   const base = `Signal reaction added: ${params.emojiLabel} by ${params.actorLabel} msg ${params.messageId}`;
   const withTarget = params.targetLabel ? `${base} from ${params.targetLabel}` : base;
   return params.groupLabel ? `${withTarget} in ${params.groupLabel}` : withTarget;
+}
+
+const SAFE_SIGNAL_FAILURE = /^Signal (?:HTTP|RPC|REST|UNIX RPC) (?:-?\d{1,5}(?=:)|[a-z][\w ()]*$)/;
+
+export function describeSignalReactionFailure(err: unknown): string {
+  const error = err instanceof Error ? err : undefined;
+  return (
+    SAFE_SIGNAL_FAILURE.exec(error?.message ?? "")?.[0] ??
+    extractErrorCode(error) ??
+    extractErrorCode(error?.cause) ??
+    "unknown error"
+  );
 }
 
 export async function finalizeSignalStatusReaction(params: {

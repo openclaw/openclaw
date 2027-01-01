@@ -62,6 +62,60 @@ describe("registerMessageCommands", () => {
     expect(runMessageAction).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["2026-12-28T12:00:00.000Z", true],
+    ["   ", false],
+  ])(
+    "warns and keeps end-time precedence when timeout gets both flags (until=%j)",
+    async (until, warns) => {
+      let stderr = "";
+      const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+        stderr += String(chunk);
+        return true;
+      });
+      try {
+        await createProgram().parseAsync(
+          [
+            "message",
+            "timeout",
+            "--channel",
+            "discord",
+            "--guild-id",
+            "g",
+            "--user-id",
+            "u",
+            "--duration-min",
+            "5",
+            "--until",
+            until,
+            "--dry-run",
+            "--json",
+          ],
+          { from: "user" },
+        );
+      } finally {
+        writeSpy.mockRestore();
+      }
+      expect(runMessageAction).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          action: "timeout",
+          channel: "discord",
+          durationMin: "5",
+          until,
+          dryRun: true,
+          json: true,
+        }),
+        expect.anything(),
+        expect.anything(),
+      );
+      expect(stderr).toBe(
+        warns
+          ? "warning: message timeout received both --duration-min and --until; using --until (--duration-min is ignored).\n"
+          : "",
+      );
+    },
+  );
+
   it("forwards the pinned resource id separately from the message id", async () => {
     await createProgram().parseAsync(
       [

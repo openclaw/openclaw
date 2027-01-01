@@ -297,10 +297,10 @@ export function resolveInitialDoctorHealthContributions(params: {
         healthChecks: {
           description: "Stale plugin-runtime symlinks are represented as findings.",
           defaultEnabled: false,
-          async detect() {
+          async detect(ctx) {
             const { collectStalePluginRuntimeSymlinkHealthFindings } =
               await import("../commands/doctor/shared/plugin-runtime-symlinks.js");
-            return collectStalePluginRuntimeSymlinkHealthFindings();
+            return collectStalePluginRuntimeSymlinkHealthFindings({ env: ctx.env });
           },
         },
         run: async () => {},

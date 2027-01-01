@@ -22,6 +22,7 @@ export async function waitForGatewayHealthyListener(params: {
   delayMs?: number;
   previousLockIdentity?: GatewayLockIdentity;
   waitIndefinitelyForPreviousOwner?: boolean;
+  requireVerifiedListener?: boolean;
   signal?: AbortSignal;
 }): Promise<GatewayPortHealthSnapshot> {
   const attempts = params.attempts ?? DEFAULT_RESTART_HEALTH_ATTEMPTS;
@@ -102,7 +103,7 @@ export async function waitForGatewayHealthyListener(params: {
       config: probeContext.config,
       configuredProbe,
       expectedListenerPid,
-      requireVerifiedListener: port !== params.port,
+      requireVerifiedListener: params.requireVerifiedListener === true || port !== params.port,
       signal: params.signal,
     });
     params.signal?.throwIfAborted();

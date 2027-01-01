@@ -26,6 +26,7 @@ import * as statusReplies from "../auto-reply/reply/commands-status.js";
 import * as goalContinuation from "../auto-reply/reply/goal-continuation.js";
 import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import { enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
+import * as queueLifecycle from "../auto-reply/reply/queue/lifecycle.js";
 import * as turnPreparation from "../auto-reply/reply/reply-agent-turn-preparation.js";
 import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
 import * as sessionEventTarget from "../auto-reply/reply/session-event-target.js";
@@ -480,18 +481,25 @@ export function registerGoalAutomaticContinuationCases(
           params.base.controllerInput,
           "Missing Goal starter input",
         ).mailbox;
-        for (const count of [1, 2]) {
+        const refreshes = [createDeferred(), createDeferred()];
+        const unqueued = refreshes.values();
+        const enqueue = queueLifecycle.markFollowupRunEnqueued;
+        const observeQueue = vi
+          .spyOn(queueLifecycle, "markFollowupRunEnqueued")
+          .mockImplementation((run) => {
+            const enqueued = enqueue(run);
+            if (enqueued && run.controllerInput?.progressCardRefresh) {
+              unqueued.next().value?.resolve();
+            }
+            return enqueued;
+          });
+        onTestFinished(() => observeQueue.mockRestore());
+        for (const queued of refreshes) {
           const refresh = await runInDetachedAsyncContext(() =>
             rpc("progressCard.refresh", { sessionKey, idempotencyKey: randomUUID() }),
           );
           expect(refresh.mock.calls[0]?.[0]).toBe(true);
-          await vi.waitFor(() =>
-            expect(
-              mailbox.entries.filter(
-                (input) => input.progressCardRefresh && input.phase === "waiting" && input.source,
-              ),
-            ).toHaveLength(count),
-          );
+          await queued.promise;
         }
         await queueMessage(runId);
         expect(await select(params)).toBe(false);

@@ -66,6 +66,25 @@ it.each<
 );
 
 it.each([
+  { toolSearch: { exclude: [{ name: "kept_target" }] }, webSearch: true },
+  { toolSearch: {}, webSearch: false },
+])("keeps web_search direct only when exclude adds to $toolSearch", ({ toolSearch, webSearch }) => {
+  const surface = createRuntime({
+    config: {
+      tools: { toolSearch },
+      agents: { ownership: "explicit", entries: { desk: { tools: { toolSearch: true } } } },
+    },
+    agentId: "desk",
+    model: { api: "openai-responses", toolSearchMode: "tools" },
+  }).compactTools(["web_search", "web_fetch", "kept_target"].map(createStubTool));
+  const names = surface.tools.map((tool) => tool.name);
+  expect(names).toContain("tool_search");
+  expect(names.includes("web_search")).toBe(webSearch);
+  expect(names.includes("kept_target")).toBe(webSearch);
+  expect(names).not.toContain("web_fetch");
+});
+
+it.each([
   { search: "web_search", get: "web_fetch", pluginId: "web-search" },
   { search: "memory_search", get: "memory_get", pluginId: "memory-core" },
 ])("keeps $search policy and provenance checks", ({ search, get, pluginId }) => {

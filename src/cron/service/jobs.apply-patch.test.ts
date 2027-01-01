@@ -32,6 +32,28 @@ const clearedFailureDestination = {
 const failureDefaults = { channel: "slack", to: "C123", accountId: "bot-b" };
 
 describe("applyJobPatch schedule retention", () => {
+  it("keeps the run block and starts a fresh recovery window when returning to temporary", () => {
+    const job = makeJob({
+      schedule: { kind: "every", everyMs: 60_000 },
+      lifetime: "temporary",
+      enabled: false,
+      state: { retiredAtMs: 123 },
+    });
+    applyJobPatch(job, { lifetime: "lasting" });
+    expect(job.enabled).toBe(false);
+    expect(job.state.retiredAtMs).toBe(123);
+    applyJobPatch(job, { lifetime: "temporary" }, { scheduleValidationNowMs: 5000 });
+    expect(job.enabled).toBe(false);
+    expect(job.state.retiredAtMs).toBe(5000);
+  });
+  it("keeps the selected lifetime across schedule changes and rejects destructive overrides", () => {
+    const job = makeJob({ schedule: { kind: "every", everyMs: 60_000 }, lifetime: "temporary" });
+    applyJobPatch(job, { schedule: { kind: "at", at: "2026-07-19T09:00:00.000Z" } });
+    expect(job.deleteAfterRun).toBe(false);
+    expect(() => applyJobPatch(job, { deleteAfterRun: true })).toThrow(/deleteAfterRun/);
+    expect(job.deleteAfterRun).toBe(false);
+  });
+
   it.each([
     { kind: "stream", command: ["true"], mode: "line" },
     { kind: "event", source: "custom-events", options: {} },

@@ -37,10 +37,11 @@ it("refuses a retired Voice Call log before the update changes anything", async 
   expect(await checkRelease()).toMatchObject({
     ok: false,
     reason: expect.stringContaining(
-      `Voice Call JSONL call log uses a retired pre-July 2026 format: ${log}`,
+      `Voice Call JSONL call log: these files are from before July 2026 and are no longer used: ${log}. Nothing was changed. Move them to another folder, then try again.`,
     ),
   });
   expect(listDirectoryTreeStrictSync(root)).toEqual(before);
+  expect(await fs.readFile(log, "utf8")).toBe("{}\n");
 });
 
 it.each([
@@ -138,7 +139,7 @@ it.each(["state", "agent"] as const)(
     const file = path.join(dir, kind === "state" ? "openclaw.sqlite" : "openclaw-agent.sqlite");
     const db = openNodeSqliteDatabase(file);
     db.exec(
-      `PRAGMA user_version=${(kind === "state" ? OPENCLAW_STATE_SCHEMA_VERSION : OPENCLAW_AGENT_SCHEMA_VERSION) + 1}`,
+      `PRAGMA user_version=${kind === "state" ? OPENCLAW_STATE_SCHEMA_VERSION + 2 : OPENCLAW_AGENT_SCHEMA_VERSION + 1}`,
     );
     db.close();
     const before = await fs.readFile(file);
@@ -146,7 +147,7 @@ it.each(["state", "agent"] as const)(
       ok: false,
       reason: expect.stringContaining(
         kind === "state"
-          ? `uses newer schema version ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`
+          ? `uses newer schema version ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`
           : "agent-schema-newer",
       ),
     });

@@ -4,8 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import * as conversationRegistry from "../config/sessions/conversation-registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import type { SessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import * as contextReader from "../config/sessions/session-transcript-read-worker-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as cliBackends from "../plugins/cli-backends.runtime.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { recordSessionParticipantBestEffort } from "../sessions/session-participant-recording.js";
@@ -26,6 +28,7 @@ import { forkSessionLatestTurn, prepareSessionFork, runSessionFork } from "./ses
 import { prepareSessionForkContext } from "./sessions/session-fork-context.js";
 import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
+import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { createMcpStubTool, createStubTool } from "./test-helpers/agent-tool-stubs.js";
 
 let state: OpenClawTestState;
@@ -206,6 +209,114 @@ it("forks on the caller's current model with the session's selected auth profile
   });
 });
 
+describe("model ref a session fork takes its settings from", () => {
+  const sonnet = "claude-sonnet-5-5";
+  it.each([
+    { name: "a chat's own ref", chat: "anthropic", turn: "claude-cli", expected: "anthropic" },
+    { name: "a legacy chat's ref", chat: "claude-cli", turn: "claude-cli", expected: "claude-cli" },
+    {
+      name: "unset for a selected ref",
+      chat: "claude-cli",
+      turn: "claude-cli",
+      select: "anthropic",
+      expected: undefined,
+    },
+    {
+      name: "unset for a selected legacy ref",
+      chat: "anthropic",
+      turn: "claude-cli",
+      select: "claude-cli",
+      expected: undefined,
+    },
+    {
+      name: "unset for a turn from before a switch to another model",
+      chat: "claude-cli",
+      chatModel: "claude-opus-5-5",
+      turn: "claude-cli",
+      expected: undefined,
+    },
+    {
+      name: "unset for a turn from before a switch to the same model elsewhere",
+      chat: "proxy",
+      turn: "claude-cli",
+      expected: undefined,
+    },
+    {
+      name: "unset for another provider's turn after a switch to the CLI",
+      chat: "anthropic",
+      turn: "proxy",
+      expected: undefined,
+    },
+  ])("is $name", async ({ chat, chatModel, turn, select, expected }) => {
+    onTestFinished(() => void vi.restoreAllMocks());
+    vi.spyOn(cliBackends, "resolveRuntimeCliBackends").mockReturnValue([
+      {
+        id: "claude-cli",
+        modelProvider: "anthropic",
+        pluginId: "anthropic",
+        subscriptionAuthDispatch: true,
+        config: { command: "claude" },
+      },
+    ]);
+    const run = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockResolvedValue({
+      payloads: [{ text: "answer" }],
+      meta: { durationMs: 1, agentMeta: { sessionId: "fork", provider: turn, model: sonnet } },
+    });
+    await withSessionState("fork-model-ref", async ({ scope }) => {
+      const entry = {
+        sessionId: scope.sessionId,
+        updatedAt: 1,
+        providerOverride: chat,
+        modelOverride: chatModel ?? sonnet,
+      };
+      await upsertSessionEntryCore(scope, entry);
+      const manager = SessionManager.open(scope);
+      await manager.appendMessageAsync({ role: "user", content: "hello", timestamp: 100 });
+      await manager.appendMessageAsync(
+        makeAgentAssistantMessage({
+          provider: turn,
+          model: sonnet,
+          content: [{ type: "text", text: "ok" }],
+        }),
+      );
+      await forkSessionLatestTurn({
+        cfg: {
+          models: {
+            providers: {
+              proxy: { baseUrl: "http://127.0.0.1:1", api: "anthropic-messages", models: [] },
+            },
+          },
+        },
+        agentId: scope.agentId,
+        owner: "plugin:advisor",
+        session: {
+          key: scope.sessionKey,
+          storePath: scope.storePath,
+          sessionId: scope.sessionId,
+          entry,
+        },
+        prompt: "review",
+        tools: [],
+        ...(select
+          ? { override: { provider: select, model: sonnet }, authorizeModelOverride: () => {} }
+          : {}),
+        operatorAuthority: undefined,
+        runId: "fork-model-ref-run",
+        timeoutMs: 30_000,
+        abortSignal: new AbortController().signal,
+        assertCurrent: () => {},
+        run: (work) => work(),
+        onSettled: (outcome) => outcome,
+      });
+      const input = run.mock.calls[0]?.[0];
+      expect(input?.sessionForkRequest?.modelRef).toEqual(
+        expected && { provider: expected, model: sonnet },
+      );
+      expect(input?.thinkLevel).toBeUndefined();
+    });
+  });
+});
+
 it("forks a chat whose model runs only in a plugin agent runtime on the agent's default model", async () => {
   await withSessionState("runtime-only-fallback-fork", async ({ scope }) => {
     setActivePluginRegistry(createEmptyPluginRegistry());
@@ -273,6 +384,7 @@ it("forks a chat whose model runs only in a plugin agent runtime on the agent's 
 
     const forked = await fork("fallback-fork-run", withDefault("openai/gpt-test"));
     expect(spy.mock.calls[0]?.[0]).toMatchObject({ provider: "openai", model: "gpt-test" });
+    expect(spy.mock.calls[0]?.[0].sessionForkRequest?.modelRef).toBeUndefined();
     expect(forked).toMatchObject({
       status: "settled",
       value: {
@@ -481,6 +593,60 @@ describe("settled fork cache identity and fastMode propagation", () => {
       expect(release).toHaveBeenCalledOnce();
     });
   });
+
+  it.each(["the chat changes", "the provider refuses"])(
+    "counts a fork as cancelled only when %s",
+    async (cause) => {
+      await withSessionState("fork-stopped", async ({ scope, state: fixture }) => {
+        const manager = SessionManager.open(scope);
+        const { anchor } = await manager.appendMessageWithTranscriptAnchorAsync({
+          role: "user",
+          content: "Can you review this?",
+          timestamp: 1,
+        });
+        vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async (run) => {
+          const source: SessionSourceAssertion = run.preparedRunAdmission!.assertSourceCurrent;
+          const prepared = await source.prepareSessionSourceScope!();
+          let message = "429 rate limited";
+          try {
+            if (cause === "the chat changes") {
+              await upsertSessionEntryCore(scope, { lastActivityAt: 2 });
+              prepared!.assertCurrent();
+            }
+          } catch (error) {
+            message = String(error);
+          } finally {
+            await prepared?.release?.();
+          }
+          return {
+            payloads: [{ text: message, isError: true }],
+            meta: { durationMs: 1 },
+          };
+        });
+        const outcome = await runSessionFork(
+          {
+            config: {},
+            source: anchor!,
+            prompt: "Summarize",
+            tools: [],
+            runId: "fork-stopped",
+            owner: "core:prompt-cache-keep-warm",
+            model,
+            workspaceDir: fixture.workspaceDir,
+            timeoutMs: 30_000,
+          },
+          async (result) => result,
+        );
+        expect(outcome).toMatchObject({
+          ok: false,
+          error: {
+            message: expect.stringMatching(cause === "the chat changes" ? /chang/u : /429/u),
+          },
+          cancelled: cause === "the chat changes",
+        });
+      });
+    },
+  );
 
   async function runSettledPrewarmFixture(params: {
     label: string;

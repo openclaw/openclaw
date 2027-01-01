@@ -45,6 +45,12 @@ function message(
     },
   });
 }
+const albumContext = {
+  label: "WhatsApp album",
+  source: "whatsapp",
+  type: "album",
+  payload: { id: "album-a" },
+};
 function mediaMessage(audio = true) {
   const msg = message();
   return {
@@ -56,6 +62,7 @@ function mediaMessage(audio = true) {
       media: audio
         ? { path: "/tmp/voice.ogg", type: "audio/ogg; codecs=opus", kind: "audio" as const }
         : { path: "/tmp/image.jpg", type: "image/jpeg", kind: "image" as const },
+      ...(audio ? {} : { channelStructuredContext: [albumContext] }),
     },
   };
 }
@@ -187,6 +194,30 @@ describe("WhatsApp group admission", () => {
     },
   );
 
+  it.each(["/activation always", "/stop", "/status"])(
+    "keeps an unmentioned %s forwarded by the owner as group history",
+    async (body) => {
+      const owner = "+15550000002";
+      const cfg: OpenClawConfig = {
+        channels: { whatsapp: { groupPolicy: "open", allowFrom: [owner] } },
+        messages: mentionConfig,
+      };
+      const typed = setup(message(undefined, undefined, body, owner), cfg);
+      await typed.run();
+      expect(typed.processMock).toHaveBeenCalledTimes(1);
+
+      const forwarded = setup(
+        { ...message(undefined, undefined, body, owner), forwarded: true },
+        cfg,
+      );
+      await forwarded.run();
+      expect(forwarded.processMock).not.toHaveBeenCalled();
+      expect([...forwarded.groupHistories.values()].flat()).toMatchObject([
+        { body, forwarded: true },
+      ]);
+    },
+  );
+
   it.each([true, false])(
     "records unmentioned media with framed audio history (audio=%s)",
     async (audio) => {
@@ -203,6 +234,11 @@ describe("WhatsApp group admission", () => {
       expect(fixture.groupHistories.get(historyKey)?.[0]?.media).toEqual([
         { ...media, url: media.path },
       ]);
+      if (!audio) {
+        expect(fixture.groupHistories.get(historyKey)?.[0]?.structuredContext).toEqual([
+          albumContext,
+        ]);
+      }
       if (audio) {
         expect(fixture.groupHistories.get(historyKey)).toEqual([
           {

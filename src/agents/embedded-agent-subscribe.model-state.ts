@@ -28,6 +28,7 @@ import {
   hasObservedModelUsage,
   makeZeroUsageSnapshot,
   normalizeUsage,
+  resolveUsageTotalTokens,
   type NormalizedUsage,
 } from "./usage.js";
 
@@ -158,6 +159,7 @@ export function createEmbeddedModelState(
       runId: params.runId,
       lifecycleGeneration: params.lifecycleGeneration,
       outputTokens: usage.output ?? 0,
+      totalTokens: resolveUsageTotalTokens(usage),
       usageReport: usage.usageReport,
     });
     if (data && params.onAgentEvent) {
