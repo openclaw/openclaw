@@ -18,6 +18,7 @@ import {
   loadAutomationProjection,
 } from "./chat-automation-projection-loader.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
+import { joinPagedHistoryGap } from "./chat-history-held-gap.ts";
 import type { ChatHistoryPagination } from "./chat-history-pagination.ts";
 import {
   captureOlderHistoryWindow,
@@ -302,7 +303,8 @@ async function applyOlderHistoryPage({
   }
   const { next, visible } = page;
   const previousCount = state.chatMessages.length;
-  publishChatSessionProjectionMessages(state, next);
+  const joined = joinPagedHistoryGap(state, next, nextPagination);
+  publishChatSessionProjectionMessages(state, joined?.messages ?? next);
   const added = state.chatMessages.length - previousCount;
   for (let i = 0; i < added && state.chatStreamSegments.length; i++) {
     prunePersistedAssistantStreamSegments(state, state.chatMessages[i]);
@@ -310,7 +312,7 @@ async function applyOlderHistoryPage({
   if (added > 0 && state.chatRunId) {
     reconcileNativeToolPreambles(state, state.chatRunId);
   }
-  state.chatHistoryPagination = nextPagination;
+  state.chatHistoryPagination = joined?.pagination ?? nextPagination;
   commitCurrentChatHistorySnapshot(state);
   scheduleChatScroll(state, false);
   return {
@@ -430,6 +432,7 @@ function reopenChatHistoryBoundary(
   ) {
     throw new Error(t("chat.thread.earlierInterrupted"));
   }
+  joinPagedHistoryGap(state, [], pagination);
   state.chatHistoryPagination = pagination;
   commitCurrentChatHistorySnapshot(state);
 }

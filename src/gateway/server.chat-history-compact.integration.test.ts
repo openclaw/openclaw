@@ -569,6 +569,14 @@ test("bounds only the opted-in browser subscription and pages back complete rows
   await vi.waitFor(() => expect(chatHistoryRequests(unavailable).historyRead).toBeUndefined());
   expect(unavailable.chatMessages[0]).toEqual(notes.at(-1));
   expect(pendingTailEntry(unavailable.chatMessages.at(-1))).toBe(true);
+  const offlinePage = readChatSessionSnapshot(unavailable.chatMessagesBySession!, unavailable, {
+    sessionKey: key,
+  });
+  expect([
+    offlinePage?.messages[0],
+    pendingTailEntry(offlinePage?.messages.at(-1)),
+    offlinePage?.deltaCursor,
+  ]).toEqual([notes.at(-1), false, undefined]);
   const preamble = { role: "assistant", stopReason: "toolUse", content: [text("t".repeat(1024))] };
   await save([
     { role: "assistant", content: [text("a".repeat(7680))] },

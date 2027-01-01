@@ -6,6 +6,7 @@ export type PendingGap = (deltaSessionId?: string | null) => HistoryGap | undefi
 
 type TailRetry = { expanded: false; retryLabel: () => string; onRetryFullMessage: () => void };
 export const tailEntryRetries = new WeakMap<object, TailRetry>();
+export const unavailableTailRows = new WeakMap<object, unknown>();
 
 const historyMetadata = (message: unknown) =>
   asNullableRecord(asNullableRecord(message)?.["__openclaw"]);

@@ -450,6 +450,217 @@ describe("stored chat snapshot hydration", () => {
     },
   );
 
+  it.each(["absent", "empty"])(
+    "reopens a readable prompt and size warning with an %s cache",
+    async (initial) => {
+      installTranscriptDomMocks();
+      vi.stubGlobal("indexedDB", new IDBFactory());
+      const sessionKey = "agent:main:offline-prompt";
+      const sessionId = "saved-session";
+      const prompt = { ...row(2, "Readable prompt"), role: "user" };
+      const answer = { ...row(3, "Saved answer"), role: "assistant" };
+      const warning = {
+        ...answer,
+        content: "Too large",
+        __openclaw: { ...answer["__openclaw"], truncated: true, reason: "oversized" },
+      };
+      const page = {
+        sessionId,
+        hasMore: true,
+        olderCursor: "older-2",
+        nextOffset: 2,
+        totalMessages: 3,
+      };
+      const unavailable = createDeferred<{ ok: false; unavailableReason: string }>();
+      const exact = vi.fn(() => unavailable.promise);
+      let recovered = false;
+      const cursors: unknown[] = [];
+      const client = createGatewayBrowserClientFixture({
+        request: (method, params) => {
+          if (method === "chat.message.get") {
+            return exact();
+          }
+          if (asOptionalRecord(params)?.messageId) {
+            return { sessionId, messages: [warning] };
+          }
+          cursors.push(asOptionalRecord(params)?.cursor);
+          return {
+            ...page,
+            messages: [prompt, recovered ? answer : warning],
+            boundedTail: true,
+            deltaCursor: recovered ? "recovered" : "unresolved",
+            stateRevision: { sessionInfo: "partial" },
+          };
+        },
+      });
+      const { pane, start, dispose } = networkHydration(sessionKey, client);
+      const state = start();
+      const store = expectDefined(pane.sessionSnapshotStore, "snapshot store");
+      try {
+        await vi.waitFor(() => expect(exact).toHaveBeenCalledOnce());
+        if (initial === "empty") {
+          cacheChatSessionSnapshot(
+            state.chatMessagesBySession,
+            state,
+            { sessionKey },
+            {
+              sessionId,
+              messages: [],
+              pagination: { hasMore: false, totalMessages: 0 },
+            },
+          );
+          await store.flush();
+        }
+        unavailable.resolve({ ok: false, unavailableReason: "oversized" });
+        await vi.waitUntil(() => !chatHistoryRequests(state).historyRead);
+        expect(pendingTailEntry(state.chatMessages[1])).toBe(true);
+        const cached = () =>
+          readChatSessionSnapshot(state.chatMessagesBySession, state, { sessionKey });
+        await vi.waitFor(() => expect(cached()?.messages).toEqual([prompt, warning]));
+        expect(cached()?.deltaCursor).toBeUndefined();
+        await store.flush();
+        const saved = await new SessionSnapshotStore().read(
+          resolveChatSnapshotKey(state, { sessionKey }),
+        );
+        expect(saved).toMatchObject({
+          sessionId,
+          messages: [prompt, warning],
+          pagination: { olderCursor: "older-2", nextOffset: 2 },
+        });
+        expect(saved?.deltaCursor).toBeUndefined();
+        expect(saved?.historyState).toBeUndefined();
+        const offline = createMountedPane(sessionKey, new Map());
+        offline.sessionSnapshotStore = new SessionSnapshotStore(offline.chatMessagesBySession);
+        try {
+          const reopened = startPane(offline);
+          await chatHistoryRequests(reopened).initialSnapshotHydration?.promise;
+          expect(reopened.chatMessages).toEqual([prompt, warning]);
+          expect(readChatHistoryCursor(reopened)).toBeUndefined();
+          recovered = true;
+          Object.assign(reopened, { client, connected: true, connectionEpoch: 2 });
+          await loadChatHistory(reopened, { startup: true, deferBranches: true });
+          expect(reopened.chatMessages).toEqual([prompt, answer]);
+          expect(cursors).toEqual([undefined, undefined]);
+        } finally {
+          offline.disconnectedCallback();
+        }
+      } finally {
+        await dispose();
+      }
+    },
+  );
+
+  it.each(["overlap", "start of history"])(
+    "keeps both cursors across a long gap until manual paging reaches %s",
+    async (end) => {
+      installTranscriptDomMocks();
+      vi.stubGlobal("indexedDB", new IDBFactory());
+      const sessionKey = "agent:main:manual-gap";
+      const sessionId = "saved-session";
+      const rows = Array.from({ length: 11 }, (_, i) => row(i + 2, String(i).padEnd(5120, "a")));
+      const prior = {
+        sessionId,
+        messages: rows.slice(0, 1),
+        deltaCursor: "before",
+        pagination: { hasMore: true, olderCursor: "older-2", nextOffset: 1, totalMessages: 2 },
+      };
+      const replacement = row(2, "Replacement");
+      const prefix =
+        end === "overlap"
+          ? rows.slice(0, 6)
+          : [
+              row(1),
+              { ...replacement, __openclaw: { ...replacement["__openclaw"], id: "alternate-2" } },
+              ...rows.slice(1, 6),
+            ];
+      const reads: unknown[] = [];
+      const last = expectDefined(rows.at(-1), "newest reply");
+      const clipped = {
+        ...last,
+        content: "Too large",
+        __openclaw: { ...last["__openclaw"], truncated: true, reason: "oversized" },
+      };
+      const client = createGatewayBrowserClientFixture({
+        request: (method, params) => {
+          if (asOptionalRecord(params)?.messageId) {
+            return { sessionId, messages: [last] };
+          }
+          const cursor = asOptionalRecord(params)?.cursor;
+          if (cursor) {
+            reads.push(cursor);
+            return cursor === "older-12"
+              ? { sessionId, messages: rows.slice(6, -1), olderCursor: "older-8" }
+              : {
+                  sessionId,
+                  messages: prefix,
+                  olderCursor: end === "overlap" ? "older-2" : undefined,
+                };
+          }
+          return method === "chat.startup"
+            ? {
+                ...prior.pagination,
+                sessionId,
+                messages: end === "overlap" && reads.length ? [clipped] : [last],
+                deltaCursor: "after",
+                boundedTail: true,
+                olderCursor: "older-12",
+                totalMessages: 12,
+              }
+            : { ...prior, ...prior.pagination };
+        },
+      });
+      const { pane, start, dispose } = networkHydration(sessionKey, client);
+      const state = start();
+      const store = expectDefined(pane.sessionSnapshotStore, "snapshot store");
+      const key = resolveChatSnapshotKey(state, { sessionKey });
+      const cached = () =>
+        readChatSessionSnapshot(state.chatMessagesBySession, state, { sessionKey });
+      try {
+        await vi.waitFor(() => expect(cached()).toMatchObject(prior));
+        for (let i = 0; i < 2; i++) {
+          state.chatHistoryCursor = undefined;
+          await loadChatHistory(state, { startup: true, deferBranches: true });
+          expect(state.chatMessages).toEqual(rows.slice(-1));
+          expect.soft(cached()?.deltaCursor).toBe("before");
+        }
+        expect(reads).toEqual([]);
+        expect(await pane.loadOlderMessages(false)).toBe(true);
+        expect(state.chatMessages).toEqual(rows.slice(6));
+        state.chatHistoryCursor = undefined;
+        await loadChatHistory(state, { startup: true, deferBranches: true });
+        await vi.waitUntil(() => !chatHistoryRequests(state).historyRead);
+        expect(state.chatMessages).toEqual(rows.slice(6));
+        expect(state.chatHistoryPagination).toMatchObject({ olderCursor: "older-8" });
+        await store.flush();
+        expect.soft(cached()?.pagination).toEqual(prior.pagination);
+        expect.soft(await new SessionSnapshotStore().read(key)).toMatchObject(prior);
+        const offline = createMountedPane(sessionKey, new Map());
+        offline.sessionSnapshotStore = new SessionSnapshotStore(offline.chatMessagesBySession);
+        try {
+          const reopened = startPane(offline);
+          await chatHistoryRequests(reopened).initialSnapshotHydration?.promise;
+          expect(reopened.chatMessages).toEqual(prior.messages);
+          expect(reopened.chatHistoryPagination).toEqual(prior.pagination);
+          expect(readChatHistoryCursor(reopened)).toBe("before");
+        } finally {
+          offline.disconnectedCallback();
+        }
+        expect(await pane.loadOlderMessages(false)).toBe(true);
+        expect(reads).toEqual(["older-12", "older-8"]);
+        const joined = {
+          messages: [...prefix, ...rows.slice(6)],
+          deltaCursor: "after",
+          pagination: { hasMore: end === "overlap" },
+        };
+        expect(cached()).toMatchObject(joined);
+        await store.flush();
+        expect(await new SessionSnapshotStore().read(key)).toMatchObject(joined);
+      } finally {
+        await dispose();
+      }
+    },
+  );
+
   it.each(["persistent-session", "replacement"])(
     "checks disk-only history before retaining a pending %s opening",
     async (sessionId) => {

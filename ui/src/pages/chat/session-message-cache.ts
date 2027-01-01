@@ -31,6 +31,7 @@ import {
   pendingTailEntry,
   sameChatHistoryPagination,
   trimmedChatHistoryPagination,
+  unavailableTailRows,
 } from "./chat-history-pagination.ts";
 import type { ChatSessionStateSnapshot } from "./chat-session-state-snapshot.ts";
 import type { ChatHistoryState, ChatTranscriptMetadata } from "./chat-transcript-metadata.ts";
@@ -346,7 +347,7 @@ export function retireCachedPrivateDisplay(cache: ChatMessageCache | undefined):
 
 export type ChatCacheObserver = {
   delete: (sessionKey: string, reason?: SessionSnapshotInvalidationReason) => void | Promise<void>;
-  write: (sessionKey: string, snapshot: ChatSessionSnapshot, weight: number) => void;
+  write: (key: string, page: ChatSessionSnapshot, weight: number, ifEmpty?: () => void) => void;
 };
 
 const chatCacheObservers = new WeakMap<ChatMessageCache, ChatCacheObserver>();
@@ -532,10 +533,29 @@ export function cacheChatSessionSnapshot(
   if (incoming.messages.some(pendingTailEntry)) {
     if (existing && !retained) {
       deleteChatSnapshot(cache, cacheKey, "cache-eviction");
-    } else if (!existing) {
+    } else if (!retained?.messages.length) {
       const pending = boundChatSessionSnapshot(incoming);
       if (pending) {
-        chatCacheObservers.get(cache)?.write(cacheKey, pending.snapshot, pending.weight);
+        const observer = chatCacheObservers.get(cache);
+        const save = () => {
+          if (
+            cache.get(cacheKey) !== existing ||
+            resolveChatSnapshotKey(host, target) !== cacheKey
+          ) {
+            return;
+          }
+          const { deltaCursor: _cursor, historyState: _history, ...page } = incoming;
+          const messages = page.messages.map((row) =>
+            pendingTailEntry(row) ? unavailableTailRows.get(row) : row,
+          );
+          if (!messages.includes(undefined) && !page.messages.every(pendingTailEntry)) {
+            cacheChatSessionSnapshot(cache, host, target, { ...page, messages });
+          }
+        };
+        if (!observer) {
+          return save();
+        }
+        observer.write(cacheKey, pending.snapshot, pending.weight, save);
       }
     }
     return;

@@ -483,7 +483,12 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     }
   }
 
-  write(sessionKey: string, snapshot: ChatSessionSnapshot, weight: number): void {
+  write(
+    sessionKey: string,
+    snapshot: ChatSessionSnapshot,
+    weight: number,
+    ifEmpty?: () => void,
+  ): void {
     if (!isPersistableChatSnapshotKey(sessionKey) || weight > MAX_CACHED_CHAT_SNAPSHOT_WEIGHT) {
       return;
     }
@@ -494,6 +499,9 @@ export class SessionSnapshotStore implements ChatCacheObserver {
         .then((previous) => {
           if (scope.isCurrent() && previous && previous.sessionId !== snapshot.sessionId) {
             return this.delete(sessionKey, "cache-eviction");
+          }
+          if (!previous?.messages.length && scope.isCurrent()) {
+            ifEmpty?.();
           }
           return undefined;
         })
