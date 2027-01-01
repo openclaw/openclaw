@@ -98,6 +98,7 @@ func TestInvalidMembersLeaveNoTree(t *testing.T) {
 		{"toolchain/./bin//bun", tar.TypeReg, 0, "second"}, {"toolchain", tar.TypeReg, 0, "x"},
 		{"toolchain/link", tar.TypeSymlink, 0777, "../../outside"}, {"toolchain/hard", tar.TypeLink, 0644, "toolchain/bin/bun"},
 		{"hdrcharset", tar.TypeXGlobalHeader, 0, "BINARY"},
+		{"hdrcharset", tar.TypeXGlobalHeader, 0, "unknown"},
 		{"size", tar.TypeXGlobalHeader, 0, "invalid"}, {"path", tar.TypeXGlobalHeader, 0, "other/bin"}, {"size", tar.TypeXGlobalHeader, 0, "4096"},
 		{"linkpath", tar.TypeXGlobalHeader, 0, "another"}, {"GNU.sparse.map", tar.TypeXGlobalHeader, 0, "0,1"},
 		{"toolchain/device", tar.TypeChar, 0644, ""}, {"toolchain/pipe", tar.TypeFifo, 0644, ""},
@@ -105,7 +106,8 @@ func TestInvalidMembersLeaveNoTree(t *testing.T) {
 		t.Run(bad.name, func(t *testing.T) {
 			base := t.TempDir()
 			archive, dest := filepath.Join(base, "input.tgz"), filepath.Join(base, "toolchain")
-			fixture(t, archive, member{"toolchain/bin/bun", tar.TypeReg, 0755, "first"}, bad)
+			fixture(t, archive, member{"toolchain/bin/bun", tar.TypeReg, 0755, "first"}, bad,
+				member{"toolchain/résumé", tar.TypeReg, 0644, "last"})
 			if unpackBundle(archive, dest) == nil {
 				t.Fatal("accepted invalid bundle")
 			}
@@ -133,7 +135,11 @@ func rawBundle(t *testing.T, data []byte) (string, string) {
 }
 
 func TestGlobalMetadata(t *testing.T) {
-	for _, records := range []map[string]string{{}, {"charset": "ISO-IR 8859 1 1998"}} {
+	for _, records := range []map[string]string{
+		{},
+		{"charset": "ISO-IR 8859 1 1998"},
+		{"hdrcharset": "ISO-IR 10646 2000 UTF-8", "comment": "résumé"},
+	} {
 		var raw bytes.Buffer
 		w := tar.NewWriter(&raw)
 		must(t, w.WriteHeader(&tar.Header{Typeflag: tar.TypeXGlobalHeader, PAXRecords: records}))
@@ -148,12 +154,15 @@ func TestGlobalMetadata(t *testing.T) {
 		must(t, w.WriteHeader(&tar.Header{Name: "toolchain/bin/bun", Size: 2, Mode: 0700}))
 		_, err := io.WriteString(w, "ok")
 		must(t, err)
+		must(t, w.WriteHeader(&tar.Header{Name: "toolchain/résumé", Size: 3, Mode: 0644, Format: tar.FormatPAX}))
+		_, err = io.WriteString(w, "utf")
+		must(t, err)
 		must(t, w.Close())
 		archive, dest := rawBundle(t, raw.Bytes())
 		if err := unpackBundle(archive, dest); err != nil {
 			t.Errorf("global records %v: %v", records, err)
-		} else if contents(t, filepath.Join(dest, "bin/bun")) != "ok" {
-			t.Errorf("global records %v changed the compiler", records)
+		} else if contents(t, filepath.Join(dest, "bin/bun")) != "ok" || contents(t, filepath.Join(dest, "résumé")) != "utf" {
+			t.Errorf("global records %v changed a member", records)
 		}
 	}
 }

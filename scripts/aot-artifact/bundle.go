@@ -139,12 +139,17 @@ func readBundle(in io.Reader, root *os.Root) error {
 		if afterGlobal {
 			// archive/tar exposes global records without applying them to later
 			// members. A nil map signals a decode failure. An empty map is valid.
-			// charset describes the contents, while hdrcharset can affect names.
+			// POSIX pax uses UTF-8 by default. Only an explicit declaration
+			// of that same encoding leaves name decoding unchanged.
 			if h.PAXRecords == nil {
 				return errors.New("invalid global PAX header")
 			}
-			for key := range h.PAXRecords {
+			for key, value := range h.PAXRecords {
 				switch key {
+				case "hdrcharset":
+					if value != "ISO-IR 10646 2000 UTF-8" {
+						return errors.New("unsupported global PAX header encoding")
+					}
 				case "charset", "comment", "uid", "gid", "uname", "gname", "atime", "mtime", "ctime":
 				default:
 					return fmt.Errorf("unsupported global PAX record %q", key)
