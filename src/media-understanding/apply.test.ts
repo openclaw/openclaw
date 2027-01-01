@@ -653,6 +653,28 @@ describe("applyMediaUnderstanding", () => {
     );
   });
 
+  it("retains the early video no-model notice for routes without outbound handoff", async () => {
+    const ctx: MsgContext = {
+      Body: "watch this clip",
+      media: [{ path: "/tmp/clip.mp4", contentType: "video/mp4" }],
+    };
+
+    await applyMediaUnderstanding({
+      ctx,
+      cfg: mediaConfig({ video: { enabled: true } }),
+    });
+
+    const videoDecision = ctx.MediaUnderstandingDecisions?.find(
+      (decision) => decision.capability === "video",
+    );
+    expect(videoDecision).toMatchObject({
+      attachmentDispositions: { 0: { kind: "no-model" } },
+    });
+    expect(ctx.Body).toBe(
+      "watch this clip\n\n[Video attachment not analyzed: no video-understanding model is configured]",
+    );
+  });
+
   it("uses the active audio provider when models are missing", async () => {
     const ctx = await createAudioCtx({ fileName: "fallback.ogg" });
     await applyAudio(ctx, "fallback transcript", {

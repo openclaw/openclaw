@@ -13,6 +13,7 @@ import {
   type ModelInputContent,
   type ProviderContext,
 } from "../../../../packages/ai/src/provider-types.js";
+import { renderMediaAttachmentDisposition } from "../../../../packages/media-understanding-common/src/format.js";
 import type { Context, ImageContent, TextContent } from "../../../llm/types.js";
 import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../../media/fetch.js";
 import { parseInboundMediaUri } from "../../../media/inbound-media-uri.js";
@@ -613,6 +614,18 @@ const unsupportedAudio = Object.freeze({
 } as const);
 const unsupportedVideo = Object.freeze({ type: "text", text: VIDEO_OMISSION.unsupported } as const);
 
+const SUPERSEDED_VIDEO_NOTICES = (["no-model", "not-selected"] as const)
+  .map((kind) => renderMediaAttachmentDisposition("video", { kind }))
+  .filter((notice): notice is string => notice !== null);
+
+function stripSupersededVideoNotices(text: string): string {
+  let stripped = text;
+  for (const notice of SUPERSEDED_VIDEO_NOTICES) {
+    stripped = stripped.replaceAll(notice, "");
+  }
+  return stripped === text ? text : stripped.replace(/\n{3,}/g, "\n\n").trim();
+}
+
 async function materializeAudioFact(
   fact: MediaFact,
   options: PromptMediaOptions,
@@ -783,10 +796,23 @@ async function materializePromptMediaMessages(
     const { images, imageFactIndexes } = result;
     const projectedContent = await (async (): Promise<ModelInputContent[]> => {
       const nativeAudio = resolvedMedia.some((fact) => fact.nativeAudio);
-      const projected: ModelInputContent[] = content.filter(
-        (block): block is TextContent =>
-          block.type === "text" && block !== unsupportedAudio && block !== unsupportedVideo,
-      );
+      const reconcileVideoNotices =
+        Boolean(options.provider) && resolvedMedia.some(isVideoMediaFact);
+      const projected: ModelInputContent[] = content
+        .filter(
+          (block): block is TextContent =>
+            block.type === "text" && block !== unsupportedAudio && block !== unsupportedVideo,
+        )
+        .flatMap((block): ModelInputContent[] => {
+          if (!reconcileVideoNotices) {
+            return [block];
+          }
+          const text = stripSupersededVideoNotices(block.text);
+          if (text === block.text) {
+            return [block];
+          }
+          return text ? [{ ...block, text }] : [];
+        });
       if (
         !options.provider &&
         !options.supportsNativeAudio &&
