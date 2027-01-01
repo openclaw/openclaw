@@ -11,7 +11,7 @@ import {
   SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY,
 } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
-import { hashToolResultText } from "../../agents/embedded-agent-runner/tool-result-projection-key.js";
+import { hashToolResultText } from "../../agents/embedded-agent-runner/tool-result-text-budget.js";
 import { buildToolResultReplacementPlan } from "../../agents/embedded-agent-runner/tool-result-truncation-core.js";
 import {
   jsonNativeFieldsValid,

@@ -1,6 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type { AgentMessage } from "../runtime/index.js";
+import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { formatFullOutputFooter } from "../sessions/tools/tool-contracts.js";
 import { resolveLiveToolResultMaxChars } from "../tool-result-limits.js";
 import {
@@ -264,7 +264,7 @@ export function resolveVisibleToolResultSpill(message: AgentMessage) {
   if (!spill) {
     return undefined;
   }
-  const content = (message as { content?: unknown }).content;
+  const content = "content" in message ? message.content : undefined;
   const footer = formatFullOutputFooter(spill.path);
   const escapedFooter = JSON.stringify(footer).slice(1, -1);
   if (
@@ -305,10 +305,10 @@ function clearToolResultText(
   maxTextChars: number,
   resolvedSpillMarkers?: AggregateElisionMarkers,
 ): AgentMessage {
-  const content = (message as { content?: unknown }).content;
-  if (!Array.isArray(content)) {
+  if (message.role !== "toolResult" || !Array.isArray(message.content)) {
     return message;
   }
+  const content = message.content;
   let remainingTextBudget = Math.max(0, Math.floor(maxTextChars));
   const spillMarkers = resolvedSpillMarkers ?? resolveAggregateElisionMarkers(message);
   if (spillMarkers) {
@@ -338,7 +338,7 @@ function clearToolResultText(
         ...(typeof block.content === "string" ? { content: replacementText } : {}),
       });
     }),
-  } as AgentMessage;
+  };
 }
 
 export function buildToolResultReplacementPlan(params: {

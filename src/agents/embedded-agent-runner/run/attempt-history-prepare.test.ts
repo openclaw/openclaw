@@ -452,6 +452,7 @@ it.each([
 );
 
 it("rebuilds the switch view for a cache-read fork under its source session", async () => {
+  const replyTimestamp = Date.now();
   const run = async (
     fork: Record<string, unknown>,
     tools: { capability?: string[]; built?: string[] } = {},
@@ -463,6 +464,7 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
     const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
     for (let turn = 0; turn < 40; turn++) {
       const assistant = createAssistantOutput(previous);
+      assistant.timestamp = replyTimestamp + turn;
       assistant.content = [{ type: "text", text: `answer ${turn} ${"a".repeat(4_000)}` }];
       fixture.messages.push({ role: "user", content: `question ${turn}`, timestamp: 2 }, assistant);
     }
@@ -470,7 +472,6 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
       sessionManager: {
         getSessionTarget: () => undefined,
         getBranch: () => [],
-        getHistoryGuardPressure: () => ({ shouldCompact: true, historyDropped: false }),
       },
     });
     Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
@@ -491,7 +492,7 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
       compactionEnabled ?? false;
     const history = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
     if (compactionEnabled !== undefined) {
-      expect(history.projectedHistory).toBe(compactionEnabled ? undefined : true);
+      expect(history.projectedHistory).toBe(true);
     }
     return fixture.agent.state.messages;
   };
@@ -513,8 +514,9 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
   // The prewarm executes no tool, yet renders the lookup guidance its source's turn sent.
   const source = { sessionKey: "agent:main:main", sessionPersistence: undefined };
   const tools = { capability: ["sessions_history", "tool_search"] };
-  expect(await run(source, tools, undefined, true)).toHaveLength(81);
+  const compactable = await run(source, tools, undefined, true);
   const foreground = await run(source, tools, undefined, false);
+  expect(compactable).toEqual(foreground);
   expect(JSON.stringify(foreground[0])).toContain("sessions_history");
   expect(prewarm[0]).toEqual(foreground[0]);
   expect(prewarm.length).toBe(foreground.length);
