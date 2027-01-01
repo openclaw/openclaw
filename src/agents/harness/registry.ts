@@ -126,7 +126,7 @@ export function isBundledAgentHarness(harness: AgentHarnessImplementation): bool
   const registry = getPluginRegistryForContext();
   const registration = getAgentHarnesses().find((entry) => entry.harness.id === harness.id);
   if (registration?.harness !== harness) {
-    throw new Error(`Agent harness ${harness.id} changed during origin resolution.`);
+    throw new Error(`Agent harness ${harness.id} changed during input adapter resolution.`);
   }
   const owner =
     registration.source !== "runtime"
