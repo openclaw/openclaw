@@ -128,10 +128,20 @@ export async function addWorkboardCardComment(
   await runWorkboardCardMutation(
     { ...params, cardId, reconcileConflict: false },
     async (state, client) => {
-      const payload = await client.request("workboard.cards.comment", {
-        id: cardId,
-        body,
-      });
+      const draft =
+        draftField === "detailCommentBody" ? state.detailCommentDrafts.get(cardId) : undefined;
+      let payload: unknown;
+      try {
+        payload = await client.request("workboard.cards.comment", {
+          id: cardId,
+          body,
+        });
+      } catch (error) {
+        if (draft?.body === submittedDraft && state.detailCommentDrafts.get(cardId) === draft) {
+          draft.unconfirmed = true;
+        }
+        throw error;
+      }
       const current = normalizeCardPayload(payload);
       replaceCard(state, current);
       if (state.editingCardId === cardId && state.editingCardBase?.id === cardId) {
@@ -139,10 +149,7 @@ export async function addWorkboardCardComment(
       }
       const draftCardId =
         draftField === "draftCommentBody" ? state.editingCardId : state.detailCardId;
-      if (
-        draftField === "detailCommentBody" &&
-        state.detailCommentDrafts.get(cardId) === submittedDraft
-      ) {
+      if (draft?.body === submittedDraft && state.detailCommentDrafts.get(cardId) === draft) {
         state.detailCommentDrafts.delete(cardId);
       }
       if (draftCardId === cardId && state[draftField] === submittedDraft) {

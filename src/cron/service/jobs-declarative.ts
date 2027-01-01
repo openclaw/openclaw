@@ -21,12 +21,11 @@ export function normalizeDeclarativeLabel(
 }
 
 export function declarativeFields(job: CronStoredJob, includeEnabled: boolean) {
-  const { operatorSource } = job;
   return {
     pluginCommand: job.pluginCommand,
+    lifetime: job.lifetime,
     schedule: job.schedule,
     streamSandbox: job.streamSandbox,
-    streamOperatorSource: job.streamOperatorSource,
     pacing: job.pacing,
     activeHours: job.activeHours,
     idleOnly: job.idleOnly,
@@ -37,10 +36,6 @@ export function declarativeFields(job: CronStoredJob, includeEnabled: boolean) {
     toolsAllowProvenance: job.toolsAllowProvenance,
     toolsAllowExecTarget: job.toolsAllowExecTarget,
     runtimeAuthority: job.runtimeAuthority,
-    operatorSource:
-      operatorSource?.source.kind === "gateway"
-        ? { ...operatorSource, source: { ...operatorSource.source, sourceRunId: undefined } }
-        : operatorSource,
     runtimeAuthorityRecoveryRequired: job.runtimeAuthorityRecoveryRequired,
     delivery: job.delivery,
     displayName: job.displayName,

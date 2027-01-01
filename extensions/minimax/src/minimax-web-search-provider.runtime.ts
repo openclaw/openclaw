@@ -1,3 +1,4 @@
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import {
   createProviderHttpError,
   formatProviderHttpErrorMessage,
@@ -110,7 +111,13 @@ export async function executeMiniMaxWebSearchProviderTool(
       ? MINIMAX_SEARCH_ENDPOINT_CN
       : MINIMAX_SEARCH_ENDPOINT_GLOBAL;
 
-  const cacheKey = buildSearchCacheKey(["minimax", endpoint, query, resolvedCount]);
+  const cacheKey = buildSearchCacheKey([
+    "minimax",
+    sha256Hex(apiKey),
+    endpoint,
+    query,
+    resolvedCount,
+  ]);
   const cacheTtlMs = resolveSearchCacheTtlMs(searchConfig);
   const cached = readCachedSearchPayload(cacheKey, cacheTtlMs);
   if (cached) {

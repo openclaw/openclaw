@@ -7,6 +7,7 @@ import { prepareSessionMutationFacts } from "../../gateway/session-sharing-prepa
 import { runWithSqliteDatabaseAdmissionTurn } from "../../infra/sqlite-database-admission-turn.js";
 import { hasSqliteDatabaseSchemaAdmissionForPath } from "../../infra/sqlite-database-admission.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
+import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { invalidateOpenClawAgentDatabaseValidation } from "../../state/openclaw-agent-db-validation-cache.js";
 import { setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import { upsertSessionEntryCore } from "./session-accessor.js";
@@ -18,7 +19,12 @@ import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-ru
 import { messageEvent } from "./transcript-message.test-support.js";
 import { CURRENT_SESSION_VERSION } from "./version.js";
 
-const dirs = useAutoCleanupTempDirTracker(afterEach);
+const dirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    await closeOpenClawAgentDatabasesAsync();
+    cleanup();
+  }),
+);
 
 it("names the owner that revoked a receipt between capture and dispatch", async () => {
   setRuntimeConfigSnapshot({});

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -116,7 +116,7 @@ describe("session sharing policy", () => {
     });
   });
 
-  it("hides a pending restart resume from people without access to the chat", async () => {
+  it("only lets people with chat access advance a pending restart resume", async () => {
     await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
       const cfg = rolePolicyConfig();
       setRuntimeConfigSnapshot(cfg);
@@ -129,11 +129,12 @@ describe("session sharing policy", () => {
       await seedSharedProfileSession(sessionKey, "restart-wait", ownerId);
       await upsertSessionEntryCore({ agentId: "main", sessionKey }, { visibility: "draft" });
       const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
-      const authorize = (requestClient: GatewayClient) =>
+      const send = { sessionKey, message: "Hello", idempotencyKey: "restart-wait" };
+      const authorize = (requestClient: GatewayClient, requestParams: unknown = send) =>
         captureMutationAuthorization({
           client: requestClient,
           method: "chat.send",
-          requestParams: { sessionKey, message: "Hello", idempotencyKey: "restart-wait" },
+          requestParams,
           context,
         });
       const refusal = (await authorize(outsider)).error;
@@ -142,21 +143,26 @@ describe("session sharing policy", () => {
         new Map(),
         new AbortController().signal,
       );
+      const unavailable = new GatewayOperatorAccessUnavailableError();
+      const prioritize = vi.fn();
+      const settled = new Promise<void>(() => {});
+      const resume = Object.assign(
+        vi.fn(() => Promise.reject(unavailable)),
+        { settled },
+      );
       recovery.registerInputRecovery("main", {
         sessions: new Map([[sessionKey, Promise.resolve()]]),
         completion: new Promise(() => {}),
-        deferred: new Map([
-          [
-            sessionKey,
-            Object.assign(() => Promise.reject(new GatewayOperatorAccessUnavailableError()), {
-              settled: new Promise<void>(() => {}),
-            }),
-          ],
-        ]),
+        prioritize,
+        deferred: new Map([[sessionKey, resume]]),
       });
       context.agentDatabaseStartup = recovery;
       expect((await authorize(outsider)).error).toEqual(refusal);
-      expect((await authorize(owner)).error).toBeNull();
+      expect.soft(prioritize).not.toHaveBeenCalled();
+      expect(resume).not.toHaveBeenCalled();
+      expect((await authorize(owner, { sessionKey })).error).toBeNull();
+      await expect(authorize(owner)).rejects.toBe(unavailable);
+      expect(resume).toHaveBeenCalledOnce();
     });
   });
 
@@ -289,6 +295,60 @@ describe("session sharing policy", () => {
               }),
         );
       }
+    });
+  });
+
+  it("allows an exact receipt lookup without run permission but still binds both sessions", async () => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      const cfg = rolePolicyConfig(["guest-agent"]);
+      setRuntimeConfigSnapshot(cfg);
+      const writer = roleClient("write", "receipt-writer");
+      const restricted = roleClient("none", "receipt-restricted");
+      const owner = ensureProfileForEmail("receipt-owner@example.test");
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      const parentKey = "agent:main:parent";
+      const key = "agent:main:subagent:child";
+      await seedSharedProfileSession(parentKey, "parent", owner.id);
+      await seedSharedProfileSession(key, "child", owner.id);
+      const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+      const request = { key, parentKey, agentId: "main", sessionId: "child" };
+      const receiptTarget = { runId: "run", taskRunId: "task", generation: 2, createdAt: 1 };
+      const authorize = (caller: GatewayClient, requestParams: unknown) =>
+        captureMutationAuthorization({
+          client: caller,
+          method: "sessions.subagentRecovery",
+          requestParams,
+          context,
+        });
+      for (const operation of ["resume", "retry", "takeover"]) {
+        expect(
+          (await authorize(writer, { ...request, action: operation, target: receiptTarget })).error,
+        ).toMatchObject({
+          code: "FORBIDDEN",
+          message: expect.stringContaining("main"),
+        });
+        const receipt = await authorize(writer, {
+          ...request,
+          action: "inspect",
+          operation,
+          target: receiptTarget,
+        });
+        expect(receipt.error).toBeNull();
+        expect(receipt.authorization).toBeDefined();
+      }
+      for (const incomplete of [{}, { target: receiptTarget }, { operation: "resume" }]) {
+        expect(
+          (await authorize(writer, { ...request, action: "inspect", ...incomplete })).error,
+        ).toMatchObject({ code: "FORBIDDEN" });
+      }
+      const lookup = { ...request, action: "inspect", operation: "resume", target: receiptTarget };
+      const roleId = restricted.authenticatedUserProfile?.profileId;
+      assert(roleId);
+      await seedSharedProfileSession(parentKey, "parent", roleId);
+      expect((await authorize(restricted, lookup)).error).not.toBeNull();
+      await seedSharedProfileSession(parentKey, "parent", owner.id);
+      await seedSharedProfileSession(key, "child", roleId);
+      expect((await authorize(restricted, lookup)).error).not.toBeNull();
     });
   });
 

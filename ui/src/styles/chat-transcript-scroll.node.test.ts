@@ -39,10 +39,8 @@ for (const browserType of [chromium, firefox]) {
               <div class="chat"><div class="chat-main__conversation-frame"><div class="chat-main__conversation">
                 <div class="chat-thread-viewport"><div class="chat-thread" data-position-rail-gutter>
                   <div class="chat-position-rail" data-overflow></div>
-                  <div class="chat-thread-content"><div class="chat-thread-inner chat-thread-inner--virtual" style="height:${contentHeight}px">
-                    <div class="chat-virtual-block" style="height:${contentHeight}px">
-                      <button style="position:absolute;bottom:12px;height:24px">Copy last reply</button>
-                    </div>
+                  <div class="chat-thread-content"><div class="chat-thread-inner" style="position:relative;height:${contentHeight}px">
+                    <button style="position:absolute;bottom:12px;height:24px">Copy last reply</button>
                   </div></div>
                 </div></div>
                 <div class="chat-footer" style="height:146px"><div class="agent-chat__composer-shell">Composer</div></div>

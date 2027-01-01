@@ -4,7 +4,7 @@ import {
 } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import {
   listDeclaredModelThinkingLevels,
-  listMappedModelThinkingLevels,
+  listMappedAdvancedThinkingLevels,
 } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
@@ -32,6 +32,7 @@ import {
   BASE_THINKING_LEVELS,
   isProviderThinkLevel,
   normalizeThinkLevel,
+  selectSupportedThinkingLevelFromRankedLevels,
   THINKING_LEVEL_RANKS,
 } from "./thinking.shared.js";
 import type { ProviderThinkLevel, ThinkLevel, ThinkingCatalogEntry } from "./thinking.shared.js";
@@ -299,9 +300,7 @@ function resolveModelThinkingProfile(
       : undefined);
   const mappedLevels =
     !runtime || runtime === "auto" || runtime === "openclaw"
-      ? listMappedModelThinkingLevels(context).filter(
-          (level) => level === "xhigh" || level === "max",
-        )
+      ? listMappedAdvancedThinkingLevels(context)
       : [];
   if (
     pluginProfile &&
@@ -454,15 +453,20 @@ export function resolveProviderThinkingLevel(
     level?: ThinkLevel;
   },
 ): ProviderThinkLevel | undefined {
-  if (params.level === "persistent") {
-    return undefined;
+  return projectProviderLevel(params.level, () => {
+    const query = { ...params, catalog: params.catalog?.map(toThinkingCatalogEntry) };
+    return resolveModelThinkingProfile(query, resolveThinkingCatalogEntry(query));
+  });
+}
+
+function projectProviderLevel(
+  level: ThinkLevel | undefined,
+  readProfile: () => ResolvedThinkingProfile,
+): ProviderThinkLevel | undefined {
+  if (level !== "ultra") {
+    return level === "persistent" ? undefined : level;
   }
-  if (params.level !== "ultra") {
-    return params.level;
-  }
-  const catalog = params.catalog?.map(toThinkingCatalogEntry);
-  const query = { ...params, catalog };
-  const profile = resolveModelThinkingProfile(query, resolveThinkingCatalogEntry(query));
+  const profile = readProfile();
   return profile.levels
     .filter((entry): entry is RankedThinkingLevelOption & { id: ProviderThinkLevel } =>
       isProviderThinkLevel(entry.id),
@@ -543,6 +547,7 @@ export function prepareThinkingPolicy(params: ThinkingProfileParams) {
   return {
     supports,
     retryOnLevel: profile.retryOnLevel,
+    providerLevel: (level?: ThinkLevel) => projectProviderLevel(level, () => profile),
     canRetry: (level: ThinkLevel) =>
       !(level === "off" && candidate?.compat?.thinkingRequired) && supports(level),
     labels: () => profile.levels.map(({ label }) => label),
@@ -578,24 +583,11 @@ export function resolveSupportedThinkingLevelFromProfile(
   profile: ResolvedThinkingProfile,
   level: ThinkLevel,
 ): ThinkLevel {
-  if (profile.levels.some((entry) => entry.id === level)) {
-    return level;
-  }
-  if (level === "persistent") {
-    return profile.defaultLevel ?? resolveSupportedThinkingLevelFromProfile(profile, "off");
-  }
-  if (level === "adaptive" && profile.defaultLevel && profile.defaultLevel !== "off") {
-    return profile.defaultLevel;
-  }
-  const requestedRank = THINKING_LEVEL_RANKS[level];
-  const ranked = profile.levels
-    .filter((entry) => isProviderThinkLevel(entry.id))
-    .toSorted((a, b) => b.rank - a.rank);
-  return (
-    ranked.find((entry) => entry.id !== "off" && entry.rank <= requestedRank)?.id ??
-    ranked.findLast((entry) => entry.id !== "off")?.id ??
-    "off"
-  );
+  return selectSupportedThinkingLevelFromRankedLevels({
+    levels: profile.levels,
+    level,
+    defaultLevel: profile.defaultLevel,
+  });
 }
 
 export function resolveSupportedThinkingLevel(

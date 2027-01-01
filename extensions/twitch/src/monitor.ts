@@ -14,6 +14,7 @@ import { getTwitchRuntime } from "./runtime.js";
 import { sendMessageTwitchInternal } from "./send.js";
 import { createTwitchIngress } from "./twitch-ingress.js";
 import type { TwitchAccountConfig, TwitchChatMessage } from "./types.js";
+import { formatTwitchLink } from "./utils/twitch.js";
 
 function twitchSubject(message: TwitchChatMessage): ChannelIngressIdentitySubjectInput {
   return {
@@ -227,7 +228,10 @@ export async function monitorTwitchProvider(options: {
 
                     const result = await sendMessageTwitchInternal({
                       channel: message.channel,
-                      text: [payload.text, ...resolveOutboundMediaUrls(payload)]
+                      text: [
+                        payload.text,
+                        ...resolveOutboundMediaUrls(payload).map(formatTwitchLink),
+                      ]
                         .filter(Boolean)
                         .join(" "),
                       cfg: config,
