@@ -1051,18 +1051,27 @@ describe("renderModelProviders", () => {
   });
 });
 
-it("keeps all provider rows visible without a page filter or hiding defaults", () => {
-  const container = mount(
-    props({
-      cards: [
-        card(),
-        card({ id: "anthropic", displayName: "A\u0308", credentialProviderIds: ["anthropic"] }),
-      ],
-      providerQuery: " Ä ",
-    }),
-  );
-  expect(container.querySelectorAll("[data-provider-id]")).toHaveLength(2);
+it("filters provider access without hiding global defaults and exposes an empty result", () => {
+  const viewProps = props({
+    cards: [
+      card(),
+      card({ id: "anthropic", displayName: "A\u0308", credentialProviderIds: ["anthropic"] }),
+    ],
+    providerQuery: " Ä ",
+  });
+  const container = mount(viewProps);
+  expect(container.querySelectorAll("[data-provider-id]")).toHaveLength(1);
   expect(container.querySelector('[data-provider-id="anthropic"]')).not.toBeNull();
   expect(container.querySelector("#settings-model-behavior")).not.toBeNull();
-  expect(container.querySelector('input[type="search"]')).toBeNull();
+  const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+  document.body.append(container);
+  search.focus();
+  search.value = "missing";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  flush();
+  expect(container.querySelector('input[type="search"]')).toBe(search);
+  expect(document.activeElement).toBe(search);
+  expect(text(container)).toContain("No providers match your search.");
+  expect(container.querySelectorAll("[data-provider-id]")).toHaveLength(0);
+  expect(container.querySelector("#settings-model-behavior")).not.toBeNull();
 });

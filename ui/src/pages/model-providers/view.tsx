@@ -1,4 +1,4 @@
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { pathForRoute } from "../../app-route-paths.ts";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
@@ -6,6 +6,7 @@ import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
 import {
   LearnMoreLink,
+  SettingsEmpty,
   SettingsGroup,
   SettingsLoadingSkeleton,
   SettingsPage,
@@ -343,8 +344,21 @@ export function ModelProviders(props: ModelProvidersViewProps) {
 
 function ProviderAccess(props: ModelProvidersViewProps) {
   const targetId = createSettingsTargetId();
+  const routeQuery = createMemo(() => props.providerQuery ?? "");
+  const [search, setSearch] = createSignal(() => routeQuery());
+  const query = () => search().trim().toLocaleLowerCase().normalize("NFC");
+  const matchingCards = createMemo(() =>
+    props.cards.filter((card) =>
+      [card.id, card.displayName, ...card.credentialProviderIds].some((value) =>
+        value.toLocaleLowerCase().normalize("NFC").includes(query()),
+      ),
+    ),
+  );
+  const filterable = createMemo<boolean>(
+    (shown) => shown === true || props.cards.length > 6 || Boolean(search()),
+  );
   const groups = createMemo(() => {
-    const ranked = props.cards.toSorted((a, b) => a.displayName.localeCompare(b.displayName));
+    const ranked = matchingCards().toSorted((a, b) => a.displayName.localeCompare(b.displayName));
     return {
       connected: ranked.filter(isProviderUsable),
       unconnected: ranked.filter((card) => !isProviderUsable(card)),
@@ -391,55 +405,78 @@ function ProviderAccess(props: ModelProvidersViewProps) {
         </>
       }
     >
-      <div class="model-providers__provider-list">
-        <Show when={props.error}>
-          {(error) => (
+      <Show when={filterable()}>
+        <label class="field model-providers__search">
+          <input
+            type="search"
+            aria-label={t("modelProviders.searchConnected")}
+            placeholder={t("modelProviders.searchConnected")}
+            value={search()}
+            onInput={(event) => setSearch(event.currentTarget.value)}
+          />
+        </label>
+      </Show>
+      <Show
+        when={
+          props.cards.length > 0 ||
+          props.error ||
+          props.providerUsageFailed ||
+          props.providerUsageStalled
+        }
+      >
+        <div class="model-providers__provider-list">
+          <Show when={props.error}>
+            {(error) => (
+              <SettingsGroup>
+                {renderProviderNoticeRow(t("modelProviders.configUnavailable"), error())}
+                <button
+                  type="button"
+                  class="btn btn--sm"
+                  disabled={props.refreshing}
+                  onClick={() => props.onRefresh()}
+                >
+                  {t("common.retry")}
+                </button>
+              </SettingsGroup>
+            )}
+          </Show>
+          {props.providerUsageFailed ? (
             <SettingsGroup>
-              {renderProviderNoticeRow(t("modelProviders.configUnavailable"), error())}
-              <button
-                type="button"
-                class="btn btn--sm"
-                disabled={props.refreshing}
-                onClick={() => props.onRefresh()}
-              >
-                {t("common.retry")}
-              </button>
+              {renderProviderNoticeRow(t("usage.providerUsage.unavailable"))}
             </SettingsGroup>
-          )}
-        </Show>
-        {props.providerUsageFailed ? (
-          <SettingsGroup>
-            {renderProviderNoticeRow(t("usage.providerUsage.unavailable"))}
-          </SettingsGroup>
-        ) : undefined}
-        <Show when={connected().length > 0}>
-          <SettingsGroup carapace>
-            <ul class="provider-list">
-              <For each={connected()} keyed={(card) => card.id}>
-                {(card) => (
-                  <ProviderRow
-                    {...props}
-                    card={card()}
-                    revealOrder={targetId() === `modelProviders.profileOrder.${card().id}`}
-                  />
-                )}
-              </For>
-            </ul>
-          </SettingsGroup>
-        </Show>
-        <Show when={unconnected().length > 0}>
-          <section class="settings-section provider-list__section">
-            <h3 class="settings-section__heading">{t("modelProviders.row.notConnected")}</h3>
+          ) : undefined}
+          <Show when={connected().length > 0}>
             <SettingsGroup carapace>
-              <ul class="provider-list provider-list--quiet">
-                <For each={unconnected()} keyed={(card) => card.id}>
-                  {(card) => <UnconnectedProviderRow {...props} card={card()} />}
+              <ul class="provider-list">
+                <For each={connected()} keyed={(card) => card.id}>
+                  {(card) => (
+                    <ProviderRow
+                      {...props}
+                      card={card()}
+                      revealOrder={targetId() === `modelProviders.profileOrder.${card().id}`}
+                    />
+                  )}
                 </For>
               </ul>
             </SettingsGroup>
-          </section>
-        </Show>
-      </div>
+          </Show>
+          <Show when={unconnected().length > 0}>
+            <section class="settings-section provider-list__section">
+              <h3 class="settings-section__heading">{t("modelProviders.row.notConnected")}</h3>
+              <SettingsGroup carapace>
+                <ul class="provider-list provider-list--quiet">
+                  <For each={unconnected()} keyed={(card) => card.id}>
+                    {(card) => <UnconnectedProviderRow {...props} card={card()} />}
+                  </For>
+                </ul>
+              </SettingsGroup>
+            </section>
+          </Show>
+          {props.cards.length > 0 && matchingCards().length === 0 ? (
+            <SettingsEmpty message={t("modelProviders.noMatches")} />
+          ) : undefined}
+        </div>
+      </Show>
     </SettingsSection>
   );
 }
