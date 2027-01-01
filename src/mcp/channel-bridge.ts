@@ -55,12 +55,10 @@ const QUEUE_LIMIT = 1_000;
 const PENDING_CLAUDE_PERMISSION_TTL_MS = 60 * 60 * 1_000;
 const PENDING_APPROVAL_DEFAULT_TTL_MS = 30 * 60 * 1_000;
 const PENDING_SWEEP_INTERVAL_MS = 5 * 60 * 1_000;
-/** Budget for the readiness subscription request the bridge issues right after hello. */
 const GATEWAY_SUBSCRIPTION_REQUEST_TIMEOUT_MS = Math.max(
   DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
   180_000,
 );
-/** Grace on top of the supported budgets so a slow-but-valid startup is never cut short. */
 const GATEWAY_READY_TIMEOUT_GRACE_MS = 15_000;
 
 /**
@@ -199,11 +197,6 @@ export class OpenClawChannelBridge {
     await this.readiness.promise;
   }
 
-  /**
-   * Ready wait for tool calls: an endpoint that keeps TCP open without answering would otherwise
-   * leave every tool call pending with no output, so this deadline turns that into a real error.
-   * The connection keeps retrying, so a Gateway that recovers inside the window still serves later calls.
-   */
   private async awaitReadyForToolCall(): Promise<void> {
     let timer: NodeJS.Timeout | undefined;
     const deadline = new Promise<never>((_, reject) => {
@@ -211,7 +204,7 @@ export class OpenClawChannelBridge {
       timer.unref?.();
     });
     try {
-      await Promise.race([this.readiness.promise, deadline]);
+      await Promise.race([this.waitUntilReady(), deadline]);
     } finally {
       if (timer) {
         clearTimeout(timer);
@@ -363,7 +356,7 @@ export class OpenClawChannelBridge {
     id: string;
     decision: ApprovalDecision;
   }): Promise<Record<string, unknown>> {
-    await this.waitUntilReady();
+    await this.awaitReadyForToolCall();
     return await this.requestGateway(
       params.kind === "exec" ? "exec.approval.resolve" : "plugin.approval.resolve",
       {
