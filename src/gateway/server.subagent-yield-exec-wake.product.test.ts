@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import type { LookupOptions } from "node:dns";
+import dns from "node:dns/promises";
 import fs from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
@@ -694,8 +696,8 @@ function writeSignalStep(response: ServerResponse, text: string, name: string, a
   const completed = events.pop()! as { response: { output: unknown[] } };
   const tool = {
     type: "function_call",
-    id: `function-${id}`,
-    call_id: `call-${id}`,
+    id: `fc_${id}`,
+    call_id: `call_${id}`,
     name,
     arguments: JSON.stringify(args),
     status: "completed",
@@ -721,51 +723,44 @@ function writeSignalStep(response: ServerResponse, text: string, name: string, a
   ]);
 }
 
+const SIGNAL_ARTIFACT_HOST = "signal-artifacts.example.com";
+const SIGNAL_ARTIFACT_ADDRESS = "93.184.215.14";
+
 async function startSignalArtifacts() {
   const pngs = new Map([
     ["/artifact.png", PNG],
     ["/other.png", SIGNAL_PNG_B],
   ]);
-  const server = createServer((request, response) => {
-    const bytes = pngs.get(request.url ?? "");
-    if (request.method !== "GET" || !bytes) {
-      response.writeHead(404).end();
-      return;
+  const base = `http://${SIGNAL_ARTIFACT_HOST}`;
+  const urls = [...pngs.keys()].map((route) => base + route);
+  const fetched: string[] = [];
+  const lookup = dns.lookup.bind(dns);
+  const lookupSpy = vi
+    .spyOn(dns, "lookup")
+    .mockImplementation(((hostname: string, options?: LookupOptions) =>
+      hostname === SIGNAL_ARTIFACT_HOST
+        ? Promise.resolve([{ address: SIGNAL_ARTIFACT_ADDRESS, family: 4 }])
+        : lookup(hostname, options ?? {})) as typeof dns.lookup);
+  const fetchImpl = globalThis.fetch;
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const bytes = url.startsWith(`${base}/`) ? pngs.get(new URL(url).pathname) : undefined;
+    if (!bytes) {
+      return fetchImpl(input, init);
     }
-    response.writeHead(200, { "content-type": "image/png", "content-length": bytes.length });
-    response.end(bytes);
+    fetched.push(url);
+    return Promise.resolve(
+      new Response(new Uint8Array(bytes), {
+        status: 200,
+        headers: { "content-type": "image/png", "content-length": String(bytes.length) },
+      }),
+    );
   });
-  let restore: (() => void) | undefined;
   const close = async () => {
-    try {
-      restore?.();
-    } finally {
-      if (server.listening) {
-        await closeHttpServer(server);
-      }
-    }
+    fetchSpy.mockRestore();
+    lookupSpy.mockRestore();
   };
-  try {
-    const base = await listenLoopback(server);
-    const urls = [...pngs.keys()].map((route) => base + route);
-    const save = wrapStoreSaveRemoteMedia(mediaFetch.saveRemoteMedia);
-    const spy = vi.spyOn(mediaFetch, "saveRemoteMedia");
-    restore = () => spy.mockRestore();
-    spy.mockImplementation((options) => {
-      const url = urls.find((candidate) => candidate === options.url);
-      return url ? withStoreRemoteFixture({ url }, () => save(options)) : save(options);
-    });
-    return { urls, close };
-  } catch (error) {
-    try {
-      await close();
-    } catch (cleanupError) {
-      throw new AggregateError([error, cleanupError], "Signal artifacts rollback failed", {
-        cause: cleanupError,
-      });
-    }
-    throw error;
-  }
+  return { urls, fetched, close };
 }
 
 async function startSignalTransport(inspect: (send: SignalSend) => void) {
