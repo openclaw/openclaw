@@ -35,9 +35,9 @@ type ConfiguredAgentSystemPromptParams = Parameters<typeof buildAgentSystemPromp
   effectiveExecPolicy?: Pick<
     ReturnType<typeof projectEffectiveExecPolicy>,
     "host" | "security" | "ask" | "participationDenyMisses"
-  > & { docsShellApproved?: boolean };
+  > & { docsShellApprovedPath?: string };
   resolveHostExecPolicy?: (
-    docsPath?: string,
+    docsPaths?: readonly string[],
     cwd?: string,
   ) => Promise<ConfiguredAgentSystemPromptParams["effectiveExecPolicy"]>;
   prepareSessionProjectGuidance?: (canCreateSessions: boolean) => Promise<string | undefined>;
@@ -124,7 +124,7 @@ function shellCanReachGatewayPath(params: {
     policy.host !== "node" &&
     policy.host !== "sandbox" &&
     policy.security !== "deny" &&
-    (policy.docsShellApproved === true ||
+    (policy.docsShellApprovedPath !== undefined ||
       (!(policy.security === "allowlist" && policy.participationDenyMisses) &&
         (policy.security === undefined ||
           policy.security === "full" ||
@@ -277,7 +277,7 @@ async function resolveConfiguredRenderParams(
     if (shellCouldRoute && resolveHostExecPolicy) {
       try {
         shellPolicy = await resolveHostExecPolicy(
-          admittedDocs ? undefined : docsCandidates[0],
+          admittedDocs ? undefined : docsCandidates,
           runtimeCwd,
         );
       } catch {
@@ -295,12 +295,20 @@ async function resolveConfiguredRenderParams(
     const generalShellRoute =
       shellCouldRoute &&
       shellCanReachGatewayPath({
-        effectiveExecPolicy: shellPolicy && { ...shellPolicy, docsShellApproved: undefined },
+        effectiveExecPolicy: shellPolicy && { ...shellPolicy, docsShellApprovedPath: undefined },
         toolNames: renderParams.toolNames,
         capabilityToolNames: renderParams.capabilityToolNames,
         codeModeActive: renderParams.codeModeActive,
       });
-    renderParams.docsPath = admittedDocs ?? (shellRoute ? docsCandidates[0] : undefined);
+    const approvedDocsPath =
+      shellPolicy?.docsShellApprovedPath &&
+      docsCandidates.includes(shellPolicy.docsShellApprovedPath)
+        ? shellPolicy.docsShellApprovedPath
+        : undefined;
+    renderParams.docsPath =
+      admittedDocs ??
+      (generalShellRoute ? docsCandidates[0] : shellRoute ? approvedDocsPath : undefined);
+    renderParams.localDocsShellOnly = !admittedDocs && renderParams.docsPath !== undefined;
     renderParams.sourcePath =
       admittedSource ?? (generalShellRoute ? renderParams.sourcePath : undefined);
     renderParams.localDocsUnavailable = docsCandidates.length > 0 && !renderParams.docsPath;

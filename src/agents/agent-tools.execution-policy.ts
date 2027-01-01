@@ -63,7 +63,7 @@ export async function prepareHostAwareExecPolicy(
   params: Parameters<typeof prepareEffectiveExecPolicy>[0] & {
     execApprovals?: ExecApprovalsFile;
   },
-  docsRoute?: { docsPath: string; cwd?: string },
+  docsRoute?: { docsPaths: readonly string[]; cwd?: string },
 ) {
   const policy = prepareEffectiveExecPolicy(params);
   if (policy.host === "node" || policy.host === "sandbox" || policy.security === "deny") {
@@ -78,25 +78,35 @@ export async function prepareHostAwareExecPolicy(
     execApprovals: params.execApprovals,
   });
   const { security, ask } = floor;
-  const docsShellApproved =
+  let docsShellApprovedPath: string | undefined;
+  if (
     docsRoute !== undefined &&
     security === "allowlist" &&
-    (ask === "off" || policy.participationDenyMisses) &&
-    (await isApprovedDocsShellCommand({
-      allowlist: floor.allowlist,
-      docsPath: docsRoute.docsPath,
-      cwd: docsRoute.cwd,
-      safeBinConfig: resolveExecToolConfig({ cfg: params.config, agentId: params.agentId }),
-    }));
+    (ask === "off" || policy.participationDenyMisses)
+  ) {
+    for (const docsPath of docsRoute.docsPaths) {
+      if (
+        await isApprovedDocsShellCommand({
+          allowlist: floor.allowlist,
+          docsPath,
+          cwd: docsRoute.cwd,
+          safeBinConfig: resolveExecToolConfig({ cfg: params.config, agentId: params.agentId }),
+        })
+      ) {
+        docsShellApprovedPath = docsPath;
+        break;
+      }
+    }
+  }
   if (security === (policy.security ?? "full") && ask === (policy.ask ?? "off")) {
-    return docsShellApproved ? { ...policy, docsShellApproved } : policy;
+    return docsShellApprovedPath ? { ...policy, docsShellApprovedPath } : policy;
   }
   return {
     ...policy,
     security,
     ask,
     mode: resolveExecModeFromPolicy({ security, ask }),
-    ...(docsShellApproved ? { docsShellApproved } : {}),
+    ...(docsShellApprovedPath ? { docsShellApprovedPath } : {}),
   };
 }
 
@@ -104,8 +114,8 @@ export function preparePromptExecPolicy(params: Parameters<typeof prepareHostAwa
   const { execApprovals: _execApprovals, ...effectiveParams } = params;
   return {
     effectiveExecPolicy: prepareEffectiveExecPolicy(effectiveParams),
-    resolveHostExecPolicy: (docsPath?: string, cwd?: string) =>
-      prepareHostAwareExecPolicy(params, docsPath ? { docsPath, cwd } : undefined),
+    resolveHostExecPolicy: (docsPaths?: readonly string[], cwd?: string) =>
+      prepareHostAwareExecPolicy(params, docsPaths?.length ? { docsPaths, cwd } : undefined),
   };
 }
 

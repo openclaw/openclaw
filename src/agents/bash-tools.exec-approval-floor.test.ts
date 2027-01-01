@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   isApprovedDocsShellCommand,
@@ -72,6 +73,30 @@ describe("isApprovedDocsShellCommand", () => {
     ).resolves.toBe(false);
     await expect(
       isApprovedDocsShellCommand({ allowlist: [], docsPath, cwd: "/workspace" }),
+    ).resolves.toBe(false);
+  });
+
+  it("does not promote an exact approval for only the marker or one page", async () => {
+    const docsPath = "/opt/openclaw/docs";
+    const exact = (commandText: string) => [
+      {
+        pattern: `=command:${createHash("sha256").update(commandText).digest("hex").slice(0, 16)}`,
+        source: "allow-always" as const,
+      },
+    ];
+    await expect(
+      isApprovedDocsShellCommand({
+        allowlist: exact(`cat '${docsPath}/docs.json'`),
+        docsPath,
+        cwd: "/workspace",
+      }),
+    ).resolves.toBe(false);
+    await expect(
+      isApprovedDocsShellCommand({
+        allowlist: exact(`cat '${docsPath}/gateway/configuration.md'`),
+        docsPath,
+        cwd: "/workspace",
+      }),
     ).resolves.toBe(false);
   });
 });

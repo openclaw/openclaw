@@ -253,3 +253,70 @@ it("keeps docs lookup available when workspace-only Claude keeps native WebSearc
   expect(prompts[1]?.native).toEqual([]);
   expect(prompts[1]?.systemPrompt).toContain("say the docs could not be checked");
 });
+
+it("shows unavailable docs when a completion handoff retains refused native WebSearch", async () => {
+  const { sessionTarget } = fixture.session;
+  const child = "agent:main:subagent:search";
+  replaceSessionEntrySync(
+    { storePath: sessionTarget.storePath, sessionKey: child },
+    {
+      sessionId: "search-child",
+      updatedAt: 1,
+      spawnedBy: sessionTarget.sessionKey,
+      spawnDepth: 1,
+      inheritedToolPolicyVersion: 1,
+      inheritedToolAllow: ["read"],
+    },
+  );
+  const context = await fixture.prepare({
+    sessionKey: sessionTarget.sessionKey,
+    sessionId: sessionTarget.sessionId,
+    provider: "claude-cli",
+    model: "opus",
+    ...createPersistedCompletionHandoff(child, "search-child", sessionTarget),
+    config: {
+      session: { store: sessionTarget.storePath },
+      tools: { fs: { workspaceOnly: true }, deny: ["exec"] },
+    },
+  });
+  expect(context.params.cliToolAvailability?.native).toEqual(["WebSearch"]);
+  expect(context.systemPrompt).toContain("Docs: https://docs.openclaw.ai");
+  expect(context.systemPrompt).toContain("say the docs could not be checked");
+  expect(context.systemPrompt).not.toContain("read the docs mirror first");
+  await context.preparedBackend.cleanup?.();
+});
+
+it("uses the scheduled exec target for CLI docs guidance", async () => {
+  const { sessionTarget } = fixture.session;
+  const prompts = [];
+  for (const scheduledToolPolicy of [
+    undefined,
+    {
+      version: 1,
+      mode: "trusted",
+      execTarget: { host: "gateway", ask: "always" },
+    } as const,
+  ]) {
+    const context = await fixture.prepare({
+      sessionKey: sessionTarget.sessionKey,
+      sessionId: sessionTarget.sessionId,
+      provider: "claude-cli",
+      model: "opus",
+      ...(scheduledToolPolicy ? { scheduledToolPolicy } : {}),
+      config: {
+        session: { store: sessionTarget.storePath },
+        tools: {
+          fs: { workspaceOnly: true },
+          deny: ["group:web"],
+          exec: { host: "auto", mode: "allowlist" },
+        },
+      },
+    });
+    prompts.push(context.systemPrompt);
+    await context.preparedBackend.cleanup?.();
+  }
+  expect(prompts[0]).not.toContain("/opt/openclaw/docs");
+  expect(prompts[0]).toContain("say the docs could not be checked");
+  expect(prompts[1]).toContain("Docs: /opt/openclaw/docs");
+  expect(prompts[1]).toContain("read docs first via `exec` shell commands");
+});

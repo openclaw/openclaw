@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -535,11 +536,79 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       });
     const approved = await promptFor("cat");
     expect(approved).toContain("Docs: /opt/openclaw/docs");
+    expect(approved).toContain("read docs first via `exec` shell commands");
+    expect(approved).toContain("the confined `read` tool cannot open this path");
     expect(approved).not.toContain("say the docs could not be checked");
     const miss = await promptFor("ls");
     expect(miss).not.toContain("/opt/openclaw");
     expect(miss).toContain("Docs: https://docs.openclaw.ai");
     expect(miss).toContain("say the docs could not be checked");
+    const markerOnly = await docsPrompt("/opt/openclaw", {
+      config,
+      toolNames: ["read", "exec"],
+      ...preparePromptExecPolicy({
+        config,
+        agentId: "main",
+        model: {},
+        execApprovals: {
+          version: 1,
+          agents: {
+            main: {
+              allowlist: [
+                {
+                  pattern: `=command:${createHash("sha256").update("cat '/opt/openclaw/docs/docs.json'").digest("hex").slice(0, 16)}`,
+                  source: "allow-always",
+                },
+              ],
+            },
+          },
+        },
+      }),
+    });
+    expect(markerOnly).not.toContain("/opt/openclaw");
+    expect(markerOnly).toContain("Docs: https://docs.openclaw.ai");
+    expect(markerOnly).toContain("say the docs could not be checked");
+  });
+
+  it("selects the approved installed docs behind an unreachable workspace copy", async () => {
+    const config = {
+      tools: {
+        fs: { workspaceOnly: true },
+        exec: { host: "gateway", mode: "allowlist" },
+      },
+    } as const;
+    const prompt = await docsPrompt("/opt/openclaw", {
+      config,
+      runtimeCwd: "/repo",
+      toolNames: ["read", "exec"],
+      docsPath: "/workspace/docs",
+      docsPathCandidates: ["/workspace/docs", "/opt/openclaw/docs"],
+      ...preparePromptExecPolicy({
+        config,
+        agentId: "main",
+        model: {},
+        execApprovals: {
+          version: 1,
+          agents: {
+            main: {
+              allowlist: [
+                {
+                  pattern: `=command:${createHash("sha256").update("cat '/opt/openclaw/docs/gateway/configuration.md'").digest("hex").slice(0, 16)}`,
+                  source: "allow-always",
+                },
+                {
+                  pattern: `=command:${createHash("sha256").update("cat '/opt/openclaw/docs/concepts/system-prompt.md'").digest("hex").slice(0, 16)}`,
+                  source: "allow-always",
+                },
+              ],
+            },
+          },
+        },
+      }),
+    });
+    expect(prompt).toContain("Docs: /opt/openclaw/docs");
+    expect(prompt).not.toContain("Docs: /workspace/docs");
+    expect(prompt).toContain("read docs first via `exec` shell commands");
   });
 
   it("keeps local docs for a participant when the docs command is approved", async () => {

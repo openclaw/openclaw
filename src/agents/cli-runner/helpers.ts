@@ -150,6 +150,7 @@ export async function buildCliAgentSystemPrompt(params: {
   sessionKey?: string;
   sessionId?: string;
   participationCeiling?: ParticipationCeiling;
+  scheduledExecTarget?: Parameters<typeof prepareEffectiveExecPolicy>[0]["scheduledExecTarget"];
   execOverrides?: Parameters<typeof prepareEffectiveExecPolicy>[0]["execOverrides"];
   provider?: string;
   modelId?: string;
@@ -225,6 +226,7 @@ export async function buildCliAgentSystemPrompt(params: {
       execOverrides: params.execOverrides,
       sessionPermissionPolicy,
       participationCeiling: params.participationCeiling,
+      scheduledExecTarget: params.scheduledExecTarget,
       sessionId: params.sessionId,
     }),
     sourcePath: params.sourcePath,

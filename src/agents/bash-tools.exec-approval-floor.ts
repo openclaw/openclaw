@@ -58,37 +58,44 @@ export async function resolveExecApprovalFloor(params: {
   };
 }
 
+const DOCS_SHELL_PROBE_PAGES = ["gateway/configuration.md", "concepts/system-prompt.md"] as const;
+
 export async function isApprovedDocsShellCommand(params: {
   allowlist: Awaited<ReturnType<typeof resolveExecApprovalFloor>>["allowlist"];
   docsPath: string;
   cwd?: string;
   safeBinConfig?: Parameters<typeof resolveExecSafeBinRuntimePolicy>[0]["local"];
 }): Promise<boolean> {
-  const command = `cat ${shellEscape(path.join(params.docsPath, "docs.json"))}`;
   const [safeBinPolicy, shell] = await Promise.all([
     resolveExecSafeBinRuntimePolicy({ local: params.safeBinConfig }),
     process.platform === "win32" ? undefined : getShellConfig(),
   ]);
-  const evaluation = await evaluateShellAllowlistWithAuthorization({
-    command,
-    enforcePlannedArgv: true,
-    shellArgv: shell && [shell.shell, ...shell.args],
-    allowlist: params.allowlist,
-    safeBins: safeBinPolicy.safeBins,
-    safeBinProfiles: safeBinPolicy.safeBinProfiles,
-    cwd: params.cwd,
-    env: process.env,
-    platform: process.platform,
-    trustedSafeBinDirs: safeBinPolicy.trustedSafeBinDirs,
-  });
-  return (
-    evaluation.analysisOk &&
-    (evaluation.allowlistSatisfied ||
-      hasDurableExecApproval({
-        analysisOk: evaluation.analysisOk,
-        segmentAllowlistEntries: evaluation.segmentAllowlistEntries,
-        allowlist: params.allowlist,
-        commandText: evaluation.uncertainCwd ? undefined : command,
-      }))
-  );
+  for (const page of DOCS_SHELL_PROBE_PAGES) {
+    const command = `cat ${shellEscape(path.join(params.docsPath, page))}`;
+    const evaluation = await evaluateShellAllowlistWithAuthorization({
+      command,
+      enforcePlannedArgv: true,
+      shellArgv: shell && [shell.shell, ...shell.args],
+      allowlist: params.allowlist,
+      safeBins: safeBinPolicy.safeBins,
+      safeBinProfiles: safeBinPolicy.safeBinProfiles,
+      cwd: params.cwd,
+      env: process.env,
+      platform: process.platform,
+      trustedSafeBinDirs: safeBinPolicy.trustedSafeBinDirs,
+    });
+    const approved =
+      evaluation.analysisOk &&
+      (evaluation.allowlistSatisfied ||
+        hasDurableExecApproval({
+          analysisOk: evaluation.analysisOk,
+          segmentAllowlistEntries: evaluation.segmentAllowlistEntries,
+          allowlist: params.allowlist,
+          commandText: evaluation.uncertainCwd ? undefined : command,
+        }));
+    if (!approved) {
+      return false;
+    }
+  }
+  return true;
 }

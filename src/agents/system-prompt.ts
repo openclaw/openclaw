@@ -212,6 +212,8 @@ export type AgentSystemPromptParams = {
   fsTurnScratchRoot?: string;
   /** A local docs copy exists but this run cannot reach it. */
   localDocsUnavailable?: boolean;
+  /** Local docs are reachable only through the shell, not the confined read tool. */
+  localDocsShellOnly?: boolean;
   /** Backend-native web search retained for this turn (no OpenClaw web tool listed). */
   nativeWebSearchAvailable?: boolean;
   sessionProjectGuidance?: string;
@@ -441,6 +443,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
           visibleTools.has("read") || promptSurface === "cli_backend" ? readToolName : undefined,
         availableTools,
         localDocsUnavailable: sandboxedRuntime || params.localDocsUnavailable === true,
+        localDocsShellOnly: params.localDocsShellOnly === true,
         nativeWebSearchAvailable: params.nativeWebSearchAvailable,
       });
   const workspaceNotes = normalizeStringEntries(params.workspaceNotes);

@@ -110,10 +110,11 @@ export async function buildPreparedCompactionRuntime(
   const mode = params.execOverrides?.mode
     ? SESSION_PERMISSION_BY_EXEC_MODE[params.execOverrides.mode]
     : (params.permissionMode ?? params.sessionEntry?.permissionMode);
-  const ownRoot =
-    params.sessionRoot ??
-    params.sessionEntry?.sessionRoot ??
-    (mode || participationCeiling ? await fs.realpath(resolvedWorkspace) : undefined);
+  const ownRoot = participationCeiling
+    ? (params.sessionEntry?.sessionRoot ?? (await fs.realpath(resolvedWorkspace)))
+    : (params.sessionRoot ??
+      params.sessionEntry?.sessionRoot ??
+      (mode ? await fs.realpath(resolvedWorkspace) : undefined));
   const root = participationCeiling?.source?.root ?? ownRoot;
   const sessionPermissionPolicy =
     mode || participationCeiling

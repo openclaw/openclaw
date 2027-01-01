@@ -1561,9 +1561,12 @@ async function prepareCliRunContextWithinReadFence(
             nativeWebSearchAvailable:
               nativeWebSearchEnabled &&
               params.disableTools !== true &&
-              (params.cliToolAvailability?.native ?? []).some((name) =>
-                backendResolved.projectNativeToolAuthority?.([name]).includes("web_search"),
+              (params.cliToolAvailability?.native ?? []).some(
+                (name) =>
+                  backendResolved.projectNativeToolAuthority?.([name]).includes("web_search") &&
+                  isCliNativeToolCallable(params, name, backendResolved),
               ),
+            scheduledExecTarget: params.scheduledToolPolicy?.execTarget,
             contextFiles,
             bootstrap: bootstrapRouting,
             bootstrapTruncationNotice,
