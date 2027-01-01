@@ -426,6 +426,19 @@ export function loadControlUiSourceCatalog(): TranslationMap {
       }
     }
   }
+  const {
+    states: sharedStates,
+    imageCount,
+    annotationCount,
+    annotationsCount,
+    ...sharedQueue
+  } = registerChatComposerEnglish.catalog.chat.queue;
+  const {
+    states: queueStates,
+    resumeAfterReview,
+    resumeUnavailable,
+    ...queueActions
+  } = registerChatQueueBlockedEnglish.catalog.chat.queue;
   const mentions: TranslationMap = {};
   for (const [key, value] of Object.entries(registerChatComposerEnglish.catalog.chat.mentions)) {
     mentions[key] = value;
@@ -797,6 +810,14 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     {
       chat: {
         ...registerChatComposerEnglish.catalog.chat,
+        queue: {
+          ...sharedQueue,
+          ...queueActions,
+          states: { ...queueStates, ...sharedStates },
+          imageCount,
+          annotationCount,
+          annotationsCount,
+        },
         mentions,
         composer: {
           ...registerChatSessionSharingEnglish.catalog.chat.composer,
@@ -810,7 +831,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
       },
     },
     registerChatOutboxRecoveryEnglish.catalog,
-    registerChatQueueBlockedEnglish.catalog,
+    { chat: { queue: { resumeAfterReview, resumeUnavailable } } },
     registerChatGoalsEnglish.catalog,
     registerChatGoalsOptionalEnglish.catalog,
     registerChatProviderReviewEnglish.catalog,

@@ -1,5 +1,10 @@
 import { findMarkdownCodeRegions } from "../../../../packages/markdown-core/src/markdown-code-regions.js";
-import { getSkillDisplayName, SLASH_COMMANDS, type SlashCommandDef } from "./commands.ts";
+import {
+  getSkillDisplayName,
+  resolveSkillReference,
+  SLASH_COMMANDS,
+  type SlashCommandDef,
+} from "./commands.ts";
 import { SKILL_REFERENCE_TOKEN, isEscapedReference } from "./skill-reference-token.ts";
 
 export { subscribeSlashCommands } from "./commands.ts";
@@ -28,17 +33,7 @@ export function readComposerSkillReferences(
     ) {
       continue;
     }
-    const lookup = name.toLowerCase().replaceAll("_", "-");
-    const command =
-      commands.find(
-        (item) => item.source === "skill" && item.skillReferenceable === true && item.name === name,
-      ) ??
-      commands.find(
-        (item) =>
-          item.source === "skill" &&
-          item.skillReferenceable === true &&
-          item.name.replaceAll("_", "-") === lookup,
-      );
+    const command = resolveSkillReference(name, commands);
     if (command) {
       references.push({ start, end, name: command.name, label: getSkillDisplayName(command) });
     }

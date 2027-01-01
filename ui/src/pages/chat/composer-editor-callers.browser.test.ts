@@ -169,7 +169,7 @@ describe.each(["chat", "new-session"] as const)(
       expect(f.send).not.toHaveBeenCalled();
     });
 
-    function withPendingProject(reordered = false) {
+    function withPendingProject(reordered = false, names?: string[]) {
       const { f, input } = withSkill("", "modifier-enter");
       const refresh = Promise.withResolvers<void>();
       const command = (name: string, skillDisplayName?: string) => ({
@@ -183,9 +183,11 @@ describe.each(["chat", "new-session"] as const)(
         scope: "both" as const,
         textAliases: [`/${name}`],
       });
-      const commands = reordered
-        ? [command("project", "Project"), command("project-audit", "Audit Project")]
-        : [command("project")];
+      const commands = names
+        ? names.map((name) => command(name))
+        : reordered
+          ? [command("project", "Project"), command("project-audit", "Audit Project")]
+          : [command("project")];
       if (kind === "chat") {
         f.onSlashIntent.mockReturnValue(refresh.promise);
       } else {
@@ -199,6 +201,28 @@ describe.each(["chat", "new-session"] as const)(
       }
       return { f, input, publish };
     }
+
+    it.each([
+      { names: ["release_notes"], requested: "release-notes", expected: "release_notes" },
+      {
+        names: ["release-notes", "release_notes"],
+        requested: "release_notes",
+        expected: "release_notes",
+      },
+      { names: ["release_notes"], requested: "Release_Notes", expected: "release_notes" },
+    ])(
+      "resolves refreshed $requested with exact names first",
+      async ({ names, requested, expected }) => {
+        const { f, input, publish } = withPendingProject(false, names);
+        focusComposerInput(input);
+        f.edit(`Use $${requested}`);
+        await expect.poll(() => f.query('[id$="skill-menu-listbox"]')).not.toBeNull();
+        expect(f.key("Enter").defaultPrevented).toBe(true);
+        publish();
+        await expect.poll(() => f.value().draft).toBe(`Use $${expected} `);
+        expect(f.send).not.toHaveBeenCalled();
+      },
+    );
 
     it("resolves deferred Enter by name even when the exact skill sorts second", async () => {
       const { f, input, publish } = withPendingProject(true);
@@ -1886,6 +1910,19 @@ describe.each(["chat", "new-session"] as const)(
         expect(f.value().draft).toBe(prefix + "@Bob done");
       },
     );
+
+    it("does not undo a recalled URL draft over an empty focus snapshot", async () => {
+      const f = composerFixture(kind, "");
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      const recalled = "Review https://example.org/notes";
+      f.restoreDraft(recalled);
+      await expect.poll(() => readComposerEditor(input)).toBeDefined();
+      f.expectValue(recalled);
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      f.expectValue(recalled);
+    });
 
     it("does not turn a restored selected draft into a new undoable insertion", async () => {
       const f = composerFixture(kind, "@Alex", [mention("alex-one", 0, 5)]);

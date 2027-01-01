@@ -5,6 +5,7 @@ import {
   getSkillCommandCompletions,
   getSkillDisplayName,
   getSlashCommandDescription,
+  resolveSkillReference,
   type SlashCommandDef,
 } from "../../../lib/chat/commands.ts";
 import {
@@ -164,7 +165,7 @@ export function createSkillMenu() {
           const choice = pendingEnter?.choice;
           pendingEnter = undefined;
           if (choice && composerInputHasFocus(textarea)) {
-            const command = draft.skillMenuItems.find((item) => item.name === choice);
+            const command = resolveSkillReference(choice, draft.skillMenuItems);
             if (command) {
               selectSkillMention(command, draft, host);
             }

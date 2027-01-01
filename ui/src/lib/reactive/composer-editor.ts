@@ -204,7 +204,7 @@ export function createReferenceComposerBinding(
         if (entryHistory?.value !== node.value) {
           editing = undefined;
           startsGroup = false;
-          if (journal.length) {
+          if (journal.length || !mentions().length) {
             journal.length = 0;
             entryHistory = previousInput = undefined;
           }
