@@ -156,12 +156,13 @@ export async function dispatchA2aInbound(params: {
     }
   };
   deliverQueuedReply.ownsCompletion = (channel) => channel === "a2a";
-  deliverQueuedReply.onYielded = () => {
+  const retainCompletion = () => {
     completionRetained = true;
     if (activeRuns.get(route.sessionKey) === run) {
       activeRuns.delete(route.sessionKey);
     }
   };
+  deliverQueuedReply.onYielded = retainCompletion;
 
   const activeRun = activeRuns.get(route.sessionKey);
   if (!activeRun) {
@@ -224,6 +225,9 @@ export async function dispatchA2aInbound(params: {
       },
       replyPipeline: {},
     });
+    if (dispatch.dispatched && dispatch.dispatchResult.sourceReplyCompletionOwned) {
+      retainCompletion();
+    }
     if (completionRetained) {
       return;
     }

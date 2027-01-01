@@ -22,6 +22,11 @@ Set the callback's `ownsCompletion(channel)` predicate so matching replies go to
 this callback instead of a new outbound message. Leave it unset for ordinary
 channel replies.
 
+When inbound dispatch returns `dispatchResult.sourceReplyCompletionOwned` as
+`true`, the running event owns the callback's terminal result. Do not also settle
+that source through an ingress-run tracker or the initial dispatch result. Let
+the callback publish its terminal result.
+
 The callback can receive an optional second argument, `reportDelivery`. After
 settlement, call `reportDelivery?.({ visibleReplySent: true })` for an accepted
 visible reply. A running session event uses this receipt to confirm a joined

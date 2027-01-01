@@ -277,6 +277,10 @@ describe("prepared reply routing", () => {
           delivered: writeOutcome === "stored" ? 2 : 1,
           failedAfterSend: writeOutcome === "rejected" ? 1 : 0,
         });
+        if (writeOutcome === "declined") {
+          expect(outcome.hasPendingDelivery()).toBe(false);
+          expect(await withinTest(outcome.promise, signal)).toBe("delivered-not-visible");
+        }
         expect(taskWrites).toEqual(writeOutcome === "stored" ? [["joined answer"]] : []);
         expect(outcome.getDeliveredPayload()?.text).toBe(
           writeOutcome === "stored" ? "joined answer" : undefined,

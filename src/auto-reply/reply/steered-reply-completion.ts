@@ -215,7 +215,7 @@ export function captureSteeredReplyPayloads(
     }
     const finalization = waitForSteeredDeliveries(
       sources.map((source) => source.delivered.promise),
-    ).then((delivered) => (delivered.every(Boolean) ? { visibleReplySent: true } : pending));
+    ).then((delivered) => ({ visibleReplySent: delivered.every(Boolean) }));
     void finalization.catch(() => {});
     return { visibleReplySent: false, finalization };
   };

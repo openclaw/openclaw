@@ -574,6 +574,9 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       ? { observedReplyDelivery: true }
       : {}),
     ...(acceptedMode ? { deferredToActiveRun: acceptedMode } : {}),
+    ...(state.replyOperationRunState.sourceReplyCompletionOwned
+      ? { sourceReplyCompletionOwned: true as const }
+      : {}),
     ...(queuedSettleResult === "settled" &&
     !noVisibleReplyFallbackDelivered &&
     completion.outcome === "missing" &&

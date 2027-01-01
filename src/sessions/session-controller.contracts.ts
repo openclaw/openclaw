@@ -792,6 +792,7 @@ export type ReplyOperationRunState = {
   replyCompletion?: ReplyCompletion;
   sessionEventDelivery?: false;
   admission?: ReplyOperationAdmissionSnapshot;
+  sourceReplyCompletionOwned?: true;
   settleCollaborativeSteeringRefusal?: () => Promise<string>;
   collaborativeSteeringRefusalNotice?: string;
   followupQueueDisposition?: FollowupQueueDisposition;

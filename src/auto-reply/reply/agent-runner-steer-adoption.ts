@@ -509,6 +509,9 @@ export async function runActiveReplySteer(
             outcome === "indeterminate"
               ? { status: "skipped", reason: "question-response-indeterminate" }
               : { status: "accepted", mode: "steer" };
+          if (releaseSteeredCompletion) {
+            replyOperationRunState.sourceReplyCompletionOwned = true;
+          }
         }
       },
       onAdopted: () => admitFollowupRunLifecycle(followupRun),

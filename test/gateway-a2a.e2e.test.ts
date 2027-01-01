@@ -353,11 +353,13 @@ test(
   "A2A settles messages steered into A2A and command-exit turns",
   { timeout: 120_000 },
   async ({ signal, onTestFinished }) => {
-    let mode: "a2a" | "command-exit" | "command-exit-yield" = "a2a";
+    let mode: "a2a" | "command-exit" | "command-exit-overlap" | "command-exit-yield" = "a2a";
     let phase: "start" | "yield" | "wake" | "answer" | "collect" | "yield-again" | "second-wake" =
       "start";
     const nextBackgroundRelease = createDeferred();
     const resumedAgain = createDeferred();
+    const overlappingInputsConsumed = createDeferred();
+    const consumedJoins = new Set<string>();
     let backgroundRelease = createDeferred();
     let foregroundRelease = createDeferred();
     let foregroundStarted = createDeferred();
@@ -389,6 +391,16 @@ test(
         }
         const body = JSON.parse(raw) as { input?: unknown[]; tools?: Array<{ name?: string }> };
         const input = JSON.stringify(body.input ?? []);
+        if (mode === "command-exit-overlap") {
+          for (const marker of ["A2A_JOIN_REQUEST_FIRST", "A2A_JOIN_REQUEST_SECOND"]) {
+            if (input.includes(marker)) {
+              consumedJoins.add(marker);
+            }
+          }
+          if (consumedJoins.size === 2) {
+            overlappingInputsConsumed.resolve();
+          }
+        }
         const ordinal = ++sequence;
         const reply = (text: string) =>
           writeOpenAiResponsesText(response, {
@@ -428,13 +440,17 @@ test(
           call("exec", { command: command("foreground"), yieldMs: 120_000 });
         } else {
           expect(input.includes("A2A_JOIN_REQUEST")).toBe(true);
-          if (phase === "answer" && !input.includes("A2A_FOREGROUND_DONE")) {
+          if (!input.includes("A2A_FOREGROUND_DONE")) {
             phase = "collect";
             const sessionId = Array.from(input.matchAll(/\(session ([^,)]+)/gu)).at(-1)?.[1];
             expect(sessionId).toBeTruthy();
             call("process", { action: "poll", sessionId, timeout: 30_000 });
           } else {
             expect(input.includes("A2A_FOREGROUND_DONE")).toBe(true);
+            if (mode === "command-exit-overlap") {
+              expect(input.includes("A2A_JOIN_REQUEST_FIRST")).toBe(true);
+              expect(input.includes("A2A_JOIN_REQUEST_SECOND")).toBe(true);
+            }
             if (mode === "command-exit-yield") {
               phase = "yield-again";
               call("exec", {
@@ -525,7 +541,7 @@ test(
       artifacts: [{ parts: [{ text: "A2A_JOIN_ANSWER" }] }],
     };
     const failed = { status: { state: "TASK_STATE_FAILED" }, artifacts: [] };
-    for (mode of ["a2a", "command-exit", "command-exit-yield"] as const) {
+    for (mode of ["a2a", "command-exit", "command-exit-overlap", "command-exit-yield"] as const) {
       phase = "start";
       backgroundRelease = createDeferred();
       foregroundRelease = createDeferred();
@@ -568,9 +584,18 @@ test(
       if (mode !== "a2a") {
         expect(consumingRun).not.toBe(firstRun);
       }
-      const second = await send("A2A_JOIN_REQUEST");
-      expect(second.status.state).toBe("TASK_STATE_WORKING");
+      const joins =
+        mode === "command-exit-overlap"
+          ? await Promise.all([send("A2A_JOIN_REQUEST_FIRST"), send("A2A_JOIN_REQUEST_SECOND")])
+          : [await send("A2A_JOIN_REQUEST")];
+      const second = joins[0]!;
+      if (mode !== "command-exit-overlap") {
+        expect(second.status.state).toBe("TASK_STATE_WORKING");
+      }
       await withinTest(steeringAccepted.promise, signal);
+      if (mode === "command-exit-overlap") {
+        await withinTest(overlappingInputsConsumed.promise, signal);
+      }
       foregroundRelease.resolve();
       const terminal = await client.request<{ status: string }>("agent.wait", {
         runId: consumingRun,
@@ -603,8 +628,13 @@ test(
         expect(await get(first.id)).toMatchObject(completed);
       }
       await expect
-        .poll(() => get(second.id), { timeout: 3000 })
-        .toMatchObject(mode === "command-exit-yield" ? failed : completed);
+        .poll(() => Promise.all(joins.map((task) => get(task.id))), { timeout: 3000 })
+        .toMatchObject(
+          joins.map((task) => ({
+            id: task.id,
+            ...(mode === "command-exit-yield" ? failed : completed),
+          })),
+        );
       if (mode !== "command-exit-yield") {
         expect(gateway.logs()).not.toContain("no url configured for outbound A2A");
       }
