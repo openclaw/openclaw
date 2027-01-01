@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
@@ -30,6 +32,7 @@ import {
   withSandboxRegistryEntryLock,
   type SandboxRegistryEntry,
 } from "./registry.js";
+import { sharedSandboxRecovery } from "./shared.js";
 import {
   createSshSandboxBackend,
   resolveSshRuntimePaths,
@@ -257,6 +260,23 @@ export async function createSandboxBackend(
           assertSandboxRegistryEntryCurrent(reservation);
         };
         try {
+          if (
+            params.scopeKey === "shared" &&
+            params.cfg.workspaceAccess !== "rw" &&
+            reservation.workspaceDir !== undefined &&
+            reservation.workspaceDir !== params.workspaceDir
+          ) {
+            const paths = await Promise.all([
+              fs.realpath(reservation.workspaceDir),
+              fs.realpath(params.workspaceDir),
+            ]).catch(() => undefined);
+            assertCurrent();
+            if (!paths || path.relative(paths[0], paths[1]) !== "") {
+              throw new Error(
+                `Cannot reuse shared ${params.cfg.backend} runtime "${reservation.containerName}" with this workspace. ${sharedSandboxRecovery()}`,
+              );
+            }
+          }
           const backend = await factory({
             ...preparedParams,
             workspaceDir: reservation.workspaceDir ?? params.workspaceDir,

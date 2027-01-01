@@ -52,6 +52,10 @@ function resolveSandboxWorkspaceDir(root: string, sessionKey: string) {
   return path.join(resolvedRoot, slug);
 }
 
+export function sharedSandboxRecovery(browser = false): string {
+  return `Save any container-only or remote files first. Stop the Gateway and run openclaw sandbox recreate${browser ? " --browser" : ""} --session shared --runtime "<name>" with the exact runtime name. Confirm only if that runtime is the only one listed.`;
+}
+
 export async function isSandboxWorkspaceLink(dir: string): Promise<boolean> {
   return (await lstatIfExists(dir, "ENOENT"))?.isSymbolicLink() ?? false;
 }

@@ -26,20 +26,27 @@ With SSH and OpenShell, `workspaceAccess` alone does not make files read-only fo
 ### Shared workspaces
 
 With `scope: "shared"` and `none` or `ro` access, sessions share one folder under
-`workspaceRoot`. Private workspaces have separate folders. To find the shared folder, check
-`effectiveHostWorkspaceRoot` in `openclaw sandbox explain --session "<session key>"` for a shared chat.
+`workspaceRoot`. Private workspaces have separate folders. OpenClaw leaves files from older
+shared sandboxes at the root. It won't move them into the shared folder automatically.
 
-If an older shared sandbox used `workspaceRoot` itself, OpenClaw leaves those files in place.
-Before using that root again, stop the Gateway and check `openclaw sandbox list` and
-`openclaw sandbox list --browser`. Save any files you need from the old containers.
-[Recreating a sandbox](/cli/sandbox#openclaw-sandbox-recreate) removes files stored only in the container.
+Before the first shared chat after an upgrade, run `openclaw sandbox explain --session "<session key>"`
+for that chat. Check `effectiveHostWorkspaceRoot` and any refused bind mounts. Review
+`browser.binds` separately. If a bind points to assets under the old root, put only the files
+you intend to share in a directory under the new shared folder. Update the source of that bind
+and keep its target and access mode, such as `:ro`. Don't mount the whole root.
 
-- For the old shared Docker or Podman container, run `openclaw sandbox recreate --session shared`.
-- For the shared browser container, run `openclaw sandbox recreate --browser --session shared`.
+If an old runtime still mounts the root or uses a different workspace, OpenClaw can block access
+until you [recreate that runtime](/cli/sandbox#openclaw-sandbox-recreate).
 
-If OpenClaw reports a symbolic link in place of a workspace folder, move the link aside.
-Restart the Gateway and open a shared chat. Copy only the files you intend to share into the
-new folder. Leave private workspace folders in place.
+1. Save any work stored only in the container or remote workspace. Removing the runtime can delete it.
+2. Stop the Gateway. Find the reported name in `openclaw sandbox list` or `openclaw sandbox list --browser`.
+3. Run `openclaw sandbox recreate --session shared --runtime "<name>"`. For a browser, add
+   `--browser`. Without `--runtime`, the command selects **every** match of that kind. Cancel
+   if you see an unexpected runtime.
+4. Restart the Gateway and open the chat. Leave private folders in place.
+
+If OpenClaw can't check a mount, restore the original engine connection and retry. If it reports a
+symbolic link in place of a workspace folder, move the link aside before retrying.
 
 ### Files and Changes
 

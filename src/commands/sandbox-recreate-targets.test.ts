@@ -21,6 +21,8 @@ it.each([
   { browser: false, scope: "agent", mismatchedTarget: false },
   { browser: true, scope: "session", mismatchedTarget: false },
   { browser: true, scope: "agent", mismatchedTarget: false },
+  { browser: false, scope: "exact", mismatchedTarget: false },
+  { browser: true, scope: "exact", mismatchedTarget: false },
   { browser: false, scope: "session", mismatchedTarget: true },
   { browser: false, scope: "agent", mismatchedTarget: true },
 ] as const)(
@@ -60,9 +62,9 @@ it.each([
             key: `socket:${createHash("sha256").update(uri).digest("hex").slice(0, 32)}`,
             globalArgs: ["--url", uri],
           },
-          runtimeLabel: `${name}-runtime`,
+          runtimeLabel: `${name}-label`,
           configLabelKind: "Image",
-          sessionKey: `agent:${name}:current`,
+          sessionKey: scope === "exact" ? "shared" : `agent:${name}:current`,
         });
         const oldEntry = entry("old", oldUri);
         const newEntry = entry("new", newUri);
@@ -72,7 +74,7 @@ it.each([
           await updateBrowserRegistry({
             ...common,
             containerName: `${name}-browser`,
-            sessionKey: `agent:${name}:current`,
+            sessionKey: scope === "exact" ? "shared" : `agent:${name}:current`,
             cdpPort: 9222,
           });
         }
@@ -126,11 +128,13 @@ it.each([
           return { ...success, stdout: Buffer.from(stdout) };
         });
         const runtime = createThrowingTestRuntime();
+        const removedName = browser ? "old-browser" : oldEntry.containerName;
         const recreate = () =>
           sandboxRecreateCommand(
             {
               all: false,
-              ...(scope === "session" ? { session: oldEntry.sessionKey } : { agent: "old" }),
+              ...(scope === "agent" ? { agent: "old" } : { session: oldEntry.sessionKey }),
+              runtime: scope === "exact" ? removedName : undefined,
               browser,
               force: true,
             },
@@ -148,9 +152,33 @@ it.each([
         }
         expect(calls.some((call) => call.includes("rm"))).toBe(false);
         calls.length = 0;
+        if (scope === "exact") {
+          const selected = {
+            all: false,
+            session: "shared",
+            runtime: removedName,
+            browser,
+            force: true,
+          };
+          for (const options of [
+            { ...selected, session: "other" },
+            { ...selected, runtime: "missing" },
+            { ...selected, browser: !browser },
+          ]) {
+            await sandboxRecreateCommand(options, runtime);
+          }
+          for (const options of [
+            { ...selected, runtime: " " },
+            { ...selected, session: undefined, all: true },
+            { ...selected, session: undefined, agent: "old" },
+          ]) {
+            await expect(sandboxRecreateCommand(options, runtime)).rejects.toThrow("exit");
+          }
+          expect(calls).toEqual([]);
+        }
         await recreate();
 
-        const removedName = browser ? "old-browser" : oldEntry.containerName;
+        expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining(removedName));
         expect(calls.filter((call) => call.includes("rm"))).toEqual([
           browser
             ? ["docker", "rm", "-f", removedName]

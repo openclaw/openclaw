@@ -118,11 +118,23 @@ export async function readRegistryEntry(
 }
 
 export async function readSharedSandboxMounts() {
+  const context = captureOpenClawStateReadWorkerContext();
+  const install = captureSandboxRegistryFacts(context);
   const reply = await executeExistingOpenClawStateRead(
     {},
     { type: "sandboxRegistry.sharedMounts", input: {} },
+    { context },
   );
-  return reply?.mounts ?? [];
+  if (!reply) {
+    return [];
+  }
+  return [
+    ...install("container", reply.containers).map((entry) => ({
+      kind: "container" as const,
+      entry,
+    })),
+    ...install("browser", reply.browsers).map((entry) => ({ kind: "browser" as const, entry })),
+  ];
 }
 
 export async function readRegisteredSandboxRuntimeIds(params: {

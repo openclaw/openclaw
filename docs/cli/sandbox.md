@@ -33,18 +33,24 @@ Replace `<exact-scope-key>` with the full `Session` value from `openclaw sandbox
 openclaw sandbox recreate --all
 openclaw sandbox recreate --agent mybot        # includes agent:mybot:* sub-sessions
 openclaw sandbox recreate --session "<exact-scope-key>"
+openclaw sandbox recreate --session "<exact-scope-key>" --runtime "<name>"
 openclaw sandbox recreate --browser --all      # only browser containers
 ```
 
 Stop the Gateway first. Pass exactly one of `--all`, `--session`, or `--agent`.
 
-| Flag              | Effect                                                    |
-| ----------------- | --------------------------------------------------------- |
-| `--all`           | Recreate every sandbox.                                   |
-| `--session <key>` | Recreate one, by the exact key that `sandbox list` shows. |
-| `--agent <id>`    | Recreate all sandboxes of one agent.                      |
-| `--browser`       | Only browser containers.                                  |
-| `--force`         | Skip the confirmation.                                    |
+| Flag               | Effect                                           |
+| ------------------ | ------------------------------------------------ |
+| `--all`            | Recreate every sandbox.                          |
+| `--session <key>`  | Recreate all runtimes with this exact scope key. |
+| `--runtime <name>` | Narrow `--session` to one exact runtime name.    |
+| `--agent <id>`     | Recreate all sandboxes of one agent.             |
+| `--browser`        | Only browser containers.                         |
+| `--force`          | Skip the confirmation.                           |
+
+Several runtimes can share a scope key. To remove just one, use `--runtime` with the name from
+`sandbox list`. When a label differs, the name appears in parentheses. In JSON, use `containerName`.
+Add `--browser` to both commands for a browser. If the name, key, or kind doesn't match, nothing is removed.
 
 Without `--force`, recreate asks for confirmation. Scripts can pipe an answer (`y` or `n`) or use
 `--force` after checking the selected runtimes. Ctrl-C cancels removal. A missing or unrecognized
@@ -56,8 +62,8 @@ next run copies your local workspace again.
 </Warning>
 
 The selected sandbox's backend must be reachable. If `sandbox list` fails because a Podman connection changed,
-restore the original connection, or use `recreate --session` with the exact key. Do not guess a key or fall back
-to `--all`.
+restore the original connection, or use `recreate --session` with the exact key and `--runtime` with the known name.
+Do not guess a name or key or fall back to `--all`.
 
 #### Recreate while the Gateway runs
 

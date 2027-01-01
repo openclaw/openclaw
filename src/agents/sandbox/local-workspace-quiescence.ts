@@ -19,6 +19,7 @@ import { createSandboxPersistentExecStore } from "./persistent-exec-store.js";
 import { dockerPersistentExecContainerName } from "./persistent-exec.types.js";
 import {
   readRegistry,
+  type readSharedSandboxMounts,
   readBrowserRegistry,
   assertSandboxRegistryRetirementCurrent,
   assertSandboxRegistryEntryCurrent,
@@ -131,8 +132,10 @@ export async function prepareLocalWorkspaceFileRead(params: {
   return assertCurrent;
 }
 
-function localWorkspaceRuntimeEngine(
-  runtime: Awaited<ReturnType<typeof readLocalWorkspaceRuntimes>>[number],
+export function localWorkspaceRuntimeEngine(
+  runtime: Awaited<
+    ReturnType<typeof readLocalWorkspaceRuntimes | typeof readSharedSandboxMounts>
+  >[number],
 ) {
   const containerName =
     runtime.kind === "persistent"

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveUserPath } from "../../infra/home-dir.js";
-import { resolveSandboxConfigForAgent } from "./config.js";
+import { resolveSandboxConfigForAgent, resolveSandboxBrowserDockerCreateConfig } from "./config.js";
 import { createSandbox } from "./fs-bridge.test-helpers.js";
 import type { ReadOnlyWorkspaceSkillMount } from "./fs-bridge.types.js";
 import { buildSandboxFsMounts, resolveSandboxFsPathWithMounts } from "./fs-paths.js";
@@ -13,6 +13,7 @@ import { createRemoteShellSandboxFsBridge } from "./remote-fs-bridge.js";
 import { createLocalRemoteShellScriptRunner } from "./remote-fs-bridge.test-helpers.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 import type { SandboxIsolationSubject } from "./types.js";
+import { iterateSandboxBindRefusals } from "./validate-sandbox-security.js";
 import {
   ensureReadOnlyWorkspaceSkillMountSources,
   resolveReadOnlyWorkspaceSkillMounts,
@@ -143,6 +144,37 @@ describe("resolveWorkspaceMounts", () => {
       }
     },
   );
+
+  it("keeps a reviewed read-only bind inside the shared workspace for Docker and browsers", () => {
+    const workspaceRoot = makeTempWorkspace();
+    const workspaceDir = makeTempWorkspace();
+    const layout = resolveSandboxWorkspaceLayoutPaths({
+      cfg: { scope: "shared", workspaceAccess: "none", workspaceRoot },
+      rawSessionKey: "agent:team:main",
+      workspaceDir,
+    });
+    const { docker, browser } = resolveSandboxConfigForAgent({}, "team");
+    const refused = (root: string, source: string) => {
+      const binds = [`${source}:/team:ro`];
+      const override = resolveSandboxBrowserDockerCreateConfig({
+        docker,
+        browser: { ...browser, binds },
+      });
+      return [{ ...docker, binds }, override].map(
+        (cfg) =>
+          [...iterateSandboxBindRefusals({ ...cfg, allowedSourceRoots: [root, workspaceDir] })]
+            .length,
+      );
+    };
+    const prior = path.join(workspaceRoot, "assets");
+    const recovered = path.join(layout.workspaceDir, "assets");
+    fs.mkdirSync(prior);
+    fs.mkdirSync(recovered, { recursive: true });
+    expect(refused(workspaceRoot, prior)).toEqual([0, 0]);
+    expect(refused(layout.workspaceDir, prior)).toEqual([1, 1]);
+    expect(refused(layout.workspaceDir, workspaceRoot)).toEqual([1, 1]);
+    expect(refused(layout.workspaceDir, recovered)).toEqual([0, 0]);
+  });
 
   it("mounts only private case output from the business-agent deployment profile", () => {
     const example = JSON5.parse<OpenClawConfig>(

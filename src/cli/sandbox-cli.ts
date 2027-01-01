@@ -79,6 +79,7 @@ export function registerSandboxCli(program: Command) {
     .description("Remove containers to force recreation with updated config")
     .option("--all", "Recreate all sandbox containers", false)
     .option("--session <key>", "Exact scope key from sandbox list")
+    .option("--runtime <name>", "Only this exact runtime name within --session")
     .option("--agent <id>", "Recreate containers for specific agent")
     .option("--browser", "Only recreate browser containers", false)
     .option("--force", "Skip confirmation prompt", false)
@@ -94,7 +95,7 @@ export function registerSandboxCli(program: Command) {
         )}\n\n${theme.heading("Filter options:")}\n${theme.muted(
           "  --all          Remove all sandbox containers",
         )}\n${theme.muted(
-          "  --session      Remove container for specific session key",
+          "  --session      Remove all runtimes with the exact scope key",
         )}\n${theme.muted(
           "  --agent        Remove containers for agent (includes agent:id:* variants)",
         )}\n\n${theme.heading("Modifiers:")}\n${theme.muted(

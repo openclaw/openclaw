@@ -13,32 +13,78 @@ import type { ExecPolicyOverrides } from "../exec-defaults.js";
 import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { ensureSandboxWorkspace } from "../workspace.js";
+import { containerState } from "./container-inspect.js";
+import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
+import { validateSandboxContainerEngineTarget } from "./podman-runtime.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
-import { readSharedSandboxMounts } from "./registry.js";
+import { assertSandboxRegistryRetirementCurrent, readSharedSandboxMounts } from "./registry.js";
 import type { resolveSandboxSession } from "./session-selection.js";
-import { isSandboxWorkspaceLink, resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
+import {
+  isSandboxWorkspaceLink,
+  resolveSandboxWorkspaceLayoutPaths,
+  sharedSandboxRecovery,
+} from "./shared.js";
 
 const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
   () => import("../../skills/loading/workspace-skill-sync.runtime.js"),
   "syncWorkspaceSkills",
 );
 
-export async function resolveSandboxWorkspaceRefusal(dir: string): Promise<string | undefined> {
-  const root = path.dirname(dir);
-  for (const { browser, workspaceDir } of await readSharedSandboxMounts()) {
+async function sharedMountCoversWorkspace(
+  runtime: Awaited<ReturnType<typeof readSharedSandboxMounts>>[number],
+  target: string,
+): Promise<boolean> {
+  const { localWorkspaceRuntimeEngine } = await import("./local-workspace-quiescence.js");
+  const { engine, backendTarget, containerName } = localWorkspaceRuntimeEngine(runtime);
+  await validateSandboxContainerEngineTarget(engine, backendTarget);
+  const state = await containerState(engine, containerName, { strict: true });
+  if (!state.exists) {
+    return false;
+  }
+  const namespace = await resolveDockerSourceNamespace(engine);
+  const resolved = await resolveIdentityPathViaExistingAncestor(target);
+  if (namespace) {
+    const mount = namespace
+      .filter((entry) => isPathInside(entry.destination, resolved))
+      .toSorted((a, b) => b.destination.length - a.destination.length)[0];
+    if (mount?.type !== "bind") {
+      throw new Error("Cannot identify the sandbox workspace on the Docker host.");
+    }
+    const host = path.join(mount.source, path.relative(mount.destination, resolved));
+    return state.mounts.some((entry) => entry.type === "bind" && isPathInside(entry.source, host));
+  }
+  for (const mount of state.mounts) {
     if (
-      isPathInside(workspaceDir, root) ||
-      isPathInside(
-        await resolveIdentityPathViaExistingAncestor(workspaceDir),
-        await resolveIdentityPathViaExistingAncestor(root),
-      )
+      mount.type === "bind" &&
+      (isPathInside(mount.source, target) ||
+        isPathInside(await resolveIdentityPathViaExistingAncestor(mount.source), resolved))
     ) {
-      return `OpenClaw still lists a shared ${browser ? "browser " : ""}container with the sandbox root mounted. Save any files you need from the container before removing it. Stop the Gateway and run openclaw sandbox recreate${browser ? " --browser" : ""} --session shared.`;
+      return true;
     }
   }
+  return false;
+}
+
+export async function resolveSandboxWorkspaceRefusal(
+  dir: string,
+  scopeKey?: string,
+): Promise<string | undefined> {
   if (await isSandboxWorkspaceLink(dir)) {
     return `The sandbox workspace at ${dir} is a symbolic link. Move the link aside and retry to create a separate workspace.`;
+  }
+  const target = scopeKey === "shared" ? path.dirname(dir) : dir;
+  for (const runtime of await readSharedSandboxMounts()) {
+    const label = `shared ${runtime.kind} "${runtime.entry.containerName}"`;
+    try {
+      const covers = await sharedMountCoversWorkspace(runtime, target);
+      assertSandboxRegistryRetirementCurrent(runtime.kind, runtime.entry);
+      if (covers) {
+        return `The ${label} still mounts this workspace or its parent. ${sharedSandboxRecovery(runtime.kind === "browser")}`;
+      }
+    } catch {
+      return `Cannot verify mounts for the ${label}. Check the original container engine connection and retry.`;
+    }
   }
   return undefined;
 }
@@ -91,7 +137,7 @@ export async function ensureSandboxWorkspaceLayout(
     assertCurrent?.();
   }
   if (cfg.workspaceAccess !== "rw") {
-    const refusal = await resolveSandboxWorkspaceRefusal(sandboxWorkspaceDir);
+    const refusal = await resolveSandboxWorkspaceRefusal(sandboxWorkspaceDir, scopeKey);
     assertCurrent?.();
     if (refusal) {
       throw new Error(refusal);

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Insertable, Selectable, Updateable } from "kysely";
@@ -504,20 +505,19 @@ function readSandboxRegistryRowInDatabase(
 export const sandboxRegistryReadOperations = {
   "sandboxRegistry.sharedMounts": (_input: Record<string, never>, db: EngineConnection) => {
     const rows = readRegistryRows(db, ["container", "browser"], { scopeKey: "shared" });
-    const mounts = rows.flatMap((row) => {
-      const browser = row.registry_kind === "browser";
-      if (
-        !browser &&
-        row.backend_id &&
-        row.backend_id !== "docker" &&
-        row.backend_id !== "podman"
-      ) {
-        return [];
+    const containers: SandboxRegistryEntry[] = [];
+    const browsers: SandboxBrowserRegistryEntry[] = [];
+    for (const row of rows) {
+      if (row.registry_kind === "browser") {
+        browsers.push(expectDefined(rowToBrowserEntry(row), "shared sandbox browser"));
+        continue;
       }
-      const workspaceDir = parseRegistryEntryJson(row)?.workspaceDir;
-      return typeof workspaceDir === "string" && workspaceDir ? [{ browser, workspaceDir }] : [];
-    });
-    return { type: "sandboxRegistry.sharedMounts" as const, mounts };
+      const entry = expectDefined(rowToContainerEntry(row), "shared sandbox container");
+      if (entry.backendId === "docker" || entry.backendId === "podman") {
+        containers.push(entry);
+      }
+    }
+    return { type: "sandboxRegistry.sharedMounts" as const, containers, browsers };
   },
   "sandboxRegistry.list": ({ workspaceDir }: { workspaceDir?: string }, db: EngineConnection) => ({
     type: "sandboxRegistry.list" as const,

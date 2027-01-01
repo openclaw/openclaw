@@ -39,8 +39,10 @@ function displayUsage(container: SandboxContainerInfo, runtime: RuntimeEnv): voi
   runtime.log("");
 }
 
-function formatRecreateRuntimeLabel(container: SandboxContainerInfo): string {
-  return `${container.runtimeLabel ?? container.containerName} [${container.backendId ?? "docker"}]`;
+function formatRuntimeName({ runtimeLabel, containerName }: SandboxContainerInfo): string {
+  return runtimeLabel && runtimeLabel !== containerName
+    ? `${runtimeLabel} (${containerName})`
+    : containerName;
 }
 
 async function confirmRecreate(): Promise<boolean | symbol | undefined> {
@@ -147,7 +149,7 @@ export async function sandboxListCommand(
   } else {
     runtime.log("\n📦 Sandbox Runtimes:\n");
     for (const container of containers) {
-      runtime.log(`  ${container.runtimeLabel ?? container.containerName}`);
+      runtime.log(`  ${formatRuntimeName(container)}`);
       displayStatus(container, runtime);
       runtime.log(`    Backend: ${container.backendId ?? "docker"}`);
       displayUsage(container, runtime);
@@ -174,6 +176,7 @@ export async function sandboxRecreateCommand(
   opts: {
     all: boolean;
     session?: string;
+    runtime?: string;
     agent?: string;
     browser: boolean;
     force: boolean;
@@ -183,12 +186,18 @@ export async function sandboxRecreateCommand(
   for (const [flag, value] of [
     ["--session", opts.session],
     ["--agent", opts.agent],
+    ["--runtime", opts.runtime],
   ] as const) {
     if (value !== undefined && !value.trim()) {
       runtime.error(`${flag} must not be blank.`);
       runtime.exit(1);
       return;
     }
+  }
+  if (opts.runtime !== undefined && !opts.session) {
+    runtime.error("--runtime requires --session with an exact scope key.");
+    runtime.exit(1);
+    return;
   }
   if (!opts.all && !opts.session && !opts.agent) {
     runtime.error(
@@ -213,11 +222,16 @@ export async function sandboxRecreateCommand(
       ? undefined
       : "The running Gateway can recreate Docker sandboxes: https://docs.openclaw.ai/cli/sandbox#recreate-while-the-gateway-runs.",
     runLocal: async ({ assertCurrent }) => {
-      const matches = createSandboxScopeMatcher({
+      const matchesScope = createSandboxScopeMatcher({
         sessionKey: selected.session,
         agent: selected.agent,
       });
-      const selection = { matches, requireLiveStatus: true };
+      const selection = {
+        matches: (entry: Pick<SandboxContainerInfo, "sessionKey" | "containerName">) =>
+          matchesScope(entry) &&
+          (selected.runtime === undefined || entry.containerName === selected.runtime),
+        requireLiveStatus: true,
+      };
       const containers = selected.browser
         ? await listSandboxBrowsers(selection)
         : await listSandboxContainers(selection);
@@ -235,7 +249,7 @@ export async function sandboxRecreateCommand(
       for (const container of containers) {
         const label = selected.browser
           ? container.containerName
-          : formatRecreateRuntimeLabel(container);
+          : `${formatRuntimeName(container)} [${container.backendId ?? "docker"}]`;
         runtime.log(`  - ${label} (${container.running ? "running" : "stopped"})`);
       }
       runtime.log(`\nTotal: ${containers.length} runtime(s)`);

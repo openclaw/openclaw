@@ -22,12 +22,17 @@ import {
   ensureSandboxWorkspace,
 } from "../workspace.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
+import * as engine from "./container-engine.js";
+import * as sourceNamespace from "./docker-mount-source.js";
 import { updateBrowserRegistry, updateRegistry } from "./registry.js";
 import { acquireSandboxGatewayOwner } from "./registry.test-support.js";
 import { resolvePreparedSandboxRuntimeStatus } from "./runtime-status.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 import { captureSandboxStateOwner } from "./state-owner.js";
-import { ensureSandboxWorkspaceLayout } from "./workspace-layout.js";
+import {
+  ensureSandboxWorkspaceLayout,
+  resolveSandboxWorkspaceRefusal,
+} from "./workspace-layout.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -105,17 +110,47 @@ describe("sandbox workspace preparation", () => {
       image: "test",
       createdAtMs: 1,
       lastUsedAtMs: 1,
-      workspaceDir: sandbox,
     };
     if (kind === "browser") {
-      const alias = path.join(sandbox, "alias");
-      await fs.symlink(sandbox, alias, "junction");
-      await updateBrowserRegistry({ ...entry, workspaceDir: alias, cdpPort: 9222 });
+      await updateBrowserRegistry({ ...entry, cdpPort: 9222 });
     } else {
       await updateRegistry(entry);
     }
-    await expect(prepare()).rejects.toThrow(/recreate.*shared/i);
+    const alias = path.join(path.dirname(sandbox), "alias");
+    await fs.symlink(sandbox, alias, "junction");
+    using namespace = vi
+      .spyOn(sourceNamespace, "resolveDockerSourceNamespace")
+      .mockResolvedValue(undefined);
+    using inspect = vi.spyOn(engine, "execContainer");
+    const mounted = (id: string, source: string) => ({
+      stdout: JSON.stringify({
+        Id: id.repeat(64),
+        State: { Running: false, Paused: false },
+        Mounts: [{ Type: "bind", Source: source, Destination: "/workspace", RW: true }],
+      }),
+      stderr: "",
+      code: 0,
+    });
+    inspect.mockResolvedValue(mounted("a", path.join(sandbox, "other")));
+    await expect(resolveSandboxWorkspaceRefusal(dir)).resolves.toBeUndefined();
+    inspect.mockResolvedValue(mounted("b", alias));
+    await expect(prepare()).rejects.toThrow(/previous-shared.*recreate.*shared.*--runtime/i);
+    expect(inspect).toHaveBeenCalledTimes(2);
+    const host = path.join(path.dirname(sandbox), "host");
+    namespace.mockResolvedValueOnce([
+      { type: "bind", source: host, destination: await fs.realpath(sandbox), writable: true },
+    ]);
+    inspect.mockResolvedValue(mounted("c", host));
+    await expect(prepare()).rejects.toThrow(/previous-shared.*recreate/i);
+    inspect.mockResolvedValue({ stdout: "", stderr: "permission denied", code: 1 });
+    await expect(prepare()).rejects.toThrow(/verify.*previous-shared/i);
     await expect(fs.stat(dir)).rejects.toMatchObject({ code: "ENOENT" });
+    inspect.mockResolvedValue({
+      stdout: "",
+      stderr: "No such container: previous-shared",
+      code: 1,
+    });
+    await expect(prepare()).resolves.toMatchObject({ workspaceDir: dir });
   });
 
   it("leaves a redirected workspace and its target alone", async () => {

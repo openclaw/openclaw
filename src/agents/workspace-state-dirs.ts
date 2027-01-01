@@ -30,6 +30,7 @@ export async function listWorkspaceStateDirs(params: {
   homedir: () => string;
   stateDir: string;
   inspectSessions?: InspectWorkspaceSessions;
+  readinessOnly?: boolean;
 }): Promise<string[]> {
   const dirs = new Set(listAgentWorkspaceDirs(params.cfg, params.env));
   const agentWorkspaces: Array<{
@@ -120,7 +121,7 @@ export async function listWorkspaceStateDirs(params: {
       });
       if (
         !dirs.has(layout.sandboxWorkspaceDir) &&
-        !(await isSandboxWorkspaceLink(layout.sandboxWorkspaceDir))
+        (params.readinessOnly || !(await isSandboxWorkspaceLink(layout.sandboxWorkspaceDir)))
       ) {
         dirs.add(layout.sandboxWorkspaceDir);
       }
@@ -143,6 +144,7 @@ export async function assertConfiguredWorkspaceStateReady(params: {
     env,
     homedir,
     stateDir: resolveStateDir(env, homedir),
+    readinessOnly: params.operation !== "doctor",
   });
   if (params.operation === "doctor" && workspaceDirs.length > 0) {
     const { readWorkspaceStateSnapshot } = await import("./workspace-state-store.js");

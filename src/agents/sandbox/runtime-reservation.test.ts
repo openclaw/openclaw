@@ -403,6 +403,42 @@ describe("durable sandbox runtime generations", () => {
     ]);
   });
 
+  it.each(["pending", "ready"] as const)(
+    "preserves a %s shared reservation with a different source until explicit removal",
+    async (runtimeState) => {
+      const sandbox = config.agents!.defaults!.sandbox!;
+      sandbox.scope = "shared";
+      sandbox.workspaceAccess = "none";
+      const root = sandbox.workspaceRoot!;
+      const factory = vi.fn<ReservedSandboxBackendFactoryV1>(async (params) => handle(params));
+      const remove = install(factory);
+      await updateRegistry({
+        containerName: "previous",
+        backendId: "reserved-test",
+        sessionKey: "shared",
+        workspaceDir: root,
+        runtimeState,
+        image: "provider-image",
+        createdAtMs: 1,
+        lastUsedAtMs: 1,
+      });
+      await expect(resolve()).rejects.toThrow(/previous.*recreate/i);
+      expect(factory).not.toHaveBeenCalled();
+      await expectRuntime("previous", { runtimeState, workspaceDir: root });
+      await removeSandboxContainer("previous");
+      expect(remove).toHaveBeenCalledOnce();
+      using first = disposeContext(await resolve());
+      const child = first.context!.workspaceDir;
+      expect(path.dirname(child)).toBe(root);
+      const alias = path.join(state.root, "alias");
+      await fs.symlink(root, alias, "junction");
+      sandbox.workspaceRoot = alias;
+      using peer = disposeContext(await resolve("agent:another:peer"));
+      expect(peer.context?.runtimeId).toBe(first.context?.runtimeId);
+      expect(factory.mock.calls.map(([params]) => params.workspaceDir)).toEqual([child, child]);
+    },
+  );
+
   it("replays a shared reservation from its original provider workspace", async () => {
     config.agents!.defaults!.sandbox!.scope = "shared";
     const originalWorkspace = workspaceDir;

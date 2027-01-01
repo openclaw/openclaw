@@ -186,11 +186,33 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           image: "test",
           createdAtMs: 1,
           lastUsedAtMs: 1,
-          workspaceDir: state.path("sandboxes"),
+          workspaceDir: state.path("other"),
         });
-        await expect(error("get", { path: "guest.txt" })).resolves.toMatchObject({
-          code: "FORBIDDEN",
-        });
+        {
+          using namespace = vi
+            .spyOn(sourceNamespace, "resolveDockerSourceNamespace")
+            .mockResolvedValue(undefined);
+          using inspect = vi.spyOn(engine, "execContainer");
+          const mount = (id: string, source: string) =>
+            inspect.mockResolvedValue({
+              stdout: JSON.stringify({
+                Id: id.repeat(64),
+                State: { Running: true, Paused: false },
+                Mounts: [{ Type: "bind", Source: source, Destination: "/workspace", RW: true }],
+              }),
+              stderr: "",
+              code: 0,
+            });
+          mount("a", state.path("other"));
+          await expectContent("guest.txt", "guest work");
+          await expectContent("guest.txt", "guest work");
+          mount("b", state.path("sandboxes"));
+          await expect(error("get", { path: "guest.txt" })).resolves.toMatchObject({
+            code: "FORBIDDEN",
+          });
+          expect(inspect).toHaveBeenCalledTimes(3);
+          expect(namespace).toHaveBeenCalled();
+        }
         await removeRegistryEntry("previous-shared");
         await fs.mkdir(state.path("archive"));
         await fs.symlink(state.path("archive"), shared.root, "junction");
