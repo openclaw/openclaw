@@ -302,6 +302,7 @@ export function enqueueSessionEventForHost(
   let nextCheckMs: number | undefined;
   let sourceDeliveryOutcome: SourceDeliveryOutcome | undefined;
   let sourceReplyDelivery: ReplyDeliveryState = "missing";
+  let sentBeforeFailure: ReplyDeliveryState = "missing";
   let answerOwed = false;
   let reportFinished = false;
   let automationResult: SessionEventOutcome["automationResult"];
@@ -630,13 +631,17 @@ export function enqueueSessionEventForHost(
         !answered &&
         (delivery.answerConfirmed === false || sourceReplyDelivery === "pending");
       waitProgress?.leave(
-        delivery.deliveryAmbiguous || (unconfirmed && sourceReplyDelivery === "pending")
+        delivery.deliveryAmbiguous ||
+          sentBeforeFailure === "pending" ||
+          (unconfirmed && sourceReplyDelivery === "pending")
           ? "unclear"
-          : status === "failed" || unconfirmed
-            ? "failed"
-            : answered
-              ? "answered"
-              : undefined,
+          : sentBeforeFailure === "delivered"
+            ? "answered"
+            : status === "failed" || unconfirmed
+              ? "failed"
+              : answered
+                ? "answered"
+                : undefined,
       );
       if (
         options.scheduledAutomation &&
@@ -664,7 +669,7 @@ export function enqueueSessionEventForHost(
         errorReason: status === "failed" ? errorReason : undefined,
         interruptedByRestart: terminalOutcome.stopReason === "restart",
         delivered: delivery.delivered,
-        answered,
+        answered: answered || sentBeforeFailure !== "missing",
         conversationResultCommitted,
         deliveryAttempted: delivery.deliveryAttempted,
         deliveryAmbiguous: delivery.deliveryAmbiguous,
@@ -1156,6 +1161,8 @@ export function enqueueSessionEventForHost(
             ) {
               sourceReplyDelivery = resolveSourceReplyDelivery(deliveryEvidence);
               reportFinished = options.execDelivery?.reportRoute !== undefined;
+            } else if (outcome === "failed" && deliveryEvidence) {
+              sentBeforeFailure = resolveSourceReplyDelivery(deliveryEvidence);
             }
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,

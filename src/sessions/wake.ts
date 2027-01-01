@@ -258,8 +258,10 @@ async function oweAgain(item: Waiting): Promise<boolean> {
   return true;
 }
 
+const failedTurnsOf = (owed: Owed) => Number(FAILED_TURN_RETRY_ID.exec(owed.id)?.[1] ?? 0);
+
 function afterFailedTurn(owed: Owed, outcome: SessionEventOutcome): Owed | undefined {
-  const retry = Number(FAILED_TURN_RETRY_ID.exec(owed.id)?.[1] ?? 0) + 1;
+  const retry = failedTurnsOf(owed) + 1;
   if (
     outcome.status !== "failed" ||
     outcome.retryable === false ||
@@ -477,6 +479,7 @@ function sharesTurn(first: Waiting, next: Waiting): boolean {
   const nextOwners = new Set(readExecRequestOwners(next.options ?? {}));
   return (
     turnKey(first) === turnKey(next) &&
+    failedTurnsOf(first.owed) === failedTurnsOf(next.owed) &&
     owners.size === nextOwners.size &&
     [...nextOwners].every((owner) => owners.has(owner))
   );
