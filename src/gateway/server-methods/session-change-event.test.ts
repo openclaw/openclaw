@@ -739,6 +739,66 @@ describe("sessions.changed settlement notices", () => {
     expect(published.map(({ reason }) => reason)).toEqual(["patch", "agent.input.settled"]);
   });
 
+  it("keeps a settlement when a later send is itself replaced by a row update", async () => {
+    const published = await publish(
+      createContext(),
+      "send",
+      "agent.input.settled",
+      "patch",
+      "send",
+      "patch",
+    );
+
+    expect(published.map(({ reason }) => reason)).toEqual(["send", "agent.input.settled", "patch"]);
+    expect(published.at(-1)).toMatchObject({ label: "patched" });
+  });
+
+  it("keeps a settlement that a send replaced when a row update replaces the send", async () => {
+    const published = await publish(
+      createContext(),
+      "send",
+      "agent.input.settled",
+      "send",
+      "patch",
+    );
+
+    expect(published.map(({ reason }) => reason)).toEqual(["send", "agent.input.settled", "patch"]);
+  });
+
+  it("drops a kept settlement when a later send is the notice that goes out", async () => {
+    const published = await publish(
+      createContext(),
+      "send",
+      "agent.input.settled",
+      "patch",
+      "send",
+    );
+
+    expect(published.map(({ reason }) => reason)).toEqual(["send", "send"]);
+  });
+
+  it("drains a keyed deletion at once instead of preparing the settlement it superseded", async () => {
+    const context = createContext(new Set(["conn-1"]), { agents: { entries: { main: {} } } });
+    const held = createDeferred();
+    holdExactPreparation(getSessionRowProjection(context)!, Promise.resolve(), held.promise);
+    const target = { sessionKey, agentId: "main" };
+    await emitAndSettleLeading(context, { ...target, reason: "send" });
+    emitSessionsChanged(context, { ...target, reason: "agent.input.settled" });
+    emitSessionsChanged(context, { ...target, reason: "delete", sessionId: "removed" });
+    await vi.advanceTimersByTimeAsync(100);
+    const beforeRelease = broadcasts(context).map(([event, payload]) => [
+      event,
+      (payload as { reason?: string }).reason,
+    ]);
+    held.resolve();
+    await flushPendingSessionsChangedEvents(context);
+
+    expect(beforeRelease).toContainEqual(["socket.drain", "delete"]);
+    expect(
+      broadcasts(context).map(([, payload]) => (payload as { reason?: string }).reason),
+    ).not.toContain("agent.input.settled");
+  });
+
   it("lets a newer row update replace a waiting row update as before", async () => {
     const published = await publish(createContext(), "create", "patch", "patch");
 

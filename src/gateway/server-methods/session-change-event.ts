@@ -80,6 +80,7 @@ type PendingSessionChange = {
   work?: Promise<void>;
 };
 
+const SESSION_LIFECYCLE_REASONS: ReadonlySet<string> = new Set(["reset", "delete", "new"]);
 const SESSIONS_CHANGED_DEBOUNCE_MS = 100;
 const SESSIONS_CHANGED_MAX_WAIT_MS = 500;
 const log = createSubsystemLogger("gateway/session-events");
@@ -146,7 +147,7 @@ function resolveSessionDrain(
   scope: SessionEventAgentScope | null,
   eventReceivers: ReadonlySet<string>,
 ): { connIds: ReadonlySet<string>; subscriptionKey: string } | undefined {
-  if (!payload.sessionKey || !scope?.[1] || !["reset", "delete", "new"].includes(payload.reason)) {
+  if (!payload.sessionKey || !scope?.[1] || !SESSION_LIFECYCLE_REASONS.has(payload.reason)) {
     return undefined;
   }
   const key = resolveSessionStoreKey({
@@ -396,6 +397,16 @@ async function publishSessionChange(context: SessionChangeContext, change: Sessi
   }
 }
 
+function takePendingSessionChange(pending: PendingSessionChange): SessionChange | undefined {
+  const { settlement, latest } = pending;
+  pending.settlement = undefined;
+  if (settlement && latest && !SESSION_TRANSCRIPT_CHANGE_REASONS.has(latest.payload.reason)) {
+    return settlement;
+  }
+  pending.latest = undefined;
+  return latest;
+}
+
 function startPendingSessionChange(pending: PendingSessionChange, leading?: SessionChange): void {
   if (pending.work) {
     return;
@@ -406,13 +417,8 @@ function startPendingSessionChange(pending: PendingSessionChange, leading?: Sess
       await publishSessionChange(pending.context, leading);
     }
     while (pending.due) {
-      const next = pending.settlement ?? pending.latest;
+      const next = takePendingSessionChange(pending);
       if (next) {
-        if (pending.settlement === next) {
-          pending.settlement = undefined;
-        } else {
-          pending.latest = undefined;
-        }
         await publishSessionChange(pending.context, next);
       } else {
         break;
@@ -425,7 +431,7 @@ function startPendingSessionChange(pending: PendingSessionChange, leading?: Sess
     })
     .then(() => {
       pending.work = undefined;
-      if (pending.due && (pending.settlement || pending.latest)) {
+      if (pending.due && pending.latest) {
         startPendingSessionChange(pending);
       } else if (!pending.timer) {
         releasePendingSessionChange(pending);
@@ -439,7 +445,7 @@ function finishPendingSessionChange(pending: PendingSessionChange): void {
     pending.timer = null;
   }
   pending.due = true;
-  if (pending.settlement || pending.latest) {
+  if (pending.latest) {
     startPendingSessionChange(pending);
   } else if (!pending.work) {
     releasePendingSessionChange(pending);
@@ -531,7 +537,7 @@ export function emitSessionsChanged(
       ...payload,
       ...(pending.catalogChanged ? { catalogChanged: true as const } : {}),
     };
-    if (SESSION_TRANSCRIPT_CHANGE_REASONS.has(payload.reason)) {
+    if (SESSION_LIFECYCLE_REASONS.has(payload.reason)) {
       pending.settlement = undefined;
     } else if (pending.latest?.payload.reason === "agent.input.settled") {
       pending.settlement = pending.latest;
