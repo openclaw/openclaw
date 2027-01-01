@@ -41,7 +41,9 @@ type ContainerSkillRuntimeOwner = {
 
 type SandboxSkillRuntimeOwner =
   | ContainerSkillRuntimeOwner
-  | Pick<ContainerSkillRuntimeOwner, "runRuntimeProbe">;
+  | (Pick<ContainerSkillRuntimeOwner, "runRuntimeProbe"> & {
+      prepareRuntime?: (signal?: AbortSignal) => Promise<void>;
+    });
 const runtimeOwners = new WeakMap<SandboxBackendHandle, SandboxSkillRuntimeOwner>();
 const admittedRuntimes = new Map<
   string,
@@ -55,11 +57,16 @@ export function bindSandboxSkillRuntimeOwner(
   runtimeOwners.set(backend, owner);
 }
 
-function runtimeOwner(
+async function prepareRuntimeOwner(
   backend: SandboxBackendHandle,
+  parent?: AbortSignal,
   pathPrepend?: string[],
-): SandboxSkillRuntimeOwner | undefined {
+): Promise<SandboxSkillRuntimeOwner | undefined> {
   const owner = runtimeOwners.get(backend);
+  if (owner && "prepareRuntime" in owner) {
+    await owner.prepareRuntime?.(parent);
+    parent?.throwIfAborted();
+  }
   if (!owner || !pathPrepend?.length) {
     return owner;
   }
@@ -201,7 +208,7 @@ export async function canRunReleasedSkill(
   pathPrepend?: string[],
 ): Promise<boolean> {
   parent?.throwIfAborted();
-  const owner = runtimeOwner(backend, pathPrepend);
+  const owner = await prepareRuntimeOwner(backend, parent, pathPrepend);
   if (!owner) {
     return false;
   }
@@ -276,7 +283,7 @@ export async function admitSandboxSkillRuntime(params: {
 }): Promise<SandboxSkillRuntimeAdmission> {
   const { backend } = params;
   params.signal?.throwIfAborted();
-  const owner = backend && runtimeOwner(backend, params.pathPrepend);
+  const owner = backend && (await prepareRuntimeOwner(backend, params.signal, params.pathPrepend));
   if (!backend || !owner) {
     return { kind: "pending", reason: RUNTIME_PENDING };
   }

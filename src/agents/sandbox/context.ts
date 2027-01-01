@@ -297,7 +297,9 @@ async function resolveSandboxContextWithAuthority(
           let { skillsEligibility, skillUsagePaths, skillsSelectionBound, skillsPending } = layout;
           localWorkspace?.assertCurrent();
           const setupUse =
-            cfg.backend === "docker" || cfg.backend === "podman"
+            cfg.backend === "docker" ||
+            cfg.backend === "podman" ||
+            (cfg.backend === "ssh" && cfg.workspaceAccess === "rw")
               ? lifetime.adopt(retainSandboxContainerUsage(scopeKey), (release) => release())
               : undefined;
 

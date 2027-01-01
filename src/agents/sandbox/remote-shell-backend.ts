@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { enqueueKeyedTask } from "../../plugin-sdk/keyed-async-queue.js";
 import { buildSandboxEnv } from "../bash-tools.shared.js";
 import type {
@@ -79,6 +80,7 @@ export async function createRemoteShellSandboxBackend(
     !options.preprovisionedWorkdir
   ) {
     bindSandboxSkillRuntimeOwner(handle, {
+      prepareRuntime: (signal) => backend.ensureRuntime(signal),
       runRuntimeProbe: ({ script, args, pathPrepend, ...probeOptions }) => {
         const workdir = handle.workdir;
         const validate = buildRemoteWorkdirValidationCommand({ workdir, root: workdir });
@@ -220,9 +222,13 @@ class RemoteShellSandboxBackendImpl {
     }
   }
 
-  private async ensureRuntime(signal?: AbortSignal): Promise<void> {
+  async ensureRuntime(signal?: AbortSignal): Promise<void> {
     if (this.ensurePromise) {
-      return await this.ensurePromise;
+      return await racePromiseWithAbortSignal(
+        this.ensurePromise,
+        signal,
+        (aborted) => aborted.reason,
+      );
     }
     this.ensurePromise = this.ensureRuntimeInner(signal);
     try {
@@ -274,6 +280,7 @@ class RemoteShellSandboxBackendImpl {
         remoteDir: path.posix.join(stagingRoot, "workspace"),
         remoteRootDir: stagingRoot,
       });
+      signal?.throwIfAborted();
       if (
         this.params.createParams.cfg.workspaceAccess !== "none" &&
         path.resolve(this.params.createParams.agentWorkspaceDir) !==
@@ -286,6 +293,7 @@ class RemoteShellSandboxBackendImpl {
           remoteDir: path.posix.join(stagingRoot, "agent"),
           remoteRootDir: stagingRoot,
         });
+        signal?.throwIfAborted();
       }
       this.params.createParams.assertRuntimeCurrent?.();
       await session.runCommand({
@@ -481,8 +489,10 @@ class RemoteShellSandboxBackendImpl {
     purpose: "workspace" | "probe" = "workspace",
   ): Promise<SandboxBackendCommandResult> {
     params.signal?.throwIfAborted();
-    await this.ensureRuntime(params.signal);
-    params.signal?.throwIfAborted();
+    if (purpose === "workspace") {
+      await this.ensureRuntime(params.signal);
+      params.signal?.throwIfAborted();
+    }
     const session = await this.createSession();
     try {
       params.signal?.throwIfAborted();

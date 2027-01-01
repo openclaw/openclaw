@@ -1,4 +1,5 @@
 import type { SyncedSkillGeneration } from "../../skills/loading/workspace-skill-runtime-generation.js";
+import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import type { SandboxStateOwnerPath } from "./state-owner-path.js";
 
 /**
@@ -8,6 +9,7 @@ import type { SandboxStateOwnerPath } from "./state-owner-path.js";
 export async function retireUnusedSandboxSkillGenerations(params: {
   workspaceDir: string;
   materializedScopeKey?: string;
+  managedSsh?: Pick<SandboxBackendHandle, "runtimeId" | "configLabel">;
   setupUse: () => void;
   qualified: SyncedSkillGeneration[];
   targetWorkspaceDir: string;
@@ -34,24 +36,35 @@ export async function retireUnusedSandboxSkillGenerations(params: {
     params.materializedScopeKey === undefined
       ? { workspaceDir: params.workspaceDir }
       : { scopeKey: params.materializedScopeKey };
-  const readConsumers = async () => {
-    try {
-      return (await readRegistry(filter)).entries;
-    } catch (error) {
-      const { isTransientSqliteError } = await import("../../infra/unhandled-rejections.js");
-      if (!isTransientSqliteError(error)) {
-        throw error;
-      }
-      return [];
+  const deferTransientRead = async (error: unknown) => {
+    const { isTransientSqliteError } = await import("../../infra/unhandled-rejections.js");
+    if (!isTransientSqliteError(error)) {
+      throw error;
     }
+    return undefined;
   };
+  const readConsumers = async () => (await readRegistry(filter).catch(deferTransientRead))?.entries;
   const entries = await readConsumers();
   assertCurrent();
+  const ssh = params.managedSsh;
+  const registeredSsh =
+    ssh &&
+    entries?.find(
+      (entry) =>
+        entry.backendId === "ssh" &&
+        entry.containerName === ssh.runtimeId &&
+        entry.sessionKey === params.materializedScopeKey &&
+        entry.image === ssh.configLabel,
+    );
   if (
-    !entries.length ||
+    !entries?.length ||
+    (ssh && !registeredSsh) ||
     entries.some(
       (entry) =>
-        (entry.backendId && entry.backendId !== "docker" && entry.backendId !== "podman") ||
+        (entry.backendId &&
+          entry.backendId !== "docker" &&
+          entry.backendId !== "podman" &&
+          entry !== registeredSsh) ||
         hasOtherActiveContainerUsage(entry, params.setupUse),
     )
   ) {
@@ -90,7 +103,7 @@ export async function retireUnusedSandboxSkillGenerations(params: {
           assertCurrent();
           assertUseCurrent();
           if (
-            current.length !== entries.length ||
+            current?.length !== entries.length ||
             current.some(
               (row, i) =>
                 !sameSandboxRegistryGeneration(row, entries[i]!) ||
@@ -109,11 +122,14 @@ export async function retireUnusedSandboxSkillGenerations(params: {
             }
           };
           for (const { containerName } of entries) {
-            if (await hasSandboxPersistentExecCustody({ containerName })) {
-              return;
-            }
+            const custody = await hasSandboxPersistentExecCustody({ containerName }).catch(
+              deferTransientRead,
+            );
             assertCurrent();
             assertExclusive();
+            if (custody !== false) {
+              return;
+            }
           }
           await run(assertExclusive);
         });

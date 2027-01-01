@@ -282,6 +282,7 @@ export async function ensureSandboxWorkspaceLayout(
               await retireUnusedSandboxSkillGenerations({
                 workspaceDir,
                 materializedScopeKey: cfg.workspaceAccess === "rw" ? scopeKey : undefined,
+                managedSsh: managedSshSkills ? backend : undefined,
                 targetWorkspaceDir,
                 qualified,
                 setupUse,

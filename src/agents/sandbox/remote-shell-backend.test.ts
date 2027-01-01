@@ -11,10 +11,13 @@ import { createEnteredGate } from "../entered-gate.test-support.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { createRemoteShellSandboxBackend } from "./remote-shell-backend.js";
 import {
+  CLEANUP_REMOTE_WORKSPACE_STAGE,
+  PUBLISH_REMOTE_WORKSPACE,
   RECOVER_REMOTE_SKILLS_UPLOAD,
   PUBLISH_REMOTE_SKILLS,
   VERIFY_REMOTE_SKILLS,
 } from "./remote-shell-bootstrap-python.js";
+import { shellEscape } from "./remote-shell-command.js";
 import {
   createRemoteShellSandboxSession,
   type RemoteShellSandboxSession,
@@ -589,6 +592,7 @@ it.runIf(process.platform === "linux" || process.platform === "darwin").each([fa
     const params = {
       backend,
       rootIdentity: root,
+      signal: new AbortController().signal,
       guestSkillsDir: "/workspace/skills",
       stage,
       pathPrepend: configured ? [bin] : undefined,
@@ -608,7 +612,7 @@ it.runIf(process.platform === "linux" || process.platform === "darwin").each([fa
     const requiredRuntime = { kind: "installed", family: "node", executable: node } as const;
     expect(await admitSandboxSkillRuntime(params)).toMatchObject(requiredRuntime);
     expect(seed).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ localDir: workspace, signal: expect.any(AbortSignal) }),
+      expect.objectContaining({ localDir: workspace, signal: params.signal }),
     );
     await expectText(path.join(backend.workdir, "seed.txt"), "seeded");
     if (configured) {
@@ -644,6 +648,113 @@ it.runIf(process.platform === "linux" || process.platform === "darwin").each([fa
     expect(stage).not.toHaveBeenCalled();
     expect(seed).toHaveBeenCalledOnce();
     expect(await fs.readdir(backend.workdir)).toEqual(["seed.txt"]);
+  },
+);
+
+it.each(["installed", "released", "cancelled", "timed out"] as const)(
+  "starts the SSH interpreter deadline only after the cold upload (%s)",
+  async (mode) => {
+    const controller = new AbortController();
+    const deadline = new AbortController();
+    const upload = createEnteredGate();
+    const stop = new Error(mode);
+    const bootstrap = {
+      runCommand: vi.fn<RemoteShellSandboxSession["runCommand"]>(async () => emptyResult()),
+      uploadDirectory: vi.fn<RemoteShellSandboxSession["uploadDirectory"]>(upload.wait),
+      prepareExec: vi.fn(),
+      dispose: vi.fn(async () => {}),
+    };
+    const probe = {
+      ...bootstrap,
+      runCommand: vi.fn<RemoteShellSandboxSession["runCommand"]>(async ({ signal }) => {
+        expect(signal).not.toBe(controller.signal);
+        if (mode === "timed out") {
+          deadline.abort(stop);
+          signal?.throwIfAborted();
+        }
+        const installed = {
+          platform: "linux",
+          supported: true,
+          family: "node",
+          executable: "/bin/node",
+        };
+        return {
+          ...emptyResult(),
+          stdout: Buffer.from(mode === "released" ? "ready" : JSON.stringify(installed)),
+        };
+      }),
+      dispose: vi.fn(async () => {}),
+    };
+    const create = vi
+      .fn<() => Promise<RemoteShellSandboxSession>>()
+      .mockResolvedValueOnce(bootstrap)
+      .mockResolvedValue(probe);
+    const backend = await createBackend(tempDirs.make("remote-skill-seed-"), create, {
+      skillsWorkspaceDir: undefined,
+    });
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    const operation = (
+      mode === "released"
+        ? canRunReleasedSkill(backend, controller.signal)
+        : admitSandboxSkillRuntime({
+            backend,
+            signal: controller.signal,
+            rootIdentity: "fixture",
+            guestSkillsDir: "/workspace/skills",
+          })
+    ).catch((error: unknown) => error);
+    try {
+      await upload.waitForEntry(operation, "SSH probe skipped bootstrap");
+      expect(timeout).not.toHaveBeenCalled();
+      expect(bootstrap.uploadDirectory.mock.calls[0]?.[0].signal).toBe(controller.signal);
+      if (mode === "installed") {
+        const joining = new AbortController();
+        const interrupted = new Error("cancelled waiting for the first upload");
+        const other = canRunReleasedSkill(backend, joining.signal).catch((error: unknown) => error);
+        joining.abort(interrupted);
+        expect(await Promise.race([other, setImmediate("still waiting")])).toBe(interrupted);
+        expect(controller.signal.aborted).toBe(false);
+        expect(bootstrap.dispose).not.toHaveBeenCalled();
+        expect(timeout).not.toHaveBeenCalled();
+      }
+      if (mode === "cancelled") {
+        controller.abort(stop);
+      }
+      upload.release();
+      const result = await operation;
+      expect(bootstrap.dispose).toHaveBeenCalledOnce();
+      if (mode === "cancelled") {
+        expect(result).toBe(stop);
+        expect(timeout).not.toHaveBeenCalled();
+        expect(probe.runCommand).not.toHaveBeenCalled();
+        expect(
+          bootstrap.runCommand.mock.calls.some(([input]) =>
+            input.remoteCommand.includes(shellEscape(PUBLISH_REMOTE_WORKSPACE)),
+          ),
+        ).toBe(false);
+        expect(bootstrap.runCommand.mock.calls.at(-1)?.[0].remoteCommand).toContain(
+          shellEscape(CLEANUP_REMOTE_WORKSPACE_STAGE),
+        );
+        return;
+      }
+      expect(timeout).toHaveBeenCalledOnce();
+      expect(probe.runCommand).toHaveBeenCalledOnce();
+      expect(probe.dispose).toHaveBeenCalledOnce();
+      if (mode === "timed out") {
+        expect(result).toBe(stop);
+      } else if (mode === "released") {
+        expect(result).toBe(true);
+      } else {
+        expect(result).toMatchObject({ kind: "installed", executable: "/bin/node" });
+      }
+      await run(backend);
+      expect(bootstrap.uploadDirectory).toHaveBeenCalledOnce();
+      expect(create).toHaveBeenCalledTimes(3);
+    } finally {
+      upload.release();
+      timeout.mockRestore();
+      await operation;
+    }
   },
 );
 
@@ -807,6 +918,10 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
       const held = retired[inodes.indexOf(reader.ino)]!;
       await expectText(path.join(held, "demo", "SKILL.md"), "first version");
       await expectText(path.join(held, "old", "SKILL.md"), "removed later");
+      const uploadDirectory = vi.fn(async () => {});
+      await run(await fixture.createBackend({ uploadDirectory }));
+      expect(uploadDirectory).not.toHaveBeenCalled();
+      expect(await fs.readdir(path.join(fixture.live, "skills"))).toEqual(["demo"]);
     });
 
     it("removes remote skills when the local copy is gone", async () => {
