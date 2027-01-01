@@ -595,7 +595,7 @@ internal fun OpenClawSidebar(
   val questions by viewModel.chatQuestions.collectAsState()
   val approvalInbox by viewModel.execApprovalInbox.collectAsState()
   val defaultAgentId by viewModel.gatewayDefaultAgentId.collectAsState()
-  val gatewayStableId by viewModel.activeGatewayStableId.collectAsState()
+  val gatewayStableId = viewModel.activeGatewayStableId.collectAsState().value
   val attentionRequests = remember(questions, approvalInbox, defaultAgentId) { sidebarAttentionRequests(questions, approvalInbox.approvals, defaultAgentId) }
 
   fun attentionFor(keys: Collection<String>): SidebarAttention? {
@@ -622,7 +622,9 @@ internal fun OpenClawSidebar(
   var pagesExpanded by rememberSaveable { mutableStateOf(true) }
   var pagesMenuMode by rememberSaveable { mutableStateOf(SidebarPagesMenuMode.Closed) }
   val visibleLimits = remember(gatewayStableId, selectedAgentId) { mutableStateMapOf<String, Int>() }
-  var collapsedGroups by rememberSaveable(gatewayStableId, selectedAgentId) { mutableStateOf(emptyList<String>()) }
+  val savedGroups = remember(viewModel, gatewayStableId, selectedAgentId) { viewModel.collapsedSidebarGroups(gatewayStableId, selectedAgentId) }
+  var localCollapsedGroups by rememberSaveable(gatewayStableId, selectedAgentId) { mutableStateOf(emptyList<String>()) }
+  val collapsedGroups = key(savedGroups) { savedGroups?.collectAsState()?.value } ?: localCollapsedGroups
   var expandedParentKeys by rememberSaveable(gatewayStableId, selectedAgentId) { mutableStateOf(emptyList<String>()) }
   var collapsedParentKeys by rememberSaveable(gatewayStableId, selectedAgentId) { mutableStateOf(emptyList<String>()) }
   var chatGroupsExpanded by rememberSaveable(gatewayStableId, selectedAgentId) { mutableStateOf(true) }
@@ -1110,7 +1112,13 @@ internal fun OpenClawSidebar(
                   palette = palette,
                   iconContent = { Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(18.dp)) },
                   hiddenActivity = if (expanded) null else recentPresentation.collapsedSectionChildActivity(group.entries),
-                  onClick = { collapsedGroups = toggleSidebarExpansion(collapsedGroups, group.name) },
+                  onClick = {
+                    if (savedGroups == null) {
+                      localCollapsedGroups = toggleSidebarExpansion(localCollapsedGroups, group.name)
+                    } else {
+                      viewModel.setCollapsedSidebarGroups(gatewayStableId, selectedAgentId, toggleSidebarExpansion(savedGroups.value, group.name))
+                    }
+                  },
                 )
                 if (expanded) sectionRows(token, group.entries)
               }
