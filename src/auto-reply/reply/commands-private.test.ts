@@ -779,6 +779,45 @@ it.each([
   },
 );
 
+it.each([
+  { body: "/private on", step: "bind", signal: "invocation" },
+  { body: "/private off", step: "read", signal: "reply" },
+  { body: "/private off", step: "removed", signal: "invocation" },
+] as const)("$body changes nothing once its $signal is stopped at $step", async (stop) => {
+  await withOpenClawTestState({ label: "private-command-stopped" }, async (state) => {
+    const cfg = configWithWorkspace(state.workspaceDir);
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    const leaving = stop.body === "/private off";
+    if (leaving) {
+      await handlePrivateCommand(params("/private on", cfg), true);
+    }
+    const routes = records.map((record) => record.targetSessionKey);
+    const sessions = privateSessionKeys(cfg);
+    const command = params(stop.body, cfg, { SessionKey: routes[0] ?? dmKey });
+    if (leaving) {
+      command.sessionEntry = { sessionId: "private", updatedAt: 1, privateSession: true };
+    }
+    const controller = new AbortController();
+    if (stop.signal === "invocation") {
+      command.commandInvocationSignal = controller.signal;
+    } else {
+      command.opts = { abortSignal: controller.signal };
+    }
+    onRouteStep = (current) => {
+      if (current === stop.step) {
+        controller.abort(new Error("access reduced"));
+      }
+    };
+    expect((await handlePrivateCommand(command, true))?.reply?.text).toContain(
+      `Could not complete ${stop.body}: access reduced. `,
+    );
+    expect(records.map((record) => record.targetSessionKey)).toEqual(routes);
+    expect(privateSessionKeys(cfg)).toEqual(sessions);
+    expect(resetCommit.count).toBe(0);
+  });
+});
+
 it("runs /private on and off with a linked operator's own role", async () => {
   await withOpenClawTestState({ label: "private-command-operator" }, async (state) => {
     const cfg = configWithWorkspace(state.workspaceDir);
@@ -788,7 +827,6 @@ it("runs /private on and off with a linked operator's own role", async () => {
       createTestOperatorAuthority({
         profileId: "profile-1",
         scopes: ["operator.write"],
-        assertCurrent: () => {},
         rolePolicy: { sessionAccessCap: "write", sandboxRequired: true, agents },
       });
     const refused = params("/private on", cfg);

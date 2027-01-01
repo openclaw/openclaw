@@ -119,6 +119,14 @@ function dmScopeCanSeparate({ cfg, sessionKey }: HandleCommandsParams): boolean 
   return (cfg.session?.dmScope ?? "main") === "main" && !routedToGlobal;
 }
 
+function senderAssertion(params: HandleCommandsParams): () => void {
+  return () => {
+    params.command.assertAuthorizedCurrent?.();
+    params.commandInvocationSignal?.throwIfAborted();
+    params.opts?.abortSignal?.throwIfAborted();
+  };
+}
+
 async function startPrivateSession(
   params: HandleCommandsParams,
   conversation: ConversationRef,
@@ -127,7 +135,7 @@ async function startPrivateSession(
   const previous = await bindings.resolveByConversationAsync(conversation);
   const { createGatewaySession } = await import("../../gateway/session-create-service.js");
   const operatorAuthority = params.opts?.operatorAuthority;
-  const assertCurrent = params.command.assertAuthorizedCurrent;
+  const assertCurrent = senderAssertion(params);
   let created: CreateGatewaySessionResult;
   try {
     created = await createGatewaySession({
@@ -235,7 +243,7 @@ export async function closePrivateSession(
   conversation: ConversationRef,
 ): Promise<CommandHandlerResult> {
   const bindings = getSessionBindingService();
-  const assertCurrent = params.command.assertAuthorizedCurrent;
+  const assertCurrent = senderAssertion(params);
   const bound = await bindings.resolveByConversationAsync(conversation);
   const returnBinding = readReturnBinding(bound?.metadata?.[RETURN_BINDING]);
   const returnSessionKey = bound?.metadata?.[RETURN_SESSION_KEY];
@@ -243,7 +251,7 @@ export async function closePrivateSession(
     if (!bound) {
       return;
     }
-    assertCurrent?.();
+    assertCurrent();
     const removed = await bindings.unbind({
       bindingId: bound.bindingId,
       scope: bound.conversation,
@@ -319,7 +327,7 @@ async function resetAndLeave(
       ...(params.opts?.operatorAuthority
         ? { operatorAuthority: params.opts.operatorAuthority }
         : { operatorRoleActor: { kind: "system" as const } }),
-      assertCurrent: params.command.assertAuthorizedCurrent,
+      assertCurrent: senderAssertion(params),
       reason: "new",
       commandSource: `${conversation.channel}:private-off`,
       onCommitted: () => {
