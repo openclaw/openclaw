@@ -92,13 +92,33 @@ describe("Usage at phone width", () => {
         onSelect: vi.fn(),
         onModelChange: vi.fn(),
         onToggleBreakdown: vi.fn(),
-        breakdown: { key: "Avery", rows, status: "ready", retry: vi.fn() },
+        breakdown:
+          scenario === "same"
+            ? { key: "Avery", status: "loading", rows: undefined, retry: vi.fn() }
+            : { key: "Avery", rows, status: "ready", retry: vi.fn() },
       });
       const { container } = mountSolid(() => UsageCreators(merge(props)));
       flush();
       if (promoted) {
         container.querySelector<HTMLDetailsElement>(".usage-creators-more")!.open = true;
       }
+      if (scenario === "same") {
+        const pending = props();
+        const next = container.querySelector(".usage-creator-models")!.nextElementSibling!;
+        expect(container.textContent).toContain("Loading usage");
+        const before = next.getBoundingClientRect().top;
+        update({
+          ...pending,
+          onToggleBreakdown: undefined,
+          breakdown: { key: "Avery", status: "suspended", rows: undefined, retry: vi.fn() },
+        });
+        flush();
+        expect(container.textContent).not.toContain("example-instruct-model");
+        expect(next.getBoundingClientRect().top).toBeCloseTo(before, 1);
+        update({ ...pending, breakdown: { key: "Avery", rows, status: "ready", retry: vi.fn() } });
+        flush();
+      }
+
       const details = () => container.querySelector<HTMLElement>(".usage-creator-models")!;
       await document.fonts.ready;
       await new Promise<void>((resolve) => {

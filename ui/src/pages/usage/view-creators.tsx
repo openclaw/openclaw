@@ -218,19 +218,6 @@ export function UsageCreators(props: UsageCreatorsProps) {
   };
   const byTokens = () => Boolean(props.modelScope) || props.mode === "tokens";
   const metric = () => (byTokens() ? tokens : (group: UsageCreatorGroup) => group.totals.totalCost);
-  const sortedGroups = createMemo(() => {
-    const value = metric();
-    const scope = props.modelScope;
-    const entries = scope
-      ? (scope.groups ?? []).filter((group) => scopedTokens()?.has(group.key))
-      : props.groups;
-    return entries.toSorted(
-      (a, b) =>
-        Number(!a.actor) - Number(!b.actor) ||
-        value(b) - value(a) ||
-        creatorLabel(a).localeCompare(creatorLabel(b)),
-    );
-  });
   const expandedKey = createMemo(() => props.breakdown?.key);
   const suspended = () => props.breakdown?.status === "suspended";
   const hasRanking = () => suspended() || props.groups.length > 1 || props.selectedKey !== null;
@@ -238,9 +225,24 @@ export function UsageCreators(props: UsageCreatorsProps) {
     props.modelScope
       ? props.modelScope.status === "ready"
       : suspended() || (props.analyticsVisible !== false && hasRanking());
-  const ranking = createMemo<readonly UsageCreatorGroup[]>((previous) =>
-    rankingVisible() && !suspended() ? sortedGroups() : (previous ?? []),
-  );
+  const retainedGroups = createMemo<readonly UsageCreatorGroup[]>((previous) => {
+    if (!rankingVisible() || suspended()) {
+      return previous ?? [];
+    }
+    const scope = props.modelScope;
+    return scope
+      ? (scope.groups ?? []).filter((group) => scopedTokens()?.has(group.key))
+      : props.groups;
+  });
+  const ranking = createMemo(() => {
+    const value = metric();
+    return retainedGroups().toSorted(
+      (a, b) =>
+        Number(!a.actor) - Number(!b.actor) ||
+        value(b) - value(a) ||
+        creatorLabel(a).localeCompare(creatorLabel(b)),
+    );
+  });
   const [loadedHeight, setLoadedHeight] = createSignal(() => {
     expandedKey();
     return 0;
@@ -413,10 +415,10 @@ export function UsageCreators(props: UsageCreatorsProps) {
                     <td>{group().sessionCount}</td>
                   </Show>
                 </tr>
-                <Show when={expanded() && suspended() && loadedHeight() > 0}>
+                <Show when={expanded() && suspended()}>
                   <tr aria-hidden="true">
                     <td colspan={4} style={{ "grid-column": "1 / -1" }}>
-                      <div style={{ height: `${loadedHeight()}px` }} />
+                      <div style={{ "min-height": `max(1lh, ${loadedHeight()}px)` }} />
                     </td>
                   </tr>
                 </Show>
@@ -424,7 +426,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
                   {(_expanded) => {
                     let cell!: HTMLTableCellElement;
                     createResizeObserver(
-                      () => (props.breakdown?.rows ? [cell] : []),
+                      () => [cell],
                       ([entry]) => {
                         if (entry?.contentRect.height) {
                           setLoadedHeight(entry.contentRect.height);
