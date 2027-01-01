@@ -5,6 +5,7 @@ import { Parser } from "htmlparser2";
 import MarkdownIt from "markdown-it";
 import anchor from "markdown-it-anchor";
 import { parse } from "yaml";
+import legacySections from "../../docs/.i18n/legacy-section-ids.json" with { type: "json" };
 
 /** @public Consumed by openclaw/docs mdx-ish.mjs through the docs-sync support contract. */
 export const markerPrefix = "OPENCLAW_DOCS_MARKER";
@@ -538,6 +539,9 @@ export function resolveDocsFragment(hash, ids) {
 export function parseDocsDocument(markdown, md = createDocsMarkdown(), options = {}) {
   const env = options.mapLink ? { trackSourceLines: true } : {};
   const parsed = parseFrontmatter(markdown);
+  const route = parsed.data["x-i18n"] && options.pageRoute?.match(/^\/([^/]+)\/(.+)$/);
+  const history = route && legacySections.pages.find((page) => page.routes.includes(route[2]));
+  const targets = history ? new Map() : undefined;
   const firstLine = options.mapLink
     ? markdown.slice(0, markdown.length - parsed.content.length).split("\n").length
     : undefined;
@@ -556,18 +560,21 @@ export function parseDocsDocument(markdown, md = createDocsMarkdown(), options =
   /** @type {Map<string, number>} */
   const componentCounts = new Map();
   const stack = [];
-  const reserve = (id) => {
+  const reserve = (id, target) => {
     if (id) {
       if (reserved.has(id)) {
         collisions.push({ id, reason: "duplicate authored/canonical ID" });
       }
       reserved.add(id);
       ids.push(id);
+      if (target) {
+        targets?.set(id, target);
+      }
     }
   };
-  const scanHtml = (chunks) => {
+  const scanHtml = (chunks, target) => {
     const found = readHtmlTargets(chunks);
-    found.ids.forEach(reserve);
+    found.ids.forEach((id) => reserve(id, target));
     links.push(...found.links);
   };
   for (let i = 0; i < tokens.length; i++) {
@@ -576,7 +583,7 @@ export function parseDocsDocument(markdown, md = createDocsMarkdown(), options =
       options.mapLink && token.map ? (offset) => sourceLines[token.map[0] + offset] : undefined;
     if (token.type === "heading_open") {
       const id = token.attrGet("id");
-      reserve(id);
+      reserve(id, tokens[i + 1]);
       if (
         !["custom", "frame"].includes(parsed.data.mode) &&
         Number(token.tag.slice(1)) <= 4 &&
@@ -601,7 +608,7 @@ export function parseDocsDocument(markdown, md = createDocsMarkdown(), options =
         ) {
           alias = deduplicatePublishedId(cleanPublishedId(alias), toc);
         }
-        candidates.push({ token, id, alias });
+        candidates.push({ token, inline: tokens[i + 1], id, alias });
       }
     }
     if (token.type === "html_block") {
@@ -610,7 +617,10 @@ export function parseDocsDocument(markdown, md = createDocsMarkdown(), options =
         /(<div class="maturity-category-docs">)([\s\S]*?)(<\/div>)/g,
         (_, open, body, close) => `${open}${normalizeEmbeddedMarkdownLinks(body)}${close}`,
       );
-      scanHtml([{ html: token.content, lineAt: token.content === original ? lineAt : undefined }]);
+      scanHtml(
+        [{ html: token.content, lineAt: token.content === original ? lineAt : undefined }],
+        token,
+      );
     }
     if (token.type !== "inline") {
       continue;
@@ -674,6 +684,7 @@ export function parseDocsDocument(markdown, md = createDocsMarkdown(), options =
             ? (offset) => lineAt(inlineLines.get(child) + offset)
             : undefined,
       })),
+      token,
     );
   }
   const aliasOwners = new Map();
@@ -690,7 +701,7 @@ export function parseDocsDocument(markdown, md = createDocsMarkdown(), options =
       collisions.push({ id: alias, reason: "compatibility alias collision" });
       continue;
     }
-    reserve(alias);
+    reserve(alias, owners[0].inline);
     const token = owners[0].token;
     token.meta = { ...token.meta, anchorAlias: alias };
   }
@@ -707,11 +718,28 @@ export function parseDocsDocument(markdown, md = createDocsMarkdown(), options =
       reserve(id);
     }
     if (component.id) {
+      if (targets) {
+        targets.set(component.id, tokens[tokens.indexOf(component.token) - 1]);
+      }
       const encoded = Buffer.from(component.id).toString("base64url");
       component.token.content += `:${encoded}`;
       component.token.children[0].content = component.token.content;
     }
   }
+  const addAlias = (target, alias) => {
+    if (!target || !alias || reserved.has(alias)) {
+      return;
+    }
+    reserve(alias, target);
+    const html = `<span id="${escapeAttr(alias)}" class="anchor-alias" aria-hidden="true"></span>`;
+    if (target.type === "html_block") {
+      target.content = html + target.content;
+    } else if (target.type === "paragraph_open") {
+      tokens.splice(tokens.indexOf(target), 0, ...md.parseInline(html, {}));
+    } else {
+      target.children.unshift(...md.parseInline(html, {})[0].children);
+    }
+  };
   const outline = parsed.data["x-i18n"]?.source_headings;
   if (
     Array.isArray(outline) &&
@@ -730,15 +758,25 @@ export function parseDocsDocument(markdown, md = createDocsMarkdown(), options =
     ) {
       for (const [i, heading] of sourceHeadings.entries()) {
         for (const alias of [heading.attrGet("id"), heading.meta?.anchorAlias]) {
-          if (!alias || reserved.has(alias)) {
-            continue;
-          }
-          reserve(alias);
-          const span = md.parseInline(
-            `<span id="${escapeAttr(alias)}" class="anchor-alias" aria-hidden="true"></span>`,
-            {},
-          )[0];
-          translated[i].inline.children.unshift(...span.children);
+          addAlias(translated[i].inline, alias);
+        }
+      }
+    }
+  }
+  if (history) {
+    const locale = route[1];
+    for (const group of [history.headings, history.components]) {
+      for (const [id, translations] of Object.entries(group)) {
+        const fragment = translations[locale];
+        if (typeof fragment !== "string") {
+          continue;
+        }
+        const encoded = encodeURIComponent(fragment);
+        const target = targets.get(id) ?? targets.get(encoded);
+        addAlias(target, id);
+        addAlias(target, encoded);
+        if (group === history.headings) {
+          addAlias(target, cleanPublishedId(publishedSlug(fragment)));
         }
       }
     }

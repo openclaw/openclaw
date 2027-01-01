@@ -165,6 +165,7 @@ beforeAll(async () => {
   );
   state = await createOpenClawTestState({
     label: "exec-followup",
+    prepareProfileCatalog: true,
     env: { OPENCLAW_TEST_FAST: "0" },
   });
   config = completionConfig(state.workspaceDir);

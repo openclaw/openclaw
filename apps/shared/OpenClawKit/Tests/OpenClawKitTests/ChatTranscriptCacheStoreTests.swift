@@ -2316,14 +2316,16 @@ final class ChatCommandOutboxStoreTests: ClientDatabaseTestSuite, @unchecked Sen
         #expect(await store.loadCommands().isEmpty)
     }
 
-    @Test func `interrupted sends fail closed once`() async throws {
+    @Test func `interrupted sends wait for their receipt`() async throws {
         #expect(await store.enqueueCommand(outboxCommand(id: "interrupted", text: "maybe sent")))
         #expect(await store.claimNextCommand()?.status == .sending)
         #expect(await store.recoverInterruptedSends())
         let recovered = try #require(await store.loadCommands().first)
-        #expect(recovered.status == .failed)
+        #expect(recovered.status == .queued)
         #expect(recovered.lastError == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
+        #expect(recovered.attemptVersion == 2)
         #expect(await store.recoverInterruptedSends())
+        #expect(await store.loadCommands().first?.attemptVersion == 2)
     }
 
     @Test func `retired facade cannot recover a replacement facades sends`() async {

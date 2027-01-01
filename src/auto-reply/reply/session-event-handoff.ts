@@ -37,7 +37,10 @@ import {
   getActiveDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
-import { hasDiagnosticTracePropagationConsumer } from "../../infra/diagnostic-trace-propagation.js";
+import {
+  hasDiagnosticTracePropagationConsumer,
+  noteCronAttemptTrace,
+} from "../../infra/diagnostic-trace-propagation.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   hasUnansweredUserReplyExecRequestOwner,
@@ -925,7 +928,12 @@ export function enqueueSessionEventForHost(
     const permissionCeiling = readSessionEventTargetPermissionCeiling(target);
     const requesterGateway = operatorAuthority && getGatewayContextResolver(target);
     const dispatchTurn: typeof dispatchInboundMessageWithRoutedChannelDispatcher = (params) => {
-      const dispatch = () => dispatchInboundMessageWithRoutedChannelDispatcher(params);
+      const dispatch = () => {
+        if (automationJob) {
+          noteCronAttemptTrace(getActiveDiagnosticTraceContext(), automationJob.id);
+        }
+        return dispatchInboundMessageWithRoutedChannelDispatcher(params);
+      };
       const run = requesterGateway
         ? () => withPluginRuntimeGatewayContextResolver(requesterGateway, dispatch)
         : dispatch;
@@ -1004,12 +1012,16 @@ export function enqueueSessionEventForHost(
         },
         internalEventExecution: {
           ...interactionExecution,
+          isInputPaused: options.isInputPaused,
           handoffLane: options.source === "tool_handoff" ? options.handoffLane : undefined,
           ...(options.source === "exec" && options.execResultStored !== undefined
             ? { execCompletion: true as const, execSourceRunId: options.sourceRunId }
             : {}),
           resumesRunId: options.source === "exec" ? options.resumesRunId : undefined,
-          restartTraceparent: options.source === "restart" ? options.restartTraceparent : undefined,
+          restartTraceparent:
+            options.source === "restart" || options.source === "exec"
+              ? options.restartTraceparent
+              : undefined,
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
           privateParentCompletion: exec.parent ? true : undefined,

@@ -10,6 +10,7 @@ import type { CompactionSettings } from "../../packages/agent-core/src/harness/c
 import { compactionSummaryMaxTokens } from "../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import { filterHeartbeatTranscriptArtifacts } from "../auto-reply/heartbeat-filter.js";
+import { savesMemoryNotes } from "../auto-reply/reply/memory-flush-plan.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveCurrentSessionPrimaryConversation } from "../config/sessions/conversation-registry.js";
@@ -325,6 +326,7 @@ async function readPlan(
   /** Window of the reply that just settled, when planning the summary ahead of the trigger. */
   settledWindow?: number,
   previous?: ServedRoute,
+  betweenTools = false,
 ): Promise<Plan | string> {
   if (entry.archivedAt !== undefined || entry.pendingFinalDelivery) {
     return "archived or delivering";
@@ -387,7 +389,7 @@ async function readPlan(
       return "idle summary held";
     }
   }
-  const settled = readSettledReply(branch, entry.status === "done");
+  const settled = readSettledReply(branch, entry.status === "done", betweenTools);
   if (
     !last ||
     !settled ||
@@ -719,6 +721,7 @@ async function readHandoffOrigin(
 function readSettledReply(
   branch: ReturnType<SessionManager["getBranch"]>,
   runDone: boolean,
+  betweenTools: boolean,
 ): { reply: AssistantHistoryMessage; index: number; handoff: boolean } | undefined {
   const batch = readTrailingToolBatch(branch);
   if (!batch) {
@@ -741,8 +744,10 @@ function readSettledReply(
             details: readToolResultPayload(result),
           }))),
   );
-  return reply.stopReason === "toolUse" && yielded && batch.outstanding.length === 0
-    ? { reply, index, handoff: true }
+  return reply.stopReason === "toolUse" &&
+    (yielded || betweenTools) &&
+    batch.outstanding.length === 0
+    ? { reply, index, handoff: yielded }
     : undefined;
 }
 
@@ -912,6 +917,7 @@ async function summarizeIdleSession(params: {
   signal: AbortSignal;
   owner?: string;
   nearHistoryGuard?: boolean;
+  lastingFacts?: boolean;
   /** Runs when an attempt is queued, and again with its history size once its model call starts. */
   onAttempt?: (cut?: SummaryCut) => void;
   onProgress?: () => void;
@@ -983,6 +989,7 @@ async function summarizeIdleSession(params: {
       undefined,
       preparation.latestUnresolvedUserRequest,
     ),
+    lastingFacts: params.lastingFacts,
     warm: async (instruction, requestSignal): Promise<CheckpointReply> => {
       if (estimateVariableRequestTokens([], instruction) > compaction.instructionTokens) {
         const error = "the history, instruction and summary exceed the context window";
@@ -1378,6 +1385,7 @@ async function processCandidate(
   if (summarize) {
     onSummary();
   }
+  const notesNeedOwner = entry.chatType === "direct" && Boolean(getMemoryProviderRuntime());
   let outcome: SlotOutcome = summarize
     ? await summarizeIdleSession({
         cfg,
@@ -1387,6 +1395,14 @@ async function processCandidate(
         requester,
         workspaceDir,
         compaction: summarize,
+        lastingFacts:
+          notesNeedOwner &&
+          savesMemoryNotes({
+            cfg,
+            contextWindowTokens: summarize.contextWindow,
+            sessionKey: candidate.sessionKey,
+            writable: true,
+          }),
         series,
         expiresAt,
         signal: writing?.signal ?? signal,
@@ -1448,7 +1464,6 @@ async function processCandidate(
     sameSessionTranscriptStorePath(current.storePath, candidate.storePath)
   ) {
     const { personalProfile, ...summary } = outcome.summary;
-    const notesNeedOwner = entry.chatType === "direct" && Boolean(getMemoryProviderRuntime());
     const idle: PromptCacheIdleCompaction = {
       source,
       ...preparation.prefix,
@@ -1651,6 +1666,8 @@ function trackSummary(
   return summary;
 }
 
+type RunningTurn = { promptTokens: number; contextWindow: number; onStarted: () => void };
+
 async function writeEarlySummary(
   cfg: OpenClawConfig,
   candidate: Candidate,
@@ -1659,6 +1676,7 @@ async function writeEarlySummary(
   tracked: BackgroundSummary,
   nearHistoryGuard: boolean,
   compacting?: CompactingRequest,
+  turn?: RunningTurn,
 ): Promise<boolean> {
   const { key, entry, target } = session;
   const held = restoreCandidateSummary(cfg, candidate, session);
@@ -1674,8 +1692,9 @@ async function writeEarlySummary(
     held,
     signal,
     observed,
-    previous ? undefined : entry.contextTokens,
+    previous ? undefined : (turn?.contextWindow ?? entry.contextTokens),
     previous,
+    turn !== undefined,
   );
   if (typeof plan === "string" || !plan.source || !plan.series.compaction) {
     log.info("Early compaction summary not started", {
@@ -1802,6 +1821,7 @@ export async function startEarlySummary(
   signal: AbortSignal,
   /** The compaction that is about to run, which wants a summary at any fill level. */
   compacting?: CompactingRequest,
+  turn?: RunningTurn,
 ): Promise<number | undefined> {
   const cfg = getRuntimeConfig();
   const key = candidateKey(candidate.agentId, candidate.sessionKey);
@@ -1817,10 +1837,17 @@ export async function startEarlySummary(
   if (!session) {
     return undefined;
   }
-  let nearHistoryGuard = !compacting && state.nearHistoryGuard.delete(key);
+  const unclaimed = turn || compacting ? undefined : state.summaries.get(key);
+  if (unclaimed?.notesUnclaimed) {
+    delete unclaimed.notesUnclaimed;
+    await racePromiseWithAbortSignal(unclaimed.done, signal);
+    return startEarlySummary(candidate, signal);
+  }
+  let nearHistoryGuard =
+    !compacting && (turn ? state.nearHistoryGuard.has(key) : state.nearHistoryGuard.delete(key));
   if (!compacting?.previous) {
-    const promptTokens = resolveFreshSessionTotalTokens(session.entry);
-    const contextWindow = session.entry.contextTokens;
+    const promptTokens = turn?.promptTokens ?? resolveFreshSessionTotalTokens(session.entry);
+    const contextWindow = turn?.contextWindow ?? session.entry.contextTokens;
     if (!contextWindow || !promptTokens || promptTokens < MIN_PROMPT_TOKENS) {
       return undefined;
     }
@@ -1863,6 +1890,10 @@ export async function startEarlySummary(
   const idle = running?.idle;
   const summary = running ?? trackSummary(source, model, signal);
   summary.early = true;
+  if (turn) {
+    summary.notesUnclaimed = true;
+    turn.onStarted();
+  }
   const work = AbortSignal.any([signal, summary.signal]);
   const ready = await runWithGatewayIndependentRootWorkAdmission(
     async () => {
@@ -1876,7 +1907,16 @@ export async function startEarlySummary(
           : await readCandidateSession(source, work);
       }
       return latest
-        ? await writeEarlySummary(cfg, source, latest, work, summary, nearHistoryGuard, compacting)
+        ? await writeEarlySummary(
+            cfg,
+            source,
+            latest,
+            work,
+            summary,
+            nearHistoryGuard,
+            compacting,
+            turn,
+          )
         : false;
     },
     "early-compaction-summary",
