@@ -30,6 +30,7 @@ import { SessionWorkStartChangedError } from "../../config/sessions/work-start-e
 import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
 import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
+import { setReplyOperationVisibleGatewayOwners } from "../../gateway/session-runtime-scope.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { sha256Base64Url } from "../../infra/crypto-digest.js";
 import {
@@ -1005,9 +1006,11 @@ export function enqueueSessionEventForHost(
           ? () => prepareCurrent("rotation-only")
           : undefined,
         onReplyOperationOwned: (owned) => {
+          setReplyOperationVisibleGatewayOwners(owned, options.visibleGatewayOwners);
           ownedSignal = owned.abortSignal;
         },
         onReplyOperationAdmitted: (owned) => {
+          setReplyOperationVisibleGatewayOwners(owned, options.visibleGatewayOwners);
           operation = owned;
         },
         internalEventExecution: {

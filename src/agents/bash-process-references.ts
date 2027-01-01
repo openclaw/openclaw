@@ -44,7 +44,7 @@ export function listActiveProcessSessionReferences(params: {
       cwd: session.cwd,
       command: session.command,
       name: truncateWithMarker(
-        deriveSessionName(session.command) || session.command,
+        deriveSessionName(session.command, session) || session.command,
         MAX_COMMAND_LABEL_CHARS,
         { marker: "...", reserve: 3, trimEnd: false },
       ),
