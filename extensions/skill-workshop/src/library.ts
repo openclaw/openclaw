@@ -21,6 +21,7 @@ import {
 import {
   pathExists,
   listWorkshopChanges,
+  removePathWithinRoot,
   type WorkshopChange,
 } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { resolveSkillWorkshopConfig } from "./config.js";
@@ -625,6 +626,10 @@ export async function pruneArchivedWorkshopSkill(
       return false;
     }
     const archiveRoot = path.join(paths.root, ARCHIVE_DIR);
+    const archiveRootStat = await fs.lstat(archiveRoot).catch(ignoreMissingPath);
+    if (!archiveRootStat || archiveRootStat.isSymbolicLink() || !archiveRootStat.isDirectory()) {
+      return false;
+    }
     if (
       path.dirname(paths.versionsDir) !== archiveRoot ||
       path.basename(paths.versionsDir) !== params.name
@@ -635,13 +640,30 @@ export async function pruneArchivedWorkshopSkill(
     if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) {
       return false;
     }
+    const latestChange = (await listWorkshopChanges(ctx.agentId, { limit: 500 })).find(
+      (change) => change.skillName === params.name,
+    );
+    if (
+      !latestChange ||
+      latestChange.action !== "archive" ||
+      latestChange.createdAtMs > pruneBeforeMs
+    ) {
+      return false;
+    }
     const versions = await listVersions(paths.versionsDir);
     const newest = versions[0];
     if (!newest || newest.createdAtMs > pruneBeforeMs) {
       return false;
     }
     ctx.assertLive?.();
-    await fs.rm(paths.versionsDir, { recursive: true, force: true });
+    await removePathWithinRoot({
+      rootDir: paths.root,
+      relativePath: `${ARCHIVE_DIR}/${params.name}`,
+      recursive: true,
+      force: false,
+      symlinks: "reject",
+      ...(ctx.assertLive ? { assertBeforeMutation: ctx.assertLive } : {}),
+    });
     return true;
   });
 }

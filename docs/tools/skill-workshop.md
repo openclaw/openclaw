@@ -94,7 +94,7 @@ Each agent can have 50 waiting drafts. After that, reviews save nothing new.
 ## Unused-skill cleanup
 
 In `auto` mode, OpenClaw archives a learned skill that was not read, viewed, or changed for 30 days.
-You can restore it any time.
+With the default settings, you can restore it any time.
 
 A recorded read is a `read` or `skills_read` call, or a successful shell command
 that prints the file, such as `cat`, `head`, `tail` or `sed -n`, run through
@@ -114,16 +114,31 @@ reads OpenClaw does not fully observe.
 Cleanup only trusts days it observed. Each agent has a start of continuous
 observation: the first turn run by the OpenClaw or Codex harness, unsandboxed,
 with usage tracking on. Any other turn, such as one on another harness or in a
-sandbox, restarts it. Nothing is archived until 30 days after that start, so
-after an upgrade or a switch back from another harness, skills get a full 30
-observed days before they can be archived.
+sandbox, restarts it. By default, nothing is archived until 30 days after that start, so after an
+upgrade or a switch back from another harness, skills get a full 30 observed
+days before they can be archived.
 
-For faster usage-calibrated cleanup with a second permanent-prune stage for
-old archived snapshots, enable **Settings → Labs → Skill Workshop usage decay**
-(`agents.defaults.experimental.skillWorkshopDecay: true`). It only touches
-learned skills under `workshop-skills/` and never modifies repository,
-workspace, or ClawHub skills. See
-[Experimental features](/concepts/experimental-features#skill-workshop-usage-decay).
+<a id="skill-workshop-usage-decay" />
+
+### Skill Workshop usage decay (Labs)
+
+Enable **Settings → Labs → Skill Workshop usage decay**
+(`agents.defaults.experimental.skillWorkshopDecay: true`, default off) to opt
+into two-stage cleanup for learned skills under `workshop-skills/` only. While
+enabled, cleanup runs in both `auto` and `propose` modes (never `off`), and
+repository, workspace, `.agents/skills/`, and ClawHub skills are untouched.
+
+- **Stage 1 (soft archive):** Archives a learned skill after at least 7 idle
+  days and 150 observed turns without use (50 if never used), capped at the
+  30-day ceiling. Cron-referenced skills stay live; cron, heartbeat, and
+  scheduled/HTTP hook turns do not count toward turn thresholds.
+- **Stage 2 (archive prune):** Permanently deletes non-live archived copies
+  under `workshop-skills/.archive/<name>` whose latest archive transition and
+  newest saved snapshot are both at least 30 days old and not referenced by
+  cron. Archives without a verified transition timestamp are preserved. Turning
+  the lab off keeps existing archived snapshots indefinitely.
+
+Daily turn counts are only recorded while this flag is enabled. See [Experimental features](/concepts/experimental-features).
 
 ## Skill diet
 

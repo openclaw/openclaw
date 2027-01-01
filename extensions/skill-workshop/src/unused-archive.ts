@@ -49,7 +49,7 @@ export async function runWorkshopDecayPass(
   nowMs = Date.now(),
 ): Promise<WorkshopDecayResult> {
   const liveDecayEnabled = () => isSkillWorkshopDecayEnabled(readWorkshopRuntimeConfig());
-  const smartDecayEnabled = isSkillWorkshopDecayEnabled(config) && liveDecayEnabled();
+  const currentSmartDecayEnabled = () => isSkillWorkshopDecayEnabled(config) && liveDecayEnabled();
   const decayAllowed = () => {
     const live = readWorkshopRuntimeConfig();
     const mode = resolveSkillWorkshopConfig(live).autonomous.mode;
@@ -59,6 +59,12 @@ export async function runWorkshopDecayPass(
   const assertLive = () => {
     if (!decayAllowed()) {
       throw new WorkshopWriteError("Learning is off.");
+    }
+  };
+  const assertAcceleratedLive = () => {
+    assertLive();
+    if (!liveDecayEnabled()) {
+      throw new WorkshopWriteError("Skill Workshop decay is off.");
     }
   };
   const assertStage2Live = () => {
@@ -125,7 +131,7 @@ export async function runWorkshopDecayPass(
             baselineSinceMs: observation.sinceMs,
             useCount: skillUsage?.useCount ?? 0,
             cronReferenced: mentionsSkill(cronText, skill.name),
-            smartDecayEnabled,
+            smartDecayEnabled: currentSmartDecayEnabled(),
             dailyObservedTurns: observation.dailyObservedTurns,
           });
           if (!decision.archive) {
@@ -136,7 +142,12 @@ export async function runWorkshopDecayPass(
           }
           try {
             const change = await archiveUnusedWorkshopSkill(
-              { config, agentId, actor: "curator", assertLive },
+              {
+                config,
+                agentId,
+                actor: "curator",
+                assertLive: decision.accelerated ? assertAcceleratedLive : assertLive,
+              },
               { name: skill.name, reason: decision.reason },
               decision.cutoffMs,
             );
@@ -157,14 +168,25 @@ export async function runWorkshopDecayPass(
   if (stage2Allowed()) {
     const archivedThisPass = new Set(archived.map((change) => change.skillName));
     const pruneBeforeMs = nowMs - LABS_ARCHIVE_PRUNE_DAYS * DAY_MS;
-    const archivedSkills = await listWorkshopArchive(config, agentId);
+    const [archivedSkills, archiveChanges] = await Promise.all([
+      listWorkshopArchive(config, agentId),
+      listWorkshopChanges(agentId, { limit: CHANGE_FEED_LIMIT }),
+    ]);
+    const latestChangeBySkill = new Map<string, WorkshopChange>();
+    for (const change of archiveChanges) {
+      if (!latestChangeBySkill.has(change.skillName)) {
+        latestChangeBySkill.set(change.skillName, change);
+      }
+    }
     for (const entry of archivedSkills) {
       if (archivedThisPass.has(entry.name)) {
         continue;
       }
+      const latestChange = latestChangeBySkill.get(entry.name);
       const decision = evaluateArchivedSkillPruneDecision({
         nowMs,
         live: entry.live,
+        archivedAtMs: latestChange?.action === "archive" ? latestChange.createdAtMs : undefined,
         newestVersionCreatedAtMs: entry.versions[0]?.createdAtMs,
         cronReferenced: mentionsSkill(cronText, entry.name),
         smartDecayEnabled: true,

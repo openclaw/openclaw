@@ -14,15 +14,15 @@ All [plugin APIs](/plugins/sdk-overview#api-stability) are also experimental, bu
 
 ## Currently documented flags
 
-| Surface                    | Key                                                                     | Use it when                                                                                                                       | More                                                                                                       |
-| -------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Codex harness              | `plugins.entries.codex.config.appServer.experimental.sandboxExecServer` | You want native Codex app-server 0.143.0 or newer to target an OpenClaw sandbox-backed exec-server instead of disabling Code Mode | [Codex approval and sandbox modes](/plugins/codex-harness/approval-and-sandbox#sandboxed-native-execution) |
-| Cloud workers              | `cloudWorkers.desktop`                                                  | You want to watch or control desktop-capable cloud worker environments from the Control UI                                        | [Cloud device desktop](/gateway/cloud-workers#desktop-interactive)                                         |
-| This computer’s desktop    | `desktop.host.enabled`                                                  | You want to watch or control the Gateway host through its VNC or Screen Sharing server                                            | [Desktop](/gateway/configuration-reference#desktop)                                                        |
-| OpenClaw ID                | `gateway.openclawId.enabled`                                            | You want to open this claw from your other devices through OpenClaw ID, without opening a port                                    | [OpenClaw ID remote access](#openclaw-id-remote-access)                                                    |
-| Speech bubbles             | `gateway.controlUi.experimental.chatBubbles`                            | You want to try conversation bubbles and compact activity; Home defaults on while the lab is enabled                              | [Chat](/web/control-ui/chat)                                                                               |
-| Usage-ranked tool index    | `agents.defaults.experimental.usageRankedToolIndex`                     | You want frequently and recently used tools to take priority in bounded prompt indexes                                            | [Usage-ranked tool index](#usage-ranked-tool-index)                                                        |
-| Skill Workshop usage decay | `agents.defaults.experimental.skillWorkshopDecay`                       | You want usage-calibrated two-stage archiving and archive pruning for learned Skill Workshop skills only                          | [Skill Workshop usage decay](#skill-workshop-usage-decay)                                                  |
+| Surface                 | Key                                                                     | Use it when                                                                                                                       | More                                                                                                       |
+| ----------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Codex harness           | `plugins.entries.codex.config.appServer.experimental.sandboxExecServer` | You want native Codex app-server 0.143.0 or newer to target an OpenClaw sandbox-backed exec-server instead of disabling Code Mode | [Codex approval and sandbox modes](/plugins/codex-harness/approval-and-sandbox#sandboxed-native-execution) |
+| Cloud workers           | `cloudWorkers.desktop`                                                  | You want to watch or control desktop-capable cloud worker environments from the Control UI                                        | [Cloud device desktop](/gateway/cloud-workers#desktop-interactive)                                         |
+| This computer’s desktop | `desktop.host.enabled`                                                  | You want to watch or control the Gateway host through its VNC or Screen Sharing server                                            | [Desktop](/gateway/configuration-reference#desktop)                                                        |
+| OpenClaw ID             | `gateway.openclawId.enabled`                                            | You want to open this claw from your other devices through OpenClaw ID, without opening a port                                    | [OpenClaw ID remote access](#openclaw-id-remote-access)                                                    |
+| Speech bubbles          | `gateway.controlUi.experimental.chatBubbles`                            | You want to try conversation bubbles and compact activity; Home defaults on while the lab is enabled                              | [Chat](/web/control-ui/chat)                                                                               |
+| Usage-ranked tool index | `agents.defaults.experimental.usageRankedToolIndex`                     | You want frequently and recently used tools to take priority in bounded prompt indexes                                            | [Usage-ranked tool index](#usage-ranked-tool-index)                                                        |
+| Skill Workshop decay    | `agents.defaults.experimental.skillWorkshopDecay`                       | Two-stage decay for `workshop-skills/`                                                                                            | [Cleanup](/tools/skill-workshop#skill-workshop-usage-decay)                                                |
 
 ## Control UI Labs
 
@@ -42,25 +42,6 @@ These features have left Labs:
 | <a id="templates" />Templates     | On, at **Customize → Templates**                                              | `gateway.controlUi.experimental.templates: false` hides discovery and Add. Existing agents are unaffected. See [Templates](/cli/templates). |
 | <a id="code-mode" />Code Mode     | `"auto"` when `tools.codeMode` is unset: only models whose catalog prefers it | **Settings → Agents → Agent defaults → Tools** (Auto or Off). See [Code Mode](/tools/code-mode).                                            |
 | <a id="tool-search" />Tool Search | On when `tools.toolSearch` is unset                                           | **Settings → Agents → Agent defaults → Tools**. See [Tool Search](/tools/tool-search).                                                      |
-
-## Skill Workshop usage decay
-
-Turn on **Settings → Labs → Skill Workshop usage decay**, or set:
-
-```json5
-{
-  agents: {
-    defaults: {
-      experimental: { skillWorkshopDecay: true },
-    },
-  },
-}
-```
-
-The default is **off**; only `true` enables it. It applies **only** to learned skills stored in Skill Workshop (`workshop-skills/`). Repository, workspace, `.agents/skills/`, and ClawHub skills are never modified or deleted.
-
-- **Stage 1 (soft archive):** Archives a learned skill after at least 7 idle days and 150 observed agent turns without use (50 observed turns if the skill has never been used), capped at the standard 30-day ceiling. Cron-referenced skills stay live, and cron/heartbeat turns do not inflate turn counts.
-- **Stage 2 (archive prune):** Permanently deletes non-live archived copies under `workshop-skills/.archive/<name>` whose newest saved snapshot is at least 30 days old and not referenced by cron. Turning the lab off preserves existing archived snapshots indefinitely.
 
 ## Usage-ranked tool index
 

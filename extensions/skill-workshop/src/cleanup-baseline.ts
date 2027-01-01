@@ -1,7 +1,7 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isCronSessionKey, parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { recordDailyObservedTurn, type DailyObservedTurns } from "./decay-policy.js";
-import { getWorkshopRuntime, workshopLog } from "./runtime.js";
+import { getWorkshopRuntime, readWorkshopRuntimeConfig, workshopLog } from "./runtime.js";
 
 const BASELINE_NAMESPACE = "unused-archive-baseline";
 const OBSERVED_HARNESSES = new Set(["openclaw", "codex"]);
@@ -44,8 +44,11 @@ async function ensureBaseline(agentId: string, nowMs: number, initialTurns?: Dai
 }
 
 function shouldCountObservedTurn(
-  turn: Readonly<{ trigger?: string; sessionKey?: string }>,
+  turn: Readonly<{ trigger?: string; sessionKey?: string; jobId?: string }>,
 ): boolean {
+  if (turn.jobId?.trim()) {
+    return false;
+  }
   const trigger = turn.trigger?.trim().toLowerCase();
   if (trigger && UNCOUNTED_DECAY_TRIGGERS.has(trigger)) {
     return false;
@@ -77,6 +80,7 @@ export async function noteUnusedArchiveTurn(
     sandboxed?: boolean;
     trigger?: string;
     sessionKey?: string;
+    jobId?: string;
   }>,
   nowMs = Date.now(),
 ): Promise<void> {
@@ -88,7 +92,9 @@ export async function noteUnusedArchiveTurn(
     await invalidateBaseline(agentId);
     return;
   }
-  const countTurn = shouldCountObservedTurn(turn);
+  const decayEnabled =
+    readWorkshopRuntimeConfig().agents?.defaults?.experimental?.skillWorkshopDecay === true;
+  const countTurn = decayEnabled && shouldCountObservedTurn(turn);
   const { store, created } = await ensureBaseline(
     agentId,
     nowMs,

@@ -162,6 +162,7 @@ describe("decay-policy", () => {
       evaluateArchivedSkillPruneDecision({
         nowMs: readyNow,
         live: false,
+        archivedAtMs: archivedAt,
         newestVersionCreatedAtMs: archivedAt,
         cronReferenced: false,
         smartDecayEnabled: false,
@@ -172,6 +173,7 @@ describe("decay-policy", () => {
       evaluateArchivedSkillPruneDecision({
         nowMs: readyNow,
         live: true,
+        archivedAtMs: archivedAt,
         newestVersionCreatedAtMs: archivedAt,
         cronReferenced: false,
         smartDecayEnabled: true,
@@ -182,6 +184,7 @@ describe("decay-policy", () => {
       evaluateArchivedSkillPruneDecision({
         nowMs: readyNow,
         live: false,
+        archivedAtMs: archivedAt,
         newestVersionCreatedAtMs: archivedAt,
         cronReferenced: true,
         smartDecayEnabled: true,
@@ -190,8 +193,9 @@ describe("decay-policy", () => {
 
     expect(
       evaluateArchivedSkillPruneDecision({
-        nowMs: archivedAt + (LABS_ARCHIVE_PRUNE_DAYS - 1) * DAY_MS,
+        nowMs: readyNow,
         live: false,
+        archivedAtMs: undefined,
         newestVersionCreatedAtMs: archivedAt,
         cronReferenced: false,
         smartDecayEnabled: true,
@@ -202,6 +206,29 @@ describe("decay-policy", () => {
       evaluateArchivedSkillPruneDecision({
         nowMs: readyNow,
         live: false,
+        archivedAtMs: readyNow - DAY_MS,
+        newestVersionCreatedAtMs: archivedAt,
+        cronReferenced: false,
+        smartDecayEnabled: true,
+      }),
+    ).toEqual({ prune: false });
+
+    expect(
+      evaluateArchivedSkillPruneDecision({
+        nowMs: archivedAt + (LABS_ARCHIVE_PRUNE_DAYS - 1) * DAY_MS,
+        live: false,
+        archivedAtMs: archivedAt,
+        newestVersionCreatedAtMs: archivedAt,
+        cronReferenced: false,
+        smartDecayEnabled: true,
+      }),
+    ).toEqual({ prune: false });
+
+    expect(
+      evaluateArchivedSkillPruneDecision({
+        nowMs: readyNow,
+        live: false,
+        archivedAtMs: archivedAt,
         newestVersionCreatedAtMs: archivedAt,
         cronReferenced: false,
         smartDecayEnabled: true,

@@ -11,7 +11,7 @@ export type DailyObservedTurns = Record<string, number>;
 
 export type SkillArchiveDecision =
   | { archive: false }
-  | { archive: true; reason: string; cutoffMs: number };
+  | { archive: true; reason: string; cutoffMs: number; accelerated: boolean };
 
 export type ArchivedSkillPruneDecision = { prune: false } | { prune: true; archivedDays: number };
 
@@ -74,6 +74,7 @@ export function evaluateSkillArchiveDecision(input: {
       archive: true,
       reason: `unused for ${DEFAULT_UNUSED_ARCHIVE_DAYS} days`,
       cutoffMs: defaultCutoffMs,
+      accelerated: false,
     };
   }
   if (!input.smartDecayEnabled) {
@@ -94,6 +95,7 @@ export function evaluateSkillArchiveDecision(input: {
       archive: true,
       reason: `never used after ${idleDays} days across ${turnsSince} observed turns (skillWorkshopDecay)`,
       cutoffMs: minCutoffMs,
+      accelerated: true,
     };
   }
   if (turnsSince >= LABS_DECAY_ACTIVE_TURNS_THRESHOLD) {
@@ -101,6 +103,7 @@ export function evaluateSkillArchiveDecision(input: {
       archive: true,
       reason: `unused for ${idleDays} days across ${turnsSince} observed turns (skillWorkshopDecay)`,
       cutoffMs: minCutoffMs,
+      accelerated: true,
     };
   }
   return { archive: false };
@@ -109,6 +112,7 @@ export function evaluateSkillArchiveDecision(input: {
 export function evaluateArchivedSkillPruneDecision(input: {
   nowMs: number;
   live: boolean;
+  archivedAtMs?: number;
   newestVersionCreatedAtMs?: number;
   cronReferenced: boolean;
   smartDecayEnabled: boolean;
@@ -117,11 +121,12 @@ export function evaluateArchivedSkillPruneDecision(input: {
     !input.smartDecayEnabled ||
     input.live ||
     input.cronReferenced ||
+    input.archivedAtMs === undefined ||
     input.newestVersionCreatedAtMs === undefined
   ) {
     return { prune: false };
   }
-  const ageMs = input.nowMs - input.newestVersionCreatedAtMs;
+  const ageMs = input.nowMs - Math.max(input.archivedAtMs, input.newestVersionCreatedAtMs);
   if (ageMs < LABS_ARCHIVE_PRUNE_DAYS * DAY_MS) {
     return { prune: false };
   }

@@ -885,26 +885,6 @@ describe("archiveUnusedWorkshopSkills", () => {
     usage.set(onceUsedFile, { useCount: 2, lastUsedAtMs: startMs });
     usage.set(activeUsedFile, { useCount: 5, lastUsedAtMs: startMs + 9 * DAY_MS });
 
-    await noteUnusedArchiveTurn(
-      "main",
-      { agentHarnessId: "openclaw", sessionKey: "agent:main:main" },
-      startMs,
-    );
-    for (let i = 0; i < 60; i += 1) {
-      await noteUnusedArchiveTurn(
-        "main",
-        { agentHarnessId: "openclaw", trigger: "cron", sessionKey: "agent:main:cron:nightly" },
-        startMs + 2 * DAY_MS + i * 1000,
-      );
-    }
-    for (let i = 0; i < 55; i += 1) {
-      await noteUnusedArchiveTurn(
-        "main",
-        { agentHarnessId: "openclaw", sessionKey: "agent:main:main" },
-        startMs + 3 * DAY_MS + i * 1000,
-      );
-    }
-
     const labsConfig: OpenClawConfig = {
       ...config,
       agents: {
@@ -915,6 +895,46 @@ describe("archiveUnusedWorkshopSkills", () => {
       },
     };
     const day10 = startMs + 10 * DAY_MS;
+
+    liveConfig = config;
+    await noteUnusedArchiveTurn(
+      "main",
+      { agentHarnessId: "openclaw", sessionKey: "agent:main:main" },
+      startMs,
+    );
+    expect((await baselineStore().lookup("main"))?.dailyObservedTurns).toBeUndefined();
+
+    liveConfig = labsConfig;
+    for (let i = 0; i < 60; i += 1) {
+      await noteUnusedArchiveTurn(
+        "main",
+        { agentHarnessId: "openclaw", trigger: "cron", sessionKey: "agent:main:cron:nightly" },
+        startMs + 2 * DAY_MS + i * 1000,
+      );
+      await noteUnusedArchiveTurn(
+        "main",
+        {
+          agentHarnessId: "openclaw",
+          trigger: "event",
+          jobId: "hook-job-1",
+          sessionKey: "agent:main:main",
+        },
+        startMs + 2 * DAY_MS + i * 1000,
+      );
+    }
+    expect(await runWorkshopDecayPass(labsConfig, "main", day10)).toEqual({
+      archived: [],
+      pruned: [],
+    });
+
+    for (let i = 0; i < 55; i += 1) {
+      await noteUnusedArchiveTurn(
+        "main",
+        { agentHarnessId: "openclaw", sessionKey: "agent:main:main" },
+        startMs + 3 * DAY_MS + i * 1000,
+      );
+    }
+
     liveConfig = config;
     expect(await runWorkshopDecayPass(config, "main", day10)).toEqual({
       archived: [],
@@ -957,5 +977,124 @@ describe("archiveUnusedWorkshopSkills", () => {
     ).toBe(false);
     expect(await fs.readFile(siblingWorkspaceSkill, "utf8")).toContain("Keep me.");
     expect(await liveNames()).toContain("cron-kept");
+  });
+
+  it("honors a Labs reset mid-scan before committing an accelerated archive", async () => {
+    const labsConfig: OpenClawConfig = {
+      ...config,
+      agents: {
+        defaults: {
+          ...config.agents?.defaults,
+          experimental: { skillWorkshopDecay: true },
+        },
+      },
+    };
+    const startMs = Date.now() - 10 * DAY_MS;
+    await baselineStore().delete("main");
+    await createNamed("never-used");
+    let activeConfig: OpenClawConfig = labsConfig;
+    const runtime = run(() => getWorkshopRuntime());
+    run(() =>
+      setWorkshopRuntime({
+        ...runtime,
+        config: { ...runtime.config, current: () => activeConfig },
+        skills: {
+          ...runtime.skills,
+          readUsage: async ({ skillFiles }) => {
+            if (skillFiles.length > 0) {
+              activeConfig = config;
+            }
+            return { tracked: true, usage: new Map() };
+          },
+        },
+      }),
+    );
+    try {
+      await noteUnusedArchiveTurn(
+        "main",
+        { agentHarnessId: "openclaw", sessionKey: "agent:main:main" },
+        startMs,
+      );
+      for (let i = 0; i < 55; i += 1) {
+        await noteUnusedArchiveTurn(
+          "main",
+          { agentHarnessId: "openclaw", sessionKey: "agent:main:main" },
+          startMs + 2 * DAY_MS + i * 1000,
+        );
+      }
+      expect(await runWorkshopDecayPass(labsConfig, "main", startMs + 10 * DAY_MS)).toEqual({
+        archived: [],
+        pruned: [],
+      });
+      expect(await liveNames()).toContain("never-used");
+    } finally {
+      run(() => setWorkshopRuntime(runtime));
+    }
+  });
+
+  it("preserves archived snapshots after restore undo and refuses symlinked archive parents", async () => {
+    const labsConfig: OpenClawConfig = {
+      ...config,
+      agents: {
+        defaults: {
+          ...config.agents?.defaults,
+          experimental: { skillWorkshopDecay: true },
+        },
+      },
+    };
+    const runtime = run(() => getWorkshopRuntime());
+    run(() =>
+      setWorkshopRuntime({
+        ...runtime,
+        config: { ...runtime.config, current: () => labsConfig },
+      }),
+    );
+    try {
+      await createNamed("undo-kept");
+      await lib.archiveWorkshopSkill(ctx, { name: "undo-kept" });
+      const oldMs = Date.now() - 45 * DAY_MS;
+      const initialEntry = (await versions()).find((item) => item.name === "undo-kept")!;
+      const oldId = `${new Date(oldMs).toISOString().replace(/[-:.]/g, "")}-archive`;
+      const undoDir = path.join(resolveWorkshopSkillsDir({}, "main"), ".archive", "undo-kept");
+      await fs.rename(path.join(undoDir, initialEntry.versions[0]!.id), path.join(undoDir, oldId));
+      const restoreChange = await lib.restoreWorkshopSkill(ctx, {
+        name: "undo-kept",
+        versionId: oldId,
+      });
+      await lib.archiveWorkshopSkill(ctx, {
+        name: "undo-kept",
+        undoRestoreChangeId: restoreChange.id,
+      });
+      const versionDir = path.join(undoDir, oldId);
+      expect(
+        await lib.pruneArchivedWorkshopSkill(
+          { config: labsConfig, agentId: "main" },
+          { name: "undo-kept" },
+          Date.now() - 30 * DAY_MS,
+        ),
+      ).toBe(false);
+      expect(await fs.stat(versionDir)).toBeTruthy();
+
+      const outsideRoot = path.join(
+        path.dirname(resolveWorkshopSkillsDir({}, "main")),
+        "outside-archive",
+      );
+      const outsideTarget = path.join(outsideRoot, "escape-skill", "20200101T000000000Z-archive");
+      await fs.mkdir(outsideTarget, { recursive: true });
+      await fs.writeFile(path.join(outsideTarget, "SKILL.md"), skill("escape-skill", "keep"));
+      const archiveParent = path.join(resolveWorkshopSkillsDir({}, "main"), ".archive");
+      await fs.rm(archiveParent, { recursive: true, force: true });
+      await fs.symlink(outsideRoot, archiveParent);
+      expect(
+        await lib.pruneArchivedWorkshopSkill(
+          { config: labsConfig, agentId: "main" },
+          { name: "escape-skill" },
+          oldMs + 30 * DAY_MS,
+        ),
+      ).toBe(false);
+      expect(await fs.readFile(path.join(outsideTarget, "SKILL.md"), "utf8")).toContain("keep");
+    } finally {
+      run(() => setWorkshopRuntime(runtime));
+    }
   });
 });
