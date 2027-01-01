@@ -58,6 +58,7 @@ const mockBaseHttpInstance = vi.hoisted(() => ({
 let createFeishuClient: ClientModule["createFeishuClient"];
 let createFeishuWSClient: ClientModule["createFeishuWSClient"];
 let withFeishuHttpDeadline: ClientModule["withFeishuHttpDeadline"];
+let userAgentHeaders: { "User-Agent": string };
 let withFeishuRequestContext: (typeof import("./send-context.js"))["withFeishuRequestContext"];
 
 const baseAccount: ResolvedFeishuAccount = {
@@ -82,6 +83,7 @@ function expectProxyRequest(url: string) {
   expect(resolveProxyAgent).toHaveBeenCalledTimes(1);
   expect(mockBaseHttpInstance.request).toHaveBeenCalledWith({
     url,
+    headers: userAgentHeaders,
     timeout: FEISHU_HTTP_TIMEOUT_MS,
     httpAgent: proxyAgentInstance,
     httpsAgent: proxyAgentInstance,
@@ -112,8 +114,9 @@ beforeEach(async () => {
   vi.stubEnv("OPENCLAW_PROXY_ACTIVE", undefined);
   vi.clearAllMocks();
   vi.resetModules();
-  ({ createFeishuClient, createFeishuWSClient, withFeishuHttpDeadline } =
-    await import("./client.js"));
+  const client = await import("./client.js");
+  ({ createFeishuClient, createFeishuWSClient, withFeishuHttpDeadline } = client);
+  userAgentHeaders = { "User-Agent": client.getFeishuUserAgent() };
   ({ withFeishuRequestContext } = await import("./send-context.js"));
 });
 
@@ -143,7 +146,7 @@ describe("Feishu custom HTTPS API domains", () => {
     await httpInstance.request({
       url: `${sdkOrigin}${path}`,
       method: "POST",
-      headers,
+      headers: Object.freeze({ ...headers, "user-agent": "caller" }),
       data: file
         ? { file_type: "stream", file_name: "proof.txt", file: bytes }
         : { image_type: "message", image: bytes },
@@ -153,7 +156,7 @@ describe("Feishu custom HTTPS API domains", () => {
       url: `${file ? customDomain.slice(0, -1) : sdkOrigin}${path}`,
       timeout: FEISHU_HTTP_TIMEOUT_MS,
     });
-    expect(delegated.headers).toEqual(headers);
+    expect(delegated.headers).toEqual({ ...headers, ...userAgentHeaders });
     const form = delegated.data as FormData;
     expect(form).toBeInstanceOf(FormData);
     expect(form.get(`${field}_type`)).toBe(file ? "stream" : "message");
@@ -166,7 +169,10 @@ describe("Feishu custom HTTPS API domains", () => {
   it("does not rewrite an unrelated request origin", async () => {
     const url = "https://open.feishu.cn.evil.test/open-apis/im/v1/messages";
     await createCustomDomainHttpInstance("custom-domain-external").get(url);
-    expect(mockBaseHttpInstance.get).toHaveBeenCalledWith(url, { timeout: FEISHU_HTTP_TIMEOUT_MS });
+    expect(mockBaseHttpInstance.get).toHaveBeenCalledWith(url, {
+      timeout: FEISHU_HTTP_TIMEOUT_MS,
+      headers: userAgentHeaders,
+    });
   });
 
   it("keeps independent account transport origins isolated", async () => {
@@ -202,6 +208,7 @@ describe("Feishu custom HTTPS API domains", () => {
     expect(mockBaseHttpInstance.request).toHaveBeenCalledWith({
       url: "https://private.feishu.test:8443/reverse-proxy/callback/ws/endpoint",
       method: "post",
+      headers: userAgentHeaders,
       timeout: FEISHU_HTTP_TIMEOUT_MS,
       httpAgent: proxyAgentInstance,
       httpsAgent: proxyAgentInstance,
@@ -214,7 +221,11 @@ describe("Feishu custom HTTPS API domains", () => {
     const url = "https://open.larksuite.com/open-apis/im/v1/messages";
     expect(clientCtorMock.mock.lastCall![0].domain).toBe(1);
     await http.get(url);
-    expect(mockBaseHttpInstance.get).toHaveBeenCalledWith(url, { timeout: FEISHU_HTTP_TIMEOUT_MS });
+    expect(mockBaseHttpInstance.get).toHaveBeenCalledWith(url, {
+      timeout: FEISHU_HTTP_TIMEOUT_MS,
+      headers: userAgentHeaders,
+    });
+    expect(mockBaseHttpInstance.interceptors.request.use).not.toHaveBeenCalled();
   });
 });
 
@@ -250,7 +261,10 @@ describe("createFeishuClient HTTP timeout", () => {
           expect(mockBaseHttpInstance.get).not.toHaveBeenCalled();
         } else {
           await reading;
-          expect(mockBaseHttpInstance.get).toHaveBeenLastCalledWith(url, { timeout: expected });
+          expect(mockBaseHttpInstance.get).toHaveBeenLastCalledWith(url, {
+            timeout: expected,
+            headers: userAgentHeaders,
+          });
         }
       } finally {
         effectGate.prepare = undefined;
@@ -269,12 +283,15 @@ describe("createFeishuClient HTTP timeout", () => {
       ]);
       expect(mockBaseHttpInstance.get).toHaveBeenCalledWith("https://example.test/first", {
         timeout: 300,
+        headers: userAgentHeaders,
       });
       expect(mockBaseHttpInstance.get).toHaveBeenCalledWith("https://example.test/second", {
         timeout: 900,
+        headers: userAgentHeaders,
       });
       expect(mockBaseHttpInstance.get).toHaveBeenCalledWith("https://example.test/ordinary", {
         timeout: 30_000,
+        headers: userAgentHeaders,
       });
     } finally {
       vi.useRealTimers();
@@ -287,13 +304,22 @@ describe("createFeishuClient HTTP timeout", () => {
     for (const timeout of [80, 400_000]) {
       vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.feishu.http": timeout }));
       await http.get(url);
-      expect(mockBaseHttpInstance.get).toHaveBeenLastCalledWith(url, { timeout });
+      expect(mockBaseHttpInstance.get).toHaveBeenLastCalledWith(url, {
+        timeout,
+        headers: userAgentHeaders,
+      });
     }
     vi.stubEnv(FEISHU_HTTP_TIMEOUT_ENV_VAR, "12345");
     await http.get(url);
-    expect(mockBaseHttpInstance.get).toHaveBeenLastCalledWith(url, { timeout: 12_345 });
+    expect(mockBaseHttpInstance.get).toHaveBeenLastCalledWith(url, {
+      timeout: 12_345,
+      headers: userAgentHeaders,
+    });
     await http.get(url, { timeout: 0 });
-    expect(mockBaseHttpInstance.get).toHaveBeenLastCalledWith(url, { timeout: 0 });
+    expect(mockBaseHttpInstance.get).toHaveBeenLastCalledWith(url, {
+      timeout: 0,
+      headers: userAgentHeaders,
+    });
   });
   it.each([
     [{}, 15_000, 3],
@@ -318,6 +344,7 @@ describe("createFeishuClient HTTP timeout", () => {
         url,
         method: "post",
         timeout: expected,
+        headers: userAgentHeaders,
       });
       const otherUrl = sdkOrigin + "/open-apis/bot/v3/info";
       for (const [request, timeout] of [
@@ -330,6 +357,7 @@ describe("createFeishuClient HTTP timeout", () => {
           ...request,
           method: "post",
           timeout,
+          headers: userAgentHeaders,
         });
       }
     },
