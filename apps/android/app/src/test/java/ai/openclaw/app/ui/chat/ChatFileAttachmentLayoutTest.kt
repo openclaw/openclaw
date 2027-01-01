@@ -150,7 +150,7 @@ class ChatFileAttachmentLayoutTest {
       CompositionLocalProvider(LocalContext provides context) {
         ClawDesignTheme {
           Box(Modifier.fillMaxSize().background(ClawTheme.colors.canvas).testTag("file-proof-chat")) {
-            ChatScreen(model, false, true, {}, {}, {}, {})
+            ChatScreen(model, false, true, {}, {}, {}, {}, offlineNotice = ChatOfflineNoticeKind.None)
           }
         }
       }
@@ -432,7 +432,7 @@ private class FileAttachmentGateway : AutoCloseable {
   override fun close() = runBlocking { server.close() }
 }
 
-private fun syntheticPdf(): ByteArray {
+internal fun syntheticPdf(): ByteArray {
   val text = "BT /F1 14 Tf 36 100 Td (Release checks passed.) Tj ET\n"
   val objects =
     listOf(

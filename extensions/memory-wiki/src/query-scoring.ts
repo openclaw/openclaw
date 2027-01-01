@@ -134,10 +134,10 @@ function normalizeWikiSearchText(value: string | undefined): string {
   return normalizeLowercaseStringOrEmpty(value).normalize("NFC");
 }
 
-function buildSnippet(raw: string, query: string): string {
+function buildSnippet(page: QueryableWikiPage, query: string): string {
   const queryLower = normalizeWikiSearchText(query);
   const queryTokens = buildQueryTokens(queryLower);
-  const searchable = buildSearchableBody(raw);
+  const searchable = buildSearchableBody(page);
   const lines = searchable.split(/\r?\n/).filter((line) => line.trim().length > 0);
   let matchingLine = lines.find((line) =>
     lineMatchesQuery(normalizeWikiSearchText(line), queryLower, queryTokens),
@@ -220,11 +220,13 @@ function buildPageSearchText(page: QueryableWikiPage): string {
     .join("\n");
 }
 
-function buildSearchableBody(raw: string): string {
-  return raw
+function buildSearchableBody(page: QueryableWikiPage): string {
+  const body = page.parsed.hasFrontmatter
+    ? page.parsed.body
+    : page.raw.replace(MARKDOWN_FRONTMATTER_PATTERN, "");
+  return body
     .replace(RELATED_BLOCK_PATTERN, "")
-    .replace(MARKDOWN_FRONTMATTER_PATTERN, "")
-    .split(/\r?\n/)
+    .split(/\r\n?|\n/)
     .filter((line) => !STRUCTURAL_MARKER_LINE_PATTERN.test(line))
     .join("\n");
 }
@@ -532,7 +534,7 @@ function scorePage(params: {
     return score;
   }
   const metadataLower = normalizeWikiSearchText(buildPageSearchText(page));
-  const rawLower = normalizeWikiSearchText(buildSearchableBody(page.raw));
+  const rawLower = normalizeWikiSearchText(buildSearchableBody(page));
   const fields = [titleLower, pathLower, idLower, metadataLower, rawLower];
   const combinedLower = fields.join("\n");
   if (
@@ -614,7 +616,7 @@ export function toWikiSearchResult(
     kind: page.kind,
     score: scorePage({ page, claims: page.claims, matchingClaims, queryLower, queryTokens, mode }),
     snippet: truncateUtf16Safe(
-      matchingClaim?.text ?? buildSnippet(page.raw, query),
+      matchingClaim?.text ?? buildSnippet(page, query),
       WIKI_SNIPPET_MAX_CHARS,
     ),
     searchMode: mode,

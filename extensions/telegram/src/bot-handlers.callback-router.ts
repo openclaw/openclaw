@@ -58,7 +58,7 @@ import {
 } from "./bot-processing-outcome.js";
 import {
   resolveTelegramForumFlag,
-  resolveTelegramBotHasTopicsEnabled,
+  usesTelegramDmTopics,
   resolveTelegramMessageThreadSpec,
   withResolvedTelegramForumFlag,
 } from "./bot/helpers.js";
@@ -179,7 +179,12 @@ export function createTelegramCallbackRouter({
         return;
       }
       const { threadSpec, storeAllowFrom } = gate.context;
-      const cancelledQueuedCount = cancelPending({ chatId, threadSpec, senderId });
+      const cancelledQueuedCount = cancelPending({
+        chatId,
+        threadSpec,
+        senderId,
+        stopUpdateId: ctx.update?.update_id,
+      });
       stop = () =>
         processMessageWithReplyChain({
           ctx: buildSyntheticContext(ctx, msg),
@@ -215,7 +220,7 @@ export function createTelegramCallbackRouter({
     };
     const skipUpdate = shouldSkipUpdate(ctx);
     const data = (callback.data ?? "").trim();
-    const isStopTap = data === TELEGRAM_STOP_CALLBACK_DATA;
+    const isStopTap = callback.data === TELEGRAM_STOP_CALLBACK_DATA;
     const typedQuestionCallback = parseTelegramQuestionCallbackData(data);
     const earlyAnswerPromise = getTelegramCallbackQueryAnswerPromise(ctx);
     if (earlyAnswerPromise) {
@@ -466,7 +471,7 @@ export function createTelegramCallbackRouter({
           chatId,
           isGroup,
           threadSpec,
-          botHasTopicsEnabled: resolveTelegramBotHasTopicsEnabled(ctx.me),
+          botHasTopicsEnabled: usesTelegramDmTopics(callbackMessage, ctx.me),
           senderId,
           runtimeCfg,
         });

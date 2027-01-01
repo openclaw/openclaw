@@ -8,6 +8,7 @@ import {
   loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { appendPreparedTranscriptEvent } from "../../config/sessions/session-transcript-event.js";
 import { decodeChatHistoryPageCursor } from "../chat-history-page-cursor.js";
 import { serializeGatewayFrame } from "../serialized-json.js";
 import { readChatHistoryMessageId } from "../session-history-tail.js";
@@ -34,16 +35,31 @@ const makeMessage = (content: string, extra: Record<string, unknown> = {}) => ({
 
 async function seedHistory(
   messages: Record<string, unknown>[],
-  entryOptions: { sessionStartedAt?: number } = {},
+  entryOptions: { sessionStartedAt?: number; incognito?: true } = {},
+  messageId = (index: number) => `message-${index}`,
 ) {
   await captureRuntimeConfigAsyncReader()();
-  await seedHistorySession(scope.sessionId, entryOptions);
-  await seedHistoryTranscript(
-    scope,
-    messages.map((message, index) => [`message-${index}`, message]),
-  );
+  const target = entryOptions.incognito
+    ? { ...scope, sessionKey: `agent:main:dashboard:incognito-${scope.sessionId}` }
+    : scope;
+  if (entryOptions.incognito) {
+    await upsertSessionEntryCore(target, {
+      sessionId: target.sessionId,
+      updatedAt: 1,
+      incognito: true,
+    });
+    for (const [index, message] of messages.entries()) {
+      await appendTranscriptMessage(target, { eventId: messageId(index), message });
+    }
+  } else {
+    await seedHistorySession(scope.sessionId, entryOptions);
+    await seedHistoryTranscript(
+      scope,
+      messages.map((message, index) => [messageId(index), message]),
+    );
+  }
   const context = await createHistoryReadContext();
-  const request = historyRpc(context, scope.sessionKey);
+  const request = historyRpc(context, target.sessionKey);
   const send = (params: Record<string, unknown>) =>
     request("chat.history", params, { acceptsSerializedJson: true });
   const read = async (params: Record<string, unknown>) => {
@@ -53,7 +69,7 @@ async function seedHistory(
     expect(Buffer.byteLength(frame)).toBeLessThan(1_000_000);
     return expectDefined(asOptionalRecord(JSON.parse(frame).payload), "history response");
   };
-  return { send, read };
+  return { send, read, target };
 }
 
 function messageIds(page: Record<string, unknown>) {
@@ -406,6 +422,88 @@ it("stays in the retained reset interval after the live session advances", async
     }
   });
 });
+
+it.each([false, true])(
+  "keeps idle-reset cursor pages in their interval (incognito=%s)",
+  async (incognito) => {
+    await withHistoryState(async () => {
+      const keptId = "界".repeat(978);
+      const { read, target } = await seedHistory(
+        [
+          makeMessage("Earlier question", { role: "user" }),
+          makeMessage("Earlier answer"),
+          makeMessage("Read the file", { role: "user" }),
+          {
+            role: "assistant",
+            content: [
+              {
+                type: "toolCall",
+                id: "read-file",
+                name: "read",
+                arguments: { path: "example.txt" },
+              },
+            ],
+            stopReason: "toolUse",
+          },
+          {
+            role: "toolResult",
+            toolCallId: "read-file",
+            toolName: "read",
+            content: [{ type: "text", text: "File contents" }],
+          },
+          makeMessage("File summary"),
+          makeMessage("Follow-up question", { role: "user" }),
+          makeMessage("Follow-up answer"),
+        ],
+        { incognito: incognito ? true : undefined },
+        (index) => (index === 2 ? keptId : `message-${index}`),
+      );
+      await appendPreparedTranscriptEvent(
+        target,
+        {
+          type: "reset",
+          id: "idle-reset",
+          parentId: "message-7",
+          timestamp: "2026-09-30T00:00:00.000Z",
+          reason: "idle",
+          firstKeptEntryId: keptId,
+        },
+        () => {},
+      );
+      await appendTranscriptMessage(target, {
+        eventId: "fresh-message",
+        message: { role: "user", content: "After the idle reset" },
+      });
+      const whole = await read({ messageId: "message-1", limit: 200 });
+      expect(messageIds(whole)).toEqual([
+        "message-0",
+        "message-1",
+        keptId,
+        "message-3",
+        "message-4",
+        "message-5",
+        "message-6",
+        "message-7",
+        "idle-reset",
+      ]);
+      const first = await read({ messageId: "message-1", limit: 1 });
+      const second = await read({ cursor: first.newerCursor, limit: 1 });
+      expect(second.newerCursor).toEqual(expect.any(String));
+      expect(String(second.newerCursor).length).toBeLessThanOrEqual(4096);
+      const last = await read({ cursor: second.newerCursor, limit: 200 });
+      expect([...messageIds(first), ...messageIds(second), ...messageIds(last)]).toEqual(
+        messageIds(whole).slice(1),
+      );
+      expect(last.newerCursor).toBeUndefined();
+      expect(messageIds(await read({ cursor: last.olderCursor, limit: 200 }))).toEqual([
+        "message-0",
+        "message-1",
+        keptId,
+      ]);
+      expect(messageIds(await read({ messageId: keptId, limit: 200 }))).toContain("fresh-message");
+    });
+  },
+);
 
 it("keeps recovery context when an older cursor excludes the successful boundary reply", async () => {
   await withHistoryState(async () => {

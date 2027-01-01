@@ -59,6 +59,7 @@ export type GuardedFetchOptions = {
   outboundHttpFamily?: OutboundHttpFamily;
   fetchImpl?: FetchLike;
   beforeRequest?: () => void | undefined;
+  onDispatch?: (origin: string) => void;
   onResponse?: (status: number) => void;
   init?: RequestInit;
   originBoundHeaderNames?: readonly string[];
@@ -655,11 +656,20 @@ async function fetchWithSsrFGuardInternal(
           }
           assertCurrent?.();
           initiated = true;
-          return withOutboundHttpFamily(params.outboundHttpFamily, () =>
-            shouldUseRuntimeFetch
-              ? fetchWithRuntimeDispatcher(parsedUrl.toString(), init)
-              : captureAdmission.fetchImpl(parsedUrl.toString(), init),
-          );
+          return withOutboundHttpFamily(params.outboundHttpFamily, () => {
+            try {
+              return shouldUseRuntimeFetch
+                ? fetchWithRuntimeDispatcher(parsedUrl.toString(), init)
+                : captureAdmission.fetchImpl(parsedUrl.toString(), init);
+            } finally {
+              try {
+                const observed: unknown = params.onDispatch?.(parsedUrl.origin);
+                if (isPromiseLike(observed)) {
+                  void Promise.resolve(observed).catch(() => undefined);
+                }
+              } catch {}
+            }
+          });
         });
       } catch (error) {
         if (initiated) {

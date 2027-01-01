@@ -711,6 +711,9 @@ private struct ChatActivityProgressPage: View {
                 .accessibilityIdentifier("chat-activity-progress-empty")
             }
         }
+        #if os(iOS)
+        .modifier(ChatBlockReaderPresenter())
+        #endif
         .navigationTitle(Text("Task progress"))
         .modifier(ChatActivityProgressSubtitle(text: plan.flatMap(Self.count)))
         // The Goal sheet's floating actions: the destructive one alone on the leading side, the rest trailing.
@@ -1093,7 +1096,7 @@ private struct ChatActivityChildRow: View {
         let mark = model == nil ? nil : self.markAsset
         return HStack(spacing: 0) {
             if showsStatus {
-                let status = Text(verbatim: ChatActivityChildFacts.stateName(self.child.state))
+                let status = Text(verbatim: ChatActivityChildFacts.stateName(self.child))
                 (self.child.state == .failed ? status.foregroundStyle(Color(uiColor: .systemRed)) : status)
                     + Text(verbatim: facts.isEmpty ? "" : " · ")
             }
@@ -1106,7 +1109,7 @@ private struct ChatActivityChildRow: View {
                     .padding(.trailing, self.markGap)
                     .accessibilityHidden(true)
             }
-            Text(verbatim: facts).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
+            Text(verbatim: facts).lineLimit(1).truncationMode(.middle).layoutPriority(-1)
         }
         .lineLimit(1)
         .font(OpenClawChatTypography.settingsFootnote)
@@ -1121,16 +1124,17 @@ extension OpenClawChatViewModel {
         guard let row = self.sessions.first(where: { $0.key == key }),
               let child = ChatActivityChild.roster([row]).first,
               child.state != .working, child.state != .waiting, child.state != .done else { return nil }
-        return [ChatActivityChildFacts.stateName(child.state), ChatActivityChildFacts.duration(child)]
+        return [ChatActivityChildFacts.stateName(child), ChatActivityChildFacts.duration(child)]
             .compactMap(\.self).joined(separator: " · ")
     }
 }
 
 enum ChatActivityChildFacts {
-    static func stateName(_ state: ChatActivityChild.State) -> String {
-        switch state {
+    static func stateName(_ child: ChatActivityChild) -> String {
+        switch child.state {
         case .working: String(localized: "Working")
         case .queued: String(localized: "Queued")
+        case .waiting where child.runsCommand: String(localized: "Running in background")
         case .waiting: String(localized: "Waiting")
         case .done: String(localized: "Done")
         case .failed: String(localized: "Failed")

@@ -288,6 +288,38 @@ it("keeps handler responses and events on the requesting socket", async ({ gatew
   }
 });
 
+it("keeps sending events to the signed-in socket while another socket only checks the Gateway", async ({
+  gatewayPage,
+}) => {
+  const { window, execute } = gatewayPage;
+  execute(createControlUiMockGatewayInitScript());
+  const gateway = getGateway(window);
+  const app = gatewayPage.connect();
+  await flushMockTimers();
+  await app.request("app", "connect", {});
+  const check = new window.WebSocket("ws://mock-gateway");
+  await flushMockTimers();
+  gateway.emit("checked", { during: true });
+  check.close();
+  gateway.emit("checked", { during: false });
+  const checked = (socket: typeof app) =>
+    socket.frames.flatMap((frame) => (frame.event === "checked" ? [frame.payload] : []));
+  expect(checked(app)).toEqual([{ during: true }, { during: false }]);
+
+  const replacement = gatewayPage.connect();
+  await flushMockTimers();
+  await replacement.request("replacement", "connect", {});
+  gateway.emit("checked", { replacement: true });
+  expect(checked(replacement)).toEqual([{ replacement: true }]);
+  expect(checked(app)).toHaveLength(2);
+
+  const provider = gatewayPage.connect("ws://voice-provider");
+  await flushMockTimers();
+  const setup = { type: "event", event: "setup" };
+  gateway.deliverLatest(setup);
+  expect(provider.frames).toContainEqual(setup);
+});
+
 it("takes existing mock sockets offline without closing their replacement", async ({
   gatewayPage,
 }) => {

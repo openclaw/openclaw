@@ -196,6 +196,17 @@ describe("worker placement terminal persistence", () => {
     },
   );
 
+  it("does not release an accepted workspace result as a failed device save", async () => {
+    const { active, claim } = await pendingResult(
+      await advanceToActive(SESSION, "paired-device-environment", "remote-exec"),
+    );
+    await h.store.acceptWorkspaceResult(claim);
+    await expect(
+      h.store.cancelWorkspaceResultAndReleaseTurn(claim, { reason: "save-failed" }),
+    ).rejects.toThrow("workspace result owner changed before cancellation");
+    await expectPendingClaim(claim, active.generation);
+  });
+
   it("does not fail a pending result while its session operation is running", async () => {
     const { claim, pending } = await pendingResult();
     const turn = h.toolTurn(claim);

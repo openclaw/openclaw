@@ -550,6 +550,7 @@ export abstract class MemoryManagerSyncBase {
     providerKeyKnown?: boolean;
     vectorReady?: boolean;
     hasIndexedChunks?: boolean;
+    hasIndexedSessions?: boolean;
   }): MemoryIndexIdentityState {
     const hasProviderOverride = params.provider !== undefined;
     const configuredIndexIdentity =
@@ -603,12 +604,13 @@ export abstract class MemoryManagerSyncBase {
         : undefined,
       documentPrefix: this.settings.inputFormat?.document,
       providerKeyKnown: configuredKey !== undefined || params.providerKeyKnown,
-      configuredSources: resolveConfiguredSourcesForMeta(this.sources),
+      configuredSources: resolveConfiguredSourcesForMeta(this.settings.sources),
       configuredScopeHash: this.resolveConfiguredMemoryScopeHash(),
       chunkTokens: this.settings.chunking.tokens,
       chunkOverlap: this.settings.chunking.overlap,
       vectorReady,
       hasIndexedChunks: params.hasIndexedChunks ?? this.database.facts.hasIndexedChunks,
+      hasIndexedSessions: params.hasIndexedSessions ?? this.database.facts.hasIndexedSessions,
       ftsTokenizer: this.settings.store.fts.tokenizer,
     });
   }
@@ -736,8 +738,9 @@ export abstract class MemoryManagerSyncBase {
     alias?: string,
     sourcesOverride?: MemorySource[],
     excludedSessionPaths?: readonly string[],
+    excludedMemoryPaths?: readonly string[],
   ): MemorySourceFilter {
     const sources = sourcesOverride ?? Array.from(this.sources);
-    return buildMemorySourceFilter(alias, sources, excludedSessionPaths);
+    return buildMemorySourceFilter(alias, sources, excludedSessionPaths, excludedMemoryPaths);
   }
 }

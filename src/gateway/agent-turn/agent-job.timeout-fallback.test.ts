@@ -128,6 +128,28 @@ describe("waitForAgentJob timeout fallback", () => {
     await expect(waitPromise).resolves.toMatchObject(terminalTimeout);
   });
 
+  it.each([undefined, "the agent made no progress, so OpenClaw stopped it"])(
+    "reports a stopped run as aborted with reason %s",
+    async (error) => {
+      const runId = `run-stopped-${runSequence++}`;
+      const waitPromise = waitForAgentJob({ runId, timeoutMs: 1_000 });
+      emitLifecycle(runId, { phase: "start", startedAt: 1_000 });
+      emitLifecycle(runId, {
+        phase: "end",
+        startedAt: 1_000,
+        endedAt: 1_100,
+        aborted: true,
+        stopReason: "aborted",
+        ...(error ? { error } : {}),
+      });
+      await expect(waitPromise).resolves.toMatchObject({
+        status: "error",
+        stopReason: "aborted",
+        error: error ?? "agent run aborted",
+      });
+    },
+  );
+
   it("keeps retryable lifecycle failures pending for the full retry grace", async () => {
     const runId = `run-timeout-fallback-retryable-${runSequence++}`;
     const waitPromise = waitForAgentJob({ runId, timeoutMs: 5_000 });

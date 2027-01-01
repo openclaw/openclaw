@@ -182,6 +182,32 @@ it("uses the same agent names for import failures as the Knowledge page", async 
   await vi.waitFor(() => expect(failure()).toContain("Ember couldn’t copy all memories."));
 });
 
+it("reads the import status again when the kept card reconnects", async () => {
+  const status = { agents: [{ id: "main", status: "importing" }] };
+  const { host, request } = mount(
+    [],
+    [],
+    {},
+    { admin: true, actions: { "knowledge.memoryImport.status": status } },
+  );
+  const card = () => $(".knowledge-memory-import")?.textContent;
+  await vi.waitFor(() => expect(card()).toContain("Main is copying memories."));
+  const notify = () => {
+    for (const [listener] of vi.mocked(host.subscribe).mock.calls) {
+      listener();
+    }
+  };
+  Object.assign(host.connection, { connected: false });
+  notify();
+  status.agents[0]!.status = "imported";
+  Object.assign(host.connection, { connected: true });
+  notify();
+  await vi.waitFor(() => expect(card()).toContain("Main finished copying memories."));
+  expect(
+    request.mock.calls.filter(([method]) => method === "knowledge.memoryImport.status"),
+  ).toHaveLength(2);
+});
+
 it("schedules only weekly consolidation for a new writable store without running it at setup", async () => {
   const { request, calls } = mount(
     [],

@@ -32,6 +32,13 @@ CI continues during Full Release Validation; the legacy release-priority variabl
 does not pause workflow admission. See [deferred CI recovery](https://github.com/openclaw/openclaw/blob/main/.agents/skills/release-openclaw-ci/SKILL.md#deferred-ci-recovery)
 for runs already deferred by older workflow revisions.
 
+On Boat, [scheduled main validation](ci/scheduled-workflows.md#nightly-full-release-validation)
+runs at 06:07 and 18:07 UTC. Use manual dispatch to validate `main` again
+between those times. Scheduled runs request `ubuntu-24.04` for all nine npm
+build and check jobs. If `OPENCLAW_RELEASE_RUNNER_GROUP` is set, the runner
+must also belong to that group. See the [runner guide](ci/runners.md) for
+manual job sizes and the hosted override.
+
 The protected dependency publisher rebuilds a new hosted Linux pnpm store before
 saving it, preserving authenticated bootstrap archives and the full dependency
 inventory. Blacksmith, macOS, and independent code warming keep their current
@@ -361,6 +368,11 @@ Full `main` CI and cache warming are [hourly by default](ci/scheduled-workflows.
 
 Hourly iOS retains `ios-build (tests)` with Rust, voice, native Access, and focused lifecycle coverage. Successful current iOS builds run SwiftLint and SwiftFormat once through their required Xcode prebuild phases; a standalone fallback retains both checks after failed or skipped builds and for historical or frozen targets. Debug builds select their simulator before compiling, then boot it with SimSlim applied after compilation finishes. Either focused simulator test group runs only after that step succeeds. A failed or timed-out boot fails the job; test selection and build settings stay unchanged. Current smoke builds prepare testing products once with `build-for-testing`; the voice cleanup and lifecycle groups separately reuse those products with `test-without-building`. Historical targets and other phases retain their existing build actions. Managed attachment UI/export, Watch operation, and Watch delivery UI suites retain every assertion in full manual/release validation. Main-tier simulator builds use the native architecture without indexing or verbose test diagnostics; logs and xcresult bundles remain available. A coalesced scheduled iOS cancellation can leave `openclaw/ci-gate` green with a notice delegating iOS proof to a later scheduled job; it does not validate the canceled revision, and the workflow can still be canceled. Genuine failures remain red. Screenshot capture runs for its own changed inputs and full manual/release validation. See [scope selection](ci/scope-and-routing/selection.md) and [capacity](ci/capacity.md#owner-path-and-release-coverage) for the coverage trade-off.
 
+Adding or editing only Swift files in the iOS, Watch, OpenClawKit, Swabble and
+ESPProvision unit test targets keeps their [native CI scope](ci/scope-and-routing/selection.md)
+and skips screenshot capture. Deleting or renaming a test still selects capture
+because XcodeGen checks required sources before building the UI scheme.
+
 iOS Store Release reuses its locked Fastlane gems through `ruby/setup-ruby`'s
 Bundler cache for trusted `main` upload jobs. The action keys gems by runner
 OS and architecture, Ruby, bundle configuration, and the lockfile; it still runs
@@ -472,8 +484,8 @@ two-compiler limit. Full stripes and rows carrying root partitions stay unchange
 Scoped PR plans inspect the four root-test partitions separately and select every
 partition that consumes a changed input, including type-only imports. A change
 used only by tooling tests checks that partition; shared setup can select all
-four. Full checks retain the aggregate root alias. Missing or duplicate compiler
-inventories retain full coverage. Selected partitions keep their original stripe
+four. Missing or duplicate compiler inventories retain full coverage. Selected
+partitions keep their original stripe
 identities when four admitted core rows are available; smaller plans run only the
 selected partitions serially in the central row.
 
@@ -489,7 +501,11 @@ runner startup, then reject expired requests before checkout and hydration. This
 queue allowance does not extend running-job or idle deadlines; see
 [Testbox spending limits](ci/runners.md#testbox-spending-limits).
 
-Full GitHub and hybrid type checks run the five core stripes independently, retaining two compiler children per job. Eligible current-target Blacksmith core type rows in ordinary runs request the 2-vCPU class; dispatches and frozen, compatibility, or unclassified targets keep the 4-vCPU class. Compiler concurrency, graph selection, and hosted routing are unchanged. The last four rows then each run one root-test partition serially, leaving extension tests and scripts in the central row. Narrow plans reuse four already-selected rows when available; smaller selections retain central root checking. This adds no jobs or compiler overlap. Current hybrid full runs use three hosted extension-lint jobs; targeted layouts retain six stripe identities. Trusted hybrid first attempts retain both packed core-lint rows on the Blacksmith 16-class. Ordinary upstream hybrid push and scheduled runs, plus same-repository PRs, place `preflight`, the selected `pr-failure-report`, and `openclaw/ci-gate` on hosted `ubuntu-24.04`; fork first attempts and all dispatch, qualification, release, and other backend routes retain their existing overrides. The mandatory controls count toward the existing hosted-row budget. See [critical-path assignment evidence](ci/routing-costs.md#hosted-assignment-on-the-critical-path). Frozen targets keep their earlier layout; see [static checks](ci/runners.md#runner-backend-modes).
+Full GitHub and hybrid type checks on current targets run the five core stripes independently, retaining two compiler children per job. Eligible current-target Blacksmith core type rows in ordinary runs request the 2-vCPU class. Dispatches and frozen, compatibility, or unclassified targets keep the 4-vCPU class. Compiler concurrency, graph selection, and hosted routing are unchanged. Rows 2–5 then run one root-test partition each, leaving type checks for plugin tests and scripts in the central job. Narrow plans reuse four already-selected rows when available. Smaller selections retain central root checking.
+
+A frozen checkout that supports both selectors and the hosted runner contract uses five core jobs, three more than the paired layout. The workflow checks the target's capabilities even when the dispatch supplies only a commit SHA. See [type-check jobs by target](ci/runners.md#type-check-jobs-by-target).
+
+Current hybrid full runs use three hosted extension-lint jobs; targeted layouts retain six stripe identities. Trusted hybrid first attempts retain both packed core-lint rows on the Blacksmith 16-class. Ordinary upstream hybrid push and scheduled runs, plus same-repository PRs, place `preflight`, the selected `pr-failure-report`, and `openclaw/ci-gate` on hosted `ubuntu-24.04`. Fork first attempts and all dispatch, qualification, release, and other backend routes retain their existing overrides. The mandatory controls count toward the existing hosted-row budget. See [critical-path assignment evidence](ci/routing-costs.md#hosted-assignment-on-the-critical-path).
 
 Additional checks and narrow-PR guards and dependency scans start directly after preflight. Ordinary PRs selecting Madge or Kysely divide guards into `check-guards` and `check-guards-architecture`, with the same runner routing and no compiler-plan wait. The manifest retains every check once, and both selected rows must pass. Other events retain their existing rows. Guards retain the exact comparison base and shared check commands; compiler and lint rows wait for their selected graphs. Known full compiler selections skip discovery while retaining the core graph boundary in an existing required owner; see [pipeline ordering](ci/pipeline.md#fail-fast-order).
 
@@ -560,6 +576,9 @@ Short hybrid jobs use a [40-row base threshold and 45-row hosted admission limit
 Additional hybrid check offloads require [fresh hosted assignment evidence](ci/runners.md#hybrid-hosted-assignment-guard). Eligible PRs can move dependency, core type and topology checks; main pushes can also move lint and central types within the same hosted row limit. Artifact builds retain Blacksmith because their measured hosted tail leaves no room for the [15-minute routing objective](ci/routing-costs.md).
 
 Windows keeps its complete explicit test inventory in five [measured project-aligned shards](ci/runners.md#runner-backend-modes) for main and release validation. Windows-owner PRs retain the complete family; unrelated PRs omit it.
+
+On Boat, the full Node Gateway build and its four release test shards each use
+[8 vCPUs and 16 GiB](ci/release-validation/install-smoke-and-docker-e2e.md#reusable-livee2e-workflow). Gateway’s Bun jobs stay on XL.
 
 Real-Gateway browser checks use [job budgets matched to their selected runner](ci/runners.md#blacksmith-runner-capacity).
 They restore the protected full-build cache and still run private-QA preparation.

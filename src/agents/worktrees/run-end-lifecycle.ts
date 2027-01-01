@@ -132,6 +132,11 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       const publish = () => {
         const { repoRoot, sourceCommit } = request.template;
         const discovery = recipes.discoveryFor(repoRoot);
+        if (discovery.pin?.commit !== request.pinnedCommit) {
+          discovery.pin = request.pinnedCommit
+            ? { commit: request.pinnedCommit, retryAt: 0 }
+            : undefined;
+        }
         recipes.delete(key);
         recipes.set(key, {
           request,
@@ -367,6 +372,14 @@ export function worktreeForegroundSweep(env: NodeJS.ProcessEnv) {
 export function recentWorktreeTemplates(env: NodeJS.ProcessEnv) {
   return lifetime(captureWorktreeRunEndContext(env)).recentTemplates();
 }
+
+export const trackWorktreeCleanup = async <T>(
+  context: OpenClawStateWorkerContext,
+  run: () => Promise<T>,
+) =>
+  current.getStore()?.context.admission.coordinationKey === context.admission.coordinationKey
+    ? withWorktreeRunEnd(context.environment, run, { independent: true })
+    : current.exit(() => withWorktreeRunEnd(context.environment, run));
 
 export function withWorktreeRunEnd<T>(
   env: NodeJS.ProcessEnv,

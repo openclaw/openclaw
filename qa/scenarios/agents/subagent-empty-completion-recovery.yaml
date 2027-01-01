@@ -104,10 +104,6 @@ flow:
                 expr: "(async () => { await env.mock?.terminalRequesters?.settle(env.gateway); const run = await readEmptyRun(); return run?.execution.status === 'terminal' && run.execution.outcome?.status === 'error' && run.delivery?.status === 'delivered' ? run : undefined; })().catch(() => undefined)"
             - 60000
             - 250
-        - assert:
-            expr: "emptyRun.execution.outcome?.status === 'error' && emptyRun.delivery?.status === 'delivered'"
-            message:
-              expr: "`exhausted empty completion did not retain its failed lifecycle outcome: ${JSON.stringify(emptyRun)}`"
         - set: waited
           value:
             expr: "await env.gateway.call('agent.wait', { runId: emptyRun.runId, timeoutMs: 10000 }, { timeoutMs: 15000 })"

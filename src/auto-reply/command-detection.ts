@@ -4,13 +4,13 @@ import { copyConversationBindingRouteFacts } from "../channels/conversation-bind
 import { DEFAULT_RESET_TRIGGERS } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { matchPluginCommand } from "../plugins/commands.js";
+import { isBangCommandInput } from "../shared/bash-command-input.js";
 import type { prepareSkillCommandsForWorkspace } from "../skills/discovery/chat-commands.runtime.js";
 import { listChatCommands, listChatCommandsForConfig } from "./commands-registry-list.js";
 import { matchesNormalizedTextAlias, normalizeCommandBody } from "./commands-registry-normalize.js";
 import { listReservedChatSlashCommandNames } from "./commands-registry.data.js";
 import type { CommandNormalizeOptions } from "./commands-registry.types.js";
 import { isAbortRequestText } from "./reply/abort-primitives.js";
-import { isBangCommandInput } from "./reply/bash-command-input.js";
 import { stripInboundMetadata } from "./reply/strip-inbound-meta.js";
 import type { MsgContext } from "./templating.js";
 

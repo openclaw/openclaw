@@ -27,6 +27,7 @@ import { classifyGatewaySecret } from "../lib/gateway-secret-shape.ts";
 import { clearCompositionEnd, isComposingKeyboardEvent, recordCompositionEnd } from "../lib/ime.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { createMediaQuery } from "../lib/reactive/platform.ts";
 import { useVisiblePoll } from "../lib/reactive/visible-poll.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import type { JSX as SolidJSX } from "../types/solid-elements.d.ts";
@@ -561,6 +562,7 @@ function LoginGateContent(model: () => LoginGateProps, host: LoginGateElement): 
   const branding = () => model().branding ?? currentThemeBranding();
   const brandIcon = () =>
     model().branding?.brandIcon ?? (model().mascot === "none" ? "mark" : "claw");
+  const reducedMotion = createMediaQuery("(prefers-reduced-motion: reduce)", "current");
   return (
     <div
       class="login-gate"
@@ -574,23 +576,14 @@ function LoginGateContent(model: () => LoginGateProps, host: LoginGateElement): 
       <div class="login-gate__card" data-mode={feedback()?.placement ?? "form"}>
         <header class="login-gate__brand">
           {brandIcon() === "claw" ? (
-            <picture>
-              <source
-                media="(prefers-reduced-motion: reduce)"
-                srcset={controlUiPublicAssetPath(
-                  "favicon-still.svg",
-                  normalizeBasePath(model().resourceBasePath),
-                )}
-              />
-              <img
-                class="login-gate__logo"
-                src={controlUiPublicAssetPath(
-                  "favicon.svg",
-                  normalizeBasePath(model().resourceBasePath),
-                )}
-                alt=""
-              />
-            </picture>
+            <img
+              class="login-gate__logo"
+              src={controlUiPublicAssetPath(
+                reducedMotion() ? "favicon-still.svg" : "favicon.svg",
+                model().resourceBasePath,
+              )}
+              alt=""
+            />
           ) : (
             <span class="login-gate__logo login-gate__logo--neutral" aria-hidden="true">
               {branding().brandIcon !== "claw" && branding().brandIcon !== "mark" ? (

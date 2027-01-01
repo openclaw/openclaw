@@ -70,6 +70,20 @@ describe("cron form validation", () => {
     expect(errors.activeHoursTimezone).toBe("cron.errors.activeHoursTimezone");
   });
 
+  it.each(["99999999999999999999", "0", "50k", ",", "5,00"])(
+    "rejects token budget %s",
+    (tokenBudget) => {
+      const errors = validateCronForm({
+        ...DEFAULT_CRON_FORM,
+        name: "Daily check",
+        payloadKind: "agentTurn",
+        payloadText: "Check notes",
+        tokenBudget,
+      });
+      expect(errors.tokenBudget).toBe("cron.errors.tokenBudgetInvalid");
+    },
+  );
+
   it("preserves an explicit direct-message block and a valid overnight window", () => {
     const form = {
       ...DEFAULT_CRON_FORM,

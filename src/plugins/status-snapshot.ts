@@ -192,6 +192,7 @@ export function projectPluginInstallHealth<T extends PluginDependencyHealthRegis
               installOwner,
               "plugin metadata is missing.",
               installId,
+              params.env,
             ),
           );
         }
@@ -239,6 +240,7 @@ export function projectPluginInstallHealth<T extends PluginDependencyHealthRegis
               id,
               missingManifest ? "plugin manifest is missing." : "package.json is missing.",
               installId,
+              params.env,
             ),
           ),
         );
