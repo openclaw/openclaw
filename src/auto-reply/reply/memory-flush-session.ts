@@ -2,7 +2,9 @@ import crypto from "node:crypto";
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { readStoredToolCheckpoint } from "../../agents/embedded-agent-runner/stored-tool-checkpoint.js";
 import { readOwedNotesSource } from "../../agents/prompt-cache-idle-summary-store.js";
+import { sessionManagerReadTranscriptBranch } from "../../agents/sessions/session-manager-view-types.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { resolveInternalSessionEffectsIdentity } from "../../config/sessions/internal-session-key.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.js";
@@ -98,11 +100,22 @@ export async function openSummarizedHistory(
     return undefined;
   }
   try {
-    return await SessionManager.openModelContextAsync(source, {
+    const manager = await SessionManager.openModelContextAsync(source, {
       through: source,
       cwd: workspaceDir,
       signal,
     });
+    const stored = await readStoredToolCheckpoint(
+      manager[sessionManagerReadTranscriptBranch](),
+      manager.getTranscriptSnapshotVersion(),
+      source,
+      signal,
+    );
+    const checkpoint = stored && manager.getEntry(stored.entryId);
+    if (checkpoint?.type === "custom") {
+      checkpoint.data = stored?.data;
+    }
+    return manager;
   } catch (error) {
     signal?.throwIfAborted();
     log.warn(`Notes cannot quote the summarized history: ${formatErrorMessage(error)}`);

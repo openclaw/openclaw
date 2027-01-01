@@ -429,7 +429,7 @@ describe("shared memory gateway", () => {
         { size: ABOVE_TRIGGER + 1_000 },
       ],
     },
-    { summary: "missing", steps: [{ size: ABOVE_TRIGGER }] },
+    { summary: "missing", steps: [{ size: ABOVE_TRIGGER }, { size: ABOVE_TRIGGER + 1_000 }] },
   ])(
     "answers a long turn at the trigger before its notes read the whole history (summary $summary)",
     async ({ summary, steps }) => {
@@ -459,7 +459,7 @@ describe("shared memory gateway", () => {
     const key = "agent:main:long-turn-notes-failed";
     fx.notes = "fail";
     fx.summaries = "write";
-    await runLongTurn(key, [{ size: ABOVE_TRIGGER }]);
+    await runLongTurn(key, [{ size: ABOVE_TRIGGER }, { size: ABOVE_TRIGGER + 1_000 }]);
     await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
     await waitForSessionMaintenance(key);
     expect(stored(key)?.idleSummary).toMatchObject({ applied: true });

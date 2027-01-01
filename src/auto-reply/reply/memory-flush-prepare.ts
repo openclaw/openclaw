@@ -5,6 +5,7 @@ import type { MemoryFlushToolRunContext } from "../../agents/agent-tools.memory-
 import { filterToolsByMessageProvider } from "../../agents/agent-tools.message-provider-policy.js";
 import { prepareConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../agents/conversation-tool-policy-pipeline.js";
+import { readToolCheckpointSource } from "../../agents/embedded-agent-runner/session-tool-checkpoint.js";
 import { readOwedNotesSource } from "../../agents/prompt-cache-idle-summary-store.js";
 import type { ServedAccount } from "../../agents/prompt-cache-keep-warm-candidates.js";
 import type { SandboxToolPolicy } from "../../agents/sandbox/types.js";
@@ -187,10 +188,12 @@ export async function prepareMemoryFlushAttempt(params: {
       owed !== undefined &&
       Date.now() < owed.expiresAt &&
       owed.route.provider === selection.provider &&
-      owed.route.model === selection.model;
+      owed.route.model === selection.model &&
+      summarized !== undefined &&
+      readToolCheckpointSource(summarized[sessionManagerReadTranscriptBranch]()).pin !== undefined;
     params.assertCurrent();
     const memorySession = await prepareMemoryFlushSession({
-      ...(cached && summarized ? { history: summarized } : {}),
+      ...(cached ? { history: summarized } : {}),
       admission: params.preflightAdmission,
       source: {
         agentId,
