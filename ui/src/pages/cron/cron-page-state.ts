@@ -58,7 +58,7 @@ import { showToast } from "../../lib/toast.ts";
 import { confirmCronTakeOver } from "./confirm-take-over.tsx";
 import { createCronPresentation, resolveCronModelAgentId } from "./cron-page-presentation.ts";
 import { createDeliveryConversations, requiresDirectoryReload } from "./delivery-conversations.ts";
-import { keepCronDraft, takeCronDraft } from "./editor-drafts.ts";
+import { dropSavedCronDraft, keepCronDraft, takeCronDraft } from "./editor-drafts.ts";
 import { createCronEventEditor } from "./event-editor.ts";
 import { resolveCronEventPatch, validateCronEventSelection } from "./event-source.ts";
 import * as cronRoute from "./route-model.ts";
@@ -725,7 +725,13 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     const pending = presentation.runTask(async (cronState) => {
       const editing = Boolean(cronState.cronEditingJob);
       const editedJobId = cronState.cronEditingJob?.id;
-      const result = await addCronJob(cronState);
+      const scope = draftScope;
+      const saving = addCronJob(cronState);
+      const submitted = cronState.cronForm;
+      const result = await saving;
+      if (result.saved && scope && editedJobId) {
+        dropSavedCronDraft(scope, editedJobId, submitted);
+      }
       if (!result.saved) {
         deliveryDirectory.reconcileRoute(cronState, connectionScope, editorGeneration);
         return;
@@ -772,9 +778,11 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       context().navigate("cron", { search: `?job=${encodeURIComponent(job.id)}&tab=settings` }),
     onCancelEdit: () => {
       const job = cron.cronEditingJob;
-      if (job && canManageJob(job)) {
+      if (job) {
         startCronEdit(cron, job);
-        deliveryDirectory.reconcileRoute(cron, gateway.capture(), deliveryDirectory.generation);
+        if (canManageJob(job)) {
+          deliveryDirectory.reconcileRoute(cron, gateway.capture(), deliveryDirectory.generation);
+        }
         publishCronState();
       }
       cronRoute.closeJobSettings(context(), cron);

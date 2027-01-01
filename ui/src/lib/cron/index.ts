@@ -752,15 +752,28 @@ function setCronEditState(state: CronState, job: CronJob, form: CronFormState, e
   state.cronFieldErrors = validateCronForm(form, state.cronEditingJob);
 }
 
-export function startCronEdit(state: CronState, job: CronJob) {
+function savedCronForm(state: CronState, job: CronJob) {
   const form = jobToForm(job, state.cronForm);
-  state.cronEditingDisplayName =
+  const editsDisplayName =
     !isReadOnlyCronPayload(job.payload) &&
     !(state.canExecuteJob?.(job) ?? canExecuteCronJob(null, job));
-  if (state.cronEditingDisplayName) {
+  if (editsDisplayName) {
     form.name = job.displayName ?? job.name;
   }
+  return { form, editsDisplayName };
+}
+
+export function startCronEdit(state: CronState, job: CronJob) {
+  const { form, editsDisplayName } = savedCronForm(state, job);
+  state.cronEditingDisplayName = editsDisplayName;
   setCronEditState(state, job, form);
+}
+
+export function hasUnsavedCronEdit(state: CronState, job: CronJob): boolean {
+  return (
+    state.cronFormEdited &&
+    JSON.stringify(state.cronForm) !== JSON.stringify(savedCronForm(state, job).form)
+  );
 }
 
 function buildCloneName(name: string, existingNames: Set<string>) {
