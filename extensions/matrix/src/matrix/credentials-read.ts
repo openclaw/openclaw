@@ -32,7 +32,7 @@ function matrixCredentialsStoreOptions(env: NodeJS.ProcessEnv) {
 
 /**
  * Retained only for the released synchronous channel-account compatibility callbacks.
- * @deprecated Use openMatrixCredentialsAsyncStore. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release.
+ * @deprecated Use openMatrixCredentialsAsyncStore. Removal is pending until published plugins have migrated.
  */
 export function openMatrixCredentialsStore(env: NodeJS.ProcessEnv = process.env) {
   return createPluginStateSyncKeyedStore<MatrixCredentialStateRecord>(
@@ -70,7 +70,7 @@ export async function loadMatrixCredentialsAsync(
 
 /**
  * Retained only for the released synchronous channel-account compatibility callbacks.
- * @deprecated Use loadMatrixCredentialsAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release.
+ * @deprecated Use loadMatrixCredentialsAsync. Removal is pending until published plugins have migrated.
  */
 export function loadMatrixCredentials(
   env: NodeJS.ProcessEnv = process.env,

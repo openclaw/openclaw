@@ -5,6 +5,7 @@ import { createComposerDraftSource } from "../../lib/chat/composer-draft-changes
 import { parseStoredChatOutboxScope } from "../../lib/chat/outbox-store.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
+import { generateUUID } from "../../lib/uuid.ts";
 import { disposeSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
@@ -382,6 +383,13 @@ export function createChatState<TState extends ChatPageHost>(
       reads,
       readSignal,
       callbacks: {
+        recordingTarget: () => {
+          const sessionId = state.currentSessionId;
+          const leaf = state.chatDisplayedLeafEntryId;
+          return sessionId && leaf !== undefined
+            ? { runId: generateUUID(), sessionId, leaf }
+            : undefined;
+        },
         getAttachments: () => state.chatAttachments,
         getPendingAttachmentReads: () => reads.pendingReads,
         onPendingReadsChange: (delta: 1 | -1) => {

@@ -11,6 +11,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
+import * as chatRequest from "./server-methods/chat-send-request.js";
 import { createProductState, productModelConfig } from "./server.chat-product.test-support.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
@@ -47,17 +48,19 @@ vi.mock("./server-methods/chat-send-interrupt-admission.js", async (importOrigin
   };
 });
 
-it.each(["before either creates it", "while the first creates it"])(
+it.each(["before either creates it", "while the first creates it", "while the second normalizes"])(
   "runs every concurrent first message for a new session %s",
   async (timing) => {
     const state = await createProductState("absent-session-race");
     const sessionKey = `agent:main:absent-session-race-${randomUUID()}`;
     const runIds: string[] = [randomUUID(), randomUUID()];
+    const firstRequest = createDeferred();
     let requests = 0;
     const providerServer = createServer((request, response) => {
       void (async () => {
         await readRequestText(request);
         requests += 1;
+        firstRequest.resolve();
         writeOpenAiResponsesText(response, {
           text: `Reply ${requests}.`,
           messageId: `race-message-${requests}`,
@@ -118,6 +121,25 @@ it.each(["before either creates it", "while the first creates it"])(
     });
     expect(loadExactSessionEntryReadOnly({ sessionKey })?.entry).toBeUndefined();
     const client = gateway.client;
+    if (timing === "while the second normalizes") {
+      const secondStarted = createDeferred();
+      const normalize = chatRequest.normalizeChatSendRequest;
+      const spy = vi
+        .spyOn(chatRequest, "normalizeChatSendRequest")
+        .mockImplementation(async (input) => {
+          const normalized = await normalize(input);
+          if (input.params.idempotencyKey === first) {
+            await secondStarted.promise;
+          } else if (input.params.idempotencyKey === second) {
+            secondStarted.resolve();
+            await firstRequest.promise;
+          }
+          return normalized;
+        });
+      cleanup.defer(() => {
+        spy.mockRestore();
+      });
+    }
     const acks = await Promise.all(
       runIds.map((runId, index) =>
         client.request("chat.send", {

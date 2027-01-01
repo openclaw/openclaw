@@ -44,10 +44,12 @@ describe("prefetch read retirement", () => {
       const response = createDeferred<
         ReturnType<typeof historyResult> | { kind: "reset"; reason: string }
       >();
+      const started = createDeferred();
       let signal: AbortSignal | undefined;
       const snapshot = prefetchState(
         (_method, _params, options) => {
           signal = options?.signal;
+          started.resolve();
           return response.promise;
         },
         [row(key, NOW - 1), row("agent:main:next", NOW - 2)],
@@ -56,6 +58,7 @@ describe("prefetch read retirement", () => {
       onTestFinished(() => response.resolve(historyResult(key)));
       updatePrefetch(snapshot);
       await advancePrefetch();
+      await started.promise;
       expect(request).toHaveBeenCalledOnce();
 
       if (change === "opening the chat") {
@@ -86,10 +89,12 @@ describe("prefetch read retirement", () => {
   it("keeps a held prefetch when a different session is invalidated", async () => {
     const key = "agent:main:current";
     const response = createDeferred<ReturnType<typeof historyResult>>();
+    const started = createDeferred();
     let signal: AbortSignal | undefined;
     const snapshot = prefetchState(
       (_method, _params, options) => {
         signal = options?.signal;
+        started.resolve();
         return response.promise;
       },
       [row(key, NOW - 1)],
@@ -97,6 +102,7 @@ describe("prefetch read retirement", () => {
     onTestFinished(() => response.resolve(historyResult(key)));
     updatePrefetch(snapshot);
     await advancePrefetch();
+    await started.promise;
     clearChatMessagesFromCache(cache, snapshotHost, { sessionKey: "agent:main:other" });
     expect(signal?.aborted).toBe(false);
     response.resolve(historyResult(key));

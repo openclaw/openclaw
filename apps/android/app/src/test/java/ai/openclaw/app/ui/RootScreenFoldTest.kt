@@ -293,11 +293,11 @@ class RootScreenFoldTest {
       }
       for (width in listOf(840.dp, 839.dp, 1000.dp)) {
         resize(width)
-        composeRule.onNodeWithText("Trust this gateway?").assertIsDisplayed()
+        composeRule.onNodeWithText("Trust this Gateway?").assertIsDisplayed()
         composeRule.onNodeWithTag("sidebar-permanent").assertDoesNotExist()
       }
       composeRule.runOnIdle { pending.value = null }
-      composeRule.onNodeWithText("Trust this gateway?").assertDoesNotExist()
+      composeRule.onNodeWithText("Trust this Gateway?").assertDoesNotExist()
       composeRule.onNodeWithTag("sidebar-permanent").assertIsDisplayed()
       composeRule.onNodeWithContentDescription("Search settings").performTouchInput { click() }
       composeRule.onNodeWithContentDescription("Close search").assertIsDisplayed()
@@ -308,8 +308,7 @@ class RootScreenFoldTest {
   @Config(qualifiers = "w1000dp-h650dp-mdpi")
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun expandedWidthRoundTripPreservesAnOffTailLogicalGlyphAndExplicitFollowing() {
-    // Longer replies fold once a newer one exists.
-    val text = (1..60).joinToString("\n") { "Reading point $it: this earlier response must remain readable while navigation changes beside it." }
+    val text = (1..80).joinToString("\n") { "Reading point $it: this earlier response must remain readable while navigation changes beside it." }
     withRoot(
       completed = true,
       destination = HomeDestination.Chat,
@@ -368,19 +367,14 @@ class RootScreenFoldTest {
       composeRule.waitForIdle()
       composeRule.onNodeWithContentDescription("Jump to latest").assertIsDisplayed()
       val clip = transcript.fetchSemanticsNode().boundsInRoot
-      val headerBottom =
-        composeRule
-          .onNodeWithContentDescription("Jump to latest")
-          .fetchSemanticsNode()
-          .boundsInRoot.bottom + 8f
       val before = renderedText(text)
       val character =
         text.indices.first { index ->
-          val glyph = before.second.getBoundingBox(index).translate(placedInRoot(before.first))
+          val glyph = before.second.getBoundingBox(index).translate(before.first.positionInRoot)
           !text[index].isWhitespace() && glyph.width > 0f && glyph.height > 0f &&
-            glyph.top >= headerBottom && glyph.bottom <= clip.bottom
+            glyph.top >= clip.top && glyph.bottom <= clip.bottom
         }
-      val originalGlyph = before.second.getBoundingBox(character).translate(placedInRoot(before.first))
+      val originalGlyph = before.second.getBoundingBox(character).translate(before.first.positionInRoot)
       assertTrue("Read inside the old response, not its beginning or the live tail", character > 0 && character < text.lastIndex)
       val relativeY = originalGlyph.top - clip.top
       val session = model.chatSessionKey.value
@@ -389,7 +383,7 @@ class RootScreenFoldTest {
         resize(width)
         val currentClip = transcript.fetchSemanticsNode().boundsInRoot
         val after = renderedText(text)
-        val glyph = after.second.getBoundingBox(character).translate(placedInRoot(after.first))
+        val glyph = after.second.getBoundingBox(character).translate(after.first.positionInRoot)
         assertEquals(text, after.second.layoutInput.text.text)
         assertEquals(session, model.chatSessionKey.value)
         assertEquals("Resizing must not replace or append history", messages, model.chatMessages.value)
@@ -759,7 +753,7 @@ class RootScreenFoldTest {
   fun bookKeepsUnsavedProfileSelectionFocusAndTypingAcrossRtlAndFlat() {
     withRoot(completed = true) { model ->
       val savedName = model.displayName.value
-      composeRule.onNodeWithContentDescription("Open profile").performClick()
+      composeRule.onNodeWithText("Device profile").performClick()
       val editor = composeRule.onNode(hasSetTextAction())
       editor.performClick().performTextReplacement("Unsaved device")
       editor.assertIsFocused()
@@ -799,7 +793,7 @@ class RootScreenFoldTest {
         backDispatcher.onBackPressed()
       }
       composeRule.onNodeWithContentDescription("Search settings").assertIsDisplayed()
-      composeRule.onNodeWithText("Save Profile").assertDoesNotExist()
+      composeRule.onNodeWithText("Save").assertDoesNotExist()
     }
   }
 
@@ -951,10 +945,7 @@ class RootScreenFoldTest {
       composeRule.onNodeWithTag("chat-composer-surface").assertIsDisplayed()
       composeRule.onNodeWithTag("sidebar-permanent").assertIsDisplayed()
       composeRule.onNodeWithContentDescription("Settings").assertIsDisplayed().performClick()
-      composeRule
-        .onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
-        .performScrollToNode(hasText("Appearance"))
-      composeRule.onNodeWithText("Appearance").performClick()
+      composeRule.onNodeWithText("Appearance").performScrollTo().performClick()
       composeRule.onNodeWithText("Theme family").assertIsDisplayed()
       emit(emptyList())
       emit(listOf(testFold(hinge)))
@@ -1019,8 +1010,8 @@ class RootScreenFoldTest {
         val inactiveSheet = composeRule.onNodeWithTag("sidebar-drawer").assertIsNotDisplayed()
         assertTrue("The inactive sheet must retain real measured anchors", windowBounds(inactiveSheet).width() > 0)
         composeRule.onNodeWithContentDescription("Close navigation menu").assertDoesNotExist()
-        composeRule.onNodeWithContentDescription("Open profile").performTouchInput { click() }
-        composeRule.onNodeWithText("Save Profile").assertIsDisplayed()
+        composeRule.onNodeWithText("Device profile").performTouchInput { click() }
+        composeRule.onNodeWithText("Save").assertIsDisplayed()
         composeRule.runOnIdle { backDispatcher.onBackPressed() }
         composeRule.onNodeWithContentDescription("Search settings").assertIsDisplayed()
         setPermanentSidebar(expandedWindow, visible = false)
@@ -1253,12 +1244,6 @@ class RootScreenFoldTest {
     node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
     return node.fetchSemanticsNode() to layouts.single()
   }
-
-  // After a scroll, positionInRoot can lag behind the placed row. Add up each layer instead.
-  private fun placedInRoot(node: SemanticsNode): Offset =
-    generateSequence(node.layoutInfo.coordinates) { it.parentCoordinates }
-      .zipWithNext { child, parent -> parent.localPositionOf(child, Offset.Zero) }
-      .fold(Offset.Zero, Offset::plus)
 
   private fun windowBounds(node: SemanticsNodeInteraction): Rect {
     val bounds = node.getUnclippedBoundsInRoot()

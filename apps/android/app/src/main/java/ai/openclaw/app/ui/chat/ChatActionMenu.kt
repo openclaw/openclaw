@@ -29,7 +29,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.vectorResource
@@ -46,11 +45,12 @@ internal data class ChatMessageAction(
 private class HeldMessage(
   val author: String,
   val text: String,
+  /** What the bubble shows, also while the whole text is still out of reach. */
+  val preview: String,
   /** People type plain text, so only replies are Markdown. */
   val isMarkdown: Boolean,
   val photo: (@Composable () -> Unit)?,
   val details: ChatMessageDetails?,
-  val reactions: ChatMessageReactionState?,
   val actions: List<ChatMessageAction>,
   /** Rows below the divider. A row with a page opens it in the same sheet. */
   val moreActions: List<Pair<ChatMessageAction, HeldMessagePage?>>,
@@ -60,7 +60,6 @@ private enum class HeldMessagePage {
   Actions,
   SelectText,
   Details,
-  Reactions,
 }
 
 /** Holding a message opens a sheet with a preview of it and only the actions it supports. */
@@ -70,6 +69,7 @@ internal fun ChatMessageActionHost(
   onReply: (String) -> Unit,
   modifier: Modifier = Modifier,
   author: String = "",
+  preview: String = text,
   photo: (@Composable () -> Unit)? = null,
   details: ChatMessageDetails? = null,
   showSessionActions: Boolean = false,
@@ -78,9 +78,8 @@ internal fun ChatMessageActionHost(
   enabled: Boolean = true,
   speechPhase: MessageSpeechPhase? = null,
   onToggleListen: (() -> Unit)? = null,
-  reactions: ChatMessageReactionState? = null,
+  onAddReaction: (() -> Unit)? = null,
   user: Boolean = false,
-  peer: Boolean = false,
   onReadFull: (() -> Unit)? = null,
   mediaActions: List<ChatMessageAction> = emptyList(),
   onShareMedia: (() -> Unit)? = null,
@@ -119,7 +118,7 @@ internal fun ChatMessageActionHost(
         onClick: () -> Unit = {},
       ) = add(ChatMessageAction(icon, label, onClick) to page)
 
-      if (reactions?.onReact != null) row(R.drawable.ic_symbol_add_reaction, nativeString("React"), HeldMessagePage.Reactions)
+      onAddReaction?.let { row(R.drawable.ic_symbol_add_reaction, nativeString("React"), onClick = it) }
       if (text.isNotBlank()) row(R.drawable.ic_symbol_reply, nativeString("Reply")) { onReply(quoteChatMessage(text)) }
       onReadFull?.let { row(R.drawable.ic_symbol_open_in_full, nativeString("Read full message"), onClick = it) }
       if (text.isNotBlank()) {
@@ -132,50 +131,33 @@ internal fun ChatMessageActionHost(
         onRewind?.let { row(R.drawable.ic_symbol_history, nativeString("Rewind to here"), onClick = it) }
       }
     }
-  if (!enabled || (actions.isEmpty() && moreActions.isEmpty() && reactions?.summaries.isNullOrEmpty())) {
+  if (!enabled || (actions.isEmpty() && moreActions.isEmpty())) {
     Box(modifier = modifier) { content() }
     return
   }
 
   // The sheet outlives this row, so it reads the newest state the row had.
-  val held by rememberUpdatedState(HeldMessage(author, text, !user, photo, details, reactions, actions, moreActions))
-  val open = { page: HeldMessagePage -> readers.open { onDismiss -> HeldMessageSheet(held, page, onDismiss) } }
-  Layout(
-    content = {
-      Box { content() }
-      if (!reactions?.summaries.isNullOrEmpty()) ChatReactionMark(reactions, onUserMessage = user) { open(HeldMessagePage.Reactions) }
-    },
+  val held by rememberUpdatedState(HeldMessage(author, text, preview, !user, photo, details, actions, moreActions))
+  Box(
     modifier =
       modifier.combinedClickable(
         onClick = { keyboard?.hide() },
-        onLongClick = { open(HeldMessagePage.Actions) },
+        onLongClick = { readers.open(reading = false) { onDismiss -> HeldMessageSheet(held, onDismiss) } },
         onLongClickLabel = nativeString("Message actions"),
       ),
-  ) { measurables, constraints ->
-    val body = measurables.first().measure(constraints)
-    val mark = measurables.getOrNull(1)?.measure(constraints.copy(minWidth = 0, minHeight = 0))
-    // The mark overlaps the corner of a bubble, and hangs under a reply without adding a full row.
-    val markRow = if (mark == null || user) 0 else mark.height - 20.dp.roundToPx()
-    layout(maxOf(body.width, if (user) 0 else mark?.width ?: 0), body.height + markRow) {
-      body.placeRelative(0, 0)
-      if (user) {
-        mark?.placeRelative(if (peer) body.width - 10.dp.roundToPx() else 10.dp.roundToPx() - mark.width, body.height + 6.dp.roundToPx() - mark.height)
-      } else {
-        mark?.placeRelative(-2.dp.roundToPx(), body.height - 6.dp.roundToPx())
-      }
-    }
+  ) {
+    content()
   }
 }
 
 @Composable
 private fun HeldMessageSheet(
   message: HeldMessage,
-  firstPage: HeldMessagePage,
   onDismiss: () -> Unit,
 ) {
-  var page by remember { mutableStateOf(firstPage) }
+  var page by remember { mutableStateOf(HeldMessagePage.Actions) }
   val selection = remember { ChatTextSelection() }
-  val back = { if (page == firstPage) onDismiss() else page = firstPage }
+  val back = { page = HeldMessagePage.Actions }
   val choose = { action: ChatMessageAction ->
     onDismiss()
     action.onClick()
@@ -187,16 +169,15 @@ private fun HeldMessageSheet(
         HeldMessagePage.Actions -> nativeString("Message")
         HeldMessagePage.SelectText -> nativeString("Select text")
         HeldMessagePage.Details -> nativeString("Message details")
-        HeldMessagePage.Reactions -> nativeString("Reactions")
       },
     onDismissRequest = onDismiss,
     onBack = back.takeIf { page != HeldMessagePage.Actions },
     footer = if (page == HeldMessagePage.SelectText) ({ ChatSelectedTextActions(selection, onDismiss) }) else null,
   ) {
-    BackHandler(enabled = page != firstPage, onBack = back)
+    BackHandler(enabled = page != HeldMessagePage.Actions, onBack = back)
     when (page) {
       HeldMessagePage.Actions -> {
-        ChatMessageExcerpt(message.author, message.text, message.photo)
+        ChatMessageExcerpt(message.author, message.preview, message.photo)
         message.actions.forEach { action -> ActionRow(action) { choose(action) } }
         if (message.actions.isNotEmpty() && message.moreActions.isNotEmpty()) {
           HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), color = ClawTheme.colors.border)
@@ -209,13 +190,8 @@ private fun HeldMessageSheet(
       }
 
       HeldMessagePage.Details -> {
-        ChatMessageExcerpt(message.author, message.text, message.photo)
+        ChatMessageExcerpt(message.author, message.preview, message.photo)
         message.details?.let { ChatMessageDetailRows(it) }
-      }
-
-      HeldMessagePage.Reactions -> {
-        ChatMessageExcerpt(message.author, message.text, message.photo)
-        message.reactions?.let { ChatReactionPicker(it, onDone = onDismiss) }
       }
     }
   }

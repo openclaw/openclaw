@@ -52,6 +52,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.coerceAtMost
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
 import kotlinx.coroutines.Dispatchers
@@ -257,44 +258,41 @@ internal fun ChatCodeLines(
   val style = ClawTheme.type.mono.copy(fontWeight = FontWeight.Normal, lineHeight = CODE_LINE_HEIGHT)
   val numberWidth = if (onPick == null) 48.dp else 52.dp
   val sideways = rememberScrollState()
-  LeftToRight {
-    BoxWithConstraints(modifier) {
-      val viewport = maxWidth
-      val widest =
-        if (wrap) {
-          viewport
-        } else {
-          val measurer = rememberTextMeasurer()
-          // Chinese, Japanese and Korean characters take about two columns each.
-          val longest = remember(rows) { rows.maxByOrNull { row -> row.range.sumOf { if (display[it].code < 0x1100) 1L else 2L } }?.let { display.substring(it.range) }.orEmpty() }
-          val textWidth = with(LocalDensity.current) { remember(longest, style) { measurer.measure(longest, style, softWrap = false).size.width }.toDp() }
-          max(viewport, numberWidth + textWidth + 36.dp)
-        }
-      SelectionContainer(if (wrap) Modifier else Modifier.fadeHiddenEdges(sideways).horizontalScroll(sideways)) {
-        LazyColumn(Modifier.width(widest).fillMaxHeight(), contentPadding = contentPadding) {
-          items(rows.size) { index ->
-            val row = rows[index]
-            val chosen = picked != null && row.line in picked
-            Row(
-              modifier =
-                Modifier
-                  .fillMaxWidth()
-                  .background(ClawTheme.colors.codeBg)
-                  .padding(top = if (index == 0) 4.dp else 0.dp, bottom = if (index == rows.lastIndex) 12.dp else 0.dp)
-                  .clip(RoundedCornerShape(8.dp))
-                  .background(if (chosen) ClawTheme.colors.accentSoft else ClawTheme.colors.codeBg),
-              verticalAlignment = if (onPick == null) Alignment.Top else Alignment.CenterVertically,
-            ) {
-              DisableSelection { LineNumber(row, chosen, onPick, Modifier.width(numberWidth).align(Alignment.Top)) }
-              val end = (row.range.last + 1).coerceAtMost(highlighted.length)
-              Text(
-                text = highlighted.subSequence(row.range.first.coerceAtMost(end), end),
-                modifier = Modifier.weight(1f).padding(horizontal = 6.dp, vertical = 3.dp),
-                style = style,
-                color = ClawTheme.colors.codeText,
-                softWrap = wrap,
-              )
-            }
+  BoxWithConstraints(modifier) {
+    val viewport = maxWidth
+    val widest =
+      if (wrap) {
+        viewport
+      } else {
+        val measurer = rememberTextMeasurer()
+        val longest = remember(rows) { rows.maxByOrNull { it.range.last - it.range.first }?.let { display.substring(it.range) }.orEmpty() }
+        val textWidth = with(LocalDensity.current) { remember(longest, style) { measurer.measure(longest, style, softWrap = false).size.width }.toDp() }
+        max(viewport, numberWidth + textWidth + 36.dp)
+      }
+    SelectionContainer(if (wrap) Modifier else Modifier.fadeHiddenEdges(sideways).horizontalScroll(sideways)) {
+      LazyColumn(Modifier.width(widest).fillMaxHeight(), contentPadding = contentPadding) {
+        items(rows.size) { index ->
+          val row = rows[index]
+          val chosen = picked != null && row.line in picked
+          Row(
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .background(ClawTheme.colors.codeBg)
+                .padding(top = if (index == 0) 4.dp else 0.dp, bottom = if (index == rows.lastIndex) 12.dp else 0.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (chosen) ClawTheme.colors.accentSoft else ClawTheme.colors.codeBg),
+            verticalAlignment = if (onPick == null) Alignment.Top else Alignment.CenterVertically,
+          ) {
+            DisableSelection { LineNumber(row, chosen, onPick, Modifier.width(numberWidth).align(Alignment.Top)) }
+            val end = (row.range.last + 1).coerceAtMost(highlighted.length)
+            Text(
+              text = highlighted.subSequence(row.range.first.coerceAtMost(end), end),
+              modifier = Modifier.weight(1f).padding(horizontal = 6.dp, vertical = 3.dp),
+              style = style,
+              color = ClawTheme.colors.codeText,
+              softWrap = wrap,
+            )
           }
         }
       }

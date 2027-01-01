@@ -24,6 +24,7 @@ import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import type { BoardDocumentProps } from "./board-document.tsx";
 import {
+  answerDelete,
   widgetSnapshot,
   testId,
   boardWidget,
@@ -490,6 +491,7 @@ it("retains failed Remove feedback after automatic unchanged dashboard reconcili
   const remove = view.querySelector<HTMLElement>(".board-widget__menu-danger")!;
   expect(remove).not.toBeNull();
   remove.click();
+  await answerDelete("Delete widget");
   await recoveryRequested.promise;
   await settleCells(view);
   expect(request).toHaveBeenCalledWith("board.update", {
@@ -516,6 +518,7 @@ it("retains failed Remove feedback after automatic unchanged dashboard reconcili
 
   await openBoardMenu(view);
   view.querySelector<HTMLElement>(".board-widget__menu-danger")!.click();
+  await answerDelete("Delete widget");
   await waitForSolid(() => expect(view.snapshot?.revision).toBe(2));
   await settleCells(view);
   expect(writes).toBe(2);
@@ -574,6 +577,7 @@ it.each([
     if (canMutate) {
       await openBoardMenu(view);
       view.querySelector<HTMLElement>(".board-widget__menu-danger")!.click();
+      await answerDelete("Delete widget");
       await waitForSolid(() => expect(view.snapshot?.widgets).toHaveLength(0));
       expect(request).toHaveBeenCalledWith(
         "board.update",

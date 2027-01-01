@@ -954,6 +954,11 @@ describePosix("frozen PR dependency identity", () => {
     "interrupted intent",
     "shared tooling",
     "capacity uses",
+    "a concurrent publication discards only the losing stage and transition",
+    "retained wrapper reuses byte-identical published tooling below the install floor",
+    "discardDependencyCacheStage frees space before settlement and preserves interrupted publication: ENOSPC",
+    "discardDependencyCacheStage frees space before settlement and preserves interrupted publication: EDQUOT",
+    "discardDependencyCacheStage removes owned unpublished stages and refuses foreign or tampered stages",
   ])("checks dependency capacity: %s", (name) => {
     const result = spawnSync(
       requireNodeTool("node"),

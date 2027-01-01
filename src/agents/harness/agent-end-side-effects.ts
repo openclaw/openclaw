@@ -27,14 +27,14 @@ type BaseAgentEndSideEffectsParams = Parameters<typeof runAgentHarnessAgentEndHo
 type AgentEndSideEffectsParams = Omit<BaseAgentEndSideEffectsParams, "ctx"> & {
   [completedTurnMessageAnchor]?: CompletedTurnMessageAnchor;
   completedTurnSource?: CompletedTurnSource;
-  /** @deprecated Set `completedTurnSource`. Supported through 2026-12-31. */
+  /** @deprecated Set `completedTurnSource`. Removal is pending until published plugins have migrated. */
   skillExperienceReviewSource?: CompletedTurnSource;
   ctx: BaseAgentEndSideEffectsParams["ctx"] & {
     authProfileId?: string;
-    /** @deprecated Set `event.modelIterations`. Supported through 2026-12-31. */
+    /** @deprecated Set `event.modelIterations`. Removal is pending until published plugins have migrated. */
     modelIterations?: number;
     modelContextWindowTokens?: number;
-    /** @deprecated Set `toolNames`. Supported through 2026-12-31. */
+    /** @deprecated Set `toolNames`. Removal is pending until published plugins have migrated. */
     skillWorkshopAvailable?: boolean;
     compacted?: boolean;
     foregroundPromptContext?: EmbeddedForegroundPromptContext;
@@ -145,7 +145,7 @@ async function prepareWithCompletedTurn(
   return withCompletedTurn(prepared, await readCompletedTurn(prepared));
 }
 
-/** @deprecated Await runAgentEndSideEffectsAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await runAgentEndSideEffectsAsync. Removal is pending until published plugins have migrated. */
 export function runAgentEndSideEffects(params: AgentEndSideEffectsParams): void {
   warnPluginSdkDeprecation({
     family: "agent-end-side-effects",

@@ -1,5 +1,4 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
-import os from "node:os";
 import { vi } from "vitest";
 import {
   closeDatabaseTestCohorts,
@@ -15,8 +14,8 @@ export async function closeUpdateFixtureDatabases(): Promise<void> {
 export async function resetUpdateFixtureModules(): Promise<void> {
   await closeUpdateFixtureDatabases();
   vi.resetModules();
-  vi.spyOn(os, "freemem").mockReturnValue(1024 ** 3);
-  vi.spyOn(os, "totalmem").mockReturnValue(1024 ** 3);
+  const hostMemory = await import("./host-memory.js");
+  vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
   const database = await import("../test-utils/database-cleanup.js");
   databaseClosers.add(database.closeStateDatabaseForTest);
 }

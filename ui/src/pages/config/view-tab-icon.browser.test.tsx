@@ -6,11 +6,15 @@ import "../../styles/settings.css";
 import { createSignal } from "solid-js";
 import { assert, expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import { applyControlUiFaviconImage } from "../../app/control-ui-environment-presentation.runtime.ts";
+import {
+  applyControlUiFaviconImage,
+  applyControlUiPresentation,
+} from "../../app/control-ui-environment-presentation.runtime.ts";
 import { LOBSTER_PET_PALETTES } from "../../components/lobster-pet-palettes.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { emulateOverlayMedia } from "../../test-helpers/overlay-browser-media.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { TabIconRow, type TabIconViewProps } from "./view-tab-icon.tsx";
 
@@ -129,21 +133,18 @@ it("makes the Home Screen help available by keyboard", async () => {
   expect(document.activeElement).toBe(info);
 });
 
-it("shakes only the mock tab for pointer and keyboard activation and honors reduced motion", async () => {
+it("honors reduced motion for the logo choices and tab shake", async () => {
+  onTestFinished(() => emulateOverlayMedia({ reducedMotion: null }));
+  await emulateOverlayMedia({ reducedMotion: "no-preference" });
   const { button, container, props } = setup();
   const close = button("Close preview tab");
   const tab = container.querySelector(".settings-tab-icon__browser-tab")!;
   const homeScreenIcon = container.querySelector(".settings-tab-icon__home-screen")!;
-  const nativeMatchMedia = window.matchMedia.bind(window);
-  let reduce = false;
-  const media = vi
-    .spyOn(window, "matchMedia")
-    .mockImplementation((query) =>
-      nativeMatchMedia(
-        query === "(prefers-reduced-motion: reduce)" ? (reduce ? "all" : "not all") : query,
-      ),
-    );
-  onTestFinished(() => media.mockRestore());
+  const logos = [button("Default"), button(AGENT)].map((choice) =>
+    choice.querySelector<HTMLImageElement>(".identity-avatar__fallback img")!,
+  );
+  const sources = () => logos.map((image) => new URL(image.src).pathname);
+  expect(sources()).toEqual(["/favicon.svg", "/favicon.svg"]);
   const start = tab.getBoundingClientRect();
   const homeStart = homeScreenIcon.getBoundingClientRect();
   const url = location.href;
@@ -167,7 +168,8 @@ it("shakes only the mock tab for pointer and keyboard activation and honors redu
   expect(first.playState).toBe("idle");
   expect(document.activeElement).toBe(close);
 
-  reduce = true;
+  await emulateOverlayMedia({ reducedMotion: "reduce" });
+  await waitForSolid(() => expect(sources()).toEqual(["/favicon-still.svg", "/favicon-still.svg"]));
   await userEvent.keyboard(" ");
   expect(tab.getAnimations()).toHaveLength(0);
   expect(tab.getBoundingClientRect().x).toBe(start.x);
@@ -260,7 +262,13 @@ it("keeps unavailable saved choices and makes an empty collection quietly unavai
   expect(container.textContent).toContain("No lobsters unlocked");
 });
 
-it("selects personal artwork with a circular preview", async () => {
+it("keeps personal artwork separate from the default icon as the environment changes", async () => {
+  onTestFinished(async () => {
+    applyControlUiPresentation({ environment: null });
+    applyControlUiFaviconImage(null);
+    await emulateOverlayMedia({ reducedMotion: null });
+  });
+  await emulateOverlayMedia({ reducedMotion: "no-preference" });
   const source = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><rect width="64" height="32" fill="blue"/></svg>')}`;
   const setTabIconMode = vi.fn();
   const { rerender, button } = setup({ tabIconAgentAvatar: source, setTabIconMode });
@@ -271,7 +279,19 @@ it("selects personal artwork with a circular preview", async () => {
   const image = agent.querySelector<HTMLImageElement>(".identity-avatar__image")!;
   expect(image.getAttribute("src")).toBe(source);
   expect(getComputedStyle(image).objectFit).toBe("cover");
-  expect(button("Default").querySelector("img")?.getAttribute("src")).toContain("favicon.svg");
+  const defaultIcon = button("Default").querySelector("img")!;
+  expect(defaultIcon.getAttribute("src")).toContain("favicon.svg");
+  await image.decode();
+  applyControlUiFaviconImage(image, "circle");
+  applyControlUiPresentation({ environment: { label: "Preview", color: "blue" } });
+  await waitForSolid(() => expect(defaultIcon.src).toMatch(/^data:image\/svg\+xml,/));
+  const environmentIcon = defaultIcon.src;
+  await emulateOverlayMedia({ reducedMotion: "reduce" });
+  expect(defaultIcon.src).toBe(environmentIcon);
+  applyControlUiPresentation({ environment: null });
+  await waitForSolid(() => expect(defaultIcon.src).toContain("favicon-still.svg"));
+  expect(agent.querySelector(".identity-avatar__image")).toBe(image);
+  expect(image.getAttribute("src")).toBe(source);
   rerender({ tabIcon: "agent", tabIconAgentAvatar: null });
   expect(button(AGENT).getAttribute("aria-pressed")).toBe("true");
   await waitForSolid(() => expect(agent.querySelector(".identity-avatar__image")).toBeNull());

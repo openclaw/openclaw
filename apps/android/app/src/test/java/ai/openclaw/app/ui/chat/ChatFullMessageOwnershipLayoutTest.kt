@@ -1270,7 +1270,8 @@ class ChatFullMessageOwnershipLayoutTest {
     val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 
     fun assertMediaOrder() {
-      val labels = listOf(FULL_MESSAGE_IMAGE, FULL_MESSAGE_FIRST_CHAT, FULL_MESSAGE_FILE, FULL_MESSAGE_MEDIA_TEXT, FULL_MESSAGE_AUDIO)
+      val labels = listOf(FULL_MESSAGE_IMAGE, FULL_MESSAGE_FIRST_CHAT, FULL_MESSAGE_FILE, FULL_MESSAGE_MEDIA_TEXT)
+      val audio = composeRule.onAllNodes(hasContentDescription("Play audio") and hasClickAction()).assertCountEquals(1)[0]
       val tops =
         labels.map { label ->
           val matcher = hasText(label, substring = true) and hasAnyAncestor(hasContentDescription("OpenClaw"))
@@ -1279,9 +1280,8 @@ class ChatFullMessageOwnershipLayoutTest {
             .onNode(matcher, useUnmergedTree = true)
             .fetchSemanticsNode()
             .positionInRoot.y
-        }
+        } + audio.fetchSemanticsNode().positionInRoot.y
       assertTrue("Expansion must preserve image/text/file/text/history-audio order without duplicates", tops.all { it.isFinite() } && tops.zipWithNext().all { (before, after) -> before < after })
-      composeRule.onAllNodes(hasContentDescription("Play audio") and hasClickAction()).assertCountEquals(1)
       labels.forEach { label ->
         composeRule.onNode(hasText(label, substring = true) and hasAnyAncestor(hasContentDescription("OpenClaw")), useUnmergedTree = true).performScrollTo().assertIsDisplayed()
       }
