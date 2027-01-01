@@ -221,6 +221,7 @@ it.each([
     turns: [["1. item\n\n   ```js\n   x = 1\n\nNot indented"], ["Next turn"]],
   },
   { name: "backtick info string", turns: [["```foo`bar\nplain"], ["Next turn"]] },
+  { name: "BOM before a prose marker", turns: [["\uFEFF```ts\nvalue"], ["Next turn"]] },
   { name: "indented code block", turns: [["    ```js\n    not a fence"], ["Next turn"]] },
   { name: "comment hiding backticks", turns: [["<!--\n```js\n-->\nVisible text."], ["Next turn"]] },
   { name: "trailing spaces on closer", turns: [["```js\nx\n```   "], ["Next turn"]] },
@@ -289,6 +290,42 @@ it.each([
     bold: "Done",
   },
   {
+    name: "successive list fences",
+    parts: ["10. Item\n\n    ```text\n    first", "    ~~~sh\n    second", "    **Done**"],
+    expected:
+      "10. Item\n\n    ```text\n    first\n    ```\n\n    ~~~sh\n    second\n    ~~~\n\n    **Done**",
+    bold: "Done",
+  },
+  {
+    name: "successive quoted list fences",
+    parts: ["> - Item\n>\n>   ```text\n>   first", ">   ~~~sh\n>   second", ">   **Done**"],
+    expected:
+      "> - Item\n>\n>   ```text\n>   first\n>   ```\n\n>   ~~~sh\n>   second\n>   ~~~\n\n>   **Done**",
+    bold: "Done",
+  },
+  {
+    name: "a later closer in a list",
+    parts: [
+      "10. Item\n\n    ```text\n    first",
+      "    middle\n    ```\n    ~~~sh\n    second",
+      "    **Done**",
+    ],
+    expected:
+      "10. Item\n\n    ```text\n    first\n\n    middle\n    ```\n    ~~~sh\n    second\n    ~~~\n\n    **Done**",
+    bold: "Done",
+  },
+  {
+    name: "two list items, later closer",
+    parts: [
+      "10. First\n\n    ```text\n    alpha",
+      "11. Second\n\n    ```ts\n    beta",
+      "    ```\n    **Done**",
+    ],
+    expected:
+      "10. First\n\n    ```text\n    alpha\n    ```\n\n11. Second\n\n    ```ts\n    beta\n\n    ```\n    **Done**",
+    bold: "Done",
+  },
+  {
     name: "closer after eight open disclosures",
     parts: [
       ...Array.from({ length: 8 }, (_, index) => `<details>\nLog ${index + 1}`),
@@ -311,21 +348,35 @@ it.each([
   }
 });
 
-it("bounds parser work across plain summaries after an unclosed fence", () => {
+it.each(["plain", "fenced", "list-fenced"])("bounds parser work across %s summaries", (kind) => {
   const parse = vi.spyOn(MarkdownIt.prototype, "parse");
-  const measureParsedChars = (count: number) => {
+  const getLines = vi.spyOn(new MarkdownIt().block.State.prototype, "getLines");
+  const measureWork = (count: number) => {
     parse.mockClear();
-    const parts = ["```ts\nconst x = 1;", ...Array.from({ length: count }, () => "Summary line")];
+    getLines.mockClear();
+    const indent = kind === "list-fenced" ? "    " : "";
+    const marker = "```";
+    const first = `${indent ? "10. Item\n\n" : ""}${indent}${marker}ts\n${indent}const first = 0;`;
+    const summary =
+      kind === "plain" ? "Summary line" : `${indent}${marker}ts\n${indent}const next = 1;`;
+    const parts = [first, ...Array.from({ length: count }, () => summary)];
     const markdown = exportTurns([parts, ["Next turn"]]);
-    expect(markdown).toBe(
-      turnsAsSaved([
-        [parts.join("\n\n").replace("const x = 1;", "const x = 1;\n```")],
-        ["Next turn"],
-      ]),
+    const closed = parts.map((part, i) =>
+      i === 0 || kind !== "plain" ? `${part}\n${indent}${marker}` : part,
     );
-    return parse.mock.calls.reduce((sum, [input]) => sum + input.length, 0);
+    expect(markdown).toBe(turnsAsSaved([[closed.join("\n\n")], ["Next turn"]]));
+    return {
+      parsed: parse.mock.calls.reduce((sum, [input]) => sum + input.length, 0),
+      read: getLines.mock.results.reduce(
+        (sum, result) => sum + (result.type === "return" ? result.value.length : 0),
+        0,
+      ),
+    };
   };
-  const base = measureParsedChars(100);
-  const doubled = measureParsedChars(200);
-  expect(doubled).toBeLessThanOrEqual(base * 2.5);
+  const base = measureWork(100);
+  for (const count of [200, 400]) {
+    const work = measureWork(count);
+    expect(work.parsed).toBeLessThanOrEqual(base.parsed * (count / 100) * 1.25);
+    expect(work.read).toBeLessThanOrEqual(base.read * (count / 100) * 1.25);
+  }
 });

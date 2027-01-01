@@ -15,56 +15,83 @@ import { downloadTextFile } from "../../lib/download.ts";
 
 export type ChatExportResult = "downloaded" | "empty";
 
+type TurnFenceEnv = {
+  boundaries: number[];
+  closers: string[];
+  part: number;
+  suffixes: Map<string, number[]>;
+};
+
 const fenceReader = new MarkdownIt({ html: true });
-const FENCE_MARKER_RE = /```|~~~/u;
-const LINE_BREAK_RE = /\r\n?|\n/u;
-const lineEnd = (text: string) => `${text}\n`.split(LINE_BREAK_RE).length - 1;
-
-function findUnclosedEndFence(text: string) {
-  const endLine = lineEnd(text);
-  return fenceReader.parse(`${text}\n\n##\n`, {}).find(({ type, map, content }) => {
-    const [start, end] = map ?? [0, 0];
-    return type === "fence" && end >= endLine && end - start === content.split("\n").length;
-  });
-}
-
-function appendFenceCloser(text: string, startLine: number, markup: string): string {
-  const opener = text.split(LINE_BREAK_RE)[startLine] ?? "";
-  const closer = opener.slice(0, opener.indexOf(markup)).replace(/[^> \t]/gu, " ") + markup;
-  return text + (/[\r\n]$/u.test(text) ? "" : "\n") + closer;
-}
+const rules = fenceReader.block.ruler.getRules("");
+fenceReader.disable("fence");
+const withoutFence = new Set(fenceReader.block.ruler.getRules(""));
+const fenceRule = rules.find((rule) => !withoutFence.has(rule))!;
+fenceReader.enable("fence");
+fenceReader.block.ruler.at(
+  "fence",
+  (state, startLine, endLine, silent) => {
+    if (silent) {
+      return fenceRule(state, startLine, endLine, true);
+    }
+    const turn = state.env as TurnFenceEnv;
+    while ((turn.boundaries[turn.part] ?? Infinity) <= startLine) {
+      turn.part++;
+    }
+    const boundary = Math.min(turn.boundaries[turn.part] ?? endLine, endLine);
+    if (!fenceRule(state, startLine, boundary, false)) {
+      return false;
+    }
+    const token = state.tokens.at(-1)!;
+    if (token.map![1] !== boundary || boundary - startLine !== token.content.split("\n").length) {
+      return true;
+    }
+    const key = `${state.parentType}:${state.level}:${state.blkIndent}:${endLine}:${token.markup[0]}`;
+    let next = turn.suffixes.get(key);
+    if (!next) {
+      next = [];
+      for (let i = endLine - 1; i >= startLine; i--) {
+        const line = state.src.slice(state.bMarks[i]! + state.tShift[i]!, state.eMarks[i]);
+        const marker = line.match(/^(`{3,}|~{3,})[ \t]*$/u)?.[1] ?? "";
+        const indent = state.sCount[i]! - state.blkIndent;
+        const length = indent < 4 && marker[0] === token.markup[0] ? marker.length : 0;
+        next[i] = line && indent < 0 ? 0 : Math.max(next[i + 1] ?? 0, length);
+      }
+      turn.suffixes.set(key, next);
+    }
+    if ((next[boundary] ?? 0) >= token.markup.length) {
+      state.tokens.pop();
+      return fenceRule(state, startLine, endLine, false);
+    }
+    if (boundary === turn.boundaries[turn.part]) {
+      const beginning = state.src.lastIndexOf("\n", state.bMarks[startLine]! - 1) + 1;
+      const opener = state.src.slice(beginning, state.eMarks[startLine]);
+      turn.closers[turn.part] =
+        opener.slice(0, opener.indexOf(token.markup)).replace(/[^> \t]/gu, " ") + token.markup;
+    }
+    return true;
+  },
+  { alt: ["paragraph", "reference", "blockquote", "list"] },
+);
 
 function closeMarkdownTurnFences(parts: string[]): string {
-  const closed: string[] = [];
-  let rest = parts;
-  while (rest.length > 0) {
-    if (!rest.some((part) => FENCE_MARKER_RE.test(part))) {
-      closed.push(...rest);
-      break;
-    }
-    const open = findUnclosedEndFence(rest.join("\n\n"));
-    if (!open?.map) {
-      closed.push(...rest);
-      break;
-    }
-    const [start] = open.map;
-    let line = 0;
-    let split = rest.length;
-    for (let index = 0; index < rest.length - 1; index += 1) {
-      line += lineEnd(rest[index] ?? "") + 1;
-      if (line - 1 > start) {
-        split = index + 1;
-        break;
-      }
-    }
-    const chunk = rest.slice(0, split).join("\n\n");
-    const chunkOpen = findUnclosedEndFence(chunk);
-    closed.push(
-      chunkOpen?.map ? appendFenceCloser(chunk, chunkOpen.map[0], chunkOpen.markup) : chunk,
-    );
-    rest = rest.slice(split);
+  const text = parts.join("\n\n");
+  if (!/```|~~~/u.test(text)) {
+    return text;
   }
-  return closed.join("\n\n");
+  let end = -1;
+  const turn: TurnFenceEnv = {
+    boundaries: parts.map((part) => (end += part.split(/\r\n?|\n/u).length + 1)),
+    closers: [],
+    part: 0,
+    suffixes: new Map(),
+  };
+  fenceReader.parse(`${text}\n\n##\n`, turn);
+  return parts
+    .map((part, i) =>
+      turn.closers[i] ? part + (/[\r\n]$/u.test(part) ? "" : "\n") + turn.closers[i] : part,
+    )
+    .join("\n\n");
 }
 
 function chatMarkdownRole(message: unknown) {
