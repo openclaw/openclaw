@@ -28,13 +28,13 @@ import {
 } from "./harness.js";
 
 const writes = vi.hoisted(() => ({
-  append: vi.fn(async (params: { messages: unknown[] }) => params.messages),
-  publish: vi.fn(async () => undefined),
+  append: vi.fn<TranscriptRuntime.SessionTurnHistory["append"]>(async (messages) =>
+    messages.map((message) => ({ message, messageId: "saved", appended: true })),
+  ),
 }));
 vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof TranscriptRuntime>()),
-  appendSessionTranscriptMessagesByIdentity: writes.append,
-  publishSessionTranscriptUpdateByIdentity: writes.publish,
+  createSessionTurnHistory: () => ({ append: writes.append, user: async () => {} }),
 }));
 const auth = vi.hoisted(() => ({ resolve: vi.fn(async () => ({ apiKey: "profile-key" })) }));
 vi.mock("openclaw/plugin-sdk/provider-auth-runtime", async (importOriginal) => ({
