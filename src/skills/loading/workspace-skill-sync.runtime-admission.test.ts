@@ -170,7 +170,14 @@ it("keeps ordinary copies and previously published generations usable without na
     f.pending.mockClear();
     configureFsSafeNative({ mode: "off" });
     expect(await f.sync()).toEqual(available);
+    await fs.writeFile(path.join(f.skill, "helper.mjs"), 'console.log("new version");\n');
+    const next = await f.publish();
+    expect(next).not.toBe(f.revision);
+    expect(await f.sync()).toEqual(available);
     expect(f.pending).not.toHaveBeenCalled();
+    configureFsSafeNative(native);
+    const upgraded = await f.sync();
+    expect(upgraded.find((entry) => entry.skillName === "demo")?.sourceRevision).toBe(next);
   } finally {
     configureFsSafeNative(native);
   }

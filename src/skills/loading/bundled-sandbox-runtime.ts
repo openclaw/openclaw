@@ -71,6 +71,9 @@ export async function collectBundledSandboxSkills(
         continue;
       }
       const skillPath = path.join(directory, entry.name);
+      if (await isAbsentEntry(path.join(skillPath, "SKILL.md"))) {
+        continue;
+      }
       const safeRoot = await root(skillPath);
       const document = await safeRoot.read("SKILL.md", {
         maxBytes: 1024 * 1024,
