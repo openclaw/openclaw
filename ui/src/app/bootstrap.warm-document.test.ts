@@ -96,7 +96,7 @@ function reject(opts: GatewayBrowserClientOptions, message: string) {
   });
 }
 
-it.each([false, true])("handles peer boot retirement with Loader transport=%s", (loader) => {
+it.each([false, true])("handles peer boot retirement with Loader transport=%s", async (loader) => {
   const root = document.documentElement;
   const attributes = ["data-openclaw-id-enabled", "data-openclaw-control-ui-base-path"] as const;
   const previous = attributes.map((name) => ({ name, value: root.getAttribute(name) }));
@@ -112,15 +112,48 @@ it.each([false, true])("handles peer boot retirement with Loader transport=%s", 
     const { runtime, opts } = open("/chat/main");
     expect(root.getAttribute("data-openclaw-remote-ingress")).toBeNull();
     expect(runtime.warmBoot).toBe(!loader);
-    expect(opts.offlineRecoveryScope).toBe(loader ? undefined : "main-device");
-    expect(runtime.context.sessions.state.groupSettings).toEqual(
-      loader ? [] : [{ name: "Main private group", position: 0 }],
-    );
+    expect(opts.offlineRecoveryScope).toBeUndefined();
+    expect(runtime.context.sessions.state.groupSettings).toEqual([]);
     window.dispatchEvent(new StorageEvent("storage", { key, oldValue: bytes, newValue: null }));
     expect(runtime.context.gateway.snapshot.phase).toBe(loader ? "connecting" : "stopped");
     if (loader) {
       admit(opts, "returning-owner-device", undefined, { authMode: "token" });
       expect(runtime.context.gateway.snapshot.phase).toBe("connected");
+      return;
+    }
+    const { gateway, sessions } = runtime.context;
+    const groups = createDeferred<unknown>();
+    const previousGroups = replies.get("sessions.groups.list")!;
+    replies.set("sessions.groups.list", () => groups.promise);
+    try {
+      gateway.connect();
+      const current = connections.at(-1)!;
+      current.onHello?.({
+        type: "hello-ok",
+        protocol: 1,
+        auth: {
+          role: "operator",
+          scopes: ["operator.read"],
+          method: "trusted-proxy",
+          recoveryScope: "main-device",
+        },
+        snapshot: {
+          authMode: "trusted-proxy",
+          presence: [{ ts: 0, instanceId: current.instanceId, user: { id: "same-profile" } }],
+        },
+      });
+      expect(gateway.snapshot.hello?.auth?.recoveryScope).toBe("main-device");
+      expect(gateway.snapshot.selfUser?.id).toBe("same-profile");
+      const loaded = sessions.groupsLoad();
+      expect(sessions.state.groupSettings).toEqual([]);
+      const record = mainRecord();
+      groups.resolve({ groups: record.groups, sectionOrder: record.sectionOrder });
+      await loaded;
+      expect(sessions.state.groupSettings).toEqual(record.groups);
+      expect(sessions.state.sectionOrder).toEqual(record.sectionOrder);
+    } finally {
+      groups.resolve({ groups: [], sectionOrder: [] });
+      replies.set("sessions.groups.list", previousGroups);
     }
   } finally {
     previous.forEach(({ name, value }) => {

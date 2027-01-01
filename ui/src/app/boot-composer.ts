@@ -17,12 +17,11 @@ type StartupTextarea = HTMLTextAreaElement & {
   bootInput?: boolean;
   releaseGuard?: () => void;
   writer?: string | false | null;
+  scope?: string;
 };
 let element: StartupTextarea | null = null;
-let ownerScope = "";
 let restoredWriter: unknown;
 let scroll: readonly [left: number, top: number] = [0, 0];
-let stopGuards: (() => void) | undefined;
 const committedBootRegions = new Set<"sidebar" | "transcript">();
 
 export function finishBootFrame(region?: "sidebar" | "transcript"): void {
@@ -44,8 +43,8 @@ export function adoptBootComposer(initial: ReturnType<typeof prepareApplicationS
     candidate.remove();
     return;
   }
-  ownerScope = gatewayCredentialScope(initial.settings.gatewayUrl);
-  const local = ownerScope === initial.documentGatewayScope;
+  candidate.scope = gatewayCredentialScope(initial.settings.gatewayUrl);
+  const local = candidate.scope === initial.documentGatewayScope;
   candidate.writer = local && initial.embedded?.preferences?.profileId;
   restoredWriter = local && !("bootInput" in candidate) && history.state?.composerWriter;
   if (restoredWriter && (!candidate.writer || candidate.writer === restoredWriter)) {
@@ -87,7 +86,7 @@ export function adoptBootComposer(initial: ReturnType<typeof prepareApplicationS
     }
   });
   const stopHistory = listen(globalThis, "popstate", retireBootComposer);
-  stopGuards = () => {
+  candidate.releaseGuard = () => {
     releaseGuard();
     stopBeforeUnload();
     stopHistory();
@@ -134,17 +133,18 @@ export function confirmBootComposer(
   if (!element) {
     return null;
   }
-  bootCopyHint()?.remove();
-  element.hidden = profileId === undefined;
   const viewer = profileId || (recoveryScope && `scope:${recoveryScope}`);
   if (
-    ownerScope !== gatewayCredentialScope(gatewayUrl) ||
-    (element.hidden
-      ? profileFailed
+    element.scope !== gatewayCredentialScope(gatewayUrl) ||
+    (profileId === undefined
+      ? profileFailed && !element.writer && (!restoredWriter || "bootInput" in element)
       : (element.writer ? profileId !== element.writer : "bootInput" in element) ||
         (element.value && element.bootInput !== true && (!viewer || viewer !== restoredWriter)))
   ) {
     retireBootComposer();
+  } else if (profileId !== undefined || element.value) {
+    bootCopyHint()?.remove();
+    element.hidden = profileId === undefined;
   }
   return element;
 }
@@ -172,8 +172,7 @@ export function takeBootComposer(
 
 export function retireBootComposer(): void {
   bootCopyHint()?.remove();
-  stopGuards?.();
-  stopGuards = undefined;
+  element?.releaseGuard?.();
   element?.remove();
   element = null;
   scroll = [0, 0];

@@ -9,6 +9,7 @@ import {
   controlUiSessionUrl,
   defaultControlUiFeatureMethods,
   installMockGateway,
+  navigateToControlUiSession,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { agentRoster } from "./agent-roster.test-support.ts";
@@ -27,7 +28,7 @@ const otherSessionKey = sessionKey.replace("agent:main:", "agent:other:");
 suite.define(() => {
   const sandbox = useCanvasSandboxFixture();
   it.each(["mission-control-1234567890ab4def8234567890abcdef", "mission-control"])(
-    "restores /dashboard/main/%s before the socket opens",
+    "restores /dashboard/main/%s layout and admits content after current reads",
     async (reference) => {
       const delayTranscriptValidation =
         reference === "mission-control-1234567890ab4def8234567890abcdef";
@@ -70,14 +71,19 @@ suite.define(() => {
               sandboxPort: sandbox(widgetHtml).sandboxPort,
             }),
           ]);
+          const currentBriefing = "Updated mission briefing.";
+          const neighbors = ["atlas", "landing", "orbit"].map((key) =>
+            createControlUiSessionRow(`agent:main:${key}`, key, 1),
+          );
           const gateway = await installMockGateway(page, {
             sessionKey,
+            subscriptionInitialHistory: false,
             authMethod: "trusted-proxy",
             authMode: "trusted-proxy",
             presenceUsers: [{ id: "fixture-operator", self: true, name: "Fixture operator" }],
             heldMethods: ["connect", "board.get"],
             featureMethods: [...defaultControlUiFeatureMethods, "board.get"],
-            sessions: [row, { ...row, key: otherSessionKey, label: "Other mission" }],
+            sessions: [row, ...neighbors, { ...row, key: otherSessionKey, label: "Other mission" }],
             historyMessages: [{ role: "assistant", content: "Synthetic mission briefing." }],
             methodResponses: {
               ...(delayTranscriptValidation
@@ -94,6 +100,23 @@ suite.define(() => {
                     },
                   }
                 : {}),
+              "sessions.resolve": {
+                cases: [
+                  {
+                    match: {
+                      reference: { key: "agent:main:mission-control", slug: "mission-control" },
+                      agentId: "main",
+                    },
+                    response: {
+                      ok: true,
+                      key: sessionKey,
+                      agentId: "main",
+                      boardFace: "dashboard",
+                      displayName: title,
+                    },
+                  },
+                ],
+              },
               "agents.list": agentRoster({ main: "Main", other: "Other" }, "main", "per-sender"),
               "board.get": board,
             },
@@ -164,7 +187,7 @@ suite.define(() => {
                     messages: expect.arrayContaining([
                       expect.objectContaining({
                         role: "assistant",
-                        content: "Synthetic mission briefing.",
+                        content: revision === 1 ? "Synthetic mission briefing." : currentBriefing,
                       }),
                     ]),
                     board: expect.objectContaining({
@@ -210,6 +233,7 @@ suite.define(() => {
             });
             const frames: Array<{
               title: string;
+              cached: boolean;
               empty: boolean;
               board: boolean;
               shimmers: number;
@@ -228,6 +252,7 @@ suite.define(() => {
                 const transcript = pane?.querySelector(".chat-thread");
                 frames.push({
                   title: heading.textContent?.trim() ?? "",
+                  cached: Boolean(pane?.querySelector('[data-cached-session="true"]')),
                   empty: Boolean(pane?.querySelector(".agent-chat__empty")),
                   board: Boolean(bounds && bounds.width > 0 && bounds.height > 0),
                   shimmers: [
@@ -250,10 +275,15 @@ suite.define(() => {
                 });
               }
               if (frames.length < 120) {
-                requestAnimationFrame(observe);
+                nextPaint = requestAnimationFrame(observe);
               }
             };
-            requestAnimationFrame(observe);
+            let nextPaint = requestAnimationFrame(observe);
+            Reflect.set(window, "resumeDashboardPaints", () => {
+              cancelAnimationFrame(nextPaint);
+              frames.length = 0;
+              nextPaint = requestAnimationFrame(observe);
+            });
           });
           await page.route("**/control-ui-config.json", async (route) => {
             await configRelease.promise;
@@ -271,59 +301,83 @@ suite.define(() => {
             await page.goto(`${suite.server.baseUrl}dashboard/main/${reference}`, {
               waitUntil: "domcontentloaded",
             });
-            if (historyValidator) {
-              await historyValidator.request;
-              historyValidator.release();
-              await page.getByText("Synthetic mission briefing.", { exact: true }).waitFor();
-            }
+            const saved = page.getByText("Synthetic mission briefing.", { exact: true });
             const skeleton = page.locator("[data-panel-skeleton=board]");
+            const frame = page.locator(".board-widget__frame");
+            await page.locator(".lazy-view-state--route .loading-skeleton").first().waitFor();
+            expect(await saved.count()).toBe(0);
+            expect(await page.title()).not.toContain(title);
+            expect(await frame.count()).toBe(0);
+            expect(boardDocumentRequests).toBe(0);
+            expect(await gateway.getRequests("board.get")).toHaveLength(0);
+            expect(await gateway.getRequests("connect")).toHaveLength(0);
+            if (historyValidator) {
+              expect(historyValidator.requests()).toBe(0);
+              historyValidator.release();
+            }
+            await gateway.setMethodResponse("chat.startup", {
+              cases: [
+                {
+                  match: { sessionKey },
+                  response: {
+                    sessionId: row.sessionId,
+                    sessionInfo: row,
+                    messages: [{ role: "assistant", content: currentBriefing }],
+                  },
+                },
+              ],
+            });
+            await gateway.deferNext("chat.startup");
+            await gateway.setOnline(true);
+            await gateway.waitForRequest("connect");
+            expect(await saved.count()).toBe(0);
+            await gateway.resolveDeferred("connect");
+            await gateway.waitForRequest("chat.startup");
+            await gateway.waitForRequest("board.get");
             await skeleton.waitFor();
-            expect(
-              await page.getByText("Synthetic mission briefing.", { exact: true }).isVisible(),
-            ).toBe(true);
-            expect(await page.locator("[data-panel-skeleton=chat]").count()).toBe(0);
-            await page.evaluate(() => Reflect.get(window, "setPanelGraceTime")(199));
-            expect(await skeleton.locator(".skeleton").first().isVisible()).toBe(false);
+            await page.locator(".chat-pane__session-title-text", { hasText: title }).waitFor();
+            await page.waitForFunction(
+              (name) => Reflect.get(window, "dashboardPaints").at(-1)?.title === name,
+              title,
+            );
+            expect(await saved.count()).toBe(0);
+            const layout = {
+              empty: false,
+              board: true,
+              boardRegion: "main",
+              transcriptRegion: "side",
+            };
             const frames = await page.evaluate(() => Reflect.get(window, "dashboardPaints"));
             expect(frames.length).toBeGreaterThan(0);
-            for (const frame of frames) {
-              const { transcript, shimmers, ...layout } = frame;
-              expect(layout).toEqual({
-                title,
-                empty: false,
-                board: true,
-                boardRegion: "main",
-                transcriptRegion: "side",
-              });
-              if (!delayTranscriptValidation) {
-                expect(transcript).toBe(true);
-              }
-              expect(shimmers).toBe(0);
+            for (const paint of frames) {
+              expect(paint).toMatchObject({ ...layout, cached: false, transcript: false });
+              expect(["New session", title]).toContain(paint.title);
             }
+            await gateway.resolveDeferred("chat.startup");
+            await page
+              .locator(".chat-thread-inner")
+              .getByText(currentBriefing, { exact: true })
+              .waitFor();
+            expect(await saved.count()).toBe(0);
+            expect(await page.locator("[data-panel-skeleton=chat]").count()).toBe(0);
             if (boardRenderer) {
               await boardRenderer.request;
               expect(await page.locator(".board-widget__frame").count()).toBe(0);
               boardRenderer.release();
             }
-            expect(await gateway.getRequests("board.get")).toHaveLength(0);
-            expect(await gateway.getRequests("connect")).toHaveLength(0);
-            await page.locator(".chat-pane__connection-state").waitFor({ state: "visible" });
-            const frame = page.locator(".board-widget__frame");
+            expect(await frame.count()).toBe(0);
+            await gateway.resolveDeferred("board.get");
             await frame.waitFor({ state: "attached" });
             const warmFrame = await frame.elementHandle();
             await expect.poll(() => boardDocumentRequests).toBe(1);
             await documentRequested.promise;
-            expect(await gateway.getRequests("board.get")).toHaveLength(0);
+            expect(await gateway.getRequests("board.get")).toHaveLength(1);
             expect(await skeleton.count()).toBe(1);
             expect(
               await skeleton
                 .locator(".board-grid")
                 .evaluate((grid) => getComputedStyle(grid).gridAutoRows),
             ).toBe("56px");
-            if (!delayTranscriptValidation) {
-              await page.evaluate(() => Reflect.get(window, "setPanelGraceTime")(200));
-              expect(await skeleton.locator(".skeleton").first().isVisible()).toBe(true);
-            }
             documentRelease.resolve();
             await page
               .frameLocator(".board-widget__frame")
@@ -331,19 +385,17 @@ suite.define(() => {
               .getByText("All systems ready")
               .waitFor();
             await skeleton.waitFor({ state: "detached" });
-            if (delayTranscriptValidation) {
-              expect(
-                await page.evaluate(() =>
-                  Reflect.get(window, "dashboardPaints").every(
-                    (paint: { shimmers: number }) => paint.shimmers === 0,
-                  ),
-                ),
-              ).toBe(true);
-            }
+            await expect
+              .poll(() => page.locator("openclaw-panel-loading-skeleton .skeleton:visible").count())
+              .toBe(0);
+            const reconnectAfter = await gateway.deferNext("connect");
+            const boardAfter = await gateway.deferNext("board.get");
+            await gateway.setOnline(false);
+            await page.locator(".chat-pane__connection-state").waitFor({ state: "visible" });
             await gateway.setOnline(true);
-            await gateway.waitForRequest("connect");
+            await gateway.waitForRequest("connect", { after: reconnectAfter });
             await gateway.resolveDeferred("connect");
-            await gateway.waitForRequest("board.get");
+            await gateway.waitForRequest("board.get", { after: boardAfter });
             await gateway.resolveDeferred("board.get");
             await page.locator(".chat-pane__connection-state").waitFor({ state: "hidden" });
             await page.evaluate(
@@ -356,25 +408,84 @@ suite.define(() => {
               await frame.evaluate((current, expected) => current === expected, warmFrame),
             ).toBe(true);
             expect(boardDocumentRequests).toBe(1);
+
+            configRelease.resolve();
+            for (const neighbor of neighbors) {
+              await navigateToControlUiSession(page, neighbor.key);
+            }
+            const sidebar = page.locator(
+              `aside.sidebar [data-session-key="${sessionKey}"] a.sidebar-recent-session__link`,
+            );
+            const match = { sessionKey };
+            const beforeReturn = await gateway.deferNext("board.get", match);
+            await page.evaluate(() => Reflect.get(window, "resumeDashboardPaints")());
+            await sidebar.click();
+            await gateway.waitForRequest("board.get", { after: beforeReturn, match });
+            const cached = page.locator(
+              '.chat-pane-cache__pane--visible [data-cached-session="true"]',
+            );
+            const returningBoard = cached.locator("[data-panel-skeleton=board]");
+            await returningBoard.waitFor();
+            await cached
+              .locator(".chat-thread-inner")
+              .getByText(currentBriefing, { exact: true })
+              .waitFor();
+            await page.evaluate(() => Reflect.get(window, "setPanelGraceTime")(199));
+            expect(await returningBoard.locator(".skeleton").first().isVisible()).toBe(false);
+            const returning = await page.evaluate(() =>
+              Reflect.get(window, "dashboardPaints").filter(
+                (paint: { cached: boolean }) => paint.cached,
+              ),
+            );
+            expect(returning.length).toBeGreaterThan(0);
+            for (const paint of returning) {
+              expect(paint).toMatchObject({ ...layout, title, shimmers: 0 });
+            }
+            if (!delayTranscriptValidation) {
+              await page.evaluate(() => Reflect.get(window, "setPanelGraceTime")(200));
+              expect(await returningBoard.locator(".skeleton").first().isVisible()).toBe(true);
+            }
+            await gateway.resolveDeferred("board.get", board, { match });
+            await page
+              .frameLocator(".board-widget__frame")
+              .frameLocator("iframe")
+              .getByText("All systems ready")
+              .waitFor();
+            await returningBoard.waitFor({ state: "detached" });
+            if (delayTranscriptValidation) {
+              expect(
+                await page.evaluate(() =>
+                  Reflect.get(window, "dashboardPaints").every(
+                    (paint: { cached: boolean; shimmers: number }) =>
+                      !paint.cached || paint.shimmers === 0,
+                  ),
+                ),
+              ).toBe(true);
+            }
             if (reference === "mission-control") {
               const pendingBoard = {
                 ...board,
                 revision: 2,
                 widgets: [{ ...board.widgets[0]!, revision: 2, grantState: "pending" }],
               };
-              const beforePending = await gateway.deferNext("board.get");
+              const beforePending = await gateway.deferNext("board.get", match);
               await gateway.emitGatewayEvent("board.changed", { sessionKey });
-              await gateway.waitForRequest("board.get", { after: beforePending });
-              await gateway.resolveDeferred("board.get", pendingBoard);
+              await gateway.waitForRequest("board.get", { after: beforePending, match });
+              await gateway.resolveDeferred("board.get", pendingBoard, { match });
               await page.locator('[data-test-id="board-pending"]').waitFor();
               await waitForSnapshot(2);
               const beforePendingReload = boardDocumentRequests;
               await page.reload({ waitUntil: "domcontentloaded" });
               await gateway.waitForRequest("connect");
+              expect(await page.locator('[data-test-id="board-pending"]').count()).toBe(0);
+              expect(await gateway.getRequests("board.get")).toHaveLength(0);
+              await gateway.resolveDeferred("connect");
+              await gateway.waitForRequest("board.get");
+              await gateway.resolveDeferred("board.get", pendingBoard, { match });
               await page.locator('[data-test-id="board-pending"]').waitFor();
               expect(await frame.count()).toBe(0);
               expect(boardDocumentRequests).toBe(beforePendingReload);
-              expect(await gateway.getRequests("board.get")).toHaveLength(0);
+              expect(await gateway.getRequests("board.get")).toHaveLength(1);
 
               await page.goto(
                 controlUiSessionUrl(suite.server.baseUrl, otherSessionKey, "dashboard"),
@@ -383,6 +494,7 @@ suite.define(() => {
                 },
               );
               await gateway.waitForRequest("connect");
+              await gateway.resolveDeferred("connect");
               await page.locator("[data-panel-skeleton=board]").waitFor();
               expect(await page.locator('[data-test-id="board-pending"]').count()).toBe(0);
               expect(await frame.count()).toBe(0);
@@ -394,26 +506,30 @@ suite.define(() => {
                 widgets: [{ ...board.widgets[0]!, revision: 2 }],
               };
               widgetHtml = buildWidgetDocument(title, "<h1>Updated mission ready</h1>");
-              const beforeChanged = await gateway.deferNext("board.get");
+              const beforeChanged = await gateway.deferNext("board.get", match);
               await gateway.emitGatewayEvent("board.changed", { sessionKey });
-              await gateway.waitForRequest("board.get", { after: beforeChanged });
-              await gateway.resolveDeferred("board.get", changedBoard);
+              await gateway.waitForRequest("board.get", { after: beforeChanged, match });
+              await gateway.resolveDeferred("board.get", changedBoard, { match });
               await page
                 .frameLocator(".board-widget__frame")
                 .frameLocator("iframe")
                 .getByText("Updated mission ready")
                 .waitFor();
 
-              const beforeRemoved = await gateway.deferNext("board.get");
+              const beforeRemoved = await gateway.deferNext("board.get", match);
               await gateway.emitGatewayEvent("board.changed", { sessionKey });
-              await gateway.waitForRequest("board.get", { after: beforeRemoved });
-              await gateway.resolveDeferred("board.get", { ...board, revision: 3, widgets: [] });
+              await gateway.waitForRequest("board.get", { after: beforeRemoved, match });
+              await gateway.resolveDeferred(
+                "board.get",
+                { ...board, revision: 3, widgets: [] },
+                { match },
+              );
               await frame.waitFor({ state: "detached" });
 
-              const beforeRestored = await gateway.deferNext("board.get");
+              const beforeRestored = await gateway.deferNext("board.get", match);
               await gateway.emitGatewayEvent("board.changed", { sessionKey });
-              await gateway.waitForRequest("board.get", { after: beforeRestored });
-              await gateway.resolveDeferred("board.get", changedBoard);
+              await gateway.waitForRequest("board.get", { after: beforeRestored, match });
+              await gateway.resolveDeferred("board.get", changedBoard, { match });
               await page
                 .frameLocator(".board-widget__frame")
                 .frameLocator("iframe")
@@ -421,7 +537,7 @@ suite.define(() => {
                 .waitFor();
               const reconnectFrame = await frame.elementHandle();
               const beforeReconnect = await gateway.deferNext("connect");
-              const beforeRevalidate = await gateway.deferNext("board.get");
+              const beforeRevalidate = await gateway.deferNext("board.get", match);
               await gateway.setOnline(false);
               await gateway.setOnline(true);
               await gateway.waitForRequest("connect", { after: beforeReconnect });
@@ -429,11 +545,15 @@ suite.define(() => {
                 await frame.evaluate((current, expected) => current === expected, reconnectFrame),
               ).toBe(true);
               await gateway.resolveDeferred("connect");
-              await gateway.waitForRequest("board.get", { after: beforeRevalidate });
-              await gateway.rejectDeferred("board.get", {
-                code: "FORBIDDEN",
-                message: "Dashboard access removed",
-              });
+              await gateway.waitForRequest("board.get", { after: beforeRevalidate, match });
+              await gateway.rejectDeferred(
+                "board.get",
+                {
+                  code: "FORBIDDEN",
+                  message: "Dashboard access removed",
+                },
+                { match },
+              );
               await frame.waitFor({ state: "detached" });
             }
           } finally {

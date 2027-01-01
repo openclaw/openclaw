@@ -18,7 +18,7 @@ const captureUiProof = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
 
 suite.define(() => {
   it.each([false, true])(
-    "retains named dashboard conversations while offline and after reconnect (split=%s)",
+    "keeps dashboard panes offline and restores their content after current reads (split=%s)",
     async (split) => {
       await suite.withPage(createControlUiE2eContextOptions(), async ({ context, page }) => {
         const name = "Lunar museum itinerary";
@@ -55,6 +55,7 @@ suite.define(() => {
         const transcript = "The synthetic museum itinerary is ready.";
         const gateway = await installMockGateway(page, {
           sessionKey: row.key,
+          subscriptionInitialHistory: false,
           historyMessages: [{ role: "assistant", content: transcript }],
           methodResponses: {
             "sessions.list": sessionsListResponse(split ? [row, sibling] : [row]),
@@ -81,23 +82,37 @@ suite.define(() => {
         if (captureUiProof) {
           await page.screenshot({ path: `${suite.artifactDir}/offline.png` });
         }
-        const offlineTitle = await page.title();
-        const offlineHeadings = await headings.allTextContents();
         expect(new URL(page.url()).pathname).toBe(route);
-        expect(await page.getByText(transcript, { exact: true }).first().isVisible()).toBe(true);
+        expect(await page.title()).toBe("New session — OpenClaw");
+        expect(await headings.allTextContents()).toEqual(names.map(() => "New session"));
+        expect(await page.getByText(transcript, { exact: true }).count()).toBe(0);
 
+        const match = { sessionKey: row.key };
+        const after = await gateway.deferNext("chat.startup", match);
         await gateway.setOnline(true);
         await waitForControlUiGatewayReady(page);
+        await gateway.waitForRequest("chat.startup", { after, match });
+        const pane = page.locator(".chat-pane-cache__pane--active .chat-thread-inner");
+        expect(await pane.getByText(transcript, { exact: true }).count()).toBe(0);
+        const current = "The updated museum itinerary is ready.";
+        await gateway.resolveDeferred(
+          "chat.startup",
+          {
+            sessionInfo: row,
+            sessionId: row.sessionId,
+            messages: [{ role: "assistant", content: current }],
+          },
+          { match },
+        );
+        await pane.getByText(current, { exact: true }).waitFor();
         await expect.poll(() => page.title()).toBe(`${name} — OpenClaw`);
         await expect.poll(() => heading.textContent()).toBe(name);
         expect(new URL(page.url()).pathname).toBe(route);
-        expect(await page.getByText(transcript, { exact: true }).first().isVisible()).toBe(true);
+        expect(await pane.getByText(transcript, { exact: true }).count()).toBe(0);
         await expect.poll(() => headings.allTextContents()).toEqual(names);
         if (captureUiProof) {
           await page.screenshot({ path: `${suite.artifactDir}/reconnected.png` });
         }
-        expect.soft(offlineTitle).toBe(`${name} — OpenClaw`);
-        expect.soft(offlineHeadings).toEqual(names);
       });
     },
   );

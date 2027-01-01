@@ -445,11 +445,14 @@ export function bootstrapApplication(
   const stopWriter = listen(window, "pagehide", () => {
     const { client, phase, selfUser } = gateway.snapshot;
     const local = isDocumentGateway();
-    if (local && bootComposerElement()) {
+    if (local && bootComposerElement()?.value) {
       return;
     }
     const composerWriter =
-      local && phase === "connected" && client?.recoveryScopeReady
+      local &&
+      phase === "connected" &&
+      client?.recoveryScopeReady &&
+      document.querySelector<HTMLTextAreaElement>('textarea[name="openclaw-route-composer"]')?.value
         ? (selfUser?.id ??
           (selfUser === null && client.recoveryScope ? `scope:${client.recoveryScope}` : null))
         : null;

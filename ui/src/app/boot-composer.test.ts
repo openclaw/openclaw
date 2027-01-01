@@ -1,5 +1,7 @@
 /* @vitest-environment jsdom */
 
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE } from "../../../src/gateway/control-ui-bootstrap-contract.js";
@@ -164,6 +166,55 @@ describe("boot composer", () => {
       takeBootComposer("account-b", gatewayUrl)?.text,
     ]).toEqual([undefined, "account-b", "Typed here"]);
   });
+
+  it("keeps a blank startup editor local and editable while sign-in is pending", async () => {
+    const textarea = bootDocument();
+    onTestFinished(rememberWriter("scope:account-a-scope"));
+    const root = process.cwd();
+    const html = await readFile(
+      path.resolve(root, path.basename(root) === "ui" ? "index.html" : "ui/index.html"),
+      "utf8",
+    );
+    const shell = new DOMParser().parseFromString(html, "text/html");
+    const setup = Array.from(shell.scripts).find((script) =>
+      script.textContent?.includes("bootInput"),
+    );
+    if (!setup?.textContent) {
+      throw new Error("Missing startup composer script");
+    }
+    window.eval(setup.textContent);
+    const documentName = textarea.name;
+    expect(documentName).toBe(String(window.performance.timeOrigin));
+    adoptBootComposer(prepareApplicationStartup());
+    window.dispatchEvent(new Event("load"));
+    const { gatewayUrl } = loadSettings();
+    confirmBootComposer(undefined, gatewayUrl);
+    expect(bootComposerElement()).toMatchObject({
+      name: documentName,
+      hidden: false,
+      value: "",
+    });
+    Object.assign(textarea, { bootInput: true, value: "Typed without a writer" });
+    expect(takeBootComposer(null, gatewayUrl, "account-a-scope")).toBeNull();
+  });
+
+  it.each(["account-a", "account-b"])(
+    "keeps a known writer's note private through lookup failure until %s connects",
+    (viewer) => {
+      identifyDocument("account-a");
+      const { gatewayUrl } = loadSettings();
+      const textarea = adoptStartupDraft(true);
+      confirmBootComposer(undefined, gatewayUrl, undefined, true);
+      expect(bootComposerElement()).toBe(textarea);
+      expect(textarea.hidden).toBe(true);
+      expect(canReloadControlUiDocument()).toBe(false);
+      const draft = takeBootComposer(viewer, gatewayUrl);
+      expect(draft?.text ?? null).toBe(
+        viewer === "account-a" ? "Synthetic private startup draft" : null,
+      );
+      expect(canReloadControlUiDocument()).toBe(true);
+    },
+  );
 
   it("does not adopt an undone edit for the cached account when Redo restores it", () => {
     const textarea = bootDocument();

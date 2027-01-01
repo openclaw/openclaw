@@ -523,6 +523,7 @@
       html[data-openclaw-boot-chat]
         :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route)
         .loading-skeleton__composer:has(> #openclaw-boot-composer) {
+        display: grid;
         height: auto;
         background: var(
           --chat-composer-surface,
@@ -539,8 +540,7 @@
         );
       }
 
-      #openclaw-boot-composer:where(:not([hidden])) {
-        display: block;
+      #openclaw-boot-composer {
         box-sizing: border-box;
         width: 100%;
         min-height: 86px;
@@ -1539,7 +1539,7 @@
           /iPad|iPhone|iPod|Android/.test(nav.userAgent) ||
           (nav.platform === "MacIntel" && nav.maxTouchPoints > 1);
         var modifier = document.querySelector("html[data-openclaw-boot-send-shortcut]");
-        var composedAt = -1;
+        var composedAt = -Infinity;
         input.addEventListener("compositionend", function (event) {
           composedAt = event.timeStamp;
         });
@@ -1550,7 +1550,7 @@
             touch ||
             event.isComposing ||
             event.keyCode === 229 ||
-            (composedAt >= 0 && Math.abs(event.timeStamp - composedAt) < 100) ||
+            Math.abs(event.timeStamp - composedAt) < 100 ||
             (modifier && !event.metaKey && !event.ctrlKey)
           ) {
             return;
@@ -1558,8 +1558,18 @@
           event.preventDefault();
           input.toggleAttribute("data-submit-queued", !!input.value.trim());
         });
-        input.hidden = !!input.value;
         input.name = performance.timeOrigin;
+        input.hidden = !!input.value;
+        addEventListener(
+          "load",
+          () => {
+            if (!input.value) {
+              input.name = performance.timeOrigin;
+              input.hidden = false;
+            }
+          },
+          { once: true },
+        );
         var hint = input.nextElementSibling;
         input.oninput = (event) => {
           input.bootInput ||=
