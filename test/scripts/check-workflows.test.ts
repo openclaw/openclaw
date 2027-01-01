@@ -30,6 +30,7 @@ import {
   pinnedActionlintBuild,
   stageZizmor,
   workflowCacheAclAllowed,
+  workflowHookEnv,
   windowsGoCommandSuffixes,
   sameWindowsVolume,
   zizmorWheel,
@@ -1393,6 +1394,27 @@ describe("check-workflows", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it("lets Git check out deep actionlint fixtures only in the Windows hook process", () => {
+    const caller = Object.freeze({
+      Git_Config_Count: "1",
+      GIT_CONFIG_KEY_0: "fetch.prune",
+      GIT_CONFIG_VALUE_0: "false",
+      SKIP: "actionlint",
+    });
+    expect(workflowHookEnv(caller, "configured", "win32")).toEqual({
+      ...caller,
+      Git_Config_Count: "2",
+      GIT_CONFIG_KEY_1: "core.longpaths",
+      GIT_CONFIG_VALUE_1: "true",
+    });
+    expect(workflowHookEnv({ SKIP: "zizmor" }, "stock", "win32")).toEqual({
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "core.longpaths",
+      GIT_CONFIG_VALUE_0: "true",
+    });
+    expect(workflowHookEnv(caller, "configured", "linux")).toEqual(caller);
   });
 
   it("keeps pre-commit configs on the same drive or UNC share as the checkout", () => {

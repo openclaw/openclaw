@@ -311,8 +311,11 @@ are accepted. The checker verifies the two repository pins before launching a
 scanner. For the checked-in settings it passes regular `.yml` and `.yaml`
 files in `.github/workflows` to the tools in filename order.
 
-The checker batches long paths to fit the
-Windows command line. It checks later batches after lint findings. For zizmor,
+On Windows, the checker enables [long paths](https://gitforwindows.org/faq.html)
+for Git in the hook process. This lets Git check out actionlint's nested
+fixtures in a deep cache without changing your Git configuration.
+
+The checker batches long paths to fit the Windows command line. It checks later batches after lint findings. For zizmor,
 each serial hook group needs at least one usable file, even when the checker
 splits a group across several commands. When a completed hook is available, its executable
 path counts toward the group size even if zizmor runs from PATH. Otherwise the

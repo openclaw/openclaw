@@ -24,6 +24,7 @@ import {
   PREK_VERSION,
   stageZizmor,
   withConfiguredHook,
+  workflowHookEnv,
   preparePrekConfig,
   ZIZMOR_VERSION,
   zizmorWheel,
@@ -355,16 +356,7 @@ function installedPreCommit(env: NodeJS.ProcessEnv) {
 
 function runManagedHook(plan: WorkflowPlan, files: string[]) {
   const { tool, configText } = plan;
-  const env = { ...process.env };
-  for (const key of Object.keys(env)) {
-    const name = process.platform === "win32" ? key.toUpperCase() : key;
-    if (
-      ["PREK_BINARY", "PREK_HOME", "PREK_SKIP"].includes(name) ||
-      (plan.kind === "stock" && name === "SKIP")
-    ) {
-      delete env[key];
-    }
-  }
+  const env = workflowHookEnv(process.env, plan.kind);
   const selected = files.length ? files : [WORKFLOW_DIR + "/.no-workflows.yml"];
   if (plan.kind === "configured") {
     const runner = installedPreCommit(env);

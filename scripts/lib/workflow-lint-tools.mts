@@ -25,6 +25,7 @@ import { DatabaseSync } from "node:sqlite";
 import { types } from "node:util";
 import type { OwnerAndDaclResult } from "@openclaw/fs-safe/permissions";
 import { resolvePathEnvKey } from "../windows-cmd-helpers.mjs";
+import { parseStrictIntegerOption } from "./strict-integer-option.ts";
 
 export const PREK_VERSION = "0.6.2";
 const PREK_BUILDS = [`prek ${PREK_VERSION}`, `prek ${PREK_VERSION} (8b60ba11d 2026-12-21)`];
@@ -431,6 +432,39 @@ export function matchesVersion(...args: Parameters<typeof probeVersion>): boolea
 
 export function probeCachedZizmor(file: string) {
   return probeVersion(file, `zizmor ${ZIZMOR_VERSION}`);
+}
+
+export function workflowHookEnv(
+  source: NodeJS.ProcessEnv,
+  kind: "stock" | "configured",
+  platform = process.platform,
+) {
+  const env = { ...source };
+  let countKey = "GIT_CONFIG_COUNT";
+  for (const key of Object.keys(env)) {
+    const name = platform === "win32" ? key.toUpperCase() : key;
+    if (name === "GIT_CONFIG_COUNT") {
+      countKey = key;
+    }
+    if (
+      ["PREK_BINARY", "PREK_HOME", "PREK_SKIP"].includes(name) ||
+      (kind === "stock" && name === "SKIP")
+    ) {
+      delete env[key];
+    }
+  }
+  if (platform === "win32") {
+    const count = parseStrictIntegerOption({
+      label: "GIT_CONFIG_COUNT",
+      raw: env[countKey],
+      min: 0,
+      fallback: 0,
+    });
+    env[countKey] = String(count + 1);
+    env[`GIT_CONFIG_KEY_${count}`] = "core.longpaths";
+    env[`GIT_CONFIG_VALUE_${count}`] = "true";
+  }
+  return env;
 }
 
 export function installedPrek(env: NodeJS.ProcessEnv, platform = process.platform) {
