@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { t } from "../../i18n/index.ts";
 import { createCronJob } from "../../test-helpers/cron.ts";
 import { createStateWithRequest } from "./cron.test-support.ts";
 import * as cron from "./index.ts";
@@ -8,8 +9,10 @@ import * as cron from "./index.ts";
 it.each([
   { action: "run", selection: "same" },
   { action: "toggle", selection: "other" },
+  { action: "toggle", selection: "other", code: "CRON_JOB_CHANGED" },
   { action: "remove", selection: "overview" },
-])("attributes a failed $action after selecting $selection", async ({ action, selection }) => {
+])("attributes a failed $action after selecting $selection ($code)", async (scenario) => {
+  const { action, selection, code } = scenario;
   const alpha = createCronJob("alpha", "alpha", { displayName: "alpha display name" });
   const beta = createCronJob("beta", "beta");
   const response = createDeferred<unknown>();
@@ -32,7 +35,9 @@ it.each([
   }
   const { cronEditingJob: selected, cronForm: form } = state;
   state.cronJobs = [beta];
-  response.reject(new Error("Synthetic action unavailable"));
+  response.reject(
+    Object.assign(new Error("Synthetic action unavailable"), code ? { details: { code } } : {}),
+  );
   const outcome = await mutation;
   if (action === "run") {
     expect(outcome).toBe(cron.getCronFeedback(state, "cronError"));
@@ -40,7 +45,7 @@ it.each([
   expect(cron.getCronFeedback(state, "cronError")).toBe(
     selection === "same"
       ? "Synthetic action unavailable"
-      : "alpha display name: Synthetic action unavailable",
+      : `alpha display name: ${code ? t("cron.changedOnGateway") : "Synthetic action unavailable"}`,
   );
   expect(state.cronEditingJob).toBe(selected);
   expect(state.cronForm).toBe(form);
