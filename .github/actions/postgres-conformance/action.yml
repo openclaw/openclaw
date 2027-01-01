@@ -23,8 +23,15 @@ runs:
         docker_config="$(mktemp -d)"
         trap 'rm -rf "$docker_config"' EXIT
         printf '{"auths":{"https://index.docker.io/v1/":{}}}\n' > "$docker_config/config.json"
-        DOCKER_AUTH_CONFIG= docker --config "$docker_config" run --detach --name openclaw-postgres --publish 127.0.0.1:5432:5432 \
-          --shm-size=1g --user postgres "$POSTGRES_IMAGE" bash -ec \
+        export DOCKER_AUTH_CONFIG=
+        # Hosted runners share Docker Hub's anonymous pull limit. The digest pins the same bytes on both registries.
+        image="mirror.gcr.io/$POSTGRES_IMAGE"
+        if ! timeout 120s docker --config "$docker_config" pull --quiet "$image"; then
+          echo "::notice::Docker Hub mirror pull failed; using Docker Hub."
+          image="$POSTGRES_IMAGE"
+        fi
+        docker --config "$docker_config" run --detach --name openclaw-postgres --publish 127.0.0.1:5432:5432 \
+          --shm-size=1g --user postgres "$image" bash -ec \
           'initdb -A trust -U postgres -D /tmp/openclaw-pg >/dev/null;
            echo "host all all all trust" >> /tmp/openclaw-pg/pg_hba.conf;
            exec postgres -D /tmp/openclaw-pg -h 0.0.0.0 -c max_locks_per_transaction=512'

@@ -39,7 +39,9 @@ import type {
 } from "./restart-health.types.js";
 import {
   allListenersOwnedByRuntimePid,
+  hasListenerAttributionGap,
   listenerOwnedByRuntimePid,
+  processHoldsLoopbackPort,
 } from "./restart-port-ownership.js";
 
 export const GATEWAY_RESTART_PROBE_TIMEOUT_MS = 3_000;
@@ -556,7 +558,10 @@ export async function inspectGatewayPortHealth(params: {
   const expectedListenerPid = params.expectedListenerPid;
   const listenerOwnershipVerified =
     expectedListenerPid !== undefined &&
-    allListenersOwnedByRuntimePid(portUsage.listeners, expectedListenerPid);
+    (allListenersOwnedByRuntimePid(portUsage.listeners, expectedListenerPid) ||
+      (params.requireVerifiedListener === true &&
+        hasListenerAttributionGap(portUsage) &&
+        (await processHoldsLoopbackPort(expectedListenerPid, params.port))));
   const heldByAnotherProcess =
     expectedListenerPid !== undefined &&
     portUsage.listeners.length > 0 &&

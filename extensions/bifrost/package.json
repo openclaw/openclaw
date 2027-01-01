@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/bifrost-provider",
-  "version": "2026.12.23",
+  "version": "2026.12.26",
   "private": true,
   "description": "OpenClaw Bifrost provider plugin",
   "type": "module",

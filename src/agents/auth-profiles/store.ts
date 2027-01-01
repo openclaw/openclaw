@@ -247,7 +247,7 @@ export function isSharedMainAuthProfileAgentDir(agentDir?: string): boolean {
   return resolveAgentAuthPath(effectiveAgentDir) === mainPath;
 }
 
-/** @deprecated Use findPersistedAuthProfileCredentialAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use findPersistedAuthProfileCredentialAsync. Removal is pending until published plugins have migrated. */
 export function findPersistedAuthProfileCredential(params: {
   agentDir?: string;
   profileId: string;
@@ -287,7 +287,7 @@ export function findPersistedAuthProfileCredential(params: {
 
 /**
  * Resolve which agent dir owns a persisted profile, accounting for inherited OAuth.
- * @deprecated Use resolvePersistedAuthProfileOwnerAgentDirAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release.
+ * @deprecated Use resolvePersistedAuthProfileOwnerAgentDirAsync. Removal is pending until published plugins have migrated.
  */
 export function resolvePersistedAuthProfileOwnerAgentDir(params: {
   agentDir?: string;
@@ -1309,7 +1309,7 @@ export function createAuthProfileStoreRuntime(
 
   /**
    * @deprecated Await loadAuthProfileStoreForRuntimeAsync from openclaw/plugin-sdk/agent-runtime
-   * with readOnly: true and allowKeychainPrompt: false. Supported through 2026-12-31. Removal in the first January 2027 stable release.
+   * with readOnly: true and allowKeychainPrompt: false. Removal is pending until published plugins have migrated.
    */
   function loadAuthProfileStoreForSecretsRuntime(
     agentDir?: string,
@@ -1516,7 +1516,7 @@ export function createAuthProfileStoreRuntime(
 
   /**
    * @deprecated Use updateAuthProfileStoreWithLock from openclaw/plugin-sdk/provider-auth.
-   * Supported through 2026-12-31. Removal in the first January 2027 stable release.
+   * Removal is pending until published plugins have migrated.
    */
   function saveAuthProfileStore(
     store: AuthProfileStore,

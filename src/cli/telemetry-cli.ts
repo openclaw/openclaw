@@ -91,7 +91,7 @@ export function registerTelemetryCli(program: Command): void {
           defaultRuntime.log(`Request: none (${TELEMETRY_REASON_LABELS[telemetry.reason]})`);
           return;
         }
-        defaultRuntime.log(`Request: ${request.method} ${telemetry.endpoint}`);
+        defaultRuntime.log(`Request (local preview): ${request.method} ${telemetry.endpoint}`);
         defaultRuntime.log(`User-Agent: ${request.userAgent}`);
         if (request.payload) {
           defaultRuntime.log("Payload:");

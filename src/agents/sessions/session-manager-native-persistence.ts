@@ -95,7 +95,7 @@ export class SessionManagerNativePersistence extends SessionManagerHydration {
     );
   }
 
-  /** @deprecated Await persistAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await persistAsync. Removal is pending until published plugins have migrated. */
   public persist(entry: SessionEntry, options?: PersistRecordOptions): PersistRecordResult {
     prepareSessionManagerSync("persist", this.persistenceTarget, this);
     return this.persistRecord(entry, options);

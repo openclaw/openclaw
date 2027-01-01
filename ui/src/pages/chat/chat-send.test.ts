@@ -118,7 +118,7 @@ import {
 } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
-import { loadChatComposerState } from "./composer-draft-storage.ts";
+import { loadChatComposerState, persistChatComposerState } from "./composer-draft-storage.ts";
 import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
 import { chatDraftForPersistence, handleChatInputHistoryKey } from "./input-history.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
@@ -1398,6 +1398,30 @@ describe("handleSendChat", () => {
       expect(host.chatQueue).toStrictEqual([]);
     },
   );
+
+  it("sends a typed command when storage fits its queue entry but not a duplicate saved draft", async () => {
+    const args = "Keep project decisions and unresolved questions. ".repeat(256);
+    const message = `/compact ${args}`.trim();
+    rejectStorageWritesWhen((_key, value) => value.length > message.length * 2 + 2048);
+    const host = makeChatHost({
+      requestHandlers: {
+        "chat.send": (params: unknown) => sendAck(params, "quota-command", "ok"),
+      },
+      chatMessage: message,
+    });
+    host.composerDraftChanged = () => {
+      persistChatComposerState(host);
+    };
+    expect(persistChatComposerState(host)).toBe(true);
+
+    await handleSendChat(host);
+
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    expect(findRequestPayload(host.request, "chat.send", "quota command").message).toBe(message);
+    expect(host.chatMessage).toBe("");
+    expect(host.chatQueue).toStrictEqual([]);
+    expect(host.lastError).toBeNull();
+  });
 
   it("does not gate a queued local command on an unrelated picker update", async () => {
     const settingsUpdate = createDeferred<boolean>();
@@ -3922,7 +3946,7 @@ describe("handleSendChat", () => {
         chatAttachments: attachments,
         ...(kind === "file" || kind === "offline command" ? { chatReplyTarget: replyTarget } : {}),
       });
-      if (kind === "file") {
+      if (kind === "file" || kind === "offline command") {
         host.chatMessages = [{ role: "user", content: message }];
         host.chatMessage = "Unsent draft";
         await handleChatInputHistoryKey(host, {
@@ -3948,9 +3972,15 @@ describe("handleSendChat", () => {
       if (kind === "file" || kind === "offline command") {
         expect(host.chatReplyTarget).toEqual(replyTarget);
       }
-      if (kind === "file") {
+      if (kind === "file" || kind === "offline command") {
         expect(host.chatRunId).toBeNull();
         expect(chatDraftForPersistence(host).chatMessage).toBe("Unsent draft");
+        await handleChatInputHistoryKey(host, {
+          key: "ArrowDown",
+          selectionStart: message.length,
+          selectionEnd: message.length,
+        });
+        expect(host.chatMessage).toBe("Unsent draft");
       }
     },
   );
@@ -5293,10 +5323,11 @@ describe("handleSendChat", () => {
     }
   });
 
-  it.each(["lost acknowledgment", "earlier row", "earlier row and reset"] as const)(
+  it.each(["lost acknowledgment", "earlier row", "earlier row and reset", "held reset"] as const)(
     "retains the reviewed target after the Retry lane settles (%s)",
     async (scenario) => {
       const uncertain = scenario === "lost acknowledgment";
+      const held = scenario === "held reset";
       const reset = scenario !== "earlier row";
       const send = vi.fn((params: unknown) => sendAck(params, "queued retry", "started"));
       if (uncertain) {
@@ -5318,7 +5349,8 @@ describe("handleSendChat", () => {
             sessionKey: "agent:main",
             routingSessionKey: "agent:main",
             sendRunId: "original",
-            sendState: "failed",
+            ...(held ? { sessionId: "same-id", sendAttempts: 1 } : {}),
+            sendState: held ? "held" : "failed",
           }),
         ],
         requestHandlers: {
@@ -5344,17 +5376,46 @@ describe("handleSendChat", () => {
         expectItems(host.chatQueue, {
           id: "retry",
           sendRunId: retained.sendRunId,
-          sendState: uncertain ? "held" : "failed",
+          sendState: uncertain || held ? "held" : "failed",
         });
         await retryQueuedChatMessage(host, "retry", { source: "user" });
       }
       expect(send).toHaveBeenCalledTimes(uncertain ? 2 : 1);
       const sent = requireRecord(send.mock.calls.at(-1)?.[0], "retry request");
       expect(sent.message).toBe("Retry this");
-      if (uncertain || !reset) {
+      if (uncertain || held || !reset) {
         expect(sent.idempotencyKey).toBe(retained.sendRunId);
       }
       expect(host.chatMessage).toBe("Keep the draft");
+    },
+  );
+
+  it.each([false, true])(
+    "keeps an unconfirmed write for manual Retry after the matching error (first: %s)",
+    async (first) => {
+      const error = gatewayRequestError("UNAVAILABLE", "Check history", {
+        details: { code: "session_actor_reconciliation" },
+      });
+      const send = vi.fn((params: unknown) => sendAck(params, "retry", "started"));
+      send.mockRejectedValueOnce(error);
+      const history = first ? { messages: [] } : retryHistory("original", "Previous turn");
+      const host = makeChatHost({
+        chatMessage: "Review this",
+        requestHandlers: { "chat.startup": history, "chat.history": history, "chat.send": send },
+      });
+      await loadChatHistory(host, startupOptions);
+      await handleSendChat(host);
+      const item = expectDefined(host.chatQueue[0], "unconfirmed message");
+      handlePageGatewayEvent(asChatPageHost(host), {
+        type: "event",
+        event: "chat",
+        payload: { sessionKey: host.sessionKey, runId: item.sendRunId, state: "error" },
+      });
+      expect(host.chatMessages).not.toContainEqual(expect.objectContaining({ role: "user" }));
+      expectItems(host.chatQueue, { sendState: "held" });
+      await retryQueuedChatMessage(host, item.id, { source: "user" });
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send.mock.calls[1]?.[0]).toMatchObject({ idempotencyKey: item.sendRunId });
     },
   );
 

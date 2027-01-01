@@ -430,12 +430,22 @@ describe("anthropic provider replay hooks", () => {
     ).toBeUndefined();
   });
 
+  it("uses the canonical output limit for a forward-compatible Claude alias", () => {
+    expectFields(resolveModel("claude-6-1"), { maxTokens: 128_000 });
+  });
+
   it.each([
     [makeModel("claude-mythos-preview"), { thinkingLevelMap: { max: "max" } }],
     [
       makeModel("claude-sonnet-4-6", { maxTokens: 128, maxTokensSource: "configured" }),
       { maxTokens: 128, maxTokensSource: "configured" },
     ],
+    [
+      makeModel("claude-opus-5-5", { maxTokens: 8192, maxTokensSource: "configured" }),
+      { maxTokens: 8192, maxTokensSource: "configured" },
+    ],
+    [makeModel("claude-opus-5-6", { maxTokens: 160_000 }), { maxTokens: 160_000 }],
+    [makeModel("claude-sonnet-5-20261101", { maxTokens: 64_000 }), { maxTokens: 128_000 }],
     [
       makeModel("claude-opus-4-7", { provider: "claude-cli", contextTokens: 200_000 }),
       { contextWindow: 200_000, contextTokens: 200_000, maxTokens: 128_000 },

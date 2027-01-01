@@ -161,9 +161,11 @@ export function createSidebarSessionWindow(
     });
     totalHeight = top;
     const next = anchor && positions.find((item) => item.row.key === anchor.row.key);
-    const drift = scroll.pointerHold()?.drift;
-    const shift = drift ? drift() : anchor && next && next.top - anchor.top;
-    if (scroller && shift) {
+    const settle = scroll.pointerHold()?.settle;
+    const shift = anchor && next && next.top - anchor.top;
+    if (settle) {
+      settle();
+    } else if (scroller && shift) {
       scroller.scrollTop += shift;
     }
     publish();
