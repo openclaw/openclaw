@@ -186,7 +186,8 @@ async function createContainerSandboxBackend(
         execFlags: string[] = [],
       ) => {
         if (boundEngine.id === "docker") {
-          const signal = sandboxInspectionSignal(command.signal);
+          const signal =
+            engineTarget || selected ? sandboxInspectionSignal(command.signal) : command.signal;
           await validateSandboxContainerEngineTarget(boundEngine, engineTarget, signal);
           if (selected) {
             await verifyDockerDaemon(boundEngine, selected.dockerDaemonId, signal);
