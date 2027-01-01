@@ -53,6 +53,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.util.ReflectionHelpers
 import org.robolectric.util.ReflectionHelpers.ClassParameter
 import java.time.Duration
@@ -213,7 +214,7 @@ class ChatRealtimeTalkTest {
       }
     }
     runBlocking {
-      gateway.connect(methods = setOf("agents.list", "talk.config", "talk.catalog", "talk.client.create", "question.list"))
+      gateway.connect(methods = setOf("agents.list", "talk.config", "talk.catalog", "talk.client.create", "question.list", "health.ping"))
       model.setVoiceScreenActive(true)
       withTimeout(5_000) { runtime.talkSetupReadiness.first { it.webRtcCallConfigured == true } }
     }
@@ -354,6 +355,39 @@ class ChatRealtimeTalkTest {
     composeRule.onNodeWithContentDescription("End conversation").performClick()
     composeRule.onNode(hasText("Ready to recheck") and hasAnyAncestor(isDialog())).assertExists()
     assertFalse(gateway.requests.any { it.method == "question.resolve" })
+  }
+
+  @Test
+  @Config(sdk = [31])
+  fun liveCameraSuspendsQuietReplyChecksUntilDismissed() {
+    showTalkChat()
+    composeRule.onNodeWithContentDescription("Start Talk").performClick()
+    composeRule.onNodeWithContentDescription("End conversation").assertExists()
+    composeRule.mainClock.autoAdvance = false
+    val before = gateway.requests.count { it.method == "health.ping" }
+    composeRule.runOnIdle {
+      runtime.chat.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"patch","session":{"key":"${runtime.chat.sessionKey.value}","agentId":"main","hasActiveRun":true,"activeRunIds":["quiet-camera-run"]}}""",
+      )
+    }
+    composeRule.waitUntil { runtime.chat.selectedActiveRunPresentation.value.count == 1 }
+
+    fun advanceQuietWindow() {
+      ShadowSystemClock.advanceBy(Duration.ofSeconds(4))
+      composeRule.mainClock.advanceTimeBy(4_000)
+      composeRule.waitForIdle()
+      runBlocking { gateway.awaitWire() }
+    }
+
+    advanceQuietWindow()
+    advanceQuietWindow()
+    assertEquals("Hidden chat must not send reply probes", before, gateway.requests.count { it.method == "health.ping" })
+    composeRule.onNodeWithContentDescription("End conversation").performClick()
+    composeRule.waitUntil(timeoutMillis = 5_000) {
+      advanceQuietWindow()
+      gateway.requests.count { it.method == "health.ping" } > before
+    }
   }
 
   @Test

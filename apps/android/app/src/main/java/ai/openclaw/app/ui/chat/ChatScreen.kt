@@ -411,6 +411,10 @@ internal fun ChatScreen(
   offlineNotice: ChatOfflineNoticeKind,
 ) {
   var liveCameraTarget by remember { mutableStateOf<SelectedTalkTarget?>(null) }
+  val canMonitorReplies = chatUnobscured && !talkActive && liveCameraTarget == null
+  LaunchedEffect(viewModel, canMonitorReplies) {
+    if (canMonitorReplies) viewModel.monitorActiveReplyConnection()
+  }
   var talkStarting by remember { mutableStateOf(false) }
   liveCameraTarget?.let { target ->
     key(target) { LiveCameraDialog(viewModel, target, onDismiss = { liveCameraTarget = null }) }

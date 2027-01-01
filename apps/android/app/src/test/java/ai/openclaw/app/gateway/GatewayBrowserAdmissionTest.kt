@@ -5,13 +5,17 @@ import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.drainWithMainLooper
 import android.content.Context
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Request
@@ -92,12 +96,28 @@ class GatewayBrowserAdmissionTest {
 
   @Test fun acceptedRoleGrantPrecedesReadyAndSurvivesSameEpochCookieRotation() {
     lateinit var device: String
-    peer.exchange(owner) { request ->
+    val dispatcher = ReconnectTestDispatcher()
+    val activity = CompletableDeferred<Unit>()
+    peer.exchange(owner, lifecycleDispatcher = dispatcher, onEvent = { event, _ -> if (event == "activity-observed") activity.complete(Unit) }) { request ->
       device = request.deviceId
-      acceptAndAwaitReady(request)
+      acceptAndAwaitReady(request, methods = setOf("health.ping"))
       assertNotNull(peer.store.loadEntry(credentialScope, device, "operator"))
+      assertEquals("session=synthetic-principal", withTimeout(5_000) { upgrades.receive() }.header("Cookie"))
+      assertTrue(request.socket.send("""{"type":"event","event":"activity-observed","payload":{}}"""))
+      withTimeout(5_000) { activity.await() }
+      login.cookies.setCookie(login.target.toString(), "session=synthetic-rotated-same-principal")
+      val monitor = scope.launch(dispatcher) { session.monitorActiveReplyConnection() }
+      try {
+        dispatcher.advanceNextDelay()
+        withTimeout(5_000) { peer.quietPings.receive() }
+        dispatcher.advanceNextDelay()
+        assertEquals("The comparison must keep the admitted browser rotation", "session=synthetic-rotated-same-principal", withTimeout(5_000) { upgrades.receive() }.header("Cookie"))
+        assertTrue(owner.isAdmitted(login))
+        assertEquals("session=synthetic-rotated-same-principal", login.cookies.getCookie(login.target.toString()))
+      } finally {
+        monitor.cancelAndJoin()
+      }
     }
-    login.cookies.setCookie(login.target.toString(), "session=synthetic-rotated-same-principal")
     peer.exchange(owner, token = null) { request ->
       assertEquals(device, request.deviceId)
       val auth = request.params["auth"]!!.jsonObject
@@ -128,9 +148,10 @@ internal class BrowserAdmissionPeer(
 ) : AutoCloseable {
   val store = DeviceAuthStore(prefs)
   val requests = Channel<GatewayWireRequest>(Channel.UNLIMITED)
+  val quietPings = Channel<GatewayWireRequest>(Channel.UNLIMITED)
   val connects = AtomicInteger()
   private val gateway =
-    BrowserTestGateway {
+    BrowserTestGateway(onHealthPing = { check(quietPings.trySend(it).isSuccess) }) {
       connects.incrementAndGet()
       check(requests.trySend(it).isSuccess)
     }
@@ -141,9 +162,11 @@ internal class BrowserAdmissionPeer(
     role: String = "operator",
     token: String? = "synthetic-shared",
     bootstrapToken: String? = null,
+    lifecycleDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    onEvent: (String, String?) -> Unit = { _, _ -> },
     check: suspend Exchange.(GatewayWireRequest) -> Unit,
   ) {
-    val exchange = Exchange(owner, role)
+    val exchange = Exchange(owner, role, lifecycleDispatcher, onEvent)
     drainWithMainLooper {
       try {
         exchange.connect(token, bootstrapToken)
@@ -151,6 +174,7 @@ internal class BrowserAdmissionPeer(
       } finally {
         exchange.session.disconnectAndJoin()
         exchange.scope.cancel()
+        exchange.upgrades.close()
       }
     }
   }
@@ -158,7 +182,10 @@ internal class BrowserAdmissionPeer(
   inner class Exchange(
     owner: ReverseProxyBrowserSessions,
     private val role: String,
+    lifecycleDispatcher: CoroutineDispatcher,
+    onEvent: (String, String?) -> Unit,
   ) {
+    val upgrades = Channel<Request>(Channel.UNLIMITED)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val terminal = CompletableDeferred<String>()
     private val rejected = CompletableDeferred<String>()
@@ -174,7 +201,16 @@ internal class BrowserAdmissionPeer(
         },
         onDisconnected = { if (it != "Connecting…") terminal.complete("disconnected") },
         onConnectFailure = { error, _ -> rejected.complete(error.code) },
-        onEvent = { _, _ -> },
+        onEvent = onEvent,
+        lifecycleDispatcher = lifecycleDispatcher,
+        webSocketFactory = { client, request, listener ->
+          client
+            .newBuilder()
+            .addInterceptor { chain ->
+              chain.proceed(chain.request()).also { response -> upgrades.trySend(response.request) }
+            }.build()
+            .newWebSocket(request, listener)
+        },
         ingressAuthorizationProvider = owner::authorization,
       )
 
@@ -209,12 +245,16 @@ internal class BrowserAdmissionPeer(
       assertEquals(error.code, withTimeout(5_000) { rejected.await() })
     }
 
-    fun GatewayWireRequest.accept() {
-      assertTrue(reply("""{"auth":{"role":"$role","deviceToken":"synthetic-issued-operator","scopes":["operator.read"]},"features":{"methods":[]},"snapshot":{}}"""))
+    fun GatewayWireRequest.accept(methods: Set<String> = emptySet()) {
+      val encodedMethods = methods.joinToString(",") { JsonPrimitive(it).toString() }
+      assertTrue(reply("""{"auth":{"role":"$role","deviceToken":"synthetic-issued-operator","scopes":["operator.read"]},"features":{"methods":[$encodedMethods]},"snapshot":{}}"""))
     }
 
-    suspend fun acceptAndAwaitReady(request: GatewayWireRequest) {
-      request.accept()
+    suspend fun acceptAndAwaitReady(
+      request: GatewayWireRequest,
+      methods: Set<String> = emptySet(),
+    ) {
+      request.accept(methods)
       assertEquals("ready", withTimeout(5_000) { terminal.await() })
     }
   }
@@ -222,5 +262,6 @@ internal class BrowserAdmissionPeer(
   override fun close() {
     gateway.close()
     requests.close()
+    quietPings.close()
   }
 }

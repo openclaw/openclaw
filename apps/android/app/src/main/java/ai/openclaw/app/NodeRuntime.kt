@@ -3208,6 +3208,15 @@ class NodeRuntime internal constructor(
     }
   }
 
+  internal suspend fun monitorActiveReplyConnection() {
+    if (mode != NodeRuntimeMode.Live) return
+    combine(_isForeground, chat.selectedActiveRunPresentation) { visible, runs -> visible && runs.count > 0 }
+      .distinctUntilChanged()
+      .collectLatest { active ->
+        if (active) operatorSession.monitorActiveReplyConnection()
+      }
+  }
+
   /** Keeps discovery available for a visible browser, including while another Gateway is connected. */
   suspend fun discoverGateways(): Nothing {
     synchronized(gatewayStatusLock) {
