@@ -398,6 +398,14 @@ it.for<Scenario>([
                   turnsWithText: 0,
                   copies: 0,
                 });
+                const { pendingInputs } = await fixture.client.request<{
+                  pendingInputs?: { items: unknown[]; queuedCount?: number };
+                }>("chat.history", { sessionKey: receiver, limit: 20 });
+                expect({ when, ...pendingInputs }).toMatchObject({
+                  when,
+                  queuedCount: 1,
+                  items: [{ state: "queued", queued: true, paused: true }],
+                });
               };
               await held("after Stop");
               expect(stopped).toMatchObject({ status: "aborted", queuePaused: true });

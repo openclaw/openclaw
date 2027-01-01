@@ -708,12 +708,17 @@ function buildFailureAlertPayload(params: {
           timeZone: resolveUserTimezone(params.userTimezone),
         })
       : undefined;
+  const refusalDetail = refusal && cronRefusalDetail(refusal, params.job);
+  const errorText =
+    refusalDetail && refusal?.startsWith("automation-owner-")
+      ? params.error?.replace(operatorRefusalGuidance(refusal), refusalDetail)
+      : params.error;
   const detailLines =
     params.route.mode === "webhook"
       ? [
           ...(errorReason || refusal ? [`Cause: ${errorReason ?? refusal}`] : []),
-          ...(refusal ? [operatorRefusalGuidance(refusal)] : []),
-          `${detailLabel}: ${truncateUtf16Safe(params.error?.trim() || "unknown reason", 200)}`,
+          ...(refusalDetail ? [refusalDetail] : []),
+          `${detailLabel}: ${truncateUtf16Safe(errorText?.trim() || "unknown reason", 200)}`,
         ]
       : params.localProviderUnavailable
         ? [
@@ -723,10 +728,10 @@ function buildFailureAlertPayload(params: {
               ? "OpenClaw will check again on a later scheduled run."
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
-        : refusal &&
+        : refusalDetail &&
             params.failureNotificationDetail?.kind !== "missing-creator-channel" &&
             params.failureNotificationDetail?.kind !== "sender-not-owner"
-          ? [cronRefusalDetail(refusal)]
+          ? [refusalDetail]
           : cronFailureDetailLines(
               keyHint || accountHint || unconfirmedAuth ? "auth_permanent" : errorReason,
               params.failureNotificationDetail,
