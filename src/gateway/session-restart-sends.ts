@@ -27,12 +27,13 @@ export async function settleInterruptedSends(params: {
   const messages = (await readSessionMessagesAsync(scope, { mode: "recent", maxMessages: 50 }))
     .map((message) => asOptionalRecord(message))
     .filter((message) => message !== undefined);
-  for (const [index, message] of messages.entries()) {
-    if (
-      message.role !== "assistant" ||
-      asOptionalRecord(message["__openclaw"])?.runId !== runId ||
-      !Array.isArray(message.content)
-    ) {
+  const turns = new Map<unknown, typeof messages>();
+  for (const message of messages) {
+    const turn = asOptionalRecord(message["__openclaw"])?.runId;
+    turns.set(turn, [...(turns.get(turn) ?? []), message]);
+  }
+  for (const message of turns.get(runId) ?? []) {
+    if (message.role !== "assistant" || !Array.isArray(message.content)) {
       continue;
     }
     for (const block of message.content) {
@@ -40,7 +41,7 @@ export async function settleInterruptedSends(params: {
       const toolCallId = normalizeOptionalString(call?.id);
       const toolName = normalizeOptionalString(call?.name);
       const settled = messages
-        .slice(index + 1)
+        .slice(messages.indexOf(message) + 1)
         .some((entry) => entry.role === "toolResult" && entry.toolCallId === toolCallId);
       if (call?.type !== "toolCall" || !toolCallId || !toolName || settled) {
         continue;
@@ -59,7 +60,8 @@ export async function settleInterruptedSends(params: {
       }
       const target = await resolveGatewaySessionStoreTargetInWorker({ cfg, env, key });
       const sessionKey = target.canonicalKey;
-      const sessionId = target.store[sessionKey]?.sessionId;
+      const entry = target.store[sessionKey];
+      const sessionId = entry?.sessionId;
       if (
         !sessionId ||
         args?.mode === "notify" ||
@@ -80,11 +82,15 @@ export async function settleInterruptedSends(params: {
         { includeSource: true },
       );
       if (!received) {
-        const stored = JSON.stringify([
-          await readSessionMessagesAsync(receiver, { mode: "recent", maxMessages: 50 }),
-          (await listSessionPendingInputs(receiver)).items,
-        ]);
+        const recent = await readSessionMessagesAsync(receiver, {
+          mode: "recent",
+          maxMessages: 50,
+        });
+        const knownSince =
+          recent.length < 50 ? entry?.sessionStartedAt : asOptionalRecord(recent[0])?.timestamp;
+        const stored = JSON.stringify([recent, (await listSessionPendingInputs(receiver)).items]);
         if (
+          !(Number(knownSince) <= Number(message.timestamp)) ||
           stored.includes(sendRunId.split(".")[0]!) ||
           stored.includes(JSON.stringify(args?.message ?? "").slice(1, -1))
         ) {
