@@ -251,6 +251,76 @@ it("rejects upstream metadata that would redirect authenticated inference to ano
 });
 
 it.each([
+  { configured: undefined, explicit: undefined, parent: null, cap: 15_000 },
+  { configured: 30_000, explicit: undefined, parent: null, cap: 30_000 },
+  { configured: 700, explicit: undefined, parent: 180_000, cap: 700 },
+  { configured: 30_000, explicit: undefined, parent: 2_000, cap: 1_500 },
+  { configured: 700, explicit: 40_000, parent: null, cap: 40_000 },
+  { configured: 700, explicit: 0, parent: null, cap: 0 },
+  { configured: 700, explicit: 0, parent: 2_000, cap: 1_500 },
+])(
+  "uses the metadata budget $configured, explicit $explicit, parent $parent",
+  async ({ configured, explicit, parent, cap }) => {
+    const { fetchGuard } = buildFetchGuard({ opencode: makeProvider() });
+    vi.useFakeTimers();
+    try {
+      await withProviderCatalogDiscoveryBudget(parent, () => {
+        vi.advanceTimersByTime(500);
+        return getCachedUpstreamProviderCatalog({
+          endpoint,
+          providerId: "opencode",
+          timeoutMs: explicit,
+          config: {
+            timeouts:
+              configured === undefined
+                ? {}
+                : { "plugin-sdk.provider-catalog-live-acquisition-internal": configured },
+          },
+          fetchGuard,
+        });
+      });
+      expect(fetchGuard.mock.calls[0]?.[0].timeoutMs).toBe(cap);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("isolates pending metadata budgets and cancels only the departing caller", async () => {
+  const pending = createDeferred();
+  const fetchGuard = vi.fn<LiveModelCatalogFetchGuard>(async () => {
+    await pending.promise;
+    return {
+      response: Response.json({ opencode: makeProvider() }),
+      finalUrl: endpoint,
+      release: async () => undefined,
+    };
+  });
+  const read = (timeout: number, signal?: AbortSignal) =>
+    getCachedUpstreamProviderCatalog({
+      endpoint,
+      providerId: "opencode",
+      config: { timeouts: { "plugin-sdk.provider-catalog-live-acquisition-internal": timeout } },
+      fetchGuard,
+      signal,
+    });
+  const controller = new AbortController();
+  const first = read(30_000, controller.signal);
+  const shared = read(30_000);
+  const shorter = read(1_000);
+  const reason = new Error("cancelled");
+  controller.abort(reason);
+  try {
+    await expect(first).rejects.toBe(reason);
+    expect(fetchGuard).toHaveBeenCalledTimes(2);
+  } finally {
+    pending.resolve();
+  }
+  expect(await shared).toMatchObject({ id: "opencode" });
+  expect(await shorter).toMatchObject({ id: "opencode" });
+});
+
+it.each([
   [undefined, 180_000],
   [2_000, 2_000],
   [0, 180_000],

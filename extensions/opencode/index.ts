@@ -187,7 +187,9 @@ export default defineSingleProviderPluginEntry({
         process.env.OPENCODE_API_KEY?.trim() ||
         process.env.OPENCODE_ZEN_API_KEY?.trim(),
       );
-      return configured ? await prepareOpencodeZenModel({ modelId: ctx.modelId }) : undefined;
+      return configured
+        ? await prepareOpencodeZenModel({ modelId: ctx.modelId, config: ctx.config })
+        : undefined;
     },
     catalog: {
       order: "simple",
@@ -220,6 +222,8 @@ export default defineSingleProviderPluginEntry({
             provider: await buildOpencodeZenLiveProviderConfig({
               apiKey: auth.apiKey ?? auth.discoveryApiKey,
               discoveryApiKey: auth.discoveryApiKey,
+              config: { timeouts: ctx.config.timeouts },
+              signal: ctx.signal,
             }),
           }),
         });

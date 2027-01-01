@@ -150,6 +150,8 @@ export default defineSingleProviderPluginEntry({
             provider: await buildOpencodeGoLiveProviderConfig({
               apiKey: auth.apiKey ?? auth.discoveryApiKey,
               discoveryApiKey: auth.discoveryApiKey,
+              config: { timeouts: ctx.config.timeouts },
+              signal: ctx.signal,
             }),
           }),
         });

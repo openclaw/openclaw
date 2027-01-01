@@ -352,7 +352,6 @@ export class TelegramPollingSession {
     let forceCycleTimer: ReturnType<typeof setTimeout> | undefined;
     const { promise: forceCyclePromise, resolve: forceCycleResolve } = createDeferred();
     worker.onMessage = (message) => {
-      activeRequestTimeoutMs = message.type === "poll-start" ? message.requestTimeoutMs : 0;
       const ackSpooledUpdate: NonNullable<typeof worker.ackSpooledUpdate> = (requestId, result) => {
         try {
           worker.ackSpooledUpdate?.(requestId, result);
@@ -363,6 +362,16 @@ export class TelegramPollingSession {
         }
       };
       if (message.type === "poll-start") {
+        if (ingressAbortSignal.aborted) {
+          return;
+        }
+        activeRequestTimeoutMs = message.requestTimeoutMs;
+        this.#status.notePollRequest({
+          startedAt: message.startedAt,
+          deadlineAt:
+            message.startedAt +
+            Math.min(message.requestTimeoutMs, this.#stallOverrideMs ?? Infinity),
+        });
         liveness.noteGetUpdatesStarted({ offset: message.offset }, message.startedAt);
         pollState.startedAt = message.startedAt;
         pollState.offset = message.offset;
@@ -371,11 +380,17 @@ export class TelegramPollingSession {
         pollState.errorCode = null;
         return;
       }
+      if (activeRequestTimeoutMs) {
+        activeRequestTimeoutMs = 0;
+        if (message.type !== "poll-success") {
+          this.#status.notePollRequest(undefined);
+        }
+      }
       if (message.type === "poll-success") {
         liveness.noteGetUpdatesSuccessCount(message.count, message.finishedAt);
         liveness.noteGetUpdatesFinished();
         resetTelegramRestartBackoffState(this.#restartBackoffState);
-        if (!restartRequested) {
+        if (!ingressAbortSignal.aborted) {
           this.#status.noteReady(message.finishedAt);
         }
         this.#maybeDrainPendingDeliveries(message.finishedAt);
@@ -449,6 +464,7 @@ export class TelegramPollingSession {
       }
     };
     const stopOnAbort = () => {
+      this.#status.notePollRequest(undefined);
       abortMedia();
       void stopWorker();
     };

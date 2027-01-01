@@ -5,6 +5,7 @@ import type {
 import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
 import {
   appendMatchMetadata,
+  hasActiveTransportRequest,
   isRecord,
   readAccountStatusSnapshot,
   collectIssuesForEnabledAccounts,
@@ -18,6 +19,9 @@ const TELEGRAM_ACCOUNT_STATUS_FIELDS = [
   "mode",
   "lastStartAt",
   "lastTransportActivityAt",
+  "activeTransportRequest",
+  "lifecycle",
+  "lastConnectedAt",
   "lastError",
   "allowUnmentionedGroups",
   "probe",
@@ -59,7 +63,17 @@ export function collectTelegramStatusIssues(
       };
 
       const mode = normalizeOptionalString(account.mode);
-      if (account.running === true && (mode === "polling" || mode === "webhook")) {
+      const pendingPoll =
+        mode === "polling" &&
+        hasActiveTransportRequest(account, {
+          now,
+          channelConnectGraceMs: TELEGRAM_CONNECT_GRACE_MS,
+          staleEventThresholdMs: TELEGRAM_POLLING_STALE_TRANSPORT_MS,
+        });
+      if (
+        account.running === true &&
+        (mode === "webhook" || (mode === "polling" && !pendingPoll))
+      ) {
         const lastStartAt = asFiniteNumber(account.lastStartAt) ?? null;
         const fix =
           mode === "polling"

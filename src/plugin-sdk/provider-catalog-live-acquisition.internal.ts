@@ -3,6 +3,7 @@ import { normalizeOptionalString as readLiveModelCatalogString } from "../../pac
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
 import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
 import { retainSafeHeadersForCrossOriginRedirect } from "../infra/net/redirect-headers.js";
 import {
@@ -60,6 +61,7 @@ export type CachedLiveProviderModelRowsParams = FetchLiveProviderModelRowsParams
 };
 
 export type GetCachedUpstreamProviderCatalogParams = {
+  config?: Pick<OpenClawConfig, "timeouts">;
   endpoint: string;
   providerId: string;
   fetchGuard?: LiveModelCatalogFetchGuard;
@@ -155,18 +157,20 @@ export async function getCachedUpstreamProviderCatalog(
   const body = await withProviderCatalogDiscoveryBudget(
     params.timeoutMs === 0
       ? null
-      : (params.timeoutMs ?? getProviderCatalogDiscoveryBudget()?.timeoutMs ?? 15_000),
+      : (params.timeoutMs ??
+          resolveTimeoutMs(
+            "plugin-sdk.provider-catalog-live-acquisition-internal",
+            getProviderCatalogDiscoveryBudget()?.timeoutMs ?? 15_000,
+            params.config,
+          )),
     () =>
       getCachedLiveCatalogValue({
         keyParts: ["upstream-provider-catalog", params.endpoint],
         ttlMs: params.ttlMs ?? 300_000,
         signal: params.signal,
         load: async (signal) => {
-          const budget = getProviderCatalogDiscoveryBudget();
-          const remainingMs = budget
-            ? budget.deadlineMs - performance.now()
-            : (params.timeoutMs ??
-              resolveTimeoutMs("plugin-sdk.provider-catalog-live-acquisition-internal", 15_000));
+          const remainingMs =
+            (getProviderCatalogDiscoveryBudget()?.deadlineMs ?? 0) - performance.now();
           const timeoutMs = remainingMs === Infinity ? 0 : Math.floor(remainingMs);
           if (timeoutMs <= 0 && remainingMs !== Infinity) {
             throw new Error("Upstream provider catalog acquisition deadline exceeded");

@@ -89,6 +89,32 @@ it.each<[Record<string, unknown>, boolean, string, { now?: number; channelId?: s
   expect(evaluateHealth(snapshot, options)).toEqual({ healthy, reason });
 });
 
+it.each([
+  [{ connected: false, lifecycle: "starting", lastStartAt: 39_000 }, true, "startup-connect-grace"],
+  [{ connected: false, lifecycle: "recovering", lastStartAt: 39_000 }, false, "disconnected"],
+  [{ connected: true, lifecycle: "blocked" }, false, "blocked"],
+  [{ connected: true, ingressUnavailable: true }, false, "ingress-unavailable"],
+  [{ connected: true, busy: true, lastRunActivityAt: 0 }, false, "stuck"],
+  [{ connected: true, lastStartAt: 41_000 }, false, "stale-socket"],
+  [{ connected: true, lastTransportActivityAt: 0 }, false, "stale-socket"],
+] as const)(
+  "limits an in-flight request to its healthy lifecycle: %j",
+  (snapshot, healthy, reason) => {
+    const now = 40 * 60_000;
+    const startedAt = 40_000;
+    expect(
+      evaluateHealth(
+        {
+          lastTransportActivityAt: startedAt,
+          activeTransportRequest: { startedAt, deadlineAt: now + 1 },
+          ...snapshot,
+        },
+        { now },
+      ),
+    ).toEqual({ healthy, reason });
+  },
+);
+
 it("preserves authored terminal detail above the shared blocked projection", () => {
   const snapshot = {
     enabled: true,

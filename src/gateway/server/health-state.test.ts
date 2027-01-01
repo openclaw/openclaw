@@ -287,6 +287,7 @@ describe("refreshGatewayHealthSnapshot", () => {
               lastInboundAt: time,
               lastOutboundAt: time,
               lastTransportActivityAt: time,
+              activeTransportRequest: { startedAt: time, deadlineAt: time + 1 },
               lastEventAt: time,
               lastMessageAt: time,
               lastRunActivityAt: time,

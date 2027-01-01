@@ -243,7 +243,7 @@ export async function buildLiveModelProviderConfig<T extends ModelDefinitionConf
 type UpstreamProviderCatalogRequest = Pick<
   FetchLiveProviderModelIdsParams,
   "apiKey" | "discoveryApiKey" | "fetchGuard" | "signal"
->;
+> & { config?: Pick<OpenClawConfig, "timeouts"> };
 
 export function createUpstreamProviderCatalog(params: {
   providerId: string;
@@ -286,9 +286,10 @@ export function createUpstreamProviderCatalog(params: {
       .map(({ model }) => model),
   });
   const refreshMetadata = async (
-    request: Pick<UpstreamProviderCatalogRequest, "fetchGuard" | "signal">,
+    request: Pick<UpstreamProviderCatalogRequest, "fetchGuard" | "signal" | "config">,
   ): Promise<ProviderCatalogSnapshot | undefined> => {
     const provider = await getCachedUpstreamProviderCatalog({
+      config: request.config,
       endpoint: params.metadataEndpoint,
       providerId: params.providerId,
       fetchGuard: request.fetchGuard,

@@ -8,6 +8,7 @@ import {
 } from "../channels/status/account-state.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 export { normalizeOptionalString as asString };
+export { hasActiveTransportRequest } from "../channels/status/transport-request.js";
 export type { ChannelAccountSnapshot } from "../channels/plugins/types.core.js";
 export type { ChannelStatusIssue } from "../channels/plugins/types.public.js";
 export { isRecord } from "../channels/plugins/status-issues/shared.js";
@@ -41,6 +42,7 @@ type RuntimeLifecycleSnapshot = {
     | null;
   lastEventAt?: number | null;
   lastTransportActivityAt?: number | null;
+  activeTransportRequest?: ChannelAccountSnapshot["activeTransportRequest"];
   healthState?: string | null;
   lifecycle?: ChannelAccountSnapshot["lifecycle"] | null;
   ingressUnavailable?: true | null;
@@ -342,6 +344,9 @@ export function buildRuntimeAccountStatusSnapshot<TExtra extends StatusSnapshotE
       : {}),
     ...(runtime?.lastDisconnect ? { lastDisconnect: runtime.lastDisconnect } : {}),
     ...(typeof runtime?.lastEventAt === "number" ? { lastEventAt: runtime.lastEventAt } : {}),
+    ...(runtime?.activeTransportRequest
+      ? { activeTransportRequest: runtime.activeTransportRequest }
+      : {}),
     ...(typeof runtime?.lastTransportActivityAt === "number"
       ? { lastTransportActivityAt: runtime.lastTransportActivityAt }
       : {}),

@@ -461,6 +461,38 @@ describe("channel-health-monitor", () => {
   describe("stale socket detection", () => {
     const STALE_THRESHOLD = 30 * 60_000;
 
+    it("defers only the active account's stale restart until its request expires", async () => {
+      const minute = 60_000;
+      const startedAt = Date.now() - 40 * minute;
+      const active = {
+        running: true,
+        connected: true,
+        lastStartAt: startedAt - minute,
+        lastTransportActivityAt: startedAt,
+      };
+      const manager = createSnapshotManager({
+        telegram: {
+          waiting: {
+            ...active,
+            activeTransportRequest: { startedAt, deadlineAt: startedAt + 45 * minute },
+          },
+          stale: active,
+        },
+      });
+      const monitor = await startAndRunCheck(manager);
+      try {
+        expect(
+          vi.mocked(manager.captureAccountRestart).mock.calls.map(([, account]) => account),
+        ).toEqual(["stale"]);
+        await advanceHealthCheck();
+        expect(
+          vi.mocked(manager.captureAccountRestart).mock.calls.map(([, account]) => account),
+        ).toEqual(["stale", "waiting"]);
+      } finally {
+        monitor.stop();
+      }
+    });
+
     it("skips channels with recent transport activity", async () => {
       const now = Date.now();
       const manager = createAccountManager(

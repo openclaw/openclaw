@@ -3,6 +3,7 @@ import {
   resolveNonNegativeIntegerOption,
 } from "@openclaw/normalization-core/number-coercion";
 import type { ChannelAccountSnapshot, ChannelId } from "../channels/plugins/types.public.js";
+import { hasActiveTransportRequest } from "../channels/status/transport-request.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeOptionalAccountId } from "../routing/account-id.js";
 import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
@@ -154,6 +155,12 @@ export function evaluateChannelHealth(
     if (upDuration < policy.channelConnectGraceMs) {
       return { healthy: true, reason: "startup-connect-grace" as const };
     }
+  }
+  if (hasActiveTransportRequest(snapshot, policy)) {
+    return {
+      healthy: true,
+      reason: snapshot.connected ? ("healthy" as const) : ("startup-connect-grace" as const),
+    };
   }
   if (snapshot.connected === false) {
     const lastDisconnectAt =

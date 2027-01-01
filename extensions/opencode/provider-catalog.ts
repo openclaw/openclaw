@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import {
   buildOpenAICompatibleLiveModels,
@@ -97,8 +98,9 @@ const opencodeZenCatalog = createUpstreamProviderCatalog({
 
 export async function prepareOpencodeZenModel(params: {
   modelId: string;
+  config?: Pick<OpenClawConfig, "timeouts">;
 }): Promise<ProviderRuntimeModel | undefined> {
-  const snapshot = await opencodeZenCatalog.refreshMetadata({});
+  const snapshot = await opencodeZenCatalog.refreshMetadata({ config: params.config });
   return toProjectedCatalogRuntimeModel(snapshot?.get(params.modelId.trim().toLowerCase())?.model);
 }
 

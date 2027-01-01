@@ -1280,6 +1280,57 @@ describe("TelegramPollingSession", () => {
     },
   );
 
+  it.each(["poll-success", "poll-error", "updates", "abort"] as const)(
+    "ends the active transport window on %s without crediting an unfinished poll",
+    async (outcome) => {
+      const abort = new AbortController();
+      const worker = createListeningIngressWorker();
+      const status: Omit<ChannelAccountSnapshot, "accountId"> = {};
+      const { runPromise } = startIsolatedIngressSession({
+        abort,
+        handleUpdate: noop,
+        createWorker: worker.createWorker,
+        setStatus: (patch) => Object.assign(status, patch),
+      });
+      try {
+        await worker.listening;
+        const startedAt = Date.now();
+        const minute = 60_000;
+        const finishedAt = startedAt + 40 * minute;
+        const poll = {
+          type: "poll-start",
+          offset: null,
+          startedAt,
+          requestTimeoutMs: 45 * minute,
+        } as const;
+        worker.emit({ type: "poll-success", count: 0, finishedAt: startedAt });
+        worker.emit(poll);
+        expect(status.activeTransportRequest).toEqual({
+          startedAt,
+          deadlineAt: startedAt + 45 * minute,
+        });
+        expect(status.lastTransportActivityAt).toBe(startedAt);
+        if (outcome === "abort") {
+          abort.abort();
+          worker.emit(poll);
+        } else if (outcome === "updates") {
+          worker.emit({ type: outcome, requestId: "one", updates: [], queued: 0 });
+        } else if (outcome === "poll-error") {
+          worker.emit({ type: outcome, message: "offline", finishedAt });
+        } else {
+          worker.emit({ type: outcome, count: 0, finishedAt });
+        }
+        expect(status.activeTransportRequest).toBeUndefined();
+        expect(status.lastTransportActivityAt).toBe(
+          outcome === "poll-success" ? finishedAt : startedAt,
+        );
+      } finally {
+        abort.abort();
+        await runPromise;
+      }
+    },
+  );
+
   it("still gives the worker time to resume after watchdog ticks were suspended", async () => {
     await withListeningWatchdog(async ({ worker, harness, watchdog }) => {
       worker.emit({ type: "poll-start", offset: null, startedAt: 0, requestTimeoutMs: 180_000 });
