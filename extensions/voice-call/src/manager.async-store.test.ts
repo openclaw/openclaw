@@ -282,25 +282,38 @@ it("restores an ordinary active call but not a live requester grant", async () =
     requesterSessionKey,
   );
   expect(store.manager.getCall("pinned")).toBeUndefined();
+  await vi.waitFor(() => expect(store.provider.hangupCalls).toHaveLength(1));
   expect(store.provider.hangupCalls).toEqual([
     { callId: "pinned", providerCallId: "prov-pinned", reason: "hangup-bot" },
   ]);
-  expect((await store.read("pinned"))?.state).toBe("hangup-bot");
+  await vi.waitFor(async () => expect((await store.read("pinned"))?.state).toBe("hangup-bot"));
 });
 
 it("keeps interrupted requester cleanup retryable without blocking ordinary calls", async () => {
   const store = await createDelayedStore({ initialize: false });
   await store.persist("stuck", "prov-stuck", { metadata: { requesterConsult: true } });
   await store.persist("ordinary", "prov-ordinary");
-  vi.spyOn(store.provider, "hangupCall").mockRejectedValueOnce(new Error("unreachable"));
+  const pending = createDeferred<void>();
+  const entered = createDeferred<void>();
+  vi.spyOn(store.provider, "hangupCall").mockImplementationOnce(async () => {
+    entered.resolve();
+    await pending.promise;
+    throw new Error("unreachable");
+  });
   await store.initialize();
-  expect(store.manager.getCall("ordinary")).toBeDefined();
-  expect(store.manager.getCall("stuck")).toBeUndefined();
+  await entered.promise;
+  try {
+    expect(await store.manager.getCallForStream("ordinary")).toBeDefined();
+    expect(store.manager.getCall("stuck")).toBeUndefined();
+  } finally {
+    pending.resolve();
+  }
+  await store.manager.stop();
   expect((await store.read("stuck"))?.state).toBe("answered");
   const restarted = new CallManager(store.config, store.storePath);
   try {
     await restarted.initialize(store.provider, "https://fixture.invalid/voice/webhook");
-    expect((await store.read("stuck"))?.state).toBe("hangup-bot");
+    await vi.waitFor(async () => expect((await store.read("stuck"))?.state).toBe("hangup-bot"));
     expect(restarted.getCall("ordinary")).toBeDefined();
   } finally {
     await restarted.stop();

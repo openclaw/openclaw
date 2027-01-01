@@ -330,8 +330,32 @@ export class CallManager {
       console.log(`[voice-call] Restarted max-duration timer for restored call ${callId}`);
     }
 
+    for (const call of persisted.activeCalls.values()) {
+      if (call.direction === "outbound" && call.metadata?.requesterConsult === true) {
+        this.trackCallWork(this.settleInterruptedRequester(provider, call));
+      }
+    }
     if (verified.size > 0) {
       console.log(`[voice-call] Restored ${verified.size} active call(s) from store`);
+    }
+  }
+
+  private async settleInterruptedRequester(provider: VoiceCallProvider, call: CallRecord) {
+    const { callId } = call;
+    try {
+      const providerCallId = call.providerCallId;
+      if (providerCallId) {
+        const status = await provider.getCallStatus({ providerCallId });
+        if (!status.isTerminal) {
+          await provider.hangupCall({ callId, providerCallId, reason: "hangup-bot" });
+        }
+      }
+      markRestoredCallSkipped(call, "hangup-bot");
+      await persistCallRecord(this.storePath, call, this.stateRuntime);
+    } catch {
+      console.warn(
+        "[voice-call] Interrupted requester call not settled. Check the carrier; the next startup will retry.",
+      );
     }
   }
 
@@ -360,21 +384,6 @@ export class CallManager {
           break;
         }
         if (call.direction === "outbound" && call.metadata?.requesterConsult === true) {
-          try {
-            const providerCallId = call.providerCallId;
-            if (providerCallId) {
-              const status = await provider.getCallStatus({ providerCallId });
-              if (!status.isTerminal) {
-                await provider.hangupCall({ callId, providerCallId, reason: "hangup-bot" });
-              }
-            }
-            markRestoredCallSkipped(call, "hangup-bot");
-            await persistCallRecord(this.storePath, call, this.stateRuntime);
-          } catch {
-            console.warn(
-              "[voice-call] Interrupted requester call not settled. Check the carrier; the next startup will retry.",
-            );
-          }
           continue;
         }
         try {

@@ -15,7 +15,13 @@ import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-sou
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
 import { voiceConsultScope } from "./voice-consult-scope.js";
 
-type Target = { agentId: string; sessionKey: string; sessionId: string; storePath: string };
+type Target = {
+  responseModel?: { provider: string; model: string };
+  agentId: string;
+  sessionKey: string;
+  sessionId: string;
+  storePath: string;
+};
 const unavailable = () =>
   new Error("Voice consult requires an available requesting chat and its authorized operator.");
 
@@ -102,7 +108,7 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
     }
     await run(async () => {
       captured.assertInvocationCurrent?.();
-    });
+    }, target.responseModel);
     return { sessionId, sessionKey, lifecycleRevision: revision ?? null, run };
   } finally {
     captured.release?.();

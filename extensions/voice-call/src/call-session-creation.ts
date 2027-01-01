@@ -10,6 +10,7 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenClawPluginApi } from "../api.js";
 import { VoiceCallCommandInputError } from "./command-service.js";
 import { resolveVoiceCallSessionKey, type VoiceCallConfig } from "./config.js";
+import { resolveVoiceResponseModel } from "./response-model.js";
 import type { CallRecord, CallSessionCreation, OutboundCallOptions } from "./types.js";
 
 type AgentRuntime = OpenClawPluginApi["runtime"]["agent"];
@@ -54,6 +55,9 @@ export async function requireRequesterConsult(
     );
   }
   return captureVoiceConsultRequesterV1({
+    responseModel: config.responseModel
+      ? resolveVoiceResponseModel({ cfg, agentId, voiceConfig: config, agentRuntime })
+      : undefined,
     agentId,
     sessionKey,
     sessionId,
