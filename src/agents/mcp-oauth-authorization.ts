@@ -1,3 +1,4 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { withOpenClawStateLeaseAsync } from "../state/openclaw-state-lease.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js";
@@ -17,6 +18,7 @@ import {
 export async function captureMcpOAuthAuthorization(params: {
   identity: McpOAuthIdentity;
   assertCurrent: () => void;
+  onMigrationIdentity?: (identity: { authorizationId: string; headerDigest: string }) => void;
 }): Promise<
   McpConnectionAuthority & { retirementSignal: AbortSignal; revalidateStream: () => Promise<void> }
 > {
@@ -95,6 +97,12 @@ export async function captureMcpOAuthAuthorization(params: {
       assertObservation();
     };
     assertCurrent();
+    if (params.onMigrationIdentity && store.tokens?.access_token) {
+      params.onMigrationIdentity({
+        authorizationId,
+        headerDigest: sha256Hex("Bearer " + store.tokens.access_token),
+      });
+    }
     return {
       authorizationId,
       retirementSignal,

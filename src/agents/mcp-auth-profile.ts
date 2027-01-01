@@ -38,7 +38,10 @@ const resolveMcpAuthProfileBearerToken = createLazyRuntimeMethod(
   (runtime) => runtime.resolveMcpAuthProfileBearerToken,
 );
 
-export async function captureMcpOAuthMigration(servers: BundleMcpConfig["mcpServers"]) {
+export async function captureMcpOAuthMigration(
+  servers: BundleMcpConfig["mcpServers"],
+  signal: AbortSignal,
+) {
   const observed = new Map<string, { authorizationId: string; headerDigest: string }>();
   for (const [name, server] of Object.entries(servers)) {
     if (server.auth !== "oauth" || resolveMcpAuthProfileId(server)) {
@@ -49,16 +52,23 @@ export async function captureMcpOAuthMigration(servers: BundleMcpConfig["mcpServ
       continue;
     }
     const { operatorMcpOAuthIdentity } = await import("./mcp-oauth-identity.js");
-    const { readMcpOAuthStoreReadOnly } = await import("./mcp-oauth-store.js");
-    const { hasMcpOAuthAuthorization } = await import("./mcp-oauth-authorization-facts.js");
-    const store = await readMcpOAuthStoreReadOnly(
-      operatorMcpOAuthIdentity(name, config.url).storeKey,
-    );
-    if (store.authorizationId && store.tokens?.access_token && hasMcpOAuthAuthorization(store)) {
-      observed.set(name, {
-        authorizationId: store.authorizationId,
-        headerDigest: sha256Hex("Bearer " + store.tokens.access_token),
+    const { captureMcpOAuthAuthorization } = await import("./mcp-oauth-authorization.js");
+    const { McpConnectionAuthorityError } = await import("./mcp-connection-authority-error.js");
+    try {
+      const grant = await captureMcpOAuthAuthorization({
+        identity: operatorMcpOAuthIdentity(name, config.url),
+        assertCurrent: () => signal.throwIfAborted(),
+        onMigrationIdentity: (identity) => observed.set(name, identity),
       });
+      grant.dispose();
+    } catch (error) {
+      signal.throwIfAborted();
+      if (
+        !(error instanceof McpConnectionAuthorityError) ||
+        error.code !== "MCP_AUTHORIZATION_RETIRED"
+      ) {
+        throw error;
+      }
     }
   }
   return observed;

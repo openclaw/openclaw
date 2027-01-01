@@ -273,7 +273,12 @@ export async function buildCodexUserMcpServersThreadConfigPatchForRun(params: {
   };
   const migration =
     params.localCodex && params.migrateOAuth
-      ? await captureMcpOAuthMigration(projectableMcpServers)
+      ? await captureMcpOAuthMigration(
+          projectableMcpServers,
+          run.abortSignal
+            ? AbortSignal.any([params.localCodex.signal, run.abortSignal])
+            : params.localCodex.signal,
+        )
       : undefined;
   const acquisition = await acquireSessionMcpRuntime({
     storeAdmission: run.hostCapabilities,

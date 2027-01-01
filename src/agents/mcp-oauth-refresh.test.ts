@@ -195,55 +195,66 @@ describe("MCP OAuth provider", () => {
     }, "openclaw-mcp-legacy-projection-");
   });
 
-  it("preserves the first migration identity across same-grant renewal only", async () => {
-    await withTempHome(async () => {
-      const url = "https://docs.example.test/mcp";
-      const identity = operatorMcpOAuthIdentity("docs", url);
-      await saveMcpOAuthAccessTokenForTest(identity, "before-migration", -1);
-      const client = new AbortController();
-      const onOriginalConfig = vi.fn();
-      const servers = { docs: { url, auth: "oauth" as const } };
-      const migration = await captureMcpOAuthMigration(servers);
-      authMock.mockImplementationOnce(async (provider) => {
-        await provider.saveTokens(ROTATED_TOKENS);
-        return "AUTHORIZED";
-      });
-      try {
-        await buildCodexUserMcpServersThreadConfigPatchForRuntime(
-          { mcp: { servers } },
-          {
-            localCodex: { signal: client.signal, bindingKey: "migration" },
-            onOriginalConfig,
-            migration,
-          },
+  it.each([true, false])(
+    "preserves first migration for same-grant renewal only, legacy store: %s",
+    async (legacy) => {
+      await withTempHome(async () => {
+        const url = "https://docs.example.test/mcp";
+        const identity = operatorMcpOAuthIdentity("docs", url);
+        await saveMcpOAuthAccessTokenForTest(identity, "before-migration", -1);
+        if (legacy) {
+          const store = await readMcpOAuthStore(identity.storeKey);
+          delete store.authorizationId;
+          seedMcpOAuthStoreForTest(identity.storeKey, store);
+        }
+        const client = new AbortController();
+        const onOriginalConfig = vi.fn();
+        const servers = { docs: { url, auth: "oauth" as const } };
+        const migration = await captureMcpOAuthMigration(servers, client.signal);
+        expect(migration.get("docs")?.authorizationId).toBe(
+          (await readMcpOAuthStore(identity.storeKey)).authorizationId,
         );
-        expect(authMock).toHaveBeenCalledTimes(1);
-        expect(onOriginalConfig).toHaveBeenCalledWith(
-          {
-            mcp_servers: {
-              docs: { url, http_headers: { Authorization: "Bearer " + ROTATED_ACCESS } },
-            },
-          },
-          new Map([["docs", sha256Hex("Bearer before-migration")]]),
-        );
-        await clearMcpOAuthCredentials(identity);
-        await saveMcpOAuthAccessTokenForTest(identity, "replacement");
-        await buildCodexUserMcpServersThreadConfigPatchForRuntime(
-          { mcp: { servers } },
-          {
-            localCodex: { signal: client.signal, bindingKey: "migration" },
-            onOriginalConfig,
-            migration,
-          },
-        );
-        expect(onOriginalConfig).toHaveBeenLastCalledWith({
-          mcp_servers: { docs: { url, http_headers: { Authorization: "Bearer replacement" } } },
+        authMock.mockImplementationOnce(async (provider) => {
+          await provider.saveTokens(ROTATED_TOKENS);
+          return "AUTHORIZED";
         });
-      } finally {
-        client.abort();
-      }
-    }, "openclaw-mcp-first-renewal-");
-  });
+        try {
+          await buildCodexUserMcpServersThreadConfigPatchForRuntime(
+            { mcp: { servers } },
+            {
+              localCodex: { signal: client.signal, bindingKey: "migration" },
+              onOriginalConfig,
+              migration,
+            },
+          );
+          expect(authMock).toHaveBeenCalledTimes(1);
+          expect(onOriginalConfig).toHaveBeenCalledWith(
+            {
+              mcp_servers: {
+                docs: { url, http_headers: { Authorization: "Bearer " + ROTATED_ACCESS } },
+              },
+            },
+            new Map([["docs", sha256Hex("Bearer before-migration")]]),
+          );
+          await clearMcpOAuthCredentials(identity);
+          await saveMcpOAuthAccessTokenForTest(identity, "replacement");
+          await buildCodexUserMcpServersThreadConfigPatchForRuntime(
+            { mcp: { servers } },
+            {
+              localCodex: { signal: client.signal, bindingKey: "migration" },
+              onOriginalConfig,
+              migration,
+            },
+          );
+          expect(onOriginalConfig).toHaveBeenLastCalledWith({
+            mcp_servers: { docs: { url, http_headers: { Authorization: "Bearer replacement" } } },
+          });
+        } finally {
+          client.abort();
+        }
+      }, "openclaw-mcp-first-renewal-");
+    },
+  );
 
   it("keeps a native Codex projection bound to one OAuth grant through refresh and rotation", async () => {
     await withTempHome(async () => {
