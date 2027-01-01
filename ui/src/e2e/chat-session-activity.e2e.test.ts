@@ -115,6 +115,7 @@ suite.define(() => {
               {
                 ...turn("assistant", "", 2000 + index * 2),
                 content: [
+                  ...(index ? [] : [{ type: "text", text: "I will tell them now." }]),
                   {
                     type: "toolCall",
                     id: "call-" + id,
@@ -173,6 +174,22 @@ suite.define(() => {
         };
         await page.waitForTimeout(1_000);
         await picture("states");
+        const gaps = await page.locator(".chat-thread").evaluate((thread) => {
+          const text = [...thread.querySelectorAll(".chat-text")].find(
+            (element) => element.textContent?.trim() === "I will tell them now.",
+          );
+          const sent = [...thread.querySelectorAll(".chat-group--sent-message")];
+          const top = (card?: Element) =>
+            card?.querySelector(".chat-reply-attribution")?.getBoundingClientRect().top ??
+            Number.NaN;
+          const end = sent[0]?.querySelector(".chat-session-activity__meta");
+          return [
+            top(sent[0]) - (text?.getBoundingClientRect().bottom ?? Number.NaN),
+            top(sent[1]) - (end?.getBoundingClientRect().bottom ?? Number.NaN),
+          ];
+        });
+        expect(Math.min(...gaps)).toBeGreaterThanOrEqual(0);
+        expect(Math.max(...gaps)).toBeLessThanOrEqual(20);
         await expect
           .poll(labels)
           .toEqual([
