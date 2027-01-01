@@ -62,7 +62,7 @@ import {
   normalizeOptionalChatSystemReceipt,
   type ChatSendExplicitOrigin,
 } from "./chat-origin-routing.js";
-import { resolveControlUiReconnectResumeParams } from "./chat-server-timing.js";
+import { resolveControlUiSendParams } from "./chat-server-timing.js";
 import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
@@ -118,6 +118,7 @@ export type NormalizedChatSendRequest = {
   appContext?: ChatAppContextAttachment[];
   workContext?: AttachedChatWorkContext;
   reconnectResumeRequested: boolean;
+  recordingRunId?: string;
 };
 
 function shouldNormalizeTalkThinking(
@@ -191,14 +192,14 @@ export function normalizeChatSendRequest(params: {
     (isOperatorUiClient(clientInfo) || isNativeAppUiClient(clientInfo)) &&
     params.client?.connect?.scopes?.includes("operator.admin") === true &&
     hasGatewayClientCap(params.client?.connect?.caps, GATEWAY_CLIENT_CAPS.TASK_SUGGESTIONS);
-  const controlUiReconnectResume = resolveControlUiReconnectResumeParams(params.params, clientInfo);
-  if (!validateChatSendParams(controlUiReconnectResume.params)) {
+  const controlUiSend = resolveControlUiSendParams(params.params, clientInfo);
+  if (!validateChatSendParams(controlUiSend.params)) {
     return reject(
       `invalid chat.send params: ${formatValidationErrors(validateChatSendParams.errors)}`,
     );
   }
 
-  const p = controlUiReconnectResume.params as ChatSendRequestParams;
+  const p = controlUiSend.params as ChatSendRequestParams;
   const providerReview = params.providerReviewAcknowledgment
     ? readProviderReviewAcknowledgment(params.providerReviewAcknowledgment)
     : undefined;
@@ -502,7 +503,8 @@ export function normalizeChatSendRequest(params: {
     normalizedAttachments,
     rawMessage: modelMessage,
     ...(mentions.value ? { mentions: mentions.value } : {}),
-    reconnectResumeRequested: controlUiReconnectResume.resumeRequested,
+    reconnectResumeRequested: controlUiSend.resumeRequested,
+    recordingRunId: recoveredInput || p.requireIdle ? undefined : controlUiSend.recordingRunId,
   };
   if (recoveredInput?.operatorAuthority?.participationCeiling) {
     const attached = applyChatSendParticipation(value);

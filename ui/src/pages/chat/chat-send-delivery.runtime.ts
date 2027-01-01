@@ -313,7 +313,7 @@ export async function sendPreparedChatQueueItem(
       const recording = recordingTarget(attachments);
       const firstRecordingSend =
         recording &&
-        options?.userInitiated &&
+        options?.recordingRunId &&
         !prepared.sendAttempts &&
         !prepared.offlineTarget &&
         host.currentSessionId === recording.sessionId &&
@@ -460,6 +460,7 @@ export async function sendPreparedChatQueueItem(
           (sendingItem.sessionId || sendingItem.localCommandName || sendingItem.intent)
             ? { resentOnReconnect: true }
             : {}),
+          ...(firstRecordingSend ? { recordingRunId: options.recordingRunId } : {}),
           retryLifecycleRevision: sendingItem.retryLifecycleRevision,
           settingsPrepared,
           ...(recording || sendingItem.offlineTarget

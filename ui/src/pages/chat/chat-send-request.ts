@@ -54,6 +54,7 @@ export async function requestChatSend(
     message: string;
     detachedCommand?: true;
     resentOnReconnect?: true;
+    recordingRunId?: string;
     appContext?: ChatAppContextAttachment[];
     workContext?: ChatWorkContext;
     mentions?: readonly HumanMention[];
@@ -194,7 +195,11 @@ export async function requestChatSend(
           ? { retryAbortedAttempt: params.retryAbortedAttempt }
           : {}),
         ...(params.expectedSessionId ? { expectedSessionId: params.expectedSessionId } : {}),
-        ...(controlUiReconnectResume ? { __controlUiReconnectResume: true } : {}),
+        ...(controlUiReconnectResume
+          ? { __controlUiReconnectResume: true }
+          : params.recordingRunId
+            ? { __controlUiRecordingRunId: params.recordingRunId }
+            : {}),
         message: params.message,
         ...(params.workContext ? { workContext: params.workContext } : {}),
         ...(params.appContext ? { appContext: params.appContext } : {}),

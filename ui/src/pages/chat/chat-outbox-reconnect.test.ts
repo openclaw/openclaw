@@ -166,14 +166,18 @@ it("keeps the original target when a reply arrives during the first recording se
   });
   const host = makeAnchoredHost({ "chat.send": ack("ok") });
   host.chatAttachments = attachments;
+  host.chatRunId = "turn";
   await handleSendChat(host, undefined, {
+    followUpMode: "followup",
     onOutboxAdmitted: () => {
+      host.chatRunId = null;
       host.chatDisplayedLeafEntryId = "reply";
     },
   });
   expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
     {
       idempotencyKey: runId,
+      __controlUiRecordingRunId: "turn",
       expectedLeafEntryId: "anchor",
       expectedSessionId: "original",
       attachments: [{ type: "native-audio", content }],
@@ -219,6 +223,9 @@ it.each(["anchor", "later"])(
       expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
       return;
     }
+    expect(requestCalls(host.request, "chat.send")[0]?.[1]).not.toHaveProperty(
+      "__controlUiRecordingRunId",
+    );
     expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
       {
         idempotencyKey: runId,

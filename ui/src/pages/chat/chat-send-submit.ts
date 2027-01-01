@@ -252,6 +252,7 @@ async function submitChat(
   const submittedSessionKey = host.sessionKey;
   const submittedSessionId = host.currentSessionId;
   const submittedLeaf = host.chatDisplayedLeafEntryId;
+  const recordingRunId = host.connected ? host.chatRunId : null;
   const inlineFailures = readChatFailureEvidence(host, submittedSessionKey)?.pending;
   const supersededFailureRunId =
     recoveryRunId ?? chatFailureRunId(host.chatRunError, review, host.chatMessages);
@@ -977,6 +978,7 @@ async function submitChat(
           deliverChatQueueItem(host, deliveryItem, {
             ...recovery,
             userInitiated: true,
+            ...(bindRecording && recordingRunId ? { recordingRunId } : {}),
             refreshTarget,
             queueModePendingHistory: Boolean(activeRunQueueMode && awaitingInitialHistory),
             ...(allowActiveRunSend && !activeRunQueueMode ? { allowActiveRunSend: true } : {}),

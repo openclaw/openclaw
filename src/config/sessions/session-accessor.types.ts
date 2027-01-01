@@ -223,13 +223,15 @@ export type SessionTranscriptVisibleMessageDeltaResult = SessionTranscriptDeltaR
   | "session_reset"
 >;
 
+export type RecordingLeaf = string | null | { leaf: string; runId: string };
+
 export type TranscriptMessageAppendOptions<TMessage> = {
   preparation?: {
     prepareMessage?: (message: TMessage) => Promise<TMessage | undefined>;
     source?: SessionSourceAssertion;
   };
   expectedTranscript?: SessionTranscriptContextVersion;
-  recordingLeaf?: string | null;
+  recordingLeaf?: RecordingLeaf;
   appendIntent?: "active-branch";
   config?: OpenClawConfig;
   cwd?: string;

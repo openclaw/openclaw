@@ -187,26 +187,61 @@ afterEach(async () => {
 });
 
 it("rejects a recording when a different assistant branch becomes active", async () => {
-  const reply = { role: "assistant", content: "Reply", timestamp: 101 };
+  const reply = {
+    role: "assistant",
+    content: "Reply",
+    timestamp: 101,
+    __openclaw: { runId: "turn" },
+  };
   await appendMessage(scope(), { eventId: "left", message: reply });
   await appendMessage(scope(), {
     parentId: null,
     eventId: "right",
     message: { ...reply, content: "Other" },
   });
-  await expect(stage("clip", { recordingLeaf: "left" })).rejects.toThrow("active-leaf-changed");
+  await expect(stage("clip", { recordingLeaf: { leaf: "left", runId: "turn" } })).rejects.toThrow(
+    "active-leaf-changed",
+  );
+});
+
+it("does not send a recording past an injected assistant note", async () => {
+  await append(message("initial"), { eventId: "original" });
+  await appendMessage(scope(), {
+    message: { role: "assistant", model: "gateway-injected", content: "Note", timestamp: 101 },
+  });
+  await expect(
+    stage("clip", { recordingLeaf: { leaf: "original", runId: "turn" } }),
+  ).rejects.toThrow("active-leaf-changed");
 });
 
 it("checks the original recording leaf on both fresh writes but not an accepted replay", async () => {
   await append(message("initial"), { eventId: "original" });
-  const target = { recordingLeaf: "original" };
+  const target = { recordingLeaf: { leaf: "original", runId: "turn" } };
   await appendMessage(scope(), {
-    message: { role: "assistant", content: "Reply", timestamp: 101 },
+    eventId: "answer",
+    message: { role: "assistant", content: "Reply", timestamp: 101, __openclaw: { runId: "turn" } },
   });
+  await expect(stage("reconnect", { recordingLeaf: "original" })).rejects.toThrow(
+    "active-leaf-changed",
+  );
+  await expect(
+    append(message("other"), { recordingLeaf: { leaf: "original", runId: "other" } }),
+  ).rejects.toThrow("active-leaf-changed");
   const duringReply = await stage("during-reply", target);
+  expect(
+    appendTranscriptEventSync(scope(), {
+      type: "custom",
+      customType: "openclaw:bootstrap-context:full",
+      id: "complete",
+      parentId: "answer",
+      data: { timestamp: 102 },
+    }),
+  ).toMatchObject({ ok: true, value: true });
   const first = await append(message("clip"), target);
   expect(first.appended).toBe(true);
-  await expect(append(message("clip"), target)).resolves.toMatchObject({ appended: false });
+  await expect(append(message("clip"), { recordingLeaf: "original" })).resolves.toMatchObject({
+    appended: false,
+  });
   await expect(append(message("stale"), target)).rejects.toThrow("active-leaf-changed");
   await expect(stage("queued", target)).rejects.toThrow("active-leaf-changed");
   await expect(stage("empty", { recordingLeaf: null })).rejects.toThrow("active-leaf-changed");

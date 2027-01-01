@@ -50,6 +50,7 @@ import {
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
 import { sanitizeTranscriptMessageForStorage } from "./session-accessor.sqlite-transcript-store.js";
+import type { RecordingLeaf } from "./session-accessor.types.js";
 import {
   captureSessionActorStorageOwner,
   runWithSessionActorStorage,
@@ -285,7 +286,7 @@ export function bindSessionPendingInputSources(
 }
 
 type PendingInputStageOptions = PendingInputRequest & {
-  recordingLeaf?: string | null;
+  recordingLeaf?: RecordingLeaf;
   lifecycleAdmission?: SessionInputLifecycleAdmission;
   inputAlreadyAccepted?: boolean;
   onCommitted?: (receipt: SessionPendingInputReceipt) => void;
