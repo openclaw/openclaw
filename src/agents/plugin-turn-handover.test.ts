@@ -4,6 +4,8 @@ import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import {
+  bindPluginRuntimeRefreshPending,
+  checkPluginRuntimeRefreshPending,
   captureAgentPluginRuntimeRefresh,
   createAgentPluginRuntimeRefresh,
 } from "./plugin-runtime-refresh.js";
@@ -38,6 +40,25 @@ const settle = () =>
   });
 
 describe("plugin turn handover", () => {
+  it("preserves the legacy callback while host-bound settlement uses its private checkpoint", () => {
+    const legacy = vi.fn(() => true);
+    expect(checkPluginRuntimeRefreshPending(legacy, false)).toBe(true);
+    expect(legacy).toHaveBeenCalledExactlyOnceWith();
+    const refresh = createAgentPluginRuntimeRefresh();
+    try {
+      refresh.run(() => {
+        const control = captureAgentPluginRuntimeRefresh();
+        control.bindConsumer(() => true);
+        control.request("reload", () => true);
+        const pending = bindPluginRuntimeRefreshPending(control);
+        expect(checkPluginRuntimeRefreshPending(pending, false)).toBe(false);
+        expect(pending()).toBe(true);
+        expect(control.continuesAfterAttempt()).toBe(true);
+      });
+    } finally {
+      refresh.close();
+    }
+  });
   it("tells held work when a reload reserves its plugin, and stops after release", () => {
     const { registry, instance } = createRegistryWithInstance();
     const requested = vi.fn();

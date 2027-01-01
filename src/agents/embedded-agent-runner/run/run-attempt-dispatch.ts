@@ -464,10 +464,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     bindWatchdogAttempt: attemptControls.bindWatchdogAttempt,
     providerReviewAcknowledgment: params.providerReviewAcknowledgment,
     awaitSessionDiffBaseline: params.awaitSessionDiffBaseline,
-    pluginRuntimeRefreshPending: bindPluginRuntimeRefreshPending(
-      pluginRefresh,
-      runtime.pluginHarnessOwnsTransport,
-    ),
+    pluginRuntimeRefreshPending: bindPluginRuntimeRefreshPending(pluginRefresh),
     registerPluginRuntimeRefreshConsumer: (isCurrent) => {
       if (attemptControls.isCurrent()) {
         pluginRefresh.bindConsumer(() => attemptControls.isCurrent() && isCurrent());

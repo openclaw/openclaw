@@ -34,7 +34,7 @@ export function createPluginReloadTurnFixture() {
   let release: (() => void) | undefined;
   return {
     callbacks: {
-      pluginRuntimeRefreshPending: bindPluginRuntimeRefreshPending(control, true),
+      pluginRuntimeRefreshPending: bindPluginRuntimeRefreshPending(control),
       registerPluginRuntimeRefreshConsumer: control.bindConsumer,
     },
     async reserve() {
