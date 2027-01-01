@@ -281,15 +281,15 @@ describe("self-woken continuation projection", () => {
       toolName: "exec",
       content: "done",
     });
-  const settleReceipt = (completions: SubagentCompletion[]) =>
-    row("receipt", 3, "settle", {
+  const settleReceipt = (completions: SubagentCompletion[], seq = 3, runId = "settle") =>
+    row(`receipt-${seq}`, seq, runId, {
       phase: "commentary",
       content: [{ type: "subagent_completion" }],
       subagentCompletions: completions,
       __openclaw: {
-        id: "receipt",
-        seq: 3,
-        runId: "settle",
+        id: `receipt-${seq}`,
+        seq,
+        runId,
         continuation: { source: "subagent" },
       },
     });
@@ -425,6 +425,35 @@ describe("self-woken continuation projection", () => {
         ).toEqual(interactive ? [] : [steer ? [completion, other] : [completion]]);
       }
     }
+  });
+
+  it.each([
+    {
+      name: "gives each of two results its own answer",
+      messages: [
+        settleReceipt([], 3, "first"),
+        row("first-answer", 4, "first", { content: "First is done.", stopReason: "stop" }),
+        settleReceipt([], 5, "second"),
+        row("second-answer", 6, "second", { content: "Second is done.", stopReason: "stop" }),
+      ],
+      expected: { ask: undefined, first: "subagent", second: "subagent" },
+    },
+    {
+      name: "keeps an unanswered result off an unrelated turn",
+      messages: [
+        settleReceipt([], 3, "unanswered"),
+        row("nightly", 4, "automation", { content: "Nightly report.", stopReason: "stop" }),
+      ],
+      expected: { ask: undefined, automation: undefined },
+    },
+  ])("$name", ({ name, messages, expected }) => {
+    const shown = historyFrames(`agent:main:dashboard:${name}`, [...answeredTurn(), ...messages]);
+    const groups = shown.flatMap((frame) => frame.parts.flatMap(chatItemGroups));
+    expect(
+      Object.fromEntries(
+        groups.map((group) => [group.runId, readProjectedContinuation(group.messages[0]?.message)]),
+      ),
+    ).toEqual(expected);
   });
 
   it("keeps a silent child-chat receipt with its live turn and away from the next run", () => {

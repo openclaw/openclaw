@@ -64,6 +64,7 @@ export type PersistedUserTurnMessage = Extract<AgentMessage, { role: "user" }> &
 
 export type UserTurnInput = Pick<PersistedUserTurnMessage, "display" | "excludeFromContext"> & {
   subagentCompletions?: readonly SubagentCompletion[];
+  runId?: string;
   text?: string | null;
   appContext?: ChatAppContextAttachment[];
   workContext?: AttachedChatWorkContext;

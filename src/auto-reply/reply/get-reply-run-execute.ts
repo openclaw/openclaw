@@ -401,6 +401,7 @@ export async function executePreparedReplyRun(
           senderIsOwner: command.senderIsOwner,
           requesterOrigin,
           subagentCompletions: opts?.internalEventExecution?.subagentCompletions,
+          runId: opts?.internalEventExecution?.subagentCompletions && opts.runId,
           ...(inputIdempotencyKey ? { idempotencyKey: inputIdempotencyKey } : {}),
           provenance: inputProvenance ?? readDirectChannelInputProvenance(ctx),
           ...(Object.keys(transport).length > 0 ? { transport } : {}),

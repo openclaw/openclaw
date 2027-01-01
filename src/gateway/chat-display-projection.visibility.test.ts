@@ -461,6 +461,17 @@ it("projects recorded subagent completions without exposing the private continua
   ]);
   expect(JSON.stringify(projected)).not.toContain("PRIVATE");
   expect(projectChatDisplayMessages(projected)).toEqual(projected);
+  const result = buildPersistedUserTurnMessage({
+    text: "PRIVATE CHILD RESULT",
+    idempotencyKey: "subagent:child-run",
+    runId: "result-turn",
+    provenance: { kind: "internal_system", sourceTool: "exec", sourceRole: "subagent" },
+    subagentCompletions: [completion],
+    display: false,
+  });
+  expect(projectChatDisplayMessages([result])).toMatchObject([
+    { runId: "result-turn", __openclaw: { runId: "result-turn" } },
+  ]);
   for (const source of [
     { ...input.provenance, sourceTool: "subagent_settle" },
     { kind: "internal_system", sourceTool: "exec", sourceRole: "subagent" },
