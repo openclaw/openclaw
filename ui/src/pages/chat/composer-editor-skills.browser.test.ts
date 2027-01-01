@@ -191,6 +191,17 @@ it("shows raw text instead of edit buttons for a read-only draft", async () => {
   await expect.poll(chip).not.toBeNull();
 });
 
+it("keeps dollar names literal in Markdown destinations and autolinks", async () => {
+  const destination = "https://example.org/?ref=$clawhub";
+  const initial = `https://example.net/ [docs](${destination}) <${destination}>`;
+  const f = fixture(initial);
+  await expect.poll(() => readComposerEditor(f.input)).toBeDefined();
+  expect(f.surface.querySelectorAll(".chat-composer-web-link")).toHaveLength(1);
+  expect(f.chip()).toBeNull();
+  const at = initial.indexOf("$clawhub");
+  expect(readComposerEditor(f.input)?.isAtomicRange(at, at + 8)).toBe(false);
+});
+
 it("treats skill names inside a URL as literal text even while editing", async () => {
   const raw = "https://example.org/?ref=$clawhub&mode=1";
   const f = fixture(`${raw} $clawhub`);

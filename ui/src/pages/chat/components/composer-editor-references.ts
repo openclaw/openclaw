@@ -44,15 +44,20 @@ export function mountReferenceComposerEditor(
   ) {
     return { editor: undefined, pasteOrigin: links?.editing ? paste : undefined };
   }
-  const after = paste?.steps[0];
-  const pastedLinks =
-    after && after.value !== input.value ? webLinkDecorations(after.value) : links;
-  const pasteHistory =
-    paste &&
-    after &&
-    !outsideWebLinks(pastedLinks, paste.before.selection.start, after.selection.start)
-      ? { ...paste.before, steps: paste.steps }
-      : undefined;
+  let pastedWebLink = false;
+  if (paste) {
+    const after = paste.steps[0];
+    const pastedLinks = after.value === input.value ? links : webLinkDecorations(after.value);
+    const start = paste.before.selection.start;
+    const end = after.selection.start;
+    pastedLinks?.ranges.between(start, end, (from, to) => {
+      if (from < end && to > start) {
+        pastedWebLink = true;
+        return false;
+      }
+    });
+  }
+  const pasteHistory = paste && pastedWebLink ? { ...paste.before, steps: paste.steps } : undefined;
   const editor = mountMentionComposerEditor(
     input,
     mentions,

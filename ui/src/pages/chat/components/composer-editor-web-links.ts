@@ -41,10 +41,14 @@ export function webLinkDecorations(text: string, editingAt?: number, interiorOnl
   if (!webScheme.test(text)) {
     return null;
   }
-  const excluded = [...findMarkdownCodeSpans(text), ...findMarkdownLinkSourceSpans(text)];
+  const matches = matchMarkdownWebLinks(text);
+  const excluded = findMarkdownCodeSpans(text);
+  if ((text.includes("[") && /\][(:]/u.test(text)) || /<https?:\/\//iu.test(text)) {
+    excluded.push(...findMarkdownLinkSourceSpans(text));
+  }
   let editing: { from: number; to: number } | undefined;
   const ranges = Decoration.set(
-    matchMarkdownWebLinks(text).flatMap(({ raw, index: from, lastIndex: to }) => {
+    matches.flatMap(({ raw, index: from, lastIndex: to }) => {
       if (excluded.some(([start, end]) => from < end && to > start) || text[from - 1] === "\\") {
         return [];
       }
@@ -70,7 +74,7 @@ export function webLinkDecorations(text: string, editingAt?: number, interiorOnl
       return [Decoration.replace({ widget: new WebLinkChip(raw, label) }).range(from, to)];
     }),
   );
-  return { ranges, editing };
+  return { ranges, editing, matches };
 }
 
 export function outsideWebLinks(
@@ -78,14 +82,7 @@ export function outsideWebLinks(
   from: number,
   to: number,
 ) {
-  if (!links) {
-    return true;
-  }
-  if (links.editing && from < links.editing.to && to > links.editing.from) {
-    return false;
-  }
-  const link = links.ranges.iter(from);
-  return !link.value || link.to <= from || link.from >= to;
+  return !links?.matches.some(({ index, lastIndex }) => from < lastIndex && to > index);
 }
 
 export const composerWebLinkExtension = StateField.define<ReturnType<typeof webLinkDecorations>>({
