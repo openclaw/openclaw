@@ -29,6 +29,7 @@ import { captureOrdinaryOperatorRecoverySource } from "../../gateway/operator-ru
 import { runWithInProcessGatewaySessionMutation } from "../../gateway/server-plugin-in-process-dispatch.js";
 import type { GatewaySessionStoreTarget } from "../../gateway/session-utils-store.types.js";
 import { isGatewayTransportError } from "../../gateway/transport-error.js";
+import { waitForAbortSignal } from "../../infra/abort-signal.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { createExecRequestOwner, holdExecRequestOwners } from "../../infra/exec-request-context.js";
 import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
@@ -549,6 +550,12 @@ export async function trySessionsSendActiveRunDelivery(
         ? undefined
         : captureOrdinaryOperatorRecoverySource(selection.operatorAuthority);
       const stored = createDeferredCore<boolean>();
+      if (!childReport) {
+        recorder.prepareQueuedMessage = async (signal) => {
+          await waitForAbortSignal(signal, stored.promise);
+          return undefined;
+        };
+      }
       const steerTarget = () =>
         steerSessionControllerOperation({
           operation: activeOperation,
@@ -628,8 +635,9 @@ export async function trySessionsSendActiveRunDelivery(
         });
       const queue = () =>
         assertSenderWrite ? runWithoutOwnedSessionTranscriptWrites(steerTarget) : steerTarget();
-      const steer = await (
-        selection.operatorAuthority
+      let steer: Awaited<ReturnType<typeof steerTarget>> | undefined;
+      try {
+        steer = await (selection.operatorAuthority
           ? runWithInProcessGatewaySessionMutation(
               {
                 sessionKey: params.sessionKey,
@@ -642,13 +650,16 @@ export async function trySessionsSendActiveRunDelivery(
                 return queue();
               },
             )
-          : queue()
-      ).finally(() => {
+          : queue());
+      } finally {
+        if (steer?.status !== "accepted") {
+          stored.resolve(false);
+        }
         ownerSteer?.release();
         if (!accepted) {
           releaseAccess?.();
         }
-      });
+      }
       if (steer.status === "accepted") {
         const staged =
           !childReport &&

@@ -28,6 +28,7 @@ const task = "SENDER_TASK";
 const busyTask = "RECEIVER_BUSY_TASK";
 const text = "MESSAGE_BETWEEN_CHATS";
 const otherText = "ANOTHER_MESSAGE_FROM_THE_SAME_TURN";
+const ownText = "OWN_MESSAGE_AFTER_STOP";
 
 type Scenario =
   | "slow-12s"
@@ -42,6 +43,7 @@ type Scenario =
   | "steer-paused"
   | "followup-paused"
   | "restart-paused"
+  | "after-empty-pause"
   | "steer-without-sign-in"
   | "steer-as-owner"
   | "followup-cancelled";
@@ -59,6 +61,7 @@ it.for<Scenario>([
   "steer-paused",
   "followup-paused",
   "restart-paused",
+  "after-empty-pause",
   "steer-without-sign-in",
   "steer-as-owner",
   "followup-cancelled",
@@ -75,6 +78,7 @@ it.for<Scenario>([
       const paused = scenario.endsWith("-paused");
       const steer = scenario.startsWith("steer-");
       const receiverBusy = steer || paused;
+      const emptyPause = scenario === "after-empty-pause";
       const stored = createDeferred();
       const release = createDeferred();
       const busy = createDeferred();
@@ -89,6 +93,7 @@ it.for<Scenario>([
       let waiting = false;
       let busyTurns = 0;
       let turnsWithText = 0;
+      let ownTurns = 0;
       const fixture = createChatFixture(`send-${scenario}`, {
         configure: (cfg) => ({
           ...cfg,
@@ -119,6 +124,8 @@ it.for<Scenario>([
           };
           if (!users.includes(task) && users.includes(text)) {
             turnsWithText++;
+          } else if (users.includes(ownText)) {
+            ownTurns++;
           }
           if (users.includes(task)) {
             const message = messages.shift();
@@ -335,9 +342,16 @@ it.for<Scenario>([
               deliver: false,
               idempotencyKey: randomUUID(),
             });
-          if (receiverBusy || cancelled) {
+          if (receiverBusy || cancelled || emptyPause) {
             await send(receiver, busyTask);
             await withinTest(busy.promise, signal);
+          }
+          if (emptyPause) {
+            expect(
+              await fixture.client.request("sessions.abort", { key: receiver, pauseQueued: true }),
+            ).toMatchObject({ status: "aborted", queuePaused: true });
+            failBusy.resolve();
+            await send(receiver, ownText);
           }
           await send(sender, task);
           if (scenario === "restart") {
@@ -450,8 +464,11 @@ it.for<Scenario>([
             expect(lookup).toHaveBeenCalled();
             expect({ lost, failLookup }).toEqual({ lost: true, failLookup: false });
           }
-          if (paused) {
+          if (paused || emptyPause) {
             await vi.waitFor(() => expect(turnsWithText).toBe(1), { timeout: 20_000 });
+          }
+          if (emptyPause) {
+            expect(ownTurns).toBe(1);
           }
           if (yields) {
             await new Promise((resolve) => {
