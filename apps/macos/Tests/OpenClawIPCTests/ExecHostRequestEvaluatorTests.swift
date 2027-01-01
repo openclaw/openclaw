@@ -172,17 +172,21 @@ struct ExecHostRequestEvaluatorTests {
         }
     }
 
-    @Test(arguments: ["direct", "nested", "inline", "nested-inline", "nested-dispatch", "nested-python"])
+    @Test(arguments: ["direct", "nested", "inline", "nested-inline", "nested-dispatch", "nested-python", "alias"])
     func `login approval binds the reviewed script on fresh requests`(mode: String) throws {
         let dir = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("report.sh")
-        let shell = dir.appendingPathComponent("bash")
+        let shell = dir.appendingPathComponent(mode == "alias" ? "runner" : "bash")
+        if mode == "alias" {
+            try FileManager.default.createSymbolicLink(atPath: shell.path, withDestinationPath: "/bin/bash")
+        }
         if mode.contains("inline") || mode == "nested-dispatch" {
             try FileManager.default.copyItem(atPath: "/bin/bash", toPath: shell.path)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shell.path)
         }
         let command = switch mode {
+        case "alias": [shell.path, "-l", file.path]
         case "nested-python": ["/bin/sh", "-c", "/bin/bash -lc '/usr/bin/python3 -u report.sh'"]
         case "nested": ["/bin/sh", "-c", "/bin/bash -l -- '\(file.path)'"]
         case "inline": ["/bin/sh", "-lc", "'\(shell.path)' -e '\(file.path)'"]

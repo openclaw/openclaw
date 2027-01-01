@@ -239,6 +239,7 @@ export async function buildSystemRunApprovalPlan(
       plan: SystemRunApprovalPlan;
       env: Record<string, string>;
       wholeLoginAllowed?: true;
+      loginInlineEval?: boolean;
       pty?: true;
       oneShotDirectory?: true;
       loginRule?: {
@@ -395,6 +396,7 @@ export async function buildSystemRunApprovalPlan(
     )
       ? { wholeLoginAllowed: true as const }
       : {}),
+    ...(login ? { loginInlineEval: login.inlineEval } : {}),
     ...(login?.nodePty ? { pty: true as const } : {}),
     ...(login?.oneShotDirectory ? { oneShotDirectory: true as const } : {}),
     ...(login?.rule

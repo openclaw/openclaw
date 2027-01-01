@@ -5,7 +5,10 @@ import path from "node:path";
 import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { inspectEnvInvocation } from "./command-carriers.js";
-import { isDispatchWrapperExecutable } from "./dispatch-wrapper-resolution.js";
+import {
+  isDispatchWrapperExecutable,
+  resolveDispatchWrapperTrustPlan,
+} from "./dispatch-wrapper-resolution.js";
 import { hasErrnoCode } from "./errno.js";
 import { compileExecAllowlistPattern } from "./exec-allowlist-pattern.js";
 import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
@@ -439,8 +442,9 @@ export async function resolveCommandResolutionFromArgv(
     const { prelude, uncertainCwd, changesLookup } = inspectEnvInvocation(effectiveArgv);
     if (prelude && !uncertainCwd) {
       const child = prelude.splitArgv ?? effectiveArgv.slice(prelude.commandIndex);
-      if (child[0] && (!changesLookup || path.isAbsolute(child[0]))) {
-        envCommand = await resolveExternalLauncher(child, {
+      const receiver = resolveDispatchWrapperTrustPlan(child, undefined, platform).argv;
+      if (receiver[0] && (!changesLookup || path.isAbsolute(receiver[0]))) {
+        envCommand = await resolveExternalLauncher(receiver, {
           cwd,
           env,
           shellCommand: !options?.literalArgv,

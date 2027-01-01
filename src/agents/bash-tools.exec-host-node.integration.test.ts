@@ -81,6 +81,7 @@ let invokeCount: number;
 let rawPolicyReadable: boolean;
 let legacyPrepare: boolean;
 let afterPrepare: (payload: {
+  loginInlineEval?: boolean;
   allowAlwaysCoverage?: { complete: boolean; patterns: ExecAllowlistEntry[] };
   appSupportsCwdArgvV2?: boolean;
 }) => Promise<void>;
@@ -1186,6 +1187,18 @@ it.runIf(process.platform === "darwin")(
       { position: 1, launcher: 1, argument: 1 },
       { position: 2, launcher: 3, argument: 2 },
     ]);
+    const runner = path.join(request.workdir, "runner");
+    await fs.symlink("/usr/bin/python3", runner);
+    nodeHost.platform = "linux";
+    onTestCleanup(() => {
+      nodeHost.platform = "darwin";
+    });
+    expect((await executeWithApproval({ command: `${runner} next.py` })).details.status).toBe(
+      "completed",
+    );
+    expect(companion.mock.calls[1]?.[0].request.loginScripts).toEqual([
+      { position: 1, launcher: 1, argument: 1 },
+    ]);
   },
 );
 
@@ -2172,6 +2185,22 @@ it.each(["exact-command", "patterns"] as const)(
     expect(invokeCount).toBe(1);
     expect(calledRpc("exec.approvals.node.get")).toBe(false);
     expect(calledRpc("exec.approval.request")).toBe(false);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "applies strict review to the interpreter selected by the node",
+  async () => {
+    nodeHost.platform = "linux";
+    onTestCleanup(() => {
+      nodeHost.platform = "darwin";
+    });
+    afterPrepare = async (payload) => {
+      payload.loginInlineEval = true;
+    };
+    resolveDecision({ decision: "deny" });
+    await expect(execute({ strictInlineEval: true })).rejects.toThrow("user-denied");
+    expect(invokeCount).toBe(0);
   },
 );
 

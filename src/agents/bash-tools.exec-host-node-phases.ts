@@ -8,10 +8,7 @@ import {
 } from "../../packages/gateway-protocol/src/system-run-execution-context.js";
 import { isGatewayCredentialsRequiredError } from "../gateway/call.js";
 import { isGatewayRpcUnavailableError } from "../gateway/transport-error.js";
-import {
-  describeInterpreterInlineEval,
-  type InterpreterInlineEvalHit,
-} from "../infra/command-analysis/inline-eval.js";
+import { describeInterpreterInlineEval } from "../infra/command-analysis/inline-eval.js";
 import {
   detectInlineEvalInSegments,
   segmentsForInspection,
@@ -109,6 +106,7 @@ type PreparedNodeRun = {
   allowAlwaysCoverage?: NodeAllowAlwaysCoverage;
   execHost?: "app";
   loginRuleActive?: boolean;
+  loginInlineEval?: boolean;
   pty?: true;
   oneShotDirectory?: boolean;
   unverifiedCompanion?: boolean;
@@ -127,7 +125,7 @@ type NodeApprovalAnalysis = {
   renewalHint?: string;
   nodeSecurity?: ExecSecurity;
   nodeAsk?: ExecAsk;
-  inlineEvalHit: InterpreterInlineEvalHit | null;
+  inlineEvalHit: string | null;
   autoReviewBlockedByShellStartup: boolean;
   unboundExecutableLookup: boolean;
   autoReviewEligibility: ReturnType<typeof resolveNodeAutoApprovalEligibility>;
@@ -473,6 +471,7 @@ export function buildNodeSystemRunInvoke(params: {
       command: prepared.argv,
       rawCommand: prepared.rawCommand,
       ...(prepared.plan ? { systemRunPlan: prepared.plan } : {}),
+      ...(request.strictInlineEval === true ? { strictInlineEval: true } : {}),
       ...(params.requireLoginAllowlist ? { requireLoginAllowlist: true } : {}),
       ...(prepared.cwd != null ? { cwd: prepared.cwd } : {}),
       env: params.target.env,
@@ -635,6 +634,7 @@ export async function prepareNodeSystemRun(params: {
   return {
     pty: prepared.pty,
     oneShotDirectory: prepared.oneShotDirectory,
+    loginInlineEval: prepared.loginInlineEval,
     loginRuleActive: prepared.wholeLoginAllowed || prepared.loginRule?.active,
     execHost: prepared.execHost,
     unverifiedCompanion: prepared.execHost === "app" && !prepared.appSupportsCwdArgvV2,
@@ -777,17 +777,22 @@ export async function analyzeNodeApprovalRequirement(params: {
   let nodeApprovalsFileKnown = false;
   let obsoleteGeneratedApprovalCount = 0;
   let renewalHint: string | undefined;
-  const inlineEvalHit =
-    params.request.strictInlineEval === true
-      ? (policyCommandEvals
-          .map((entry) => detectInlineEvalInSegments(entry.allowlistEval.segments))
-          .find((hit) => hit !== null) ?? null)
-      : null;
+  const strict = params.request.strictInlineEval === true;
+  const localHit = strict
+    ? policyCommandEvals
+        .map((entry) => detectInlineEvalInSegments(entry.allowlistEval.segments))
+        .find((hit) => hit !== null)
+    : null;
+  const inlineEvalHit = localHit
+    ? describeInterpreterInlineEval(localHit)
+    : params.prepared.loginInlineEval
+      ? "the inline program selected by the node"
+      : strict && loginOperation && params.prepared.loginInlineEval === undefined
+        ? "a login the node could not inspect for inline code. Update the node to enable verification"
+        : null;
   if (inlineEvalHit) {
     params.request.warnings.push(
-      `Warning: strict inline-eval mode requires reviewer or explicit approval for ${describeInterpreterInlineEval(
-        inlineEvalHit,
-      )}.`,
+      `Warning: strict inline-eval mode requires reviewer or explicit approval for ${inlineEvalHit}.`,
     );
   }
   if (params.target.machine) {

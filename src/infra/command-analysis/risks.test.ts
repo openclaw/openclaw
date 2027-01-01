@@ -170,6 +170,9 @@ describe("command-analysis risks", () => {
     expect(inspect(["-c", "pass"], "/opt/python3.13test")).toBeNull();
     expect(inspect(["-e", "print(42)"], "/usr/bin/luajit-helper")).toBeNull();
     expect(inspect(["report.js", "data"])).toBeNull();
+    expect(inspect(["-qe", "1"], "/usr/bin/julia")?.flag).toBe("-e");
+    expect(inspect(["-qiE1"], "/usr/bin/julia")?.flag).toBe("-E");
+    expect(inspect(["-q", "report.jl", "-qe"], "/usr/bin/julia")).toBeNull();
   });
 
   it("checks both effective and original argv for segment inline eval", () => {

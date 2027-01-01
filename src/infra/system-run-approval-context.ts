@@ -28,6 +28,7 @@ export type NodeAllowAlwaysCoverage = {
 
 type PreparedRunPayload = {
   wholeLoginAllowed?: true;
+  loginInlineEval?: boolean;
   pty?: true;
   oneShotDirectory?: true;
   loginRule?: {
@@ -146,6 +147,9 @@ export function parsePreparedSystemRunPayload(raw: unknown): PreparedRunPayload 
   }
   return {
     plan,
+    ...(plan.loginOperation && typeof raw.loginInlineEval === "boolean"
+      ? { loginInlineEval: raw.loginInlineEval }
+      : {}),
     ...(plan.loginOperation && raw.pty === true ? { pty: true as const } : {}),
     ...(plan.loginOperation && raw.oneShotDirectory === true
       ? { oneShotDirectory: true as const }

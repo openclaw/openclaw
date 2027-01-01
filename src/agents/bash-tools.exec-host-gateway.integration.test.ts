@@ -315,6 +315,8 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     "/bin/sh -lc /usr/local/bin/python3.13t",
     "/bin/sh -lc julia",
     "/bin/sh -lc 'julia -i -e 1'",
+    "/bin/sh -lc 'julia -O2 -i -e 1'",
+    "/bin/sh -lc 'julia --debug-info -i -qE 1'",
     "/bin/sh -lc 'julia -e 1 -i'",
     "/bin/sh -lc 'deno repl'",
     "/bin/sh -lc jshell",
@@ -413,6 +415,9 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         ["jshell -v hello.jsh", "hello.jsh"],
         ["julia report.jl input.txt", "report.jl"],
         ["julia -t 2 report.jl input.txt", "report.jl"],
+        ["julia --optimize report.jl input.txt", "report.jl"],
+        ["julia -g2 report.jl input.txt", "report.jl"],
+        ["julia -O 2 report.jl input.txt", "report.jl"],
         ["julia --threads 2 -- report.jl -i", "report.jl"],
       ] as const
     ).flatMap(([payload, script]) =>
@@ -428,7 +433,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         fs.copyFileSync(node, path.join(binDir, interpreter));
       }
       fs.writeFileSync(path.join(root, script), "original");
-      if (payload.startsWith("julia -t ")) {
+      if (/^julia -[Ot] 2 /u.test(payload)) {
         fs.writeFileSync(path.join(root, "2"), "other");
       }
       fs.writeFileSync(path.join(root, "input.txt"), "input");
@@ -436,7 +441,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         if (method === "exec.approval.request") {
           return { status: "accepted", id: "node-files" };
         }
-        const data = payload.startsWith("julia -t ") ? "2" : "input.txt";
+        const data = /^julia -[Ot] 2 /u.test(payload) ? "2" : "input.txt";
         fs.writeFileSync(path.join(root, changed ? script : data), "changed");
         return { decision: "allow-once" };
       });
@@ -640,28 +645,32 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(spawn).not.toHaveBeenCalled();
   });
 
-  it.each(["node -e 0", "echo ready && node -e 1"])(
-    "requires strict inline review through a selected login shell for %s",
-    async (payload) => {
-      const shell = path.join(binDir, "runner");
-      fs.symlinkSync("/bin/bash", shell);
-      vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
-      const command = `${shell} -lc '${payload}'`;
-      saveExecApprovals({
-        version: 1,
-        defaults: { security: "full", ask: "off", askFallback: "deny" },
-        agents: {},
-      });
-      await makeTool("full", true).execute("strict-shell", { command });
-      expect(callGatewayTool).toHaveBeenCalledWith(
-        "exec.approval.request",
-        expect.anything(),
-        expect.objectContaining({ command, loginOperation: expect.any(String) }),
-        { expectFinal: false },
-      );
-      expect(spawn).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    "node -e 0",
+    "echo ready && node -e 1",
+    "/usr/bin/env LANG=C /usr/bin/nice runtime -e 0",
+  ])("requires strict inline review through a selected login shell for %s", async (payload) => {
+    const node = path.join(binDir, "node");
+    fs.writeFileSync(node, "#!/bin/sh\n", { mode: 0o755 });
+    fs.symlinkSync(node, path.join(binDir, "runtime"));
+    const shell = path.join(binDir, "runner");
+    fs.symlinkSync("/bin/bash", shell);
+    vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
+    const command = `${shell} -lc '${payload}'`;
+    saveExecApprovals({
+      version: 1,
+      defaults: { security: "full", ask: "off", askFallback: "deny" },
+      agents: {},
+    });
+    await makeTool("full", true).execute("strict-shell", { command });
+    expect(callGatewayTool).toHaveBeenCalledWith(
+      "exec.approval.request",
+      expect.anything(),
+      expect.objectContaining({ command, loginOperation: expect.any(String) }),
+      { expectFinal: false },
+    );
+    expect(spawn).not.toHaveBeenCalled();
+  });
 
   it("distinguishes login startup through a shell alias from ordinary execution", async () => {
     const shell = path.join(binDir, "runner");

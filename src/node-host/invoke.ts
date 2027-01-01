@@ -647,6 +647,10 @@ export async function handleInvoke(
         });
         const security = minSecurity(execPolicy.security, resolveExecSecurity(params.security));
         const ask = maxAsk(execPolicy.ask, resolveExecAsk(params.ask));
+        const strictInlineEval =
+          params.strictInlineEval === true ||
+          execPolicy.agentExec?.strictInlineEval === true ||
+          execPolicy.globalExec?.strictInlineEval === true;
         const bindApproval =
           params.security === undefined ||
           params.ask === undefined ||
@@ -654,9 +658,7 @@ export async function handleInvoke(
           ask === "always" ||
           (ask === "on-miss" && !preferMacAppExecHost) ||
           execPolicy.autoReview ||
-          params.strictInlineEval === true ||
-          execPolicy.agentExec?.strictInlineEval === true ||
-          execPolicy.globalExec?.strictInlineEval === true;
+          strictInlineEval;
         const prepared = await buildSystemRunApprovalPlan(
           params,
           bindApproval,
@@ -699,6 +701,9 @@ export async function handleInvoke(
         }
         await response.json({
           plan,
+          ...(strictInlineEval && prepared.loginInlineEval !== undefined
+            ? { loginInlineEval: prepared.loginInlineEval }
+            : {}),
           ...(prepared.pty ? { pty: true } : {}),
           ...(prepared.oneShotDirectory ? { oneShotDirectory: true } : {}),
           ...(prepared.wholeLoginAllowed && !preferMacAppExecHost

@@ -404,7 +404,9 @@ async function evaluateSystemRunPolicyPhase(
   } = allowlistEvaluation;
   let { analysisOk, allowlistSatisfied } = allowlistEvaluation;
   const strictInlineEval =
-    agentExec?.strictInlineEval === true || cfg.tools?.exec?.strictInlineEval === true;
+    opts.params.strictInlineEval === true ||
+    agentExec?.strictInlineEval === true ||
+    cfg.tools?.exec?.strictInlineEval === true;
   const inspectionSegments = segmentsForInspection(segments);
   const plan = allowlistEvaluation.authorizationPlan;
   const inlineEvalHit = !strictInlineEval

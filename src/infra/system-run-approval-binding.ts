@@ -1,7 +1,7 @@
 import path from "node:path";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { isLuaRuntime } from "./command-analysis/inline-eval.js";
-import { segmentsForInspection } from "./command-analysis/risks.js";
+import { detectInlineEvalInSegments, segmentsForInspection } from "./command-analysis/risks.js";
 import { isEnvAssignmentToken } from "./command-carriers.js";
 import { sha256Hex } from "./crypto-digest.js";
 import { isDispatchWrapperExecutable } from "./dispatch-wrapper-resolution.js";
@@ -434,7 +434,7 @@ export async function prepareLoginOperation(params: {
             argv,
             env,
             cwd: params.cwd,
-            shellCommand: inline,
+            shellCommand: extractShellCommandFromArgv(argv),
           });
           if (!file.ok) {
             return file;
@@ -553,8 +553,12 @@ export async function prepareLoginOperation(params: {
     ok: true as const,
     operation,
     nodePty,
-    loginScripts:
-      nestedLogin && process.platform === "darwin" ? loginScriptPositions(identities) : undefined,
+    loginScripts: process.platform === "darwin" ? loginScriptPositions(identities) : undefined,
+    inlineEval:
+      params.host === "node" &&
+      detectInlineEvalInSegments(
+        inspectionSegments ?? (payload?.kind === "segments" ? payload.segments : []),
+      ) !== null,
     oneShotDirectory,
     openLoginInput:
       terminal &&

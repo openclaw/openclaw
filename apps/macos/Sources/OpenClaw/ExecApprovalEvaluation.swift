@@ -216,13 +216,21 @@ struct ExecApprovalExecutionCommit: Sendable {
 enum ExecLoginApproval {
     static let prefix = "=command:login:v1:"
 
-    static func applies(to command: [String]) -> Bool {
-        let argv = ExecEnvInvocationUnwrapper.unwrapDispatchWrappersForResolution(command)
-        guard let launcher = argv.first,
-              ExecShellMultiplexer.posixShellNames.contains(ExecShellMultiplexer.normalizedExecutable(launcher))
-        else { return false }
+    private static func shell(_ argv: [String], selected: String?) -> [String]? {
+        func isShell(_ path: String) -> Bool {
+            ExecShellMultiplexer.posixShellNames.contains(ExecShellMultiplexer.normalizedExecutable(path))
+        }
+        guard let launcher = argv.first else { return nil }
+        if isShell(launcher) { return argv }
+        guard let selected, isShell(selected) else { return nil }
+        return [selected] + argv.dropFirst()
+    }
+
+    static func applies(to command: [String], selected: ExecCommandResolution? = nil) -> Bool {
+        let invocation = selected?.argv ?? ExecEnvInvocationUnwrapper.unwrapDispatchWrappersForResolution(command)
+        guard let shell = self.shell(invocation, selected: selected?.resolvedRealPath) else { return false }
         return ExecInlineCommandParser.posixLoginStartup(
-            argv, flags: ExecShellWrapperParser.posixInlineFlags).applies
+            shell, flags: ExecShellWrapperParser.posixInlineFlags).applies
     }
 
     static func launchers(
@@ -231,8 +239,8 @@ enum ExecLoginApproval {
         env: [String: String],
         depth: Int = 0) -> [ExecCommandResolution]?
     {
-        if self.applies(to: command) {
-            let outer = self.resolveLaunchers(command: command, cwd: cwd, env: env)
+        let outer = self.resolveLaunchers(command: command, cwd: cwd, env: env)
+        if self.applies(to: command, selected: outer.last) {
             guard let shell = outer.last?.argv else { return [] }
             if let script = ExecCommandResolution.literalShellScriptArgv(shell, allowDispatch: depth > 0) {
                 let inner = self.resolveLaunchers(command: script, cwd: cwd, env: env)
@@ -250,9 +258,9 @@ enum ExecLoginApproval {
             guard let target = self.launchers(command: words, cwd: cwd, env: env, depth: depth + 1)
             else { continue }
             guard nested.count == 1, !target.isEmpty else { return [] }
-            let outer = self.resolveLaunchers(command: command, cwd: cwd, env: env)
             guard !outer.isEmpty else { return [] }
-            guard depth == 0, let login = target.last?.argv, self.applies(to: login) else { return outer + target }
+            guard depth == 0, let login = target.last?.argv,
+                  self.applies(to: login, selected: target.last) else { return outer + target }
             guard let payload = self.payloadLaunchers(login, cwd: cwd, env: env) else { return [] }
             return outer + payload + target
         }
@@ -270,7 +278,7 @@ enum ExecLoginApproval {
         for words in ExecCommandResolution.loginPayloadCommands(login) {
             let executables = self.resolveLaunchers(command: words, cwd: cwd, env: env)
             guard let target = executables.last?.argv else { return nil }
-            if self.applies(to: target) {
+            if self.applies(to: target, selected: executables.last) {
                 guard let inner = self.payloadLaunchers(target, cwd: cwd, env: env, depth: depth + 1)
                 else { return nil }
                 payload.append(contentsOf: inner)
@@ -353,9 +361,8 @@ enum ExecLoginApproval {
                   let hash = self.fileDigest(URL(fileURLWithPath: real)) else { return nil }
             return [NSNull(), real, hash]
         }
-        if let inner = launchers.last?.argv,
-           let executable = inner.first,
-           ExecShellMultiplexer.posixShellNames.contains(ExecShellMultiplexer.normalizedExecutable(executable)),
+        if let last = launchers.last, let argv = last.argv,
+           let inner = self.shell(argv, selected: last.resolvedRealPath),
            let script = ExecInlineCommandParser.posixLoginStartup(
                inner, flags: ExecShellWrapperParser.posixInlineFlags).script
         {
@@ -363,7 +370,9 @@ enum ExecLoginApproval {
             guard let index = launchers.firstIndex(where: { $0.argv == outer }),
                   let identity = scriptIdentity(script) else { return nil }
             var operand = index + 1
-            if launchers.dropFirst(operand).dropLast().contains(where: { self.applies(to: $0.argv ?? []) }) {
+            if launchers.dropFirst(operand).dropLast()
+                .contains(where: { self.applies(to: $0.argv ?? [], selected: $0) })
+            {
                 let interpreter = identities.removeLast()
                 identities.insert(interpreter, at: operand)
                 operand += 1
