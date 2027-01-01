@@ -297,6 +297,93 @@ suite.define(() => {
     },
   );
 
+  it.each([false, true])(
+    "keeps local setup available after the account form fails (picker: %s)",
+    async (picker) => {
+      await suite.withPage(
+        { viewport: { width: 820, height: 900 }, reducedMotion: "reduce" },
+        async ({ page }) => {
+          const login = controlUiE2eBuiltModuleRequest(
+            "ui/src/pages/model-providers/login-view.tsx",
+          );
+          let requests = 0;
+          await page.route(login, async (route) => {
+            requests++;
+            await route.abort("failed");
+          });
+          const gateway = await installSetupGateway(page, {
+            featureMethods: [rpc.detect, rpc.prepare],
+            deferredMethods: [rpc.prepare],
+            methodResponses: {
+              "config.get": sourceConfigSnapshot({}, "account-form"),
+              "models.authStatus": {
+                ts: 1,
+                providers: [],
+                providerCapabilities: [
+                  capability("ollama", {
+                    apiKeySupported: true,
+                    quickApiKeySetup: true,
+                    loginOptions: picker
+                      ? [loginOption("ollama/browser", "ollama", "Sign in", "oauth")]
+                      : [],
+                  }),
+                ],
+              },
+              [rpc.detect]: setup.makeDetection({
+                prepareOptions: setup.localPrepareOptions().filter(({ id }) => id === "ollama"),
+              }),
+            },
+          });
+          await page.goto(suite.server.baseUrl + "settings/model-providers");
+          await page.locator("[data-models-add-provider]").click();
+          const dialog = page.getByRole("dialog");
+          const search = dialog.getByRole("searchbox");
+          const alert = dialog
+            .getByRole("alert")
+            .filter({ hasText: "Couldn’t complete the request" });
+          await search.or(alert).first().waitFor();
+          const capture = async () => {
+            if (!picker) {
+              await writeFile(
+                path.join(suite.artifactDir, "account-load-failure.png"),
+                await page.screenshot({ animations: "disabled", caret: "hide" }),
+              );
+            }
+          };
+          if (await alert.isVisible()) {
+            await capture();
+          }
+          expect(requests).toBe(0);
+          await search.fill("ollama");
+          const local = dialog.locator('[data-prepare-choice="ollama"]');
+          await local.waitFor();
+          const account = dialog.locator('[data-models-catalog-provider="account:ollama"] button');
+          await account.click();
+          await alert.waitFor();
+          expect(requests).toBe(1);
+          const footer = dialog.locator("openclaw-modal-actions:visible");
+          await footer
+            .getByRole("button", { name: "Retry: Add an account", exact: true })
+            .waitFor();
+          await capture();
+          if (picker) {
+            await page.keyboard.press("Escape");
+          } else {
+            await footer.getByRole("button", { name: "Close", exact: true }).click();
+          }
+          await search.waitFor();
+          expect(await search.inputValue()).toBe("ollama");
+          await setup.expectFocused(account);
+          await dialog.getByRole("tab", { name: "Local models", exact: true }).click();
+          await local.click();
+          await gateway.waitForRequest(rpc.prepare);
+          expect(await gateway.getRequests(rpc.detect)).toHaveLength(1);
+          expect(requests).toBe(1);
+        },
+      );
+    },
+  );
+
   it("names the discovery action and dialog while the setup module loads", async () => {
     await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
       const held = await holdModuleResponse(
@@ -374,7 +461,7 @@ suite.define(() => {
         await account.waitFor();
         await settleCatalog(page);
         expect(await account.isEnabled()).toBe(true);
-        await expect.poll(() => fetched.toSorted()).toEqual(["catalog", "login", "setup"]);
+        await expect.poll(() => fetched.toSorted()).toEqual(["catalog", "setup"]);
         const beforeFailure = await account.boundingBox();
         expect(beforeFailure).not.toBeNull();
         failSetup.resolve();

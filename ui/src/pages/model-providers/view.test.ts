@@ -545,6 +545,32 @@ describe("renderModelProviders", () => {
     expect(onAddProviderToggle).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    [true, undefined, "Test & use for this agent"],
+    [false, undefined, "Test access"],
+    [true, "anthropic:existing", "Test access"],
+  ] as const)(
+    "names the saved-key retry for modelRequired=%s and profile=%s",
+    (modelRequired, addProviderProfileId, label) => {
+      const onRetryAddedKey = vi.fn();
+      const container = mount(
+        props({
+          addProviderOpen: true,
+          addProviderId: "anthropic",
+          modelRequired,
+          addProviderProfileId,
+          onRetryAddedKey,
+        }),
+      );
+      const retry = container.querySelector<HTMLButtonElement>(
+        "[data-models-key-dialog] button.primary",
+      );
+      expect(retry?.textContent?.trim()).toBe(label);
+      retry!.click();
+      expect(onRetryAddedKey).toHaveBeenCalledOnce();
+    },
+  );
+
   it("shows where an added key goes before a provider has any accounts", () => {
     const view = props({ addProviderOpen: true, addProviderId: "anthropic" });
     const authStatus = { ts: 1, providers: [], sharedApiKeyProviders: ["openai"] };

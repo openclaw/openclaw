@@ -60,7 +60,7 @@ suite.define(() => {
         await form.getByRole("textbox", { name: "API key" }).fill("sk-synthetic-setup-check");
         await form.getByRole("button", { name: "Save provider", exact: true }).click();
         const warning = form.getByText(/API key saved, but/i);
-        const retry = form.getByRole("button", { name: "Test access", exact: true });
+        const retry = form.getByRole("button", { name: "Test & use for this agent", exact: true });
         await warning.waitFor({ timeout: 30_000 });
         expect(inferenceRequests).toBe(1);
         expect(await form.getByRole("textbox", { name: "API key" }).count()).toBe(0);

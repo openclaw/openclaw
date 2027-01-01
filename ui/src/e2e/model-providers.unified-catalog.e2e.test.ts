@@ -126,7 +126,9 @@ suite.define(() => {
                 .isVisible(),
             ).toBe(true);
             const after = await gateway.deferNext(activate);
-            await dialog.getByRole("button", { name: "Test access", exact: true }).click();
+            await dialog
+              .getByRole("button", { name: "Test & use for this agent", exact: true })
+              .click();
             const next = (await gateway.waitForRequest(activate, { after })).params;
             if (!next || typeof next !== "object" || !("sessionId" in next)) {
               throw new Error("Retried verification must have a session");

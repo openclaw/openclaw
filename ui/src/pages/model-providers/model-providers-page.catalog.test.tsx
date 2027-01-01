@@ -767,7 +767,8 @@ it.each([
       expect(page.view.props.messages.add?.kind).toBe("warning");
       expect(active()?.textContent).toContain(failure[scenario]);
       expect(input()?.value).toBeFalsy();
-      expect(submit()?.textContent?.trim()).toBe("Test access");
+      expect(submit()?.textContent?.trim()).toBe("Test & use for this agent");
+      expect(active()?.textContent).not.toContain("Test access");
       expect(submit()?.disabled).toBe(false);
       submit()!.click();
       await waitForSolid(() => expect(submit()?.textContent).toContain("Start a new chat"));
