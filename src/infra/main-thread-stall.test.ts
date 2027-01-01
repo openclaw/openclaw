@@ -143,6 +143,32 @@ describe("main-thread stall attribution", () => {
     },
   );
 
+  it.skipIf(Boolean(process.versions.bun))(
+    "keeps the whole duration of a launch that already names its phase",
+    async () => {
+      const { monitor, elapse } = fixture();
+      const slowStart = { start: () => void elapse(300) };
+      const channel = tracingChannel("child_process.spawn");
+      channel.subscribe(slowStart);
+      try {
+        const child = runWithMainThreadTask(
+          "process:spawn",
+          () => {
+            elapse(40);
+            return spawn(process.execPath, ["--version"], { stdio: "ignore" });
+          },
+          "native",
+        );
+        await once(child, "close");
+      } finally {
+        channel.unsubscribe(slowStart);
+      }
+      expect(monitor.drain().stalls).toMatchObject([
+        { task: "process:spawn:native", elapsedMs: 340, taskMs: 340 },
+      ]);
+    },
+  );
+
   it("bounds the reported task origins and keeps their work in the totals", () => {
     vi.useFakeTimers();
     const { monitor, elapse } = fixture();
