@@ -832,6 +832,7 @@ describe("chat pane retained presentation lifecycle", () => {
       if (slashPrefixed) {
         onTestFinished(() => vi.restoreAllMocks());
         installOutboxBrowserStorage();
+        vi.stubGlobal("sessionStorage", createStorageMock());
       }
       vi.stubGlobal("localStorage", createStorageMock());
       const history = createDeferred<ChatHistoryResult>();
