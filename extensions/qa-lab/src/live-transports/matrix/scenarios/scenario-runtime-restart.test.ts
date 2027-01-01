@@ -43,7 +43,9 @@ it.each([
       try {
         return await new Promise<Response>((_, reject) => {
           signal.throwIfAborted();
-          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          signal.addEventListener("abort", () => reject(new Error("Matrix request aborted")), {
+            once: true,
+          });
         });
       } finally {
         activeRequests--;
