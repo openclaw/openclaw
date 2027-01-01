@@ -139,6 +139,7 @@ describe("speech with saved API keys", () => {
     ["openai", "matching", "api_key", "bound-key", "bound-key"],
     ["elevenlabs", "matching", "api_key", "bound-key", "bound-key"],
     ["minimax", "inherited", "api_key", "bound-key", "bound-key"],
+    ["minimax", "matching", "api_key", "bound-key", "bound-key"],
     ["openai", "different", "api_key", "bound-key", "ordered-key"],
     ["openai", "matching", "token", "bound-token", undefined],
     ["openai", "matching", "api_key", "", undefined],
