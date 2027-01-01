@@ -271,7 +271,7 @@ export async function sendPreparedChatQueueItem(
       if (options?.target) {
         const access = readChatCommandTargetAccess(host, options.target);
         if (!access.allowed) {
-          if (!setState("failed", access.reason)) {
+          if (!setState(queuedChatRejectionState(queued), access.reason)) {
             return storageFailed();
           }
           reportFailure(access.reason);
@@ -408,7 +408,7 @@ export async function sendPreparedChatQueueItem(
       };
       try {
         if (options?.canDispatch && !options.canDispatch()) {
-          if (!setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR)) {
+          if (!setState(queuedChatRejectionState(queued), INTERRUPTED_SETTINGS_WAIT_ERROR)) {
             sendTiming?.cancel();
             return storageFailed();
           }

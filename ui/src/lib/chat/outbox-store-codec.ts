@@ -412,6 +412,14 @@ export function normalizeStoredQueueItem(
     item.sendState = item.sendState === "held" ? "held" : "failed";
     item.sendError = t("chat.messages.attachedContext.restoreFailed");
   }
+  if (
+    attempted &&
+    item.offlineTarget &&
+    entry.sendState !== "failed" &&
+    item.sendState === "failed"
+  ) {
+    item.sendState = "held";
+  }
   if (!hasValidQueuedRoutingSessionKey(item, scope)) {
     item.sendState = "held";
     item.sendError = t("chat.queue.destinationMismatch");

@@ -218,13 +218,16 @@ export async function retryChatDelivery(
     }));
     return;
   }
-  if (
-    !visibleSessionMatches(
-      host,
-      item.routingSessionKey ?? located.scope.sessionKey,
-      located.scope.agentId,
-    )
-  ) {
+  const interruptedOffline =
+    userInitiated &&
+    item.routingSessionKey === undefined &&
+    item.sendState === "held" &&
+    item.offlineTarget &&
+    retriesAttempted &&
+    item.sessionId &&
+    item.sessionId === host.currentSessionId;
+  const matches = interruptedOffline ? visibleStoredSessionMatches : visibleSessionMatches;
+  if (!matches(host, item.routingSessionKey ?? located.scope.sessionKey, located.scope.agentId)) {
     if (userInitiated) {
       setChatError(host, t("chat.sendErrors.activeLeafChanged"));
     }
