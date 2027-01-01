@@ -34,6 +34,7 @@ import {
   type AcpRuntimeCapabilities,
   type AcpRuntimeErrorCode,
 } from "../runtime-api.js";
+import { withAgyTurnFailure } from "./antigravity-turn.js";
 import { OPENCLAW_CODEX_CONFIG_ARG } from "./codex-adapter.js";
 import {
   isClaudeAcpCommand,
@@ -1473,7 +1474,10 @@ export class AcpxRuntime implements CompleteAcpRuntime {
                 this.scheduleIdleReap(input.handle, generation);
               };
               void turn.result.then(settle, settle);
-              return { command, turn };
+              const classifiesNotices =
+                snapshot.record?.agentCapabilities?._meta?.antigravity != null &&
+                resolveBridgeSession(input.handle)?.native !== true;
+              return { command, turn: classifiesNotices ? withAgyTurnFailure(turn) : turn };
             }),
           ),
         );
