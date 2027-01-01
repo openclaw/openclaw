@@ -1001,9 +1001,10 @@ export class RealtimeCallHandler {
       language: resolveCallTranscriptionLanguage(callRecord),
       audioFormat: REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ,
       interruptResponseOnInputAudio,
-      instructions: handlesAgentConsult
-        ? `${sessionInstructions}\n\nUse native agent delegation for OpenClaw work. To end the current call, say out loud that you are hanging up and delegate; the OpenClaw agent acts on the transcript. Other custom realtime function tools are unavailable in this session.`
-        : sessionInstructions,
+      instructions:
+        handlesAgentConsult && toolPolicy !== "none"
+          ? `${sessionInstructions}\n\nUse native agent delegation for OpenClaw work. To end the current call, say out loud that you are hanging up and delegate; the OpenClaw agent acts on the transcript. Other custom realtime function tools are unavailable in this session.`
+          : sessionInstructions,
       tools: handlesAgentConsult
         ? []
         : route.disabled

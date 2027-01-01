@@ -44,6 +44,10 @@ import {
   realtimeConversationUnavailableReason,
   resolveVoiceCallRealtimeTools,
 } from "./realtime-call-control.js";
+import {
+  DEFAULT_VOICE_CALL_REALTIME_INSTRUCTIONS,
+  NO_CONSULT_INSTRUCTIONS,
+} from "./realtime-defaults.js";
 import { resolveCallAgentId, resolveVoiceCallAgentId } from "./resolve-call-agent-id.js";
 import { resolveVoiceResponseModel } from "./response-model.js";
 import { setVoiceCallStateRuntime, type VoiceCallStateRuntime } from "./runtime-state.js";
@@ -194,6 +198,20 @@ async function createRealtimeInstructionsResolver(params: {
     warn: params.warn,
     agentId: params.config.agentId,
   });
+  const noConsultInstructions = params.config.realtime.consultSessions
+    ? await buildRealtimeVoiceInstructions({
+        baseInstructions:
+          genericConfig.realtime.instructions === DEFAULT_VOICE_CALL_REALTIME_INSTRUCTIONS
+            ? NO_CONSULT_INSTRUCTIONS
+            : genericConfig.realtime.instructions,
+        config: {
+          ...genericConfig,
+          realtime: { ...genericConfig.realtime, toolPolicy: "none", consultPolicy: "auto" },
+        },
+        coreConfig: params.coreConfig,
+        agentId: params.config.agentId,
+      })
+    : undefined;
   const entries = await Promise.all(
     listRealtimeAgentIds(params.config, params.coreConfig).map(async (agentId) => {
       const instructions = await buildRealtimeVoiceInstructions({
@@ -208,7 +226,11 @@ async function createRealtimeInstructionsResolver(params: {
   );
   const instructionsByAgentId = new Map(entries);
   return (call) => {
-    const instructions = instructionsByAgentId.get(resolveCallAgentId(call)) ?? genericInstructions;
+    const instructions =
+      noConsultInstructions !== undefined &&
+      resolveConsultRoute(params.config.realtime, call).disabled
+        ? noConsultInstructions
+        : (instructionsByAgentId.get(resolveCallAgentId(call)) ?? genericInstructions);
     const brief = buildCallBriefInstructions(call);
     return brief ? `${instructions}\n\n${brief}` : instructions;
   };
@@ -379,7 +401,7 @@ export async function createVoiceCallRuntime(params: {
             agentRuntime,
             agentId,
             sessionKey,
-            spawnedBy: parentKey,
+            spawnedBy: requesterSessionKey,
           };
           await assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync(modelLockParams);
           assertCallCurrent();
@@ -393,12 +415,13 @@ export async function createVoiceCallRuntime(params: {
               creation: sessionCreation,
               createMissing:
                 !pinnedKey &&
-                !(await resolveCallSessionCreation({
-                  cfg,
-                  agentRuntime,
-                  agentId,
-                  requesterSessionKey,
-                })),
+                (scope !== undefined ||
+                  !(await resolveCallSessionCreation({
+                    cfg,
+                    agentRuntime,
+                    agentId,
+                    requesterSessionKey,
+                  }))),
             });
             assertCallCurrent();
           }

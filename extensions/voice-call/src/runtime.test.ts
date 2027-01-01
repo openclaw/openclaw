@@ -809,6 +809,32 @@ describe("createVoiceCallRuntime lifecycle", () => {
     expect(runAgentTurn).not.toHaveBeenCalled();
   });
 
+  it("stamps a fresh routed session without forking the sandboxed requester", async () => {
+    const key = "agent:main:project";
+    const creation = {
+      sandbox: "required",
+      actor: { type: "human", source: "profile", id: "guest" },
+    };
+    const store: Record<string, unknown> = {
+      [key]: { sessionId: "source", sandbox: "required", createdActor: creation.actor },
+    };
+    setConsultCall({
+      direction: "outbound",
+      metadata: { requesterSessionKey: key, sessionCreation: creation },
+    });
+    const run = answeringAgent("Answer.");
+    const handler = await startConsult(
+      createRealtimeConfig({ consultSessions: { "*": { inbound: "none", outbound: "per-call" } } }),
+      createConsultRuntime(run, store),
+    );
+    await handler({ question: "Status?" }, "call-1", {});
+    expect(store["agent:main:voice:call:call-1"]).toMatchObject({
+      sandbox: "required",
+      createdActor: creation.actor,
+    });
+    expect(consultParamsFrom(run).toolPolicyCeilingSessionKey).toBe(key);
+  });
+
   it("always exposes the built-in end-call tool without allowing configured replacement", async () => {
     const config = createRealtimeConfig({
       toolPolicy: "none",
