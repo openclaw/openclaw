@@ -47,7 +47,11 @@ const normalizedProviderFixtures = [
           snippets: [legacySearchText(braveRow.snippet), "Brave second snippet"],
           siteName: braveRow.siteName,
         },
-        { ...firecrawlRow, description: "description", content: "full page" },
+        {
+          ...firecrawlRow,
+          description: [legacySearchText("first"), legacySearchText("second")].join("\n\n"),
+          content: "full page",
+        },
       ],
       sources: [{ url: braveRow.url }],
     },
@@ -56,7 +60,7 @@ const normalizedProviderFixtures = [
       kind: "results",
       results: [
         { ...braveRow, snippet: "snippet\n\nBrave second snippet" },
-        { ...firecrawlRow, snippet: "description" },
+        { ...firecrawlRow, snippet: "first\n\nsecond" },
       ],
     },
   },
