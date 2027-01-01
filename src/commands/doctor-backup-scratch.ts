@@ -1,6 +1,7 @@
 import os from "node:os";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { formatRecoveryCommand } from "../cli/command-format.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { maintainBackupScratch } from "../infra/backup-scratch.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { readBackupArchiveDirectories } from "../state/backup-run-records.js";
@@ -18,7 +19,14 @@ export async function noteBackupScratchHealth(
       "Backups",
     );
   }
-  const report = await maintainBackupScratch({ roots, repair: shouldRepair });
+  const report = await maintainBackupScratch({
+    roots,
+    repair: shouldRepair,
+    probeTimeoutMs:
+      process.platform === "darwin"
+        ? resolveTimeoutMs("doctor.backup-folder", 5_000, undefined, env)
+        : undefined,
+  });
   const lines = [
     ...report.unchecked.map(
       (directory) =>

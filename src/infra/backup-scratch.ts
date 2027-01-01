@@ -5,10 +5,17 @@ import os from "node:os";
 import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { getChildLogger } from "../logging/logger.js";
+import { runCommandWithTimeout } from "../process/exec.js";
 import { listDirectoryTreeStrict } from "./directory-walk.js";
 import { ignoreMissingPath, isMissingPathError } from "./errno.js";
-import { formatErrorMessage, hasErrnoCode } from "./errors.js";
+import { formatErrorMessage } from "./errors.js";
 import { root as createRoot, type Root } from "./fs-safe.js";
+import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
+import {
+  resolveRuntimeWorkerArgv,
+  resolveRuntimeWorkerEnv,
+  resolveRuntimeWorkerUrl,
+} from "./runtime-worker-url.js";
 import { retireSqliteDatabaseAdmissionForPath } from "./sqlite-database-admission.js";
 import { isSqliteLockError } from "./sqlite-error-diagnostics.js";
 import { createPrivateSqliteTempDirectory } from "./sqlite-private-directory.js";
@@ -381,8 +388,32 @@ export async function finishBackupScratch(
   return cleanup.status === "failed" ? cleanup.warning : undefined;
 }
 
+async function readScratchRoot(folder: string, timeoutMs?: number) {
+  if (timeoutMs === undefined || folder === os.tmpdir()) {
+    const root = await fs.realpath(folder).catch(ignoreMissingPath);
+    return root ? { root, names: await fs.readdir(root) } : undefined;
+  }
+  const worker = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.backupScratchProbe);
+  const result = await runCommandWithTimeout(
+    [process.execPath, ...resolveRuntimeWorkerArgv(worker), folder],
+    { timeoutMs, killSignal: "SIGKILL", baseEnv: resolveRuntimeWorkerEnv(worker, process.env) },
+  );
+  if (result.termination === "timeout") {
+    throw new Error("The folder took too long to open. Check that OpenClaw can read it.");
+  }
+  if (result.code !== 0 || result.outputLimitExceeded) {
+    throw new Error("Couldn’t read the backup folder. Check its permissions.");
+  }
+  const [root, ...names] = result.stdout.split("\0");
+  if (root && !path.isAbsolute(root)) {
+    throw new Error("Couldn’t identify the backup folder.");
+  }
+  return root ? { root, names } : undefined;
+}
+
 export async function maintainBackupScratch(params: {
   roots?: readonly string[];
+  probeTimeoutMs?: number;
   repair: boolean;
   log?: (message: string) => void;
 }): Promise<BackupScratchReport> {
@@ -394,47 +425,39 @@ export async function maintainBackupScratch(params: {
     warnings: [],
   };
   const roots = new Set<string>();
-  for (const root of params.roots ?? [os.tmpdir()]) {
+  for (const folder of params.roots ?? [os.tmpdir()]) {
     try {
-      roots.add(await fs.realpath(root));
-    } catch (error) {
-      if (!hasErrnoCode(error, "ENOENT")) {
-        report.warnings.push(
-          `Cannot inspect backup scratch in ${root}: ${formatErrorMessage(error)}`,
-        );
+      const listing = await readScratchRoot(folder, params.probeTimeoutMs);
+      if (!listing || roots.has(listing.root)) {
+        continue;
       }
-    }
-  }
-  for (const root of roots) {
-    try {
-      for (const entry of await fs.readdir(root, { withFileTypes: true })) {
-        if (!scratchName.test(entry.name)) {
+      const { root, names } = listing;
+      roots.add(root);
+      for (const name of names) {
+        if (!scratchName.test(name)) {
           continue;
         }
-        const directory = path.join(root, entry.name);
-        if (!entry.isDirectory()) {
-          report.warnings.push(
-            `Backup scratch entry preserved at ${directory}: not a directory. Inspect it before manual cleanup.`,
-          );
-          continue;
-        }
+        const directory = path.join(root, name);
         let release: SqliteStagingToken | undefined;
         try {
           const before = await fs.lstat(directory, { bigint: true });
-          if (
-            !before.isDirectory() ||
-            (process.getuid && before.uid !== BigInt(process.getuid()))
-          ) {
+          if (!before.isDirectory()) {
+            report.warnings.push(
+              `Backup scratch entry preserved at ${directory}: not a directory. Inspect it before manual cleanup.`,
+            );
+            continue;
+          }
+          if (process.getuid && before.uid !== BigInt(process.getuid())) {
             continue;
           }
           const token = await fs
             .lstat(path.join(directory, SQLITE_STAGING_TOKEN_FILES[0]))
             .catch(ignoreMissingPath);
-          const owned = entry.name.startsWith(ownedPrefix);
+          const owned = name.startsWith(ownedPrefix);
           if (!params.repair || (!token && !owned)) {
             await inspectScratchPayload(directory);
           }
-          if (!token && !owned && !entry.name.startsWith(retiredPrefix)) {
+          if (!token && !owned && !name.startsWith(retiredPrefix)) {
             report.warnings.push(
               `Legacy backup scratch at ${directory} has no lifetime token. Confirm older backup processes have stopped before removing it.`,
             );
@@ -493,7 +516,7 @@ export async function maintainBackupScratch(params: {
       }
     } catch (error) {
       report.warnings.push(
-        `Cannot inspect backup scratch in ${root}: ${formatErrorMessage(error)}`,
+        `Cannot inspect backup scratch in ${folder}: ${formatErrorMessage(error)}`,
       );
     }
   }
