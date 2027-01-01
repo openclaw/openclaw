@@ -5,7 +5,7 @@ import type { PaneSessionChangeOptions, SplitPanePage } from "./chat-pane-shared
 import { returnPane } from "./split-layout-return.ts";
 import { panesOf, reservedPanes, setActivePane, setPaneSession } from "./split-layout.ts";
 
-type LeftPane = { restore: () => void; release?: () => void };
+type LeftPane = { stayed: () => boolean; restore: () => void; release?: () => void };
 
 function leavePane(page: SplitPanePage): LeftPane {
   const layout = page.layout();
@@ -21,7 +21,9 @@ function leavePane(page: SplitPanePage): LeftPane {
       : open.map((pane) => `${pane.id} ${pane.sessionKey}`).join(",");
   };
   const stayed = (left: string) =>
-    openPanes() === left && areUiSessionKeysEquivalent(page.routeSessionKey(), page.sessionKey);
+    page.navigable() &&
+    openPanes() === left &&
+    areUiSessionKeysEquivalent(page.routeSessionKey(), page.sessionKey);
   const parentPane = panes().find(
     (pane) =>
       pane.id !== page.paneId && areUiSessionKeysEquivalent(pane.sessionKey, page.sessionKey),
@@ -37,6 +39,7 @@ function leavePane(page: SplitPanePage): LeftPane {
     show(page.sessionKey);
     const left = openPanes();
     return {
+      stayed: () => stayed(left),
       restore: () => {
         if (stayed(left)) {
           show(page.sourceSessionKey);
@@ -50,6 +53,7 @@ function leavePane(page: SplitPanePage): LeftPane {
   page.close(setActivePane(layout, parentPane.id), page.paneId, false, true);
   const left = openPanes();
   return {
+    stayed: () => stayed(left),
     restore: () => {
       const returned = stayed(left) ? returnPane(layout, page.layout(), page.paneId) : undefined;
       release();
@@ -92,12 +96,16 @@ export async function archiveSideChat(
       if (settled || isArchiveHeld(key) || visibility === "pending") {
         return;
       }
+      if (visibility) {
+        left?.release?.();
+        if (left?.stayed()) {
+          return;
+        }
+      }
       settled = true;
       stopHeld();
       stopSessions();
-      if (visibility) {
-        left?.release?.();
-      } else {
+      if (!visibility) {
         left?.restore();
       }
     });

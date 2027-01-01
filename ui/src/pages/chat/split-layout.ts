@@ -32,7 +32,6 @@ export function splitRatio(weights: number[], index: number, context: string): n
   return before / (before + after);
 }
 
-/** Closed panes that may still return. A new pane does not take their ids. */
 export const reservedPanes = new Set<{ id: string }>();
 
 function nextSplitId(entries: readonly { id: string }[], prefix: "c" | "p"): string {

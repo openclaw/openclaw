@@ -153,6 +153,26 @@ suite.define(() => {
     });
   });
 
+  it("does not reopen it behind another page when Undo comes after you left Chat", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      await installMockGateway(page, { sessionKey: parentKey, sessions: [parent, latest, older] });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await openChatSidePanelType(page, "Side chat");
+      await expect.poll(() => page.url()).toContain("latest");
+      await archiveCurrent(page).click();
+      await expect.poll(() => visibleChats(page).count()).toBe(1);
+      await page.evaluate(() => {
+        history.pushState({}, "", "/usage");
+        dispatchEvent(new PopStateEvent("popstate"));
+      });
+      await expect.poll(() => visibleChats(page).count()).toBe(0);
+      await undo(page).click();
+      await page.goBack();
+      await expect.poll(() => visibleChats(page).count()).toBe(1);
+      expect(page.url()).not.toContain("latest");
+    });
+  });
+
   it("keeps an attached file when the archive is undone", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       await installMockGateway(page, { sessionKey: parentKey, sessions: [parent, latest] });
@@ -303,6 +323,27 @@ suite.define(() => {
       await expect.poll(() => visibleChats(page).count()).toBe(2);
       await expect.poll(() => page.url()).toContain("latest");
       await file.waitFor();
+    });
+  });
+
+  it("brings the side chat and its file back when the connection drops before the archive", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessionKey: parentKey,
+        sessions: [parent, latest],
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await openChatSidePanelType(page, "Side chat");
+      await expect.poll(() => page.url()).toContain("latest");
+      const file = await attachNotes(page);
+      await archiveCurrent(page).click();
+      await expect.poll(() => visibleChats(page).count()).toBe(1);
+      await gateway.closeLatest(1006, "synthetic network interruption");
+      await dismiss(page).click();
+      await expect.poll(() => visibleChats(page).count()).toBe(2);
+      await expect.poll(() => page.url()).toContain("latest");
+      await file.waitFor();
+      expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
     });
   });
 
