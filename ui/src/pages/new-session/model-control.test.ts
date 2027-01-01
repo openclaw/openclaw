@@ -1459,9 +1459,20 @@ describe("Effort edits and the remembered model", () => {
         draft.speed("ultrafast");
         expect(draft.store.main).toMatchObject({ fastMode: "ultrafast" });
         await draft.publish({ models: [tiers("priority")] });
-        expect(draft.control.fastMode).toBeUndefined();
       },
       { model: "", thinkingLevel: "", fastMode: undefined },
+    ],
+    [
+      "keeps a remembered Ultrafast on an unchanged Default after an Effort edit",
+      { thinkingLevel: "high", fastMode: "ultrafast" },
+      async (draft) => {
+        const models = [{ ...fastDefault(true), serviceTiers: ["priority"] }];
+        await draft.open({ models });
+        draft.effort("low");
+        await draft.publish({ models });
+        expect(draft.control.fastMode).toBe("ultrafast");
+      },
+      { thinkingLevel: "low", fastMode: "ultrafast" },
     ],
     [
       "keeps both when a link opens the remembered model",

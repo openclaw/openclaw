@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
+import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
 import { identityPreferences } from "./draft-worktree-preferences.test-support.ts";
 import { replaceBrowserPreference } from "./preferences.ts";
 
@@ -274,3 +275,36 @@ it.each([
     expect(prefs.stored()).toEqual({ ...saved, thinkingLevel: expected });
   },
 );
+
+it("skips an Effort edit that the catalog withdraws before the profile arrives", async () => {
+  const model = (...efforts: string[]) => ({
+    id: "gpt-5.6-luna",
+    name: "gpt-5.6-luna",
+    provider: "openai",
+    reasoning: true,
+    thinkingLevels: efforts.map((level) => ({ id: level, label: level })),
+  });
+  let catalog: object = { models: [model("low", "xhigh")], pendingProviders: ["late"] };
+  const saved = { thinkingLevel: "low" };
+  const prefs = identityPreferences(true, async () => catalog as never, {
+    [migrationKey]: true,
+    [mainKey]: saved,
+  });
+  const release = createDeferred();
+  prefs.beforeRead.mockImplementationOnce(() => release.promise);
+  const draft = prefs.make();
+  const control = draft.place.modelControl;
+  await vi.waitFor(() => expect(control.metadataRead).toBeDefined());
+  await control.metadataRead;
+  const props = control.renderProps({ context: draft.context, agentId: "main", sending: false });
+  props.onThinkingSelect?.("xhigh", props.sessionKey);
+  expect(control.thinkingLevel).toBe("xhigh");
+  catalog = { models: [model("low")] };
+  invalidateChatMetadataStore(draft.context.gateway.snapshot.client!);
+  props.onModelPickerOpen?.();
+  await vi.waitFor(() => expect(control.thinkingLevel).toBe(""));
+  release.resolve();
+  await prefs.ready(draft);
+  await draft.gateway.persistModelPreference("main", {});
+  expect(prefs.stored()).toEqual(saved);
+});

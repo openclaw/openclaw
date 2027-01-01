@@ -163,6 +163,8 @@ export abstract class NewSessionModelSelection {
     }
   }
 
+  private effortEdit = { withdrawn: false };
+
   protected abstract matchSavedModel(): (saved: NewSessionPreference | null | undefined) => boolean;
 
   protected readonly selectThinkingLevel = (value: string) => {
@@ -172,7 +174,10 @@ export abstract class NewSessionModelSelection {
     this.markExplicitSelection();
     const patch = { thinkingLevel: value };
     const matches = this.matchSavedModel();
-    this.onSelectionChange(patch, (saved) => (matches(saved) ? patch : undefined));
+    const edit = (this.effortEdit = { withdrawn: false });
+    this.onSelectionChange(patch, (saved) =>
+      !edit.withdrawn && matches(saved) ? patch : undefined,
+    );
     this.onDraftSelectionChange?.();
     this.notify();
   };
@@ -322,6 +327,17 @@ export abstract class NewSessionModelSelection {
     const accessChanged = this.cyberAccessProgram !== preference.cyberAccessProgram;
     this.cyberAccessProgram = preference.cyberAccessProgram;
     return this.applyModelSelection(selection) || accessChanged;
+  }
+
+  protected reconcileEffortEdit(options: Parameters<typeof reconcilePreference>[1]) {
+    const { thinkingLevel } = reconcilePreference(
+      { agentRuntime: this.agentRuntime, thinkingLevel: this.thinkingLevel },
+      options,
+    );
+    if (thinkingLevel !== this.thinkingLevel) {
+      this.thinkingLevel = thinkingLevel;
+      this.effortEdit.withdrawn = true;
+    }
   }
 
   protected repairPreference(

@@ -139,15 +139,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
               if (this.pendingSelectionGeneration === this.selectionGeneration) {
                 this.restorePreference();
               } else if (!this.selected && this.canRepairPreference()) {
-                this.restoreModelPreference(
-                  {
-                    agentRuntime: this.agentRuntime,
-                    thinkingLevel: this.thinkingLevel,
-                    fastMode: this.fastMode,
-                    cyberAccessProgram: this.cyberAccessProgram,
-                  },
-                  { ...this.reconcileOptions(), modelSwitch: true },
-                );
+                this.reconcileEffortEdit(this.reconcileOptions());
               }
             }
             this.initialModelPending = false;
