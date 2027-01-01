@@ -1,5 +1,7 @@
+import { dirname } from "node:path";
 import {
   isDefaultInstallIdentity,
+  normalizePathForComparison as comparablePath,
   resolveConfigPath,
   resolveStateDir,
 } from "../../config/paths.js";
@@ -80,13 +82,22 @@ async function loadDaemonConfigContext(
         deep: opts.deep,
       });
 
+  const { path: cli, exists: cliExists } = cliConfigRead.summary;
+  const { path: daemon, exists: daemonExists } = daemonConfigRead.summary;
   return {
     mergedDaemonEnv,
     cliCfg: cliConfigRead.cfg,
     daemonCfg: daemonConfigRead.cfg,
     cliConfigSummary: cliConfigRead.summary,
     daemonConfigSummary: daemonConfigRead.summary,
-    configMismatch: cliConfigRead.summary.path !== daemonConfigRead.summary.path,
+    configMismatch:
+      cli !== daemon &&
+      (!cliExists ||
+        !daemonExists ||
+        comparablePath(cli) !== comparablePath(daemon) ||
+        comparablePath(dirname(cli)) !== comparablePath(dirname(daemon)) ||
+        comparablePath(resolveStateDir(process.env)) !==
+          comparablePath(resolveStateDir(mergedDaemonEnv))),
   };
 }
 

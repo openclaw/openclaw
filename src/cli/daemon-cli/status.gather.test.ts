@@ -1391,6 +1391,28 @@ describe("gatherDaemonStatus", () => {
     },
   });
 
+  it("only clears config drift for aliases of the same config folder and state", async () => {
+    const root = tempDirs.make("status-config-alias-");
+    const state = path.join(root, "state");
+    const alias = path.join(root, "alias");
+    await fs.mkdir(state);
+    await fs.symlink(state, alias, "junction");
+    await fs.writeFile(path.join(state, "openclaw.json"), "{}");
+    setTestEnvValue("OPENCLAW_STATE_DIR", state);
+    setTestEnvValue("OPENCLAW_CONFIG_PATH", path.join(state, "openclaw.json"));
+    for (const serviceState of [alias, root]) {
+      serviceReadCommand.mockResolvedValueOnce(
+        serviceCommand({
+          OPENCLAW_STATE_DIR: serviceState,
+          OPENCLAW_CONFIG_PATH: path.join(alias, "openclaw.json"),
+        }),
+      );
+      const status = await gatherStatus({ probe: false });
+      expect(status.config?.daemon?.path).toBe(path.join(alias, "openclaw.json"));
+      expect(status.config?.mismatch).toBe(serviceState === root ? true : undefined);
+    }
+  });
+
   it("reads installed service config without borrowing the caller's state selectors", async () => {
     await withStatusConfig("{}", async (callerConfigPath) => {
       const status = await gatherStatus({ probe: false, deep: true });
