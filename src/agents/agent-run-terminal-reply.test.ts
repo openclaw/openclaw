@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
+import type { SettledAgentTurn } from "../auto-reply/reply/agent-runner-execution.types.js";
 import { resolveAutomationReplyState } from "../auto-reply/reply/automation-reply-payloads.js";
 import {
   filterAgentRunTerminalPayloadsForPresentation,
+  isHeartbeatOnlyReplyText,
   prepareAgentRunTerminalReply,
 } from "./agent-run-terminal-reply.js";
+import { isExternalGroupHeartbeatSilenceEligible } from "./reply-completion.js";
 
 describe("prepareAgentRunTerminalReply", () => {
   it.each([
@@ -95,22 +98,25 @@ describe("prepareAgentRunTerminalReply", () => {
     "<final>HEARTBEAT_OK</final>",
     "<think>quiet</think>\nHEARTBEAT_OK",
     "<think>quiet</think>\n<final>HEARTBEAT_OK</final>",
-  ])("keeps a heartbeat-only reply %j silent", (rawText) => {
-    expect(prepareAgentRunTerminalReply({ rawText })).toEqual({
-      text: "",
-      terminalReply: { disposition: "silent" },
-    });
+  ])("recognizes a heartbeat-only reply %j without silencing it by default", (rawText) => {
+    expect(isHeartbeatOnlyReplyText(rawText)).toBe(true);
+    expect(prepareAgentRunTerminalReply({ rawText }).terminalReply.disposition).toBe("visible");
   });
 
   it.each([
     "HEARTBEAT_OK Everything is ready.",
     "Everything is ready. HEARTBEAT_OK",
     "Mention HEARTBEAT_OK in an answer.",
+    "HEARTBEAT_OK\n<https://example.org/report>",
   ])("keeps visible text beside a heartbeat token in %j", (rawText) => {
+    expect(isHeartbeatOnlyReplyText(rawText)).toBe(false);
     expect(prepareAgentRunTerminalReply({ rawText })).toEqual({
       text: rawText,
       terminalReply: { disposition: "visible", text: rawText },
     });
+    expect(
+      filterAgentRunTerminalPayloadsForPresentation({ payloads: [{ text: rawText }] }),
+    ).toEqual([{ text: rawText }]);
   });
 
   it("keeps an empty reply empty instead of authored silence", () => {
@@ -119,20 +125,60 @@ describe("prepareAgentRunTerminalReply", () => {
     });
   });
 
-  it("completes a required heartbeat-only turn silently", () => {
-    const prepared = prepareAgentRunTerminalReply({ rawText: "HEARTBEAT_OK" });
+  it.each([
+    { chatType: "group", replyExpectation: "required", eligible: true },
+    { chatType: "channel", replyExpectation: "required", eligible: true },
+    { chatType: "direct", replyExpectation: "required", eligible: false },
+    { chatType: "group", replyExpectation: "result-required", eligible: false },
+    { chatType: "group", replyExpectation: "optional", eligible: false },
+    { chatType: undefined, replyExpectation: "required", eligible: false },
+  ] as const)(
+    "scopes heartbeat silence eligibility to external group turns ($chatType/$replyExpectation)",
+    ({ chatType, replyExpectation, eligible }) => {
+      expect(
+        isExternalGroupHeartbeatSilenceEligible({
+          chatType,
+          replyExpectation,
+          inputProvenance: { kind: "external_user" },
+          trigger: "user",
+        }),
+      ).toBe(eligible);
+    },
+  );
+
+  it("does not extend heartbeat silence to synthetic or scheduled group turns", () => {
+    const base = { chatType: "group", replyExpectation: "required" } as const;
+    expect(
+      isExternalGroupHeartbeatSilenceEligible({
+        ...base,
+        inputProvenance: { kind: "internal_system", sourceTool: "cron_execution" },
+      }),
+    ).toBe(false);
+    expect(isExternalGroupHeartbeatSilenceEligible({ ...base, trigger: "cron" })).toBe(false);
+  });
+
+  it("completes a settled silent turn without a missing-answer outcome", () => {
     const presented = filterAgentRunTerminalPayloadsForPresentation({
       payloads: [{ text: "HEARTBEAT_OK" }],
     });
     expect(presented).toEqual([]);
 
-    const execution = {
+    const execution: SettledAgentTurn = {
+      kind: "settled",
       status: "ok",
       result: {
         payloads: presented,
-        meta: { terminalReply: prepared.terminalReply },
+        meta: {
+          durationMs: 1,
+          agentMeta: { sessionId: "session", provider: "provider", model: "model" },
+          terminalReply: { disposition: "silent" },
+          terminalReplyExpectation: "required",
+        },
       },
-    } as never;
+      resolved: { provider: "provider", model: "model" },
+      fallback: { exhausted: false, attempts: [] },
+      autoCompactionCount: 0,
+    };
     const completion = resolveAutomationReplyState(execution).resolveCompletion(
       "required",
       "missing",

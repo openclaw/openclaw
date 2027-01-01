@@ -431,6 +431,7 @@ it.each<
   [output: string, summary: string | undefined, outputMaxBytes?: number, truncated?: boolean]
 >([
   ["NO_REPLY\n", undefined],
+  ["HEARTBEAT_OK\n", "HEARTBEAT_OK"],
   ["NO_REPLY\nNO_REPLY", "NO_REPLY"],
   ["NO_REPLY.", "NO_REPLY."],
   [" NO_REPLY\nReport", "NO_REPLY\nReport"],

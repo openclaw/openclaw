@@ -109,7 +109,7 @@ Google Chat and channels without native threads do not support this option. Exte
 
 - If the message tool is unavailable under the active tool policy, OpenClaw falls back to automatic replies. `openclaw doctor` warns about this mismatch.
 - Native slash commands and authorized text `/...` commands always reply visibly. Unauthorized text `/...` turns in groups stay message-tool-only.
-- A token-only `NO_REPLY` ends a turn silently in either mode and discards unsent text. `agents.defaults.silentReply.group: "allow"` or `surfaces.<id>.silentReply.group` makes replies to unaddressed requests optional. The legacy `HEARTBEAT_OK` marker does not request silence; replace it with `NO_REPLY` in workspace instructions. See [Silent replies](/concepts/messages#silent-replies).
+- A token-only `NO_REPLY` ends a turn silently in either mode and discards unsent text. `agents.defaults.silentReply.group: "allow"` or `surfaces.<id>.silentReply.group` makes replies to unaddressed requests optional. For legacy workspace instructions, an acknowledgement-only `HEARTBEAT_OK` also ends an external group or channel turn silently when a reply would otherwise be owed; it does not request silence in direct chats or other runs. `NO_REPLY` remains the documented marker for new instructions. See [Silent replies](/concepts/messages#silent-replies).
 - Failed replies use generic copy. Set `messages.providerErrorDetails.group: true` to add a short, redacted `Error details:` line. The older key `messages.groupChat.providerErrorDetails` still works.
 - `/verbose on` (or `/verbose full`) shows tool and progress summaries for the current session; `/verbose off` hides them again.
 - `messages` config changes apply without a restart unless `gateway.reload.mode` is `"off"`.

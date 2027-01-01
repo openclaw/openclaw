@@ -794,7 +794,7 @@ describe("completion announcement", () => {
     });
   });
 
-  it.each(["NO_REPLY", "Scheduled report\nNO_REPLY"])(
+  it.each(["NO_REPLY", "Scheduled report\nNO_REPLY", "HEARTBEAT_OK"])(
     "delivers prepared script text literally without a second control parser: %s",
     async (text) => {
       await withCompletionFixture("script", async (fixture) => {

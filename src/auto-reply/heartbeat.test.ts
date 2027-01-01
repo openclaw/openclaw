@@ -31,6 +31,9 @@ describe("stripHeartbeatToken", () => {
     [`hello ${HEARTBEAT_TOKEN} there`, `hello ${HEARTBEAT_TOKEN} there`, false],
     [`<code>${HEARTBEAT_TOKEN}</code>\nfirst\n  second`, "first\n  second", true],
     [`first\n  second ${HEARTBEAT_TOKEN}.`, "first\n  second.", true],
+    [`${HEARTBEAT_TOKEN}\n<https://example.org/report>`, "<https://example.org/report>", true],
+    [`<https://example.org/report>\n${HEARTBEAT_TOKEN}`, "<https://example.org/report>", true],
+    [`${HEARTBEAT_TOKEN} <b>Alert: disk full.</b>`, "<b>Alert: disk full.</b>", true],
   ] as const)("preserves content around the token in %s", (input, text, didStrip) => {
     expectStripped(input, "message", false, text, didStrip);
   });

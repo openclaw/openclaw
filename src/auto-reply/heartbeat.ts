@@ -119,12 +119,15 @@ export function stripHeartbeatToken(
 
   const strippedOriginal = stripTokenAtEdges(trimmed);
   const strippedNormalized = stripTokenAtEdges(trimmedNormalized);
+  const hasSubstantiveText = (text: string) => /[\p{L}\p{N}]/u.test(text);
   const picked =
-    strippedNormalized.didStrip && !strippedNormalized.text
-      ? strippedNormalized
-      : strippedOriginal.didStrip && strippedOriginal.text
-        ? strippedOriginal
-        : strippedNormalized;
+    strippedOriginal.didStrip && hasSubstantiveText(strippedOriginal.text)
+      ? strippedOriginal
+      : strippedNormalized.didStrip && !strippedNormalized.text
+        ? strippedNormalized
+        : strippedOriginal.didStrip && strippedOriginal.text
+          ? strippedOriginal
+          : strippedNormalized;
   if (!picked.didStrip) {
     return { shouldSkip: false, text: trimmed, didStrip: false };
   }

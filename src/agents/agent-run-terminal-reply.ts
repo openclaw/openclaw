@@ -79,16 +79,31 @@ function isHeartbeatOnlyText(text: string): boolean {
   return stripped.didStrip && stripped.shouldSkip;
 }
 
-function isAuthoredSilenceText(text: string): boolean {
-  return isSilentReplyText(text) || isHeartbeatOnlyText(text);
+export function isHeartbeatOnlyReplyText(rawText: string | undefined): boolean {
+  if (!rawText) {
+    return false;
+  }
+  const tagged = readTaggedReplyControl(rawText);
+  if (tagged) {
+    return tagged.text !== undefined && isHeartbeatOnlyText(tagged.text);
+  }
+  if (isHeartbeatOnlyText(rawText)) {
+    return true;
+  }
+  const lastClose = scanReasoningTags(rawText).tags.findLast((tag) => tag.isClose);
+  return (
+    lastClose !== undefined &&
+    isHeartbeatOnlyReplyText(rawText.slice(lastClose.index + lastClose.text.length)) &&
+    isHeartbeatOnlyText(stripReasoningTagsFromMarkdown(rawText, { mode: "strict", scope: "all" }))
+  );
 }
 
 function isSilentAfterClosedReasoning(rawText: string): boolean {
   const lastClose = scanReasoningTags(rawText).tags.findLast((tag) => tag.isClose);
   return (
     lastClose !== undefined &&
-    isAuthoredSilenceText(rawText.slice(lastClose.index + lastClose.text.length)) &&
-    isAuthoredSilenceText(stripReasoningTagsFromMarkdown(rawText, { mode: "strict", scope: "all" }))
+    isSilentReplyText(rawText.slice(lastClose.index + lastClose.text.length)) &&
+    isSilentReplyText(stripReasoningTagsFromMarkdown(rawText, { mode: "strict", scope: "all" }))
   );
 }
 
@@ -97,13 +112,11 @@ export function prepareAgentRunTerminalReply(params: {
 }): PreparedAgentRunTerminalReply {
   const rawText = params.rawText ?? "";
   const tagged = readTaggedReplyControl(rawText);
-  const preparedText = tagged
+  const text = tagged
     ? tagged.text
     : isSilentAfterClosedReasoning(rawText)
       ? undefined
       : prepareAgentRunReplyText(rawText);
-  const text =
-    preparedText !== undefined && isHeartbeatOnlyText(preparedText) ? undefined : preparedText;
   return {
     text: text ?? "",
     terminalReply:

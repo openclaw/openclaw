@@ -942,7 +942,7 @@ describe("terminal resolution", () => {
     },
   );
 
-  it("retries a presentation-hidden acknowledgement when a result is required", async () => {
+  it("surfaces the canonical missing-result outcome for a presentation-hidden acknowledgement", async () => {
     const text = "HEARTBEAT_OK";
     const input = makeTerminalInput({
       ...replaySafeTextInput(text),
@@ -953,9 +953,63 @@ describe("terminal resolution", () => {
 
     const resolved = await resolveEmbeddedRunTerminal(input);
 
-    expect(resolved).toEqual({ action: "retry" });
-    expect(input.sessionPromptState.activateInternalPrompt).toHaveBeenCalledOnce();
+    expectComplete(resolved);
+    expect(resolved.result.meta.error).toMatchObject({
+      kind: "incomplete_turn",
+      message: "No answer was returned. Ask again if you still need one.",
+    });
+    expect(resolved.result.meta.terminalReply).toEqual({ disposition: "empty" });
+    expect(resolved.result.meta.finalAssistantVisibleText).toBeUndefined();
+    expect(resolved.result.meta.finalAssistantRawText).toBeUndefined();
+    expect(resolved.result.payloads).toBeUndefined();
+    expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { chatType: "group", silent: true },
+    { chatType: "channel", silent: true },
+    { chatType: "direct", silent: false },
+  ] as const)(
+    "scopes a required heartbeat acknowledgement by chat type ($chatType)",
+    async ({ chatType, silent }) => {
+      const text = "HEARTBEAT_OK";
+      const input = makeTerminalInput({
+        ...replaySafeTextInput(text),
+        payloadsWithToolMedia: [{ text }],
+        payloadsForVisibleCompletion: [],
+        finalAssistantVisibleText: text,
+        runParams: {
+          chatType,
+          terminalReplyExpectation: "required",
+          trigger: "user",
+          inputProvenance: { kind: "external_user" },
+        },
+      });
+
+      const resolved = await resolveEmbeddedRunTerminal(input);
+
+      if (silent) {
+        expectComplete(resolved);
+        expect(resolved.result.meta.error).toBeUndefined();
+        expect(resolved.result.meta.terminalReply).toEqual({ disposition: "silent" });
+        expect(resolved.result.meta.finalAssistantVisibleText).toBeUndefined();
+        expect(resolved.result.meta.finalAssistantRawText).toBe(text);
+        expect(resolved.result.payloads).toBeUndefined();
+        expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+      } else {
+        expectComplete(resolved);
+        expect(resolved.result.meta.error).toMatchObject({
+          kind: "incomplete_turn",
+          message: "No answer was returned. Ask again if you still need one.",
+        });
+        expect(resolved.result.meta.terminalReply).toEqual({ disposition: "empty" });
+        expect(resolved.result.payloads?.[0]?.text).toBe(
+          "No answer was returned. Ask again if you still need one.",
+        );
+        expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it.each([
     { name: "an optional turn", terminalReplyExpectation: "optional", delivered: false },
@@ -980,7 +1034,7 @@ describe("terminal resolution", () => {
 
       expectComplete(resolved);
       expect(resolved.result.meta.error).toBeUndefined();
-      expect(resolved.result.payloads).toEqual(delivered ? [{ text }] : undefined);
+      expect(resolved.result.payloads).toEqual([{ text }]);
       expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
     },
   );

@@ -281,11 +281,45 @@ it.each([
     }
 
     expect(result.meta.error).toBeUndefined();
-    expect(result.meta.terminalReply).toEqual({ disposition: "silent" });
+    expect(result.meta.terminalReply).toEqual({
+      disposition: "visible",
+      text: "HEARTBEAT_OK",
+    });
+    expect(result.payloads?.[0]?.text).toBe("HEARTBEAT_OK");
     if (media) {
       expect(result.payloads?.flatMap((payload) => payload.mediaUrls ?? [])).toContain(media[0]);
-    } else {
+    }
+  },
+);
+
+it.each([
+  { chatType: "group", silent: true },
+  { chatType: "channel", silent: true },
+  { chatType: "direct", silent: false },
+] as const)(
+  "scopes a required CLI heartbeat acknowledgement by chat type ($chatType)",
+  ({ chatType, silent }) => {
+    const context = replyContext("required");
+    context.params.trigger = "user";
+    context.params.chatType = chatType;
+    context.params.inputProvenance = { kind: "external_user" };
+    const result = testRunResult({ context, output: { text: "HEARTBEAT_OK" } });
+
+    if (silent) {
+      expect(result.meta.error).toBeUndefined();
+      expect(result.meta.terminalReply).toEqual({ disposition: "silent" });
+      expect(result.meta.finalAssistantVisibleText).toBeUndefined();
+      expect(result.meta.finalAssistantRawText).toBe("HEARTBEAT_OK");
       expect(result.payloads).toBeUndefined();
+    } else {
+      expect(result.meta.error).toMatchObject({
+        kind: "incomplete_turn",
+        message: "No answer was returned. Ask again if you still need one.",
+      });
+      expect(result.meta.terminalReply).toEqual({ disposition: "empty" });
+      expect(result.payloads?.[0]?.text).toBe(
+        "No answer was returned. Ask again if you still need one.",
+      );
     }
   },
 );
@@ -322,7 +356,10 @@ it("preserves an accepted completion-message child over a hidden CLI acknowledge
   });
 
   expect(result.meta.error).toBeUndefined();
-  expect(result.meta.terminalReply).toEqual({ disposition: "silent" });
+  expect(result.meta.terminalReply).toEqual({
+    disposition: "visible",
+    text: "HEARTBEAT_OK",
+  });
   expect(result.acceptedSessionSpawns).toEqual(acceptedSessionSpawns);
 });
 
