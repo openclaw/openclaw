@@ -239,21 +239,18 @@ it("drains prepared hooks while overlapping turns await their own reload", async
   }
   expect(controls.some((control) => control.stopAtStep())).toBe(false);
   expect(instance.retainedWorkCount).toBe(26);
-  const retry = instance.reserveReplacement(longRetry);
+  const retry = instance.reserveReplacement();
   try {
     await nextTurn();
     expect(instance.retainedWorkCount).toBe(0);
+    expect(controls.every((control) => !control.stopAtStep(false))).toBe(true);
+    expect(controls[0]!.request("tool")).toBe(true);
+    expect(controls[0]!.stopAtStep(false)).toBe(true);
     expect(controls.every((control) => control.stopAtStep())).toBe(true);
   } finally {
     retry();
   }
 });
-
-const longRetry = {
-  operationId: "long-retry",
-  waitForUsedTurns: true,
-  settled: Promise.resolve({ kind: "applied" as const, committed: true, unavailablePluginIds: [] }),
-};
 
 it("keeps an admitted tool callable until its turn reaches the handover step", async () => {
   const instance = publishHandoverPlugin();
@@ -274,7 +271,7 @@ it("keeps an admitted tool callable until its turn reaches the handover step", a
         });
       await nextTurn();
       expect(retryReady).toBe(false);
-      const releaseRetry = instance.reserveReplacement(longRetry);
+      const releaseRetry = instance.reserveReplacement();
       await nextTurn();
       expect(control.stopAtStep(false)).toBe(false);
       expect(control.stopAtStep(true)).toBe(true);

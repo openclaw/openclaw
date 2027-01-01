@@ -610,13 +610,9 @@ export function createPluginReloadCleanup({
           `Plugin update still waiting for running work; drain budget is ${admittedWorkTimeoutMs / 1_000}s.`,
         );
       }
-      const operation =
-        waitForTurns && replacementOperation
-          ? { ...replacementOperation, waitForUsedTurns: true }
-          : replacementOperation;
       try {
         for (const instance of previousInstances(pluginIds)) {
-          releases.push(instance.reserveReplacement(operation));
+          releases.push(instance.reserveReplacement(replacementOperation));
         }
       } catch (error) {
         releases.forEach((release) => release());

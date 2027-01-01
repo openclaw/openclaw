@@ -1,7 +1,6 @@
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { PluginInstanceHandle } from "../plugins/plugin-instance-scope.js";
 import { collectRegistryInvocationInstances } from "../plugins/plugin-invocation-scope.js";
-import { readPluginReplacementOperation } from "../plugins/plugin-replacement-operation.js";
 import { pluginHandsOverTurns } from "../plugins/plugin-turn-handover-eligibility.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
@@ -58,9 +57,6 @@ export function captureTurnHandoverRequest(
       return;
     }
     const yieldNow = canYield && reserved.every(canYield);
-    const nextStepOnly =
-      !yieldNow &&
-      reserved.some((instance) => readPluginReplacementOperation(instance)?.waitForUsedTurns);
     const requested = refresh.request(
       "reload",
       yieldNow
@@ -70,7 +66,6 @@ export function captureTurnHandoverRequest(
                 instance.replacementPending || instance.disposing || instance.owner?.revoked,
             )
         : handoverReady,
-      nextStepOnly,
     );
     if (requested && yieldNow) {
       pendingYields.forEach((yieldHold) => yieldHold());

@@ -8,7 +8,6 @@ type Refresh = {
   holds: number;
   consumer?: () => boolean;
   requested: boolean;
-  nextStepOnly?: boolean;
   source?: PluginRuntimeRefreshSource;
   stillWanted?: Set<() => boolean>;
   stopped?: boolean;
@@ -36,14 +35,10 @@ export function captureAgentPluginRuntimeRefresh() {
     request: (
       source: PluginRuntimeRefreshSource = "tool",
       stillWanted?: () => boolean,
-      nextStepOnly = false,
     ): boolean => {
       if (!owner?.active || owner.consumer?.() !== true) {
         return false;
       }
-      owner.nextStepOnly = owner.requested
-        ? owner.nextStepOnly === true && nextStepOnly
-        : nextStepOnly;
       owner.requested = true;
       owner.source = owner.source === "tool" ? "tool" : source;
       if (owner.source === "tool" || !stillWanted) {
@@ -63,7 +58,7 @@ export function captureAgentPluginRuntimeRefresh() {
         owner.stillWanted = undefined;
         return false;
       }
-      if (owner.nextStepOnly && !needsNextStep && !owner.stopped) {
+      if (owner.source === "reload" && !needsNextStep && !owner.stopped) {
         return false;
       }
       owner.stopped = true;

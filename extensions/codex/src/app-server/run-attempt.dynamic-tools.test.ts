@@ -3,6 +3,7 @@ import { onAgentEvent, type AgentEventPayload } from "openclaw/plugin-sdk/agent-
 import {
   createProcessPollDeliveryContract,
   createRequiredExecRuntimeContract,
+  createPluginReloadTurnFixture,
 } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import {
   hasPendingInternalDiagnosticEvent,
@@ -465,6 +466,41 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
     ).toEqual(["tool.execution.started", "tool.execution.completed"]);
   });
 
+  it.each(["text", "tool"])(
+    "settles native %s during a pending reload after unused lease yield",
+    async (kind) => {
+      await using reload = createPluginReloadTurnFixture();
+      const tool = createRuntimeDynamicTool("report");
+      tool.execute = vi.fn(async () => ({ ...textToolResult("finished"), terminate: true }));
+      const { harness, run } = await startTool(tool, reload.callbacks);
+      await run.waitForTurnAccepted();
+      expect(await reload.reserve()).toEqual({ pending: true, retained: 0, calls: 1 });
+      if (kind === "tool") {
+        await expect(callTool(harness, "report", "final")).resolves.toMatchObject({
+          success: true,
+        });
+      } else {
+        await harness.notify(answerCompleted("finished"));
+      }
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      const result = await run;
+      expect(readAttemptTerminal(result)).toMatchObject({ aborted: false, timedOut: false });
+      expect(result.pluginRuntimeRefreshMessages).toBeUndefined();
+      expect(reload.continuesAfterAttempt()).toBe(false);
+      expect(harness.requests.filter(({ method }) => method === "turn/start")).toHaveLength(1);
+      if (kind === "tool") {
+        expect(tool.execute).toHaveBeenCalledOnce();
+        expect(
+          result.messagesSnapshot.filter(
+            (message) => message.role === "toolResult" && message.toolCallId === "final",
+          ),
+        ).toHaveLength(1);
+      } else {
+        expect(result.assistantTexts).toContain("finished");
+      }
+    },
+  );
+
   it("checks a resumed wait against the call that returned a terminal tool result", async () => {
     const tool = createRuntimeDynamicTool("report");
     tool.execute = vi
@@ -472,11 +508,6 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
       .mockResolvedValueOnce(textToolResult("progress"))
       .mockResolvedValueOnce({ ...textToolResult("finished"), terminate: true });
     const params = createTestParams();
-    const refresh = vi.fn((needsNextStep?: boolean) => {
-      expect(needsNextStep).toBe(false);
-      return false;
-    });
-    params.pluginRuntimeRefreshPending = refresh;
     params.runtimePlan = createCodexRuntimePlanFixture();
     setCodexTestToolFactory(params, () => [tool]);
     setCodexTestModelSupportsTools(params, true);
@@ -526,7 +557,6 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
       });
       expect(read).not.toHaveBeenCalled();
       await expect(callTool(harness, "report", "final")).resolves.toMatchObject({ success: true });
-      expect(refresh).toHaveBeenCalled();
       expect(read).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           threadId: "thread-1",
