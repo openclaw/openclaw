@@ -255,11 +255,7 @@ Gateway stops and restarts preserve plugin session state and call cleanup hooks 
 
 ### Reload-safe plugins
 
-By default, `openclaw plugins reload` waits for turns using the plugin. Set `reload.turnHandover` in `openclaw.plugin.json` to let turns switch versions at a safe model step.
-
-For a saved update with turn handover, the Gateway retries when the work blocking the last attempt finishes. New turns wait up to 20 seconds during the drain. After two automatic retries time out, the drain allows up to 45 seconds per attempt. If time runs out, waiting turns can use the old version and the update stays pending. Running work is not cancelled.
-
-Set `timeouts["gateway.plugin-drain"]` and `timeouts["gateway.plugin-retry-drain"]` in milliseconds to change those limits. An explicit `--wait` uses its own 10-minute budget. Reloading a bundled plugin's settings does not load new bundled code. Restart the Gateway for that.
+`openclaw plugins reload` waits for running turns. With `reload.turnHandover`, saved updates retry when blocking work finishes. New turns wait up to 20s (`timeouts["gateway.plugin-drain"]`), or 45s after two automatic timeouts (`timeouts["gateway.plugin-retry-drain"]`). Configure both in milliseconds. `--wait` allows 10 minutes. New bundled code requires a Gateway restart.
 
 ```json
 {
@@ -269,15 +265,15 @@ Set `timeouts["gateway.plugin-drain"]` and `timeouts["gateway.plugin-retry-drain
 }
 ```
 
-Declare it for new plugins and any plugin that meets these rules:
+Enable handover only when:
 
 - **No in-memory state that a later call in the same turn depends on.** Keep cross-call state in `api.runtime.state` or the plugin's database.
 - **Disposal releases everything the plugin started.** Register cleanup with `api.lifecycle.onDispose` and wait for workers and timers there.
 - **A context engine keeps turn state durable.** The new engine finishes the turn: it receives `commitTurn` for the whole turn and runs maintenance once.
 
-Long tool calls delay handover. Every replaced plugin a turn uses must declare the field. Dropping the turn's context engine fails the turn. Reload status names the blocking plugins.
+Every replaced plugin in a turn must opt in. Long calls delay handover. Removing the context engine fails the turn. Check reload status for blockers.
 
-A timeout leaves the old version running. If the new version fails to register, OpenClaw restores previous code and config. A plugin's own calls cannot reload it. Cleanup hooks receive `reason: "restart"`.
+On timeout, queued turns use the old version. Running work continues. If the new version fails to register, OpenClaw restores previous code and config. A plugin's own calls cannot reload it. Cleanup hooks receive `reason: "restart"`.
 
 To run old and new versions side by side during a reload, declare [`generationOverlap: true`](/plugins/manifest#generation-overlap) in both. Each version must own its registrations, services, state and cleanup. Avoid shared module globals and exclusive ports.
 
