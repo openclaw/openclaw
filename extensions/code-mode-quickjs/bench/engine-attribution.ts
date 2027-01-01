@@ -86,6 +86,7 @@ for (const catalogSize of [0, 16, 160, 1000]) {
       "__openclawHostRequest",
       "__openclawHostCancelRequest",
       "__openclawHostTakeBridgeReply",
+      "__openclawHostObserveNetworkContent",
     ]) {
       context[name] = () => undefined;
     }
@@ -104,6 +105,7 @@ for (const catalogSize of [0, 16, 160, 1000]) {
           "__openclawHostRequest",
           "__openclawHostCancelRequest",
           "__openclawHostTakeBridgeReply",
+          "__openclawHostObserveNetworkContent",
         ]) {
           vm.newFunction(name, () => vm.undefined).consume((handle) =>
             vm.global.setProp(name, handle),

@@ -86,7 +86,6 @@ export type CodeModeSettlementMode =
   | { kind: "draining"; requiredRequestIds: string[] };
 
 export type CodeModeWorkerBoundary = {
-  /** @deprecated */
   networkContentObserved?: true;
   status: "boundary";
   pendingRequests: PendingBridgeRequest[];
@@ -107,10 +106,7 @@ export type CodeModeWorkerContinuation =
 
 export type CodeModeFailurePhase = "input" | "guest" | "bridge" | "host";
 
-type CodeModeWorkerOutcome<Output, Value, State> = {
-  /** @deprecated */
-  networkContentObserved?: true;
-} & (
+type CodeModeWorkerOutcome<Output, Value, State> = { networkContentObserved?: true } & (
   | {
       status: "completed";
       value: Value;

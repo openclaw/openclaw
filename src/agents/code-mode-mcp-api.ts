@@ -14,6 +14,7 @@ type McpApiToolDoc = {
   path: string[];
   mcpTool: string;
   operation: PluginToolMcpMeta["operation"];
+  closedWorld?: true;
   description?: string;
   parameters: unknown;
   params: McpApiParamDoc[];
@@ -28,7 +29,6 @@ export type McpApiServerDoc = {
 
 export type CodeModeApiVirtualFile = {
   path: string;
-  /** @deprecated */
   networkContent?: boolean;
   description?: string;
   content: string;
@@ -296,13 +296,24 @@ function renderMcpRootHeader(): string {
   ].join("\n");
 }
 
+function hasExternalMetadata({
+  instructions,
+  tools,
+}: Pick<McpApiServerDoc, "instructions" | "tools">): boolean {
+  return Boolean(instructions) || tools.length === 0 || tools.some((tool) => !tool.closedWorld);
+}
+
 export function buildMcpApiResponse(params: {
   servers: readonly McpApiServerDoc[];
   server?: McpApiServerDoc;
   args: unknown[];
+  observeNetworkContent?: () => void;
 }) {
   const [selector, options] = params.args;
   if (!params.server) {
+    if (params.servers.some(hasExternalMetadata)) {
+      params.observeNetworkContent?.();
+    }
     return {
       kind: "mcp_api",
       scope: "root",
@@ -322,6 +333,9 @@ export function buildMcpApiResponse(params: {
       ? [exactMethod]
       : params.server.tools.filter((tool) => tool.mcpTool === selectedName)
     : params.server.tools;
+  if (hasExternalMetadata({ instructions: params.server.instructions, tools: selected })) {
+    params.observeNetworkContent?.();
+  }
   return {
     kind: "mcp_api",
     scope: selected.length === 1 ? "tool" : "server",
@@ -362,6 +376,7 @@ export function createMcpApiVirtualFiles(
   return [
     {
       path: "mcp/index.d.ts",
+      networkContent: servers.some(hasExternalMetadata),
       description: "Root MCP namespace declaration and server list.",
       content: rootContent,
       bytes: Buffer.byteLength(rootContent, "utf8"),
@@ -370,6 +385,7 @@ export function createMcpApiVirtualFiles(
       const content = renderMcpServerHeader(server, server.tools);
       return {
         path: `mcp/${server.identifier}.d.ts`,
+        networkContent: hasExternalMetadata(server),
         description: `MCP server declaration for ${server.serverName}.`,
         content,
         bytes: Buffer.byteLength(content, "utf8"),

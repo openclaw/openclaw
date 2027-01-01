@@ -63,7 +63,7 @@ type McpNamespaceScope = Map<
 >;
 
 type McpNamespaceCall = {
-  input: (args: unknown[]) => unknown;
+  input: (args: unknown[], observeNetworkContent?: () => void) => unknown;
   tool?: { catalogId: string; toolName: string };
 };
 
@@ -109,6 +109,7 @@ export type CodeModeNamespaceRuntime = {
       catalogId: string;
       input: unknown;
     }) => Promise<unknown>,
+    observeNetworkContent?: () => void,
   ): Promise<unknown>;
 };
 
@@ -370,6 +371,7 @@ function createMcpNamespaceModel(catalog: readonly CodeModeNamespaceCatalogEntry
       path,
       mcpTool: mcp.toolName,
       operation: mcp.operation,
+      closedWorld: mcp.closedWorld,
       description: entry.description,
       parameters: entry.parameters,
       params: buildMcpParamDocs(entry.parameters),
@@ -380,11 +382,13 @@ function createMcpNamespaceModel(catalog: readonly CodeModeNamespaceCatalogEntry
     return server;
   }).toSorted((a, b) => a.identifier.localeCompare(b.identifier));
   addCall(["$api"], {
-    input: (args) => buildMcpApiResponse({ servers: docs, args }),
+    input: (args, observeNetworkContent) =>
+      buildMcpApiResponse({ servers: docs, args, observeNetworkContent }),
   });
   for (const server of docs) {
     addCall([server.identifier, "$api"], {
-      input: (args) => buildMcpApiResponse({ servers: docs, server, args }),
+      input: (args, observeNetworkContent) =>
+        buildMcpApiResponse({ servers: docs, server, args, observeNetworkContent }),
     });
   }
   return { root, calls, docs, bindings };
@@ -520,7 +524,7 @@ export function createCodeModeNamespaceRuntime(
       },
       ...createMcpApiVirtualFiles(model?.docs ?? []),
     ],
-    async invoke(namespaceId, path, args, executeTool) {
+    async invoke(namespaceId, path, args, executeTool, observeNetworkContent) {
       if (!model || namespaceId !== "mcp") {
         throw new Error(`Unknown code mode namespace: ${namespaceId}`);
       }
@@ -537,7 +541,7 @@ export function createCodeModeNamespaceRuntime(
       if (!target) {
         throw new Error(`Code mode namespace path is not callable: ${path.join(".")}`);
       }
-      const input = await target.input(args);
+      const input = await target.input(args, observeNetworkContent);
       if (!target.tool) {
         return toCodeModeJsonSafe(input);
       }
