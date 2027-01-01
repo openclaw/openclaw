@@ -104,20 +104,24 @@ it("custom local extension participates in inspection, aliases, filing, fields, 
   await writeFile(path.join(root, "relationships/advises.md"), edge);
   const before = await hashes(root),
     data = await vault.scan(),
-    report = await vault.inspectOntology();
+    report = await inspectOntology(vault, {
+      view: "definitions",
+      includeRecords: true,
+      limit: 100,
+    });
   expect(data.issues).toStrictEqual([]);
   expect(report.available).toBe(true);
   expect(Check(contract.operations.ontology.output, await inspectOntology(vault, {}))).toBe(true);
-  const custom = report.definitions.find((d) => d.name === "researcher");
-  expect(custom!.source).toBe("ontology.yaml");
-  expect(custom!.affectedRecords.length).toBe(1);
-  expect(custom!.description).toBe(researcher.description);
-  expect(custom!.fields).toStrictEqual(researcher.fields);
-  expect(report.definitions.find((d) => d.name === "advises")!.fromTypes).toStrictEqual([
-    "researcher",
-  ]);
-  expect(report.definitions.find((d) => d.name === "advises")!.toTypes).toStrictEqual(["project"]);
-  expect(JSON.parse(custom!.effective).behaviors.extractable).toBe(false);
+  const custom = report.definitions!.find((d) => d.name === "researcher")!;
+  expect(custom.source).toBe("ontology.yaml");
+  expect(custom.recordCount).toBe(1);
+  expect(custom.records).toMatchObject([{ id: "sample_researcher_one" }]);
+  expect(custom.description).toBe(researcher.description);
+  expect(custom.fields).toStrictEqual(researcher.fields);
+  expect(custom.behaviors?.extractable).toBe(false);
+  const relationship = report.definitions!.find((d) => d.name === "advises")!;
+  expect(relationship.fromTypes).toStrictEqual(["researcher"]);
+  expect(relationship.toTypes).toStrictEqual(["project"]);
   expect((await vault.list({ type: "person" })).total).toBe(2);
   expect((await vault.list({ type: "researcher" })).total).toBe(2);
   expect((await vault.list({ type: "organization" })).records[0]!.type).toBe("company");
@@ -152,9 +156,9 @@ it("custom local extension participates in inspection, aliases, filing, fields, 
 
 it("default source type exposes optional canonical and snapshot provenance fields", async () => {
   const { vault } = await fixture();
-  const report = await vault.inspectOntology();
-  const source = report.definitions.find((definition) => definition.name === "source");
-  expect(source!.fields.map((field) => field.name)).toStrictEqual([
+  const report = await inspectOntology(vault, { view: "definitions", name: "source" });
+  const fields = report.definitions![0]!.fields!;
+  expect(fields.map((field) => field.name)).toStrictEqual([
     "source_role",
     "provider",
     "source_key",
@@ -167,16 +171,16 @@ it("default source type exposes optional canonical and snapshot provenance field
     "completeness",
     "watermark",
   ]);
-  expect(source!.fields.find((field) => field.name === "source_role")!.values).toStrictEqual([
+  expect(fields.find((field) => field.name === "source_role")!.values).toStrictEqual([
     "canonical",
     "snapshot",
   ]);
-  expect(source!.fields.find((field) => field.name === "completeness")!.values).toStrictEqual([
+  expect(fields.find((field) => field.name === "completeness")!.values).toStrictEqual([
     "complete",
     "partial",
     "unknown",
   ]);
-  expect(source!.fields.every((field) => field.required === false)).toBeTruthy();
+  expect(fields.every((field) => field.required === false)).toBeTruthy();
 });
 
 it("whole-definition overrides, nearest-first path precedence, and root positions match gbrain composition", () => {
@@ -314,14 +318,16 @@ it("invalid active ontology is inspectable, blocks dependent validation, and nev
     await writeFile(path.join(root, "ontology.yaml"), raw);
     const before = await hashes(root);
     const data = await vault.scan(),
-      report = await vault.inspectOntology();
+      report = await inspectOntology(vault, {});
     expect(data.ontology).toBe(null);
     expect(report.available).toBe(false);
-    expect(report.definitions.length).toBe(0);
-    expect(report.affectedRecords.length).toBe(6);
-    expect(report.issues.some((i) => i.code === "ontology-unavailable")).toBeTruthy();
-    expect(report.sources.find((s) => s.path === "ontology.yaml")!.raw).toBe(raw);
-    expect(Check(contract.operations.ontology.output, await inspectOntology(vault, {}))).toBe(true);
+    expect(report.definitions).toHaveLength(0);
+    const affected = data.records.filter((record) =>
+      data.issues.some((i) => i.path === record.path && i.code === "ontology-unavailable"),
+    );
+    expect(affected).toHaveLength(6);
+    expect(data.sources.find((s) => s.path === "ontology.yaml")!.raw).toBe(raw);
+    expect(Check(contract.operations.ontology.output, report)).toBe(true);
     expect(await hashes(root)).toStrictEqual(before);
     expect((await vault.detail("sample_person_alex")).record).toBeTruthy();
   }
@@ -437,7 +443,7 @@ it("unrestricted relationships still require endpoints with declared page types"
   ).toBeTruthy();
 });
 
-it("valid compact manifests remain inspectable after effective-definition formatting", async () => {
+it("valid compact manifests with dense fields remain inspectable", async () => {
   const { root, vault } = await fixture();
   const fields = Array.from({ length: 50 }, (_, i) => ({
     name: `field_${i}`,
@@ -450,7 +456,9 @@ it("valid compact manifests remain inspectable after effective-definition format
   );
   expect(Buffer.byteLength(raw) < 65536).toBeTruthy();
   await writeFile(path.join(root, "ontology.yaml"), raw);
-  const report = await vault.inspectOntology();
+  const report = await inspectOntology(vault, { view: "definitions", name: "dense" });
   expect(report.available).toBe(true);
+  expect(report.definitions?.[0]?.fields).toHaveLength(fields.length);
+  expect(Check(contract.operations.ontology.output, report)).toBe(true);
   expect(Check(contract.operations.ontology.output, await inspectOntology(vault, {}))).toBe(true);
 });

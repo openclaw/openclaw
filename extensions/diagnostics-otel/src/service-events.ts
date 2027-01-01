@@ -8,6 +8,10 @@ import type { OtelLogger } from "./service-types.js";
 
 export type OtelDiagnosticEventPrivateData = DiagnosticEventPrivateData &
   Readonly<{
+    localDeliveryScope?: boolean;
+    processingStartedAtMs?: number;
+    onGroupEnd?: (end: () => void) => void;
+    onDispatchEnd?: (end: (outcome?: "skipped" | "error") => void) => void;
     cronJob?: Readonly<{ id: string; name?: string }>;
     hostPluginId?: string;
     workerDatabase?: Readonly<{ engine: "postgres" | "sqlite"; failed?: true }>;

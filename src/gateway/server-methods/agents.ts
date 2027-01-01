@@ -154,7 +154,17 @@ export const agentsHandlers: GatewayRequestHandlers = {
         diagnostics?.mark("inference");
         preparation = await prepareAgentOnboarding(options, identity.agentId, params);
       } catch (error) {
-        respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(error)));
+        const accountProblem =
+          error instanceof Error && "accountProblem" in error && error.accountProblem === true;
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.UNAVAILABLE,
+            formatErrorMessage(error),
+            accountProblem ? { details: { accountProblem } } : undefined,
+          ),
+        );
         return;
       }
     }

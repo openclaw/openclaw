@@ -204,7 +204,7 @@ export function ChatThread(input: ChatThreadInput) {
               ) : (
                 <div
                   class={[
-                    "chat-thread",
+                    "chat-thread chat-thread--from-end",
                     {
                       "chat-thread--annotations": input.props.commentAttachments !== undefined,
                       "chat-thread--direct": resolveTranscriptAvatarPlacement(input.props, [])
@@ -513,6 +513,7 @@ function ChatThreadContent(
           "chat-thread",
           {
             "chat-thread--direct": current().projection.isDirectThread,
+            "chat-thread--from-end": !(mobile() && routeLoading()),
             "chat-thread--route-loading": mobile() && routeLoading(),
             "chat-thread--comment-pins": commentPins(),
             "chat-thread--annotations": input.props.commentAttachments !== undefined,

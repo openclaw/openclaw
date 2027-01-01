@@ -64,6 +64,11 @@ describe("precompiled protocol validators", () => {
       expect(validate({ spawnedBy: "parent", subagentView: "finished" })).toBe(true);
       expect(validate({ spawnedBy: "parent", subagentView: "anything" })).toBe(false);
       expect(validate({ subagentView: "working" })).toBe(false);
+      const global = { spawnedBy: "global", subagentRequesterAgentId: "research" };
+      expect(validate({ ...global, subagentView: "working", agentId: "worker" })).toBe(true);
+      expect(validate({ ...global, subagentView: "finished" })).toBe(true);
+      expect(validate(global)).toBe(false);
+      expect(validate({ ...global, spawnedBy: "parent", subagentView: "working" })).toBe(false);
     }
   });
 

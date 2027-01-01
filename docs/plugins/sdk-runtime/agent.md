@@ -115,9 +115,10 @@ Use the committed row's `idempotencyKey` as the live `assistant` event's
 published, so the reply does not appear twice. It does not match by text. Give
 separate messages separate IDs even when their text is identical.
 
-Bundled native harnesses publish with
-`publishSessionTranscriptUpdateByIdentity` from the private
-`openclaw/plugin-sdk/session-transcript-runtime` subpath:
+Bundled native harnesses save a running turn in order with
+`createSessionTurnHistory`, or publish rows they saved themselves with
+`publishSessionTranscriptUpdateByIdentity`. Both come from the private
+`openclaw/plugin-sdk/session-transcript-runtime` subpath. When publishing:
 
 - `update.assistantItemIds` lists the `assistant` stream item IDs that the row
   replaces on screen. Capture the IDs before awaiting persistence, and publish
@@ -452,7 +453,7 @@ Each `SessionTranscriptMessageEntry` contains:
     - By-ID lookup returns the first exact match in session-key order, then trimmed IDs. Pass `orderBy: "updatedAt"` for the most recently updated match across both.
     - For delayed metadata such as a generated title, import `getSessionEntryAsync` and `recordSessionMetaFromInbound` directly from `openclaw/plugin-sdk/session-store-runtime`. Pass `expectedOccurrence: { sessionId, lifecycleRevision }` from the original entry to both calls and `readConsistency: "latest"` to the read. A reset can keep the same session ID. A mismatch returns no entry on read and skips the metadata write at commit. This checks freshness, not permission.
     - For metadata scans, use `listSessionEntriesAsync(...)`, or `listSessionCatalogEntries(...)` from `openclaw/plugin-sdk/session-catalog`. Both omit `skillsSnapshot`, `systemPromptReport`, and `sessionDiffBaseline`. The deprecated synchronous `listSessionEntries(...)` accepts `projection: "list"` (default `"full"`). Never write a projected entry back as a complete replacement.
-    - `getSessionEntry(...)` and `readSessionUpdatedAt(...)` are deprecated, supported through 2026-12-31, and removed in the first January 2027 stable release. Use `getSessionEntryAsync(...)` and `readSessionUpdatedAtAsync(...)`.
+    - `getSessionEntry(...)` and `readSessionUpdatedAt(...)` are deprecated, with removal pending. Use `getSessionEntryAsync(...)` and `readSessionUpdatedAtAsync(...)`.
     - In optional-read error handlers, call `rethrowIncognitoSessionError(error)` so incognito-session refusals are not swallowed.
     - `await getConversationSessionAsync(...)` from `openclaw/plugin-sdk/session-store-runtime` reads a binding without creating sessions. Pass `agentId`, `channel`, `accountId`, `kind` (`direct`, `group` or `channel`), ingress `peerId` and optional `threadId`, `storePath`, `env`. Expect `{ sessionKey, sessionId }` or `undefined`. Synchronous `getConversationSession(...)` is deprecated. Targeted Stop rejects stale targets when the supplied `replyOptions.isCommandTargetCurrent` returns false.
 

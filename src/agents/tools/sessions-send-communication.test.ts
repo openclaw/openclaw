@@ -695,6 +695,29 @@ describe("sessions_send communication boundary", () => {
       );
     },
   );
+  it.each(["deleted", "replaced"] as const)(
+    "refuses a chat started by an automation that was %s after its run ended",
+    async (change) => {
+      const automation = endpoint("cron:job");
+      automation.storePath = path.join(tempDirs.make(), "sessions.sqlite");
+      await upsertSessionEntryCore(automation, { sessionId: "replacement", updatedAt: 1 });
+      automation.entry = { sessionId: "replacement", updatedAt: 1 };
+      if (change === "deleted") {
+        state.rows.delete(automation.sessionKey);
+      }
+      const chat = endpoint("dashboard:started", {
+        $creatorSession: {
+          sessionKey: `${automation.sessionKey}:run:first`,
+          sessionId: "first",
+          requesterSenderIsOwner: true,
+          spawnDepth: 1,
+        },
+      });
+      for (const input of [operation(undefined, chat), operation(chat)]) {
+        await denied(input, "a session it was created from was deleted or replaced");
+      }
+    },
+  );
   it.each(["send", "receive"] as const)(
     "applies the creator's current %s setting to every session created from it",
     async (direction) => {

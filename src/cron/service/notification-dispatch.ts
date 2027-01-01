@@ -1,6 +1,8 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { DEFAULT_AGENT_TIMEOUT_MS } from "../../agents/timeout.js";
+import { captureCronNoticeTrace } from "../../infra/diagnostic-trace-propagation.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
 import { retryAsync } from "../../infra/retry.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { noteCronJobsStoreCommit } from "../store.js";
@@ -22,8 +24,9 @@ export async function dispatchCronNotification(
   state: CronServiceState,
   notification: CronNotificationIntent,
 ): Promise<void> {
+  const runNotice = captureCronNoticeTrace(notification.job.id, notification.job.failureOccurrence);
   if (notification.kind === "failure-repair") {
-    await requestFailureRepair(state, notification);
+    await runNotice(() => requestFailureRepair(state, notification));
     return;
   }
   let routing = notification.routing ? { ...notification.routing } : undefined;
@@ -46,17 +49,20 @@ export async function dispatchCronNotification(
     !notification.skipSessionFallback &&
     (await recordFailureAlertOutcome(state, cycle, { status: "not-requested" }, true)) ===
       "recorded";
-  const post = (rejection?: CronFailureNotificationDelivery) =>
-    enqueueCronNotification(state, notification, routing, {
-      ...(rejection ? { failedTransport: true } : {}),
-      onDeliverySettled: ownerPost
-        ? (result) =>
-            recordFailureAlertOutcome(state, cycle, {
-              ...result,
-              error: [rejection?.error, result.error].filter(Boolean).join("\n") || undefined,
-            })
-        : undefined,
-    });
+  const post = (rejection?: CronFailureNotificationDelivery) => {
+    const enqueue = () =>
+      enqueueCronNotification(state, notification, routing, {
+        ...(rejection ? { failedTransport: true } : {}),
+        onDeliverySettled: ownerPost
+          ? (result) =>
+              recordFailureAlertOutcome(state, cycle, {
+                ...result,
+                error: [rejection?.error, result.error].filter(Boolean).join("\n") || undefined,
+              })
+          : undefined,
+      });
+    return notification.noticeMode ? enqueue() : runNotice(enqueue);
+  };
   if (notification.kind === "auto-disabled" || !state.deps.sendCronFailureAlert) {
     if (
       notification.kind === "auto-disabled" ||
@@ -73,7 +79,10 @@ export async function dispatchCronNotification(
       payload: notification.payload,
       ...(ownerPost ? { displayOnly: true as const, beforeOwnerPost } : {}),
       runAtMs: notification.runAtMs,
-      channel: notification.route.channel,
+      channel:
+        notification.route.mode !== "webhook" && notification.route.channel === "last"
+          ? (resolveTargetPrefixedChannel(notification.route.to) ?? "last")
+          : notification.route.channel,
       target: notification.route.target,
       listedOwnerOnly: notification.route.listedOwnerOnly,
       directPolicy: notification.route.directPolicy,

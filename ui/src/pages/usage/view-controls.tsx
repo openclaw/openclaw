@@ -15,6 +15,7 @@ import {
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
 import { formatIsoDate, usageCalendarRange } from "./helpers.ts";
 import { applySuggestionToQuery, buildQuerySuggestions, removeQueryToken } from "./query.ts";
 import type { UsageProps } from "./types.ts";
@@ -97,16 +98,17 @@ export function createUsageControls(
     { labelKey: "usage.presets.last90d", days: 90 },
     { labelKey: "usage.presets.last1y", days: 365 },
   ];
-  const presetRange = (days: number) =>
-    usageCalendarRange(new Date(), days, props.filters.timeZone);
+  const presetRange = (days: number, now = new Date()) =>
+    usageCalendarRange(now, days, props.filters.timeZone);
 
   const selectedPreset = createMemo(() => {
+    const now = new Date(readVisibleTime(60_000));
     if (props.filters.startDate === "1970-01-01") {
-      const today = formatIsoDate(new Date(), props.filters.timeZone);
+      const today = formatIsoDate(now, props.filters.timeZone);
       return props.filters.endDate === today ? "all" : "";
     }
     const match = datePresets.find((preset) => {
-      const range = presetRange(preset.days);
+      const range = presetRange(preset.days, now);
       return props.filters.startDate === range.startDate && props.filters.endDate === range.endDate;
     });
     return match ? String(match.days) : "";
