@@ -302,9 +302,14 @@ extension OpenClawChatViewModel {
 
     private func canChangeOpenChatRow(_ change: OpenClawChatSessionsChangedEvent) -> Bool {
         guard self.openChatRowKey != nil, let row = change.session,
-              row.parentSessionKey == nil, row.spawnedBy == nil else { return true }
+              row.isSideChat || (row.parentSessionKey == nil && row.spawnedBy == nil) else { return true }
         return self.matchesCurrentSessionKey(
             incoming: change.sessionKey ?? row.key, agentId: change.agentId, current: self.sessionKey)
+    }
+
+    private func holdsChangedRow(_ change: OpenClawChatSessionsChangedEvent) -> Bool {
+        guard self.openChatRowKey != nil, let row = change.session, !row.isArchived else { return false }
+        return self.sessions.contains { $0.key == change.sessionKey ?? row.key }
     }
 
     func applySessionChangeProjection(
@@ -391,8 +396,11 @@ extension OpenClawChatViewModel {
             })
         }
         guard change.reason == "patch" || change.reason == "command-metadata" else { return nil }
-        self.refreshSessions(limit: 50, openChatOnly: matchesCurrentSession(eventSessionKey))
-        guard matchesCurrentSession(eventSessionKey) else { return nil }
+        guard matchesCurrentSession(eventSessionKey) else {
+            if !self.holdsChangedRow(change) { self.refreshSessions(limit: 50) }
+            return nil
+        }
+        self.refreshSessions(limit: 50, openChatOnly: true)
         let session = self.currentSessionSnapshot()
         return Task { [weak self] in await self?.fetchModels(sessionSnapshot: session) }
     }
