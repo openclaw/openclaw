@@ -751,14 +751,18 @@ it.concurrent.for([
           }
         }
         if (kind === "platform") {
-          const restart = spawnSync(
-            process.execPath,
-            [path.join(harness, "scripts/ios-access-restart-proof.mjs")],
-            { cwd: workspace, encoding: "utf8" },
-          );
-          expect(restart.status, restart.stderr).toBe(1);
-          expect(restart.stderr).toContain("Expected simulator UDID");
-          expect(restart.stderr).toContain("[ios-access-restart] FAILED (exit 1)");
+          const linked = path.join(root, "linked harness");
+          symlinkSync(harness, linked, "junction");
+          for (const dir of [harness, linked]) {
+            const restart = spawnSync(
+              process.execPath,
+              [path.join(dir, "scripts/ios-access-restart-proof.mjs")],
+              { cwd: workspace, encoding: "utf8" },
+            );
+            expect(restart.status, restart.stderr).toBe(1);
+            expect(restart.stderr).toContain("Expected simulator UDID");
+            expect(restart.stderr).toContain("[ios-access-restart] FAILED (exit 1)");
+          }
         }
         if (kind === "linux-node") {
           const versions = path.join(root, "published-versions.json");

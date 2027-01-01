@@ -13,7 +13,6 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { isDirectRunUrl } from "./lib/direct-run.mjs";
 
 const runMetadataKey = "__xctestrun_metadata__";
 const restartTest = "GatewayAccessRestartTests/testAcknowledgedSignOutSurvivesProcessRestart";
@@ -391,7 +390,7 @@ export function proveRestart(
   return `ACCESS_RESTART passed source=${source} seed_pid=${seedPID} verify_pid=${verifyPID} app_sha256=${built.digest} test_sha256=${hosted.digest}`;
 }
 
-if (isDirectRunUrl(process.argv[1], import.meta.url)) {
+if (import.meta.main) {
   try {
     requireProof(process.argv.length === 3 && process.argv[2], "Expected simulator UDID");
     console.log(proveRestart(process.argv[2]));
