@@ -14,11 +14,15 @@ function buildQaTargetCore(params: {
   threadId?: string | null;
 }): string {
   if (params.threadId) {
-    if (params.chatType !== "channel") {
-      const kind = params.chatType === "direct" ? "dm" : "group";
-      return `thread:/v1/${kind}/${encodeURIComponent(params.conversationId)}/${encodeURIComponent(params.threadId)}`;
+    if (
+      params.chatType === "channel" &&
+      !params.conversationId.includes("/") &&
+      !params.threadId.includes("/")
+    ) {
+      return `thread:${params.conversationId}/${params.threadId}`;
     }
-    return `thread:${params.conversationId}/${params.threadId}`;
+    const kind = params.chatType === "direct" ? "dm" : params.chatType;
+    return `thread:/v1/${kind}/${encodeURIComponent(params.conversationId)}/${encodeURIComponent(params.threadId)}`;
   }
   return `${params.chatType === "direct" ? "dm" : params.chatType}:${params.conversationId}`;
 }
@@ -45,10 +49,14 @@ function parseQaTargetCore(
     }
     const versioned = rest.startsWith("/v1/");
     const components = rest.slice(versioned ? "/v1/".length : 0).split("/");
-    const explicitKind =
-      versioned && components.length === 3 && (components[0] === "dm" || components[0] === "group")
-        ? components.shift()
-        : undefined;
+    let chatType: QaBusConversationKind = versioned ? "group" : "channel";
+    if (versioned && components.length === 3) {
+      const kind = components.shift();
+      if (kind !== "channel" && kind !== "dm" && kind !== "group") {
+        throw new Error(`invalid qa-channel thread target: ${normalized}`);
+      }
+      chatType = kind === "dm" ? "direct" : kind;
+    }
     if (components.length !== 2) {
       throw new Error(`invalid qa-channel thread target: ${normalized}`);
     }
@@ -66,7 +74,7 @@ function parseQaTargetCore(
       throw new Error(`invalid qa-channel thread target: ${normalized}`);
     }
     return {
-      chatType: versioned ? (explicitKind === "dm" ? "direct" : "group") : "channel",
+      chatType,
       conversationId,
       threadId,
     };

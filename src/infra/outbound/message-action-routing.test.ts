@@ -1351,6 +1351,50 @@ describe("runMessageAction plugin dispatch", () => {
       expect(handleAction).not.toHaveBeenCalled();
     });
 
+    it.for([
+      { forceCoreDelivery: true },
+      { requireQueuePersistence: true },
+      {
+        preparedThreadTarget: {
+          to: "room",
+          kind: "user",
+          source: "normalized",
+          resolutionSource: "normalized",
+        },
+      },
+    ] as const)(
+      "preserves selected transport recipients before thread selection %o",
+      async (delivery) => {
+        const { prepareMessageRoute } = await import("./message-action-routing.js");
+        setGatewayAccountPlugin({
+          threading: {
+            normalizeActionTarget: (raw) => (raw.includes(":") ? raw : "channel:" + raw),
+            deliveryThreadIds: { send: () => "native-thread" },
+            resolveCurrentChannelId: () => undefined,
+          },
+        });
+        for (const address of [{ to: "room" }, { target: "room" }]) {
+          const route = async (options: Partial<ActionInput>) =>
+            (
+              await prepareMessageRoute({
+                input: { cfg: {}, action: "send", params: {}, ...options },
+                actionParams: { channel: "accountchat", ...address, message: "hi" },
+              })
+            ).params;
+          expect(await route(delivery)).toMatchObject({
+            target: "room",
+            to: "room",
+            threadId: "native-thread",
+          });
+          expect(await route({ gatewayOwnedDelivery: true })).toMatchObject({
+            target: "channel:room",
+            to: "channel:room",
+            threadId: "native-thread",
+          });
+        }
+      },
+    );
+
     it("leaves implicit operator sends to the executing Gateway and keeps forced delivery local", async () => {
       setGatewayAccountPlugin({
         actions: { ...accountActions, resolveExecutionMode: () => "gateway" },

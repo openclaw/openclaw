@@ -165,9 +165,10 @@ async function postJson<T>(
 
 export function resolveQaTargetThread(params: {
   target: string;
+  defaultChatType?: QaTargetParts["chatType"];
   threadId?: string | number | null;
 }): { target: QaTargetParts; threadId?: string } {
-  const target = parseQaTarget(params.target);
+  const target = parseQaTarget(params.target, params);
   const explicitThreadId = params.threadId == null ? "" : String(params.threadId).trim();
   if (target.threadId && explicitThreadId && target.threadId !== explicitThreadId) {
     throw new Error("qa-channel target conflicts with the explicit threadId");

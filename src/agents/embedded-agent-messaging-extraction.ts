@@ -192,6 +192,7 @@ export function extractMessagingToolSend(
     const channelRaw = normalizeOptionalString(args.channel) ?? "";
     const providerHint = providerRaw || channelRaw;
     providerId = providerHint ? normalizeChannelId(providerHint) : null;
+    const plugin = providerId ? getChannelPlugin(providerId) : undefined;
     const currentChannelId = options?.currentChannelId;
     const currentMessagingTarget = options?.currentMessagingTarget;
     let toRaw =
@@ -199,11 +200,9 @@ export function extractMessagingToolSend(
       normalizeOptionalString(args.to) ??
       normalizeOptionalString(args.channelId);
     if (!toRaw) {
-      const aliases = providerId
-        ? getChannelPlugin(providerId)?.actions?.messageActionTargetAliases?.[
-            action as ChannelMessageActionName
-          ]?.deliveryTargetAliases
-        : undefined;
+      const aliases =
+        plugin?.actions?.messageActionTargetAliases?.[action as ChannelMessageActionName]
+          ?.deliveryTargetAliases;
       for (const alias of aliases ?? []) {
         toRaw = normalizeOptionalStringifiedId(args[alias]);
         if (toRaw) {
@@ -216,10 +215,17 @@ export function extractMessagingToolSend(
       return undefined;
     }
     provider = providerId ?? normalizeOptionalLowercaseString(providerHint) ?? "message";
-    const pluginExtractionArgs = { ...args, to: toRaw };
-    const pluginExtracted = providerId
-      ? getChannelPlugin(providerId)?.actions?.extractToolSend?.({ args: pluginExtractionArgs })
-      : null;
+    const qualify = plugin?.threading?.normalizeActionTarget;
+    if (qualify) {
+      try {
+        toRaw = qualify(toRaw);
+      } catch {
+        return undefined;
+      }
+    }
+    const pluginExtracted = plugin?.actions?.extractToolSend?.({
+      args: { ...args, to: toRaw, ...(qualify ? { target: toRaw } : {}) },
+    });
     to = normalizeTargetForProvider(provider, pluginExtracted?.to ?? toRaw);
     resolvedAccountId = normalizeOptionalString(pluginExtracted?.accountId) ?? accountId;
     threadId =

@@ -578,23 +578,8 @@ export async function createQaCrablineTransportAdapter(params: {
         }),
 
       buildAgentDelivery: ({ target, threadId }: { target: string; threadId?: string }) => {
-        const parsed = parseQaTarget(target);
-        if (parsed.threadId && threadId && parsed.threadId !== threadId) {
-          throw new Error("Crabline delivery received conflicting thread targets");
-        }
-        const logicalTarget = {
-          conversation: { id: parsed.conversationId, kind: parsed.chatType },
-          threadId: threadId ?? parsed.threadId,
-        };
-        const providerThreadId =
-          selection.channel === "matrix" || selection.channel === "mattermost"
-            ? undefined
-            : logicalTarget.threadId;
-        const { delivery, providerTargetKey } = createCrablineProviderDelivery(
-          adapter,
-          target,
-          providerThreadId,
-        );
+        const { delivery, providerTargetKey, logicalTarget, providerThreadId } =
+          createCrablineProviderDelivery(adapter, target, threadId);
         let deliveryThreadId = logicalTarget.threadId;
         if (providerThreadId === undefined && logicalTarget.threadId) {
           const providerCorrelation = createCrablineProviderCorrelation(adapter, logicalTarget);

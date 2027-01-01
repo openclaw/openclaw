@@ -20,6 +20,7 @@ const targets: Array<[string, QaTargetParts["chatType"], string, string?]> = [
   ["group:Case/Room", "group", "Case/Room"],
   ["channel:Case/Room", "channel", "Case/Room"],
   ["thread:Room/Topic", "channel", "Room", "Topic"],
+  ["thread:Room%2FOne/Topic%2FTwo", "channel", "Room%2FOne", "Topic%2FTwo"],
   ["thread:/v1/dm/Alice/Topic", "direct", "Alice", "Topic"],
   ["thread:/v1/group/Room%2FOne/Topic%2FTwo", "group", "Room/One", "Topic/Two"],
 ];
@@ -73,6 +74,27 @@ it("loads natively when the private QA SDK alias selects its source", async () =
     conversationId: "Case/ID",
     threadId: "Thread",
   });
+});
+
+it("keeps QA channel separators distinct from literal percent escapes", () => {
+  for (const [conversationId, threadId, encoded] of [
+    ["a/b", "one", "a%2Fb/one"],
+    ["room", "c/d", "room/c%2Fd"],
+    ["a%2F/b", "c/d", "a%252F%2Fb/c%2Fd"],
+  ] as const) {
+    const parts = { chatType: "channel" as const, conversationId, threadId };
+    const target = `thread:/v1/channel/${encoded}`;
+    expect(buildQaTarget(parts)).toBe(target);
+    expect(parseQaTarget(target)).toEqual(parts);
+  }
+  expect(parseQaTarget("thread:/v1/channel/topic")).toEqual({
+    chatType: "group",
+    conversationId: "channel",
+    threadId: "topic",
+  });
+  for (const target of ["thread:a/b/c", "thread:/v1/channel/a/%ZZ", "thread:/v1/other/a/b"]) {
+    expect(() => parseQaTarget(target)).toThrow("invalid qa-channel thread target");
+  }
 });
 
 it("builds and parses canonical targets without folding ids", () => {

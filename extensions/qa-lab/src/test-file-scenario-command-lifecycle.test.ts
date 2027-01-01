@@ -37,7 +37,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 import { isProcessAlive } from "../../test-support/process.test-support.js";
-import { waitForDead } from "./process-wait.test-helper.js";
+import { waitForDead } from "./process-wait.test-helpers.js";
 import { runQaScenarioCommandLifecycle } from "./test-file-scenario-command-lifecycle.js";
 
 type ParentSignal = "SIGINT" | "SIGTERM";

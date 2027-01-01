@@ -79,6 +79,28 @@ describe("normalizeMessageActionInput", () => {
     expect(select).not.toHaveBeenCalled();
   });
 
+  it("uses the qualified action destination for lookup, binding and forwarding", () => {
+    const threading = {
+      normalizeActionTarget: (to: string) => (to.includes(":") ? to : "room:" + to),
+      resolveCurrentChannelId: () => undefined,
+    };
+    for (const args of [{ target: "one" }, { to: "one" }, { channelId: "one" }, {}]) {
+      const input = makeInput(
+        "send",
+        { ...args, threadId: "two" },
+        { ...context("one", "forum"), threading },
+      );
+      const first = normalizeMessageActionInput(input);
+      expect(first.args).toMatchObject({ target: "room:one", to: "room:one", threadId: "two" });
+      expect(first.threadRecipient?.target).toBe("room:one");
+      expect(normalizeArgs({ ...input, args: first.args })).toEqual(first.args);
+    }
+    const direct = normalizeArgs(
+      makeInput("send", { target: "dm:one", to: "stale" }, { threading }),
+    );
+    expect(direct).toMatchObject({ target: "dm:one", to: "dm:one" });
+  });
+
   it("normalizes delivery thread IDs before deciding whether to inherit", () => {
     const normalize = (args: Record<string, unknown>) =>
       normalizeArgs(makeInput("send", args, context("parent", "forum")));

@@ -5,6 +5,7 @@ import type {
   StartedOpenClawCrablineCorrelatedAdapter,
 } from "@openclaw/crabline";
 import {
+  buildQaTarget,
   parseQaTarget,
   type QaBusInboundMessageInput,
 } from "openclaw/plugin-sdk/qa-channel-protocol";
@@ -54,28 +55,11 @@ function normalizeExplicitMatrixTarget(target: string) {
   return /^[!@#]/u.test(normalized) && normalized.includes(":") ? normalized : undefined;
 }
 
-function encodeQaThreadComponent(value: string) {
-  return value.replaceAll("%", "%25").replaceAll("/", "%2F");
-}
-
 function translateQaTarget(
   target: string,
   resolveConversationId: (value: string) => string,
-  resolveThreadId: (value: string) => string,
   prefixes: readonly string[],
 ) {
-  if (target.startsWith("thread:")) {
-    if (target.startsWith("thread:/v1/")) {
-      const parsed = parseQaTarget(target);
-      const kind = parsed.chatType === "direct" ? "dm" : "group";
-      return `thread:/v1/${kind}/${encodeQaThreadComponent(resolveConversationId(parsed.conversationId))}/${encodeQaThreadComponent(resolveThreadId(parsed.threadId ?? ""))}`;
-    }
-    const threadTarget = target.slice("thread:".length);
-    const separator = threadTarget.indexOf("/");
-    if (separator > 0) {
-      return `thread:${resolveConversationId(threadTarget.slice(0, separator))}/${resolveThreadId(threadTarget.slice(separator + 1))}`;
-    }
-  }
   for (const prefix of prefixes) {
     if (target.startsWith(prefix)) {
       return `${prefix}${resolveConversationId(target.slice(prefix.length))}`;
@@ -92,7 +76,7 @@ function resolveQaMention(text: string, mention: string) {
 }
 
 function resolveDiscordQaTarget(target: string) {
-  return translateQaTarget(target.trim(), resolveDiscordQaId, resolveDiscordQaId, [
+  return translateQaTarget(target.trim(), resolveDiscordQaId, [
     "channel:",
     "group:",
     "dm:",
@@ -103,11 +87,7 @@ function resolveDiscordQaTarget(target: string) {
 function resolveMatrixQaTarget(target: string) {
   return (
     normalizeExplicitMatrixTarget(target) ??
-    translateQaTarget(target, resolveMatrixQaConversationId, (threadId) => threadId, [
-      "channel:",
-      "group:",
-      "dm:",
-    ])
+    translateQaTarget(target, resolveMatrixQaConversationId, ["channel:", "group:", "dm:"])
   );
 }
 
@@ -161,16 +141,35 @@ export function createCrablineProviderDelivery(
   target: string,
   threadId?: string,
 ) {
+  const parsed = parseQaTarget(target);
+  const explicit = threadId?.trim();
+  if (parsed.threadId && explicit && parsed.threadId !== explicit) {
+    throw new Error("Crabline delivery received conflicting thread targets");
+  }
+  const logicalTarget = {
+    conversation: { id: parsed.conversationId, kind: parsed.chatType },
+    threadId: explicit || parsed.threadId,
+  };
+  const providerThreadId =
+    adapter.channel === "matrix" || adapter.channel === "mattermost"
+      ? undefined
+      : logicalTarget.threadId;
+  const parent = parsed.threadId
+    ? buildQaTarget({ chatType: parsed.chatType, conversationId: parsed.conversationId })
+    : target;
   const { providerTargetKey, ...delivery } = adapter.createAgentDelivery({
     target:
       adapter.channel === "matrix"
-        ? resolveMatrixQaTarget(target)
+        ? resolveMatrixQaTarget(parent)
         : adapter.channel === "discord"
-          ? resolveDiscordQaTarget(target)
-          : target,
-    threadId: adapter.channel === "discord" && threadId ? resolveDiscordQaId(threadId) : threadId,
+          ? resolveDiscordQaTarget(parent)
+          : parent,
+    threadId:
+      adapter.channel === "discord" && providerThreadId
+        ? resolveDiscordQaId(providerThreadId)
+        : providerThreadId,
   });
-  return { delivery, providerTargetKey };
+  return { delivery, providerTargetKey, logicalTarget, providerThreadId };
 }
 
 export function createCrablineProviderCorrelation(
