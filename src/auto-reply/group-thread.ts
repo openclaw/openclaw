@@ -2,6 +2,15 @@ import { randomUUID } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveAgentConfig } from "../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { runWithQueuedMessageTrace } from "../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  createDiagnosticTraceContextFromActiveScope,
+  getDiagnosticTraceParent,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
+import { isLocalDiagnosticSpan } from "../infra/diagnostic-trace-origin.js";
+import { getActivePropagatedDiagnosticTraceContext } from "../infra/diagnostic-trace-propagation.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAccountId } from "../routing/session-key.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -27,6 +36,21 @@ const MAX_FINAL_CHARS = 4_000;
 const MAX_DIGEST_CHARS = 16_000;
 
 type RoundReply = GroupThreadParticipant & { text: string; replied: boolean };
+
+function participantTrace() {
+  const group = getDiagnosticTraceParent();
+  return group &&
+    !group.httpRequest &&
+    isLocalDiagnosticSpan(group) &&
+    !runWithDiagnosticTraceContext(group, getActivePropagatedDiagnosticTraceContext)
+    ? createDiagnosticTraceContext({
+        traceId: group.traceId,
+        parentSpanId: group.parentSpanId,
+        parentKind: group.parentKind,
+        traceFlags: group.traceFlags,
+      })
+    : createDiagnosticTraceContextFromActiveScope();
+}
 
 export async function runGroupThread<T>(params: {
   cfg: OpenClawConfig;
@@ -56,6 +80,15 @@ export async function runGroupThread<T>(params: {
   }
   activeThreads.add(key);
   const { group } = params;
+  using groupSpans = new DisposableStack();
+  const onGroupEnd = (end: () => void) =>
+    groupSpans.defer(() => {
+      try {
+        end();
+      } catch {}
+    });
+  const tracedGroup = params.cfg.diagnostics?.enabled !== false;
+  const shared = tracedGroup && group.strategy === "sequential" ? participantTrace() : undefined;
   for (const agentId of group.unknownAgentIds) {
     log.warn(`Broadcast agent ${agentId} not found in agents.entries; skipping`);
   }
@@ -159,7 +192,18 @@ export async function runGroupThread<T>(params: {
           },
           async () => {
             try {
-              results.push(await params.runTurn(turn));
+              if (!tracedGroup) {
+                results.push(await params.runTurn(turn));
+                return;
+              }
+              const sender = shared
+                ? createDiagnosticTraceContext({ ...shared, spanId: undefined })
+                : participantTrace();
+              results.push(
+                await runWithDiagnosticTraceContext(sender, () =>
+                  runWithQueuedMessageTrace(() => params.runTurn(turn), params, onGroupEnd),
+                ),
+              );
             } catch (error) {
               failedTurns++;
               if (params.onError) {
