@@ -29,6 +29,10 @@ import {
   normalizeGoogleTtsModel,
   normalizeGoogleTtsVoiceName,
 } from "./speech-models.js";
+import {
+  DEFAULT_GOOGLE_API_BASE_URL,
+  normalizeGoogleGenerativeAiBaseUrl,
+} from "./src/google-api-base-url.js";
 import { GOOGLE_PREBUILT_VOICES } from "./voice-catalog.js";
 
 type GoogleTtsDialogueSpeaker = {
@@ -323,12 +327,18 @@ type GoogleTtsSynthesisRequest = Pick<
 async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Promise<Buffer> {
   const config = readGoogleTtsProviderConfig(req.providerConfig);
   const overrides = readGoogleTtsOverrides(req.providerOverrides);
+  const modelBaseUrl =
+    normalizeGoogleGenerativeAiBaseUrl(req.cfg?.models?.providers?.google?.baseUrl) ??
+    DEFAULT_GOOGLE_API_BASE_URL;
+  const speechBaseUrl = normalizeGoogleGenerativeAiBaseUrl(config.baseUrl) ?? modelBaseUrl;
   const apiKey =
     config.apiKey ??
     (await resolveSpeechModelApiKey({
       cfg: req.cfg,
       provider: "google",
       agentDir: req.agentDir,
+      baseUrl: speechBaseUrl,
+      modelBaseUrl,
     })) ??
     resolveGoogleEnvApiKey();
   if (!apiKey) {
@@ -340,7 +350,7 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
   const params = {
     text: req.text,
     apiKey,
-    baseUrl: config.baseUrl ?? normalizeOptionalString(req.cfg?.models?.providers?.google?.baseUrl),
+    baseUrl: speechBaseUrl,
     request: sanitizeConfiguredModelProviderRequest(req.cfg?.models?.providers?.google?.request),
     model: normalizeGoogleTtsModel(overrides.model ?? config.model),
     voiceName: normalizeGoogleTtsVoiceName(overrides.voiceName ?? config.voiceName),

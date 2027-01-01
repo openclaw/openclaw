@@ -256,21 +256,24 @@ export function createOpenAiCompatibleSpeechProvider<
       );
       const voice = trimToUndefined(overrides?.voice ?? overrides?.voiceId);
       const speed = asFiniteNumber(overrides?.speed) ?? config.speed;
+      const modelBaseUrl = normalizeBaseUrl(
+        readModelProviderConfig(req.cfg, providerConfigKey)?.baseUrl,
+      );
+      const baseUrl = config.baseUrl ?? modelBaseUrl;
       const apiKey =
         config.apiKey ??
         (await resolveSpeechModelApiKey({
           cfg: req.cfg,
           provider: providerConfigKey,
           agentDir: req.agentDir,
+          baseUrl,
+          modelBaseUrl,
         })) ??
         trimToUndefined(process.env[options.envKey]);
       if (!apiKey) {
         throw new Error(options.missingApiKeyError ?? `${options.label} API key missing`);
       }
 
-      const baseUrl = normalizeBaseUrl(
-        config.baseUrl ?? readModelProviderConfig(req.cfg, providerConfigKey)?.baseUrl,
-      );
       const responseFormat = config.responseFormat ?? options.defaultResponseFormat;
       const {
         assertOkOrThrowHttpError,

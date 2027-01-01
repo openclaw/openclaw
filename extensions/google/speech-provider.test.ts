@@ -452,34 +452,52 @@ it("synthesizes Opus voice notes with GEMINI_API_KEY and the configured base URL
   });
 });
 
-it.each(["literal", "profile"])("resolves the Models %s key for speech", async (source) => {
-  await withOpenClawTestState({}, async (state) => {
-    const cfg = googleConfig({
-      apiKey: source === "profile" ? "google:selected" : "model-provider-google-key",
-      baseUrl: "https://generativelanguage.googleapis.com",
-    });
-    await state.writeConfig(cfg);
-    if (source === "profile") {
-      await state.writeAuthProfiles(
-        {
-          version: 1,
-          profiles: {
-            "google:selected": {
-              type: "api_key",
-              provider: "google",
-              key: "model-provider-google-key",
+it.each(["literal", "profile", "different-route"])(
+  "resolves the Models %s key for speech",
+  async (source) => {
+    await withOpenClawTestState({}, async (state) => {
+      const cfg = googleConfig({
+        apiKey: source === "literal" ? "model-provider-google-key" : "google:selected",
+        baseUrl: "https://generativelanguage.googleapis.com",
+      });
+      await state.writeConfig(cfg);
+      if (source !== "literal") {
+        await state.writeAuthProfiles(
+          {
+            version: 1,
+            profiles: {
+              "google:selected": {
+                type: "api_key",
+                provider: "google",
+                key: "model-provider-google-key",
+              },
             },
           },
-        },
-        "speaker",
-      );
-    }
-    const context = { cfg, providerConfig: {}, agentDir: state.agentDir("speaker"), timeoutMs: 1 };
-    expect(await provider.isConfiguredAsync?.(context)).toBe(true);
-    await synthesize(context);
-    expect(recorded().headers).toMatchObject({ "x-goog-api-key": "model-provider-google-key" });
-  });
-});
+          "speaker",
+        );
+      }
+      const context = {
+        cfg,
+        providerConfig: {},
+        agentDir: state.agentDir("speaker"),
+        timeoutMs: 1,
+      };
+      expect(await provider.isConfiguredAsync?.(context)).toBe(true);
+      if (source === "different-route") {
+        await expect(
+          synthesize({
+            ...context,
+            providerConfig: { baseUrl: "https://generativelanguage.googleapis.com/other" },
+          }),
+        ).rejects.toThrow(/different destination/);
+        expect(post).not.toHaveBeenCalled();
+      } else {
+        await synthesize(context);
+        expect(recorded().headers).toMatchObject({ "x-goog-api-key": "model-provider-google-key" });
+      }
+    });
+  },
+);
 
 it("returns telephony PCM with per-call voice, model and profile overrides", async () => {
   const result = await telephony({
