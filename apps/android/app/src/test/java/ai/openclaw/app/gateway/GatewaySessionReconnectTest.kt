@@ -48,7 +48,10 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
+import okio.Buffer
 import okio.ByteString
+import okio.ForwardingSource
+import okio.Socket
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -65,6 +68,7 @@ import java.lang.management.ManagementFactory
 import java.time.Duration
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -221,10 +225,10 @@ private class ReconnectTestDispatcher :
     }
   }
 
-  suspend fun awaitNextTimeoutRegistration(): ScheduledTimeout {
+  suspend fun awaitNextTimeoutRegistration(includeDisposed: Boolean = false): ScheduledTimeout {
     while (true) {
       val timeout = scheduledTimeouts.receive()
-      if (!timeout.disposed.isCompleted) return timeout
+      if (includeDisposed || !timeout.disposed.isCompleted) return timeout
     }
   }
 
@@ -380,6 +384,183 @@ class GatewaySessionReconnectTest {
           assertEquals(1, server.requestCount)
         } finally {
           shutdownReconnectHarness(harness, server)
+        }
+      }
+    }
+
+  @Test
+  fun foregroundRecoveryRequiresAValidFreshGatewayWithoutInterruptingOtherWork() =
+    runBlocking {
+      for (scenario in listOf("silent", "responding", "invalid-fresh", "pending-write", "partial-frame")) {
+        val dispatcher = ReconnectTestDispatcher()
+        val ready = CompletableDeferred<Unit>()
+        val freshResponse = CompletableDeferred<Unit>()
+        val activityObserved = CompletableDeferred<Unit>()
+        val oldResponse = CompletableDeferred<Unit>()
+        val probing = AtomicBoolean()
+        val closedAt = CompletableDeferred<Long>()
+        val dials = AtomicInteger()
+        val throttle = AtomicBoolean()
+        val readWaiting = Channel<Unit>(Channel.UNLIMITED)
+        val allowRead = Semaphore(0)
+        var pendingWrite: Job? = null
+        lateinit var harness: ReconnectHarness
+        val server =
+          startGatewayServer(json = Json) { socket, id, method ->
+            when (method) {
+              "connect" -> socket.send(connectResponseFrame(id, methods = setOf("health.ping")))
+              "health", "health.ping" -> if (scenario == "responding") socket.send("""{"type":"res","id":"$id","ok":true,"payload":{}}""")
+            }
+          }
+        harness =
+          createReconnectHarness(
+            lifecycleDispatcher = dispatcher,
+            onConnected = { ready.complete(Unit) },
+            onEvent = { event, _ -> if (event == "activity-observed") activityObserved.complete(Unit) },
+            webSocketFactory = { client, request, listener ->
+              val dial = dials.incrementAndGet()
+              val transport =
+                if (dial == 1 && scenario == "partial-frame") {
+                  client
+                    .newBuilder()
+                    .addInterceptor { chain ->
+                      val response = chain.proceed(chain.request())
+                      val socket = checkNotNull(response.socket)
+                      response
+                        .newBuilder()
+                        .socket(
+                          object : Socket by socket {
+                            override val source =
+                              object : ForwardingSource(socket.source) {
+                                override fun read(
+                                  sink: Buffer,
+                                  byteCount: Long,
+                                ): Long {
+                                  if (!throttle.get()) return super.read(sink, byteCount)
+                                  readWaiting.trySend(Unit)
+                                  check(allowRead.tryAcquire(LIFECYCLE_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+                                  return super.read(sink, minOf(byteCount, 16))
+                                }
+                              }
+                          },
+                        ).build()
+                    }.build()
+                } else {
+                  client
+                }
+              transport.newWebSocket(
+                request,
+                object : WebSocketListener() {
+                  override fun onOpen(
+                    webSocket: WebSocket,
+                    response: Response,
+                  ) = listener.onOpen(webSocket, response)
+
+                  override fun onMessage(
+                    webSocket: WebSocket,
+                    text: String,
+                  ) {
+                    if (dial == 2 && scenario == "pending-write") {
+                      pendingWrite =
+                        launch(start = CoroutineStart.UNDISPATCHED) {
+                          runCatching { harness.session.request("unclassified.get", "{}") }
+                        }
+                    }
+                    if (dial == 1 && probing.get()) oldResponse.complete(Unit)
+                    listener.onMessage(
+                      webSocket,
+                      if (dial == 2 && scenario == "invalid-fresh") {
+                        """{"type":"event","event":"connect.challenge","payload":{"nonce":"","ts":1}}"""
+                      } else {
+                        text
+                      },
+                    )
+                    if (dial == 2) freshResponse.complete(Unit)
+                  }
+
+                  override fun onFailure(
+                    webSocket: WebSocket,
+                    t: Throwable,
+                    response: Response?,
+                  ) {
+                    if (dial == 1) closedAt.complete(dispatcher.nowMs)
+                    listener.onFailure(webSocket, t, response)
+                  }
+
+                  override fun onClosing(
+                    webSocket: WebSocket,
+                    code: Int,
+                    reason: String,
+                  ) = listener.onClosing(webSocket, code, reason)
+
+                  override fun onClosed(
+                    webSocket: WebSocket,
+                    code: Int,
+                    reason: String,
+                  ) {
+                    if (dial == 1) closedAt.complete(dispatcher.nowMs)
+                    listener.onClosed(webSocket, code, reason)
+                  }
+                },
+              )
+            },
+          )
+        try {
+          connectSession(harness.session, server.port)
+          withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { ready.await() }
+          server.sockets.first().send("""{"type":"event","event":"activity-observed","payload":{}}""")
+          withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { activityObserved.await() }
+          if (scenario == "partial-frame") {
+            throttle.set(true)
+            server.sockets.first().send("""{"type":"event","event":"slow-live","payload":{"text":"""" + "x".repeat(65_536) + """"}}""")
+            withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { readWaiting.receive() }
+          }
+          probing.set(true)
+          val connection = readField<Any>(harness.session, "currentConnection")
+          val probe =
+            readField<Mutex>(harness.session, "writeLock").withLock {
+              harness.session.checkConnectionOnForeground()
+              readField<Job>(connection, "networkRestoreProbe")
+            }
+          if (scenario == "responding") {
+            withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { oldResponse.await() }
+            withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { probe.join() }
+          } else {
+            val grace = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextTimeoutRegistration() }
+            if (scenario == "partial-frame") {
+              ShadowSystemClock.advanceBy(Duration.ofMillis(1))
+              allowRead.release()
+              withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { readWaiting.receive() }
+            }
+            ShadowSystemClock.advanceBy(Duration.ofMillis(grace.delayMs))
+            dispatcher.advanceRegisteredTimeBy(grace.delayMs)
+            if (scenario != "partial-frame") {
+              withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { freshResponse.await() }
+              val freshDeadline = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextTimeoutRegistration(includeDisposed = true) }
+              withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { freshDeadline.disposed.await() }
+              val comparison = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextTimeoutRegistration(includeDisposed = true) }
+              val advanceMs = minOf(comparison.delayMs, maxOf(0, 5_000 - dispatcher.nowMs))
+              ShadowSystemClock.advanceBy(Duration.ofMillis(advanceMs))
+              dispatcher.advanceRegisteredTimeBy(advanceMs)
+              if (comparison.delayMs > advanceMs) probe.cancel()
+            }
+            withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { probe.join() }
+          }
+          if (scenario == "silent") {
+            val retiredAfterMs = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { closedAt.await() }
+            assertTrue("Silent transport took $retiredAfterMs ms to retire", retiredAfterMs <= 5_000)
+          } else {
+            assertFalse("$scenario must keep the current transport", closedAt.isCompleted)
+            assertTrue(harness.session.isReady())
+          }
+          if (scenario == "responding" || scenario == "partial-frame") assertEquals(1, dials.get())
+          if (scenario == "invalid-fresh" || scenario == "pending-write") assertEquals(2, dials.get())
+        } finally {
+          throttle.set(false)
+          allowRead.release()
+          pendingWrite?.cancelAndJoin()
+          shutdownReconnectHarness(harness, server)
+          readWaiting.close()
         }
       }
     }

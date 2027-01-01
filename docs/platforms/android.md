@@ -123,6 +123,8 @@ See [QR URL selection](/cli/qr#gateway-url-resolution) for `--url`, `--remote` a
 
 The app reconnects on launch with a persistent notification. Visible chat retries wait up to eight seconds; background and other Gateways wait longer. Slow attempts can take longer. **Settings → Gateway → Reconnect** retries; **Disconnect** preserves pairing. Authentication and pairing failures pause retries.
 
+While a reply is running on screen, a connection that goes quiet is checked against a fresh connection. Chat can recover within seconds when a fresh connection works. This early check leaves slow transfers and unconfirmed sends alone. Healthy thinking pauses can trigger a small check too; idle and background chats do not add these checks. Older Gateways keep the existing recovery behavior.
+
 ### 4. Approve pairing (CLI)
 
 On the Gateway machine:

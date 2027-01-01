@@ -82,6 +82,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
@@ -795,6 +796,10 @@ class MainViewModel internal constructor(
 
   private fun openPendingVoiceWakeChat() {
     if (foreground && runtimeRef.value?.openVoiceWakeChat() == true) requestHomeDestination(HomeDestination.Chat)
+  }
+
+  internal suspend fun monitorActiveReplyConnection() {
+    runtimeRef.collectLatest { runtime -> runtime?.monitorActiveReplyConnection() }
   }
 
   fun refreshNodePermissionSurface() {

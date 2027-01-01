@@ -56,9 +56,14 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.Buffer
+import okio.ForwardingSource
+import okio.Socket
 import okio.utf8Size
+import java.io.FilterInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.ConnectException
+import java.net.InetAddress
 import java.net.NoRouteToHostException
 import java.net.SocketException
 import java.net.SocketTimeoutException
@@ -70,7 +75,9 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import javax.net.SocketFactory
 import kotlin.random.Random
 
 /**
@@ -296,6 +303,90 @@ internal class GatewayRequestTooLarge : GatewayRequestDefinitiveFailure("request
 
 private const val GATEWAY_MAX_OUTGOING_FRAME_BYTES = 16L * 1024L * 1024L
 private const val FOREGROUND_PROBE_MAX_QUEUED_BYTES = 64L * 1024L
+private const val ACTIVE_REPLY_QUIET_MS = 3_000L
+private const val PROBE_REPLY_GRACE_MS = 1_000L
+
+private class GatewaySocketActivity {
+  private val reads = AtomicLong()
+  val readProgress: Long get() = reads.get()
+
+  @Volatile var transportReadObserved = false
+
+  @Volatile var lastReadAtMs = SystemClock.elapsedRealtime()
+
+  private fun recordRead(
+    count: Long,
+    transport: Boolean = false,
+  ) {
+    if (count <= 0) return
+    reads.incrementAndGet()
+    lastReadAtMs = SystemClock.elapsedRealtime()
+    if (transport) transportReadObserved = true
+  }
+
+  val socketFactory: SocketFactory =
+    object : SocketFactory() {
+      private val delegate = SocketFactory.getDefault()
+
+      override fun createSocket(): java.net.Socket =
+        object : java.net.Socket() {
+          private var observedInput: InputStream? = null
+
+          @Synchronized
+          override fun getInputStream(): InputStream {
+            observedInput?.let { return it }
+            return object : FilterInputStream(super.getInputStream()) {
+              override fun read(): Int = super.read().also { if (it >= 0) recordRead(1, transport = true) }
+
+              override fun read(
+                bytes: ByteArray,
+                offset: Int,
+                length: Int,
+              ): Int = super.read(bytes, offset, length).also { recordRead(it.toLong(), transport = true) }
+            }.also { observedInput = it }
+          }
+        }
+
+      override fun createSocket(
+        host: String,
+        port: Int,
+      ): java.net.Socket = delegate.createSocket(host, port)
+
+      override fun createSocket(
+        address: InetAddress,
+        port: Int,
+      ): java.net.Socket = delegate.createSocket(address, port)
+
+      override fun createSocket(
+        host: String,
+        port: Int,
+        localAddress: InetAddress,
+        localPort: Int,
+      ): java.net.Socket = delegate.createSocket(host, port, localAddress, localPort)
+
+      override fun createSocket(
+        address: InetAddress,
+        port: Int,
+        localAddress: InetAddress,
+        localPort: Int,
+      ): java.net.Socket = delegate.createSocket(address, port, localAddress, localPort)
+    }
+
+  fun observe(socket: Socket): Socket =
+    object : Socket by socket {
+      override val source =
+        object : ForwardingSource(socket.source) {
+          override fun read(
+            sink: Buffer,
+            byteCount: Long,
+          ): Long =
+            super.read(sink, byteCount).also { count ->
+              recordRead(count)
+            }
+        }
+    }
+}
+
 internal const val GATEWAY_FRAME_ATTACHMENT_BUDGET_BYTES = ((GATEWAY_MAX_OUTGOING_FRAME_BYTES - 256L * 1024L) * 3L) / 4L
 
 /** Request frame was sent, but no response proved whether the gateway applied it. */
@@ -641,6 +732,25 @@ class GatewaySession(
 
   internal fun checkConnectionOnForeground() {
     currentConnection?.probeReadyConnection(onForeground = true)
+  }
+
+  internal suspend fun monitorActiveReplyConnection() {
+    delay(ACTIVE_REPLY_QUIET_MS)
+    while (currentCoroutineContext().isActive) {
+      val connection = readyConnection()
+      val remaining = connection?.quietCheckDelayMs() ?: ACTIVE_REPLY_QUIET_MS
+      if (remaining > 0) {
+        delay(remaining)
+        continue
+      }
+      val probe = connection?.probeReadyConnection(onForeground = true, onlyIfQuiet = true)
+      try {
+        probe?.join()
+      } finally {
+        probe?.cancel()
+      }
+      delay(ACTIVE_REPLY_QUIET_MS)
+    }
   }
 
   private fun signalReconnect(resumeAuthPaused: Boolean) {
@@ -1155,6 +1265,7 @@ class GatewaySession(
 
     private var networkRestoreProbe: Job? = null
     private var networkRestoreProbeOnForeground = false
+    private val socketActivity = GatewaySocketActivity()
 
     @Volatile
     private var connectRequestId: String? = null
@@ -1237,7 +1348,7 @@ class GatewaySession(
               endpoint = target.endpoint,
               tls = target.tls,
               customHeadersProvider = customHeadersProvider,
-            )
+            ).newBuilder().tag(GatewaySocketActivity::class.java, socketActivity).build()
           val request =
             if (ingressAuthorization == null) {
               original
@@ -1270,7 +1381,8 @@ class GatewaySession(
               }
               val createdSocket =
                 try {
-                  webSocketFactory?.invoke(client, request, listener) ?: client.newWebSocket(request, listener)
+                  val transport = client.newBuilder().socketFactory(socketActivity.socketFactory).build()
+                  webSocketFactory?.invoke(transport, request, listener) ?: transport.newWebSocket(request, listener)
                 } catch (error: Throwable) {
                   synchronized(lifecycleLock) {
                     socketCreationPending = false
@@ -1622,30 +1734,137 @@ class GatewaySession(
 
     fun hasOpenTransport(): Boolean = state.get() != ConnectionState.CLOSED && connectHandshakeJob != null
 
-    fun probeReadyConnection(onForeground: Boolean) {
+    fun quietCheckDelayMs(): Long = ACTIVE_REPLY_QUIET_MS - (SystemClock.elapsedRealtime() - socketActivity.lastReadAtMs)
+
+    fun probeReadyConnection(
+      onForeground: Boolean,
+      onlyIfQuiet: Boolean = false,
+    ): Job? =
       synchronized(lifecycleLock) {
-        if (!isReady()) return
+        if (!isReady()) return@synchronized null
+        val compare = "health.ping" in advertisedMethods && socketActivity.transportReadObserved
+        if (onlyIfQuiet && (!compare || quietCheckDelayMs() > 0)) return@synchronized null
+        if (compare && pending.isNotEmpty()) return@synchronized null
         if (networkRestoreProbe?.isActive == true) {
-          if (onForeground || !networkRestoreProbeOnForeground) return
+          if (onForeground || !networkRestoreProbeOnForeground) return@synchronized null
           networkRestoreProbe?.cancel()
         }
         val probe =
           connectionScope.launch(lifecycleDispatcher, start = CoroutineStart.LAZY) {
             try {
-              request("health", buildJsonObject { put("probe", JsonPrimitive(false)) }, timeoutMs = 15_000) { enqueue ->
-                if (onForeground && (socket?.queueSize() ?: 0L) > FOREGROUND_PROBE_MAX_QUEUED_BYTES) throw CancellationException()
-                enqueue()
+              if (compare) {
+                compareReadyConnection(waitForLegacyProbe = !onlyIfQuiet)
+              } else {
+                request("health", buildJsonObject { put("probe", JsonPrimitive(false)) }, timeoutMs = 15_000) { enqueue ->
+                  if (onForeground && (socket?.queueSize() ?: 0L) > FOREGROUND_PROBE_MAX_QUEUED_BYTES) throw CancellationException()
+                  enqueue()
+                }
               }
             } catch (err: CancellationException) {
               throw err
             } catch (_: Exception) {
               currentCoroutineContext().ensureActive()
-              closeQuietly()
+              if (!compare) closeQuietly()
             }
           }
         networkRestoreProbe = probe
         networkRestoreProbeOnForeground = onForeground
         probe.start()
+        probe
+      }
+
+    private suspend fun compareReadyConnection(waitForLegacyProbe: Boolean) {
+      val upgrade =
+        socket
+          ?.request()
+          ?.newBuilder()
+          ?.tag(GatewaySocketActivity::class.java, null)
+          ?.build() ?: return
+      val id = UUID.randomUUID().toString()
+      val reply = registerPending(id)
+      val receivedBefore = socketActivity.readProgress
+      val startedAtMs = SystemClock.elapsedRealtime()
+      try {
+        sendJson(buildRequestFrame(id, "health.ping", null)) { enqueue ->
+          if ((socket?.queueSize() ?: 0L) > 0L) throw CancellationException()
+          enqueue()
+        }
+        if (withTimeoutOrNull(PROBE_REPLY_GRACE_MS) { reply.await() } != null) return
+        if (socketActivity.readProgress != receivedBefore) return
+        val dialedAtMs = SystemClock.elapsedRealtime()
+        val freshBudgetMs = if (waitForLegacyProbe) minOf(connectTimeoutMs, 15_000L - (dialedAtMs - startedAtMs)) else connectTimeoutMs
+        if (freshConnectionAnswers(upgrade, freshBudgetMs)) {
+          if (withTimeoutOrNull(maxOf(PROBE_REPLY_GRACE_MS, 2 * (SystemClock.elapsedRealtime() - dialedAtMs))) { reply.await() } != null) return
+        } else {
+          if (!waitForLegacyProbe) return
+          val remainingMs = 15_000L - (SystemClock.elapsedRealtime() - startedAtMs)
+          if (withTimeoutOrNull(remainingMs) { reply.await() } != null) return
+        }
+        synchronized(lifecycleLock) {
+          synchronized(pendingLock) {
+            if (isReady() && currentConnection === this && !reply.isCompleted &&
+              pending.keys.all { it == id } && socketActivity.readProgress == receivedBefore &&
+              (socket?.queueSize() ?: 0L) == 0L
+            ) {
+              closeQuietly()
+            }
+          }
+        }
+      } finally {
+        pending.remove(id)
+      }
+    }
+
+    private suspend fun freshConnectionAnswers(
+      request: Request,
+      timeoutMs: Long,
+    ): Boolean {
+      if (timeoutMs <= 0) return false
+      val answered = CompletableDeferred<Boolean>()
+      val listener =
+        object : WebSocketListener() {
+          override fun onMessage(
+            webSocket: WebSocket,
+            text: String,
+          ) {
+            val frame = parseJsonOrNull(text)?.asObjectOrNull()
+            answered.complete(
+              frame?.get("type").asStringOrNull() == "event" &&
+                frame?.get("event").asStringOrNull() == GatewayEvent.ConnectChallenge.rawValue &&
+                extractConnectChallenge(frame?.get("payload")?.toString()) != null,
+            )
+          }
+
+          override fun onFailure(
+            webSocket: WebSocket,
+            t: Throwable,
+            response: Response?,
+          ) {
+            answered.complete(false)
+          }
+
+          override fun onClosing(
+            webSocket: WebSocket,
+            code: Int,
+            reason: String,
+          ) {
+            answered.complete(false)
+            webSocket.close(code, "")
+          }
+
+          override fun onClosed(
+            webSocket: WebSocket,
+            code: Int,
+            reason: String,
+          ) {
+            answered.complete(false)
+          }
+        }
+      val fresh = webSocketFactory?.invoke(client, request, listener) ?: client.newWebSocket(request, listener)
+      try {
+        return withTimeoutOrNull(timeoutMs) { answered.await() } == true
+      } finally {
+        fresh.cancel()
       }
     }
 
@@ -1658,6 +1877,7 @@ class GatewaySession(
 
     fun markReady(hello: GatewayHelloSummary): Boolean {
       if (!state.compareAndSet(ConnectionState.CONNECTING, ConnectionState.READY)) return false
+      socketActivity.transportReadObserved = false
       advertisedMethods = hello.methods.orEmpty()
       advertisedCapabilities = hello.capabilities.orEmpty()
       return true
@@ -1765,6 +1985,16 @@ class GatewaySession(
           .writeTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
           .readTimeout(0, java.util.concurrent.TimeUnit.SECONDS)
           .pingInterval(30, java.util.concurrent.TimeUnit.SECONDS)
+          .addInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            val activity = chain.request().tag(GatewaySocketActivity::class.java)
+            val transport = response.socket
+            if (activity != null && transport != null) {
+              response.newBuilder().socket(activity.observe(transport)).build()
+            } else {
+              response
+            }
+          }
       if (tlsConfig != null) {
         builder.sslSocketFactory(tlsConfig.sslSocketFactory, tlsConfig.trustManager)
         builder.hostnameVerifier(tlsConfig.hostnameVerifier)
@@ -1865,6 +2095,7 @@ class GatewaySession(
         webSocket: WebSocket,
         text: String,
       ) {
+        socketActivity.lastReadAtMs = SystemClock.elapsedRealtime()
         cancelNetworkRestoreProbe()
         if (!admitIncomingMessage(text)) {
           val reason = "Gateway inbound backlog exceeded; reconnecting"
