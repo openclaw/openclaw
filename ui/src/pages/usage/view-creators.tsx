@@ -195,6 +195,16 @@ function CreatorModelPicker(
   );
 }
 
+function formatProviderShare(share: number) {
+  if (share < 0.001) {
+    return `<${formatRate(0.001, 1)}`;
+  }
+  if (share > 0.999) {
+    return `>${formatRate(0.999, 1)}`;
+  }
+  return formatRate(share, share < 0.1 || share >= 0.995 ? 1 : 0);
+}
+
 export function UsageCreators(props: UsageCreatorsProps) {
   const scopedTokens = createMemo(() =>
     props.modelScope ? new Map(props.modelScope.rows?.map((row) => [row.key, row.tokens])) : null,
@@ -358,8 +368,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
                   <li>
                     {entry.provider}{" "}
                     <b>
-                      {formatUsageTokens(entry.tokens)} ·{" "}
-                      {formatRate(entry.share, entry.share < 0.1 ? 1 : 0)}
+                      {formatUsageTokens(entry.tokens)} · {formatProviderShare(entry.share)}
                     </b>
                   </li>
                 )}

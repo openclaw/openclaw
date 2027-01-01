@@ -818,6 +818,22 @@ it("shows only the selected model’s provider shares from the comparison, not w
   expect(shares()).toEqual([]);
 });
 
+it("keeps small provider contributions visible at both rounding boundaries", async () => {
+  const { page, actions } = await fixture([
+    session("Avery", [
+      ["cloud", 999_900, "Atlas"],
+      ["local", 100, "Atlas"],
+    ]),
+  ]);
+  await pick(page.element, "Atlas, All providers");
+  actions.success();
+  await waitForSolid(() => expect(cells(page.element)).toHaveLength(1));
+  expect(texts(page.element, ".usage-creators li b")).toEqual([
+    expect.stringMatching(/ · >99[.]9%$/),
+    expect.stringMatching(/ · <0[.]1%$/),
+  ]);
+});
+
 it("scopes provider shares to selected days and hides a split with missing attribution", async () => {
   const row = session("Avery", [
     ["cloud", 90, "Atlas"],
