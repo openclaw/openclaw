@@ -143,29 +143,45 @@ it("pages selected rewrite gaps without loading retained bodies or abandoned bra
     expect(() => read("gap-127")).toThrow("Session transcript changed");
   }));
 
-it("uses the effective selection after a reset when resolving a kept range", () =>
-  withSessionState("rewrite-stale-selection", async ({ scope }) => {
-    await replaceTranscriptEvents(scope, [
-      { type: "session", id: scope.sessionId, version: 3 },
-      messageEvent("stale", null, makeUserMessage("old", 1)),
-      { type: "reset", id: "reset", parentId: "stale", reason: "new" },
-      messageEvent("selected", "reset", makeUserMessage("new", 2)),
-      { type: "leaf", id: "kept", parentId: "selected", targetId: "stale" },
-      messageEvent("next", "selected", makeUserMessage("next", 3)),
-    ]);
-    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
-    const { version } = readSessionTranscriptMaintenance(database, scope, { operation: "version" });
-    assert(version);
-    expect(
-      readSessionTranscriptMaintenance(database, scope, {
-        operation: "rewrite",
-        entryId: "selected",
-        version,
-        retainedIds: ["selected", "next"],
-        firstKeptIds: ["kept"],
-      }).rewrite?.keptTargets,
-    ).toEqual([["kept", "selected"]]);
-  }));
+it.each(["stale", "after-reset", "prior-control"] as const)(
+  "resolves a %s selection after a reset when reading a kept range",
+  (selection) =>
+    withSessionState("rewrite-stale-selection", async ({ scope }) => {
+      await replaceTranscriptEvents(scope, [
+        { type: "session", id: scope.sessionId, version: 3 },
+        messageEvent("stale", null, makeUserMessage("old", 1)),
+        { type: "reset", id: "reset", parentId: "stale", reason: "new" },
+        messageEvent("selected", "reset", makeUserMessage("new", 2)),
+        ...(selection === "stale"
+          ? []
+          : [messageEvent("later", "selected", makeUserMessage("abandoned", 3))]),
+        ...(selection === "prior-control"
+          ? [{ type: "leaf" as const, id: "earlier", parentId: "later", targetId: "selected" }]
+          : []),
+        {
+          type: "leaf",
+          id: "kept",
+          parentId: selection === "after-reset" ? "later" : "selected",
+          targetId: selection === "after-reset" ? "selected" : "stale",
+        },
+        messageEvent("next", "selected", makeUserMessage("next", 3)),
+      ]);
+      const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+      const { version } = readSessionTranscriptMaintenance(database, scope, {
+        operation: "version",
+      });
+      assert(version);
+      expect(
+        readSessionTranscriptMaintenance(database, scope, {
+          operation: "rewrite",
+          entryId: "selected",
+          version,
+          retainedIds: ["selected", "next"],
+          firstKeptIds: ["kept"],
+        }).rewrite?.keptTargets,
+      ).toEqual([["kept", "selected"]]);
+    }),
+);
 
 it("reads only nested activity candidates while preserving selected corruption failures", () =>
   withSessionState("nested-maintenance-selection", async ({ scope }) => {

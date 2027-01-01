@@ -370,12 +370,7 @@ function findLatestResetMessageWindow(
     let id = firstKeptEntryId;
     let indexedFirstKept = lookup(id);
     if (!indexedFirstKept) {
-      const target = resolveSqliteKeptId(
-        projection.database,
-        projection.resolved.sessionId,
-        id,
-        latestBoundary.seq,
-      );
+      const target = resolveSqliteKeptId(projection, id, latestBoundary.seq);
       if (target && target !== id) {
         id = target;
         indexedFirstKept = lookup(id);

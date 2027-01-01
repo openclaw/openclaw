@@ -78,6 +78,7 @@ export class SessionManagerHydration extends SessionManagerCore {
     const reader = prepareSessionManagerHydration(target, { manager: this });
     const order = new Set<string>();
     const keptTargets = new Map<string, string>();
+    const requested = new Set<string>();
     const omitted = new Map<string, SessionEntry>();
     let appendParentId: string | null | undefined;
     let parentId: string | null = null;
@@ -92,9 +93,15 @@ export class SessionManagerHydration extends SessionManagerCore {
         retainedIds: retained.map((entry) => entry.id),
         firstKeptIds: retained.flatMap(({ id }) => {
           const entry = this.byId.get(id);
-          return (entry?.type === "compaction" || entry?.type === "reset") && entry.firstKeptEntryId
-            ? [entry.firstKeptEntryId]
-            : [];
+          const kept =
+            entry?.type === "compaction" || entry?.type === "reset"
+              ? entry.firstKeptEntryId
+              : undefined;
+          if (!kept || requested.has(kept) || keptTargets.has(kept)) {
+            return [];
+          }
+          requested.add(kept);
+          return [kept];
         }),
       });
       assertCurrent();

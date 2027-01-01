@@ -21,6 +21,10 @@ import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-d
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { readSessionEntryIdentity } from "./session-accessor.sqlite-entry-read.js";
 import {
+  findUnindexedActiveTranscriptEntry,
+  iterateUnindexedActiveTranscriptNavigation,
+} from "./session-accessor.sqlite-history-navigation.js";
+import {
   readCurrentProjectionSnapshot,
   selectActiveTranscriptIdentityRows,
   selectActiveTranscriptMetadataRows,
@@ -211,13 +215,14 @@ export function readSessionTranscriptMaintenance(
         if (!sameSessionTranscriptContextVersion(request.version, version)) {
           throw new Error("Session transcript changed before rewrite preparation");
         }
-        const anchor = executeSqliteQueryTakeFirstSync(
-          database.db,
-          selectActiveTranscriptIdentityRows(database)
-            .select("active.active_position")
-            .where("identity.session_id", "=", resolved.sessionId)
-            .where("identity.event_id", "=", request.entryId),
-        );
+        const anchor =
+          executeSqliteQueryTakeFirstSync(
+            database.db,
+            selectActiveTranscriptIdentityRows(database)
+              .select("active.active_position")
+              .where("identity.session_id", "=", resolved.sessionId)
+              .where("identity.event_id", "=", request.entryId),
+          ) ?? findUnindexedActiveTranscriptEntry(projection, request.entryId);
         if (!anchor) {
           throw new Error("Transcript rewrite entry is not on the selected path");
         }
@@ -228,7 +233,7 @@ export function readSessionTranscriptMaintenance(
         const rows = executeSqliteQuerySync(
           database.db,
           selectActiveTranscriptMetadataRows(database)
-            .innerJoin("transcript_event_identities as identity", (join) =>
+            .leftJoin("transcript_event_identities as identity", (join) =>
               join
                 .onRef("identity.session_id", "=", "active.session_id")
                 .onRef("identity.seq", "=", "active.event_seq"),
@@ -239,15 +244,32 @@ export function readSessionTranscriptMaintenance(
             .orderBy("active.active_position", "asc")
             .limit(limit),
         ).rows;
-        if (rows.length !== limit || rows.some((row, i) => row.active_position !== offset + i)) {
-          throw new Error("Transcript rewrite requires an indexed entry");
+        if (projection.hasUnindexedPrefix && rows.some((row) => row.id === null)) {
+          for (const prior of iterateUnindexedActiveTranscriptNavigation(projection, {
+            beforeActivePosition: offset + limit,
+          })) {
+            if (prior.active_position < offset) {
+              break;
+            }
+            const row = rows[prior.active_position - offset];
+            if (row?.event_seq === prior.event_seq && typeof prior.event.id === "string") {
+              row.id ??= prior.event.id;
+            }
+          }
         }
+        if (rows.length !== limit) {
+          throw new Error("Transcript rewrite page is incomplete");
+        }
+        const page = rows.map((row, index) => {
+          if (row.active_position !== offset + index || !row.id) {
+            throw new Error("Transcript rewrite requires a selected entry");
+          }
+          return { id: row.id, seq: row.event_seq, bytes: row.serialized_bytes };
+        });
         const { rewrite, omitted } = selectTranscriptRewritePage(
-          rows
-            .slice(start - offset)
-            .map((row) => ({ id: row.id, seq: row.event_seq, bytes: row.serialized_bytes })),
+          page.slice(start - offset),
           request.retainedIds,
-          start > 0 ? rows[0]!.id : null,
+          start > 0 ? page[0]!.id : null,
         );
         const events = [
           ...readTranscriptReportEvents(
@@ -257,7 +279,7 @@ export function readSessionTranscriptMaintenance(
           ),
         ];
         const keptTargets = resolveRewriteKeptTargets(request.firstKeptIds, events, (id) =>
-          readKeptControlTarget(database, resolved.sessionId, id),
+          readKeptControlTarget(projection, id),
         );
         return {
           kind: "transcript-maintenance" as const,

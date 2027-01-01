@@ -19,6 +19,7 @@ import {
   stageSessionPendingInput,
   withSessionPendingInputPersistence,
 } from "../../config/sessions/session-accessor.pending-inputs.js";
+import { seedUnindexedTranscriptForTest } from "../../config/sessions/session-accessor.sqlite-import.test-support.js";
 import { replaceTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { capturePreparedTranscriptModelPromptProjection } from "../../config/sessions/session-message-rewrite.js";
 import { readSessionPendingInputReceiptsInWorker } from "../../config/sessions/session-pending-input-receipts.js";
@@ -374,6 +375,44 @@ it("keeps the stored compaction start even when the window starts later", async 
 });
 
 const boundedOptions = { maxBytes: 64_000, maxEvents: 20 };
+it.each(["imported", "indexed"])("rewrites the %s turn across imported history", async (side) => {
+  const { target, directory } = await persistedTarget("rewrite-imported-" + side);
+  const { sessionId } = target;
+  await seedUnindexedTranscriptForTest({
+    ...target,
+    entry: { sessionId, updatedAt: 2 },
+    events: [
+      { type: "session", id: sessionId, version: 3 },
+      { type: "message", id: "prior", parentId: null, message: makeUserMessage("before", 1) },
+      { type: "message", id: "imported", parentId: "prior", message: makeUserMessage("old", 2) },
+    ].map((event, seq) => ({
+      seq,
+      session_id: sessionId,
+      created_at: seq,
+      event_json: JSON.stringify(event),
+    })),
+  });
+  const seed = await SessionManager.openAsync(target, directory);
+  const last = expectDefined(
+    await seed.appendMessageAsync(makeUserMessage("recent", 3)),
+    "indexed",
+  );
+  await waitForSessionTranscriptProjection(target);
+  const view = await SessionManager.openAsync(target, directory, boundedOptions);
+  const old = side === "imported";
+  await expect(
+    rewrite(view, old ? "imported" : last, makeUserMessage("edited", old ? 2 : 3)),
+  ).resolves.toMatchObject({ changed: true });
+  const expected = [
+    { content: "before" },
+    { content: old ? "edited" : "old" },
+    { content: old ? "recent" : "edited" },
+  ];
+  expect(getBranchMessages(view)).toMatchObject(expected);
+  expect(getBranchMessages(await SessionManager.openAsync(target, directory))).toMatchObject(
+    expected,
+  );
+});
 
 function getBranchMessages(sessionManager: SessionManager): AgentMessage[] {
   return sessionManager

@@ -75,12 +75,7 @@ export function readBoundedRetentionRanges(
     if (sequences.has(id)) {
       continue;
     }
-    const target = resolveSqliteKeptId(
-      projection.database,
-      projection.resolved.sessionId,
-      id,
-      cut.seq,
-    );
+    const target = resolveSqliteKeptId(projection, id, cut.seq);
     if (target && target !== id) {
       cut.firstKeptEntryId = target;
       if (!sequences.has(target)) {

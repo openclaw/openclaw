@@ -436,8 +436,6 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
   }
 
   private needsEntryReload(entry: SessionEntry, result: PersistRecordResult) {
-    // A bounded view omits leaf controls. A new cut through one of them needs
-    // the persisted retained range before this manager can expose its context.
     return (
       result?.reloadAfterAppend ||
       (result?.effectiveParentId !== undefined && result.effectiveParentId !== entry.parentId) ||

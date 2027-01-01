@@ -21,6 +21,7 @@ import type {
   TranscriptMessageAppendOptions,
 } from "./session-accessor.sqlite-contract.js";
 import { selectActiveTranscriptEventRows } from "./session-accessor.sqlite-projection-read.js";
+import type { CurrentTranscriptProjection } from "./session-accessor.sqlite-projection-read.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import {
   selectTranscriptAppendParentIdentity,
@@ -522,41 +523,29 @@ function readActiveTranscriptAppendParentId(
   return resolveFromNavigation();
 }
 
-// A compaction can name a branch selection absent from the active projection.
-// Resolve it at the cut, before a later selection could change the retained prefix.
 export function resolveSqliteKeptId(
-  database: Pick<OpenClawAgentDatabase, "db" | "path">,
-  sessionId: string,
+  projection: CurrentTranscriptProjection,
   id: string,
   beforeSeq: number,
 ) {
   return resolveCanonicalParentId(id, (value) =>
-    readKeptControlTarget(database, sessionId, value, beforeSeq),
+    readKeptControlTarget(projection, value, beforeSeq),
   );
 }
 
 export function readKeptControlTarget(
-  database: Pick<OpenClawAgentDatabase, "db" | "path">,
-  sessionId: string,
+  projection: CurrentTranscriptProjection,
   id: string,
   beforeSeq?: number,
 ) {
-  const leaf = executeSqliteQueryTakeFirstSync(
-    database.db,
-    selectTranscriptNavigationIdentity(database, sessionId)
-      .select("ti.seq")
-      .select((eb) =>
-        eb
-          .exists(
-            eb
-              .selectFrom("transcript_event_identities as reset")
-              .select("reset.seq")
-              .whereRef("reset.session_id", "=", "ti.session_id")
-              .where("reset.event_type", "=", "reset")
-              .whereRef("reset.seq", "<", "ti.seq"),
-          )
-          .as("after_reset"),
-      )
+  const {
+    database,
+    resolved: { sessionId },
+  } = projection;
+  const navigation = selectTranscriptNavigationIdentity(database, sessionId).select("ti.seq");
+  const read = (q: typeof navigation) => executeSqliteQueryTakeFirstSync(database.db, q.limit(1));
+  const leaf = read(
+    navigation
       .where("ti.event_id", "=", id)
       .where("ti.event_type", "=", "leaf")
       .$if(beforeSeq !== undefined, (q) => q.where("ti.seq", "<", beforeSeq!)),
@@ -564,20 +553,41 @@ export function readKeptControlTarget(
   if (!leaf) {
     return undefined;
   }
-  if (leaf.after_reset) {
-    const tree = scanSessionTranscriptTree(
-      readTranscriptNavigationEvents(database, sessionId, leaf.seq),
-    );
-    if (tree.hasInvalidLeafControl) {
-      throw new Error("Invalid transcript retention selection");
-    }
-    return getTranscriptControlParent(tree.byId.get(id));
-  }
   const control = parseSessionTranscriptTreeEntry(JSON.parse(leaf.event_json));
   if (control?.id !== id || control.leafId === undefined) {
     throw new Error("Invalid transcript retention selection");
   }
-  return control.leafId;
+  const prior = navigation.where("ti.seq", "<", leaf.seq);
+  const reset = read(prior.where("ti.event_type", "=", "reset").orderBy("ti.seq", "desc"));
+  if (!reset) {
+    return control.leafId;
+  }
+  const readSelfSelectionId = (row: typeof reset | undefined) => {
+    const entry = row && parseSessionTranscriptTreeEntry(JSON.parse(row.event_json));
+    return entry && entry.leafId === entry.id ? entry.id : undefined;
+  };
+  if (
+    !projection.hasUnindexedPrefix &&
+    control.appendParentId === control.leafId &&
+    readSelfSelectionId(reset) &&
+    !read(prior.where("ti.event_type", "=", "leaf"))
+  ) {
+    const target =
+      control.leafId === null ? undefined : read(prior.where("ti.event_id", "=", control.leafId));
+    const selected = readSelfSelectionId(
+      target && target.seq >= reset.seq ? target : read(prior.where("ti.seq", "=", leaf.seq - 1)),
+    );
+    if (selected) {
+      return selected;
+    }
+  }
+  const tree = scanSessionTranscriptTree(
+    readTranscriptNavigationEvents(database, sessionId, leaf.seq),
+  );
+  if (tree.hasInvalidLeafControl) {
+    throw new Error("Invalid transcript retention selection");
+  }
+  return getTranscriptControlParent(tree.byId.get(id));
 }
 
 export function readTranscriptNavigationEvents(
