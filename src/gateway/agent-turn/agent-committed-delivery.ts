@@ -110,7 +110,10 @@ export async function deliverCommittedAgentReply(params: {
           assertDeliveryCurrent: assertCurrent,
         });
         const intentId = marker.pendingFinalDeliveryIntentId;
-        if (resent?.deliverySucceeded === true && intentId) {
+        if (resent?.deliverySucceeded !== true) {
+          throw new Error(resent?.deliveryStatus?.errorMessage ?? "The channel send failed.");
+        }
+        if (intentId) {
           await clearPendingFinalDeliveryAfterSuccess({
             agentId,
             storePath,

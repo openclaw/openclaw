@@ -671,7 +671,11 @@ export async function deliverAgentCommandResult(
         throw restartAbort.signal.reason;
       }
       deliveryStatus = deliveryStatusFromDurableSend(send);
-      if (!bestEffortDeliver && (send.status === "failed" || send.status === "partial_failed")) {
+      const queueWriteFailed = send.status === "failed" && send.stage === "queue";
+      if (
+        (!bestEffortDeliver || queueWriteFailed) &&
+        (send.status === "failed" || send.status === "partial_failed")
+      ) {
         completeDelivery(deliveryStatus, false, true);
         throw send.error;
       }

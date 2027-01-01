@@ -114,9 +114,14 @@ it.each([
   });
 });
 
-it.each([{ bestEffortDeliver: true }, { bestEffortDeliver: false }])(
-  "sends nothing when the queue record cannot be saved, then resends once: %o",
-  async ({ bestEffortDeliver }) => {
+it.each([
+  { fault: "queue write", bestEffortDeliver: true },
+  { fault: "queue write", bestEffortDeliver: false },
+  { fault: "channel send", bestEffortDeliver: true },
+  { fault: "channel send", bestEffortDeliver: false },
+])(
+  "reports a failed $fault instead of a sent reply (best effort: $bestEffortDeliver)",
+  async ({ fault, bestEffortDeliver }) => {
     await withAdminIngress(async ({ state, cfg }) => {
       const target = {
         agentId: "main",
@@ -137,6 +142,7 @@ it.each([{ bestEffortDeliver: true }, { bestEffortDeliver: false }])(
         message: "hi",
         deliver: true,
         bestEffortDeliver,
+        timeout: "1",
         replyChannel: "matrix",
         replyTo: "!owner:example",
         sessionKey: target.sessionKey,
@@ -163,6 +169,25 @@ it.each([{ bestEffortDeliver: true }, { bestEffortDeliver: false }])(
           assertCurrent: () => {},
         });
 
+      if (fault === "channel send") {
+        setActivePluginRegistry(
+          createTestRegistry([
+            {
+              pluginId: "matrix",
+              source: "test",
+              plugin: matrixPlugin(async () => {
+                throw new Error("channel rejected the reply");
+              }),
+            },
+          ]),
+        );
+        const failed = await resend();
+        expect(failed?.payloads?.[0]?.text).toBe("mine");
+        expect(failed?.deliveryStatus).toMatchObject({ status: "failed", succeeded: false });
+        expect(readAgentRunTerminalOutcome(failed)).toBe("failed");
+        return;
+      }
+
       queueWriteFault.enable();
       const first = deliverFinal(target, {
         cfg,
@@ -171,14 +196,7 @@ it.each([{ bestEffortDeliver: true }, { bestEffortDeliver: false }])(
         result: { meta: { durationMs: 0 } },
         payloads,
       });
-      if (bestEffortDeliver) {
-        expect((await first)?.deliveryStatus).toMatchObject({
-          status: "failed",
-          errorMessage: expect.stringContaining("reply queue write rejected"),
-        });
-      } else {
-        await expect(first).rejects.toThrow("Delivery queue admission rejected before publication");
-      }
+      await expect(first).rejects.toThrow("Delivery queue admission rejected before publication");
       expect(writes).toEqual([]);
 
       queueWriteFault.disable();
