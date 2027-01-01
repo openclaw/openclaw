@@ -153,16 +153,22 @@ function typeInRoom(
 
 async function expectRetiredBusSend(cfg: OpenClawConfig, accountId: string, count: number) {
   expect(getActiveBuzzBus(accountId)).toBeUndefined();
-  await expect(
-    sendText(cfg, "while retired", {
-      accountId,
-      threadId: "root-id",
-      replyToId: "parent-id",
-    }),
-  ).resolves.toEqual({
+  const references = { threadId: "a".repeat(64), replyToId: "b".repeat(64) };
+  await expect(sendText(cfg, "while retired", { accountId, ...references })).resolves.toEqual({
     channel: "buzz",
     to: CHANNEL_ID,
     messageId: "standalone-event-id",
+    receipt: expect.objectContaining({
+      ...references,
+      primaryPlatformMessageId: "standalone-event-id",
+      parts: [
+        expect.objectContaining({
+          ...references,
+          kind: "text",
+          platformMessageId: "standalone-event-id",
+        }),
+      ],
+    }),
   });
   expect(gatewayMocks.sendBuzzTextOneShot).toHaveBeenLastCalledWith({
     relayUrl: "wss://buzz.example.com",
@@ -170,8 +176,7 @@ async function expectRetiredBusSend(cfg: OpenClawConfig, accountId: string, coun
     authTag: "",
     channelId: CHANNEL_ID,
     text: "while retired",
-    threadId: "root-id",
-    replyToId: "parent-id",
+    ...references,
   });
   await typeInRoom(cfg, { accountId });
   expect(gatewayMocks.sendBuzzTextOneShot).toHaveBeenCalledTimes(count);
@@ -267,6 +272,34 @@ describe("Buzz gateway lifecycle", () => {
     );
     expect(gatewayMocks.startBuzzBus).not.toHaveBeenCalled();
 
+    await stop();
+  });
+
+  it("rejects invalid references before selecting a Buzz transport", async () => {
+    const cfg = namedConfig({}, { defaultAccount: "ada" });
+    await expect(
+      sendText(cfg, "no root", { threadId: " ", replyToId: "b".repeat(64) }),
+    ).rejects.toThrow(/Buzz event ID/);
+    await expect(
+      sendText(cfg, "no parent", { threadId: "a".repeat(64), replyToId: 42 }),
+    ).rejects.toThrow(/Buzz event ID/);
+    expect(gatewayMocks.sendBuzzTextOneShot).not.toHaveBeenCalled();
+    expect(gatewayMocks.busSendText).not.toHaveBeenCalled();
+  });
+
+  it("reports the direct parent after the active bus accepts a reply", async () => {
+    const { cfg, stop } = startTestGateway();
+    await vi.waitFor(() => expect(getActiveBuzzBus("default")).toBeDefined());
+    const parent = "c".repeat(64);
+    await expect(sendText(cfg, "direct", { replyToId: parent })).resolves.toMatchObject({
+      receipt: { primaryPlatformMessageId: "event-id", threadId: parent, replyToId: parent },
+    });
+    expect(gatewayMocks.busSendText).toHaveBeenCalledWith({
+      channelId: CHANNEL_ID,
+      text: "direct",
+      threadId: undefined,
+      replyToId: parent,
+    });
     await stop();
   });
 

@@ -26,11 +26,11 @@ const {
   expectError,
   roomMetadata,
 } = useBuzzBusLifecycleFixture();
-const THREAD = { channelId: CHANNEL_ID, threadId: "root-id", replyToId: "parent-id" };
+const THREAD = { channelId: CHANNEL_ID, threadId: "a".repeat(64), replyToId: "b".repeat(64) };
 const THREAD_TAGS = [
   ["h", CHANNEL_ID],
-  ["e", "root-id", "", "root"],
-  ["e", "parent-id", "", "reply"],
+  ["e", THREAD.threadId, "", "root"],
+  ["e", THREAD.replyToId, "", "reply"],
 ];
 
 function abortReasonAsError(signal: AbortSignal | undefined): Error {
@@ -193,6 +193,40 @@ describe("Buzz bus lifecycle", () => {
     expect(relayMocks.connect).toHaveBeenCalledOnce();
     expect(fetchSignal()?.aborted).toBe(true);
     expect(relayMocks.close).toHaveBeenCalledOnce();
+  });
+
+  it("rejects an invalid Buzz parent before connecting", async () => {
+    await expect(sendTestTextOneShot({ ...THREAD, replyToId: "bad" })).rejects.toThrow(
+      /Buzz event ID/,
+    );
+    expect(relayMocks.connect).not.toHaveBeenCalled();
+    expect(relayMocks.publish).not.toHaveBeenCalled();
+  });
+
+  it.each(["active", "one-shot"])("propagates a rejected %s thread publication", async (mode) => {
+    const bus = mode === "active" ? await startTestBus() : undefined;
+    const sent = createDeferred<Event>();
+    const ack = createDeferred<string>();
+    relayMocks.publish.mockImplementation((event) => {
+      if (event.kind !== 9) {
+        return Promise.resolve("");
+      }
+      sent.resolve(event);
+      return ack.promise;
+    });
+    const sending = bus
+      ? bus.sendText({ ...THREAD, text: "reply" })
+      : sendTestTextOneShot({ ...THREAD, text: "reply" });
+    const failed = expect(sending).rejects.toThrow("parent unavailable");
+    try {
+      const event = await sent.promise;
+      expect(event.tags).toEqual(THREAD_TAGS);
+      expect(verifyEvent(event)).toBe(true);
+    } finally {
+      ack.reject(new Error("parent unavailable"));
+      await failed;
+      await bus?.close();
+    }
   });
 
   it("publishes and closes a standalone authenticated send", async () => {

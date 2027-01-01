@@ -455,6 +455,15 @@ Top-level messages keep the room session. A new thread starts without the room
 transcript or a room-level `/model` override; select a model in the thread or
 configure the agent defaults. Existing room sessions remain available.
 
+Use the room as the target and the root event ID as `--thread-id`. Add
+`--reply-to` to name a specific message inside that thread. Each event ID
+is a 64-character lowercase hexadecimal string.
+
+```bash
+openclaw message thread reply --channel buzz --target "$ROOM_UUID" \
+  --thread-id "$ROOT_EVENT_ID" --message "ready to review"
+```
+
 ### Reply placement
 
 Buzz keeps automatic replies threaded by default (`channels.buzz.replyToMode: "all"`).

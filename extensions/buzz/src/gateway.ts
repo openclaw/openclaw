@@ -1,5 +1,6 @@
 import type { ChannelGatewayContextV2 } from "openclaw/plugin-sdk/channel-contract";
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
+import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import { attachChannelToResult } from "openclaw/plugin-sdk/channel-send-result";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -10,6 +11,7 @@ import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { resolveBuzzAccountConfig } from "./account-config.js";
 import { sendBuzzTextOneShot, startBuzzBus, type BuzzBus } from "./buzz-bus.js";
 import { handleBuzzInbound } from "./inbound.js";
+import { resolveBuzzEventIds } from "./message-event.js";
 import { openBuzzRecoveryWatermarkStore, resolveBuzzRecoverySince } from "./recovery-watermark.js";
 import { getBuzzRuntime } from "./runtime.js";
 import { buildBuzzTarget, isConfiguredBuzzChannel, parseBuzzTarget } from "./target.js";
@@ -242,6 +244,7 @@ export const buzzOutboundAdapter = {
     threadId?: string | number | null;
     replyToId?: string | number | null;
   }) => {
+    const references = resolveBuzzEventIds(threadId, replyToId);
     const runtime = getBuzzRuntime();
     const account = resolveBuzzAccount({ cfg, accountId });
     const resolvedAccountId = account.accountId;
@@ -263,8 +266,7 @@ export const buzzOutboundAdapter = {
     const outboundMessage = {
       channelId,
       text: message,
-      threadId: threadId == null ? undefined : String(threadId),
-      replyToId: replyToId == null ? undefined : String(replyToId),
+      ...references,
     };
     const messageId = bus
       ? await bus.sendText(outboundMessage)
@@ -274,7 +276,16 @@ export const buzzOutboundAdapter = {
           authTag: account.authTag,
           ...outboundMessage,
         });
-    return attachChannelToResult("buzz", { to: channelId, messageId });
+    const result = attachChannelToResult("buzz", { to: channelId, messageId });
+    return {
+      ...result,
+      receipt: createMessageReceiptFromOutboundResults({
+        results: [result],
+        kind: "text",
+        threadId: references.threadId ?? references.replyToId,
+        replyToId: references.replyToId ?? references.threadId,
+      }),
+    };
   },
 };
 

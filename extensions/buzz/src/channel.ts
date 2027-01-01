@@ -28,6 +28,7 @@ import {
   sendBuzzTyping,
   startBuzzGatewayAccount,
 } from "./gateway.js";
+import { requireBuzzEventId, resolveBuzzEventIds } from "./message-event.js";
 import { connectAuthenticatedBuzzRelaySession, parseBuzzAuthTag } from "./relay-auth.js";
 import { discoverBuzzRooms } from "./room-discovery.js";
 import { queryBuzzRoomMemberships } from "./room-membership-query.js";
@@ -134,6 +135,22 @@ export const buzzPlugin = createChatChannelPlugin<ResolvedBuzzAccount, BuzzProbe
     base: {
       ...buzzSetupPlugin,
       threading: {
+        threadAddressing: "message",
+        deliveryThreadIds: {
+          send: ({ threadId, replyTo }) => resolveBuzzEventIds(threadId, replyTo).threadId,
+        },
+        operations: {
+          reply: {
+            action: "send",
+            resolveTarget: ({ target, threadId, replyTo }) => {
+              if (!threadId) {
+                throw new Error("Use --thread-id with the root Buzz event ID in this room.");
+              }
+              resolveBuzzEventIds(threadId, replyTo);
+              return { target, threadId };
+            },
+          },
+        },
         resolveReplyTransport: ({ replyDelivery, threadId, replyToId, replyToIsExplicit }) => {
           if (replyDelivery?.replyToMode === "off") {
             return { threadId: null, replyToId: null };
@@ -146,6 +163,7 @@ export const buzzPlugin = createChatChannelPlugin<ResolvedBuzzAccount, BuzzProbe
       agentPrompt: {
         messageToolHints: () => [
           "- Buzz targets: use a configured room UUID, `buzz:<ROOM_UUID>`, or a unique current room name. Use the UUID when room names are ambiguous.",
+          "- Buzz threads: send to the room with threadId set to the root event ID. Use replyTo for a specific parent in that thread.",
           "- Buzz mentions: write a unique current room member as `@Display Name`. For an explicit identity, include `nostr:npub...`; the public key must belong to the target room. Any unresolved or ambiguous label needs an explicit identity for every intended member.",
         ],
       },
@@ -201,10 +219,10 @@ export const buzzPlugin = createChatChannelPlugin<ResolvedBuzzAccount, BuzzProbe
           });
           return buildThreadAwareOutboundSessionRoute({
             route: baseRoute,
-            replyToId,
-            threadId,
+            precedence: ["threadId", "replyToId", "currentSession"],
+            ...resolveBuzzEventIds(threadId, replyToId),
             currentSessionKey,
-            canRecoverCurrentThread: () => true,
+            normalizeThreadId: requireBuzzEventId,
           });
         },
         resolveSessionConversation: ({ rawId }) => {
