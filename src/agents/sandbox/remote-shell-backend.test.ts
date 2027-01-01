@@ -396,7 +396,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
         const session = sessionFor(root);
         const upload = vi.spyOn(session, "uploadDirectory");
         const dispose = vi.spyOn(session, "dispose");
-        const command = session.runCommand;
+        const command = session.runCommand.bind(session);
         const controller = new AbortController();
         const interrupted = new Error(mode);
         let staged = "";

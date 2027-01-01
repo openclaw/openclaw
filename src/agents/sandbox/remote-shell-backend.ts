@@ -60,11 +60,7 @@ export type RemoteShellSandboxBackendOptions = {
   preprovisionedWorkdir?: PreprovisionedRemoteWorkdir;
 };
 
-/**
- * Settle the guest's short create operation before honoring caller cancellation.
- * On a lost reply only remove an empty stage carrying this attempt's claim.
- */
-async function createWorkspaceStage(
+async function createClaimedWorkspaceStage(
   session: RemoteShellSandboxSession,
   root: string,
   signal?: AbortSignal,
@@ -307,7 +303,7 @@ class RemoteShellSandboxBackendImpl {
         return;
       }
       this.params.createParams.assertRuntimeCurrent?.();
-      const stage = await createWorkspaceStage(
+      const stage = await createClaimedWorkspaceStage(
         session,
         this.params.runtimePaths.runtimeRootDir,
         signal,
