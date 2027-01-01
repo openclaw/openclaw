@@ -10,6 +10,7 @@ import {
   loadDotEnvMock,
   existsSyncOverride,
   buildProgramMock,
+  commanderParseAsyncMock,
   readConfigFileSnapshotMock,
   readLocalOnboardingStateMock,
   setupWizardCommandMock,
@@ -191,9 +192,21 @@ describe("runCli exit behavior", () => {
   });
 
   it.each([
-    ["setup", setupWizardCommandMock, []],
-    ["a session link", runTuiCliActionMock, ["https://gateway.example/dashboard/main/example"]],
-  ])("reports UTF-16 text in a .env file before %s opens", async (_name, openMock, args) => {
+    ["setup", setupWizardCommandMock, [], true],
+    ["setup", setupWizardCommandMock, ["--log-level", "error"], false],
+    [
+      "a session link",
+      runTuiCliActionMock,
+      ["https://gateway.example/dashboard/main/example"],
+      true,
+    ],
+    [
+      "a session link",
+      runTuiCliActionMock,
+      ["--log-level=error", "https://gateway.example/dashboard/main/example"],
+      false,
+    ],
+  ])("checks UTF-16 warnings before $0 opens with $2", async (_name, openMock, args, warn) => {
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     let printed = "";
     openMock.mockImplementationOnce(async () => {
@@ -209,7 +222,27 @@ describe("runCli exit behavior", () => {
       stderr.mockRestore();
     }
     expect(openMock).toHaveBeenCalledOnce();
-    expect(printed).toContain("/state/.env seems to contain UTF-16 text");
+    expect(printed.includes("/state/.env seems to contain UTF-16 text")).toBe(warn);
+  });
+
+  it("reports the profile's UTF-16 file before Gateway dev reset dispatch", async () => {
+    const root = tempDirs.make("openclaw-cli-utf16-reset-");
+    const file = path.join(root, ".env");
+    await fs.writeFile(file, "TEST_KEY=value\r\n", "utf16le");
+    using stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    let printed = "";
+    commanderParseAsyncMock.mockImplementationOnce(async () => {
+      printed = stderr.mock.calls.join("");
+    });
+    await withEnvAsync(
+      {
+        OPENCLAW_STATE_DIR: root,
+        OPENCLAW_CONFIG_PATH: path.join(root, "openclaw.json"),
+        OPENCLAW_LOG_LEVEL: "warn",
+      },
+      () => runCli(cliArgs("gateway", "--dev", "--reset")),
+    );
+    expect(printed).toContain(`${file} seems to contain UTF-16 text`);
   });
 
   it("does not report UTF-16 text that only an earlier command loaded", async () => {

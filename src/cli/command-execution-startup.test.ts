@@ -152,6 +152,7 @@ describe("command-execution-startup", () => {
     ["wiki status", true],
     ["--log-level error wiki status", false],
     ["wiki status --log-level error", false],
+    ["wiki status --json --log-level error", false],
     ["wiki ingest notes.md --title --log-level=silent", true],
     ["wiki search -- --log-level=error", true],
   ])(
@@ -189,6 +190,31 @@ describe("command-execution-startup", () => {
       }
     },
   );
+
+  it("reports the UTF-16 file when models cannot resolve the PostgreSQL connection", async () => {
+    const { runCli } = await import("./run-main.js");
+    const service = await import("./run-main-service-installation.js");
+    const root = tempDirs.make("openclaw-cli-utf16-dsn-");
+    const stateEnvPath = path.join(root, ".env");
+    const configPath = path.join(root, "openclaw.json");
+    vi.stubEnv("OPENCLAW_STATE_DIR", root);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    vi.stubEnv("OPENCLAW_LOG_LEVEL", "warn");
+    vi.stubEnv("TEST_PG_DSN", undefined);
+    const connection = { source: "env", provider: "default", id: "TEST_PG_DSN" };
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({ database: { engine: "postgres", postgres: { connection } } }),
+    );
+    fs.writeFileSync(stateEnvPath, "TEST_PG_DSN=postgres://example.test/db\r\n", "utf16le");
+    using inspect = vi.spyOn(service, "inspectCliGatewayServiceInstallation");
+    inspect.mockResolvedValue(undefined);
+    using stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    await expect(runCli(["node", "openclaw", "models", "status", "--json"])).rejects.toThrow(
+      "Configure a resolvable PostgreSQL DSN",
+    );
+    expect(stderr.mock.calls.join("")).toContain(`${stateEnvPath} seems to contain UTF-16 text`);
+  });
 
   it.each([
     ["config", true],

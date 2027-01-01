@@ -517,8 +517,26 @@ async function resolveCliCommandSurfaceOwner(params: {
   }
 }
 
-function resolvePluginDiscoveryLogLevel(argv: string[]) {
-  const normalized = normalizeRootLogLevelArgv(argv);
+function resolveDotEnvWarningLogLevel(argv: string[]) {
+  const normalized = normalizeRootLogLevelArgv(argv, {
+    shouldPreserveLogLevel: ({ remainingArgs, logLevelIndex }) => {
+      const previous = remainingArgs[logLevelIndex - 1];
+      return Boolean(
+        previous?.startsWith("-") &&
+        !previous.includes("=") &&
+        !consumeRootOptionToken(remainingArgs, logLevelIndex - 1) &&
+        ![
+          "--json",
+          "--plain",
+          "--dry-run",
+          "--check",
+          "--probe",
+          "--deliver",
+          "--screen-reader",
+        ].includes(previous),
+      );
+    },
+  });
   let end = 2;
   while (end < normalized.length) {
     const consumed = consumeRootOptionToken(normalized, end);
@@ -766,6 +784,8 @@ async function runCliWithPreparedOutputMode(
     normalizeRootHelpTargetArgv(normalizeRootNoColorArgv(parsedProfile.argv)),
   );
   const normalizedInvocation = resolveCliArgvInvocation(normalizedArgv);
+  const warnAboutStartupDotEnv = () =>
+    warnAboutUtf16DotEnvFiles(resolveDotEnvWarningLogLevel(normalizedArgv));
   const isHelpOrVersionInvocation = normalizedInvocation.hasHelpOrVersion;
   const isGatewayRunInvocation = isGatewayRunInvocationArgv(normalizedArgv);
   const isDatabaseInvocation = normalizedInvocation.commandPath[0] === "database";
@@ -845,11 +865,17 @@ async function runCliWithPreparedOutputMode(
       }
     }
     const db = await import("./database-engine-selection.js");
-    if (
-      await startupTrace.measure("database-engine-selection", () =>
+    let handled: boolean | undefined;
+    try {
+      handled = await startupTrace.measure("database-engine-selection", () =>
         db.prepareCliDatabaseEngine(normalizedArgv),
-      )
-    ) {
+      );
+    } finally {
+      if (handled !== false) {
+        await warnAboutStartupDotEnv().catch(() => undefined);
+      }
+    }
+    if (handled) {
       return;
     }
   }
@@ -930,7 +956,7 @@ async function runCliWithPreparedOutputMode(
           configIo.readBestEffortConfigSnapshot(readOptions),
         );
         if (snapshot.configDiagnostics) {
-          await warnAboutUtf16DotEnvFiles(resolvePluginDiscoveryLogLevel(normalizedArgv));
+          await warnAboutStartupDotEnv();
           const { path: configPath, issues } = snapshot.configDiagnostics;
           throw createInvalidConfigError(configPath, formatInvalidConfigDetails(issues));
         }
@@ -1078,7 +1104,7 @@ async function runCliWithPreparedOutputMode(
       if (!requireInteractiveTty(formatTuiRequiresTty())) {
         return;
       }
-      await warnAboutUtf16DotEnvFiles();
+      await warnAboutStartupDotEnv();
       const { runTuiCliAction } = await import("./tui-cli.js");
       await runTuiCliAction(bareSessionInvocation.target, bareSessionInvocation.options);
       return;
@@ -1106,7 +1132,7 @@ async function runCliWithPreparedOutputMode(
       if (!requireInteractiveTty(launchPolicy.ttyMessage)) {
         return;
       }
-      await warnAboutUtf16DotEnvFiles();
+      await warnAboutStartupDotEnv();
       if (launchPolicy.startProxy) {
         const config = await withConsoleLogsRoutedToStderr(readBestEffortCliConfig);
         await replaceStartedProxy(config?.proxy ?? undefined);
@@ -1169,6 +1195,7 @@ async function runCliWithPreparedOutputMode(
     }
 
     if (gatewayFastPath) {
+      await warnAboutStartupDotEnv();
       return await runGatewayRunFastPath(normalizedArgv, startupTrace);
     }
 
