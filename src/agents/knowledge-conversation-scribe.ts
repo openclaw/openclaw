@@ -490,7 +490,7 @@ export class ConversationScribeWork {
           window.coveredFrom = this.defaultAfter;
         }
       }
-      window.hasMessages ||= data.messages.length > 0;
+      window.hasMessages ||= data.messages.length > 0 || Boolean(read?.timestamps?.length);
       if (
         window.complete &&
         !window.hasMessages &&
@@ -499,8 +499,8 @@ export class ConversationScribeWork {
       ) {
         window.state = "empty";
       }
-      for (const message of data.messages) {
-        const stamp = asOptionalRecord(message)?.timestamp;
+      for (const stamp of read?.timestamps ??
+        data.messages.map((message) => asOptionalRecord(message)?.timestamp)) {
         if (typeof stamp === "number" && Number.isSafeInteger(stamp)) {
           window.through = Math.max(stamp, window.through ?? 0);
           window.oldestThrough =
