@@ -574,7 +574,7 @@ async function submitChat(
       const exportsSession = key === "export-session";
       const dispatchLocalCommand = async () => {
         if (waitsForPicker && !(await waitForSubmittedRoute(host, submittedSessionKey))) {
-          return;
+          return undefined;
         }
         if (
           isRunCommand &&
@@ -586,10 +586,10 @@ async function submitChat(
             ) ||
             rejectOversizedAttachments())
         ) {
-          return;
+          return undefined;
         }
         if (opensChatWithMessage && rejectOversizedAttachments()) {
-          return;
+          return undefined;
         }
         const recoveryScope = submittedStoredScope;
         recordHistory();
@@ -626,14 +626,16 @@ async function submitChat(
             recovery.composer?.previousAttachments,
           );
         }
+        if (dispatchResult === "failed" || dispatchResult === "cancelled") {
+          return false;
+        }
+        return undefined;
       };
       if (waitsForPicker || forksConversation) {
         const submitKey = chatSubmitKey(host, "local", message, attachmentsToSend);
-        await withChatSubmitGuard(host, submitKey, submitGuardOptions, dispatchLocalCommand);
-      } else {
-        await dispatchLocalCommand();
+        return await withChatSubmitGuard(host, submitKey, submitGuardOptions, dispatchLocalCommand);
       }
-      return undefined;
+      return await dispatchLocalCommand();
     }
   }
 

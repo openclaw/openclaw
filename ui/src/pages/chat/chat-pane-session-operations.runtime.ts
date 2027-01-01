@@ -1,3 +1,4 @@
+import { shouldForwardModelCommandToServer } from "../../../../src/auto-reply/commands-registry.shared.js";
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
@@ -16,6 +17,7 @@ import {
   cloneChatAttachmentsForIndependentOwner,
   releaseChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
+import { shouldQueueLocalSlashCommand } from "./chat-commands.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { preparePaneSessionHandoff } from "./chat-pane-shared.ts";
@@ -26,6 +28,7 @@ import {
 } from "./chat-send-composer.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { canCreateChatSession, selectedChatSessionRow } from "./chat-state-route.ts";
+import { foldPastedTextAttachments } from "./pasted-text-card.ts";
 
 type SessionOperation = {
   state: ChatPageHost;
@@ -200,6 +203,20 @@ export async function createCapturedChatSession({
         releaseChatAttachmentPayloads(attachments);
         return false;
       }
+      const forwardsInlineHelp =
+        command?.command.key === "help" &&
+        (parseSlashCommand(newCommandText.trim().split(/\r?\n/u, 1)[0] ?? "")?.args ?? "") !== "";
+      const modelArgs =
+        command?.command.key === "model" && command.args
+          ? foldPastedTextAttachments(command.args, attachments).text
+          : (command?.args ?? "");
+      const queuesLocalCommand =
+        command?.command.executeLocal &&
+        !forwardsInlineHelp &&
+        !(command.command.key === "model" && shouldForwardModelCommandToServer(modelArgs)) &&
+        (shouldQueueLocalSlashCommand(command.command.key) ||
+          command.command.key === "btw" ||
+          command.command.key === "export-session");
       const admission = captureChatOutboxAdmission(state, previousSessionKey);
       const owner = chatOutboxOwner(state);
       const queued = owner.stage(state, admission.scope, {
@@ -215,8 +232,8 @@ export async function createCapturedChatSession({
           previousSessionKey,
           admission.scope.agentId,
         ).sessionKey,
-        ...(command?.command.key === "btw"
-          ? { localCommandName: "btw", localCommandArgs: command.args }
+        ...(command && queuesLocalCommand
+          ? { localCommandName: command.command.key, localCommandArgs: command.args }
           : {}),
       });
       if (!restoreRejectedChatDelivery(state, queued, recovery.composer)) {

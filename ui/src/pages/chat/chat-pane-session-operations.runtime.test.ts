@@ -12,7 +12,7 @@ import { createStorageMock } from "../../test-helpers/storage.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import { setChatHistoryLoad } from "./chat-history-state.ts";
-import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
+import { makeChatHost, makeRequestMock, requestCalls } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { createCapturedChatSession } from "./chat-pane-session-operations.runtime.ts";
@@ -417,6 +417,94 @@ describe("createCapturedChatSession on a chat with a board", () => {
     expect(receipts).not.toHaveBeenCalled();
     expect(observation.sendCount).toBe(0);
     expect(state.lastError).toMatch(/main chat/i);
+  });
+
+  it("retains captured export rejection input without replacing newer input", async () => {
+    const suffix = "/export-session notes.md";
+    const original = createStagedAttachment("export-original-file");
+    const dataUrl = getChatAttachmentDataUrl(original);
+    clearChatHistory.mockImplementationOnce(async (host: ChatPageHost) => {
+      host.handleChatDraftChange("Keep the newer export draft", []);
+      return "completed";
+    });
+    const { state, run, capturedNewChat } = startNewChat({
+      newCommandText: suffix,
+      newCommandAttachments: [original],
+      outerNewCommand: true,
+    });
+    await run;
+    const inputs = [
+      { text: state.chatMessage, attachments: state.chatAttachments },
+      ...state.chatQueue,
+      ...listStoredChatOutboxes(state).flatMap((outbox) => outbox.queue),
+      ...Object.values(state.chatComposerFallbackByScope).map((draft) => ({
+        text: draft.message,
+        attachments: draft.attachments,
+      })),
+    ];
+    expect(capturedNewChat).toHaveBeenCalledOnce();
+    expect(clearChatHistory).toHaveBeenCalledOnce();
+    expect(inputs.some((input) => input.text === suffix)).toBe(true);
+    expect(
+      inputs.some((input) =>
+        input.attachments?.some((file) => getChatAttachmentDataUrl(file) === dataUrl),
+      ),
+    ).toBe(true);
+    expect(requestCalls(state.request, "chat.send")).toHaveLength(0);
+  });
+
+  it("retries captured clear through UI confirmation on its original route", async () => {
+    const clearRuntime = await vi.importActual<typeof import("./chat-history-clear.runtime.ts")>(
+      "./chat-history-clear.runtime.ts",
+    );
+    clearChatHistory.mockImplementation(clearRuntime.clearChatHistory);
+    clearChatHistory.mockImplementationOnce(async (host: ChatPageHost) => {
+      host.handleChatDraftChange("Keep the newer clear draft", []);
+      return "uncertain";
+    });
+    const { state, run } = startNewChat({ newCommandText: "/clear", outerNewCommand: true });
+    state.request.mockImplementation(
+      makeRequestMock({
+        "chat.history": () => idleChatHistory(boardSessionKey),
+        "sessions.reset": {},
+        "chat.send": { status: "ok", runId: "unexpected-clear-send", messageSeq: 1 },
+      }),
+    );
+    const confirm = vi.fn(async () => true);
+    state.confirmConversationReset = confirm;
+    await run;
+    const retained =
+      state.chatMessage === "/clear" || state.chatQueue.some((item) => item.text === "/clear");
+    const queued = state.chatQueue.find((item) => item.text === "/clear");
+    let hiddenResetCount = 0;
+    let hiddenSendCount = 0;
+    if (queued) {
+      const peer = makeChatHost({
+        client: state.client,
+        sessionKey: "agent:main:other-clear-route",
+        confirmConversationReset: confirm,
+      });
+      const release = chatOutboxOwner(state).subscribe(peer);
+      try {
+        await retryQueuedChatMessage(peer, queued.id, { source: "user" });
+      } finally {
+        release();
+      }
+      hiddenResetCount = requestCalls(state.request, "sessions.reset").length;
+      hiddenSendCount = requestCalls(state.request, "chat.send").length;
+      await retryQueuedChatMessage(state, queued.id, { source: "user" });
+    } else {
+      await handleSendChat(state);
+    }
+    expect(retained).toBe(true);
+    expect(hiddenResetCount).toBe(0);
+    expect(hiddenSendCount).toBe(0);
+    expect(clearChatHistory).toHaveBeenCalledTimes(2);
+    expect(confirm).toHaveBeenCalledOnce();
+    const resets = requestCalls(state.request, "sessions.reset");
+    expect(resets).toHaveLength(1);
+    expect(resets.map(([, params]) => params)).toMatchObject([{ key: boardSessionKey }]);
+    expect(requestCalls(state.request, "chat.send")).toHaveLength(0);
   });
 
   it.each(["session", "connection"] as const)(
