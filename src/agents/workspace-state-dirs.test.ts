@@ -42,9 +42,10 @@ function setup(mode: "all" | "non-main" = "all", otherAgent = false) {
   const cfg = {
     session: { store: databasePath },
     agents: {
-      entries: otherAgent
-        ? { main: { workspace: workspaceDir }, other: { sandbox: { scope: "agent" } } }
-        : { main: {} },
+      entries: {
+        main: otherAgent ? { workspace: workspaceDir } : {},
+        ...(otherAgent ? { other: { sandbox: { scope: "agent" as const } } } : {}),
+      },
       defaults: {
         workspace: workspaceDir,
         sandbox: { mode, scope: "session", workspaceAccess: "ro", workspaceRoot },
