@@ -607,7 +607,6 @@ export function createWhatsAppInboundMessageDebouncer(options: {
   };
 
   return {
-    shouldBypassAlbum,
     enqueue,
     drain,
     hasPendingWork,
