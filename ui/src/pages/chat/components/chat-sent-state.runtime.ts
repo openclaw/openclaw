@@ -87,6 +87,7 @@ export function watchSentMessage(
           sessionKey: send.recipient.sessionKey,
           message: send.text,
           deliver: false,
+          widgetPrompt: true,
           idempotencyKey: resendRunId(send.runId),
         });
         setSettled({ runId: send.runId, state: "queued", resent: true });
