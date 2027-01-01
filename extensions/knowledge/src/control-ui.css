@@ -3498,6 +3498,9 @@ details[open] > summary > .knowledge-disclosure-label > .knowledge-icon {
   display: grid;
   gap: 10px;
 }
+.scribe-offers {
+  display: contents;
+}
 .scribes .knowledge-eyebrow {
   margin-top: 14px;
 }

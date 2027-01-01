@@ -4,16 +4,17 @@ import {
 } from "../../gateway/mcp-grant-store.js";
 import type { MemoryAudience } from "../../plugins/memory-provider-types.js";
 import { resolveCliMcpMemoryAudience } from "./mcp-memory-audience.js";
+import type { RunCliAgentParams } from "./types.js";
 
 type CliMcpClientGrantParams = Omit<
   Parameters<typeof mintMcpLoopbackClientGrant>[0],
-  "memoryAudience"
+  "memoryAudience" | "pluginScribeCorrections"
 > & {
   turnAudience?: { memoryAudience?: MemoryAudience };
 };
 
 export async function mintCliMcpClientGrant(
-  run: Parameters<typeof resolveCliMcpMemoryAudience>[0],
+  run: Parameters<typeof resolveCliMcpMemoryAudience>[0] & Pick<RunCliAgentParams, "toolBindings">,
   agentId: string,
   { turnAudience, ...params }: CliMcpClientGrantParams,
 ): Promise<{ grant: ReturnType<typeof mintMcpLoopbackClientGrant>; cleanup: () => Promise<void> }> {
@@ -27,6 +28,7 @@ export async function mintCliMcpClientGrant(
   try {
     grant = mintMcpLoopbackClientGrant({
       ...params,
+      pluginScribeCorrections: run.toolBindings?.knowledge_plugin_corrections,
       ...(memoryAudience ? { memoryAudience } : {}),
     });
   } catch (error) {

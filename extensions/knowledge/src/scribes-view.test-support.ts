@@ -32,6 +32,7 @@ export function fixture(world: {
     { key: string; sessionId?: string; displayName: string; archived?: boolean; status?: string }
   >;
   jobs?: unknown[];
+  runRefusal?: string;
   signal?: AbortSignal;
   recoveryStorage?: Storage;
   history?: Record<string, unknown[]>;
@@ -40,6 +41,9 @@ export function fixture(world: {
   inFlightRun?: { runId: string; startedAt: number };
   runs?: unknown[];
   missingTools?: string[];
+  sourceTools?: Record<string, unknown>[];
+  sourceSession?: string;
+  members?: string[];
   canWrite?: boolean;
   canAdmin?: boolean;
   granola?: { installed: boolean; enabled: boolean; authorized?: boolean };
@@ -49,8 +53,57 @@ export function fixture(world: {
   const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
     calls.push([method, params]);
     switch (method) {
+      case "plugins.list":
+        return {
+          plugins: world.sourceTools
+            ? [
+                {
+                  id: "boards",
+                  name: "Boards",
+                  installed: true,
+                  enabled: true,
+                  mcpAuth: [...new Set(world.sourceTools.map((tool) => tool.mcpServer))].map(
+                    (serverName) => ({ serverName, state: "authorized" }),
+                  ),
+                },
+              ]
+            : [],
+        };
+      case "plugins.recipes":
+        return { recipes: [] };
+      case "tools.effective":
+        return {
+          groups: [
+            {
+              tools:
+                world.sourceSession && params?.sessionKey !== world.sourceSession
+                  ? [
+                      {
+                        source: "mcp",
+                        id: "weather__forecast",
+                        pluginId: "weather",
+                        tags: ["mcp:read-only:weather"],
+                      },
+                    ]
+                  : world.sourceTools,
+            },
+          ],
+        };
+      case "sessions.create":
+        return { key: await create() };
       case "cron.list":
-        return { jobs: world.jobs ?? [], hasMore: false, nextOffset: null };
+        return {
+          jobs: (world.jobs ?? []).filter(
+            (job) =>
+              !params?.agentId ||
+              !job ||
+              typeof job !== "object" ||
+              !("effectiveAgentId" in job) ||
+              job.effectiveAgentId === params.agentId,
+          ),
+          hasMore: false,
+          nextOffset: null,
+        };
       case "sessions.list": {
         if (typeof params?.search === "string") {
           const row = world.sessions?.[params.search];
@@ -94,6 +147,9 @@ export function fixture(world: {
       case "chat.abort":
         return { ok: true, aborted: true, runIds: [params?.runId] };
       case "cron.run":
+        if (world.runRefusal) {
+          return { ok: true, ran: false, reason: world.runRefusal };
+        }
         return { ok: true, enqueued: true, runId: "run-1" };
       case "cron.add":
         return { created: true, job: { id: "job-new", enabled: true, ...params, state: {} } };
@@ -133,7 +189,7 @@ export function fixture(world: {
     recoveryStorage: world.recoveryStorage,
     request,
     connection,
-    sessions: { create, open },
+    sessions: { create, open, selectedKey: world.sourceSession ?? "agent:main:main", rows: [] },
     basePath,
     ui: { showToast: vi.fn() },
   };
@@ -141,10 +197,28 @@ export function fixture(world: {
   const scribesTab = document.createElement("button");
   const invoke = vi.fn();
   const preflight = vi.fn(async () => ({ missing: world.missingTools ?? [] }));
+  const binding = world.members ? "named:team" : "agent:main";
   const ui = {
     feature: { invoke },
     base: { invoke: preflight },
-    s: { context: { host }, scribe: "", stoppingImports: new Set(), tab: "scribes" },
+    s: {
+      context: { host },
+      scribe: "",
+      stoppingImports: new Set(),
+      tab: "scribes",
+      storesSnapshot: {
+        agents: [{ id: "main", binding }],
+        stores: [
+          {
+            binding,
+            kind: world.members ? "named" : "isolated",
+            label: "Team",
+            owner: "main",
+            members: world.members ?? ["main"],
+          },
+        ],
+      },
+    },
     live: () => true,
     viewedAgent: () => "main",
     displayName: (id: string) => (id === "main" ? "Main" : id),

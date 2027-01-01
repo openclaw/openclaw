@@ -512,7 +512,7 @@ describe("scribes state", () => {
       }
       throw new Error(`unexpected ${method}`);
     };
-    const snapshots = await loadScribes({ request } as never, "main");
+    const { snapshots } = await loadScribes({ request } as never, "main");
     return snapshots.find((snapshot) => snapshot.scribe.id === "conversations")!;
   }
   const session = { key: "agent:main:dock:1", displayName: "Scribe · Learn from conversations" };
@@ -611,7 +611,7 @@ describe("scribes state", () => {
       }
       throw new Error(`unexpected ${method}`);
     });
-    const snapshots = await loadScribes({ request } as never, "main");
+    const { snapshots } = await loadScribes({ request } as never, "main");
     expect(snapshots.map((s) => [s.scribe.id, s.status, s.session?.key, s.job?.id])).toEqual([
       ["claim-consolidation", "on", "s-review", "job-review"],
       ["conversations", "available", undefined, undefined],

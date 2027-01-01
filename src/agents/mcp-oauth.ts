@@ -1,4 +1,5 @@
 import type { FetchLike } from "@modelcontextprotocol/client";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
 import type { OpenClawStateLeaseWorkerAuthority } from "../state/openclaw-state-lease-worker-owner.js";
@@ -8,6 +9,7 @@ import {
 } from "../state/openclaw-state-lease.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
+import { scheduledScribe } from "./knowledge-scribe-scope.js";
 import { buildMcpOAuthAuthorizationFetch, buildMcpOAuthHttpFetch } from "./mcp-http-fetch.js";
 import { hasStoredMcpOAuthCallbackRelay } from "./mcp-oauth-callback-relay.js";
 import {
@@ -101,6 +103,15 @@ type ResolveMcpOAuthAccessTokenParams = {
   signal?: AbortSignal;
 };
 
+function mcpConnectionTag(storeKey: string, authorizationId: string) {
+  return sha256Hex(`${storeKey}:${authorizationId}`).slice(0, 32);
+}
+
+export async function readMcpConnectionTag(identity: McpOAuthIdentity) {
+  const { authorizationId } = await readMcpOAuthStoreReadOnly(identity.storeKey);
+  return authorizationId && mcpConnectionTag(identity.storeKey, authorizationId);
+}
+
 export function resolveMcpOAuthAccessToken(
   params: ResolveMcpOAuthAccessTokenParams & { allowMissingToken: true },
 ): Promise<string | undefined>;
@@ -111,10 +122,22 @@ export async function resolveMcpOAuthAccessToken(
   params: ResolveMcpOAuthAccessTokenParams,
 ): Promise<string | undefined> {
   const storeKey = params.identity.storeKey;
+  const scribe = scheduledScribe.getStore()?.plugin;
+  const checkConnection = ({ authorizationId }: McpOAuthStore) => {
+    if (
+      scribe?.reading &&
+      (!authorizationId ||
+        !scribe.connections.includes(mcpConnectionTag(storeKey, authorizationId)))
+    ) {
+      scribe.pending.add("reader");
+      throw new Error("The app sign-in changed. Set up this Scribe again.");
+    }
+  };
   const caller = params.signal;
   caller?.throwIfAborted();
   if (params.authorizationChallenge !== true) {
     const store = await readMcpOAuthStoreReadOnly(storeKey);
+    checkConnection(store);
     caller?.throwIfAborted();
     if (
       store.pendingAuthorizationChallenge?.requiresAuthorization !== true &&
@@ -135,6 +158,7 @@ export async function resolveMcpOAuthAccessToken(
       admitted = true;
       const store = await readMcpOAuthStore(storeKey, context);
       await lease.assertOwned();
+      checkConnection(store);
       // Unstamped tokens are treated as missing: they require a new sign-in.
       const tokens = hasMcpOAuthIssuer(store.tokens) ? store.tokens : undefined;
       const rejectedCurrentToken = params.rejectedAccessToken === tokens?.access_token;

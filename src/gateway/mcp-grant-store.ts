@@ -176,6 +176,7 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   messageActionTurnCapability?: string;
   memoryAudience?: MemoryAudience;
   observeMemoryImport?: MemoryScribeWork["observe"];
+  pluginScribeCorrections?: unknown;
   cronRequesterGrantIssuer?: (
     authority: AgentRunDelegatedAuthority,
     signal?: AbortSignal,
@@ -328,6 +329,7 @@ export function mintMcpLoopbackClientGrant(
     messageActionTurnCapability: params.messageActionTurnCapability || undefined,
     memoryAudience: params.memoryAudience,
     observeMemoryImport: params.observeMemoryImport,
+    pluginScribeCorrections: params.pluginScribeCorrections,
     cronRequesterGrantIssuer: params.cronRequesterGrantIssuer,
     withCronManagementToolConstruction: params.withCronManagementToolConstruction,
     abortSignal: params.abortSignal,
@@ -562,6 +564,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       messageActionTurnCapability?: string;
       memoryAudience?: MemoryAudience;
       observeMemoryImport?: MemoryScribeWork["observe"];
+      pluginScribeCorrections?: unknown;
       mintCronRequesterGrant?: (signal?: AbortSignal) => CronCreatorAuthorityGrant;
       abortSignal?: AbortSignal;
       withCronManagementToolConstruction?: <T>(run: () => T) => T;
@@ -635,6 +638,7 @@ export function resolveMcpLoopbackClientGrant(params: {
     messageActionTurnCapability: grant.messageActionTurnCapability || undefined,
     memoryAudience: grant.memoryAudience,
     observeMemoryImport: grant.observeMemoryImport,
+    pluginScribeCorrections: grant.pluginScribeCorrections,
     abortSignal: grant.abortSignal,
     withCronManagementToolConstruction: withCronManagementToolConstruction
       ? <T>(run: () => T): T => {

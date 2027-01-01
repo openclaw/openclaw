@@ -258,10 +258,14 @@ export function resolveMcpRequestContext(
   auth: McpLoopbackRequestAuth,
 ): McpLoopbackRequestContext {
   if (auth.boundClientGrant) {
-    return {
-      ...structuredClone(auth.boundClientGrant.context),
-      currentConversationOrigin: "run-bound-grant",
-    };
+    const context = structuredClone(auth.boundClientGrant.context);
+    if (auth.boundClientGrant.pluginScribeCorrections) {
+      context.toolBindings = {
+        ...context.toolBindings,
+        knowledge_plugin_corrections: auth.boundClientGrant.pluginScribeCorrections,
+      };
+    }
+    return { ...context, currentConversationOrigin: "run-bound-grant" };
   }
   if (auth.boundSessionKey) {
     return {

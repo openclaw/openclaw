@@ -759,7 +759,7 @@ export class StorageIngestion extends StorageLifecycle {
             access.assertCurrent,
             (chunk) => this.attach(chunk, access),
           );
-          sourceLabel = document.evidence.attribution;
+          sourceLabel = document.attribution;
         }
         const data = await vault.scan(),
           withdrawn = this.store.withDatabase((db) =>

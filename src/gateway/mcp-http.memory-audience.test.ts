@@ -34,6 +34,7 @@ it("carries a memory audience only from a run-bound CLI grant", async () => {
   const sessionKey = "agent:main:telegram:direct:owner";
   const sessionId = "session-memory";
   const memoryAudience: MemoryAudience = Object.freeze({ kind: "owner-private", agentId: "main" });
+  const corrections = { refs: new Map(), pending: new Set() };
   const config = { session: { mainKey: "main" } };
   const admission = prepareSystemAgentRunAdmission(
     config,
@@ -48,6 +49,7 @@ it("carries a memory audience only from a run-bound CLI grant", async () => {
       runtimeOwnerToken: runtime().ownerToken,
       admittedRunContext: await admission.admit("gateway", "gateway-run-memory-audience"),
       memoryAudience,
+      pluginScribeCorrections: corrections,
     });
     const captureKey = "capture-memory-audience";
     mcp.captureGrant(grant.token, captureKey, runtime().ownerToken);
@@ -61,6 +63,12 @@ it("carries a memory audience only from a run-bound CLI grant", async () => {
       "x-openclaw-session-id": sessionId,
     });
 
+    const [bound, attached, owner] = resolveTools.mock.calls.map(
+      ([input]) => input.toolBindings?.knowledge_plugin_corrections,
+    );
+    expect(bound).toBe(corrections);
+    expect(attached).toBeUndefined();
+    expect(owner).toBeUndefined();
     expect(
       resolveTools.mock.calls.map(([input]) => [input.sessionKey, input.memoryAudience]),
     ).toEqual([

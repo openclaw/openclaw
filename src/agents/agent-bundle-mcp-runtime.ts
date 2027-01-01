@@ -763,7 +763,10 @@ function createServerMcpRuntime(
         processStart = loadCatalog();
       }
       await racePromiseWithAbortSignal(processStart ?? getCatalog(), signal);
-      if (awaitSessionRecovery && catalogInFlight) {
+      if (
+        catalogInFlight &&
+        (awaitSessionRecovery || scheduledScribe.getStore()?.plugin?.reading)
+      ) {
         await racePromiseWithAbortSignal(catalogInFlight, signal);
       }
       return requireConnectedSession();
@@ -845,6 +848,17 @@ function createServerMcpRuntime(
       lastUsedAt = Date.now();
     },
     async callTool(requestedServer, toolName, input, options) {
+      const scribe = scheduledScribe.getStore()?.plugin;
+      if (scribe?.reading) {
+        const { resolveOperatorMcpOAuthConfig } = await import("../plugins/mcp-auth-status.js");
+        if (
+          params.connectionOverrides?.has(serverName) ||
+          !resolveOperatorMcpOAuthConfig(serverName, loaded.mcpServers[serverName])
+        ) {
+          scribe.pending.add("reader");
+          throw new Error("The app connection changed. Set up this Scribe again.");
+        }
+      }
       const session = await getActiveSession(requestedServer);
       const validateResult = session.toolMetadata?.validatorForCall(toolName);
       const toolDefinition: Pick<Tool, "name" | "inputSchema"> = {
@@ -856,6 +870,19 @@ function createServerMcpRuntime(
           session,
           (requestOptions) => {
             options?.assertCurrent?.();
+            if (scribe?.reading) {
+              const annotations = catalog?.tools.find(
+                (tool) => tool.toolName === toolName,
+              )?.codexAnnotations;
+              if (
+                catalog?.diagnostics?.length ||
+                annotations?.readOnlyHint !== true ||
+                annotations.destructiveHint
+              ) {
+                scribe.pending.add("reader");
+                throw new Error("This Scribe can only read from the app approved at setup.");
+              }
+            }
             return withGuardedFetchRequestAuthority(options?.assertCurrent, () =>
               session.client.callTool(
                 {
