@@ -29,7 +29,7 @@ export function hasSkillOutsideWebAddresses(
   const links = matchLinks(value);
   let index = 0;
   return candidates.some(({ start }) => {
-    while (index < links.length && links[index]!.lastIndex <= start) {
+    while (index < links.length && links[index]!.sourceEnd <= start) {
       index++;
     }
     return index === links.length || start < links[index]!.index;

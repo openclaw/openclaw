@@ -178,6 +178,49 @@ describe.each(["chat", "new-session"] as const)(
       expect(f.send).not.toHaveBeenCalled();
     });
 
+    it("keeps skills literal after punctuation inside a Markdown destination", async () => {
+      const initial = "https://example.net/ [docs](https://example.org/search?q=甲，)";
+      const { f, input } = withSkill(initial);
+      await expect.poll(() => readComposerEditor(input)).toBeDefined();
+      focusComposerInput(input);
+      const at = initial.length - 1;
+      selectComposerInput(input, at, at);
+      await userEvent.keyboard("$cla");
+      await vi.dynamicImportSettled();
+      expect.soft(f.options().length).toBe(0);
+      await userEvent.keyboard("whub{ArrowRight}");
+      f.expectValue(`${initial.slice(0, at)}$clawhub)`);
+      expect(readComposerEditor(input)?.isAtomicRange(at, at + 8)).toBe(false);
+    });
+
+    it.each(["undo", "undo and redo"])(
+      "replays only applied native paste steps after %s before mount",
+      async (action) => {
+        const initial = "Review ";
+        const f = composerFixture(kind, initial, []);
+        vi.useRealTimers();
+        const input = f.query("textarea") as HTMLTextAreaElement;
+        focusComposerInput(input);
+        const url = "https://example.org/notes";
+        const first = initial + url;
+        f.edit(first, { inputType: "insertFromPaste", data: url });
+        f.edit(`${first} today`, { inputType: "insertFromPaste", data: " today" });
+        f.edit(first, { inputType: "historyUndo" });
+        if (action === "undo and redo") {
+          f.edit(`${first} today`, { inputType: "historyRedo" });
+        }
+        expect(readComposerEditor(input)).toBeUndefined();
+        await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+        if (action === "undo and redo") {
+          f.expectValue(`${first} today`);
+          await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        }
+        f.expectValue(first);
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.expectValue(initial);
+      },
+    );
+
     it.each(["prefix", "space", "prefix and another paste"])(
       "undoes a %s separately from a paste before mount",
       async (edit) => {

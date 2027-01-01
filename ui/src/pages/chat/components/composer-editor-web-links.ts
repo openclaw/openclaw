@@ -82,7 +82,7 @@ export function outsideWebLinks(
   from: number,
   to: number,
 ) {
-  return !links?.matches.some(({ index, lastIndex }) => from < lastIndex && to > index);
+  return !links?.matches.some(({ index, sourceEnd }) => from < sourceEnd && to > index);
 }
 
 export const composerWebLinkExtension = StateField.define<ReturnType<typeof webLinkDecorations>>({

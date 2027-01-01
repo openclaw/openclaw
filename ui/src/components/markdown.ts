@@ -154,9 +154,27 @@ const markdownParser = createMarkdownParser(isMarkdownHostFileHref);
 export const unescapeMarkdownText = markdownParser.utils.unescapeAll;
 
 export function matchMarkdownWebLinks(source: string) {
-  return (markdownParser.linkify.match(source) ?? []).filter(
-    (match) => match.schema === "https:" || match.schema === "http:",
-  );
+  return (markdownParser.linkify.match(source) ?? [])
+    .filter((match) => match.schema === "https:" || match.schema === "http:")
+    .map(({ index, lastIndex, raw }) => {
+      let sourceEnd = lastIndex;
+      let start = index;
+      while (start > 0 && /\s/u.test(source.charAt(start - 1))) {
+        start--;
+      }
+      const angled = source[index - 1] === "<";
+      if (angled || (start >= 2 && source.startsWith("](", start - 2))) {
+        const destination = markdownParser.helpers.parseLinkDestination(
+          source,
+          angled ? index - 1 : index,
+          source.length,
+        );
+        if (destination.ok) {
+          sourceEnd = angled ? destination.pos - 1 : destination.pos;
+        }
+      }
+      return { index, lastIndex, raw, sourceEnd };
+    });
 }
 
 export function parseMarkdownTokens(source: string, options: MarkdownRenderEnv) {

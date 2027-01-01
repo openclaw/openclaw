@@ -108,7 +108,19 @@ export function createReferenceComposerBinding(
           previousInput = entryHistory;
           if (!skillProbe?.hasReferences()) {
             entryHistory = snapshot();
-            if (event.inputType === "insertFromPaste" && previousInput) {
+            if (pasteOrigin && event.inputType === "historyUndo") {
+              const { before, steps } = pasteOrigin;
+              const restored = steps.findLastIndex((step) => step.value === node.value);
+              if (restored >= 0) {
+                steps.splice(restored + 1);
+              } else if (before.value === node.value) {
+                pasteOrigin = undefined;
+              }
+            } else if (
+              previousInput &&
+              (event.inputType === "insertFromPaste" ||
+                (pasteOrigin && event.inputType === "historyRedo"))
+            ) {
               if (!pasteOrigin) {
                 pasteOrigin = { before: previousInput, steps: [entryHistory] };
               } else {
