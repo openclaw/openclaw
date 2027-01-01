@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { runClientCredentialOperationAsync } from "../infra/client-credential-async.js";
 import {
   clearDeviceAuthToken,
   loadDeviceAuthToken,
@@ -356,14 +358,16 @@ describe("collectDevicePairingHealthFindings", () => {
     });
   });
 
-  it.each(["local", "local:0123abcd", "wss://other.example"])(
-    "skips Gateway-scoped device auth owned by %s and still checks plain roles",
+  it.each(["local", "local:0123abcd", "wss://other.example", null])(
+    "skips foreign or undecodable scoped auth (%s) and still checks plain roles",
     async (gateway) => {
       await withApprovedOperatorPairing(async ({ identity: { deviceId } }) => {
+        const gatewayComponent =
+          gateway === null ? "A" : Buffer.from(gateway).toString("base64url");
         for (const role of ["operator", "node"]) {
           await seedDeviceAuthToken({
             deviceId,
-            role: `v2.${Buffer.from(gateway).toString("base64url")}.${Buffer.from(role).toString("base64url")}`,
+            role: `v2.${gatewayComponent}.${Buffer.from(role).toString("base64url")}`,
             token: `scoped-${role}-token`,
             scopes: [],
           });
@@ -383,6 +387,181 @@ describe("collectDevicePairingHealthFindings", () => {
           }),
         ]);
       });
+    },
+  );
+
+  it.each(["home", "state-only"] as const)(
+    "checks native scoped auth for the selected local Gateway (%s)",
+    async (layout) => {
+      await withOpenClawTestState(
+        { layout, env: { OPENCLAW_TEST_FAST: "1", CFFIXED_USER_HOME: undefined } },
+        async (state) => {
+          using accountHome = vi
+            .spyOn(await import("../config/paths.js"), "resolveSystemAccountHomeDir")
+            .mockReturnValue(state.home);
+          const { deviceId, publicKeyPem } = loadOrCreateDeviceIdentity();
+          const pairing = await requestDevicePairing({
+            deviceId,
+            publicKey: publicKeyRawBase64UrlFromPem(publicKeyPem),
+            role: "operator",
+            scopes: ["operator.read"],
+          });
+          await approveDevicePairing(pairing.request.requestId, {
+            callerScopes: ["operator.read"],
+          });
+          const gateway =
+            layout === "home"
+              ? "local"
+              : `local:${createHash("sha256")
+                  .update(await fs.realpath(state.stateDir))
+                  .digest("hex")}`;
+          const store = async (scopes: string[]) => {
+            await runClientCredentialOperationAsync(state.env, {
+              kind: "native.tokens.clear",
+              device_id: deviceId,
+              selector: { kind: "gateway", gateway },
+            });
+            await seedDeviceAuthToken({
+              deviceId,
+              role: "operator",
+              token: "cached-token",
+              scopes,
+            });
+            await runClientCredentialOperationAsync(state.env, {
+              kind: "native.token.claim",
+              device_id: deviceId,
+              role: "operator",
+              gateway,
+            });
+          };
+
+          await store(["operator.read"]);
+          expect(await collect("local")).toEqual([]);
+          const otherGatewayIssuedAtMs = Date.now() + 10_000;
+          {
+            using _ = vi.spyOn(Date, "now").mockReturnValue(otherGatewayIssuedAtMs + 1);
+            await seedDeviceAuthToken({
+              deviceId,
+              role: "operator",
+              token: "other-gateway-token",
+              scopes: ["operator.admin"],
+            });
+          }
+          await withEnvAsync(
+            { OPENCLAW_CONFIG_PATH: state.path("other-gateway", "openclaw.json") },
+            async () => {
+              const otherGatewayToken = {
+                role: "operator",
+                scopes: ["operator.admin"],
+                createdAtMs: otherGatewayIssuedAtMs,
+              };
+              callGatewayMock.mockResolvedValue({
+                pending: [pendingDevice()],
+                paired: [
+                  pairedDevice({
+                    deviceId,
+                    scopes: ["operator.admin"],
+                    tokens: [otherGatewayToken],
+                  }),
+                ],
+              });
+              const collectOtherGateway = () =>
+                collectDevicePairingHealthFindings({
+                  cfg: { gateway: { mode: "local", port: 18790 } },
+                  healthOk: true,
+                });
+              expect(await collectOtherGateway()).toEqual([
+                expect.objectContaining({ requirement: "first-time" }),
+              ]);
+              otherGatewayToken.scopes = ["operator.read"];
+              using _ = vi
+                .spyOn(await import("../infra/device-pairing.js"), "getPairedDevice")
+                .mockRejectedValueOnce(new Error("synthetic local pairing read failure"));
+              expect(await collectOtherGateway()).toEqual([
+                expect.objectContaining({ requirement: "first-time" }),
+                expect.objectContaining({
+                  requirement: "local-scopes-mismatch",
+                  target: `${deviceId}:operator`,
+                }),
+                expect.objectContaining({
+                  requirement: "local-device-auth-unreadable",
+                  message: expect.stringContaining("synthetic local pairing read failure"),
+                  fixHint: expect.stringContaining(await fs.realpath(state.stateDir)),
+                }),
+              ]);
+            },
+          );
+          await clearDeviceAuthToken({ deviceId, role: "operator" });
+          await store(["operator.admin"]);
+          expect(await collect("local")).toEqual([
+            expect.objectContaining({
+              requirement: "local-scopes-mismatch",
+              target: `${deviceId}:operator`,
+            }),
+          ]);
+          await withEnvAsync({ HOME: state.path("another-shell-home") }, async () => {
+            expect(await collect("local")).toEqual([
+              expect.objectContaining({ requirement: "local-scopes-mismatch" }),
+            ]);
+          });
+          accountHome.mockReturnValue(state.path("another-account-home"));
+          await withEnvAsync({ CFFIXED_USER_HOME: state.home }, async () => {
+            expect(await collect("local")).toEqual([
+              expect.objectContaining({ requirement: "local-scopes-mismatch" }),
+            ]);
+          });
+          accountHome.mockReturnValue(state.home);
+          for (const override of [
+            { OPENCLAW_GATEWAY_URL: "wss://other.example.test" },
+            { OPENCLAW_GATEWAY_PORT: "18790" },
+          ]) {
+            await withEnvAsync(
+              { OPENCLAW_GATEWAY_URL: undefined, OPENCLAW_GATEWAY_PORT: undefined, ...override },
+              async () => {
+                callGatewayMock.mockResolvedValueOnce({
+                  pending: [],
+                  paired: [
+                    pairedDevice({
+                      deviceId,
+                      tokens: [{ role: "operator", scopes: ["operator.read"], createdAtMs: 1 }],
+                    }),
+                  ],
+                });
+                expect(await collect("local", true)).toEqual([]);
+                callGatewayMock.mockRejectedValueOnce(new Error("Gateway unavailable"));
+                const fallbackFindings = await collect("local", true);
+                expect(fallbackFindings).toEqual([
+                  expect.objectContaining({ requirement: "local-scopes-mismatch" }),
+                ]);
+                expect(fallbackFindings[0]?.fixHint).toContain(await fs.realpath(state.stateDir));
+                expect(fallbackFindings[0]?.fixHint).not.toContain("devices rotate");
+              },
+            );
+          }
+          expect(
+            await collectDevicePairingHealthFindings({
+              cfg: { gateway: { mode: "local" } },
+              env: { ...state.env, OPENCLAW_STATE_DIR: state.path("another-gateway") },
+            }),
+          ).toEqual([expect.objectContaining({ requirement: "local-scopes-mismatch" })]);
+
+          await store(["operator.read"]);
+          expect(await collect("local")).toEqual([]);
+          {
+            using _ = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10_000);
+            expect((await rotateDeviceToken({ deviceId, role: "operator" })).ok).toBe(true);
+          }
+          const staleFindings = await collect("local");
+          expect(staleFindings).toEqual([
+            expect.objectContaining({
+              requirement: "local-token-stale",
+              target: `${deviceId}:operator`,
+            }),
+          ]);
+          expect(staleFindings[0]?.fixHint).toContain(await fs.realpath(state.stateDir));
+          expect(staleFindings[0]?.fixHint).not.toContain("devices rotate");
+        },
+      );
     },
   );
 

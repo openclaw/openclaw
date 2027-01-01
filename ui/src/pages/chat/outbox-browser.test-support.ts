@@ -47,6 +47,7 @@ const documentLocks = new WeakMap<Navigator, ReturnType<typeof createDocumentLoc
 export function installOutboxBrowserStorage(): void {
   const factory = new IDBFactory();
   vi.stubGlobal("indexedDB", factory);
+  vi.stubGlobal("localStorage", createStorageMock());
   vi.stubGlobal("Blob", NodeBlob);
   vi.stubGlobal("File", NodeFile);
   const browserNavigator = navigator;

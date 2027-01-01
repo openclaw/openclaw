@@ -20,6 +20,7 @@ import type {
   PluginApprovalRequest,
   PluginApprovalRequestPayload,
 } from "../../infra/plugin-approvals.js";
+import type { UsageCostRefreshRequest } from "../../infra/session-cost-usage-refresh.types.js";
 import type {
   SystemAgentApprovalRequest,
   SystemAgentApprovalRequestPayload,
@@ -186,6 +187,7 @@ type GatewayKernelContext = {
   cron: GatewayCronServiceContract;
   cronStorePath: string;
   getRuntimeConfig: () => OpenClawConfig;
+  requestUsageBackfill?: (request: UsageCostRefreshRequest) => void;
   isSessionOrchestrator?: (agentId: string) => boolean;
   startupRequiredAgentId?: string;
   agentDatabaseStartup?: import("../../state/agent-database-preparation-context.js").AgentDatabasePreparation;
@@ -193,6 +195,7 @@ type GatewayKernelContext = {
   restartLoopBreakerTripped?: boolean;
   channelAdmissionAudit?: import("../../channels/message-access/admission-evidence.js").ChannelAdmissionAudit;
   getCommittedRuntimeConfig?: () => OpenClawConfig;
+  getAcceptedConfigSource?: () => OpenClawConfig;
   sessionRowProjectionOwner?: object;
   ensureSessionRowProjection?: () => Promise<void>;
   isConfigReloadSettled: () => boolean;

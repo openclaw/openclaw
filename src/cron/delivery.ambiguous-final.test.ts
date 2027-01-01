@@ -265,6 +265,9 @@ describe("automation results after an ambiguous transport failure", () => {
     }
     const otherBefore = combined ? await loadCronStore(otherStore) : undefined;
     const handle = await saveAndClaimRun(startedAt);
+    openOpenClawStateDatabase()
+      .db.prepare("UPDATE cron_run_receipts SET delivery_attempt_state = ? WHERE receipt_id = ?")
+      .run(legacy ? "unknown" : "started", handle.receiptId);
     const fence = receiptFenceForTest(handle);
     const foreignStateDir = path.join(fixtures.tmpDir(), "foreign-state");
     let foreignBefore: Awaited<ReturnType<typeof loadCronStore>> | undefined;

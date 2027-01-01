@@ -104,3 +104,17 @@ it("keeps the Gemini 4 Helium id a non-Google host lists", () => {
     "google/gemini-3.1-pro-preview",
   );
 });
+
+it("trims whitespace before stripping the Hugging Face prefix", () => {
+  const model = "meta-llama/Llama-3.3-70B-Instruct";
+  for (const [input, expected] of [
+    [` huggingface/${model}`, model],
+    [`  HUGGINGFACE/${model} `, model],
+    [`huggingface/${model}`, model],
+    [model, model],
+    [" huggingface/", ""],
+  ] as const) {
+    expect(staticId("huggingface", input)).toBe(expected);
+    expect(configuredId("huggingface", input)).toBe(expected);
+  }
+});

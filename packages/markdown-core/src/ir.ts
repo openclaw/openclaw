@@ -192,6 +192,7 @@ type RenderState = RenderTarget & {
   nextListId: number;
   blocks: MarkdownBlockSpan[];
   headingBlock: MarkdownBlockSpan | undefined;
+  lastCodeBlockEnd: number;
   blockquoteStack: Array<{
     start: number;
     depth: number;
@@ -737,6 +738,7 @@ function renderCodeBlock(
   const start = target.text.length;
   const language = info?.trim().split(/\s+/, 1)[0] || undefined;
   target.text += code;
+  state.lastCodeBlockEnd = start + code.length;
   target.styles.push(
     createStyleSpan({
       start,
@@ -1040,6 +1042,7 @@ function renderTokens(tokens: MarkdownToken[], state: RenderState): void {
         const end = Math.max(
           blockquote?.start ?? 0,
           state.text.endsWith("\n\n") ? state.text.length - 2 : state.text.length,
+          state.lastCodeBlockEnd,
           (state.collectedTables.at(-1)?.placeholderOffset ?? -1) + 1,
         );
         closeStyle(state, "blockquote", end);
@@ -1344,6 +1347,7 @@ export function markdownToIRWithMeta(
     blocks: [],
     headingBlock: undefined,
     blockquoteStack: [],
+    lastCodeBlockEnd: 0,
     source,
     sourceIndex: undefined,
   };

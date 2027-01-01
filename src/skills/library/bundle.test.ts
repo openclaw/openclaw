@@ -1,13 +1,14 @@
 import { renameSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   prepareSkillBundle,
   prepareSkillLibraryBundle,
   readSkillBundleTree,
   readSkillLibraryTree,
+  stageSkillLibraryBundle,
 } from "./bundle.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -16,6 +17,62 @@ const file = (filePath: string, content = "x") => ({ path: filePath, content });
 const markdown = file("SKILL.md", "---\nname: demo\ndescription: Test procedure\n---\n# Demo\n");
 const missingDescription = file("SKILL.md", "---\nname: demo\n---\n");
 const resource = { path: "scripts/test.sh", content: "#!/bin/sh\nprintf hello", executable: true };
+
+it("keeps staging when another save publishes during its cleanup scan", async () => {
+  const stateDir = tempDirs.make("skill-staging-");
+  const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+  const skillId = "00000000-0000-4000-8000-000000000001";
+  const first = await stageSkillLibraryBundle(skillId, prepareSkillLibraryBundle([markdown]), env);
+  const nextContent = `${markdown.content}Next revision.\n`;
+  const lstat = fs.lstat;
+  let published = false;
+  const scan = vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
+    if (args[0] === first.staging && !published) {
+      published = true;
+      await first.publish();
+    }
+    return lstat(...args);
+  });
+  try {
+    const second = await stageSkillLibraryBundle(
+      skillId,
+      prepareSkillLibraryBundle([file("SKILL.md", nextContent)]),
+      env,
+    );
+    try {
+      const destination = await second.publish();
+      expect(await fs.readFile(path.join(destination, "SKILL.md"), "utf8")).toBe(nextContent);
+      expect(published).toBe(true);
+    } finally {
+      await second.cleanup();
+    }
+  } finally {
+    scan.mockRestore();
+    await first.cleanup();
+  }
+});
+
+it("does not hide a staging inspection error", async () => {
+  const stateDir = tempDirs.make("skill-staging-");
+  const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+  const skillId = "00000000-0000-4000-8000-000000000001";
+  const bundle = prepareSkillLibraryBundle([markdown]);
+  const first = await stageSkillLibraryBundle(skillId, bundle, env);
+  const lstat = fs.lstat;
+  const error = Object.assign(new Error("staging inspection denied"), { code: "EACCES" });
+  const scan = vi
+    .spyOn(fs, "lstat")
+    .mockImplementation((...args) =>
+      args[0] === first.staging ? Promise.reject(error) : lstat(...args),
+    );
+  try {
+    await expect(stageSkillLibraryBundle(skillId, bundle, env)).rejects.toBe(error);
+    expect(await fs.readFile(path.join(first.staging, "SKILL.md"), "utf8")).toBe(markdown.content);
+  } finally {
+    scan.mockRestore();
+    await first.cleanup();
+  }
+});
 
 async function makeTree(files: Record<string, string> = {}) {
   const directory = path.join(tempDirs.make("skill-tree-"), "skill");

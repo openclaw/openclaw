@@ -1,4 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { spawn } from "node:child_process";
+import { tracingChannel } from "node:diagnostics_channel";
+import { once } from "node:events";
 import { root } from "@openclaw/fs-safe/root";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -105,6 +108,63 @@ describe("main-thread stall attribution", () => {
         {
           composition: { workerMessages: 0, taskCalls: 0, scopedSyncMs: 0, origins: [] },
         },
+      ]);
+    },
+  );
+
+  it.skipIf(Boolean(process.versions.bun))(
+    "names a native child start after the task whose timer launched it",
+    async () => {
+      const { monitor, elapse } = fixture();
+      const slowStart = { start: () => void elapse(350) };
+      const channel = tracingChannel("child_process.spawn");
+      channel.subscribe(slowStart);
+      const start = async (command: string) => {
+        const child = spawn(command, ["--version"], { stdio: "ignore" });
+        await once(child, "close").catch(() => {});
+      };
+      try {
+        await runWithMainThreadTask(
+          "plugin:synthetic",
+          () =>
+            new Promise<void>((resolve) => {
+              setTimeout(() => void start(process.execPath).then(resolve), 1);
+            }),
+        );
+        await start("/nonexistent/openclaw-synthetic");
+        elapse(5_000);
+      } finally {
+        channel.unsubscribe(slowStart);
+      }
+      expect(monitor.drain().stalls).toMatchObject([
+        { task: "plugin:synthetic:native-spawn", elapsedMs: 350, taskMs: 350 },
+        { task: "process:spawn:native-spawn", elapsedMs: 350, taskMs: 350 },
+      ]);
+    },
+  );
+
+  it.skipIf(Boolean(process.versions.bun))(
+    "keeps the whole duration of a launch that already names its phase",
+    async () => {
+      const { monitor, elapse } = fixture();
+      const slowStart = { start: () => void elapse(300) };
+      const channel = tracingChannel("child_process.spawn");
+      channel.subscribe(slowStart);
+      try {
+        const child = runWithMainThreadTask(
+          "process:spawn",
+          () => {
+            elapse(40);
+            return spawn(process.execPath, ["--version"], { stdio: "ignore" });
+          },
+          "native",
+        );
+        await once(child, "close");
+      } finally {
+        channel.unsubscribe(slowStart);
+      }
+      expect(monitor.drain().stalls).toMatchObject([
+        { task: "process:spawn:native", elapsedMs: 340, taskMs: 340 },
       ]);
     },
   );

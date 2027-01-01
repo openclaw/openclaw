@@ -3,6 +3,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GatewaySessionRow } from "../../../api/types.ts";
+import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createInitializationContext } from "../chat-application-context.test-support.ts";
 import { syncSelectedSessionMessageSubscription } from "../chat-history-subscription.ts";
@@ -93,6 +94,7 @@ it("requests live output when reply navigation reveals an auto-expanded running 
   const host = makeChatPageHost({
     sessionKey,
     chatVerboseLevel: "full",
+    hello: gatewayHelloForMethods(["sessions.messages.subscribe"], ["operator.read"]),
     requestHandlers: {
       "sessions.messages.subscribe": { key: sessionKey },
     },
@@ -144,7 +146,7 @@ it("requests live output when reply navigation reveals an auto-expanded running 
   await expect
     .poll(() => host.chatSessionMessageSubscription?.includeLiveToolOutput === true)
     .toBe(false);
-  const beforeReveal = fullRequests().length;
+  expect(fullRequests()).toHaveLength(1);
   requireElement(container, inlineReply).click();
   expect(access.open).toHaveBeenCalledWith("original");
   props.replyMessageAccess = { ...access, revision: 1, navigationId: "original" };
@@ -159,7 +161,7 @@ it("requests live output when reply navigation reveals an auto-expanded running 
       message: "reply target disclosure",
     })
     .toBe("true");
-  await expect.poll(() => fullRequests().length).toBe(beforeReveal + 1);
+  await expect.poll(() => fullRequests().length).toBe(2);
   render(null, container);
 });
 

@@ -32,6 +32,7 @@ import {
 } from "./store.js";
 import type { TimedCronRunOutcome } from "./timer-execution-timeout.js";
 import { settledRestartSessionId } from "./timer-job-runner.interruption.js";
+import { authorCronRunCompletion } from "./timer-job-runner.js";
 import { rescheduleDeferredNotices } from "./wake.js";
 
 type CompletedCronRunOutcomeFinalizationOptions = {
@@ -137,11 +138,17 @@ export async function finalizeCompletedCronRunOutcomes(
             waitForAbortSignal(shutdown, decision).then(() => "stopped" as const),
           ])
         : await decision;
+      const notSent =
+        typeof settled === "object" &&
+        settled.deliveryNotStarted === true &&
+        result.deliveryAttempted === undefined;
       await finalizeCompletedCronRunOutcomes(
         state,
         [
           {
-            ...result,
+            ...(notSent && result.deliveryState?.status === "unknown"
+              ? authorCronRunCompletion(result.job, { ...result, deliveryState: undefined }, true)
+              : result),
             runReceiptContext: result.runReceiptContext ?? context,
             ...(settled === "effect" || settled === "stopped"
               ? {

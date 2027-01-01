@@ -159,6 +159,22 @@ describe("chat.startup short references", () => {
             expect.objectContaining({ code: "UNAVAILABLE" }),
           );
         }
+        subscribers.unsubscribe(client.connId);
+        broadcastToConnIds.mockClear();
+        readChatStartupProjection.mockClear();
+        const malformed = await requestHistory(
+          "chat.startup",
+          { shortId: "12345678", agentId: "Ops中文" },
+          context,
+          client,
+        );
+        expect(malformed).toHaveBeenCalledExactlyOnceWith(
+          false,
+          undefined,
+          expect.objectContaining({ code: "INVALID_REQUEST" }),
+        );
+        expect(subscribers.getAll().size).toBe(0);
+        expect(readChatStartupProjection).not.toHaveBeenCalled();
       });
     },
   );

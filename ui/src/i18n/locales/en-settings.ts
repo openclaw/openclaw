@@ -1674,7 +1674,6 @@ const enSettings = {
       channel: "Release channel",
       checkForUpdates: "Check for updates",
       automaticUpdates: "Automatic updates",
-      automaticUpdatesDescription: "Automatic Dev updates require a Git checkout.",
       schedule: "Update schedule",
       scheduleDescription:
         "Times use the Gateway host's timezone, not this browser's. This controls when an update starts; rollout delays, idle checks, and the countdown still apply.",

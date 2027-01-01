@@ -347,7 +347,7 @@ suite.define(() => {
   });
 
   it.each(["dark", "light"] as const)(
-    "keeps code controls correct through disclosure, resize, and virtual remount in %s mode",
+    "keeps code controls correct through disclosure, resize, and scrolling away in %s mode",
     async (theme) => {
       await suite.withPage({ ...desktop, colorScheme: theme }, async ({ page }) => {
         await installMockGateway(page, {
@@ -421,9 +421,14 @@ suite.define(() => {
         await thread.hover();
         await page.mouse.wheel(0, -100_000);
         await expect.poll(() => thread.evaluate((element) => element.scrollTop)).toBe(0);
-        await expect.poll(() => wideBubble.isVisible()).toBe(false);
+        const wideInView = async () => {
+          const view = (await thread.boundingBox())!;
+          const box = await wideBubble.boundingBox();
+          return box !== null && box.y < view.y + view.height && box.y + box.height > view.y;
+        };
+        await expect.poll(wideInView).toBe(false);
         await page.mouse.wheel(0, 100_000);
-        await wideBubble.waitFor({ state: "visible" });
+        await expect.poll(wideInView).toBe(true);
         await expect.poll(() => wideWrapper.locator(".code-block-wrap").isVisible()).toBe(true);
         expect(await shortWrapper.locator(".code-block-wrap").isVisible()).toBe(false);
       });

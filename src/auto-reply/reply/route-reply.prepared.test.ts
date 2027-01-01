@@ -139,7 +139,7 @@ describe("prepared reply routing", () => {
         prepareCurrent: async () => {},
         assertCurrent: () => {},
         assertEffectCurrent: () => {},
-        sourceReplyDelivered: () => false,
+        shouldSuppressFinal: () => false,
       });
       await delivery.deliver(
         { text: "Checked the result", replyToId: "not-the-original" },
@@ -219,7 +219,7 @@ describe("prepared reply routing", () => {
         prepareCurrent: async () => {},
         assertCurrent: () => {},
         assertEffectCurrent: () => {},
-        sourceReplyDelivered: () => false,
+        shouldSuppressFinal: () => false,
       });
       await delivery.deliver(
         { text: "Threaded DM reply", replyToId: "1712345678.123456" },
@@ -250,7 +250,7 @@ describe("prepared reply routing", () => {
       prepareCurrent: async () => {},
       assertCurrent: () => {},
       assertEffectCurrent: () => {},
-      sourceReplyDelivered: () => false,
+      shouldSuppressFinal: () => false,
     });
     await delivery.deliver({ text: "Workspace conflict", isStatusNotice: true }, "final");
     expect(delivery.summary).toBeUndefined();
@@ -303,7 +303,7 @@ describe("prepared reply routing", () => {
         prepareCurrent: async () => {},
         assertCurrent: () => {},
         assertEffectCurrent: () => {},
-        sourceReplyDelivered: () => false,
+        shouldSuppressFinal: () => false,
       });
       await quietDelivery.deliver({ text: "| HEARTBEAT_OK |\n| --- |" }, "final");
       expect(quietDelivery.delivered).toBe(true);
@@ -329,7 +329,7 @@ describe("prepared reply routing", () => {
         prepareCurrent: async () => {},
         assertCurrent: () => {},
         assertEffectCurrent: () => {},
-        sourceReplyDelivered: () => false,
+        shouldSuppressFinal: () => false,
       });
       await mediaDelivery.deliver({ mediaUrl: "https://example.invalid/report.png" }, "final");
       expect(mediaDelivery.delivered).toBe(true);
@@ -351,7 +351,7 @@ describe("prepared reply routing", () => {
         prepareCurrent: async () => {},
         assertCurrent: () => {},
         assertEffectCurrent: () => {},
-        sourceReplyDelivered: () => false,
+        shouldSuppressFinal: () => false,
       });
       await truncatedQuietDelivery.deliver(
         { text: `\`\`\`\n${"\n".repeat(1995)}HEARTBEAT_OK\n\`\`\`` },

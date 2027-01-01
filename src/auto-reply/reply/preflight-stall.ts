@@ -11,8 +11,9 @@ export function startMemoryFlushStallGuard(
   {
     cfg,
     replyOperation,
+    watchdog = replyOperation?.watchdog,
     backgroundMaintenance,
-  }: Pick<MemoryFlushRunParams, "cfg" | "replyOperation" | "backgroundMaintenance">,
+  }: Pick<MemoryFlushRunParams, "cfg" | "replyOperation" | "watchdog" | "backgroundMaintenance">,
   model: { provider?: string; model?: string },
   abortSignal: AbortSignal | undefined,
 ) {
@@ -23,7 +24,7 @@ export function startMemoryFlushStallGuard(
   // The watchdog accepts epoch timestamps, but timer budgets measure elapsed time.
   const parentWaitDeadline = (delayMs: number) =>
     Date.now() + delayMs + SESSION_WATCHDOG_MAINTENANCE_GRACE_MS;
-  const parentWait = replyOperation?.watchdog.beginWait({
+  const parentWait = watchdog?.beginWait({
     kind: "deferred_maintenance",
     deadlineAtMs: parentWaitDeadline(windowMs),
     isCurrent: () => true,
@@ -51,7 +52,7 @@ export function startMemoryFlushStallGuard(
       return {
         onMemoryFlushModelProgress() {
           if (!flushSignal.aborted && !stall) {
-            replyOperation?.watchdog.progress("semantic", "memory_flush:model_output");
+            watchdog?.progress("semantic", "memory_flush:model_output");
             const remaining = Math.max(0, Math.ceil(remainingMonotonicMs(ceiling)));
             if (!capped && remaining <= windowMs) {
               capped = true;
@@ -68,7 +69,7 @@ export function startMemoryFlushStallGuard(
     stop() {
       clearTimeout(timer);
       if (!stall) {
-        replyOperation?.watchdog.progress("semantic", "memory_flush:exited");
+        watchdog?.progress("semantic", "memory_flush:exited");
         parentWait?.close();
       }
     },

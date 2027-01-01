@@ -20,6 +20,8 @@ import {
 import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDedupeCache } from "../../infra/dedupe.js";
+import { isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
+import { runWithBackgroundCompletionTrace } from "../../infra/diagnostic-trace-propagation.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { monotonicNow, remainingMonotonicMs } from "../../shared/monotonic-time.js";
 import { scheduleAbsoluteDeadline } from "../../utils/absolute-deadline.js";
@@ -302,13 +304,17 @@ export async function generateConversationLabel(
   const timeoutMs =
     resolvePositiveInteger(params.timeoutMs, 0) ||
     resolveTimeoutMs("conversation-label", 15_000, params.cfg);
-  return await runLabelAttempts({
-    ...params,
-    agentId,
-    attempts,
-    timeoutMs,
-    streamParamsMode: undefined,
-  });
+  const run = () =>
+    runLabelAttempts({
+      ...params,
+      agentId,
+      attempts,
+      timeoutMs,
+      streamParamsMode: undefined,
+    });
+  return isDiagnosticsEnabled(params.cfg)
+    ? runWithBackgroundCompletionTrace("conversation-label", run, (title) => title === null)
+    : run();
 }
 
 export async function generateConversationLabelWithFallback(

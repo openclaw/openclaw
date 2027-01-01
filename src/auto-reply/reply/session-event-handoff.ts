@@ -31,8 +31,19 @@ import { normalizeCronCompletionText } from "../../cron/completion-status.js";
 import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
 import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
+import { setReplyOperationVisibleGatewayOwners } from "../../gateway/session-runtime-scope.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { sha256Base64Url } from "../../infra/crypto-digest.js";
+import { runWithCronJobDiagnostics } from "../../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContextFromActiveScope,
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../../infra/diagnostic-trace-context.js";
+import {
+  hasDiagnosticTracePropagationConsumer,
+  noteCronAttemptTrace,
+} from "../../infra/diagnostic-trace-propagation.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   hasUnansweredUserReplyExecRequestOwner,
@@ -115,6 +126,7 @@ import {
   readSessionEventTargetScheduledRequester,
   readSessionEventTargetProducingRunModel,
   readSessionEventTargetRequesterOrigin,
+  readSessionEventTargetTurnSender,
   readSessionEventTargetRequesterSteerEligible,
   intersectSessionEventToolsAllow,
   prepareSessionEventTargetForHost,
@@ -713,11 +725,18 @@ export function enqueueSessionEventForHost(
     prepareCurrent,
     assertCurrent,
     assertEffectCurrent,
-    sourceReplyDelivered: () =>
+    shouldSuppressFinal: (payload) =>
       sourceDeliveryOutcome?.satisfiesSourceDelivery === true ||
       (options.execDelivery?.reportRoute !== undefined &&
         sourceReplyDelivery === "delivered" &&
-        !hasUnansweredSteeredUserInput(operation)),
+        !hasUnansweredSteeredUserInput(operation)) ||
+      (options.source === "cron" &&
+        options.scheduledAutomation !== undefined &&
+        !hasUnansweredSteeredUserInput(operation) &&
+        ((terminalOutcome !== undefined && terminalOutcome.status !== "ok") ||
+          (payload.isError === true &&
+            (terminalOutcome === undefined ||
+              !getReplyPayloadMetadata(payload)?.toolErrorWarning)))),
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
   const deliveredReplies: ReplyPayload[] = [];
@@ -868,7 +887,7 @@ export function enqueueSessionEventForHost(
     const scope = { agentId, sessionKey, storePath, sessionId: target.sessionId, env };
     const stored =
       !(options.groupSpace || options.groupParentId || options.groupChannel) &&
-      resolveSessionKeyConversationScope(sessionKey) &&
+      (options.source === "restart" || resolveSessionKeyConversationScope(sessionKey)) &&
       (await resolveCurrentSessionPrimaryConversation(scope));
     const sameChat =
       stored &&
@@ -883,10 +902,14 @@ export function enqueueSessionEventForHost(
           },
         ));
     const facts = sameChat ? stored.routeContext : undefined;
+    const threadId = sameChat ? stored.threadId : undefined;
     const room = facts && {
       groupSpace: facts.guildId ?? facts.teamId,
       groupParentId: facts.parentPeerId,
-      groupChannel: facts.parentPeerId ? undefined : target.groupChannel,
+      groupChannel:
+        facts.parentPeerId || (threadId && facts.peerId === threadId)
+          ? undefined
+          : target.groupChannel,
     };
     assertEffectCurrent();
     const ctx = buildSessionEventContext({
@@ -927,12 +950,26 @@ export function enqueueSessionEventForHost(
         : undefined;
     const permissionCeiling = readSessionEventTargetPermissionCeiling(target);
     const requesterGateway = operatorAuthority && getGatewayContextResolver(target);
-    const dispatchTurn: typeof dispatchInboundMessageWithRoutedChannelDispatcher = (params) =>
-      requesterGateway
-        ? withPluginRuntimeGatewayContextResolver(requesterGateway, () =>
-            dispatchInboundMessageWithRoutedChannelDispatcher(params),
-          )
-        : dispatchInboundMessageWithRoutedChannelDispatcher(params);
+    const dispatchTurn: typeof dispatchInboundMessageWithRoutedChannelDispatcher = (params) => {
+      const dispatch = () => dispatchInboundMessageWithRoutedChannelDispatcher(params);
+      const run = requesterGateway
+        ? () => withPluginRuntimeGatewayContextResolver(requesterGateway, dispatch)
+        : dispatch;
+      if (!hasDiagnosticTracePropagationConsumer()) {
+        return run();
+      }
+      if (automationJob) {
+        const { id, displayName } = automationJob;
+        const trace = createDiagnosticTraceContextFromActiveScope();
+        noteCronAttemptTrace(trace, id);
+        return runWithDiagnosticTraceContext(trace, () =>
+          runWithCronJobDiagnostics({ id, name: displayName }, () => false, run),
+        );
+      }
+      return getActiveDiagnosticTraceContext()?.spanId
+        ? run()
+        : runWithDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope(), run);
+    };
     const result = await dispatchTurn({
       cfg: { ...cfg, session: { ...cfg.session, store: storePath } },
       ctx,
@@ -997,23 +1034,31 @@ export function enqueueSessionEventForHost(
           ? () => prepareCurrent("rotation-only")
           : undefined,
         onReplyOperationOwned: (owned) => {
+          setReplyOperationVisibleGatewayOwners(owned, options.visibleGatewayOwners);
           ownedSignal = owned.abortSignal;
         },
         onReplyOperationAdmitted: (owned) => {
+          setReplyOperationVisibleGatewayOwners(owned, options.visibleGatewayOwners);
           operation = owned;
         },
         internalEventExecution: {
           ...interactionExecution,
+          isInputPaused: options.isInputPaused,
           handoffLane: options.source === "tool_handoff" ? options.handoffLane : undefined,
           ...(options.source === "exec" && options.execResultStored !== undefined
             ? { execCompletion: true as const, execSourceRunId: options.sourceRunId }
             : {}),
           resumesRunId: options.source === "exec" ? options.resumesRunId : undefined,
+          restartTraceparent:
+            options.source === "restart" || options.source === "exec"
+              ? options.restartTraceparent
+              : undefined,
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
           privateParentCompletion: exec.parent ? true : undefined,
           replyOnExit: exec.report ? true : undefined,
           producingRunModel: readSessionEventTargetProducingRunModel(target),
+          turnSender: readSessionEventTargetTurnSender(target),
           ...(requesterOrigin
             ? {
                 requesterOrigin,
