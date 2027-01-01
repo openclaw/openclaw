@@ -859,14 +859,18 @@ it("keeps display history separate from the current-turn context cutoff", async 
 
 const replyTargetIds = Array.from({ length: 40 }, (_, index) => `target-${index}`);
 
-function replyTargetEvents(sessionId: string, originals: Record<string, unknown> = {}) {
+function replyTargetEvents(
+  sessionId: string,
+  originals: Record<string, unknown> = {},
+  ids = replyTargetIds,
+) {
   return [
     { type: "session", version: 3, id: sessionId },
-    ...replyTargetIds.map((id, index) =>
+    ...ids.map((id, index) =>
       messageEvent(
         id,
         originals[id] ?? { role: "user", content: `Original ${id}`, timestamp: 1000 },
-        replyTargetIds[index - 1] ?? null,
+        ids[index - 1] ?? null,
       ),
     ),
   ];
@@ -956,16 +960,12 @@ it.each([
   },
   {
     change: "deleted",
-    write: (sessionId: string) => {
-      const events = replyTargetEvents(sessionId).filter(
-        (event) => !("id" in event && event.id === "target-9"),
-      );
-      return events.map((event) =>
-        "parentId" in event && event.parentId === "target-9"
-          ? { ...event, parentId: "target-8" }
-          : event,
-      );
-    },
+    write: (sessionId: string) =>
+      replyTargetEvents(
+        sessionId,
+        {},
+        replyTargetIds.filter((id) => id !== "target-9"),
+      ),
     expected: { found: false, oversized: false },
   },
   {
