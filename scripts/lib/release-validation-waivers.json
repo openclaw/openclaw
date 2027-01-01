@@ -5,6 +5,94 @@
       "targetVersion": "2026.12.26",
       "childRole": "productPerformance",
       "reason": "Approved performance-only exception for the 2026.12.26 stable release."
+    },
+    {
+      "targetVersion": "2026.12.26",
+      "targetSha": "2272609b4932dfc1bf4c15f21f461d0b8bd059e0",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-8 (node)",
+      "step": "Run Node test shard",
+      "reason": "CLI setup exited by signal before the config mutation; prior candidate passed."
+    },
+    {
+      "targetVersion": "2026.12.26",
+      "targetSha": "2272609b4932dfc1bf4c15f21f461d0b8bd059e0",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "step": "Verify selected CI lanes",
+      "reason": "Dependent gate reported the approved failed steps for this candidate."
+    },
+    {
+      "targetVersion": "2026.12.26",
+      "targetSha": "2272609b4932dfc1bf4c15f21f461d0b8bd059e0",
+      "childRole": "stableClientCompatibility",
+      "jobName": "ios / qualify",
+      "step": "Run native qualification",
+      "reason": "iOS clock-tap transcript navigation was not observed; prior compatibility run passed."
+    },
+    {
+      "targetVersion": "2026.12.26",
+      "targetSha": "2272609b4932dfc1bf4c15f21f461d0b8bd059e0",
+      "childRole": "stableClientCompatibility",
+      "jobName": "Verify stable client compatibility",
+      "step": "Require both native runtime proofs",
+      "reason": "Dependent gate reported the approved failed steps for this candidate."
+    },
+    {
+      "targetVersion": "2026.12.26",
+      "targetSha": "2272609b4932dfc1bf4c15f21f461d0b8bd059e0",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run QA Lab live Telegram lane",
+      "step": "Dispatch and await trusted Telegram QA",
+      "reason": "Live Telegram group canary received no inbound updates; remaining scenarios unverified."
+    },
+    {
+      "targetVersion": "2026.12.26",
+      "targetSha": "2272609b4932dfc1bf4c15f21f461d0b8bd059e0",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "step": "Run Native live agents",
+      "reason": "Responses output-limit recovery exceeded the fixture invocation limit; full recovery remains unverified."
+    },
+    {
+      "targetVersion": "2026.12.26",
+      "targetSha": "2272609b4932dfc1bf4c15f21f461d0b8bd059e0",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway core)",
+      "step": "Run Native live gateway core",
+      "reason": "Codex empty-cap history recorded an unexpected errored call. Execution boundary unresolved; residual risk accepted."
+    },
+    {
+      "targetVersion": "2026.12.26",
+      "targetSha": "2272609b4932dfc1bf4c15f21f461d0b8bd059e0",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "step": "Verify release check results",
+      "reason": "Dependent gate reported the approved failed steps for this candidate."
+    },
+    {
+      "targetVersion": "2026.12.26",
+      "targetSha": "2272609b4932dfc1bf4c15f21f461d0b8bd059e0",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Telegram package acceptance / Run package Telegram E2E",
+      "step": "Run package Telegram E2E",
+      "reason": "Packaged Telegram group canary received no inbound updates; remaining scenarios unverified."
+    },
+    {
+      "targetVersion": "2026.12.26",
+      "targetSha": "2272609b4932dfc1bf4c15f21f461d0b8bd059e0",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Verify package acceptance",
+      "step": "Verify package acceptance results",
+      "reason": "Dependent gate reported the approved failed steps for this candidate."
+    },
+    {
+      "targetVersion": "2026.12.26",
+      "targetSha": "2272609b4932dfc1bf4c15f21f461d0b8bd059e0",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Verify release checks",
+      "step": "Verify release check results",
+      "reason": "Dependent gate reported the approved failed steps for this candidate."
     }
   ]
 }
