@@ -257,6 +257,62 @@ test("a saved result that cannot be read right now is tried again", async () => 
   await expect(result.settled).resolves.toBe(true);
 });
 
+function readsRowThenFails(outcome: Partial<SessionEventOutcome> = {}) {
+  vi.spyOn(owedStore, "owe").mockImplementation(async (item) => {
+    rows.set(item.id, item.text);
+  });
+  mocks.enqueue.mockImplementation((_text: string, options: SessionEventOptions) => {
+    rows.delete(options.sourceTurnId!);
+    return turn({ status: "failed", delivered: false, error: "model unavailable", ...outcome });
+  });
+}
+
+test("a turn that keeps failing is tried five more times and then ends", async () => {
+  readsRowThenFails();
+  const result = owed("a");
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(mocks.enqueue.mock.calls.map(([, options]) => options.sourceTurnId)).toEqual([
+    "a",
+    "a:retry-1",
+    "a:retry-2",
+    "a:retry-3",
+    "a:retry-4",
+    "a:retry-5",
+  ]);
+  await expect(result.settled).resolves.toBe(false);
+  expect(rows.size).toBe(0);
+});
+
+test.each<Partial<SessionEventOutcome>>([
+  { errorReason: "billing" },
+  { errorReason: "auth_permanent" },
+  { retryable: false },
+  { delivered: true },
+  { deliveryAmbiguous: true },
+])("a failed turn is not repeated with %o", async (outcome) => {
+  readsRowThenFails(outcome);
+  const result = owed("a");
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(mocks.enqueue).toHaveBeenCalledOnce();
+  await expect(result.settled).resolves.toBe(false);
+});
+
+test("Stop between two tries ends the result", async () => {
+  readsRowThenFails();
+  const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
+  const result = owed("a", { request });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(mocks.enqueue).toHaveBeenCalledOnce();
+  expect([...rows.keys()]).toEqual(["a:retry-1"]);
+  captureExecRequestCancellation({ agentId: "main", sessionKey }).cancel();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(withheld).toEqual([["a:retry-1", "user-stop"]]);
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(mocks.enqueue).toHaveBeenCalledOnce();
+  await expect(result.settled).resolves.toBe(false);
+  expect(rows.size).toBe(0);
+});
+
 test("a finished turn that did not read the result is not repeated", async () => {
   mocks.enqueue.mockImplementation(() => turn({ status: "completed" }));
   const result = owed("a");

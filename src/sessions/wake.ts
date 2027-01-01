@@ -167,7 +167,7 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
         });
     const { admit, ...rest } = wake;
     const requestOwners = standIn ? [standIn] : (owners ?? []);
-    waiting.push({
+    const item: Waiting = {
       ...rest,
       admits: new Set([admit]),
       standIn,
@@ -175,10 +175,11 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
       // Stop saves its decision at once; the loop may be asleep and only tidies up afterwards.
       releaseRequest: holdExecRequestOwners(
         requestOwners,
-        () => withhold(wake.owed, stopCause(requestOwners)),
+        () => withhold(item.owed, stopCause(requestOwners)),
         gateway,
       ),
-    });
+    };
+    waiting.push(item);
   }
   if (!loops.has(key)) {
     loops.set(key, waiting);
