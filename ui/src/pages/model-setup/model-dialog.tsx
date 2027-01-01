@@ -13,6 +13,8 @@ type Surface = {
   onDialogRef?: (element: OpenClawModalDialog) => void;
   onCancel: (event: Event) => void;
   onBack?: () => void;
+  onEscape?: () => void;
+  closeLabel?: string;
   onAfterShow?: (event: Event) => void;
   children: JSX.Element;
 };
@@ -111,7 +113,15 @@ export function ModelDialogHost(props: {
           label={surface()?.label ?? t("modelProviders.catalog.title")}
           initialFocus={() => surface()?.initialFocus?.() ?? null}
           onOverlay-after-show={(event: Event) => surface()?.onAfterShow?.(event)}
-          onModal-cancel={close}
+          onModal-cancel={(event: Event) => {
+            const escape = surface()?.onEscape;
+            if (escape) {
+              event.preventDefault();
+              escape();
+            } else {
+              close(event);
+            }
+          }}
         >
           <Show when={surface()}>
             {(current) => (
@@ -128,7 +138,7 @@ export function ModelDialogHost(props: {
                 </nav>
                 <IconButton
                   icon="x"
-                  label={t("modelProviders.catalog.close")}
+                  label={current().closeLabel ?? t("modelProviders.catalog.close")}
                   tooltip={false}
                   class="model-provider-flow__close"
                   onClick={close}

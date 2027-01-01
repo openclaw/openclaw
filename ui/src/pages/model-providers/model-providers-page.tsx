@@ -44,7 +44,16 @@ export function ModelProvidersContent(props: {
     return initialLoadComplete || !snapshot.props.connected;
   });
   const Recovery = () => <ModelProviderAccountRecovery controller={props.controller.login} />;
-  const Login = () => <ModelProviderLoginView controller={props.controller.login} />;
+  const Login = () => (
+    <ModelProviderLoginView
+      controller={props.controller.login}
+      onComplete={() => {
+        if (props.controller.discovery.busy) {
+          props.controller.discovery.close();
+        }
+      }}
+    />
+  );
   const cards = createMemo(() => current().cards);
   const configuredProviders = createMemo(() =>
     cards().flatMap((card) => card.configKeys.concat(card.id)),

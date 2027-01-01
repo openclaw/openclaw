@@ -18,7 +18,7 @@ suite.define(() => {
     [1180, 820],
     [1440, 900],
   ])(
-    "returns to the selected Connect button after cancelling sign-in at %i × %i",
+    "returns to the selected provider button after cancelling sign-in at %i × %i",
     async (width, height) => {
       await suite.withPage(
         {
@@ -78,7 +78,7 @@ suite.define(() => {
           await page.goto(suite.server.baseUrl + "settings/model-providers?connect=1");
           const search = page.locator("[data-models-catalog-search]");
           await search.fill("South");
-          const connect = page.getByRole("button", { name: "Connect: South Cloud", exact: true });
+          const connect = page.getByRole("button", { name: "Install South Cloud", exact: true });
           await expect.poll(() => page.locator("[data-models-catalog-provider]").count()).toBe(1);
           await expect.poll(() => connect.isEnabled()).toBe(true);
           await connect.focus();
@@ -91,7 +91,7 @@ suite.define(() => {
             authChoice: "south-browser",
             agentId: "main",
           });
-          const wizard = page.locator(".model-setup-wizard:visible");
+          const wizard = page.locator(".model-provider-login__wizard .model-setup-wizard:visible");
           await wizard
             .locator("openclaw-modal-actions")
             .getByRole("button", { name: "Cancel", exact: true })
@@ -124,7 +124,7 @@ suite.define(() => {
           await wizard.waitFor({ state: "hidden" });
           await search.fill("North");
           const nextConnect = page.getByRole("button", {
-            name: "Connect: North Cloud",
+            name: "Install North Cloud",
             exact: true,
           });
           await expect.poll(() => nextConnect.isEnabled()).toBe(true);

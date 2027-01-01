@@ -156,6 +156,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
         label={t(copy().dialog)}
         onCancel={() => (canCancel() ? props.onCancel() : props.onClose())}
         onBack={props.onBack}
+        closeLabel={signInStep() ? t("modelSetup.wizard.cancelSignIn") : undefined}
       >
         <div
           class={[

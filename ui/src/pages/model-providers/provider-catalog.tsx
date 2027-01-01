@@ -70,6 +70,7 @@ export function ProviderCatalog(props: {
 }) {
   let catalogElement: HTMLDivElement | undefined;
   let searchInput: HTMLInputElement | undefined;
+  let accountTrigger: HTMLButtonElement | undefined;
   let manualInput: HTMLInputElement | undefined;
   let manualElement: HTMLDivElement | undefined;
   const routeQuery = createMemo(() => props.providerQuery ?? "");
@@ -110,7 +111,10 @@ export function ProviderCatalog(props: {
       action: t("modelProviders.catalog.connect"),
       featured: provider.featured,
       disabled,
-      select: (trigger) => props.onConnect(provider, trigger),
+      select: (trigger) => {
+        accountTrigger = trigger;
+        props.onConnect(provider, trigger);
+      },
     }));
     const detected = result();
     if (!detected || props.accountsOnly) {
@@ -311,7 +315,12 @@ export function ProviderCatalog(props: {
       ready: () => searchInput?.isConnected === true,
       focus: (next) => {
         next.onShown?.();
-        const input = next.manual ? manualInput : searchInput;
+        const input = next.manual
+          ? manualInput
+          : accountTrigger?.isConnected && !accountTrigger.disabled
+            ? accountTrigger
+            : searchInput;
+        accountTrigger = undefined;
         const pane = next.manual ? manualElement : catalogElement;
         if (!pane?.contains(input?.ownerDocument.activeElement ?? null)) {
           input?.focus({ preventScroll: true });

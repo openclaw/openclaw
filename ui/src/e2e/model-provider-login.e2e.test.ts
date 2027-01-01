@@ -169,7 +169,7 @@ suite.define(() => {
         });
         await page.goto(suite.server.baseUrl + "settings/model-providers?connect=1");
         await installProviderFromCatalog(page, "example");
-        const wizard = page.locator(".model-setup-wizard");
+        const wizard = page.locator(".model-setup-wizard:visible");
         const input = wizard.getByPlaceholder("Verification code");
         const submit = wizard.getByRole("button", { name: "Submit", exact: true });
         await input.waitFor();
@@ -688,7 +688,7 @@ suite.define(() => {
         });
         await page.goto(suite.server.baseUrl + "settings/model-providers");
         await installProviderFromCatalog(page, "openai");
-        const dialog = page.locator(".model-setup-wizard");
+        const dialog = page.locator(".model-setup-wizard:visible");
         await dialog.getByText("Accounts available to this agent", { exact: true }).waitFor();
         const profiles = dialog.locator("[data-profile-id]");
         expect(await profiles.count()).toBe(2);

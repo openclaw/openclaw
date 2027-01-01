@@ -13,7 +13,10 @@ import { ModelSetupWizard } from "../model-setup/wizard-view-solid.tsx";
 import type { ModelProviderLogin } from "./login-controller.ts";
 import { hasProviderAccounts, ProviderAccountSummary } from "./profiles-view.tsx";
 
-export function ModelProviderLoginView(props: { controller: ModelProviderLogin }) {
+export function ModelProviderLoginView(props: {
+  controller: ModelProviderLogin;
+  onComplete?: () => void;
+}) {
   const picker = createMemo(() => props.controller.pickerView());
   const wizard = createMemo(() => props.controller.wizardViewProps);
   const choosingModel = createMemo(() => Boolean(props.controller.completionModelPicker()));
@@ -27,6 +30,13 @@ export function ModelProviderLoginView(props: { controller: ModelProviderLogin }
         >
           <ModelSetupWizard
             {...wizard()}
+            onClose={() => {
+              const completed = wizard().state.phase === "done";
+              wizard().onClose();
+              if (completed) {
+                props.onComplete?.();
+              }
+            }}
             busy={props.controller.saving()}
             doneAction={props.controller.doneAction()}
             doneContent={
@@ -114,6 +124,7 @@ function PickerDialog(props: {
       label={current().provider?.label ?? t("modelProviders.login.title")}
       onCancel={() => current().onClose()}
       onBack={() => current().onBack()}
+      onEscape={() => current().onClose()}
     >
       <div
         class={[
