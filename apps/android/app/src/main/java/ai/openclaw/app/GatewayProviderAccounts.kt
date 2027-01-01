@@ -135,8 +135,12 @@ internal fun parseProviderSignInMethods(capabilities: JsonArray?): List<GatewayP
   capabilities
     .mapObjects { capability ->
       val provider = capability.nonBlankString("provider") ?: return@mapObjects null
+      val quickApiKey = capability.boolean("apiKeySupported") && capability.boolean("quickApiKeySetup")
+      val quickApiKeyLabel = capability.nonBlankString("quickApiKeyLabel")
       val options =
         (capability["loginOptions"] as? JsonArray).mapObjects { option ->
+          val label = option.nonBlankString("label")
+          if (quickApiKey && label != null && label == quickApiKeyLabel && option.nonBlankString("kind") == "secret") return@mapObjects null
           GatewayProviderSignInMethod(
             provider = provider,
             providerName = option.nonBlankString("groupLabel"),
@@ -147,7 +151,7 @@ internal fun parseProviderSignInMethods(capabilities: JsonArray?): List<GatewayP
                 else -> GatewayProviderSignInKind.Guided
               },
             choiceId = option.nonBlankString("id") ?: return@mapObjects null,
-            label = option.nonBlankString("label"),
+            label = label,
           )
         }
       val apiKey =
@@ -155,8 +159,8 @@ internal fun parseProviderSignInMethods(capabilities: JsonArray?): List<GatewayP
           provider = provider,
           providerName = capability.nonBlankString("quickApiKeyGroupLabel") ?: options.firstOrNull()?.providerName,
           kind = GatewayProviderSignInKind.ApiKey,
-          label = capability.nonBlankString("quickApiKeyLabel"),
-        ).takeIf { capability.boolean("apiKeySupported") && capability.boolean("quickApiKeySetup") }
+          label = quickApiKeyLabel,
+        ).takeIf { quickApiKey }
       options + listOfNotNull(apiKey)
     }.flatten()
     .distinctBy { it.key }
