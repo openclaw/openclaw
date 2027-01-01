@@ -46,6 +46,7 @@ export function createConfigWriteReconciliation({
   refreshConnectionState,
   refreshSnapshot,
   isDisposed,
+  canSave,
   pauseAutoSaveDraftConnection,
   clearAutoSaveDraftConnection,
   resendDraft,
@@ -58,6 +59,7 @@ export function createConfigWriteReconciliation({
   refreshConnectionState: ConfigWriteCoordinatorContext["refreshConnectionState"];
   refreshSnapshot: () => Promise<unknown>;
   isDisposed: () => boolean;
+  canSave: () => boolean;
   pauseAutoSaveDraftConnection: () => void;
   clearAutoSaveDraftConnection: () => void;
   resendDraft: () => void;
@@ -125,6 +127,7 @@ export function createConfigWriteReconciliation({
       config &&
       (snapshotRaw === submitted.raw ||
         (submitted.operation === "save" &&
+          canSave() &&
           snapshot.hash !== state.configDraftBaseHash &&
           serializeFormForSubmit(state) === submitted.raw &&
           configIncludesDraftEdits(state.configFormOriginal, submitted.form, config)))

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
+import type { GatewayHelloOk } from "../../api/gateway.ts";
 import { canReloadControlUiDocument } from "../../app/document-reload-guard.ts";
 import {
   createGatewayStoreTestStore,
@@ -541,6 +542,37 @@ describe("config write recovery", () => {
     expect(sends).toBe(1);
     expect(state.configAutoSaveStatus).toBe("conflict");
     expect(state.configDraftBaseHash).toBe("before");
+    expect(state.configForm).toEqual({ level: "debug", consoleLevel: "info" });
+    expect(canReloadControlUiDocument()).toBe(false);
+  });
+  it("does not take a field hidden from read-only access for a saved removal", async () => {
+    let config: Record<string, unknown> = { scope: "main", groupScope: "shared" };
+    let hash = "before";
+    const answer = deferred<unknown>();
+    const { runtimeConfig, publish, state } = createHarness(async (method) => {
+      if (method === "config.get") {
+        const raw = JSON.stringify(config);
+        return { config, sourceConfig: config, raw, hash, valid: true, issues: [] };
+      }
+      return method === "config.set" ? answer.promise : {};
+    });
+    await runtimeConfig.ensureLoaded();
+    runtimeConfig.removeFormValue(["groupScope"]);
+    await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS);
+    config = { scope: "main" };
+    hash = "foreign";
+    answer.reject(new Error("socket closed"));
+    publish(false);
+    publish(true, undefined, {
+      type: "hello-ok",
+      protocol: 1,
+      auth: { role: "operator", scopes: ["operator.read"] },
+      features: { methods: ["config.get", "config.set"] },
+    } as GatewayHelloOk);
+    await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS * 2);
+    expect(state.configSnapshot?.hash).toBe("foreign");
+    expect(state.configFormDirty).toBe(true);
+    expect(canReloadControlUiDocument()).toBe(false);
   });
   it("does not take someone else's applied settings for its own Apply", async () => {
     let config: Record<string, unknown> = { count: 1 };
