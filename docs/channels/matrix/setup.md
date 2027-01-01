@@ -30,7 +30,7 @@ openclaw channels add
 openclaw configure --section channels
 ```
 
-The wizard asks for the homeserver, credentials, E2EE, room access, and auto-join. It can use existing `MATRIX_*` env vars. To find a room ID for an allowlist, run `openclaw channels resolve --channel matrix "Project Room"`.
+The wizard asks for the homeserver, credentials, E2EE, room access, and auto-join. It can use existing `MATRIX_*` env vars. If you list a room where no one is allowed to talk to the bot yet, the wizard shows the command that allows someone. To find a room ID for an allowlist, run `openclaw channels resolve --channel matrix "Project Room"`.
 
 ### Minimal config
 

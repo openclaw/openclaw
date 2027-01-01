@@ -9,7 +9,7 @@ import {
   runMatrixInteractiveConfigure as configureMatrix,
 } from "./onboarding.test-harness.js";
 import { installMatrixTestRuntime } from "./test-runtime.js";
-import type { CoreConfig } from "./types.js";
+import type { CoreConfig, MatrixConfig } from "./types.js";
 
 vi.mock("./matrix/deps.js", () => ({
   ensureMatrixSdkInstalled: vi.fn(async () => {}),
@@ -198,6 +198,118 @@ describe("matrix onboarding", () => {
     expect(result.cfg.channels?.["matrix"]?.groups).toBeUndefined();
   });
 
+  const namedAccount = (name: string) => ({
+    homeserver: `https://matrix.${name}.example.org`,
+    accessToken: `${name}-token`,
+  });
+
+  const room = "!ops:example.org";
+  const otherRoom = "!other:example.org";
+  const alice = ["@alice:example.org"];
+  const configureRooms = async (
+    matrix: MatrixConfig,
+    options: { groupPolicy?: "open"; enter?: string } = {},
+  ) => {
+    const { prompter, note } = createMatrixWizard({ selectValues: ["update", "allowlist"] });
+    vi.mocked(prompter.confirm).mockImplementation(
+      async ({ message }) =>
+        message.includes("Keep them?") ||
+        (message.includes("rooms access") && Boolean(options.enter)),
+    );
+    vi.mocked(prompter.text).mockImplementation(async ({ message }) =>
+      message.startsWith("Matrix rooms") ? (options.enter ?? "") : "https://matrix.example.org",
+    );
+    const { channels } = matrixConfig({ ...namedAccount("main"), ...matrix });
+    const defaults = { groupPolicy: options.groupPolicy };
+    const result = await configure({ cfg: { channels: { ...channels, defaults } }, prompter });
+    return { matrix: result.cfg.channels?.matrix, note };
+  };
+  const silentRoomsNote = (path = "channels.matrix.groupAllowFrom", profile?: string) => [
+    [
+      "The bot ignores everyone in a room that has no allowed users.",
+      "To allow people in all such rooms, run this after setup with their Matrix user IDs. It replaces the whole list, so include everyone:",
+      `openclaw ${profile ? `--profile ${profile} ` : ""}config set ${path} "['@user:server']"`,
+    ].join("\n"),
+    "Matrix rooms",
+  ];
+
+  it.each<{ name: string; matrix: MatrixConfig; path?: string; profile?: string }>([
+    { name: "a listed room", matrix: { groups: { [room]: {} } } },
+    { name: "a switched-on room", matrix: { groups: { [room]: { enabled: true } } } },
+    {
+      name: "one of several rooms",
+      matrix: { groups: { [otherRoom]: { users: alice }, [room]: {} } },
+    },
+    { name: "a room under the older rooms key", matrix: { rooms: { [room]: {} } } },
+    { name: "a room with empty users", matrix: { groups: { [room]: { users: [] } } } },
+    {
+      name: "a room next to an empty list",
+      matrix: { groupAllowFrom: [], groups: { [room]: {} } },
+    },
+    { name: "a room of a profile", matrix: { groups: { [room]: {} } }, profile: "work" },
+    {
+      name: "an open room limited by allowlistOnly",
+      matrix: { groupPolicy: "open", allowlistOnly: true, groups: { [room]: {} } },
+    },
+    {
+      name: "a room of a named account",
+      matrix: {
+        defaultAccount: "ops",
+        accounts: { ops: { ...namedAccount("ops"), groups: { [room]: {} } } },
+      },
+      path: "channels.matrix.accounts.ops.groupAllowFrom",
+    },
+    {
+      name: "a room inherited by a named account",
+      matrix: {
+        groups: { [room]: {} },
+        defaultAccount: "ops",
+        accounts: { ops: namedAccount("ops") },
+      },
+      path: "channels.matrix.accounts.ops.groupAllowFrom",
+    },
+  ])("shows how to allow someone when $name allows no one", async ({ matrix, path, profile }) => {
+    vi.stubEnv("OPENCLAW_PROFILE", profile);
+    const result = await configureRooms(matrix);
+    expect(result.note).toHaveBeenCalledWith(...silentRoomsNote(path, profile));
+    expect(JSON.stringify(result.matrix)).not.toContain('"groupAllowFrom":["');
+  });
+
+  it("shows how to allow someone when a room is entered", async () => {
+    const result = await configureRooms({}, { enter: room });
+    expect(result.note).toHaveBeenCalledWith(...silentRoomsNote());
+    expect(result.matrix?.groups).toEqual({ [room]: { enabled: true } });
+    expect(result.matrix?.groupAllowFrom).toBeUndefined();
+  });
+
+  it.each<{ name: string; matrix: MatrixConfig; groupPolicy?: "open" }>([
+    { name: "a saved list", matrix: { groupAllowFrom: alice } },
+    {
+      name: "an inherited list",
+      matrix: {
+        groupAllowFrom: alice,
+        defaultAccount: "ops",
+        accounts: { ops: namedAccount("ops") },
+      },
+    },
+    {
+      name: "a list of the account",
+      matrix: {
+        defaultAccount: "ops",
+        accounts: { ops: { ...namedAccount("ops"), groupAllowFrom: alice } },
+      },
+    },
+    { name: "room users", matrix: { groups: { [room]: { users: alice } } } },
+    { name: "switched-off rooms", matrix: { groups: { [room]: { enabled: false } } } },
+    { name: "no rooms", matrix: { groups: {} } },
+    { name: "open rooms", matrix: { groupPolicy: "open" } },
+    { name: "open rooms by default", matrix: {}, groupPolicy: "open" },
+    { name: "disabled rooms", matrix: { groupPolicy: "disabled", allowlistOnly: true } },
+  ])("does not show how to allow someone with $name", async ({ matrix, groupPolicy }) => {
+    const { note } = await configureRooms({ groups: { [room]: {} }, ...matrix }, { groupPolicy });
+    expect(note).not.toHaveBeenCalledWith(expect.anything(), "Matrix rooms");
+  });
+
   it("clears Matrix invite auto-join allowlists when switching auto-join off", async () => {
     const result = await configure({
       cfg: createConfiguredMatrixTopLevelConfig({
@@ -256,10 +368,6 @@ describe("matrix onboarding", () => {
     });
   });
 
-  const namedAccount = (name: string) => ({
-    homeserver: `https://matrix.${name}.example.org`,
-    accessToken: `${name}-token`,
-  });
   it.each([true, false])(
     "reports named-account status with explicit default=%s",
     async (selected) => {

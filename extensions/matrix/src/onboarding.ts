@@ -2,6 +2,7 @@ import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import {
   type ChannelSetupWizardAdapter,
+  formatCliCommand,
   formatDocsLink,
   hasConfiguredSecretInput,
   mergeAllowFromEntries,
@@ -31,7 +32,7 @@ import {
   resolveValidatedMatrixHomeserverUrl,
   validateMatrixHomeserverUrl,
 } from "./matrix/client/url-validation.js";
-import { updateMatrixAccountConfig } from "./matrix/config-update.js";
+import { resolveMatrixConfigFieldPath, updateMatrixAccountConfig } from "./matrix/config-update.js";
 import { ensureMatrixSdkInstalled, isMatrixSdkAvailable } from "./matrix/deps.js";
 import { isMatrixInviteAutoJoinTarget, isMatrixRoomId } from "./matrix/target-ids.js";
 import { moveSingleMatrixAccountConfigToNamedAccount } from "./setup-config.js";
@@ -323,6 +324,26 @@ async function runMatrixConfigure(params: {
           rooms: null,
         });
       }
+    }
+
+    const saved = resolveMatrixAccountConfig({ cfg: accessCfg, accountId: selectedAccountId });
+    const groupPolicy =
+      saved.groupPolicy ?? accessCfg.channels?.defaults?.groupPolicy ?? "allowlist";
+    const usesAllowlist =
+      groupPolicy === "allowlist" || (groupPolicy === "open" && saved.allowlistOnly);
+    const ignoresRoom = Object.values(saved.groups ?? saved.rooms ?? {}).some(
+      (room) => room.enabled !== false && !room.users?.length,
+    );
+    if (usesAllowlist && ignoresRoom && !saved.groupAllowFrom?.length) {
+      const path = resolveMatrixConfigFieldPath(accessCfg, selectedAccountId, "groupAllowFrom");
+      await prompter.note(
+        [
+          "The bot ignores everyone in a room that has no allowed users.",
+          "To allow people in all such rooms, run this after setup with their Matrix user IDs. It replaces the whole list, so include everyone:",
+          formatCliCommand(`openclaw config set ${path} "['@user:server']"`),
+        ].join("\n"),
+        "Matrix rooms",
+      );
     }
 
     async function configureMatrixInviteAutoJoin(inviteCfg: CoreConfig): Promise<CoreConfig> {
