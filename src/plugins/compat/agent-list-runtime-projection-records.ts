@@ -3,7 +3,7 @@ import type { PluginCompatRecord } from "./types.js";
 export const AGENT_LIST_RUNTIME_PROJECTION_COMPAT_RECORDS = [
   {
     code: "agent-list-runtime-projection",
-    status: "deprecated",
+    status: "removal-pending",
     owner: "sdk",
     deprecated: "2026-10-02",
     warningStarts: "2026-10-02",
