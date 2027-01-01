@@ -6,9 +6,10 @@ import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
 
 export type SideChatSwitcher = {
-  items: readonly { key: string; title: string; detail: string }[];
+  items: readonly { key: string; title: string; detail: string; archivable: boolean }[];
   currentKey?: string;
   onSelect: (key: string) => void;
+  onArchive?: (key: string) => void;
   onNew?: () => void;
 };
 
@@ -76,8 +77,13 @@ export function switchableSideChats(
   );
 }
 
-export function sideChatItems(rows: readonly GatewaySessionRow[], fallbackTitle: string) {
+export function sideChatItems(
+  rows: readonly GatewaySessionRow[],
+  fallbackTitle: string,
+  canArchive: (row: GatewaySessionRow) => boolean = () => false,
+) {
   return rows.map((row) => ({
+    archivable: canArchive(row),
     key: row.key,
     title: resolveSessionTitleText(row.key, row) || fallbackTitle,
     detail: formatRelativeTimestamp(lastUsedAt(row)),

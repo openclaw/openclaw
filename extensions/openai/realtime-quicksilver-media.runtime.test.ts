@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import {
+  OpenAIQuicksilverAudioClock,
   OpenAIQuicksilverPendingAudio,
   OPENAI_QUICKSILVER_RELAY_FRAME_BYTES,
 } from "./realtime-quicksilver-audio-buffer.js";
@@ -150,6 +151,26 @@ function useAudioTimers() {
 }
 
 describe("GPT-Live werift audio peer", () => {
+  it.each([false, true])(
+    "stops the old catch-up tick after synchronous teardown (restart: %s)",
+    (restart) => {
+      vi.useFakeTimers();
+      const send = vi.fn().mockImplementationOnce(() => {
+        clock.stop();
+        if (restart) {
+          clock.start();
+        }
+      });
+      const clock = new OpenAIQuicksilverAudioClock(
+        send,
+        () => 21 * OPENAI_QUICKSILVER_RELAY_FRAME_BYTES,
+      );
+      clock.start();
+      clock.stop();
+      expect(send).toHaveBeenCalledTimes(restart ? 3 : 1);
+    },
+  );
+
   it("retains the newest five seconds through peer adoption and drains them at twice real time", async () => {
     vi.useFakeTimers();
     const pending = Promise.withResolvers<OpenAIQuicksilverAudioPeer>();

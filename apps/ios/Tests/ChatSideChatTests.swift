@@ -206,6 +206,38 @@ struct ChatSideChatTests {
                 #"{"type":"event","event":"sessions.changed","payload":\#(payload)}"#.utf8)))
         }
         #expect(found.rows(for: owner).map(\.key) == ["two"])
+        found.remove("two")
+        #expect(found.rows(for: owner).isEmpty)
+        found.restore(rows[1])
+        found.restore(rows[1])
+        #expect(found.rows(for: owner).map(\.key) == ["two"])
+    }
+
+    @Test func `a side chat still being archived does not reopen`() throws {
+        let rows = try JSONDecoder().decode([OpenClawChatSessionEntry].self, from: Data(#"""
+        [{"key":"new","createdSurface":"side-chat","parentSessionKey":"main","createdAt":2},
+         {"key":"old","createdSurface":"side-chat","parentSessionKey":"main","createdAt":1}]
+        """#.utf8))
+        #expect(ChatSideChat.existing(in: rows, parentKey: "main").map(\.key) == ["new", "old"])
+        #expect(ChatSideChat.existing(in: rows, parentKey: "main", except: ["new"]).map(\.key) == ["old"])
+    }
+
+    @Test func `only a saved, idle side chat can be archived`() throws {
+        func canArchive(
+            _ json: String, isReplying: Bool = false, holdsVoiceNote: Bool = false) throws -> Bool
+        {
+            try ChatSideChat.canArchive(
+                JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(json.utf8)),
+                isReplying: isReplying,
+                holdsVoiceNote: holdsVoiceNote)
+        }
+        #expect(try canArchive(#"{"key":"side","sessionId":"s1"}"#))
+        #expect(try !canArchive(#"{"key":"side"}"#))
+        #expect(try !canArchive(#"{"key":"side","sessionId":"s1"}"#, isReplying: true))
+        #expect(try !canArchive(#"{"key":"side","sessionId":"s1"}"#, holdsVoiceNote: true))
+        #expect(try !canArchive(#"{"key":"side","sessionId":"s1","hasActiveRun":true}"#))
+        #expect(try !canArchive(#"{"key":"side","sessionId":"s1","hasActiveSubagentRun":true}"#))
+        #expect(try !canArchive(#"{"key":"side","sessionId":"s1","archived":true}"#))
     }
 
     @Test func `a side chat is behind only once the main chat was used after it`() throws {

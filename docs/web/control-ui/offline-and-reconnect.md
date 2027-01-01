@@ -175,7 +175,7 @@ download the recording before leaving the tab.
 | ------------------------- | ------------------------------------------------------------------------------------------ |
 | **Waiting for reconnect** | Not yet acknowledged; resends automatically                                                |
 | **Needs review**          | Its conversation is unknown, or an earlier send could not be verified; **Retry** to decide |
-| **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**                                      |
+| **Not sent**              | Choose **Retry**, **Discard**, or **Edit** when available                                  |
 
 - **Retry** on a message with an unknown conversation sends it to the conversation
   you are viewing.
@@ -183,6 +183,9 @@ download the recording before leaving the tab.
 - An automatic resend does not start a second turn.
 - **Discard** removes only this browser's copy. It does not cancel work the
   Gateway already accepted.
+- If a message failed before delivery started, **Edit** opens its saved text
+  above the composer. Send the correction or cancel to keep the original.
+  Neither action replaces your current draft.
 - Edit, reorder, or remove queued messages above the composer. Messages the
   Gateway already holds need a connection for that.
 - **Stop** can queue a stop for a specific run, but not for the whole session.

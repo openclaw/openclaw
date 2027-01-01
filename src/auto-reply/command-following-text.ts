@@ -3,6 +3,7 @@ import {
   MODEL_LIST_DIRECTIVE,
   MODEL_STATUS_DIRECTIVE,
 } from "./command-normalize-primitives.js";
+import { splitCommandAction } from "./reply/commands-slash-parse.js";
 import { resolveReplyDirectiveCommand } from "./reply/directive-handling.parse.js";
 import { extractInlineSimpleCommand, extractStatusDirective } from "./reply/reply-inline.js";
 
@@ -24,6 +25,12 @@ function runsAsModelInfoReply(commandKey: string, args: string): boolean {
 }
 
 export function builtinCommandUsesFollowingText(commandKey: string, args: string): boolean {
+  if (commandKey === "goal") {
+    const { action } = splitCommandAction(args.trim());
+    if (action === "status" || action === "clear") {
+      return false;
+    }
+  }
   return (
     builtinCommandKeepsFollowingLines(commandKey, args) ||
     RAW_TEXT_COMMAND_KEYS.has(commandKey) ||
