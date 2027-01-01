@@ -362,35 +362,6 @@ describe("a preference write that waits while the catalog changes", () => {
     };
   }
 
-  const withdrawn = { models: [model(fallback, "low")] };
-
-  it.each([
-    { name: "a complete list", replies: [withdrawn] },
-    {
-      name: "a later list with another provider pending",
-      replies: [withdrawn, { ...withdrawn, pendingProviders: ["other"] }],
-    },
-    { name: "a list before a rejected refresh", replies: [withdrawn, undefined] },
-  ])("skips every queued Effort level withdrawn by $name", async ({ replies }) => {
-    const saved = { thinkingLevel: "low" };
-    for (const adopted of [false, true]) {
-      const draft = await open(saved, {
-        models: [model(fallback, "low", "high", "xhigh")],
-        pendingProviders: ["late"],
-      });
-      draft.speed();
-      draft.effort("high");
-      draft.effort("xhigh");
-      if (adopted) {
-        await draft.adopt();
-      }
-      for (const reply of replies) {
-        await draft.publish(reply);
-      }
-      expect(await draft.settle()).toEqual({ ...saved, fastMode: true });
-    }
-  });
-
   const listed = [model(fallback, "low", "high")];
   const remembered = (ref = "remembered/a", ...efforts: string[]) => ({
     models: [...listed, model(ref, ...(efforts.length ? efforts : ["low", "high"]))],
@@ -400,44 +371,56 @@ describe("a preference write that waits while the catalog changes", () => {
   const pending = { pendingProviders: ["other"] };
   const twoProviders = [...remembered().models, model("other/a", "low", "high")];
 
-  it.each<[list: string, reply: Reply | undefined, full: string, short: string]>([
-    ["a complete list", remembered(), "low", "low"],
-    ["a complete list without the model", { models: listed }, "high", "high"],
-    ["a complete list without the level", remembered("remembered/a", "high"), "high", "high"],
-    ["a complete list with another provider's model", remembered("other/a"), "high", "high"],
-    ["a complete list with two such models", { models: twoProviders }, "low", "high"],
-    ["a partial list", { ...remembered(), ...pending }, "low", "high"],
-    ["a partial list without the model", { models: listed, ...pending }, "low", "high"],
+  const openclaw = { agentRuntime: { id: "openclaw", source: "model" } };
+  const unavailable = { ...model("remembered/a", "low", "high"), available: false };
+
+  it.each<[change: string, reply: Reply | undefined, primary?: string]>([
+    ["a complete list", remembered()],
+    ["a complete list without the model", { models: listed }],
+    ["a complete list without the level", remembered("remembered/a", "high")],
+    ["a complete list with another provider's model", remembered("other/a")],
+    ["a complete list with two such models", { models: twoProviders }],
+    ["a partial list without the model", { models: listed, ...pending }],
+    ["a partial list with the model unavailable", { models: [...listed, unavailable], ...pending }],
     [
-      "a partial list without the level",
-      { ...remembered("remembered/a", "high"), ...pending },
-      "high",
-      "high",
+      "a list with other runtimes",
+      { models: remembered().models.map((row) => Object.assign({}, row, openclaw)) },
     ],
-    ["a rejected refresh", undefined, "low", "high"],
-  ])("settles a queued Effort edit after %s", async (_list, reply, full, short) => {
-    for (const [saved, thinkingLevel] of [
-      [{ model: "remembered/a" }, full],
-      [{ model: "remembered/a", agentRuntime: "codex" }, full],
-      [{ model: "a" }, short],
-    ] as const) {
-      for (const order of ["stays", "list, then leaves", "leaves, then list"]) {
+    ["another default model", { models: twoProviders }, "other/a"],
+    ["a rejected refresh", undefined],
+  ])("saves a queued Effort edit like an immediate one before %s", async (_, reply, primary) => {
+    for (const saved of [
+      {},
+      { model: "remembered/a" },
+      { model: "remembered/a", agentRuntime: "codex" },
+      { model: "a" },
+    ]) {
+      for (const save of ["immediate", "queued", "queued for the agent just left"]) {
         const draft = await open({ ...saved, thinkingLevel: "high" }, remembered());
+        if (save === "immediate") {
+          await draft.settle();
+        }
         draft.speed();
-        await draft.adopt();
+        if (save !== "immediate") {
+          await draft.adopt();
+        }
         draft.effort("low");
-        if (order === "leaves, then list") {
-          await draft.leave();
-          await draft.refreshElsewhere(reply);
-        } else {
-          await draft.publish(reply);
+        if (save === "immediate") {
+          await draft.settle();
         }
-        if (order === "list, then leaves") {
+        if (save === "queued for the agent just left") {
           await draft.leave();
         }
-        expect({ order, saved: await draft.settle() }).toEqual({
-          order,
-          saved: { ...saved, thinkingLevel, fastMode: true },
+        if (primary) {
+          draft.setDefaultModel(primary);
+        }
+        await (save === "queued for the agent just left"
+          ? draft.refreshElsewhere(reply)
+          : draft.publish(reply));
+        expect({ saved, save, stored: await draft.settle() }).toEqual({
+          saved,
+          save,
+          stored: { ...saved, thinkingLevel: "low", fastMode: true },
         });
       }
     }
@@ -489,46 +472,6 @@ describe("a preference write that waits while the catalog changes", () => {
     expect(await draft.settle()).toEqual(expected);
   });
 
-  it("checks a queued Default edit against the default model of the agent just left", async () => {
-    const models = [model(fallback, "low", "high"), model("openai/other", "low")];
-    const draft = await open({ thinkingLevel: "low" }, { models });
-    draft.speed();
-    await draft.adopt();
-    draft.effort("high");
-    await draft.leave();
-    draft.setDefaultModel("openai/other");
-    expect(await draft.settle()).toEqual({ thinkingLevel: "low", fastMode: true });
-  });
-
-  const [, onCodex] = remembered().models;
-  const onOpenClaw = { ...onCodex!, agentRuntime: { id: "openclaw", source: "model" } };
-  const onEither = { ...onOpenClaw, runtimeChoices: [{ ...onCodex!, available: true }] };
-
-  it.each([
-    { name: "only another runtime", row: onOpenClaw, automatic: "high", codex: "high" },
-    { name: "another default runtime", row: onEither, automatic: "high", codex: "low" },
-  ])("checks the runtime of a queued Effort edit against $name", async (expected) => {
-    const models = [...listed, expected.row];
-    for (const replies of [[{ models }], [{ models, ...pending }], [{ models }, undefined]]) {
-      for (const [saved, thinkingLevel] of [
-        [{ model: "remembered/a" }, expected.automatic],
-        [{ model: "remembered/a", agentRuntime: "codex" }, expected.codex],
-      ] as const) {
-        const draft = await open({ ...saved, thinkingLevel: "high" }, remembered());
-        draft.speed();
-        await draft.adopt();
-        draft.effort("low");
-        for (const reply of replies) {
-          await draft.publish(reply);
-        }
-        expect({ replies, saved: await draft.settle() }).toEqual({
-          replies,
-          saved: { ...saved, thinkingLevel, fastMode: true },
-        });
-      }
-    }
-  });
-
   it("keeps the level of a short ID that now means another provider's model", async () => {
     const saved = { model: "a", thinkingLevel: "high" };
     const draft = await open(saved, remembered());
@@ -539,15 +482,5 @@ describe("a preference write that waits while the catalog changes", () => {
     draft.effort("low");
     await draft.publish(remembered("other/a"));
     expect(await draft.settle()).toEqual({ ...saved, fastMode: true });
-  });
-
-  it("saves a queued Effort level that is still offered", async () => {
-    const draft = await open(
-      { thinkingLevel: "low" },
-      { models: [model(fallback, "low", "xhigh")], pendingProviders: ["late"] },
-    );
-    draft.effort("xhigh");
-    await draft.publish({ models: [model(fallback, "low", "xhigh")] });
-    expect(await draft.settle()).toEqual({ thinkingLevel: "xhigh" });
   });
 });

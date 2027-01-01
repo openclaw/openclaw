@@ -41,8 +41,8 @@ import {
   reconcileDraftModelSelection,
   createEmptyDraftModelMetadata,
   isDraftAccountModelAvailable,
+  isDraftModelListed,
   resolveDraftModelControls,
-  resolveListedDraftModel,
   resolveDraftAccessProgram,
   resolveDraftModelSelectionBlockedReason,
   type NewSessionModelMetadata,
@@ -588,36 +588,17 @@ export class NewSessionModelControl extends NewSessionModelSelection {
 
   protected patchSavedEffort(thinkingLevel: string): SavedModelPatch {
     const { selected: model, agentRuntime } = this;
-    const readCatalog = this.sharedCatalog();
-    const shown = resolveListedDraftModel(model, this.catalog, agentRuntime);
-    if (model && !shown) {
+    if (model && !isDraftModelListed(model, this.catalog, agentRuntime)) {
       return () => undefined;
     }
+    const shown = this.sharedCatalog()();
     return (saved) => {
-      const shared = readCatalog();
-      if (shared) {
-        const { options, confirmed } = shared;
-        const edited = reconcilePreference({ model, agentRuntime, thinkingLevel }, options);
-        const listed = resolveListedDraftModel(model, options.catalog, agentRuntime);
-        const otherRuntime = listed
-          ? listed.agentRuntime?.id !== shown?.agentRuntime?.id
-          : resolveListedDraftModel(model, options.catalog) !== undefined;
-        if (
-          otherRuntime ||
-          (edited.repaired && edited.model === model) ||
-          (confirmed && (edited.repaired || (model !== "" && !listed)))
-        ) {
-          return undefined;
-        }
-      }
-      if (!saved?.model || !model) {
-        return (saved?.model ?? "") === model ? { thinkingLevel } : undefined;
-      }
       const savedModel =
-        shared?.confirmed && saved.model !== model
-          ? reconcilePreference({ model: saved.model, agentRuntime }, shared.options).model
-          : saved.model;
-      return savedModel === model && (saved.agentRuntime ?? "") === (agentRuntime ?? "")
+        model && saved?.model && saved.model !== model && shown?.confirmed
+          ? reconcilePreference({ model: saved.model, agentRuntime }, shown.options).model
+          : (saved?.model ?? "");
+      return savedModel === model &&
+        (!model || (saved?.agentRuntime ?? "") === (agentRuntime ?? ""))
         ? { thinkingLevel }
         : undefined;
     };

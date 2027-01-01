@@ -206,18 +206,18 @@ export function resolveDraftModelTarget(
   };
 }
 
-export function resolveListedDraftModel(
+export function isDraftModelListed(
   model: string,
   catalog: ModelCatalogEntry[],
   agentRuntime?: string,
-): ModelCatalogEntry | undefined {
+): boolean {
   const entry = resolveDraftModelTarget(model, undefined, catalog, agentRuntime)?.entry;
-  return entry &&
+  return (
+    entry !== undefined &&
     entry.available !== false &&
     entry.manualSelectionAllowed !== false &&
     buildQualifiedChatModelValue(entry.id, entry.provider) === model
-    ? entry
-    : undefined;
+  );
 }
 
 export function isDraftAccountModelAvailable(
