@@ -525,6 +525,7 @@ suite.define(() => {
                     .toBe(1);
                   await bubble("First message and image received.").waitFor({ timeout: 30_000 });
                   expect(firstImage()).toBe(true);
+                  expect(await composer.inputValue()).toBe(creationLaterDraft);
                   await screenshot(page, "new-first-reconnect-delivered");
                 } else {
                   await composer.fill(creationFollowup);
@@ -555,6 +556,13 @@ suite.define(() => {
                   expect(order()).toEqual(["first", "follow-up"]);
                   expect(firstImage()).toBe(true);
                 }
+                expect(
+                  gate.sends.filter(
+                    (item) =>
+                      item.sessionKey === gate.target() &&
+                      String(item.message).includes(creationFirst),
+                  ),
+                ).toHaveLength(1);
               } finally {
                 gate.release();
                 if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
