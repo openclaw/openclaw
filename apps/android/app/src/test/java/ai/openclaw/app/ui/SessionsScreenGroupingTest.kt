@@ -275,9 +275,14 @@ class SessionsScreenGroupingTest {
   fun sessionTimesUseTheClockThenYesterdayAndWeekdays() {
     val now = Instant.parse("2026-05-14T12:00:00Z").toEpochMilli()
 
-    fun label(at: String) = sessionTimeLabel(Instant.parse(at).toEpochMilli(), now, use24Hour = false, zone = ZoneOffset.UTC, locale = Locale.US)
+    fun label(
+      at: String,
+      use24Hour: Boolean = false,
+    ) = sessionTimeLabel(Instant.parse(at).toEpochMilli(), now, use24Hour, zone = ZoneOffset.UTC, locale = Locale.US)
 
     assertEquals("9:40", label("2026-05-14T09:40:00Z"))
+    assertEquals("1:40", label("2026-05-14T13:40:00Z"))
+    assertEquals("13:40", label("2026-05-14T13:40:00Z", use24Hour = true))
     assertEquals("Yesterday", label("2026-05-13T23:59:00Z"))
     assertEquals("Mon", label("2026-05-11T09:00:00Z"))
   }

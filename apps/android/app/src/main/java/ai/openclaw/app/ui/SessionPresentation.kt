@@ -180,8 +180,12 @@ internal fun sessionTimeLabel(
   val days = ChronoUnit.DAYS.between(at.toLocalDate(), today)
   val pattern =
     when {
+      days <= 0L && use24Hour -> {
+        "H:mm"
+      }
+
       days <= 0L -> {
-        if (use24Hour) "H:mm" else "h:mm"
+        "h:mm"
       }
 
       days == 1L -> {

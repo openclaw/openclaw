@@ -8313,7 +8313,6 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageViews.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.8c67175d278ece46","source":"Rewind to before this message?"},
     {"path":"apps/ios/Sources/RootSidebarSessionSkeleton.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.a44693e976a74ae8","source":"Pinned"},
     {"path":"apps/ios/Sources/RootSidebarSessionSkeleton.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.222a42ea8b6f19e5","source":"Sessions"},
-    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SessionPresentation.kt","kind":"conditional-branch","surface":"android","id":"native.android.6e2037e8de60fb8d","source":"H:mm"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SessionPresentation.kt","kind":"ui-call","surface":"android","id":"native.android.b718dfd2918501b5","source":"Needs attention"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SessionPresentation.kt","kind":"ui-call","surface":"android","id":"native.android.84244f73da2b8e3b","source":"OpenClaw"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SessionPresentation.kt","kind":"ui-call","surface":"android","id":"native.android.d0f85f2c0d890c13","source":"Queued"},
