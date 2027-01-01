@@ -1525,6 +1525,7 @@ const applyRunNodeCliProfile = (args: string[], env: NodeJS.ProcessEnv, execPath
   if (parsed.ok && parsed.profile) {
     applyCliProfileEnv({ profile: parsed.profile, env });
   }
+  return parsed.ok ? parsed.argv.slice(2) : null;
 };
 
 const canUseStampedGatewayClientDist = (deps: RunNodeDeps) => {
@@ -1582,9 +1583,13 @@ const resolveQaReportSourceScript = (deps: RunNodeDeps, buildRequirement: BuildR
       : null;
 };
 
-const runQaReportFromSource = (deps: RunNodeDeps, script: QaReportScript) => {
+const runQaReportFromSource = (
+  deps: RunNodeDeps,
+  script: QaReportScript,
+  args = deps.args.slice(2),
+) => {
   const sourceEntrypoint = path.join(deps.cwd, "scripts", script);
-  return runNodeChild(deps, ["--import", "tsx", sourceEntrypoint, ...deps.args.slice(2)]);
+  return runNodeChild(deps, ["--import", "tsx", sourceEntrypoint, ...args]);
 };
 
 function createRunNodeDeps(params: RunNodeMainParams) {
@@ -1596,7 +1601,7 @@ function createRunNodeDeps(params: RunNodeMainParams) {
   const execPath = process.execPath;
   const env = params.env ? { ...params.env } : { ...process.env };
   env.OPENCLAW_DEV_SOURCE_ROOT ??= cwd;
-  applyRunNodeCliProfile(args, env, execPath);
+  const profileArgs = applyRunNodeCliProfile(args, env, execPath);
   const mutableState: RunNodeMutableState = {
     outputTee: null,
     runNodeProgress: undefined,
@@ -1611,6 +1616,7 @@ function createRunNodeDeps(params: RunNodeMainParams) {
     execPath,
     cwd,
     args,
+    profileArgs,
     env,
     platform: process.platform,
     runRuntimePostBuild: postbuild,
@@ -1690,13 +1696,17 @@ export async function runNodeMain(params: RunNodeMainParams = {}): Promise<RunNo
   try {
     releaseCleanup = await acquireManagedCleanup(deps.cancellation.signal);
     let exitCode: RunNodeExit = 1;
-    // Inventory reads checkout files only, even when an older build is serving a Gateway.
     if (
-      deps.args[0] === "qa" &&
-      deps.args[1] === "discover" &&
+      deps.profileArgs?.[0] === "qa" &&
+      deps.profileArgs[1] === "discover" &&
       deps.env.OPENCLAW_FORCE_BUILD !== "1"
     ) {
-      return await finishRun(await runQaReportFromSource(deps, "qa/discover-native-e2e.mjs"));
+      exitCode = await runQaReportFromSource(
+        deps,
+        "qa/discover-native-e2e.mjs",
+        deps.profileArgs.slice(2),
+      );
+      return await finishRun(exitCode);
     }
     if (shouldFastPathExistingDist(deps)) {
       exitCode = await runOpenClaw(deps);

@@ -138,7 +138,11 @@ describe("run-node live Gateway dist fence", () => {
     expect(spawnCalls).toEqual([]);
   });
 
-  it("runs QA discovery from source when complete private QA dist is stale", async ({ tmp }) => {
+  it.for([
+    ["qa", "discover"],
+    ["--profile", "ops", "qa", "discover"],
+    ["qa", "discover", "--profile", "ops"],
+  ])("runs %j from source when complete private QA dist is stale", async (args, { tmp }) => {
     await setupStampedProject(tmp, {
       files: {
         "extensions/qa-lab/src/cli.runtime.ts": "export {};\n",
@@ -149,7 +153,7 @@ describe("run-node live Gateway dist fence", () => {
     const fence = refuseFence();
     const { spawnCalls, spawn, spawnSync } = createCurrentGitSpawnRecorder({ gitHead: "def456\n" });
     const exitCode = await runNodeCommand(tmp, {
-      args: ["qa", "discover", "--e2e", "--json"],
+      args: [...args, "--e2e", "--json"],
       spawn,
       spawnSync,
     });
