@@ -1,4 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import * as whatsappRuntime from "../runtime.js";
 import { createWhatsAppInboundMessageDebouncer } from "./message-debounce.js";
 import { createTestWebInboundMessage } from "./test-message.test-helper.js";
 
@@ -40,12 +42,22 @@ describe("WhatsApp inbound debounce", () => {
     ["What is the order number? Answer unknown if missing.", false],
     ["What is the order number? Answer N/A if missing.", false],
     ["See https://example.test/orders/8431", false],
+    ["Which order is in /orders/8431?", false],
     ["/status", true],
     ["@bot /stop!!!", true],
+    ["//fresh", true],
   ])("keeps prose behind a pending album but lets commands pass: %s", async (body, command) => {
+    const runtime = vi
+      .spyOn(whatsappRuntime, "getWhatsAppChannelRuntime")
+      .mockReturnValue(createPluginRuntimeMock().channel);
+    onTestFinished(() => runtime.mockRestore());
     const delivered: Array<{ body: string; images?: Array<string | undefined> }> = [];
     const debouncer = createWhatsAppInboundMessageDebouncer({
       resolveDebounceMs: () => undefined,
+      resolveConfig: () => ({
+        messages: { groupChat: { mentionPatterns: ["@bot"] } },
+        session: { resetTriggers: ["//fresh"] },
+      }),
       markRead: async () => {},
       onError: (error) => {
         throw error;
