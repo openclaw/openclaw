@@ -4,6 +4,7 @@ import { hash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import {
+  isAlias,
   isScalar,
   parseDocument,
   Scalar,
@@ -111,29 +112,43 @@ const ZIZMOR_REPO = "https://github.com/zizmorcore/zizmor-pre-commit";
 const ZIZMOR_REVISION = "c92afdf2c6ca336aaa8f39e2bd8d48f62dbd8e1f";
 const ZIZMOR_NO_INPUTS = 3;
 const configPath = ".pre-commit-config.yaml";
-function skippedHooks(whitespace: RegExp) {
-  return new Set(
-    process.env.SKIP?.split(",")
-      .map((value) => value.replace(whitespace, ""))
-      .filter(Boolean),
-  );
+function skippedHooks(runner: "pre-commit" | "prek") {
+  const isSpace = (character: string) =>
+    /\p{White_Space}/u.test(character) ||
+    (runner === "pre-commit" && character >= "\x1c" && character <= "\x1f");
+  const skips = new Set<string>();
+  for (const token of process.env.SKIP?.split(",") ?? []) {
+    let start = 0;
+    let end = token.length;
+    while (start < end && isSpace(token.charAt(start))) {
+      start++;
+    }
+    while (start < end && isSpace(token.charAt(end - 1))) {
+      end--;
+    }
+    if (start < end) {
+      skips.add(token.slice(start, end));
+    }
+  }
+  return skips;
 }
 
-const preCommitSkips = skippedHooks(/^[\p{White_Space}\x1c-\x1f]+|[\p{White_Space}\x1c-\x1f]+$/gu);
-const prekSkips = skippedHooks(/^\p{White_Space}+|\p{White_Space}+$/gu);
+const preCommitSkips = skippedHooks("pre-commit");
+const prekSkips = skippedHooks("prek");
+const languageVersion = z.union([z.string(), z.looseObject({})]);
 const hookSettings = z.looseObject({
   id: z.string(),
   alias: z.string().nullish(),
   stages: z.array(z.string()).nullish(),
   args: z.array(z.string()).optional(),
   language: z.string().optional(),
-  language_version: z.string().optional(),
+  language_version: languageVersion.optional(),
   additional_dependencies: z.array(z.string()).optional(),
 });
 
 const workflowConfig = z.looseObject({
   default_stages: z.array(z.string()).nullish(),
-  default_language_version: z.record(z.string(), z.string()).optional(),
+  default_language_version: z.record(z.string(), languageVersion).optional(),
   repos: z.array(
     z.looseObject({
       repo: z.string(),
@@ -175,6 +190,14 @@ function readWorkflowConfig() {
     throw error;
   }
   visit(document, {
+    Pair(_key, pair) {
+      if (isAlias(pair.key)) {
+        const target = pair.key.resolve(document);
+        if (isScalar(target) && typeof target.value === "symbol") {
+          pair.key = target;
+        }
+      }
+    },
     Scalar(_key, node) {
       if (node.tag === stringTag) {
         node.type = Scalar.QUOTE_DOUBLE;
@@ -459,7 +482,14 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
         `Configured ${tool} hooks need installed prek ${PREK_VERSION} or pre-commit.`,
       );
     }
-    const warmed = runner && configuredPreCommitHome(plan.caches);
+    const warmed =
+      runner &&
+      plan.caches.every(
+        (hook): hook is typeof hook & { languageVersion: string | undefined } =>
+          hook.languageVersion === undefined || typeof hook.languageVersion === "string",
+      )
+        ? configuredPreCommitHome(plan.caches)
+        : undefined;
     return withConfiguredHook(configText, warmed, ({ home, file }) => {
       const args = ["run", "--config", file, tool];
       if (runner) {

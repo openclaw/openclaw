@@ -362,10 +362,13 @@ describe("check-workflows", () => {
           'ci: {!!str <<: "literal", 0123: plain, &digits "0123": &label "no", *label : "0123"}\n' +
           config
         )
-          .replace("- id: actionlint", "- id: actionlint\n        files: &selector 0129")
+          .replace(
+            "- id: actionlint",
+            "- id: actionlint\n        &merge <<: {files: &selector 0129}",
+          )
           .replace(
             "- id: zizmor",
-            '- id: zizmor\n        name: *label\n        <<: {files: *selector, always_run: !!bool "yes", ! name: inherited}\n        pass_filenames: !!bool NO\n        alias: *digits\n        description: "<<"',
+            '- name: *label\n        *merge : {id: zizmor, files: *selector, always_run: !!bool "yes", ! name: inherited}\n        pass_filenames: !!bool NO\n        alias: *digits\n        description: "<<"',
           ),
       );
       writeCommand(temp, "node", ["exit 0"]);
@@ -381,7 +384,7 @@ describe("check-workflows", () => {
       expect(result.status, result.stderr).toBe(0);
       const selected = readFileSync(path.join(temp, "selected"), "utf8");
       expect(selected).not.toContain("actionlint");
-      expect(selected).not.toMatch(/\*(?:selector|digits|label)/u);
+      expect(selected).not.toMatch(/\*(?:merge|selector|digits|label)/u);
       expect(selected).toMatch(/"files": 0129$/mu);
       expect(selected).toContain('"description": "<<"');
       expect(selected).toContain('"<<": "literal"');
@@ -441,6 +444,11 @@ describe("check-workflows", () => {
         exclude: "^vendor/",
         fail_fast: true,
         default_stages: runner === "prek" ? null : ["pre-commit"],
+        ...(runner === "prek"
+          ? {
+              default_language_version: { python: { request: "3.12", preference: "system" } },
+            }
+          : {}),
       };
       const hooks = [
         {
@@ -453,6 +461,11 @@ describe("check-workflows", () => {
         {
           id: tool,
           ...(runner === "prek" ? { alias: null, stages: null } : {}),
+          ...(runner === "prek" && tool === "zizmor"
+            ? {
+                language_version: { request: "3.12", preference: "system" },
+              }
+            : {}),
           exclude: "/cafe\\.yml$",
           types_or: ["symlink", "directory", "executable"],
           exclude_types: ["binary"],
