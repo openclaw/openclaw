@@ -14,6 +14,7 @@ import {
 import type { RawData } from "ws";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
 import { OpenAILiveDelegationQueue } from "./realtime-live-delegation-queue.js";
+import { createRealtimeProviderError } from "./realtime-provider-shared.js";
 import { buildOpenAIQuicksilverDelegationPrompt } from "./realtime-quicksilver-instructions.js";
 import { buildOpenAIQuicksilverContextAppend } from "./realtime-quicksilver-protocol.js";
 import { projectOpenAIQuicksilverErrorMessage } from "./realtime-quicksilver-redaction.js";
@@ -65,6 +66,7 @@ type OpenAIQuicksilverDelegationControllerOptions = {
   logger: Pick<PluginLogger, "debug" | "warn">;
   model: string;
   onError?: (error: Error) => void;
+  ownerLogsProviderErrors?: boolean;
   onFatalError: (error: Error) => void;
   onSessionStarted?: (expiresAt: number | undefined) => void;
   onSessionClosed?: (
@@ -230,8 +232,13 @@ export class OpenAIQuicksilverDelegationController {
       return;
     }
     if (event.kind === "error") {
-      const error = new Error(projectOpenAIQuicksilverErrorMessage("provider"));
-      this.options.logger.warn(error.message);
+      const error = createRealtimeProviderError(
+        event,
+        projectOpenAIQuicksilverErrorMessage("provider"),
+      );
+      if (!this.options.ownerLogsProviderErrors) {
+        this.options.logger.warn(error.message);
+      }
       if (event.fatalAuth) {
         this.options.onFatalError(error);
       } else {

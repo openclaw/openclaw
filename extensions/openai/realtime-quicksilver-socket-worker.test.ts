@@ -108,6 +108,35 @@ describe("GPT-Live socket worker", () => {
     expect(audio).toEqual([]);
     expect(socket.readyState).toBe(3);
   }, 10_000);
+
+  it("reports the HTTP status of a refused upgrade", async () => {
+    const server = createServer();
+    server.on("upgrade", (_request, client) => client.end("HTTP/1.1 403 Forbidden\r\n\r\n"));
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const socket = OpenAIQuicksilverWorkerSocket.create(
+      `ws://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      { maxPayload: 1024 },
+      { model: "gpt-live-1", paced: true },
+      { onAudio: () => {} },
+    );
+    const errors: Error[] = [];
+    socket.on("error", (error) => errors.push(error));
+    try {
+      expect(await settleStartup(socket)).toBe("close");
+      expect(errors).toMatchObject([
+        {
+          message: "GPT-Live media worker transport failed",
+          providerFailure: { code: "http_403" },
+        },
+      ]);
+    } finally {
+      socket.close();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
+  }, 10_000);
 });
 
 describe("GPT-Live socket worker managed proxy", () => {
@@ -148,6 +177,7 @@ describe("GPT-Live socket worker managed proxy", () => {
         await Promise.all([target.close(), proxy.close()]);
       }
       expect(errors).toHaveLength(admit ? 0 : 1);
+      expect(errors.filter((error) => "providerFailure" in error)).toEqual([]);
     },
     10_000,
   );

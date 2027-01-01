@@ -2,8 +2,16 @@ import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { delegation, turn } from "./realtime-quicksilver-events.test-support.js";
-import { createGatewayHarness } from "./realtime-quicksilver-gateway.test-support.js";
-import { emitSideband, FakeSocket, parseSent } from "./realtime-quicksilver.test-helpers.js";
+import {
+  createAudioPeer,
+  createGatewayHarness,
+} from "./realtime-quicksilver-gateway.test-support.js";
+import {
+  createCallResponse,
+  emitSideband,
+  FakeSocket,
+  parseSent,
+} from "./realtime-quicksilver.test-helpers.js";
 
 const OPAQUE_MODEL = "gpt-live-test-canary";
 const SENSITIVE_DETAILS = ["sensitive-route", "sensitive-session", "sensitive-transcript"];
@@ -88,6 +96,55 @@ describe("GPT-Live gateway relay error projection", () => {
   );
 });
 
+describe("GPT-Live gateway relay connection refusals", () => {
+  const providerRejection = {
+    message: "OpenAI GPT-Live provider error",
+    providerFailure: { code: "http_403" },
+  };
+
+  function createChatGptBridge(params: Parameters<typeof createDirectBridge>[0]) {
+    return createDirectBridge({
+      model: "gpt-live-1.1-codex",
+      resolveAuth: async () => ({ type: "oauth", token: "oauth-token", accountId: "account-1" }),
+      createPeer: async () => createAudioPeer(),
+      ...params,
+    });
+  }
+
+  it("names the provider when ChatGPT refuses the call over HTTP", async () => {
+    const harness = createChatGptBridge({
+      fetchImpl: async () => new Response(rejection, { status: 403 }),
+    });
+
+    await expect(harness.bridge.connect()).rejects.toMatchObject(providerRejection);
+    expect(harness.onError).not.toHaveBeenCalled();
+    expectNoPrivateDetail(harness);
+  });
+
+  it.each([
+    ["the provider refuses the upgrade", "Unexpected server response: 403", providerRejection],
+    ["the network fails", "connect ECONNREFUSED 127.0.0.1:443", relayError],
+  ])("reports the source when %s", async (_case, message, expected) => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const harness = createChatGptBridge({
+      fetchImpl: async () => createCallResponse(),
+      socketFactory: () => {
+        const socket = new FakeSocket("manual");
+        queueMicrotask(() => socket.emit("error", new Error(message)));
+        return socket;
+      },
+    });
+
+    const failure = harness.bridge.connect().catch((cause: unknown) => cause);
+    await vi.runAllTimersAsync();
+
+    const error = await failure;
+    expect(error).toMatchObject(expected);
+    expect(Object.hasOwn(error as Error, "providerFailure")).toBe(expected === providerRejection);
+  });
+});
+
 describe("OpenAI Quicksilver gateway bridge lifecycle", () => {
   it("reports recoverable provider errors to the relay while preserving its connection", async () => {
     const onError = vi.fn(),
@@ -142,4 +199,55 @@ describe("OpenAI Quicksilver gateway bridge lifecycle", () => {
       expect(runAgentConsult).toHaveBeenCalledOnce();
     },
   );
+
+  it("ends the session without provider identifiers when OpenClaw cannot steer its run", async () => {
+    const steer = vi.fn(async () => {
+      throw Object.assign(new Error("There is no active OpenClaw run to steer."), {
+        code: "no_active_run",
+      });
+    });
+    const pending = createDeferred<{ text: string }>();
+    onTestFinished(() => pending.resolve({ text: "" }));
+    const harness = createDirectBridge({
+      runAgentConsult: Object.assign(async () => await pending.promise, { steer }),
+    });
+    await harness.bridge.connect();
+
+    emitSideband(harness.getSocket(), delegation("delegation-first", "first task"));
+    emitSideband(harness.getSocket(), delegation("delegation-second", "second task"));
+
+    await vi.waitFor(() => expect(harness.onError).toHaveBeenCalledOnce());
+    expect(steer).toHaveBeenCalledOnce();
+    expect(harness.onError.mock.calls[0]?.[0]).toMatchObject(relayError);
+    expect(harness.onError.mock.calls[0]?.[0]).not.toHaveProperty("providerFailure");
+  });
+
+  it.each<[string, { code?: string }, { code?: string }]>([
+    ["keeps the session", { code: "usage_check_failed" }, { code: "usage_check_failed" }],
+    ["ends the session", { code: "invalid_api_key" }, { code: "invalid_api_key" }],
+    ["names a private model", { code: OPAQUE_MODEL }, { code: "unrecognized" }],
+    ["has no identifiers", {}, {}],
+  ])("reports a provider error that %s to the owner only", async (_case, sent, reported) => {
+    const harness = createDirectBridge();
+    await harness.bridge.connect();
+
+    emitSideband(harness.getSocket(), { type: "error", error: { ...sent, message: rejection } });
+
+    expect(harness.onError).toHaveBeenCalledOnce();
+    const error = harness.onError.mock.calls[0]?.[0];
+    expect(error.message).toBe("OpenAI GPT-Live provider error");
+    expect(error.providerFailure).toEqual(reported);
+    expect(harness.logger.warn).not.toHaveBeenCalled();
+    expect(harness.onClose).toHaveBeenCalledTimes(sent.code === "invalid_api_key" ? 1 : 0);
+    expectNoPrivateDetail(harness);
+  });
+
+  it("logs a provider error itself when no owner receives it", async () => {
+    const harness = createDirectBridge({ onError: undefined });
+    await harness.bridge.connect();
+
+    emitSideband(harness.getSocket(), { type: "error", error: { message: rejection } });
+
+    expect(harness.logger.warn.mock.calls).toEqual([["OpenAI GPT-Live provider error"]]);
+  });
 });

@@ -7,8 +7,10 @@ import type {
   RealtimeVoiceCloseDisposition,
   RealtimeVoiceCloseOptions,
 } from "openclaw/plugin-sdk/realtime-voice";
+import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
+import { createRealtimeProviderError } from "./realtime-provider-shared.js";
 import {
   assertOpenAIQuicksilverPcmOutput,
   closeOpenAIQuicksilverAudioOutput,
@@ -462,6 +464,7 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
         logger: this.config.logger,
         model: this.config.model,
         onError: this.config.onError,
+        ownerLogsProviderErrors: this.config.onError !== undefined,
         onFatalError: (error) => this.fail(error),
         onSessionClosed: (reason) => {
           this.providerSessionClosed = true;
@@ -524,11 +527,14 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
     void this.teardown("error", () => this.config.onError?.(redactedError));
   }
 
-  private redactError(
-    error: unknown,
-    message = projectOpenAIQuicksilverErrorMessage("gateway"),
-  ): Error {
-    const projected = new Error(message);
+  private redactError(error: unknown, message?: string): Error {
+    const failure = asOptionalObjectRecord(error)?.providerFailure;
+    const projected = failure
+      ? createRealtimeProviderError(
+          failure,
+          message ?? projectOpenAIQuicksilverErrorMessage("provider"),
+        )
+      : new Error(message ?? projectOpenAIQuicksilverErrorMessage("gateway"));
     if (error instanceof Error && error.name === "TimeoutError") {
       projected.name = "TimeoutError";
     }

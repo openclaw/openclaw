@@ -2,6 +2,7 @@ import { sleepWithAbort, toErrorObject } from "openclaw/plugin-sdk/realtime-voic
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { RawData } from "ws";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
+import { projectRealtimeUpgradeError } from "./realtime-provider-shared.js";
 import type {
   OpenAIQuicksilverSocket,
   OpenAIQuicksilverSocketFactory,
@@ -69,7 +70,7 @@ function waitForSocketOpen(params: {
         terminalEvent ??= { kind: "error", error };
         return;
       }
-      finish(error);
+      finish(projectRealtimeUpgradeError(error));
     };
     const onClose = (code: number, reason: Buffer) => {
       if (opened) {

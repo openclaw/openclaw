@@ -79,7 +79,10 @@ describe("Realtime call creation", () => {
     [400, '{"error":{"code":"model_not_found"}}', /Platform API-key access is unavailable/],
     [400, "session.model not allowed", /model value is not permitted.*Settings > Talk/],
   ] as const)("maps %s: %s", async (status, body, message) => {
-    await expect(createCall(respond(body, { status }))).rejects.toThrow(message);
+    await expect(createCall(respond(body, { status }))).rejects.toMatchObject({
+      message: expect.stringMatching(message),
+      providerFailure: { code: `http_${status}` },
+    });
   });
 
   it("bounds and cancels an oversized streaming GA realtime error response", async () => {
