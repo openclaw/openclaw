@@ -549,22 +549,24 @@ export function resolveFailureReportSnapshotPlan(
       (inherited.threadId !== undefined && !Object.hasOwn(destination, "threadId")));
   const selected = resolveFailureAlertRoute(state, next, undefined, false);
   const keepsWebhook = selected?.mode === "webhook";
-  const clearInheritedTopic =
-    previous &&
-    requested.delivery.failureDestination.threadId === null &&
-    next.delivery?.mode === "announce" &&
-    next.delivery.to &&
-    selected?.to === next.delivery.to &&
-    selected.channel &&
-    selected.channel !== "last";
-  if (
-    keepsWebhook
-      ? next.failureAlert && next.failureAlert.mode === "webhook"
-      : !staleSelectors && !clearInheritedTopic
-  ) {
+  if (keepsWebhook && next.failureAlert && next.failureAlert.mode === "webhook") {
     return undefined;
   }
   const report = resolveCronDeliveryPlan(next, defaults);
+  const onlyIfEmbedded = !keepsWebhook && !staleSelectors;
+  if (
+    onlyIfEmbedded &&
+    (!previous ||
+      requested.delivery.failureDestination.threadId !== null ||
+      report.mode !== "announce" ||
+      !report.to ||
+      selected?.to !== report.to ||
+      !selected.channel ||
+      selected.channel === "last" ||
+      selected.channel !== report.channel)
+  ) {
+    return undefined;
+  }
   if (report.mode !== "announce") {
     throw new TypeError(
       "cron failure destination requires an active report route or an explicit chat destination when switching from webhook to announce",
@@ -572,8 +574,12 @@ export function resolveFailureReportSnapshotPlan(
   }
   return {
     ...report,
-    onlyIfEmbedded: !keepsWebhook && !staleSelectors,
-    accountId: Object.hasOwn(destination, "accountId") ? destination.accountId : report.accountId,
+    onlyIfEmbedded,
+    accountId: Object.hasOwn(destination, "accountId")
+      ? destination.accountId
+      : onlyIfEmbedded
+        ? selected?.accountId
+        : report.accountId,
     threadId: Object.hasOwn(destination, "threadId") ? destination.threadId : report.threadId,
   };
 }

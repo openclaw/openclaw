@@ -2266,16 +2266,29 @@ describe("cron method validation", () => {
     [true, true, "default"],
     [true, true, "embedded"],
     [true, true, "plain"],
+    [false, true, "inherited"],
+    [true, true, "alert-account"],
   ] as const)(
     "saves the selected report during an operator edit (payload=%s, clear topic=%s, report=%s)",
     async (changePayload, clearTopic, report) => {
       const chat = "-1001111111111";
       const target = "-1001111111111:topic:33";
+      const cfg = telegramSlackConfig();
+      const named = report === "alert-account";
+      if (named && cfg.channels) {
+        cfg.channels.telegram = {
+          accounts: { reports: { botToken: "test-reports" }, alerts: { botToken: "test-alerts" } },
+        };
+      }
       setRuntimeConfig({
-        ...telegramSlackConfig(),
+        ...cfg,
         cron: {
           delivery: { channel: "telegram", to: target },
-          failureAlert: { mode: "webhook", to: "https://example.test/global" },
+          failureAlert: named
+            ? { accountId: "alerts" }
+            : report === "inherited"
+              ? undefined
+              : { mode: "webhook", to: "https://example.test/global" },
         },
       });
       const { cron, storePath, invoke, open } = await storedCronGateway();
@@ -2287,9 +2300,10 @@ describe("cron method validation", () => {
             enabled: false,
             delivery: {
               mode: "announce",
-              ...(report === "default"
+              ...(report === "default" || report === "inherited"
                 ? {}
                 : { channel: "telegram", to: report === "plain" ? chat : target }),
+              ...(named ? { accountId: "reports" } : {}),
               failureDestination: { mode: "webhook", to: "https://example.test/old" },
             },
           }),
@@ -2316,7 +2330,7 @@ describe("cron method validation", () => {
             : {
                 mode: "announce",
                 channel: "telegram",
-                accountId: "default",
+                accountId: named ? "alerts" : "default",
                 to: clearTopic ? chat : target,
                 threadId: clearTopic ? undefined : 33,
               },
@@ -2342,6 +2356,10 @@ describe("cron method validation", () => {
           to: clearTopic ? chat : target,
           threadId: clearTopic ? undefined : 33,
         });
+        if (named) {
+          expect(targetRoute).toMatchObject({ accountId: "alerts" });
+          expect(reloaded.delivery?.accountId).toBe("reports");
+        }
         expect(saved.payload).toMatchObject(changePayload ? payload : original.payload);
         expect(saved.scheduledToolPolicy).toStrictEqual(original.scheduledToolPolicy);
       } finally {
