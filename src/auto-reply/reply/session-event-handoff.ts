@@ -721,6 +721,15 @@ export function enqueueSessionEventForHost(
         !hasUnansweredSteeredUserInput(operation)),
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
+  const finishJoinedReplies = (completion?: Parameters<typeof finishSteeredReplyCompletion>[1]) => {
+    if (failure !== undefined) {
+      recordSteeredReplyCompletion(operation, {
+        kind: "failed",
+        error: formatErrorMessage(failure),
+      });
+    }
+    return finishSteeredReplyCompletion(operation, completion);
+  };
   const deliveredReplies: ReplyPayload[] = [];
   let attachReplyMedia: ((payloads: ReplyPayload[]) => Promise<void>) | undefined;
   const attachDeliveredMedia = async () => {
@@ -1050,7 +1059,7 @@ export function enqueueSessionEventForHost(
             options.source === "restart" && operatorAuthority ? true : undefined,
           onDelivered: async () => {
             try {
-              await finishSteeredReplyCompletion(operation);
+              await finishJoinedReplies();
             } catch (error) {
               failure ??= error instanceof Error ? error : String(error);
               throw error;
@@ -1274,8 +1283,7 @@ export function enqueueSessionEventForHost(
               }
             }
             if (batch.completion.kind !== "progress") {
-              await finishSteeredReplyCompletion(
-                operation,
+              await finishJoinedReplies(
                 batch.completion.kind === "completed" ? undefined : batch.completion,
               );
               await Promise.all(finalizations);
@@ -1283,6 +1291,14 @@ export function enqueueSessionEventForHost(
             }
           } catch (error) {
             failure ??= error instanceof Error ? error : String(error);
+            if (batch.completion.kind !== "progress") {
+              await Promise.allSettled([
+                finishJoinedReplies(
+                  batch.completion.kind === "completed" ? undefined : batch.completion,
+                ),
+                ...finalizations,
+              ]);
+            }
             throw error;
           }
         },

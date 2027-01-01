@@ -124,9 +124,12 @@ export function createDispatchReplyOperationCoordinator(
     });
   };
 
-  const waitForDispatchDelivery = async (): Promise<void> => {
+  const flushDispatchDelivery = async (): Promise<void> => {
+    const execution = params.replyOptions?.internalEventExecution;
+    await Promise.allSettled(Array.from(dispatchLifecycleWork.owner));
     await Promise.allSettled(Array.from(dispatchLifecycleWork.delivery));
     await (params.dispatcher.waitForDelivery?.() ?? waitForReplyDispatcherIdle(params.dispatcher));
+    await execution?.onDelivered?.();
   };
   const waitForDispatchSettlement = async (): Promise<void> => {
     await Promise.allSettled(Array.from(dispatchLifecycleWork.delivery));
@@ -682,14 +685,12 @@ export function createDispatchReplyOperationCoordinator(
             waitForReplyDispatcherSettlement(params.dispatcher),
             timeoutPolicy,
           );
-        void waitForDispatchDelivery()
-          .then(() => execution.onDelivered?.())
-          .then(settle, settle);
+        void flushDispatchDelivery().then(settle, settle);
       } else {
         operation.completeWithAfterClearBarrier(waitForDispatchSettlement(), timeoutPolicy);
       }
     };
-    if (dispatchLifecycleWork.owner.size > 0) {
+    if (dispatchLifecycleWork.owner.size > 0 && !params.replyOptions?.internalEventExecution) {
       void Promise.allSettled(Array.from(dispatchLifecycleWork.owner)).then(complete);
     } else {
       complete();
@@ -720,6 +721,7 @@ export function createDispatchReplyOperationCoordinator(
   });
   return {
     completeDispatchReplyOperation,
+    flushDispatchDelivery,
     noteExecRequestOwners,
     dispatchHookDispatcher: createAbortAwareDispatcher({
       dispatcher: {
