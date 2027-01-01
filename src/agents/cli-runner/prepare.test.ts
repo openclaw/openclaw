@@ -3954,9 +3954,13 @@ describe("prepareCliRunContext", () => {
     { provider: "claude-cli", requester: true, older: 1 },
     { provider: "claude-cli", requester: true, older: 8 },
     { provider: "google-gemini-cli", requester: false, older: 1 },
+    { provider: "claude-cli", requester: false, older: 8, stopped: true },
+    { provider: "claude-cli", requester: true, older: 8, stopped: true },
+    { provider: "claude-cli", requester: true, older: 1, longCaption: true },
+    { provider: "claude-cli", requester: true, older: 7, longCaption: true, separateOlder: true },
   ])(
-    "gives a fresh $provider fork screenshots from answered parent turns (requester: $requester, older: $older)",
-    async ({ provider, requester, older }) => {
+    "gives a fresh $provider fork screenshots from answered parent turns (requester: $requester, older: $older, stopped: $stopped, caption: $longCaption)",
+    async ({ provider, requester, older, stopped, longCaption, separateOlder }) => {
       const { dir, sessionTarget } = fixture.session;
       setCliBackendForPrepareTest(
         provider === "claude-cli"
@@ -3974,26 +3978,55 @@ describe("prepareCliRunContext", () => {
         createSolidPngBuffer(1, 1, { r: 200, g: 40, b: 90 + index }),
       );
       const saved = await Promise.all(pngs.map((png) => saveMediaBuffer(png, "image/png")));
-      const screenshot = {
-        ...makeUserMessage("What is in this screenshot?", 1),
-        __openclaw: {
-          media: saved.map((image) => ({ kind: "image", url: `media://inbound/${image.id}` })),
-          mediaImageLayout: {
-            slots: saved.map((_, factIndex) => ({ kind: "inline", factIndex })),
+      const olderCaption = longCaption
+        ? "What is in this screenshot?".padEnd(11_000, "o")
+        : "What is in this screenshot?";
+      for (const media of separateOlder ? saved.map((image) => [image]) : [saved]) {
+        const screenshot = {
+          ...makeUserMessage(olderCaption, 1),
+          __openclaw: {
+            media: media.map((image) => ({ kind: "image", url: `media://inbound/${image.id}` })),
+            mediaImageLayout: {
+              slots: media.map((_, factIndex) => ({ kind: "inline", factIndex })),
+            },
           },
-        },
-      };
-      await parent.appendMessageAsync(screenshot);
-      const reply = await appendInjectedAssistantMessageToTranscript({
-        ...sessionTarget,
-        message: "A pink square.",
-      });
-      expect(reply.ok).toBe(true);
+        };
+        await parent.appendMessageAsync(screenshot);
+        const reply = await appendInjectedAssistantMessageToTranscript({
+          ...sessionTarget,
+          message: "A pink square.",
+        });
+        expect(reply.ok).toBe(true);
+      }
+      const stoppedPng = createSolidPngBuffer(1, 1, { r: 15, g: 125, b: 255 });
+      if (stopped) {
+        const savedStopped = await saveMediaBuffer(stoppedPng, "image/png");
+        const stoppedMessage = {
+          ...makeUserMessage("Read the stopped screenshot.", 2),
+          idempotencyKey: "stopped:user",
+          __openclaw: {
+            media: [{ kind: "image", url: `media://inbound/${savedStopped.id}` }],
+            mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+          },
+        };
+        await parent.appendMessageAsync(stoppedMessage);
+        const partial = await appendInjectedAssistantMessageToTranscript({
+          ...sessionTarget,
+          message: "The stopped picture shows",
+          abortMeta: { aborted: true, origin: "rpc", runId: "stopped" },
+        });
+        expect(partial.ok).toBe(true);
+      }
       const sessionKey = "agent:main:subagent:screenshot-fork";
       const currentPng = createSolidPngBuffer(1, 1, { r: 10, g: 180, b: 240 });
       const current = requester ? await saveMediaBuffer(currentPng, "image/png") : undefined;
+      const finalInstruction = "Use only the new image for the final answer.";
+      const requestCaption = longCaption
+        ? "Spawn a fork to inspect the screenshot.".padEnd(4_000 - finalInstruction.length, "r") +
+          finalInstruction
+        : "Spawn a fork to inspect the screenshot.";
       const forkRequesterUserEntryId = await parent.appendMessageAsync({
-        ...makeUserMessage("Spawn a fork to inspect the screenshot.", 2),
+        ...makeUserMessage(requestCaption, 3),
         ...(current && {
           __openclaw: {
             media: [{ kind: "image", url: `media://inbound/${current.id}` }],
@@ -4033,15 +4066,49 @@ describe("prepareCliRunContext", () => {
         "What is in this screenshot?",
       );
       expect([fresh.openClawHistoryPrompt, fresh.resumeContext].join("\n")).toContain(
-        "Spawn a fork to inspect the screenshot.",
+        requestCaption,
       );
       const images = fresh.historyImages ?? fresh.forkImages;
       expect(images?.map((image) => image.data)).toEqual(
-        [...(requester ? [currentPng] : []), ...pngs]
+        [...(requester ? [currentPng] : []), ...(stopped ? [stoppedPng] : []), ...pngs]
           .slice(0, 8)
           .map((png) => png.toString("base64")),
       );
 
+      if (provider === "claude-cli") {
+        const context = expectDefined(fresh.resumeContext, "image captions");
+        const json = expectDefined(
+          context.match(/```json\n([\s\S]*?)\n```/u)?.[1],
+          "quoted captions",
+        );
+        const captions: unknown = JSON.parse(json);
+        expect(captions).toMatchObject([
+          ...(separateOlder
+            ? pngs.map((_, index) => ({ images: [index + 1] }))
+            : [
+                {
+                  content: expect.stringContaining("What is in this screenshot?"),
+                  images: pngs.map((_, index) => index + 1),
+                },
+              ]),
+          ...(stopped
+            ? [
+                {
+                  content: expect.stringContaining("Read the stopped screenshot."),
+                  images: [older + 1],
+                },
+              ]
+            : []),
+          ...(requester
+            ? [
+                {
+                  content: expect.stringContaining(requestCaption),
+                  images: [older + (stopped ? 1 : 0) + 1],
+                },
+              ]
+            : []),
+        ]);
+      }
       setCliRunnerPrepareTestDeps({
         claudeCliSessionTranscriptHasContent: vi.fn(async () => true),
         claudeCliSessionTranscriptHasOrphanedToolUse: vi.fn(async () => false),

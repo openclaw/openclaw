@@ -593,9 +593,11 @@ function renderCliPreservedContext(
   messages: { role: string; content: string; reference?: string; images?: number[] }[],
   shareBudget: (index: number) => boolean,
   deferBudget?: (index: number) => boolean,
+  remainingBudgetOnly?: (index: number) => boolean,
 ) {
   const expandable: { content: string }[] = [];
   const deferred = new Map<{ content: string }, string>();
+  const unreserved = new Set<{ content: string }>();
   const quoted = messages.map((message, index) => {
     const { content } = message;
     if (!shareBudget(index)) {
@@ -608,7 +610,9 @@ function renderCliPreservedContext(
       ...message,
       content: neutralizeMarkdownFences(content.slice(0, MAX_CLI_SESSION_RESEED_HISTORY_CHARS + 1)),
     };
-    if (deferBudget?.(index)) {
+    if (remainingBudgetOnly?.(index)) {
+      unreserved.add(caption);
+    } else if (deferBudget?.(index)) {
       deferred.set(caption, sanitizeContextJsonString(content, `\n${STOPPED_PARTIAL_MODEL_TAG}`));
     } else {
       expandable.push(caption);
@@ -618,16 +622,20 @@ function renderCliPreservedContext(
   const reserved = quoted.reduce(
     (sum, caption) =>
       sum +
-      Math.min((deferred.get(caption) ?? caption.content).length, MAX_CONTEXT_JSON_STRING_CHARS),
+      (unreserved.has(caption)
+        ? 0
+        : Math.min(
+            (deferred.get(caption) ?? caption.content).length,
+            MAX_CONTEXT_JSON_STRING_CHARS,
+          )),
     0,
   );
   let extra = Math.max(0, MAX_CLI_SESSION_RESEED_HISTORY_CHARS - reserved);
-  for (const caption of [...expandable, ...deferred.keys()]) {
+  for (const caption of [...expandable, ...deferred.keys(), ...unreserved]) {
     const baseline = deferred.get(caption);
-    const reservedChars = Math.min(
-      baseline?.length ?? MAX_CONTEXT_JSON_STRING_CHARS,
-      MAX_CONTEXT_JSON_STRING_CHARS,
-    );
+    const reservedChars = unreserved.has(caption)
+      ? 0
+      : Math.min(baseline?.length ?? MAX_CONTEXT_JSON_STRING_CHARS, MAX_CONTEXT_JSON_STRING_CHARS);
     const expanded = truncateWithMarker(caption.content, reservedChars + extra, {
       marker: "…[truncated]",
       reserve: 14,
@@ -744,25 +752,27 @@ function renderCliPreservedTurns(
         !sentImages &&
         (!params.cliSessionBinding || params.sessionEntry?.spawnDepth === 1))
     : binding?.forkNextResume === true;
-  const selected = freshOpening
-    ? replayFork
-      ? entries
-      : []
-    : selectCliResumeEntries(
-        entries,
-        inherited && binding
-          ? { ...binding, sessionId: inherited.checkpointSessionId }
-          : params.cliSessionBinding,
-        replayFork,
-        params.sessionId,
-        replies.findLast((reply) => reply.kind === "ordinary")?.index,
-        eligible,
-        isRequesterInput,
-        modelRow,
-        params.userTurnTranscriptRecorder ? { entryId: currentUserEntryId } : undefined,
-      );
-  const candidates =
-    freshOpening && !selected.length && params.forkRequesterUserEntryId
+  const selected =
+    freshOpening && !replayFork
+      ? []
+      : selectCliResumeEntries(
+          entries,
+          inherited && binding
+            ? { ...binding, sessionId: inherited.checkpointSessionId }
+            : params.cliSessionBinding,
+          replayFork,
+          params.sessionId,
+          replies.findLast((reply) => reply.kind === "ordinary")?.index,
+          eligible,
+          isRequesterInput,
+          modelRow,
+          params.userTurnTranscriptRecorder ? { entryId: currentUserEntryId } : undefined,
+        );
+  const replayed = new Set(selected.map((entry) => entry.id));
+  const includeAnsweredImages = freshOpening && replayFork;
+  const candidates = includeAnsweredImages
+    ? entries
+    : freshOpening && !selected.length && params.forkRequesterUserEntryId
       ? entries.filter((entry) => entry.type === "message" && isRequesterInput(entry))
       : selected;
   const isImageInput =
@@ -782,6 +792,7 @@ function renderCliPreservedTurns(
     : limitCliResumeTurns(turns, MAX_CLI_SESSION_UNSEEN_TURNS);
   let imageNumber = 0;
   const requesterImageIndexes: number[] = [];
+  const replayImageIndexes: number[] = [];
   const historyImageIndexes: number[] = [];
   const handoffEntries = new Map<SessionMessageEntry, string | undefined>();
   const messages = included.map(({ entry, message, images }, index) => {
@@ -789,7 +800,9 @@ function renderCliPreservedTurns(
     handoffEntries.set(entry, reference);
     const imageIndexes = isCurrentRequesterInput(entry)
       ? requesterImageIndexes
-      : historyImageIndexes;
+      : replayed.has(entry.id)
+        ? replayImageIndexes
+        : historyImageIndexes;
     return {
       ...message,
       reference,
@@ -824,7 +837,7 @@ function renderCliPreservedTurns(
       : undefined,
     entries: handoffEntries,
     images: params.forkImageInput ? included.flatMap((turn) => turn.images ?? []) : undefined,
-    imageOrder: [...requesterImageIndexes, ...historyImageIndexes],
+    imageOrder: [...requesterImageIndexes, ...replayImageIndexes, ...historyImageIndexes],
     forkReplay:
       binding?.forkNextResume && binding.resumeCheckpointId
         ? {
@@ -840,7 +853,13 @@ function renderCliPreservedTurns(
           label,
           messages,
           (index) => freshOpening || (replayFork && isRequesterTextInput(included[index]!.entry)),
-          (index) => !freshOpening && !isCurrentRequesterInput(included[index]!.entry),
+          (index) =>
+            (!freshOpening || includeAnsweredImages) &&
+            !isCurrentRequesterInput(included[index]!.entry),
+          (index) =>
+            includeAnsweredImages &&
+            !isCurrentRequesterInput(included[index]!.entry) &&
+            !replayed.has(included[index]!.entry.id),
         )
       : undefined,
   };
