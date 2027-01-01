@@ -24,7 +24,7 @@ export type NativeComposerHistory = {
   redo: NativeComposerStep[];
 };
 
-function pastedLinkHistory(
+function nativeDraftHistory(
   paste: NativeComposerHistory,
   value: string,
   links: ReturnType<typeof webLinkDecorations>,
@@ -34,9 +34,7 @@ function pastedLinkHistory(
   const origin = paste.applied[0];
   if (!origin) {
     const restored = paste.redo.at(-1)?.before;
-    return links?.ranges.size && restored?.value === value
-      ? { ...restored, redo: paste.redo.toReversed() }
-      : undefined;
+    return restored?.value === value ? { ...restored, redo: paste.redo.toReversed() } : undefined;
   }
   const pastedLink = paste.applied.some(({ inputType, before, after }) => {
     if (inputType !== "insertFromPaste") {
@@ -55,9 +53,6 @@ function pastedLinkHistory(
     });
     return eligible;
   });
-  if (!pastedLink && !links?.ranges.size) {
-    return undefined;
-  }
   const steps = [origin.after];
   for (const next of paste.applied.slice(1)) {
     if (steps.at(-1)?.value === next.before.value) {
@@ -117,8 +112,8 @@ export function mountReferenceComposerEditor(
     links?.ranges.iter(boundary).to === boundary
       ? previousInput
       : undefined;
-  const pasteHistory =
-    paste && pastedLinkHistory(paste, input.value, links, editOrigin, beforeCompletion);
+  const draftHistory =
+    paste && nativeDraftHistory(paste, input.value, links, editOrigin, beforeCompletion);
   const editHistory = () => {
     if (!links?.ranges.size || !editOrigin) {
       return undefined;
@@ -137,7 +132,7 @@ export function mountReferenceComposerEditor(
     reason === "transfer"
       ? undefined
       : nativeHistory?.value === input.value && !people.length
-        ? (pasteHistory ?? editHistory() ?? previousInput)
+        ? (draftHistory ?? editHistory() ?? previousInput)
         : nativeHistory,
     avatarUrls,
     [

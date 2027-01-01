@@ -405,6 +405,31 @@ describe.each(["chat", "new-session"] as const)(
       },
     );
 
+    it("keeps a skill paste undoable after a literal URL in code", async () => {
+      const { f, input } = withSkill("");
+      const initial = "Budget $20: ";
+      focusComposerInput(input);
+      await userEvent.keyboard(initial);
+      await vi.dynamicImportSettled();
+      const code = "`https://example.org/notes` ";
+      for (const data of [code, "$clawhub", " today"]) {
+        f.edit(input.value + data, { inputType: "insertFromPaste", data });
+      }
+      expect(readComposerEditor(input)).toBeUndefined();
+      await expect.poll(() => readComposerEditor(input)).toBeDefined();
+      expect(f.query(".chat-composer-web-link")).toBeNull();
+      const undo = `{${historyModifier}>}z{/${historyModifier}}`;
+      await userEvent.keyboard(undo);
+      f.expectValue(`${initial}${code}$clawhub`);
+      await userEvent.keyboard(undo);
+      f.expectValue(initial + code);
+      const redo = `{${historyModifier}>}{Shift>}z{/Shift}{/${historyModifier}}`;
+      await userEvent.keyboard(redo);
+      f.expectValue(`${initial}${code}$clawhub`);
+      await userEvent.keyboard(redo);
+      f.expectValue(`${initial}${code}$clawhub today`);
+    });
+
     it("keeps a pasted URL undoable when the native skill probe is warm", async () => {
       const { f, input } = withSkill("");
       const initial = "Budget $20: ";
