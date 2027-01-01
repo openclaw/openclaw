@@ -61,7 +61,7 @@ export async function captureServingRelease(params: {
   const canRevert = trial?.phase === "pending" || (trial?.phase === "rolled-back" && !selected);
   let rollbackRoot =
     canRevert && (await fs.realpath(path.resolve(prefix, trial.previous)).catch(ignoreMissingPath));
-  if (canRevert && !selected && !rollbackRoot) {
+  if (canRevert && !rollbackRoot && !(await fs.stat(slot).catch(ignoreMissingPath))) {
     trial.previous = rollbackRoot = await fs.realpath(params.runningRoot);
     await fs.rm(slot, { force: true });
     await switchLink(trial.previous, prefix);
@@ -75,15 +75,15 @@ export async function captureServingRelease(params: {
       schemas: { state: OPENCLAW_STATE_SCHEMA_VERSION, agent: OPENCLAW_AGENT_SCHEMA_VERSION },
     };
   }
-  const capture = await capturePackageReleaseSlot(slot);
+  const capture = await capturePackageReleaseSlot(slot).catch(ignoreMissingPath);
   if (
-    capture.kind !== "link" ||
+    capture?.kind !== "link" ||
     (selected
       ? capture.target !== selected.target || capture.release.path !== selected.releaseRoot
       : capture.release.path !== rollbackRoot) ||
     !capture.release.version
   ) {
-    throw new Error("The selected release changed while the update was starting.");
+    throw new Error("The selected release is missing or changed. Repair its selection and retry.");
   }
   const mismatch = await updateInstallationMismatch(
     await resolveUpdateInstallationIdentity(params.runningRoot, params.env),
