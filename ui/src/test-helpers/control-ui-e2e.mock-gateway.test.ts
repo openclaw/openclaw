@@ -709,12 +709,20 @@ it.for(["initial", "saved", "stale"] as const)(
     const raw = JSON.stringify({ ui: light });
     const edit = await reloaded.request("edit", "config.patch", { raw });
     expect(edit).toMatchObject({ hash: initial ? "mock-config-hash-1" : "mock-config-hash-2" });
-    expect(await reloaded.request("final", "config.get", {})).toMatchObject({
+    const latest = await reloaded.request("final", "config.get", {});
+    expect(latest).toMatchObject({
+      hash: edit.hash,
       raw: null,
       parsed: { ...parsed, ui: light },
       config: { ...config, ui: light },
       appliedConfigHash: revision === "stale" ? edit.hash : appliedConfigHash,
     });
+    getGateway(gatewayPage.window).setMethodResponse("config.get", seed);
+    expect(await reloaded.request("original", "config.get", {})).toEqual(latest);
+    gatewayPage.execute(script);
+    const restored = gatewayPage.connect();
+    await flushMockTimers();
+    expect(await restored.request("reload", "config.get", {})).toEqual(latest);
   },
 );
 

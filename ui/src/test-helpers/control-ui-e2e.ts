@@ -906,7 +906,7 @@ function installControlUiMockGateway(
 
   function selectConfigFixture(next: unknown) {
     if (projectsConfigFile(next, configFixture)) {
-      const current = configState ?? fullSaveFixture(configFixture);
+      const current = configState ?? (isRecord(configFixture) ? { ...configFixture } : null);
       if (current && isRecord(next) && !hasOwn(next, "raw") && next.hash === current.hash) {
         for (const key of ["configRevisionHash", "appliedConfigHash"] as const) {
           const value = next[key];
