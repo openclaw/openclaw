@@ -114,7 +114,7 @@ internal fun ChatImageGalleryViewer(
   val pager = rememberPagerState(initialIndex.coerceIn(images.indices)) { images.size }
   val current = pager.currentPage.coerceIn(images.indices)
   val photo = images[current]
-  val original = originals[current].original
+  val currentLoad = originals[current]
   val zooms = remember(images) { mutableStateMapOf<Int, ImageViewport>() }
   val zoom = zooms[current]
   val name = photo.fileName ?: nativeString("Image")
@@ -134,9 +134,10 @@ internal fun ChatImageGalleryViewer(
 
   ChatPhotoViewerFrame(
     title = if (images.size > 1) nativeString("\${current} of \${total}", current + 1, images.size) else name,
-    zoom = zoom.takeUnless { originals[current].failed },
+    zoom = zoom,
     shareLabel = nativeString("Share \${name}", name),
-    onShare = original?.let { loaded -> { share(loaded) } },
+    onShare = currentLoad.original?.let { loaded -> { share(loaded) } },
+    onRetry = if (currentLoad.failed && thumbnails.getOrNull(current)?.image != null) currentLoad::retry else null,
     onDismiss = onDismiss,
   ) {
     HorizontalPager(pager, Modifier.fillMaxWidth().weight(1f), userScrollEnabled = (zoom?.scale ?: 1f) == 1f) { page ->
@@ -145,8 +146,8 @@ internal fun ChatImageGalleryViewer(
       DisposableEffect(load) { onDispose { load.clear() } }
       val image = load.image ?: thumbnails.getOrNull(page)?.image
       when {
-        load.failed -> ChatPhotoUnavailable(load::retry)
         image != null -> ChatPhotoStage(image, images[page].caption ?: nativeString("Image preview"), Modifier.fillMaxSize(), onZoomChange = { if (it == null) zooms.remove(page) else zooms[page] = it }, onDismiss = onDismiss)
+        load.failed -> ChatPhotoUnavailable(load::retry)
         else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { ClawSpinner(nativeString("Loading image…"), color = Color.White) }
       }
     }
@@ -198,6 +199,7 @@ private fun ChatPhotoViewerFrame(
   onDismiss: () -> Unit,
   shareLabel: String = "",
   onShare: (() -> Unit)? = null,
+  onRetry: (() -> Unit)? = null,
   content: @Composable ColumnScope.() -> Unit,
 ) {
   val density = LocalDensity.current
@@ -243,6 +245,7 @@ private fun ChatPhotoViewerFrame(
               tint = Color.White,
             )
           }
+          onRetry?.let { ChatPhotoRetry(it) }
           onShare?.let { ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_share), shareLabel, it, tint = Color.White) }
         }
         content()
@@ -256,8 +259,13 @@ private fun ChatPhotoUnavailable(onRetry: () -> Unit) {
   Column(Modifier.fillMaxSize(), Arrangement.spacedBy(8.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
     Icon(ImageVector.vectorResource(R.drawable.ic_symbol_broken_image), contentDescription = null, modifier = Modifier.size(38.dp), tint = Color.White)
     Text(nativeString("Couldn’t open this photo"), style = ClawTheme.type.section, color = Color.White, textAlign = TextAlign.Center)
-    TextButton(onClick = onRetry) { Text(nativeString("Retry"), style = ClawTheme.type.label, color = Color.White) }
+    ChatPhotoRetry(onRetry)
   }
+}
+
+@Composable
+private fun ChatPhotoRetry(onRetry: () -> Unit) {
+  TextButton(onClick = onRetry) { Text(nativeString("Retry"), style = ClawTheme.type.label, color = Color.White) }
 }
 
 @Composable
