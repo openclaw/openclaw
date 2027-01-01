@@ -44,6 +44,7 @@ import { PROCESS_ACTION_GUIDANCE, PROCESS_TOOL_ACTIONS } from "./bash-tools.proc
 import { ProcessToolOutputSchema } from "./bash-tools.process-schema.js";
 import {
   isProcessObservationAction,
+  prepareProcessArguments,
   PROCESS_OBSERVATION_REPEATABLE,
   processSchema,
 } from "./bash-tools.schemas.js";
@@ -419,6 +420,7 @@ export function createProcessTool(
     interruptible: isProcessObservationAction,
     repeatable: PROCESS_OBSERVATION_REPEATABLE,
     outputSchema: ProcessToolOutputSchema,
+    prepareArguments: prepareProcessArguments,
     execute: async (toolCallId, args, signal, _onUpdate): Promise<AgentToolResult<unknown>> => {
       const assertCallerCurrent = () => {
         signal?.throwIfAborted();
@@ -504,7 +506,11 @@ export function createProcessTool(
       }
 
       if (!params.sessionId) {
-        return failText("sessionId is required for this action.");
+        return failText(
+          Object.hasOwn(params, "session")
+            ? "Use sessionId instead of session. Pass the full ID returned by exec or process list."
+            : "sessionId is required for this action.",
+        );
       }
 
       const sessionId = params.sessionId;

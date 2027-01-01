@@ -104,6 +104,7 @@ describe("shared memory idle gateway (400k)", () => {
         expect(body).toContain("[m:1 User] First question");
         expect(body?.split("First question")).toHaveLength(2);
       }
+      expect(notesBodies.at(-1)).toContain("lasting-fact-from-history");
       expect(compactions(key)).toBe(1);
       expect(stored(key)?.idleSummary).toBeUndefined();
       requests.length = 0;
@@ -609,24 +610,13 @@ describe("late return with a utility model (400k)", () => {
 
   it("answers from an excerpt when keep-warm is off", async () => {
     const key = "agent:main:late-return-disabled";
+    fx.keepWarm = false;
     await leaveForTwoHours(key);
     fx.summaries = "write";
-    const config = getRuntimeConfig();
-    setRuntimeConfigSnapshot({
-      ...config,
-      agents: {
-        ...config.agents,
-        defaults: { ...config.agents?.defaults, promptCacheKeepWarm: false },
-      },
-    });
-    try {
-      await send(key, "Asked two hours later", 20_000);
-      expect(summaryBodies).toEqual([]);
-      expect(answers[0]).toContain("Earlier messages omitted.");
-      expect(compactions(key)).toBe(0);
-    } finally {
-      setRuntimeConfigSnapshot(config);
-    }
+    await send(key, "Asked two hours later", 20_000);
+    expect(summaryBodies).toEqual([]);
+    expect(answers[0]).toContain("Earlier messages omitted.");
+    expect(compactions(key)).toBe(0);
   }, 180_000);
 
   it("keeps the history of notes that are still due at a second late return", async () => {

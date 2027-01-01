@@ -2180,13 +2180,8 @@
                     "pages": [
                       "install/boat",
                       "install/cloudflare",
-                      "install/daytona",
-                      "install/exe-dev",
                       "install/fly",
-                      "install/northflank",
-                      "install/railway",
-                      "install/render",
-                      "install/upstash"
+                      "install/render"
                     ]
                   },
                   {
