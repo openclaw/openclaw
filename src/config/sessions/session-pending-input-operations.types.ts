@@ -1,7 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.types.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
-import type { RecordingLeaf } from "./session-accessor.types.js";
 import type { SessionPendingInputAuthorityFacts } from "./session-pending-input-authority.js";
 import type { SessionPendingInputEndCause } from "./session-pending-input-end-cause.types.js";
 import type {
@@ -9,6 +8,7 @@ import type {
   SessionPendingInputRow,
   SessionInputCompletion,
 } from "./session-pending-input.types.js";
+import type { RecordingLeaf } from "./transcript-entry-anchor.js";
 
 type PendingInputIdentity = {
   sessionKey: string;

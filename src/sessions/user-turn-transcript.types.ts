@@ -1,6 +1,5 @@
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outcome.types.js";
-import type { RecordingLeaf } from "../config/sessions/session-accessor.types.js";
 import type { SessionInputLifecycleAdmission } from "../config/sessions/session-input-lifecycle.js";
 import type { SessionMessageRewriteResult } from "../config/sessions/session-message-rewrite.types.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
@@ -11,6 +10,7 @@ import type {
   SessionTranscriptTurnLifecyclePatch,
 } from "../config/sessions/session-transcript-turn-lifecycle.types.js";
 import type {
+  RecordingLeaf,
   TranscriptEntryAnchor,
   TranscriptTurnAdmission,
 } from "../config/sessions/transcript-entry-anchor.js";

@@ -50,7 +50,6 @@ import {
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
 import { sanitizeTranscriptMessageForStorage } from "./session-accessor.sqlite-transcript-store.js";
-import type { RecordingLeaf } from "./session-accessor.types.js";
 import {
   captureSessionActorStorageOwner,
   runWithSessionActorStorage,
@@ -86,7 +85,7 @@ import {
   runWithSessionSourceScope,
   type SessionSourceAssertion,
 } from "./session-source-authority.js";
-import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
+import type { RecordingLeaf, TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 
