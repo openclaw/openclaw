@@ -447,42 +447,52 @@ describe("a command or script result announced into an existing chat, as the mod
   });
 
   it("keeps the latest real question when a model switch bounds the history", async () => {
-    await withOpenClawTestState({ label: "cron-output-untrusted-switch" }, async (state) => {
-      const fixture = await setUp(state);
-      const scope = fixture.current(fixture.chat);
-      const user = (text: string, timestamp: number) => ({
-        role: "user",
-        content: [{ type: "text", text }],
-        timestamp,
-      });
-      await appendRow(scope, 100, user("ORIGINAL_GOAL: tidy the inbox.", 100));
-      await appendRow(scope, 200, assistantRow("mock", "test-model", "Started.", 200));
-      await appendRow(scope, 300, user("Filler request. ".repeat(400), 300));
-      await appendRow(scope, 400, assistantRow("mock", "test-model", "Done.", 400));
-      await appendRow(scope, 500, user("LATEST_REQUEST: which senders matter?", 500));
-      await appendRow(scope, 600, assistantRow("mock", "test-model", "Two of them.", 600));
-      await fixture.announce(fixture.job("command"));
-      const { reseedMessages } = await cliContext(state, fixture, undefined, {
-        switchRoute: "claude-cli/test-model",
-        contextTokens: 200_000,
-        config: { agents: { defaults: { contextHandoff: { maxBytes: "2kb" } } } },
-      });
-      const selected = JSON.stringify(reseedMessages);
-      expect(selected).toContain("[OpenClaw context handoff]");
-      expect(selected).not.toContain("Filler request.");
-      expect(selected).toContain("LATEST_REQUEST");
-      const history = await prepareCliSessionHistoryInput({
-        messages: reseedMessages,
-        prompt: "And the rest?",
-        workspaceDir: state.workspaceDir,
-      });
-      assert(history);
-      if (history.openClawHistoryPrompt.includes("3 new messages")) {
-        expectUntrustedRecord(history.openClawHistoryPrompt, "command");
-      }
-      expect(history.openClawHistoryPrompt).not.toContain("Assistant: 3 new messages");
+    const user = (text: string, timestamp: number) => ({
+      role: "user",
+      content: [{ type: "text", text }],
+      timestamp,
     });
-  });
+    const dropped: number[] = [];
+    for (let padding = 100; padding <= 900; padding += 100) {
+      await withOpenClawTestState(
+        { label: "cron-output-untrusted-switch-" + padding },
+        async (state) => {
+          const fixture = await setUp(state);
+          const scope = fixture.current(fixture.chat);
+          const latest = "LATEST_REQUEST: which senders matter? " + "x".repeat(padding);
+          await appendRow(scope, 100, user("ORIGINAL_GOAL: tidy the inbox.", 100));
+          await appendRow(scope, 200, assistantRow("mock", "test-model", "Started.", 200));
+          await appendRow(scope, 300, user("Filler request. ".repeat(400), 300));
+          await appendRow(scope, 400, assistantRow("mock", "test-model", "Done.", 400));
+          await appendRow(scope, 500, user(latest, 500));
+          await appendRow(scope, 600, assistantRow("mock", "test-model", "Two of them.", 600));
+          await fixture.announce(fixture.job("command"));
+          const { reseedMessages } = await cliContext(state, fixture, undefined, {
+            switchRoute: "claude-cli/test-model",
+            contextTokens: 200_000,
+            config: { agents: { defaults: { contextHandoff: { maxBytes: "2kb" } } } },
+          });
+          const selected = JSON.stringify(reseedMessages);
+          expect(selected).toContain("[OpenClaw context handoff]");
+          expect(selected).not.toContain("Filler request.");
+          if (!selected.includes(latest)) {
+            dropped.push(padding);
+          }
+          const history = await prepareCliSessionHistoryInput({
+            messages: reseedMessages,
+            prompt: "And the rest?",
+            workspaceDir: state.workspaceDir,
+          });
+          assert(history);
+          if (history.openClawHistoryPrompt.includes("3 new messages")) {
+            expectUntrustedRecord(history.openClawHistoryPrompt, "command");
+          }
+          expect(history.openClawHistoryPrompt).not.toContain("Assistant: 3 new messages");
+        },
+      );
+    }
+    expect(dropped).toEqual([]);
+  }, 120_000);
 
   it("leaves out a scheduler notice whose only reply is the job's own output", async () => {
     await withOpenClawTestState({ label: "cron-output-untrusted-notice" }, async (state) => {
