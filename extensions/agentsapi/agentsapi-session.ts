@@ -460,7 +460,8 @@ export function createAgentsApiSession(options: {
           };
         };
         const checkStatus = createActivityObserver();
-        const checkTagged = createActivityObserver();
+        const checkJoinedTurn = createActivityObserver();
+        const checkNewTurn = createActivityObserver();
         const checkItem = createActivityObserver();
         try {
           while (true) {
@@ -485,10 +486,14 @@ export function createAgentsApiSession(options: {
             bufferedEvents.push(event);
             if (submitted && onFirstEvent && event.type !== "agent.session.idle") {
               const turnId = event.turn?.id ?? event.turn_id ?? event.item?.turn_id;
-              if (turnId && turnId === joinedTurnId && event.item && isNewInput(event.item)) {
-                await observeActivity(event);
+              if (turnId && turnId === joinedTurnId) {
+                if (event.item && isNewInput(event.item)) {
+                  await observeActivity(event);
+                } else {
+                  checkJoinedTurn(event);
+                }
               } else if (turnId) {
-                checkTagged(event);
+                checkNewTurn(event);
               } else if (event.item || event.item_id) {
                 checkItem(event);
               } else if (

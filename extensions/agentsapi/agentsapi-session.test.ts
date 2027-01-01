@@ -712,13 +712,20 @@ describe("Agents API native session receipts", () => {
 
   it.each([
     ["turn", "joined input"],
+    ["turn", "successor input"],
+    ["turn", "successor status"],
     ["item", "joined input"],
     ["item", "turn"],
     ["item", "session"],
   ] as const)("recognizes progress during a blocked %s lookup: %s", async (source, later) => {
     const current = createTurn({ status: "in_progress", completed_at: null });
+    const successor = later === "successor input" || later === "successor status";
+    const joined = successor
+      ? createTurn({ id: "joined", status: "in_progress", completed_at: null })
+      : current;
     const priorTurns = source === "turn" ? [] : [createTurn({ id: "previous" })];
-    savedTurns = later === "joined input" ? [...priorTurns, current] : priorTurns;
+    savedTurns =
+      source === "turn" || later === "joined input" ? [...priorTurns, joined] : priorTurns;
     const input = createInput("current-input", current.id);
     const { session, result, receipt, onFirstEvent, observed } = await startPendingMessage();
     const checking = deferred<AbortSignal>();
@@ -737,7 +744,7 @@ describe("Agents API native session receipts", () => {
       const activity = { type: "agent.session.turn.in_progress", turn_id: current.id };
       void stream.send(
         source === "turn"
-          ? activity
+          ? { ...activity, turn_id: joined.id }
           : {
               type: "agent.session.turn.item.added",
               item: { ...input, turn_id: undefined },
@@ -746,10 +753,15 @@ describe("Agents API native session receipts", () => {
       await flushEvents();
       expect(onFirstEvent).not.toHaveBeenCalled();
       const lookup = await checking.promise;
+      if (successor) {
+        priorTurns.push(createTurn({ id: joined.id }));
+      }
       savedTurns = [...priorTurns, current];
       void stream.send(
         {
           "joined input": { type: "agent.session.turn.item.added", item: input },
+          "successor input": { type: "agent.session.turn.item.added", item: input },
+          "successor status": activity,
           turn: activity,
           session: { type: "agent.session.in_progress" },
         }[later],
