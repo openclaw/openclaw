@@ -768,7 +768,9 @@ it
               message: expect.objectContaining({
                 idempotencyKey: expect.stringMatching(/^subagent:[^:]+$/u),
                 display: false,
-                content: expect.stringContaining("status: completed"),
+                content: expect.stringMatching(
+                  new RegExp(`session_key: ${childKey}\\n[\\s\\S]*status: completed`, "u"),
+                ),
               }),
             }),
           ]);
