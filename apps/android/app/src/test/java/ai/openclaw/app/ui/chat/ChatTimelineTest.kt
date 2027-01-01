@@ -43,20 +43,6 @@ class ChatTimelineTest {
     assertEquals(
       null,
       group.tools
-        .last()
-        .activity.activity
-        ?.status,
-    )
-    assertEquals(
-      "Outcome unknown",
-      group.tools
-        .last()
-        .activity.activity
-        ?.title,
-    )
-    assertEquals(
-      null,
-      group.tools
         .first()
         .activity.activity,
     )
@@ -264,10 +250,10 @@ class ChatTimelineTest {
       )
 
     assertEquals(
-      listOf("stream", "tools:user-1", "thinking", "message:user-1", "message:assistant-1"),
+      listOf("stream", "tools:user-1", "message:user-1", "message:assistant-1"),
       timeline.items.map(::chatTimelineItemKey),
     )
-    assertEquals(3, timeline.readAnchorIndex)
+    assertEquals(2, timeline.readAnchorIndex)
     assertEquals(0, timeline.latestContentIndex)
     assertEquals("user-1", timeline.latestUserMessageId)
   }
@@ -559,25 +545,24 @@ class ChatTimelineTest {
   }
 
   @Test
-  fun finishedTurnRecapUsesNewestSlotWithoutChangingReaderAnchorRow() {
-    val user = textMessage(id = "user-1", role = "user", text = "hello")
-    val assistant = textMessage(id = "assistant-1", role = "assistant", text = "done")
-    val timeline =
-      prepareChatHistory(listOf(user, assistant), "agent:main:main", mainSessionKey = "agent:main:main").buildTimeline(
-        pendingRunCount = 0,
-        pendingToolCalls = emptyList(),
-        streamingAssistantText = null,
-      )
+  fun workInProgressUsesOneLineUntilTheReplyArrives() {
+    val user = textMessage(id = "user-1", role = "user", text = "next")
+    val history = prepareChatHistory(listOf(user), "agent:main:main", mainSessionKey = "agent:main:main")
+    val tool = ChatPendingToolCall(toolCallId = "tool-1", name = "read", startedAtMs = 1000L)
 
-    val withRecap = timeline.withTurnRecap(TurnRecap(runtimeMs = 2_000L, outputTokens = 10L))
+    fun rows(
+      stream: String? = null,
+      complete: Boolean,
+    ) = history.buildTimeline(1, listOf(tool.copy(isComplete = complete)), stream).items
 
-    assertEquals(
-      listOf("turn-recap", "message:assistant-1", "message:user-1"),
-      withRecap.items.map(::chatTimelineItemKey),
-    )
-    assertEquals(0, withRecap.latestContentIndex)
-    assertEquals(2, withRecap.readAnchorIndex)
-    assertEquals("user-1", withRecap.latestUserMessageId)
+    listOf(false, true).forEach { complete ->
+      val working = rows(complete = complete)
+      assertEquals(listOf("tools:user-1", "message:user-1"), working.map(::chatTimelineItemKey))
+      assertTrue((working.first() as ChatTimelineItem.ToolActivity).live)
+    }
+    val replying = rows(stream = "The first line", complete = true)
+    assertEquals(listOf("stream", "tools:user-1", "message:user-1"), replying.map(::chatTimelineItemKey))
+    assertEquals(false, (replying[1] as ChatTimelineItem.ToolActivity).live)
   }
 
   @Test

@@ -638,7 +638,7 @@ class ChatMessageViewsTest {
   @Test
   @Config(sdk = [36], qualifiers = "en-rUS-w360dp-h800dp-420dpi")
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
-  fun typingStreamingAndConfirmedAssistantKeepInsetTransparentGeometry() {
+  fun streamingAndConfirmedAssistantShareOneOpenColumn() {
     val resolver = RuntimeEnvironment.getApplication().contentResolver
     val originalScale = Settings.Global.getString(resolver, Settings.Global.ANIMATOR_DURATION_SCALE)
     Settings.Global.putFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
@@ -650,16 +650,12 @@ class ChatMessageViewsTest {
           canvas = ClawTheme.colors.canvas
           Column(Modifier.size(360.dp, 800.dp).background(canvas)) {
             Box(Modifier.testTag("assistant-row")) {
-              if (phase.value == 0) {
-                ChatTypingIndicatorBubble("geometry-run", observedAtElapsedMs = 0L)
-              } else {
-                GeometryTranscriptBubble("assistant", "assistant", "Assistant reply", live = phase.value == 1)
-              }
+              GeometryTranscriptBubble("assistant", "assistant", "Assistant reply", live = phase.value == 1)
             }
           }
         }
       }
-      for (nextPhase in 0..2) {
+      for (nextPhase in 1..2) {
         composeRule.runOnIdle { phase.value = nextPhase }
         val row = composeRule.onNodeWithTag("assistant-row").fetchSemanticsNode().boundsInRoot
         val bubble = composeRule.onNode(hasContentDescription("OpenClaw"))
@@ -670,11 +666,7 @@ class ChatMessageViewsTest {
         // The top padding and trailing edge must expose the canvas, not a raised panel or border.
         assertEquals(canvas.toArgb(), pixels[pixels.width / 2, 0].toArgb())
         assertEquals(canvas.toArgb(), pixels[pixels.width - 1, pixels.height / 2].toArgb())
-        if (nextPhase == 0) {
-          composeRule.onNode(hasContentDescription("Working"), useUnmergedTree = true).assertIsDisplayed()
-        } else {
-          composeRule.onNodeWithText("Assistant reply", useUnmergedTree = true).assertIsDisplayed()
-        }
+        composeRule.onNodeWithText("Assistant reply", useUnmergedTree = true).assertIsDisplayed()
       }
     } finally {
       Settings.Global.putString(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, originalScale)

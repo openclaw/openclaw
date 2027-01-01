@@ -66,6 +66,8 @@ data class ChatMessage(
   val phase: String? = null,
   val isError: Boolean = false,
   val interrupted: Boolean = false,
+  /** An external session kept only part of this text. Nothing more can be requested. */
+  val catalogTruncated: Boolean = false,
   @kotlinx.serialization.Transient val activity: List<ChatAgentActivity>? = null,
   @kotlinx.serialization.Transient val displayPosition: ChatHistoryPosition? = null,
   /** Canonical content for cache writes and connection retirement. */
@@ -180,13 +182,6 @@ data class SessionEditorAttachment(
   val mimeType: String,
   val data: String,
   val fileName: String? = null,
-)
-
-data class ChatTranscriptAnchorState(
-  val sessionKey: String,
-  val newestItemId: String?,
-  val completedEndedAt: Long?,
-  val completedNewestItemId: String?,
 )
 
 /**
@@ -442,6 +437,7 @@ internal data class ChatActiveRunPresentation(
   val runId: String? = null,
   val clockKey: String? = null,
   val outputTokens: Long? = null,
+  val thinking: Boolean = false,
 )
 
 /**

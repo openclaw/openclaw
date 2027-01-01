@@ -63,6 +63,8 @@ internal sealed class ChatTimelineItem {
     val settledToolKeys: Set<Pair<String, String?>> = emptySet(),
     /** Live calls keep their transcript scope when completed replies split disclosures. */
     val toolScope: String = disclosureKey,
+    /** The run is still inside this stretch, so its line replaces the working indicator. */
+    val live: Boolean = false,
   ) : ChatTimelineItem()
 
   data class QuestionPrompt(
@@ -78,10 +80,13 @@ internal sealed class ChatTimelineItem {
     val durationMs: Long?,
     val expanded: Boolean,
     val outcomes: Map<WorkedToolOutcome, Int>,
+    /** Null when notes sit between the steps; the time worked describes that stretch better. */
+    val summary: String? = null,
   ) : ChatTimelineItem()
 
-  data class TurnRecapSummary(
-    val recap: TurnRecap,
+  /** The source keeps only part of a long reply. This is not a message the app can expand. */
+  data class CatalogLimit(
+    val messageId: String,
   ) : ChatTimelineItem()
 
   data class NodePermission(
@@ -217,7 +222,7 @@ internal fun PreparedChatHistory.buildTimeline(
       recoveryOutboxItems.asReversed().forEach { item -> add(ChatTimelineItem.RecoveryOutboxCommand(item)) }
       if (recoveryOutboxItems.isNotEmpty()) add(ChatTimelineItem.OutboxRecoveryHeader(recoveryOutboxItems.size))
       if (stream != null) add(ChatTimelineItem.StreamingAssistant(stream))
-      if (pendingRunCount > 0) add(ChatTimelineItem.Thinking)
+      if (pendingRunCount > 0 && stream == null) add(ChatTimelineItem.Thinking)
       if (waitingForSubagents) add(ChatTimelineItem.SubagentWait)
       var rowIndex = rows.lastIndex
       var spanIndex = workSpans.lastIndex
@@ -232,7 +237,9 @@ internal fun PreparedChatHistory.buildTimeline(
           } else {
             span.preservedRowIndexes.asReversed().forEach { add(rows[it]) }
             if (span.key in expandedWorkKeys) span.workRowIndexes.asReversed().forEach { add(rows[it]) }
-            add(ChatTimelineItem.WorkedSummary(span.key, span.durationMs, span.key in expandedWorkKeys, span.outcomes))
+            val work = span.workRowIndexes.map { rows[it] }
+            val summary = if (work.all { it is ChatTimelineItem.ToolActivity }) toolGroupSummary(work.flatMap { (it as ChatTimelineItem.ToolActivity).tools }.map { it.activity }) else null
+            add(ChatTimelineItem.WorkedSummary(span.key, span.durationMs, span.key in expandedWorkKeys, span.outcomes, summary))
           }
           rowIndex = span.start - 1
           spanIndex--
@@ -243,7 +250,7 @@ internal fun PreparedChatHistory.buildTimeline(
     }
   // A queued message already answers the refusal, so it retires the notice before the Gateway accepts it.
   val permissionNotice = nodePermission?.takeIf { outboxItems.isEmpty() }?.let(ChatTimelineItem::NodePermission)
-  val items = listOfNotNull(permissionNotice) + projectToolActivity(sourceItems, pendingToolCalls)
+  val items = listOfNotNull(permissionNotice) + projectToolActivity(sourceItems, pendingToolCalls).withLiveActivity().withCatalogLimits()
   val latestUserIndex = items.indexOfFirst { it is ChatTimelineItem.Message && it.message.id == latestUserMessageId }.takeIf { it >= 0 }
   val latestContentIndex = 0.takeIf { items.isNotEmpty() }
   // In reverseLayout, index 0 is bottom-most. Keep the latest prompt as a stable
@@ -272,6 +279,25 @@ internal fun PreparedChatHistory.buildTimeline(
       },
   )
 }
+
+/** Steps in progress and the working indicator share one line. */
+private fun List<ChatTimelineItem>.withLiveActivity(): List<ChatTimelineItem> {
+  val index = indexOfFirst { it is ChatTimelineItem.Message || it is ChatTimelineItem.ToolActivity || it is ChatTimelineItem.WorkedSummary }
+  val sharesLine = ChatTimelineItem.Thinking in this && getOrNull(index) is ChatTimelineItem.ToolActivity
+  return mapIndexedNotNull { position, item ->
+    when {
+      sharesLine && item === ChatTimelineItem.Thinking -> null
+      item is ChatTimelineItem.ToolActivity && ((sharesLine && position == index) || item.liveTools.values.any { !it.isComplete }) -> item.copy(live = true)
+      else -> item
+    }
+  }
+}
+
+private fun List<ChatTimelineItem>.withCatalogLimits(): List<ChatTimelineItem> =
+  flatMap { item ->
+    val message = (item as? ChatTimelineItem.Message)?.message
+    if (message?.catalogTruncated == true) listOf(ChatTimelineItem.CatalogLimit(message.id), item) else listOf(item)
+  }
 
 // Gateway projects sessions_send user inputs as assistant rows; they still start a new turn.
 internal fun ChatMessage.isForwardedBoundary(): Boolean =
@@ -460,18 +486,6 @@ internal fun ChatTimeline.containsUserMessageVersion(version: String): Boolean =
     message.role.trim().equals("user", ignoreCase = true) && stableMessageVersion(message) == version
   }
 
-internal fun ChatTimeline.withTurnRecap(recap: TurnRecap?): ChatTimeline {
-  if (recap == null) return this
-  // reverseLayout makes index 0 the newest visual edge. The recap replaces the terminal
-  // thinking slot there, while shifting the saved user-message anchor to the same row.
-  return copy(
-    items = listOf(ChatTimelineItem.TurnRecapSummary(recap)) + items,
-    readAnchorIndex = readAnchorIndex?.plus(1),
-    latestContentIndex = 0,
-    latestContentVersion = "$latestContentVersion:recap=${recap.runtimeMs}:${recap.outputTokens ?: ""}",
-  )
-}
-
 // Reader restoration only needs to detect changes at the live edge. Avoid hashing
 // the full transcript whenever a streamed response updates.
 private fun latestContentVersion(
@@ -540,8 +554,8 @@ internal fun chatTimelineItemKey(item: ChatTimelineItem): String =
     is ChatTimelineItem.QuestionPrompt -> "question:${item.prompt.record.id}"
     is ChatTimelineItem.ConnectorSignIn -> "connector-signin:${item.request.serverName}"
     is ChatTimelineItem.WorkedSummary -> "worked:${item.key}"
-    is ChatTimelineItem.TurnRecapSummary -> "turn-recap"
     is ChatTimelineItem.NodePermission -> "node-permission:${item.permission.nodeId}:${item.permission.command}"
+    is ChatTimelineItem.CatalogLimit -> "catalog-limit:${item.messageId}"
     is ChatTimelineItem.SystemNotice -> item.key
     is ChatTimelineItem.SystemDivider -> item.key
     is ChatTimelineItem.StreamingAssistant -> "stream"
