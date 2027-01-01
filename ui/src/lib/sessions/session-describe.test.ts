@@ -198,6 +198,32 @@ describe("session descriptor reads", () => {
     expect(h.read).toHaveBeenCalledTimes(2);
   });
 
+  it.each([false, true])(
+    "does not reuse a pending descriptor after denial (held: %s)",
+    async (held) => {
+      if (held) {
+        await h.sessions.refresh({ agentId: "main" });
+      }
+      const target = { key, agentId: "main" };
+      const access = h.sessions.observeRow(target, () => {}, { withdrawOnAbsence: true });
+      const sibling = { ...initial, key: "agent:work:describe-test" };
+      h.read.mockResolvedValueOnce({ session: sibling });
+      await h.sessions.describe({ key: sibling.key });
+      const pending = h.pending();
+      const old = h.sessions.describe({ key });
+      access.captureReconcile()(undefined);
+      const next = { ...initial, label: "New grant" };
+      h.setRow(next);
+      const fresh = h.sessions.describe(target);
+      pending.resolve({ session: initial });
+      await old;
+      expect(await fresh).toEqual({ session: next });
+      expect(await h.sessions.describe({ key })).toEqual({ session: next });
+      expect(await h.sessions.describe({ key: sibling.key })).toEqual({ session: sibling });
+      expect(h.read).toHaveBeenCalledTimes(3);
+    },
+  );
+
   it("keeps session, agent, preview parameters and request timeout distinct", async () => {
     for (const params of [
       { key },

@@ -26,6 +26,7 @@ import { loadTranscriptCorrectionEventRowsAfterSeqSync } from "./session-transcr
 import { withTranscriptLockSettlement } from "./session-transcript-lock-settlement.js";
 import type { SessionTranscriptCorrectionCommitted } from "./session-transcript-mutation.types.js";
 import { withSessionTranscriptReadSource } from "./session-transcript-read-source.js";
+import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import {
   captureOwnedTranscriptWriteAssertion,
@@ -280,7 +281,15 @@ async function runPreparedTranscriptCorrection<T>(
           assertCurrent();
           return { value };
         },
-        onCommitted: ({ generation }) => ({ generation }),
+        onCommitted: ({ generation, projectionNeedsReconcile }) => {
+          if (projectionNeedsReconcile) {
+            startSessionTranscriptIndexReconcile({
+              ...database,
+              preferredSessionId: resolved.sessionId,
+            });
+          }
+          return { generation };
+        },
       });
       if (!("value" in result)) {
         throw new Error("Transcript correction omitted its selected result");

@@ -57,6 +57,7 @@ function sampleRuntime(result: Result, previous?: GatewaySessionRow | null): Res
 
 export function createSessionDescribeReads(host: {
   connection: SessionConnectionOwner;
+  onIssue: (request: Promise<unknown>) => void;
   canReuse: () => boolean;
   currentRow: (params: Params) => GatewaySessionRow | undefined;
 }) {
@@ -86,7 +87,7 @@ export function createSessionDescribeReads(host: {
       )
     );
   };
-  const describe = async (
+  const describe = (
     params: Params,
     options: { refresh?: boolean; timeoutMs?: number; client?: SessionRequestClient } = {},
   ): Promise<Result> => {
@@ -97,7 +98,7 @@ export function createSessionDescribeReads(host: {
       if (options.refresh && options.client) {
         return options.client.request<Result>("sessions.describe", params, ...requestOptions);
       }
-      throw new Error("gateway not connected");
+      return Promise.reject(new Error("gateway not connected"));
     }
     const impliedAgentId = parseAgentSessionKey(params.key)?.agentId;
     const key = JSON.stringify([
@@ -111,7 +112,7 @@ export function createSessionDescribeReads(host: {
     ]);
     const read = reads.get(key);
     if (read && current(read) && !options.refresh && (!read.result || host.canReuse())) {
-      return read.result ?? read.promise;
+      return read.result ? Promise.resolve(read.result) : read.promise;
     }
     reads.delete(key);
     const request = scope.client.request<Result>("sessions.describe", params, ...requestOptions);
@@ -141,6 +142,7 @@ export function createSessionDescribeReads(host: {
         throw error;
       },
     );
+    host.onIssue(pending.promise);
     reads.set(key, pending);
     trim();
     return pending.promise;
@@ -149,6 +151,25 @@ export function createSessionDescribeReads(host: {
   return {
     describe,
     clear: () => reads.clear(),
+    withdraw(
+      matches: (row: Pick<GatewaySessionRow, "key" | "agentId">, agentId?: string) => boolean,
+      sessionId?: string,
+    ) {
+      for (const [key, read] of reads) {
+        const row = read.result?.session ?? read.issuedRow;
+        if (
+          (sessionId && row && row.sessionId !== sessionId) ||
+          !matches(row ?? read.params, read.params.agentId)
+        ) {
+          continue;
+        }
+        if (read.result) {
+          read.result = { session: null };
+        } else {
+          reads.delete(key);
+        }
+      }
+    },
     invalidateEvent(payload: unknown) {
       if (reads.size === 0) {
         return;

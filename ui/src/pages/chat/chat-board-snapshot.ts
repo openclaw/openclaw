@@ -3,7 +3,6 @@ import {
   cacheChatSessionSnapshot,
   readChatSessionSnapshot,
   type ChatMessageCache,
-  type ChatSessionSnapshot,
 } from "./session-message-cache.ts";
 
 type ChatMessageCacheHost = Parameters<typeof cacheChatSessionSnapshot>[1];
@@ -44,22 +43,4 @@ export function cacheChatBoardSnapshotAfterHydration(
   } else {
     persist();
   }
-}
-
-export function mergeStoredChatSessionSnapshot(
-  cache: ChatMessageCache,
-  host: ChatMessageCacheHost,
-  target: ChatMessageCacheTarget,
-  stored: ChatSessionSnapshot | null,
-): ChatSessionSnapshot | null {
-  const cached = readChatSessionSnapshot(cache, host, target);
-  const board = cached?.board === undefined ? stored?.board : cached.board;
-  const snapshot =
-    stored && cached?.sessionId === null && cached.messages.length === 0
-      ? stored
-      : (cached ?? stored);
-  if (board) {
-    cacheChatBoardSnapshot(cache, host, target, board.snapshot, board.receivedAtMs);
-  }
-  return snapshot && board !== undefined ? { ...snapshot, board } : snapshot;
 }

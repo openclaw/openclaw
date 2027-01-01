@@ -4,7 +4,11 @@ import { routeIdFromPath } from "../app-route-paths.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import { CONTROL_UI_BUILD_INFO } from "../build-info.ts";
 import { generateUUID } from "../lib/uuid.ts";
-import { chatHistoryRequestParams } from "../pages/chat/chat-history-request-params.ts";
+import {
+  CHAT_HISTORY_COMPACT_LIMIT,
+  CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS,
+  CHAT_HISTORY_REQUEST_MAX_BYTES,
+} from "../pages/chat/chat-history-request-params.ts";
 import type { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import { createGatewayCredentials } from "./gateway-store.credentials.ts";
 
@@ -48,22 +52,16 @@ export function startEarlyApplicationGateway(
     false,
     null,
   );
-  const {
-    sessionKey: _key,
-    agentId: _agent,
-    ...history
-  } = chatHistoryRequestParams(
-    "chat.startup",
-    route.sessionKey,
-    undefined,
-    undefined,
-    [],
-    undefined,
-    true,
-  );
+  const history = {
+    toolResultMaxChars: CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS,
+    knownState: {},
+    limit: CHAT_HISTORY_COMPACT_LIMIT,
+    maxBytes: CHAT_HISTORY_REQUEST_MAX_BYTES,
+  };
   const transport = new EarlyGateway(
     {
       ...connection,
+      chatTimeouts: initial.chatTimeoutsFor(connection.url),
       clientName: "openclaw-control-ui",
       clientVersion: CONTROL_UI_BUILD_INFO.version ?? "dev",
       clientBuildId: CONTROL_UI_BUILD_INFO.buildId,
@@ -72,7 +70,9 @@ export function startEarlyApplicationGateway(
       modelCatalog: { agentId: route.agentId, sessionKey: route.sessionKey },
     },
     route.sessionKey,
-    connection.offlineRecoveryAuth ? undefined : history,
+    connection.offlineRecoveryAuth && route.sessionKey !== settings.sessionKey
+      ? undefined
+      : history,
     window.location.href,
   );
   return { transport, credentials };

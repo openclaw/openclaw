@@ -2,11 +2,18 @@ import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { pathForSession } from "../app-session-path-builder.ts";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { recordControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-diagnostics.ts";
+import { waitForControlUiGatewayReconnecting } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { readOutboxQueue } from "./chat-outbox-payloads.test-support.ts";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { twoFrames } from "./chat-presentation.test-support.ts";
+import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
+import {
+  createControlUiE2eSuite,
+  holdModuleResponse,
+} from "./control-ui-e2e-suite.test-support.ts";
 
 const captureUiProof = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
 
@@ -16,23 +23,38 @@ const sessionKey = `agent:main:chat:${id}`;
 const transcript = "The cached conversation is ready before route resolution.";
 const row = createControlUiSessionRow(sessionKey, "Snapshot conversation", 1);
 
-async function openCachedRoute(page: Page) {
+async function openCachedRoute(page: Page, requestProfile = false) {
   const gateway = await installMockGateway(page, {
     subscriptionInitialHistory: false,
     sessionKey,
     authMethod: "trusted-proxy",
     authMode: "trusted-proxy",
+    ...(requestProfile ? { presenceUsers: [] } : {}),
     sessions: [],
-    heldMethods: ["sessions.resolve", "chat.startup", "chat.send"],
+    heldMethods: [
+      "sessions.resolve",
+      "chat.startup",
+      "chat.send",
+      ...(requestProfile ? ["users.self", "sessions.describe"] : []),
+    ],
     sessionTranscripts: {
       [sessionKey]: { messages: [{ role: "assistant", content: transcript }] },
     },
     methodResponses: {
       "sessions.describe": { session: row },
       "sessions.resolve": { ok: true, ...row },
+      ...(requestProfile
+        ? { "users.self": { profile: { id: "writer-a", displayName: "Writer A", emails: [] } } }
+        : {}),
     },
   });
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+  if (requestProfile) {
+    await gateway.waitForRequest("users.self");
+    await gateway.resolveDeferred("users.self");
+    await gateway.waitForRequest("sessions.describe", { match: { key: sessionKey } });
+    await gateway.resolveDeferred("sessions.describe", { session: row });
+  }
   await gateway.waitForRequest("chat.startup");
   await gateway.resolveDeferred("chat.startup");
   await page.getByText(transcript, { exact: true }).waitFor();
@@ -46,7 +68,97 @@ async function openCachedRoute(page: Page) {
   return gateway;
 }
 
+async function reopenCachedRoute(
+  page: Page,
+  gateway: Awaited<ReturnType<typeof openCachedRoute>>,
+  holdLoader: boolean,
+) {
+  const loader = holdLoader
+    ? await holdModuleResponse(
+        page,
+        controlUiE2eBuiltModuleRequest("ui/src/pages/chat/route-loader.ts"),
+      )
+    : undefined;
+  try {
+    await page.goto(new URL(`/chat/main/${id}`, suite.server.baseUrl).href, {
+      waitUntil: "domcontentloaded",
+    });
+    await gateway.waitForRequest("users.self");
+    await loader?.request;
+    expect(await page.getByText(transcript, { exact: true }).count()).toBe(0);
+  } finally {
+    loader?.release();
+  }
+  await gateway.waitForRequest("sessions.resolve");
+  await gateway.waitForRequest("sessions.describe", { match: { key: sessionKey } });
+  await twoFrames(page);
+  expect(await page.getByText(transcript, { exact: true }).count()).toBe(0);
+  await gateway.resolveDeferred("sessions.describe", { session: row });
+}
+
 suite.define(() => {
+  it("keeps a previously admitted conversation readable after a real offline remount", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
+      async ({ page }) => {
+        const others = [1, 2, 3, 4].map((index) =>
+          createControlUiSessionRow(
+            "agent:main:offline-topic-" + index,
+            "Other topic " + index,
+            index + 1,
+          ),
+        );
+        const rows = [row, ...others];
+        const gateway = await installMockGateway(page, {
+          sessionKey,
+          authMode: "trusted-proxy",
+          authMethod: "trusted-proxy",
+          presenceUsers: [{ id: "reader-a", self: true }],
+          sessions: rows,
+          sessionTranscripts: Object.fromEntries(
+            rows.map((entry, index) => [
+              entry.key,
+              {
+                messages: [
+                  { role: "assistant", content: index ? "Other briefing " + index : transcript },
+                ],
+              },
+            ]),
+          ),
+        });
+        const pane = page.locator(".chat-pane-cache__pane--active");
+        const link = (key: string) =>
+          page
+            .locator(
+              '.sidebar-recent-session[data-session-key="' +
+                key +
+                '"] a.sidebar-recent-session__link',
+            )
+            .first();
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        await pane.getByText(transcript, { exact: true }).waitFor();
+        const first = await pane.elementHandle();
+        for (const [index, other] of others.entries()) {
+          await link(other.key).click();
+          await pane.getByText("Other briefing " + (index + 1), { exact: true }).waitFor();
+        }
+        expect(await first?.evaluate((element) => !element.isConnected)).toBe(true);
+        await gateway.setOnline(false);
+        await waitForControlUiGatewayReconnecting(page);
+        const reads = (await gateway.getRequests("chat.startup")).length;
+        await link(sessionKey).click();
+        await pane.getByText(transcript, { exact: true }).waitFor();
+        expect(await gateway.getRequests("chat.startup")).toHaveLength(reads);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        await gateway.setOnline(true);
+        await page.waitForFunction(
+          () => window.openclawControlUi?.snapshot().gatewayPhase === "connected",
+        );
+        expect(await pane.getByText(transcript, { exact: true }).isVisible()).toBe(true);
+      },
+    );
+  });
+
   it("keeps live metadata actions available while only message delivery waits for confirmation", async () => {
     await suite.withPage(
       { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
@@ -319,6 +431,50 @@ suite.define(() => {
             );
             expect(await gateway.getRequests("sessions.resolve")).toHaveLength(1);
           }
+        },
+      );
+    },
+  );
+
+  it.each([false, true])(
+    "keeps mounted Enter unsent while the writer is unknown and the route is pending (loader held: %s)",
+    async (holdLoader) => {
+      await suite.withPage(
+        { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
+        async ({ page }) => {
+          const gateway = await openCachedRoute(page, true);
+          await reopenCachedRoute(page, gateway, holdLoader);
+          const pane = page.locator(".chat-pane-cache__pane--active");
+          const composer = pane.locator(".agent-chat__composer-combobox textarea");
+          await expect.poll(() => composer.isEditable()).toBe(true);
+          expect(
+            await evaluateControlUiContext(page, (context) => ({
+              phase: context.gateway.snapshot.phase,
+              selfUser: context.gateway.snapshot.selfUser,
+            })),
+          ).toEqual({ phase: "connected", selfUser: undefined });
+          expect(
+            await pane.evaluate((element) => Reflect.get(element, "state").isRouteSessionPending()),
+          ).toBe(true);
+          const draft = "Review this draft after confirming the writer";
+          await composer.fill(draft);
+          await composer.press("Enter");
+          await twoFrames(page);
+          expect(await pane.locator(".agent-chat__input--submit-queued").count()).toBe(0);
+          expect(await composer.inputValue()).toBe(draft);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          await gateway.resolveDeferred("users.self");
+          await gateway.waitForRequest("chat.startup");
+          await gateway.resolveDeferred("chat.startup", { messages: [], sessionInfo: row });
+          await gateway.setMethodResponse("sessions.resolve", { ok: true, ...row });
+          await gateway.resolveDeferred("sessions.resolve", { ok: true, ...row });
+          await page.waitForFunction(
+            () => window.openclawControlUi?.snapshot().routeReady === true,
+          );
+          await twoFrames(page);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          expect(await composer.inputValue()).toBe(draft);
+          expect(await composer.isEditable()).toBe(true);
         },
       );
     },

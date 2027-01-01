@@ -34,7 +34,7 @@ import { ControlUiPluginRuntime } from "../plugins/control-ui-runtime.ts";
 import { createAgentSelectionCapability } from "./agent-selection.ts";
 import { selectShellRouteState } from "./app-host-route-state.ts";
 import { AssistantDock } from "./assistant-dock.ts";
-import { finishBootFrame } from "./boot-composer.ts";
+import { bootComposerElement, finishBootFrame, retireBootComposer } from "./boot-composer.ts";
 import { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import {
   applicationRouteLocation,
@@ -68,7 +68,10 @@ import { createScopeUpgradeCapability } from "./device-scope-upgrade.ts";
 import type { EarlyApplicationGateway } from "./early-gateway.ts";
 import { startGatewayPageActivation } from "./gateway-page-activation.ts";
 import { startGatewayPresenceActivity } from "./gateway-presence-activity.ts";
-import { retireGatewayPresentationScope } from "./gateway-presentation-scope.ts";
+import {
+  gatewayPresentationScope,
+  retireGatewayPresentationScope,
+} from "./gateway-presentation-scope.ts";
 import { createApplicationGateway } from "./gateway-store.ts";
 import { createGuestWelcome } from "./guest-welcome-handle.ts";
 import { startControlUiInteractionTiming } from "./interaction-timing.ts";
@@ -111,6 +114,7 @@ export function bootstrapApplication(
     history,
     basePath,
     resourceBasePath,
+    documentGatewayScope,
     documentMode,
     startup,
     settings,
@@ -133,6 +137,9 @@ export function bootstrapApplication(
       persistDefaultConnectionSettings: documentMode === null,
       ownsWarmBoot,
       resourceBasePath,
+      get chatTimeouts() {
+        return initial.chatTimeoutsFor(gateway.connection.gatewayUrl, config.current);
+      },
       getModelCatalogTarget: (gatewayUrl) => {
         const { hello } = gateway.snapshot;
         return resolveBootstrapModelCatalogTarget(history.location(), basePath, gatewayUrl, {
@@ -151,9 +158,6 @@ export function bootstrapApplication(
     settings: { token: gateway.connection.token },
     password: gateway.connection.password,
   });
-  const documentGatewayScope = gatewayCredentialScope(
-    `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${resourceBasePath}`,
-  );
   const isDocumentGateway = () =>
     gatewayCredentialScope(gateway.connection.gatewayUrl) === documentGatewayScope;
   const stopBrowserAuthRecovery = startBrowserAuthRecovery(resourceBasePath, () =>
@@ -218,6 +222,7 @@ export function bootstrapApplication(
     : resolveInitialLocation();
   const config = createApplicationConfigCapability({
     resourceBasePath,
+    embedded: initial.embedded,
     getAuth: getGatewayAuth,
   });
   const documentPreferences = isDocumentGateway() ? config.preferences : undefined;
@@ -444,7 +449,25 @@ export function bootstrapApplication(
   );
   const initialConnectionRevision = gateway.connectionRevision;
   let firstConfigConnection = true;
+  let bootWriter: ReturnType<typeof gatewayPresentationScope> | undefined;
   const stopPostConnect = gateway.subscribe((snapshot) => {
+    const editor = bootComposerElement();
+    if (editor) {
+      const scope = gatewayPresentationScope(gateway);
+      const writer =
+        snapshot.phase === "connected" && snapshot.selfUser?.id && scope.writerReady
+          ? scope
+          : undefined;
+      if (writer && bootWriter && writer !== bootWriter) {
+        retireBootComposer();
+      } else {
+        bootWriter ??= writer;
+        editor.toggleAttribute("data-can-submit", Boolean(writer));
+        if (!writer) {
+          editor.removeAttribute("data-submit-queued");
+        }
+      }
+    }
     if (snapshot.phase === "connected") {
       browserBootstrapAttempted = true;
     }
@@ -670,6 +693,11 @@ export function bootstrapApplication(
             }
             gateway.stop();
           };
+        },
+        () => {
+          const refresh = () => gateway.snapshot.client?.refreshChatTimeouts();
+          refresh();
+          return config.subscribe(refresh);
         },
         () => startGatewayPageActivation(gateway, document, window),
         () => startGatewayPresenceActivity(gateway, document),

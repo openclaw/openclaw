@@ -15,6 +15,7 @@ import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid as mountSolidRoot } from "../../test-helpers/mount-solid.ts";
 import { createActiveSessionPlacement } from "../../test-helpers/session-placement.ts";
+import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import {
   createGatewayBrowserClientFixture,
   createInitializationContext,
@@ -69,6 +70,7 @@ export function mountBoardPanel(
   },
   layout: ChatPageHost["sidebarLayout"],
   container: HTMLElement,
+  context?: ApplicationContext,
 ) {
   const [content, setContent] = createSignal<BoardPanelProps | null>(null);
   const view = mountSolidRoot(
@@ -79,7 +81,10 @@ export function mountBoardPanel(
         },
         children: (current) => createComponent(ChatBoardPanel, merge(current)),
       }),
-    { container },
+    {
+      container,
+      ...(context ? { wrapper: createSolidApplicationContextProvider(context).wrapper } : {}),
+    },
   );
   return {
     ...view,
@@ -113,6 +118,12 @@ export type TestChatPane = HTMLElement &
     applyGatewaySnapshot: (snapshot: ApplicationContext["gateway"]["snapshot"]) => void;
     onHeaderVersionsOpenChange: (open: boolean, close?: () => void) => void;
     setPaneSessionKey: (sessionKey: string) => string | null;
+    synchronizeSessionObservation: () => void;
+    resourceSessionObservation: () => ReturnType<SessionCapability["observeRow"]> | null;
+    retainChatSnapshotAdmission: (
+      observation: ReturnType<SessionCapability["observeRow"]> | null,
+    ) => void;
+    hydrateStoredChatSnapshot: (state: ChatPageHost, sessionKey: string) => void;
     catalogLoadGeneration: number;
     continueCatalogSession: ChatPaneRuntime["continueCatalogSession"];
     forkFromMessage: (entryId: string) => Promise<void>;

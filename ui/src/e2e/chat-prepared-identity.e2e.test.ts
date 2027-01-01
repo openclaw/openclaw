@@ -3,9 +3,13 @@ import path from "node:path";
 import type { ModelsSnapshotEvent } from "@openclaw/gateway-protocol";
 import { GATEWAY_SERVER_CAPS } from "@openclaw/gateway-protocol/frame-guards";
 import { expect, it } from "vitest";
-import { getControlUiContextHandle } from "../test-helpers/control-ui-e2e-context.ts";
+import {
+  evaluateControlUiContext,
+  getControlUiContextHandle,
+} from "../test-helpers/control-ui-e2e-context.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { newChatPage } from "./chat-flow.test-support.ts";
+import { twoFrames } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -21,7 +25,7 @@ const publication = {
   catalog: { models: [] },
 } satisfies ModelsSnapshotEvent;
 
-async function openPendingChat(slugHint = target.slugHint) {
+async function openPendingChat(slugHint = target.slugHint, holdWriter = false) {
   const routeTarget = { ...target, slugHint };
   const page = await newChatPage(suite);
   const gateway = await installMockGateway(page, {
@@ -30,7 +34,24 @@ async function openPendingChat(slugHint = target.slugHint) {
     sessionKey,
     sessions: [{ key: sessionKey, kind: "direct", displayName: "Current title", updatedAt: 1 }],
     historyMessages: [{ role: "assistant", content: historyText }],
-    heldMethods: ["sessions.resolve", "chat.startup", "models.list"],
+    heldMethods: [
+      "sessions.resolve",
+      "chat.startup",
+      "models.list",
+      ...(holdWriter ? ["users.self"] : []),
+    ],
+    ...(holdWriter
+      ? {
+          authMethod: "trusted-proxy" as const,
+          authMode: "trusted-proxy" as const,
+          presenceUsers: [],
+          methodResponses: {
+            "users.self": {
+              profile: { id: "writer-a", displayName: "Writer A", emails: [], updatedAt: 1 },
+            },
+          },
+        }
+      : {}),
   });
   const href = `${suite.server.baseUrl}chat/main/${slugHint}-12345678`;
   await page.goto(href);
@@ -63,6 +84,65 @@ async function openPendingChat(slugHint = target.slugHint) {
 }
 
 suite.define(() => {
+  it.each(["unidentified", "confirmed"] as const)(
+    "only submits mounted Enter for a %s writer",
+    async (writer) => {
+      const { page, gateway, observation, composer, resolve } = await openPendingChat(
+        target.slugHint,
+        true,
+      );
+      await gateway.waitForRequest("users.self");
+      await gateway.emitGatewayEvent("models.snapshot", publication);
+      await expect.poll(() => observation.evaluate((value) => value.accepted)).toBe(true);
+      await expect.poll(() => composer.isEditable()).toBe(true);
+      expect(
+        await evaluateControlUiContext(page, (context) => ({
+          phase: context.gateway.snapshot.phase,
+          selfUser: context.gateway.snapshot.selfUser,
+        })),
+      ).toEqual({ phase: "connected", selfUser: undefined });
+      await gateway.waitForRequest("chat.startup");
+
+      const confirmWriter = async () => {
+        await gateway.resolveDeferred("users.self");
+        await expect
+          .poll(() =>
+            evaluateControlUiContext(page, (context) => context.gateway.snapshot.selfUser?.id),
+          )
+          .toBe("writer-a");
+      };
+      if (writer === "confirmed") {
+        await confirmWriter();
+      }
+      const draft = "Keep this pending draft for the identified writer";
+      await composer.fill(draft);
+      await composer.press("Enter");
+      await twoFrames(page);
+      const draftAfterEnter = await composer.inputValue();
+      if (writer === "unidentified") {
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        await confirmWriter();
+      }
+      await gateway.resolveDeferred("chat.startup");
+      await page.getByText(historyText, { exact: true }).waitFor();
+      await resolve();
+      await page.waitForFunction(() => window.openclawControlUi?.snapshot().routeReady === true);
+      await twoFrames(page);
+      if (writer === "confirmed") {
+        const sent = await gateway.waitForRequest("chat.send");
+        expect(sent.params).toMatchObject({ sessionKey, message: draft });
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+      } else {
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        expect(draftAfterEnter).toBe(draft);
+        expect(await composer.inputValue()).toBe(draft);
+        await composer.fill(draft + " edited");
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      }
+      await observation.dispose();
+    },
+  );
+
   it("keeps live title updates after identity confirmation needs no URL change", async () => {
     const { page, gateway, observation, composer, resolve, routeTarget } =
       await openPendingChat("current-title");

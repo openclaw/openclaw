@@ -87,13 +87,13 @@ import {
   readAcknowledgedInitialRun,
 } from "./initial-turn-handoff-admission.ts";
 import { subscribeInitialTurnHandoff } from "./initial-turn-handoff.ts";
-import { applyChatCacheSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
+import { readChatSessionSnapshot } from "./session-message-cache.ts";
 import { closeSlot } from "./sidebar-layout.ts";
 
 const adoptedWorkContextAttachments = new WeakSet<object>();
 
 export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
-  abstract focusComposerInput(): boolean;
+  private releaseOpeningHistory?: () => void;
   protected abstract forkConversation(title?: string): Promise<ChatCommandDispatchResult>;
   private panelActions: { syncLaunch: () => void; flush: () => void } | undefined;
 
@@ -341,6 +341,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.resumeStagedAttachments();
     super.start();
     const mountGatewayOwner = this.context.gateway.snapshot.client;
+    this.releaseOpeningHistory = this.context.sessions.bindOpeningPane?.(this.sessionKey);
     this.stagedAttachmentGatewayOwner = mountGatewayOwner;
     this.paneResizeObserver = new ResizeObserver((entries) => {
       const width = entries.at(-1)?.contentRect.width;
@@ -406,28 +407,21 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         () => this.state === pageState && this.presented && this.isConnected,
       );
     pageState.refreshSessionPullRequests = (options) => this.refreshSessionPullRequests(options);
-    pageState.openSessionCompanion = (question, images) =>
-      this.openSessionCompanion(pageState, question, "", images);
+    pageState.openSessionCompanion = (question, attachments) =>
+      this.openSessionCompanion(pageState, question, "", attachments);
     this.state = pageState;
     if (this.sessionKey) {
       const initialSessionKey = this.setPaneSessionKey(this.sessionKey);
       if (initialSessionKey && !parseCatalogSessionKey(initialSessionKey)) {
         pageState.client = this.context.gateway.snapshot.client ?? null;
         const initialRun = readAcknowledgedInitialRun(pageState);
-        const snapshot = readChatSessionSnapshot(pageState.chatMessagesBySession, pageState, {
-          sessionKey: initialSessionKey,
-        });
-        if (snapshot && this.ownsChatSnapshot({ sessionKey: initialSessionKey })) {
-          applyChatCacheSnapshot(pageState, snapshot);
-          this.syncSessionReactions();
-          const target = this.resolveChatReadTarget();
-          if (target && snapshot.progressCard !== undefined) {
-            this.progressCards.hydrate(target, snapshot.progressCard);
-          }
-        } else {
-          this.hydrateStoredChatSnapshot(pageState, initialSessionKey);
+        const previousId = initialRun?.sessionId
+          ? readChatSessionSnapshot(pageState.chatMessagesBySession, pageState, pageState)
+              ?.sessionId
+          : undefined;
+        if (!previousId || previousId === initialRun?.sessionId) {
+          admitInitialChatTurn(pageState, initialRun);
         }
-        admitInitialChatTurn(pageState, initialRun);
       }
     }
     chatState.attach(pageState);
@@ -460,10 +454,14 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.applyApplicationConfig(this.context.config.current);
     this.applySessionsState(this.context.sessions.state);
     this.applyGatewaySnapshot(this.context.gateway.snapshot);
+    this.hydrateStoredChatSnapshot(pageState, pageState.sessionKey);
     const handleBrowserAnnotation = (event: Event) => this.receiveBrowserAnnotation(event);
     chatState.addCleanup(listen(window, BROWSER_ANNOTATION_EVENT, handleBrowserAnnotation));
     chatState.addCleanup(
       this.context.gateway.subscribe((next) => {
+        if (next.client !== pageState.client) {
+          this.releaseOpeningHistory = this.context.sessions.bindOpeningPane?.(this.sessionKey);
+        }
         this.applyGatewaySnapshot(next);
         this.activateComposerPresentation();
         this.synchronizeForegroundTranscript();
@@ -623,6 +621,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         resolveSessionKey(this.state.sessionKey, this.context.gateway.snapshot.hello) !==
           nextSessionKey
       ) {
+        this.releaseOpeningHistory?.();
         this.retireTranscriptReads();
       }
       if (nextSessionKey) {
@@ -682,6 +681,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
   }
 
   override afterRender(focusComposerChanged: boolean) {
+    this.retainChatSnapshotAdmission(this.resourceSessionObservation());
     this.panelActions?.syncLaunch();
     void chatAvatars.refreshSenderAgentAvatars(this.state);
     const textarea = getChatComposerState(this.presentationId).composerTextarea;
@@ -731,6 +731,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
   }
 
   override dispose() {
+    this.releaseOpeningHistory?.();
+    this.releaseOpeningHistory = undefined;
     this.forgetMobilePresentation();
     this.retireTranscriptReads();
     this.panelActions = undefined;

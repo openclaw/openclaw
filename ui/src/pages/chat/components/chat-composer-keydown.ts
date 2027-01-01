@@ -21,6 +21,7 @@ type ComposerKeyDownDeps = {
   mentionMenuHost: HumanMentionMenuHost;
   sendShortcut: ChatSendShortcut;
   canSubmitDraft: (draft: string) => boolean;
+  hasConfirmedWriter: () => boolean;
   submitDraft: (
     draft: string,
     event: KeyboardEvent,
@@ -51,6 +52,7 @@ export function createComposerKeyDownHandler({
   mentionMenuHost,
   sendShortcut,
   canSubmitDraft,
+  hasConfirmedWriter,
   submitDraft,
   queueSubmit,
   onStop,
@@ -192,6 +194,7 @@ export function createComposerKeyDownHandler({
     if (matchesSendShortcut(event, sendShortcut)) {
       if (
         event.repeat ||
+        !hasConfirmedWriter() ||
         state.slashMenu.state.pendingSkillPick ||
         state.pendingRecallRevision === state.editRevision
       ) {
@@ -218,7 +221,9 @@ export function createComposerKeyDownHandler({
       if (!canSubmitDraft(target.value)) {
         if (props.submitPending) {
           event.preventDefault();
-          queueSubmit(target.value);
+          if (props.connected) {
+            queueSubmit(target.value);
+          }
         }
         return;
       }

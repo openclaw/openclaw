@@ -228,6 +228,52 @@ async function descriptorOwner(
 }
 
 describe("session row observations", () => {
+  it("withdraws the named row from open lists and older reads until a fresh grant", async () => {
+    const row = { ...workRow, sessionId: mainRow.sessionId };
+    const h = await descriptorOwner(row);
+    const target = { key: row.key, agentId: "work" };
+    const query = { agentId: target.agentId, search: "Work", limit: 1 };
+    const managed = h.sessions.observeList(query, () => {});
+    h.disposers.push(managed.dispose);
+    h.reply("sessions.list", query, sessionsResult([row], 200));
+    await managed.refresh();
+    expect(h.sessions.listSnapshot(query).result?.sessions).toEqual([row]);
+    h.reply("sessions.describe", target, { session: row });
+    expect((await h.sessions.describe(target)).session).toMatchObject(row);
+    const auxiliary = h.sessions.observeRow(target, () => {});
+    const access = h.sessions.observeRow(target, () => {}, { withdrawOnAbsence: true });
+    h.disposers.push(auxiliary.dispose, access.dispose);
+    auxiliary.captureReconcile()(undefined);
+    expect(h.observation.row).toMatchObject(row);
+    expect(h.sessions.listSnapshot(query).result?.sessions).toEqual([row]);
+    const earlier = h.holdDescribe();
+    const deny = access.captureReconcile();
+    const pending = createDeferred<SessionsListResult>();
+    h.reply("sessions.list", query, pending.promise);
+    const refresh = managed.refresh();
+    deny(undefined);
+    expect(h.observation.row).toBeNull();
+    expect(h.sessions.listSnapshot(query).result?.sessions).toEqual([]);
+    pending.resolve({ ...sessionsResult([row], 200), hasMore: true, nextOffset: 1 });
+    await refresh;
+    expect(h.sessions.listSnapshot(query).result).toMatchObject({
+      sessions: [],
+      count: 0,
+      hasMore: true,
+      nextOffset: 1,
+    });
+    expect((await h.sessions.describe(target)).session).toBeNull();
+    earlier.response.resolve({ session: row });
+    await earlier.settled;
+    expect(h.observation.row).toBeNull();
+    h.keepMain();
+    h.reply("sessions.describe", target, { session: row });
+    const fresh = h.observation.captureReconcile();
+    fresh((await h.sessions.describe(target, { refresh: true })).session ?? undefined);
+    expect(h.observation.row).toMatchObject(row);
+    h.keepMain();
+  });
+
   it("keeps completed Swarm details while an invalidated list settles before the fresh descriptor", async () => {
     const swarm: NonNullable<GatewaySessionRow["swarm"]> = {
       groups: [

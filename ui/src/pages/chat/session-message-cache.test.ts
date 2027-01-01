@@ -471,9 +471,11 @@ describe("session message cache", () => {
     expect(read(target.sessionKey)?.board?.snapshot).toEqual(board);
     const foreign = { ...host, client: { recoveryScope: "account-b" } };
     expect(readChatSessionSnapshot(cache, foreign, target)).toBeNull();
+    write(widgetSnapshot(["replacement"], "session-3"), target.sessionKey);
+    expect(read(target.sessionKey)?.board).toBeUndefined();
     cacheChatBoardSnapshotAfterHydration(host, target, null, 100, () => true);
     expect(read(target.sessionKey)?.board).toBeNull();
-    write(widgetSnapshot(["refreshed"], "session-2"), target.sessionKey);
+    write(widgetSnapshot(["refreshed"], "session-3"), target.sessionKey);
     expect(read(target.sessionKey)?.board).toBeNull();
   });
 

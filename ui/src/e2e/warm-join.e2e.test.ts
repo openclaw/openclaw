@@ -160,6 +160,8 @@ async function prepareWarmPage(page: Page) {
   );
   expect(saved).toMatchObject({
     snapshot: {
+      sessionId: fixture.scenario.sessions!.find((row) => row.key === fixture.selectedSessionKey)!
+        .sessionId,
       details: {
         docking: { wide: true, layout: expect.stringMatching(/^\[1720(?:,|\])/u) },
         automations: { rows: expect.any(Array) },
@@ -189,18 +191,16 @@ async function prepareWarmPage(page: Page) {
   await page.clock.install();
   await pauseVirtualClock(page);
 
-  const refreshMethods = [
-    "sessions.list",
-    "sessions.describe",
-    "sessions.groups.list",
-    "cron.list",
-    "chat.history",
-  ];
+  const refreshMethods = ["sessions.groups.list", "cron.list", "chat.history"];
+  const liveRow = page
+    .locator('aside.sidebar[data-snapshot-state="live"] .sidebar-recent-session[data-session-key]')
+    .nth(1);
   const savedTitle = "Project dashboard 1";
   const checkpoint = pane.locator(".chat-virtual-row .chat-text", {
     hasText: "Project checkpoint 240",
   });
   return {
+    liveRow,
     async signIn() {
       await gateway.waitForRequest("connect");
       const samples: Surface[] = await page.evaluate(
@@ -241,10 +241,7 @@ async function prepareWarmPage(page: Page) {
         await gateway.setMethodDelay(method, null);
       }
       await page.clock.resume();
-      await page
-        .locator('aside.sidebar[data-snapshot-state="live"] [data-session-key]')
-        .first()
-        .waitFor();
+      await liveRow.waitFor();
       await page.waitForFunction(() => {
         const active = document.querySelector<ChatPaneElement>(".chat-pane-cache__pane--active");
         return active?.transcriptReady && active.transcriptLoading === false;
@@ -302,7 +299,7 @@ suite.define(() => {
     });
   });
 
-  it("reveals cached sidebar, transcript and Details together after independent commits", async () => {
+  it("shows the admitted chat and Details without waiting on the live sidebar", async () => {
     await suite.withPage({ viewport, serviceWorkers: "block" }, async ({ page }) => {
       const warm = await prepareWarmPage(page);
       const pane = await holdModuleResponse(
@@ -323,19 +320,20 @@ suite.define(() => {
         await releaseModule(page, pane);
         await page.clock.runFor(100);
         await page.locator(".chat-virtual-row").first().waitFor({ state: "attached" });
-        expect(await readSurface(page)).toEqual({
+        const chatOnly = {
           skeleton: false,
           sidebar: false,
-          transcript: false,
-          details: false,
+          transcript: true,
+          details: true,
           routeError: false,
-        });
+        };
+        expect(await readSurface(page)).toEqual(chatOnly);
+        const admitted = await page.evaluate(
+          () => Reflect.get(window, "warmJoinSurface").samples.length,
+        );
         await releaseModule(page, sidebar);
-        await page
-          .locator('aside.sidebar[data-snapshot-state="cached"] [data-session-key]')
-          .first()
-          .waitFor({ state: "attached" });
         await page.clock.runFor(300);
+        await warm.liveRow.waitFor({ state: "attached" });
         await expect
           .poll(() =>
             page.evaluate(() => document.documentElement.hasAttribute("data-openclaw-warm-frame")),
@@ -345,10 +343,17 @@ suite.define(() => {
         const samples: Surface[] = await page.evaluate(
           () => Reflect.get(window, "warmJoinSurface").samples,
         );
-        expect(samples.length).toBeGreaterThan(0);
-        for (const surface of samples) {
-          expectComplete(surface);
+        expect(samples.length).toBeGreaterThan(admitted);
+        let joined = false;
+        for (const surface of samples.slice(admitted)) {
+          joined ||= surface.sidebar;
+          if (joined) {
+            expectComplete(surface);
+          } else {
+            expect(surface).toEqual(chatOnly);
+          }
         }
+        expect(joined).toBe(true);
         const probe = await page.evaluate(() => Reflect.get(window, "__warmReloadProof"));
         expect(probe.firstTranscriptDomMs).not.toBeNull();
         expect(probe.firstDetailsDomMs).not.toBeNull();
@@ -494,6 +499,10 @@ suite.define(() => {
         page,
         controlUiE2eBuiltModuleRequest("ui/src/pages/chat/route-entry.ts"),
       );
+      const sidebar = await holdModuleResponse(
+        page,
+        controlUiE2eBuiltModuleRequest("ui/src/components/sidebar-agent-roster.tsx"),
+      );
       try {
         await page.reload({ waitUntil: "domcontentloaded" });
         await pane.request;
@@ -510,9 +519,11 @@ suite.define(() => {
         await releaseModule(page, pane);
         await page.clock.runFor(300);
         expect(await readSurface(page)).toMatchObject({ sidebar: false, transcript: true });
+        await releaseModule(page, sidebar);
         await warm.refresh();
       } finally {
         pane.release();
+        sidebar.release();
       }
     });
   });

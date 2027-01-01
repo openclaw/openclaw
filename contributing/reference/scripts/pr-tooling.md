@@ -287,7 +287,14 @@ volume. The 8 GiB minimum combines the managed setup policy's 4 GiB setup allowa
 and 4 GiB reserve. Frozen installs check before exporting a stage and again
 immediately before pnpm. At each checkpoint the wrapper first tries to hold
 the matching entry under the metadata lock. If another wrapper published it
-during export, the caller discards its own stage and uses the held entry.
+during export or installation, the caller holds the winning entry and discards
+its own stage. A failed install or late capacity refusal also discards the
+unpublished stage. The wrapper verifies ownership under the metadata lock,
+removes the directory outside the lock while its operation lease protects it,
+then clears the matching `install` transition under the lock. If the stage was
+already renamed, its transition remains available for recovery. Interrupted
+installs are replayed during collection.
+
 Shared-tooling replacements check before creating their checkout and again
 before pnpm. After qualifying the staging checkout, the resolver checks the
 keyed and numbered installations again. If a peer published a matching
@@ -442,6 +449,22 @@ review round. Note that `pnpm tsgo` (`tsgo:core`) and plain `pnpm check` skip
 `src/**/*.test.ts` and `extensions/**/*.test.ts` unless `--include-test-types`
 or `pnpm check:changed` is used; `scripts/pr prepare-gates` automatically adds
 `--include-test-types` when the PR changes test or test-helper files.
+
+To diagnose slow review setup, set `OPENCLAW_PR_PHASE_TIMINGS=1` for the
+command, for example `OPENCLAW_PR_PHASE_TIMINGS=1 scripts/pr review-init <PR>`.
+Look for `openclaw-pr-timing` lines on stderr. They report elapsed seconds for
+workflow selection, wrapper bootstrap, inventory verification, export,
+dependency setup, PR locking, GitHub authentication, workflow qualification,
+and review steps that ran. The nested `git-fetch`, `git-restore`, and
+`git-checkout` timings distinguish Git operations. The
+`dependency-cache-metadata-wait` timing isolates lock acquisition.
+`review-artifact-stamp-check` measures the check for a reusable artifact.
+`review-artifact-template` measures fresh template generation.
+
+Enclosing phases include their nested timings. A phase can repeat across
+wrapper reentry. Records can be absent when a retained workflow lacks timing
+support, timing output is unavailable, or the shell exits during a phase. Use
+the command exit status to determine the result.
 
 Before the first `review-init`, run:
 

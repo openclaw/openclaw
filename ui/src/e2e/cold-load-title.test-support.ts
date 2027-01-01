@@ -1,4 +1,5 @@
 import type { GatewaySessionRow } from "../api/types.ts";
+import type { SessionRowObservation } from "../lib/sessions/session-capability.ts";
 import type { ChatPageHost } from "../pages/chat/chat-state-host.ts";
 import type { SessionSnapshotStore } from "../pages/chat/session-snapshot-store.ts";
 
@@ -10,7 +11,11 @@ type TitleOwner = {
   transcriptSessionProps(row: GatewaySessionRow | undefined): {
     transcriptMetadata?: GatewaySessionRow;
   };
-  hydrateStoredChatSnapshot(state: ChatPageHost, key: string): void;
+  hydrateStoredChatSnapshot(
+    state: ChatPageHost,
+    key: string,
+    observation: SessionRowObservation,
+  ): void;
   applySessionsState(publication: ChatPageHost["sessions"]["state"]): void;
 };
 
@@ -138,16 +143,16 @@ export function installColdLoadTitleTrace(input: { sessionKey: string; expectedT
     };
     preserve(owner, "hydrateStoredChatSnapshot");
     const originalHydrate = owner.hydrateStoredChatSnapshot.bind(owner);
-    owner.hydrateStoredChatSnapshot = function (state, key) {
-      if (key === input.sessionKey) {
+    owner.hydrateStoredChatSnapshot = function (...args) {
+      if (args[1] === input.sessionKey) {
         record("hydration-start", {});
         const store = this.sessionSnapshotStore;
         if (store && !captured.has(store)) {
           captured.add(store);
           preserve(store, "read");
           const originalRead = store.read.bind(store);
-          store.read = function (cacheKey) {
-            const reading = originalRead.call(this, cacheKey);
+          store.read = function (...readArgs) {
+            const reading = originalRead(...readArgs);
             void reading.then(
               (snapshot) => record("cache-read", { metadata: row(snapshot?.transcriptMetadata) }),
               () => record("cache-read-error", {}),
@@ -156,7 +161,7 @@ export function installColdLoadTitleTrace(input: { sessionKey: string; expectedT
           };
         }
       }
-      return originalHydrate.call(this, state, key);
+      return originalHydrate(...args);
     };
   };
   const OriginalWeakMap = window.WeakMap;

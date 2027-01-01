@@ -41,7 +41,7 @@ import {
 import {
   getChatHistoryLoadState,
   isChatHistoryLoading,
-  synchronizeInitialChatSnapshotConnection,
+  retireInitialChatSnapshot,
 } from "./chat-history-state.ts";
 import {
   disposeSelectedSessionMessageSubscription,
@@ -305,8 +305,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     }
     const previousMediaAuthToken = resolveControlUiAuthToken(state);
     const presentationOwner = gatewayPresentationScope(this.context.gateway);
-    const mounted = this.pairingPresentationOwner !== undefined;
-    const pairingOwnerChanged = mounted && this.pairingPresentationOwner !== presentationOwner;
+    const pairingOwnerChanged =
+      this.pairingPresentationOwner !== undefined &&
+      this.pairingPresentationOwner !== presentationOwner;
     if (pairingOwnerChanged && this.sessionSnapshotStore) {
       return;
     }
@@ -454,11 +455,14 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         this.replaceStagedAttachmentGatewayOwner(snapshot.client);
       }
     });
-    synchronizeInitialChatSnapshotConnection(state);
+    if (!state.connected) {
+      retireInitialChatSnapshot(state);
+    }
     const recoveryReady = readsAvailable && Boolean(state.client?.recoveryScopeReady);
     const resumeOutboxes = recoveryReady && (clientChanged || !this.outboxRecoveryReady);
     this.outboxRecoveryReady = recoveryReady;
     this.refreshBoardSubscriptions();
+    this.synchronizeSessionObservation();
     const routeSessionKey = this.sessionKey.trim();
     const catalogRouteKey = parseCatalogSessionKey(routeSessionKey);
     if (
@@ -467,22 +471,12 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       !catalogRouteKey &&
       (sourceChanged || this.connectedClient !== snapshot.client)
     ) {
-      if (
-        mounted &&
-        !wasConnected &&
-        state.connected &&
-        !state.currentSessionId &&
-        !reactionOwnerChanged
-      ) {
-        this.hydrateStoredChatSnapshot(state, state.sessionKey);
-      }
       void syncSelectedSessionMessageSubscription(state, {
         force: true,
         initialHistory: true,
         beforeHello: !state.connected,
       });
     }
-    this.synchronizeSessionObservation();
     if (readsResumed && !sourceChanged && this.presented) {
       this.markSessionRead(selectedChatSessionRow(state));
     }

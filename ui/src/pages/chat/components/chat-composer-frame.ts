@@ -1,5 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { EnvironmentsListResult } from "../../../../../packages/gateway-protocol/src/schema/environments.ts";
+import { gatewayPresentationScope } from "../../../app/gateway-presentation-scope.ts";
 import { hasOperatorAdminAccess } from "../../../app/operator-access.ts";
 import {
   normalizeChatSendShortcut,
@@ -186,6 +187,14 @@ export function createChatComposerContext(
   };
   const client = props.gatewayClient;
   const agentId = props.currentAgentId;
+  const hasConfirmedWriter = () => {
+    const gateway = props.contextGateway;
+    if (!gateway) {
+      return true;
+    }
+    const owner = gatewayPresentationScope(gateway);
+    return owner === props.gatewayScope && owner.writerReady;
+  };
   const slashMenuHost: SlashMenuHost = {
     ...skillMenuHost,
     deviceEnvironments:
@@ -211,6 +220,7 @@ export function createChatComposerContext(
     resolveArgOptions: (command) => resolveChatSlashCommandArgOptions(command, props),
     runCommand: () => submitDraft(props.getDraft?.() ?? props.draft),
     canRun: (inline, command, args = "") =>
+      hasConfirmedWriter() &&
       props.canSend &&
       state.slashCommandDispatchConnected &&
       !(inline && !props.onSlashCommand) &&
@@ -261,6 +271,7 @@ export function createChatComposerContext(
 
   const recalling = () => state.pendingRecallRevision === state.editRevision;
   const canSubmitDraft = (draft: string) =>
+    hasConfirmedWriter() &&
     props.canSend &&
     (!props.modelRequiredReason ||
       (!goalComposer.active &&
@@ -362,6 +373,7 @@ export function createChatComposerContext(
     mentionMenuHost,
     sendShortcut,
     canSubmitDraft,
+    hasConfirmedWriter,
     submitDraft,
     queueSubmit: queuedSubmit.queueSubmit,
     onStop,

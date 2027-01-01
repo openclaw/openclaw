@@ -9,14 +9,24 @@ export function createQueuedSubmit(
   submitDraft: (draft: string) => void,
 ) {
   const queued = state.presentation.queuedSubmit;
-  const submitQueued = queued !== null && queued === visibleDraft;
+  const submitQueued = queued?.draft === visibleDraft && queued.isCurrent?.() !== false;
   return {
     submitQueued,
     queuedSubmitDue:
       queued !== null && (!submitQueued || !props.submitPending || canSubmitDraft(visibleDraft)),
     queueSubmit: (draft: string) => {
+      const scope = state.composerDraftScope;
+      const gatewayScope = props.gatewayScope;
+      const writerId = props.contextGateway?.snapshot.selfUser?.id;
       commitComposerDraft(props, draft);
-      queueComposerSubmit(state, draft);
+      queueComposerSubmit(
+        state,
+        draft,
+        () =>
+          scope === state.composerDraftScope &&
+          gatewayScope === props.gatewayScope &&
+          writerId === props.contextGateway?.snapshot.selfUser?.id,
+      );
     },
     flushQueuedSubmit: () => {
       const current = state.presentation.queuedSubmit;
@@ -24,11 +34,12 @@ export function createQueuedSubmit(
         return;
       }
       const draft = props.getDraft?.() ?? props.draft;
-      if (current === draft && props.submitPending && !canSubmitDraft(draft)) {
+      const matches = current.draft === draft && current.isCurrent?.() !== false;
+      if (matches && props.submitPending && !canSubmitDraft(draft)) {
         return;
       }
       queueComposerSubmit(state, null);
-      if (current === draft) {
+      if (matches) {
         submitDraft(draft);
       }
     },

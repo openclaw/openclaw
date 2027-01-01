@@ -70,8 +70,6 @@ function fixture(initialAgentId = "main", mode: "chip" | "roster" = "roster") {
   const foreground = { foregroundReady: true };
   const host: Parameters<typeof createSidebarSnapshot>[0] = {
     hostElement: document.createElement("aside"),
-    activeRouteId: "chat",
-    sessionKey: "agent:main:cedar",
     isConnected: true,
     get sidebarAgentsMode() {
       return sidebarMode;
@@ -176,7 +174,7 @@ describe("sidebar snapshot lifecycle", () => {
     return { ...test, store };
   }
 
-  it("restores saved rows only after matching sign-in while the live roster is pending", async () => {
+  it("keeps saved rows private after matching sign-in while the live roster is pending", async () => {
     const store = new SessionSnapshotStore();
     store.connect();
     const test = fixture();
@@ -194,22 +192,21 @@ describe("sidebar snapshot lifecycle", () => {
     test.publish({ hello, selfUser: undefined });
     expect(read).not.toHaveBeenCalled();
     expect(test.host.sidebarSnapshot).toBeNull();
-    Object.assign(test.host, { sessionKey: "" });
     test.publish({ hello });
-    expect(read).toHaveBeenCalledExactlyOnceWith(
-      sidebarSnapshotScopeKey(scope),
-      parseSidebarSnapshot,
-    );
-    await read.mock.results[0]?.value;
-    expect(test.host.sidebarSnapshot).toBeNull();
-    Object.assign(test.host, { sessionKey: "agent:main:cedar" });
     test.snapshotOwner.synchronize();
-    await test.restored;
-    expect(test.host.sidebarSnapshot).toEqual(model);
-    void test.settle();
-    test.snapshotOwner.synchronize();
+    await capture(test.snapshotOwner);
     expect(test.host.sidebarSnapshot).toBeNull();
-    expect(read).toHaveBeenCalledOnce();
+    expect(test.snapshotOwner.read().captureStatus).toBe("unsettled");
+    expect(read).not.toHaveBeenCalled();
+    const saved = test.settle({ ...model, entries: ["route:cron"] });
+    test.snapshotOwner.synchronize();
+    await vi.advanceTimersByTimeAsync(500);
+    await saved;
+    expect(test.host.sidebarSnapshot).toBeNull();
+    expect(await store.readSidebar(sidebarSnapshotScopeKey(scope), parseSidebarSnapshot)).toEqual({
+      ...model,
+      entries: ["route:cron"],
+    });
   });
 
   it("saves when live readiness settles without another render capture", async () => {

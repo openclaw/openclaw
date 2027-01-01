@@ -48,9 +48,12 @@ export function createSessionObservationRefresh(
     }
     pending = false;
     failedListRevision = undefined;
-    const reconcile = selected.captureReconcile();
-    reading = sessions
-      .describe(target, { client })
+    const request = sessions.describe(
+      target,
+      selected.hasObserved && !selected.row ? { client, refresh: true } : { client },
+    );
+    const reconcile = selected.captureReconcile(request);
+    reading = request
       .then(({ session }) => {
         if (current()) {
           reconcile(session ?? undefined);

@@ -227,16 +227,21 @@ suite.define(() => {
           await gateway.deferNext("chat.startup");
           await gateway.setMethodDelay("models.list", "forever");
           await gateway.resolveDeferred("connect");
+          await gateway.waitForRequest("sessions.describe");
+          expect(await page.getByText(text, { exact: true }).count()).toBe(0);
+          expect(await stop.count()).toBe(0);
+          await releaseSessionRow();
           await page.getByText(text, { exact: true }).waitFor();
+          expect(await page.locator('aside.sidebar[data-snapshot-state="cached"]').count()).toBe(0);
         };
         const releaseHistory = async () => {
           await gateway.resolveDeferred("chat.startup");
           await gateway.setMethodDelay("models.list", null);
         };
         await reloadCachedComposer();
-        await page
-          .locator('aside.sidebar[data-snapshot-state="cached"]')
-          .getByText(cached.label, { exact: true })
+        await pane
+          .locator(".chat-pane__session-title-text")
+          .filter({ hasText: cached.label })
           .waitFor();
         await pane
           .locator(".agent-chat__input")
@@ -253,10 +258,10 @@ suite.define(() => {
         });
         expect(await ring.getAttribute("aria-label")).toContain("14%");
         expect(await stopAppearance()).toEqual(liveStopAppearance);
-        expect(await stop.isDisabled()).toBe(true);
-        await stop.click({ force: true });
+        expect(await stop.isEnabled()).toBe(true);
         expect(await gateway.getRequests("sessions.abort")).toHaveLength(0);
-        for (const control of [model, effort, permission]) {
+        expect(await permission.isEnabled()).toBe(true);
+        for (const control of [model, effort]) {
           expect(await control.getAttribute("aria-disabled")).toBe("true");
           expect(await control.getAttribute("aria-description")).toContain("Refreshing");
           await control.click({ force: true });
@@ -267,7 +272,7 @@ suite.define(() => {
           0,
         );
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
-        const freshHistory = "Live history arrived before the session row.";
+        const freshHistory = "Live history followed the confirmed session row.";
         await gateway.setMethodResponse("chat.startup", {
           sessionId: cached.sessionId,
           messages: [
@@ -278,14 +283,18 @@ suite.define(() => {
         await releaseHistory();
         await pane.locator("p").getByText(freshHistory, { exact: true }).waitFor();
         expect(await permission.getAttribute("data-chat-select-value")).toBe("");
-        expect(await permission.isDisabled()).toBe(true);
-        await releaseSessionRow();
         await expect.poll(() => permission.isEnabled()).toBe(true);
         await expect.poll(() => model.getAttribute("aria-disabled")).toBe("false");
         expect(await stop.isEnabled()).toBe(true);
         expect(await permission.textContent()).toContain("Full access");
         const pendingPermissionBox = await permission.boundingBox();
         await releaseAgents();
+        await gateway.waitForRequest("sessions.list");
+        await gateway.resolveDeferred("sessions.list");
+        await page
+          .locator('aside.sidebar[data-snapshot-state="live"]')
+          .getByText(cached.label, { exact: true })
+          .waitFor();
         await expect.poll(() => permission.textContent()).toContain("Full access");
         expect(await permission.boundingBox()).toEqual(pendingPermissionBox);
         await flushSnapshot();
@@ -337,15 +346,14 @@ suite.define(() => {
         expect(await model.getAttribute("aria-busy")).toBe("false");
         expect(await model.getAttribute("aria-disabled")).toBe("true");
         expect(await effort.getAttribute("aria-disabled")).toBe("true");
-        expect(await permission.getAttribute("data-chat-select-value")).toBe("");
-        expect(await permission.isDisabled()).toBe(true);
-        expect(await ring.getAttribute("aria-label")).toContain("14%");
+        expect(await permission.getAttribute("data-chat-select-value")).toBe("workspace");
+        expect(await permission.isEnabled()).toBe(true);
+        expect(await ring.getAttribute("aria-label")).toContain("42%");
         const retainedRing = await ring.elementHandle();
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
 
         await releaseHistory();
-        await releaseSessionRow();
         await expect
           .poll(() => model.getAttribute("data-chat-select-value"))
           .toBe("openai/alternate-example");
@@ -380,10 +388,9 @@ suite.define(() => {
         });
         await reloadCachedComposer();
         await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("low");
-        expect(await permission.getAttribute("data-chat-select-value")).toBe("workspace");
-        expect(await permission.isDisabled()).toBe(true);
+        expect(await permission.getAttribute("data-chat-select-value")).toBe("");
+        expect(await permission.isEnabled()).toBe(true);
         await releaseHistory();
-        await releaseSessionRow();
         await expect.poll(() => model.textContent()).toContain("Reasoning example");
         await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("");
         await expect.poll(() => effort.textContent()).toContain("Medium");
@@ -402,7 +409,6 @@ suite.define(() => {
           const retainedPermission = await permission.elementHandle();
           const before = await permission.boundingBox();
           await releaseHistory();
-          await releaseSessionRow();
           await expect.poll(() => permission.isEnabled()).toBe(true);
           expect(await permission.textContent()).toContain(previousLabel);
           expect(await permission.boundingBox()).toEqual(before);
@@ -418,7 +424,6 @@ suite.define(() => {
         await reloadCachedComposer();
         expect(await permission.textContent()).toBe("Default");
         await releaseHistory();
-        await releaseSessionRow();
         await releaseAgents();
         await gateway.waitForRequest("sessions.list");
         await gateway.resolveDeferred("sessions.list");

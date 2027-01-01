@@ -40,6 +40,17 @@ it.each([
   },
   { key: "agent:other:conversation", url: "/settings", expected: null },
   { key: "agent:main:conversation", url: "/chat/main/12345678", expected: null },
+  ...[
+    ["main/12345678-90ab-4def-8234-567890abcdef", true],
+    ["main/1234567890ab4def8234567890abcdef", true],
+    ["main/12345678-90ab-4def-8234-567890abcdee", false],
+    ["other/12345678-90ab-4def-8234-567890abcdef", false],
+    ["main/12345678", false],
+  ].map(([path, matches]) => ({
+    key: "agent:main:chat:12345678-90ab-4def-8234-567890abcdef",
+    url: `/chat/${path}`,
+    expected: matches ? "agent:main:chat:12345678-90ab-4def-8234-567890abcdef" : null,
+  })),
   {
     key: "agent:main:dashboard:12345678-90ab-4def-8234-567890abcdef",
     url: "/dashboard/main/mission-control",

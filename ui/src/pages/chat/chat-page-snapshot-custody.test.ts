@@ -59,7 +59,11 @@ it.each([false, true])(
       sessionId: "research-stored-session",
     };
     const writer = new SessionSnapshotStore();
-    const h = createMountedPanes([]);
+    const pendingHistory = createDeferred();
+    const h = createMountedPanes([], "main", undefined, {
+      "chat.startup": () => pendingHistory.promise,
+      "chat.history": () => pendingHistory.promise,
+    });
     const context = h.context;
     const client = expectDefined(context.gateway.snapshot.client, "fixture client");
     const snapshotHost = {
@@ -178,6 +182,23 @@ it.each([false, true])(
           value instanceof ChatPaneRuntime && value.element === paneElement,
       );
       expect(expectDefined(pane, "mounted pane runtime").element).toBe(paneElement);
+      expect(chatHistoryRequests(pageState()).initialSnapshotHydration).toBeUndefined();
+      expect(pageState().chatMessages).toEqual([]);
+      Object.defineProperty(client, "recoveryScopeReady", { configurable: true, value: true });
+      h.pane.applyGatewaySnapshot({
+        ...context.gateway.snapshot,
+        phase: "connected",
+        selfUser: null,
+      });
+      const observation = context.sessions.observeRow({ key: "global", agentId: "main" }, () => {});
+      observation.captureReconcile()({
+        key: "global",
+        agentId: "main",
+        sessionId: "main-stored-session",
+        kind: "global",
+        updatedAt: 1,
+      });
+      observation.dispose();
       expect(chatHistoryRequests(pageState()).initialSnapshotHydration).toBeDefined();
       await entered.promise;
       expect(pane?.agentId).toBeUndefined();
@@ -213,6 +234,7 @@ it.each([false, true])(
     } finally {
       release.resolve();
       view?.unmount();
+      pendingHistory.resolve();
       container.remove();
       await pane?.sessionSnapshotStore?.whenIdle();
       lifecycle.abort();

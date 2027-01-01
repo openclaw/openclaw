@@ -24,6 +24,7 @@ function bootGateway(page: Parameters<typeof installMockGateway>[0], heldMethods
   return installMockGateway(page, {
     sessionKey,
     sessions: [{ key: sessionKey, kind: "direct", sessionId: "boot-composer-session" }],
+    presenceUsers: [{ id: "confirmed-writer", self: true }],
     historyMessages: [{ role: "assistant", content: "Earlier reply", timestamp: 1 }],
     heldMethods,
     awaitInitialRoster: false,
@@ -143,13 +144,13 @@ suite.define(() => {
 
       await gateway.waitForRequest("connect");
       await gateway.resolveDeferred("connect");
+      await gateway.waitForRequest("sessions.resolve");
       await page.keyboard.type("composer");
       await page.keyboard.press("Enter");
       expect(await routeFrame.inputValue()).toBe("Ship the boot composer");
       expect(await routeFrame.getAttribute("data-submit-queued")).toBe("");
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
 
-      await gateway.waitForRequest("sessions.resolve");
       await gateway.resolveDeferred("sessions.resolve");
       const send = await gateway.waitForRequest("chat.send");
       expect(send.params).toMatchObject({ sessionKey, message: "Ship the boot composer" });

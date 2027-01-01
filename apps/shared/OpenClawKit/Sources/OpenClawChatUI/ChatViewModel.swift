@@ -186,6 +186,8 @@ public final class OpenClawChatViewModel {
     }
 
     public internal(set) var healthOK: Bool = false
+    /// Set while the session behind this chat does not exist yet; its first send creates it.
+    var sessionOpener: (key: String, open: OpenClawChatSessionOpener)?
     /// Bumped after every successful group-catalog mutation so views keyed on it
     /// refetch; catalog-only changes (e.g. creating an empty group) alter no
     /// session rows and would otherwise stay stale until reconnect.
@@ -506,6 +508,8 @@ public final class OpenClawChatViewModel {
     var startingChatChecks: [OpenClawChatOutboxScope: Int] = [:]
     @ObservationIgnored
     var outboxFirstSendDates: [String: Date] = [:]
+    @ObservationIgnored
+    var outboxFailedReceiptChecks: [String: Int] = [:]
     @ObservationIgnored
     var outboxBranchConnectionGeneration: UInt64 = 0
     @ObservationIgnored
@@ -1236,6 +1240,7 @@ extension OpenClawChatViewModel {
         }
         let sessionKey = requestedSessionKey ?? self.sessionKey
         guard !self.isTransportDetached, sessionKey == self.sessionKey else { return }
+        guard !self.isAwaitingSessionOpen else { return }
         if requestedSessionKey == nil { self.knownSwarmSupport = nil }
         if self.swarmSessionKey != sessionKey {
             self.swarmEnabled = false
@@ -1377,7 +1382,7 @@ extension OpenClawChatViewModel {
 
     /// The open chat's key when its row alone can be refreshed. One whole read after a lost connection or a
     /// gap in the events finds what changed meanwhile; after that, events keep the other rows current.
-    private var openChatRowKey: String? {
+    var openChatRowKey: String? {
         #if os(iOS)
         guard self.sidebarData == nil, self.rosterReadsInFlight == 0, let key = self.activeSessionEntry()?.key,
               self.hasAppliedLiveSessions, self.hasWholeRoster,

@@ -27,6 +27,7 @@ import {
 import {
   CHAT_HISTORY_RETRY_WINDOW_MS,
   formatChatHistoryLoadError,
+  isChatHistoryDenied,
   isChatSubscriptionTargetChanged,
   isRetryableChatReadError,
 } from "./chat-history-retry.ts";
@@ -242,6 +243,7 @@ async function synchronizeSelectedSessionMessageSubscription(
     ) {
       setChatHistoryLoad(state, { phase: "idle" });
     }
+    paneRequests.onSnapshotAccess?.(true);
   };
   const publishError = (error: unknown) => {
     const message = isChatSubscriptionTargetChanged(error)
@@ -249,6 +251,9 @@ async function synchronizeSelectedSessionMessageSubscription(
       : formatChatHistoryLoadError(error);
     const failure = { message, outcome: classifyControlUiErrorOutcome(error) };
     paneRequests.subscriptionError = failure;
+    if (isChatHistoryDenied(error)) {
+      paneRequests.onSnapshotAccess?.(false);
+    }
     const load = paneRequests.historyLoad;
     setChatHistoryLoad(state, {
       phase: "failed",

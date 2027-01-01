@@ -110,6 +110,7 @@ type ChatHistoryPaneRequests = {
   pendingApprovalReplay?: { generation: number; events: Map<string, SessionApprovalEvent> };
   subscriptionReady?: Promise<boolean>;
   resumeOutboxOnSubscription?: () => void;
+  onSnapshotAccess?: (granted: boolean) => void;
   openingSubscription?: { isCurrent: () => boolean; admit: () => void };
   subscriptionError?: Pick<
     Extract<ChatHistoryLoadState, { phase: "failed" }>,
@@ -139,7 +140,6 @@ type ChatHistoryPaneRequests = {
 export type InitialChatSnapshotHydration = {
   titlePending?: boolean;
   sessionKey: string;
-  connected: boolean;
   promise: Promise<void>;
 };
 
@@ -221,18 +221,6 @@ export function retireInitialChatSnapshot(state: ChatState): void {
   delete requests.initialSnapshotHydration;
 }
 
-export function synchronizeInitialChatSnapshotConnection(state: ChatState): void {
-  const hydration = chatHistoryRequests(state).initialSnapshotHydration;
-  if (!hydration) {
-    return;
-  }
-  if (state.connected) {
-    hydration.connected = true;
-  } else if (hydration.connected) {
-    retireInitialChatSnapshot(state);
-  }
-}
-
 export function isChatHistoryLoading(load: ChatHistoryLoadState): boolean {
   return (
     load.phase === "pending-connection" ||
@@ -273,7 +261,7 @@ export function retireChatHistoryRead(state: ChatState, resume = false): void {
 
 export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState): void {
   const requests = chatHistoryRequests(state);
-  const wasLoading = isChatHistoryLoading(requests.historyLoad);
+  const previous = requests.historyLoad;
   requests.historyLoad = load;
   if (load.phase === "failed" && !ownsChatInputHistory(state)) {
     state.resetChatInputHistoryNavigation?.();
@@ -285,7 +273,10 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
       requests.sendTarget = load;
     }
   }
-  if (wasLoading !== isChatHistoryLoading(load)) {
+  if (
+    isChatHistoryLoading(previous) !== isChatHistoryLoading(load) ||
+    (previous.phase === "idle" && load.phase === "failed")
+  ) {
     state.transcriptLoadingChanged?.();
   }
 }

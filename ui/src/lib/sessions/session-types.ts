@@ -94,8 +94,11 @@ export type SessionRowObservation = {
   readonly sessionId: string | null;
   readonly hasObserved: boolean;
   isCurrent: () => boolean;
-  captureReconcile: () => (
-    row: GatewaySessionRow | undefined,
+  captureReconcile: (
+    request?: Promise<unknown>,
+  ) => (
+    row: GatewaySessionRow | null | undefined,
+    displayedId?: string | null,
   ) => { status: "current"; row: GatewaySessionRow | null } | { status: "retired" };
   dispose: () => void;
 };

@@ -24,7 +24,7 @@ import { createSessionDeletions } from "./session-deletions.ts";
 import { createSessionEventSubscriptionOwner } from "./session-event-subscription.ts";
 import { createSessionGitHubPublication } from "./session-github-publication.ts";
 import { createSessionGroupCatalog } from "./session-group-catalog.ts";
-import { normalizeAgentId, parseAgentSessionKey } from "./session-key.ts";
+import { isSubagentSessionKey, normalizeAgentId, parseAgentSessionKey } from "./session-key.ts";
 import {
   agentActivityKeys,
   isPrimarySessionListQuery,
@@ -80,6 +80,7 @@ export function createSessionCapability(
   let state = createSessionState(cacheOptions.bootRecord);
   let presentation: SessionCapability["presentation"] = { result: null, agentId: null };
   let reconnectListRevision: number | null = null;
+  let completeListRead = 0;
   let presentationProfileId =
     gateway.snapshot.phase === "connected"
       ? (gateway.snapshot.selfUser?.id.trim() ?? null)
@@ -309,6 +310,9 @@ export function createSessionCapability(
       return projected;
     },
     onCanonicalList(result, requestRevision, agentId, observed) {
+      if (!result?.hasMore && !result?.offset) {
+        completeListRead = Math.max(completeListRead, requestRevision);
+      }
       githubPublication.observeRows(observed?.sessions ?? result?.sessions ?? [], agentId);
       mutations.settlePrepared(result);
       for (const row of observed?.sessions ?? []) {
@@ -415,6 +419,14 @@ export function createSessionCapability(
     createSessionReconciliation({
       readState: () => state,
       publish,
+      withdraw(without) {
+        const result = without(state.result, state.agentId);
+        const retained = without(presentation.result, presentation.agentId);
+        if (result !== state.result || retained !== presentation.result) {
+          presentation = { ...presentation, result: retained };
+          publish({ ...state, result });
+        }
+      },
       connection,
       snapshot: () => gateway.snapshot,
       permissions,
@@ -641,6 +653,12 @@ export function createSessionCapability(
       primarySnapshotApplied,
       affectsPrimary: eventObservation.affectsPrimary,
       affectedLists: eventObservation.lists,
+      workingOwners:
+        isSubagentSessionKey(eventInfo?.key) &&
+        (status === "queued" || status === "running" || eventInfo?.hasActiveRun === true) &&
+        Array.isArray(session?.childOwnerSessionKeys)
+          ? session.childOwnerSessionKeys
+          : undefined,
       readAt:
         session?.unread === false &&
         payload?.reason === "patch" &&
@@ -687,6 +705,11 @@ export function createSessionCapability(
     get canonicalListRevision() {
       return canonicalListRevision;
     },
+    rowRevision: roster.observations.rowRevision,
+    canReadOffline: (target, sessionId, revision) =>
+      revision > 0 &&
+      !presentation.resultCached &&
+      deletions.canReadOffline(target, sessionId, revision, completeListRead),
     get canonicalListReady() {
       return canonicalListRevision > 0 && reconnectListRevision === null;
     },

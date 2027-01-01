@@ -328,6 +328,7 @@ export function createChatWidgetLayout() {
 }
 
 type CachedChatSessionSnapshot = {
+  admission?: { owner: object; generation: number; sourceId: number; revision: number };
   snapshot: ChatSessionSnapshot;
   messageItemsWeight: number;
   weight: number;
@@ -488,6 +489,7 @@ export function appendChatMessageToCache(
     return;
   }
   setSessionCacheValue(cache, cacheKey, {
+    admission: existing.admission,
     snapshot,
     messageItemsWeight: existing.messageItemsWeight + messageWeight,
     weight,
@@ -541,7 +543,10 @@ export function cacheChatSessionSnapshot(
         progressCard:
           incoming.progressCard === undefined ? retained?.progressCard : incoming.progressCard,
         composer: incoming.composer === undefined ? retained?.composer : incoming.composer,
-        board: incoming.board === undefined ? existing.snapshot.board : incoming.board,
+        board:
+          incoming.board === undefined
+            ? (existing.snapshot.sessionId ? retained : existing.snapshot)?.board
+            : incoming.board,
       }
     : incoming;
   const previousState = existing?.snapshot.sessionState;
@@ -651,6 +656,8 @@ function boundChatSessionSnapshot(
           Math.max(0, snapshot.messages.length - start - 1);
     if (weight !== null && weight <= MAX_CACHED_CHAT_SNAPSHOT_WEIGHT) {
       return {
+        admission:
+          existing?.snapshot.sessionId === snapshot.sessionId ? existing.admission : undefined,
         snapshot:
           start === 0 && rowDisplay === snapshot.rowDisplay
             ? snapshot

@@ -286,7 +286,9 @@ suite.define(() => {
                 ) {
                   Reflect.set(window, "earlyDetailsPaint", true);
                 }
-              } else if (pane?.querySelector(".chat-pane__header")?.checkVisibility(visibility)) {
+              } else if (
+                pane?.querySelector(".chat-thread .chat-virtual-row")?.checkVisibility(visibility)
+              ) {
                 const top = panel?.getBoundingClientRect().top ?? 0;
                 frames.push({
                   details: Boolean(session?.checkVisibility(visibility)),
@@ -359,7 +361,6 @@ suite.define(() => {
           const liveMethods = [
             "chat.history",
             "sessions.list",
-            "sessions.describe",
             "sessions.processes.list",
             "progressCard.get",
             "cron.list",

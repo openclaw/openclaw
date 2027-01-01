@@ -2,7 +2,12 @@
 
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { t } from "../../i18n/index.ts";
+import {
+  createApplicationGateway,
+  createApplicationGatewaySnapshot,
+} from "../../test-helpers/application-context-fixtures.ts";
 import {
   createGatewayRequestMock,
   createTestGatewayClient,
@@ -145,6 +150,61 @@ describe("renderChatComposer controls", () => {
       });
       await waitForSolid(() => expect(queuedInput()).toBeNull());
       expect(onSend).toHaveBeenCalledTimes(state === "unchanged" ? 1 : 0);
+    },
+  );
+
+  const writer = { id: "writer-a", name: "Writer A" };
+  it.each([
+    ["unidentified", undefined, writer, 0],
+    ["same", writer, { ...writer, name: "New name" }, 1],
+    ["changed", writer, { id: "writer-b", name: "Writer B" }, 0],
+    ["revoked", writer, writer, 0],
+    ["navigated", writer, writer, 0],
+    ["profileless", null, null, 1],
+    ["identified", null, writer, 0],
+    ["lost profile", writer, null, 0],
+  ] as const)(
+    "holds mounted Enter to the writer and conversation at the keypress (%s)",
+    async (outcome, before, after, sends) => {
+      const { gateway } = createApplicationGateway(
+        createApplicationGatewaySnapshot({
+          phase: "connected",
+          client: createTestGatewayClient(async () => ({})),
+          selfUser: before,
+        }),
+      );
+      const draft = "Check before sending";
+      const { container, props, onSend } = renderComposer({
+        contextGateway: gateway,
+        gatewayScope: gatewayPresentationScope(gateway),
+        draft,
+        canCompose: true,
+        canSend: false,
+        submitPending: true,
+      });
+      const isQueued = () => Boolean(query(container, ".agent-chat__input--submit-queued"));
+      expect(pressComposerEnter(container).defaultPrevented).toBe(true);
+      flush();
+      expect(isQueued()).toBe(outcome !== "unidentified");
+      expect(textarea(container).value).toBe(draft);
+      expect(onSend).not.toHaveBeenCalled();
+      gateway.snapshot.selfUser = after;
+      gateway.snapshot.accessLost = outcome === "revoked";
+      renderComposerInto(container, {
+        ...props,
+        gatewayScope: gatewayPresentationScope(gateway),
+        sessionKey: outcome === "navigated" ? "another-chat" : props.sessionKey,
+        canSend: true,
+        submitPending: false,
+      });
+      await waitForSolid(() => expect(isQueued()).toBe(false));
+      expect(onSend).toHaveBeenCalledTimes(sends);
+      expect(textarea(container).disabled).toBe(false);
+      if (outcome === "identified" || outcome === "lost profile") {
+        expect(textarea(container).value).toBe(draft);
+        pressComposerEnter(container);
+        expect(onSend).toHaveBeenCalledTimes(1);
+      }
     },
   );
 

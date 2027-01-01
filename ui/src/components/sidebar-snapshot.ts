@@ -1,9 +1,7 @@
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
-import { isSessionRouteId } from "../app-route-paths.ts";
 import { finishBootFrame } from "../app/boot-composer.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
-import { hasOperatorSelfReadAccess } from "../app/operator-access.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT } from "../pages/chat/chat-history-events.ts";
 import {
@@ -23,8 +21,6 @@ import { parseSidebarSnapshot, type SidebarSnapshotModel } from "./sidebar-snaps
 
 export function createSidebarSnapshot(host: {
   readonly hostElement: HTMLElement;
-  readonly activeRouteId: string | undefined;
-  readonly sessionKey: string;
   readonly isConnected: boolean;
   sidebarSnapshot: SidebarSnapshotModel | null;
   readonly sidebarAgentsMode: "chip" | "roster";
@@ -41,7 +37,7 @@ export function createSidebarSnapshot(host: {
   clearSidebarSnapshot(): void;
 }) {
   let publish: (() => void) | undefined;
-  let pending: boolean | SidebarSnapshotModel = false;
+  let pending = false;
   let saved = false;
   let lastCapture = "none";
   const store = new SessionSnapshotStore();
@@ -156,22 +152,6 @@ export function createSidebarSnapshot(host: {
     synchronize();
   }
 
-  function restore(snapshot: Promise<SidebarSnapshotModel | null>): void {
-    pending = true;
-    const current = captureScope();
-    void snapshot.then((model) => {
-      if (!current()) {
-        return;
-      }
-      pending = model ?? false;
-      if (!model) {
-        finishBootFrame();
-      }
-      synchronize();
-      notify();
-    });
-  }
-
   function synchronize(): void {
     if (!cleanup.length) {
       return;
@@ -187,7 +167,23 @@ export function createSidebarSnapshot(host: {
         const boot = consumeSidebarBootScope(gateway);
         if (boot?.revision === revision) {
           scope = boot.scope;
-          restore(boot.snapshot);
+          pending = true;
+          const current = captureScope();
+          void boot.snapshot.then((model) => {
+            synchronize();
+            if (!current()) {
+              return;
+            }
+            pending = false;
+            if (model && matchesAgent(model) && !host.sidebarSnapshotSettled()) {
+              host.restoreSidebarSnapshot(model);
+              captured = { model, serialized: JSON.stringify(model) };
+              saved = true;
+            } else {
+              finishBootFrame();
+            }
+            notify();
+          });
         }
         stopGateway = gateway.subscribe(() => {
           synchronize();
@@ -235,22 +231,8 @@ export function createSidebarSnapshot(host: {
         : null;
       if (JSON.stringify(next) !== JSON.stringify(scope)) {
         replaceScope(next);
-        if (next && auth && hasOperatorSelfReadAccess(auth) && !host.sidebarSnapshotSettled()) {
-          restore(store.readSidebar(sidebarSnapshotScopeKey(next), parseSidebarSnapshot));
-        }
-      }
-    }
-    if (typeof pending === "object" && (!isSessionRouteId(host.activeRouteId) || host.sessionKey)) {
-      const model = pending;
-      pending = false;
-      if (matchesAgent(model)) {
-        host.restoreSidebarSnapshot(model);
-        captured = { model, serialized: JSON.stringify(model) };
-        saved = true;
-      } else {
         finishBootFrame();
       }
-      notify();
     }
     if (snapshot.phase !== "connected") {
       cancelHandoff();
@@ -434,12 +416,7 @@ export function createSidebarSnapshot(host: {
   }
 
   return {
-    read: () => ({
-      pending: pending === true,
-      saved,
-      model: host.sidebarSnapshot,
-      captureStatus: lastCapture,
-    }),
+    read: () => ({ pending, saved, model: host.sidebarSnapshot, captureStatus: lastCapture }),
     subscribe,
     connect,
     disconnect,

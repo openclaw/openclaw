@@ -46,7 +46,6 @@ import type { ChatBoardPanelSource } from "./chat-pane-panel-source.ts";
 import type { ResolvedBoardView } from "./chat-pane-shared.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
-import { readChatSessionSnapshot } from "./session-message-cache.ts";
 import {
   SIDEBAR_NARROW_BREAKPOINT_PX,
   fitSidebarLayout,
@@ -329,7 +328,6 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       const key = JSON.stringify([presentationScope?.key, boardProviderCacheKey(session)]);
       if (this.boardProviderLease?.cacheKey !== key) {
         this.releaseBoardProviderLease();
-        const state = this.state;
         const context = this.context;
         let active = true;
         const lease = acquireBoardProviderForSession(
@@ -364,11 +362,6 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
             lease.release();
           },
         };
-        const cached =
-          state && readChatSessionSnapshot(state.chatMessagesBySession, state, session);
-        if (cached?.board) {
-          this.boardProviderLease.restoreSnapshot(cached.board.snapshot, cached.board.receivedAtMs);
-        }
       } else {
         this.boardProviderLease.update(
           client,

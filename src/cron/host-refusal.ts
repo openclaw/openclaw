@@ -1,4 +1,4 @@
-import { operatorRefusalHashInput } from "../gateway/operator-refusal.js";
+import { isOwnerAccessMissing, operatorRefusalHashInput } from "../gateway/operator-refusal.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 
 const CRON_OPERATOR_SOURCE_REFUSAL_PREFIX =
@@ -32,6 +32,7 @@ export function cronHostRefusal(error: unknown) {
   if (!(error instanceof CronHostRefusalError)) {
     throw error;
   }
+  const recovery = isOwnerAccessMissing(error) ? ("schedule" as const) : undefined;
   return {
     status: "error" as const,
     error: error.message,
@@ -46,6 +47,6 @@ export function cronHostRefusal(error: unknown) {
         }
       : error.senderNotOwner
         ? { failureNotificationDetail: { kind: "sender-not-owner" as const } }
-        : { errorClassification: { kind: "permanent" as const } }),
+        : { errorClassification: { kind: "permanent" as const, recovery } }),
   };
 }

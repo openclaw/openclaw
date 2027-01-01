@@ -863,7 +863,7 @@ packages/agent-core/src/turn-interruption.ts	1
 packages/ai/src/api-registry.ts	2
 packages/ai/src/internal/anthropic-inline-images.ts	1
 packages/ai/src/internal/default-runtime.ts	2
-packages/ai/src/openai-completions-messages.ts	7
+packages/ai/src/openai-completions-messages.ts	6
 packages/ai/src/provider-transcript-transform.ts	2
 packages/ai/src/providers/agent-tools-parameter-schema.ts	13
 packages/ai/src/providers/anthropic-model-contract.ts	1
@@ -2065,7 +2065,7 @@ src/plugins/update-config.ts	2
 src/plugins/update-installed.ts	5
 src/plugins/web-search-install-catalog.ts	2
 src/poll-params.ts	1
-src/process/command-queue.ts	2
+src/process/command-queue.ts	1
 src/process/exec-spawn.ts	3
 src/process/exec.ts	3
 src/process/spawn-secret-input.ts	1

@@ -24,7 +24,6 @@ import { subscribeSnapshotInvalidation } from "./session-snapshot-invalidation-e
 import { resolveChatSnapshotKey, resolveChatSnapshotSessionKey } from "./session-snapshot-key.ts";
 import type { SessionSnapshotStore } from "./session-snapshot-store.ts";
 
-const SESSION_WARM_INTENT_DELAY_MS = 75;
 const SESSION_REFRESH_DELAY_MS = 1_000;
 const REFRESHED_SESSIONS = 5;
 
@@ -353,8 +352,6 @@ export function createSessionPrefetch(
   const prefetcher = new SessionPrefetcher(cache, snapshotStore);
   let context: SessionPrefetchContext | undefined;
   let subscriptions: Array<() => void> = [];
-  let intentSessionKey: string | null = null;
-  let intentWarmTimer: ReturnType<typeof setTimeout> | undefined;
   let paneRoot: Element;
   let paneListeners: AbortController | undefined;
 
@@ -422,28 +419,6 @@ export function createSessionPrefetch(
     prefetcher.connect();
   }
 
-  function handleNavigationIntent(event: Event): void {
-    const path = event.composedPath();
-    const row = path.find(
-      (target): target is HTMLElement =>
-        target instanceof HTMLElement && target.hasAttribute("data-session-key"),
-    );
-    if (row && row.closest("openclaw-app-shell") !== paneRoot.closest("openclaw-app-shell")) {
-      return;
-    }
-    const sidebarAction =
-      row?.classList.contains("sidebar-recent-session") &&
-      !path.some((target) => target instanceof HTMLAnchorElement && target.parentElement === row);
-    const sessionKey = sidebarAction ? null : (row?.dataset.sessionKey ?? null);
-    if (sessionKey !== intentSessionKey) {
-      intentSessionKey = sessionKey;
-      clearTimeout(intentWarmTimer);
-      intentWarmTimer = sessionKey
-        ? setTimeout(() => void warm(sessionKey), SESSION_WARM_INTENT_DELAY_MS)
-        : undefined;
-    }
-  }
-
   function sync(): void {
     const root = host.closest("openclaw-app-shell") ?? host;
     if (root !== paneRoot) {
@@ -453,14 +428,11 @@ export function createSessionPrefetch(
       const options = { signal: paneListeners.signal };
       listen(paneRoot, CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT, syncSnapshot, options);
       listen(paneRoot, CHAT_PANE_LIFECYCLE_CHANGED_EVENT, syncSnapshot, options);
-      listen(paneRoot, "pointerover", handleNavigationIntent, options);
-      listen(paneRoot, "focusin", handleNavigationIntent, options);
     }
     syncSnapshot();
   }
 
   onCleanup(() => {
-    clearTimeout(intentWarmTimer);
     paneListeners?.abort();
     clearSubscriptions();
     prefetcher.disconnect();

@@ -16,6 +16,7 @@ import type { createSessionThinkingClaims } from "./session-thinking-claims.ts";
 import type {
   SessionConnectionScope,
   SessionRefreshOutcome,
+  SessionRowTarget,
   SessionState,
 } from "./session-types.ts";
 
@@ -108,6 +109,8 @@ export type SessionCapability = Pick<
       profileId?: string | null;
     };
     readonly canonicalListRevision: number;
+    rowRevision: (row: GatewaySessionRow) => number;
+    canReadOffline: (target: SessionRowTarget, sessionId: string, revision: number) => boolean;
     readonly canonicalListReady: boolean;
     readonly cachedRoutingDefaults?: {
       readonly mainKey: string;

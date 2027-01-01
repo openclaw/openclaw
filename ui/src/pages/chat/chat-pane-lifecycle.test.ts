@@ -80,8 +80,7 @@ function runtimePane(sessionKey: string, context = createInitializationContext()
 function initialSubmissionPane(text: string, sessionId?: string) {
   const key = "agent:main:created-session";
   const client = createGatewayBrowserClientFixture();
-  const context = createInitializationContext();
-  context.gateway.snapshot.client = client;
+  const context = createInitializationContext(client);
   const submission = buildInitialChatSubmission(key, { createdAt: 1, text }, client, "initial-run");
   context.chatSubmissions.retain(
     submission && { ...submission, ...(sessionId ? { sessionId } : {}) },
@@ -98,7 +97,15 @@ function initialSubmissionPane(text: string, sessionId?: string) {
         pagination: { hasMore: false, ...(messages.length === 0 ? { totalMessages: 0 } : {}) },
       },
     );
-  return { pane, client, context, key, cache };
+  const confirm = (id: string) => {
+    context.gateway.snapshot.selfUser = null;
+    pane.state.connected = true;
+    pane.synchronizeSessionObservation();
+    const row = pane.resourceSessionObservation();
+    expect(row).not.toBeNull();
+    row?.captureReconcile()({ key, sessionId: id, kind: "direct", updatedAt: 1 });
+  };
+  return { pane, client, context, key, cache, confirm };
 }
 
 function stopAtAttach(pane: TestChatPane) {
@@ -320,16 +327,24 @@ it.each([
     }),
   ],
 ] as const)(
-  "claims the connected client's first message before attaching the pane (%s)",
+  "claims the connected client's first message and waits for access to its receipt (%s)",
   (_, receipt) => {
-    const { pane, client, context, key, cache } = initialSubmissionPane(
+    const { pane, client, context, key, cache, confirm } = initialSubmissionPane(
       "keep the first prompt visible",
     );
     if (receipt) {
-      cache([receipt], null);
+      cache([receipt], "physical-a");
     }
     const attachedState = stopAtAttach(pane)();
     expect(attachedState?.client).toBe(client);
+    expect(attachedState?.chatMessages).toMatchObject([
+      {
+        role: "user",
+        content: [{ type: "text", text: "keep the first prompt visible" }],
+      },
+    ]);
+    expect(context.chatSubmissions.readInitial(key, client)?.pending).toBe(true);
+    confirm("physical-a");
     expect(attachedState?.chatMessages).toMatchObject([
       receipt ?? {
         role: "user",
@@ -342,9 +357,14 @@ it.each([
 );
 
 it("does not adopt a first run bound to a replaced physical session", () => {
-  const { pane, cache } = initialSubmissionPane("first prompt for session a", "physical-a");
+  const { pane, cache, confirm } = initialSubmissionPane(
+    "first prompt for session a",
+    "physical-a",
+  );
   cache([], "physical-b");
   const attachedState = stopAtAttach(pane)();
+  expect(attachedState?.chatRunId ?? null).toBeNull();
+  confirm("physical-b");
   expect(attachedState?.currentSessionId).toBe("physical-b");
   expect(attachedState?.chatRunId ?? null).toBeNull();
 });

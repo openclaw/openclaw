@@ -6,6 +6,7 @@ type GatewayPresentationScope = {
   readonly key: number;
   displayUser: AuthenticatedUser | null;
   readyOnce: boolean;
+  writerReady: boolean;
 };
 type OwnedPresentationScope = {
   scope: GatewayPresentationScope;
@@ -15,7 +16,7 @@ type OwnedPresentationScope = {
 };
 type GatewayPresentationSource = {
   readonly snapshot: Pick<ApplicationGatewaySnapshot, "client" | "phase"> &
-    Partial<Pick<ApplicationGatewaySnapshot, "hello" | "selfUser">>;
+    Partial<Pick<ApplicationGatewaySnapshot, "hello" | "selfUser" | "accessLost">>;
   readonly connectionRevision?: number;
 };
 
@@ -37,6 +38,12 @@ export function gatewayPresentationScope(
   const recoveryScope = snapshot.client?.offlineRecoveryRetired
     ? undefined
     : (snapshot.hello?.auth?.recoveryScope ?? readOfflineStorageScope({ client: snapshot.client }));
+  const writerReady = Boolean(
+    user !== undefined &&
+    snapshot.client?.recoveryScopeReady &&
+    recoveryScope &&
+    !snapshot.accessLost,
+  );
   const previous = scopes.get(gateway);
   if (
     !previous ||
@@ -48,7 +55,7 @@ export function gatewayPresentationScope(
     (userId !== undefined && previous.userId !== undefined && previous.userId !== userId)
   ) {
     const next = {
-      scope: { key: ++nextScopeKey, displayUser: user ?? null, readyOnce: ready },
+      scope: { key: ++nextScopeKey, displayUser: user ?? null, readyOnce: ready, writerReady },
       revision,
       userId,
       recoveryScope,
@@ -59,6 +66,13 @@ export function gatewayPresentationScope(
   previous.userId ??= userId;
   previous.recoveryScope ??= recoveryScope;
   previous.scope.readyOnce ||= ready;
+  if (
+    snapshot.accessLost ||
+    !recoveryScope ||
+    (snapshot.phase !== "offline" && snapshot.phase !== "reconnecting")
+  ) {
+    previous.scope.writerReady = writerReady;
+  }
   if (user !== undefined) {
     previous.scope.displayUser = user;
   } else if (snapshot.phase === "stopped") {

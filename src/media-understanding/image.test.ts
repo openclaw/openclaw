@@ -2,9 +2,10 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { attachModelProviderRequestTransport } from "../agents/provider-request-config.js";
-import type { ProviderStreamOptions } from "../llm/types.js";
+import type { ProviderStreamOptions, StreamFn } from "../llm/types.js";
 import { mintSecretSentinel } from "../secrets/sentinel.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import {
   API_KEY_FIELD,
   imageRuntimeMocks,
@@ -15,6 +16,7 @@ import {
   installImageRuntimeTestHooks,
   preparedAuthStorage,
 } from "./image.test-support.js";
+import { resolveImageRequestEndpoint } from "./resolve.js";
 
 const {
   completeMock,
@@ -145,6 +147,120 @@ describe("describeImageWithModelCore", () => {
       model: ref.model,
     });
   });
+
+  it.each([false, true])(
+    "sends named image auth only to inference (managed=%s)",
+    async (managed) => {
+      const baseUrl = "http://127.0.0.1:11434";
+      const visionUrl = managed ? baseUrl : "http://127.0.0.1:11435";
+      const ref = { provider: "ollama", model: "vision-fixture" };
+      const acquire = vi.fn(async () => ({ release: vi.fn() }));
+      const streamConfig = {
+        model: { baseUrl, headers: { "X-Chat-Only": "chat-header" } },
+        providerBaseUrl: baseUrl,
+        localService: { providerId: "ollama", acquire },
+      };
+      const { createConfiguredOllamaStreamFn } = await loadBundledPluginFacade<{
+        createConfiguredOllamaStreamFn: (params: typeof streamConfig) => StreamFn;
+      }>({ pluginId: "ollama", artifactBasename: "runtime-api.js" });
+      registerProviderStreamForModelMock.mockReturnValue(
+        createConfiguredOllamaStreamFn(streamConfig),
+      );
+      const { fetchWithSsrFGuard } = await vi.importActual<
+        typeof import("../infra/net/fetch-guard.js")
+      >("../infra/net/fetch-guard.js");
+      imageTestFetchWithSsrFGuardMock.mockImplementation(fetchWithSsrFGuard);
+      mockImageModel({ provider: ref.provider, id: ref.model, api: "ollama", baseUrl });
+      const requestEndpoint = await resolveImageRequestEndpoint(
+        {
+          baseUrl: visionUrl,
+          headers: { Accept: "health-key", "X-Plain": "plain" },
+          request: { auth: { mode: "authorization-bearer", token: "vision-bearer" } },
+        },
+        undefined,
+        undefined,
+        {
+          provider: "ollama",
+          model: ref.model,
+          request: {
+            auth: { mode: "header", headerName: "Accept", value: "vision-key", prefix: "Vision::" },
+          },
+        },
+      );
+      const requests: Array<{ url: string; method?: string; headers: Record<string, string> }> = [];
+      fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+        requests.push({
+          url,
+          method: init.method,
+          headers: Object.fromEntries(new Headers(init.headers)),
+        });
+        if (!managed && requests.length === 1) {
+          return new Response(null, {
+            status: 302,
+            headers: { Location: "http://127.0.0.1:11436/api/chat" },
+          });
+        }
+        return Response.json({
+          model: ref.model,
+          message: { role: "assistant", content: "image received" },
+          done: true,
+        });
+      });
+      await expect(describeImageWithModelCore(request(ref, { requestEndpoint }))).resolves.toEqual({
+        text: "image received",
+        model: ref.model,
+      });
+      expect(requests).toHaveLength(managed ? 1 : 2);
+      expect(requests[0]).toEqual({
+        url: `${visionUrl}/api/chat`,
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer vision-bearer",
+          accept: "Vision::vision-key",
+          "x-plain": "plain",
+          ...(managed ? { "x-chat-only": "chat-header" } : {}),
+        },
+      });
+      if (managed) {
+        expect(acquire).toHaveBeenCalledExactlyOnceWith(
+          {
+            providerId: "ollama",
+            baseUrl,
+            headers: {
+              "Content-Type": "application/json",
+              "X-Chat-Only": "chat-header",
+              Accept: "health-key",
+              "X-Plain": "plain",
+              Authorization: "Bearer vision-bearer",
+            },
+          },
+          expect.any(AbortSignal),
+        );
+      } else {
+        expect(acquire).not.toHaveBeenCalled();
+        expect(requests[1]).toEqual({
+          url: "http://127.0.0.1:11436/api/chat",
+          method: "GET",
+          headers: {},
+        });
+      }
+      fetchMock.mockImplementation(async () =>
+        Response.json(
+          {
+            error: "safe-context bare=[vision-key] wire=[Vision::vision-key] safe-end",
+            status: 400,
+          },
+          { status: managed ? 200 : 400 },
+        ),
+      );
+      const failed = describeImageWithModelCore(request(ref, { requestEndpoint }));
+      await expect(failed).rejects.toThrow("400");
+      await expect(failed).rejects.toThrow("safe-context");
+      await expect(failed).rejects.toThrow("safe-end");
+      await expect(failed).rejects.not.toThrow("vision-key");
+    },
+  );
 
   it.each([
     ["reasoning_content", "reasoning_content", true, 0],

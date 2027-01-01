@@ -21,6 +21,7 @@ import type {
   SessionGateway,
   SessionListScope,
   SessionRefreshOutcome,
+  SessionRowTarget,
   SessionState,
 } from "./session-types.ts";
 
@@ -38,6 +39,7 @@ export type Deletion = {
 type DeletionOwner = {
   sessionId?: string;
   revision: number;
+  withdrawnThrough?: number;
   active?: Deletion;
   records: Set<Deletion>;
 };
@@ -130,6 +132,8 @@ export function createSessionDeletions(host: DeletionHost) {
     deletion.owner.records.has(deletion);
   const acceptsGeneration = (owner: DeletionOwner | undefined, sessionId?: string) =>
     !owner?.sessionId || !sessionId || owner.sessionId === sessionId;
+  const withdrawn = (owner: DeletionOwner | undefined, revision: number) =>
+    owner?.withdrawnThrough !== undefined && revision <= owner.withdrawnThrough;
   const reportError = (message: string) => {
     host.publish({ ...host.readState(), error: message }, "operation");
     showToast({ severity: "error", message });
@@ -162,20 +166,24 @@ export function createSessionDeletions(host: DeletionHost) {
     });
     host.redecorateLists();
   };
-  const begin = (target: SessionDeleteTarget): Deletion => {
+  const ownerFor = (target: SessionDeleteTarget, observed?: string | null) => {
     const id = identity(target.key, target.agentId);
     let owner = deletions.get(id);
     if (!owner) {
-      owner = {
-        sessionId: host.publishedRow(
-          (row, agentId) => identity(row.key, row.agentId ?? agentId) === id,
-        )?.sessionId,
-        revision: host.requestRevision(),
-        records: new Set(),
-      };
+      owner = { revision: host.requestRevision(), records: new Set() };
       deletions.set(id, owner);
     }
-    const sessionId = target.expectedSessionId ?? owner.sessionId;
+    const currentId =
+      observed ??
+      owner.sessionId ??
+      host.publishedRow((row, agentId) => identity(row.key, row.agentId ?? agentId) === id)
+        ?.sessionId;
+    return { owner, currentId };
+  };
+  const begin = (target: SessionDeleteTarget): Deletion => {
+    const { owner, currentId } = ownerFor(target);
+    owner.sessionId ??= currentId;
+    const sessionId = target.expectedSessionId ?? currentId;
     const existing = find(owner, sessionId);
     if (
       existing &&
@@ -185,7 +193,7 @@ export function createSessionDeletions(host: DeletionHost) {
       return existing;
     }
     const deletion: Deletion = { target, sessionId, owner, phase: "pending", rows: new WeakMap() };
-    if (!sessionId || !owner.sessionId || sessionId === owner.sessionId) {
+    if (acceptsGeneration(owner, sessionId)) {
       owner.active = deletion;
       owner.sessionId = sessionId;
       owner.revision = host.requestRevision();
@@ -332,6 +340,27 @@ export function createSessionDeletions(host: DeletionHost) {
   };
 
   const api = {
+    isWithdrawn: (target: { key: string; agentId?: string | null }, revision: number) =>
+      withdrawn(deletions.get(identity(target.key, target.agentId)), revision),
+    canReadOffline(
+      target: SessionRowTarget,
+      sessionId: string,
+      revision: number,
+      completeListRead: number,
+    ) {
+      const owner = deletions.get(identity(target.key, target.agentId));
+      return (
+        Math.max(revision, owner?.revision ?? 0) >= completeListRead &&
+        !withdrawn(owner, revision) &&
+        acceptsGeneration(owner, sessionId) &&
+        !stateOf(find(owner, sessionId), sessionId)
+      );
+    },
+    withdrawReads(target: SessionRowTarget, sessionId: string | null) {
+      const { owner, currentId } = ownerFor(target, sessionId);
+      owner.withdrawnThrough = host.requestRevision();
+      return currentId;
+    },
     acceptsGeneration: (key: string, sessionId?: string, agentId?: string | null) =>
       acceptsGeneration(deletions.get(identity(key, agentId)), sessionId),
     deletionState: (key: string, agentId?: string | null, sessionId?: string) =>
@@ -424,6 +453,8 @@ export function createSessionDeletions(host: DeletionHost) {
         if (!owner) {
           owner = { revision: issuedRevision, sessionId: row.sessionId, records: new Set() };
           deletions.set(id, owner);
+        } else if (withdrawn(owner, issuedRevision) && acceptsGeneration(owner, row.sessionId)) {
+          return false;
         } else if (row.sessionId && row.sessionId !== owner.sessionId) {
           if (
             issuedRevision <= owner.revision ||
@@ -433,6 +464,9 @@ export function createSessionDeletions(host: DeletionHost) {
           }
           if (owner.active?.phase === "pending" && !owner.active.sessionId) {
             return true;
+          }
+          if (owner.sessionId) {
+            owner.withdrawnThrough = undefined;
           }
           owner.sessionId = row.sessionId;
           owner.active = undefined;

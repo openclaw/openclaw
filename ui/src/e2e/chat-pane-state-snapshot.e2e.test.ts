@@ -101,10 +101,13 @@ suite.define(() => {
           authMethod: "trusted-proxy",
           authMode: "trusted-proxy",
           deferredMethods: ["connect"],
+          heldMethods: ["chat.startup"],
         });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, session.key));
         await gateway.waitForRequest("connect");
         await gateway.resolveDeferred("connect");
+        await expect.poll(() => getInitialHistoryRequests(gateway, session.key)).toHaveLength(1);
+        await gateway.resolveDeferred("chat.startup");
         const pane = page.locator(".chat-pane-cache__pane--active");
         const unarchive = pane.getByRole("button", { name: "Unarchive", exact: true });
         const breadcrumb = pane.locator(".chat-pane__parent-session");
@@ -191,9 +194,13 @@ suite.define(() => {
         expect(await breadcrumb.count()).toBe(0);
         expect(await unarchive.count()).toBe(0);
         await gateway.setMethodDelay("sessions.list", "forever");
-        await gateway.setMethodDelay("sessions.describe", "forever");
-        await gateway.deferNext("chat.startup");
+        await gateway.deferNext("sessions.describe", { key: session.key });
         await gateway.resolveDeferred("connect");
+        await gateway.waitForRequest("sessions.describe", { match: { key: session.key } });
+        expect(await page.getByText(text, { exact: true }).count()).toBe(0);
+        expect(await unarchive.count()).toBe(0);
+        expect(await breadcrumb.count()).toBe(0);
+        await gateway.resolveDeferred("sessions.describe");
         await page.getByText(text, { exact: true }).waitFor();
         const paints = await page.evaluate(async () => {
           await new Promise(requestAnimationFrame);
@@ -226,10 +233,8 @@ suite.define(() => {
         }
         if (archived) {
           expect(await appearance()).toEqual(liveAppearance);
-          expect(await unarchive.getAttribute("aria-disabled")).toBe("true");
+          expect(await unarchive.isEnabled()).toBe(true);
           await page.screenshot({ path: `${suite.artifactDir}/archived-cached.png` });
-          await unarchive.click({ force: true });
-          await unarchive.press("Enter");
         }
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
         const live = {
@@ -244,7 +249,6 @@ suite.define(() => {
         const freshText = "Refreshed session history.";
         await gateway.setHistoryMessages([{ role: "assistant", content: freshText }]);
         await gateway.setMethodDelay("sessions.list", null);
-        await gateway.setMethodDelay("sessions.describe", null);
         await gateway.resolveDeferred("chat.startup");
         await page.getByText(freshText, { exact: true }).waitFor();
         await expect.poll(() => unarchive.count()).toBe(mode === "active" ? 1 : 0);

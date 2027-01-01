@@ -64,6 +64,7 @@ async function checkHeader(face: "chat" | "dashboard") {
         ],
         emitPresenceOnConnect: false,
         sessionKey,
+        sessions: [session],
         deferredMethods: ["connect"],
         historyMessages: [{ role: "assistant", content: transcript }],
         featureMethods: [
@@ -151,7 +152,7 @@ async function checkHeader(face: "chat" | "dashboard") {
       );
       await gateway.deferNext("chat.startup");
       await gateway.setMethodDelay("sessions.list", "forever");
-      await gateway.setMethodDelay("sessions.describe", "forever");
+      await gateway.deferNext("sessions.describe", { key: sessionKey });
       await gateway.setMethodDelay("board.get", "forever");
       await gateway.resolveDeferred("connect", {
         ...hello,
@@ -161,21 +162,23 @@ async function checkHeader(face: "chat" | "dashboard") {
         },
       });
       await waitForControlUiGatewayReady(page);
+      await gateway.waitForRequest("sessions.describe", { match: { key: sessionKey } });
+      await twoFrames(page);
+      expect(await reply.count()).toBe(0);
+      expect(await faces.count()).toBe(0);
+      expect(await sharing.count()).toBe(0);
+      expect(await gateway.getRequests("session.members.listEvidence")).toHaveLength(0);
+      await gateway.resolveDeferred("sessions.describe");
       await reply.waitFor();
       expect(await header.locator(".viewer-avatar--overflow").textContent()).toBe("+2");
-      const placeholder = header.locator("[inert] .chat-pane__sharing-trigger");
-      await placeholder.waitFor({ state: "visible" });
+      await header.locator("button.chat-pane__sharing-trigger").waitFor({ state: "visible" });
       const cachedSharingBox = await sharing.boundingBox();
       const cachedFacesBox = await faces.boundingBox();
-      const membershipReads = await gateway.getRequests("session.members.listEvidence");
-      await placeholder.click({ force: true });
       await count(".chat-pane__sharing-panel:visible", 0);
-      expect(await gateway.getRequests("session.members.listEvidence")).toHaveLength(
-        membershipReads.length,
-      );
+      await gateway.waitForRequest("session.members.listEvidence");
+      expect(await gateway.getRequests("session.members.listEvidence")).toHaveLength(1);
       const cachedAvatar = await header.locator('[data-viewer-id="profile-ada"]').elementHandle();
       await gateway.setMethodDelay("sessions.list", null);
-      await gateway.setMethodDelay("sessions.describe", null);
       await gateway.setMethodDelay("board.get", null);
       await gateway.resolveDeferred("chat.startup");
       await header.locator("button.chat-pane__sharing-trigger").waitFor({ state: "visible" });

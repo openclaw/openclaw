@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
+import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
@@ -22,44 +23,30 @@ const suite = createControlUiE2eSuite({
   name: "Sidebar optional boot imports",
 });
 
-function expectCachedScroll(
-  report: { frames: Array<{ cached: boolean; scrollTop: number }> },
-  scrollTop: number,
-) {
-  const cached = report.frames.filter((frame) => frame.cached);
-  expect(cached.length).toBeGreaterThan(0);
-  expect(report.frames.at(-1)?.cached).toBe(false);
-  for (const frame of cached) {
-    expect(frame.scrollTop).toBe(scrollTop);
-  }
-  expect(report.frames.at(-1)?.scrollTop).toBe(scrollTop);
-}
+type SidebarReport = ReturnType<ReturnType<typeof sidebarPresentationProbe>["read"]>;
 
-function expectCachedRows(
-  report: {
-    frames: Array<{
-      cached: boolean;
-      scrollTop: number;
-      mountedRows: Array<{ key: string }>;
-      rows: Array<{ key: string }>;
-    }>;
-  },
-  scrollTop: number,
-) {
-  expectCachedScroll(report, scrollTop);
-  const cached = report.frames.filter((frame) => frame.cached);
-  const live = report.frames.at(-1)!;
-  for (const frame of cached) {
-    expect(frame.mountedRows.length).toBeGreaterThan(0);
-    expect(frame.rows.length).toBeGreaterThan(0);
-    expect(frame.mountedRows.map((row) => row.key)).toEqual(live.mountedRows.map((row) => row.key));
-    expect(frame.rows.map((row) => row.key)).toEqual(live.rows.map((row) => row.key));
+async function readLiveSidebar(page: Page): Promise<SidebarReport> {
+  await page
+    .locator('aside.sidebar[data-snapshot-state="live"][data-snapshot-saved="true"]')
+    .locator(".sidebar-session-pagination:not(.sidebar-session-pagination--catalog) button")
+    .first()
+    .waitFor();
+  const report: SidebarReport = await page.evaluate(async () => {
+    const probe = Reflect.get(window, "__sidebarPresentation");
+    await probe.nextFrame();
+    return probe.read();
+  });
+  expect(report.frames.length).toBeGreaterThan(0);
+  for (const frame of report.frames) {
+    expect(frame.cached).toBe(false);
+    expect(frame.scrollTop).toBe(0);
   }
+  return report;
 }
 
 suite.define(() => {
   it.each([false, true])(
-    "restores cached sidebar rows while a peer resolves its profile (hasTouch=%s)",
+    "waits for live sidebar rows while a peer resolves its profile (hasTouch=%s)",
     async (hasTouch) => {
       const fixture = createControlUiTeamScaleFixture({
         baseUrl: suite.server.baseUrl,
@@ -190,13 +177,9 @@ suite.define(() => {
             );
             await gateway.waitForRequest("connect");
             await gateway.resolveDeferred("connect");
-            await page
-              .locator('aside.sidebar[data-snapshot-state="live"][data-snapshot-saved="true"]')
-              .locator(
-                ".sidebar-session-pagination:not(.sidebar-session-pagination--catalog) button",
-              )
-              .first()
-              .waitFor();
+            const original = (await readLiveSidebar(page)).frames.at(-1)!;
+            expect(original.mountedRows.length).toBeGreaterThan(1);
+            expect(original.rows.length).toBeGreaterThan(1);
             const inputOffset = 1400;
             expect(await saveScroll(inputOffset)).toBe(inputOffset);
             await page.reload();
@@ -211,10 +194,22 @@ suite.define(() => {
             await expectNoSavedSidebarRows(page, fixture.selectedSessionKey);
             expect(await gateway.getRequests("sessions.list")).toEqual([]);
             await gateway.setMethodDelay("sessions.list", "forever");
+            await gateway.setMethodDelay("sessions.describe", "forever");
+            await gateway.deferNext("chat.startup");
             await gateway.resolveDeferred("connect");
-            await gateway.waitForRequest("sessions.list");
-            await page.locator('aside.sidebar[data-snapshot-state="cached"]').waitFor();
+            await gateway.waitForRequest("sessions.messages.subscribe", {
+              match: { key: fixture.selectedSessionKey },
+            });
             await page.evaluate(() => Reflect.get(window, "__sidebarPresentation").nextFrame());
+            expect(
+              await evaluateControlUiContext(page, (app) => ({
+                ready: app.sessions.canonicalListReady,
+                cached: app.sessions.presentation.resultCached,
+                keys: app.sessions.presentation.result?.sessions.map((row) => row.key) ?? [],
+              })),
+            ).toEqual({ ready: false, cached: false, keys: [] });
+            expect(await sidebar.getAttribute("data-snapshot-state")).toBe("live");
+            await expectNoSavedSidebarRows(page, fixture.selectedSessionKey);
             expect(
               await page.locator(".sidebar-shell__body").evaluate((element) => element.scrollTop),
             ).toBe(0);
@@ -223,24 +218,37 @@ suite.define(() => {
             ).toBe("team-person-001");
             const artifact = `${hasTouch ? "coarse" : "fine"}-${face}-${inputOffset}`;
             if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
-              await page
-                .locator("aside.sidebar")
-                .screenshot({ path: path.join(suite.artifactDir, `${artifact}-cached.png`) });
+              await page.locator("aside.sidebar").screenshot({
+                path: path.join(suite.artifactDir, `${artifact}-awaiting-list.png`),
+              });
             }
+            const heldUntil = await page.evaluate(() => performance.now());
             await gateway.setMethodDelay("sessions.list", null);
-            await page
-              .locator('aside.sidebar[data-snapshot-state="live"][data-snapshot-saved="true"]')
-              .waitFor();
-            await page.evaluate(() => Reflect.get(window, "__sidebarPresentation").nextFrame());
-            const report = await page.evaluate(() =>
-              Reflect.get(window, "__sidebarPresentation").read(),
-            );
-            expectCachedRows(report, 0);
+            await gateway.setMethodDelay("sessions.describe", null);
+            await gateway.resolveDeferred("chat.startup");
+            const report = await readLiveSidebar(page);
+            const waiting = report.frames.filter((frame) => frame.at <= heldUntil);
+            expect(waiting.length).toBeGreaterThan(0);
+            for (const frame of waiting) {
+              for (const row of frame.mountedRows) {
+                expect(row.key).toBe(fixture.selectedSessionKey);
+              }
+              for (const row of frame.rows) {
+                expect(row.unread).toBe(0);
+                expect(row.badges).toEqual([]);
+              }
+            }
+            const live = report.frames.at(-1)!;
+            for (const field of ["mountedRows", "rows"] as const) {
+              expect(live[field].map((row) => row.key)).toEqual(
+                original[field].map((row) => row.key),
+              );
+            }
             if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
               await writeFile(
                 path.join(suite.artifactDir, `${artifact}-parity.json`),
                 JSON.stringify(
-                  { savedInputOffset: inputOffset, expectedOutputOffset: 0, ...report },
+                  { savedInputOffset: inputOffset, expectedOutputOffset: 0, original, ...report },
                   null,
                   2,
                 ),

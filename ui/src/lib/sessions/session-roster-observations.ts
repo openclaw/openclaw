@@ -6,6 +6,7 @@ import { projectSessionResultRows, reconcileRosterPresentationMetadata } from ".
 import { createSessionDescribeReads } from "./session-describe.ts";
 import {
   areUiSessionKeysEquivalent,
+  isUiGlobalSessionKey,
   normalizeDefaultMainSessionAliasForUi,
   normalizeAgentId,
   normalizeSessionKeyForUiComparison,
@@ -14,7 +15,12 @@ import {
 import type { ObservedSessionList } from "./session-list-query.ts";
 import { createSessionRosterProjection } from "./session-roster-projection.ts";
 import { createSessionRowProvenance } from "./session-row-provenance.ts";
-import { matchesExistingSession, type SessionChangedRowResult } from "./session-row-reconcile.ts";
+import {
+  createExistingSessionMatcher,
+  matchesExistingSession,
+  type ParsedSessionChangedEvent,
+  type SessionChangedRowResult,
+} from "./session-row-reconcile.ts";
 import {
   createSessionRunTerminalReconciler,
   reconcileSessionRunTerminal,
@@ -27,10 +33,16 @@ import type {
   SessionRowEventListener,
   SessionRowListener,
 } from "./session-types.ts";
+import {
+  projectSessionWindow,
+  sessionCandidates,
+  sessionWindowIndex,
+} from "./session-window-index.ts";
 
 type RegisteredRow = {
   target: SessionRowTarget;
   scope: SessionConnectionScope | null;
+  readRevision: number;
   snapshot: {
     row: GatewaySessionRow | null;
     sessionId: string | null;
@@ -50,6 +62,7 @@ type SessionEventDelivery = {
 
 type RowProjection = (entry: { target: SessionRowTarget; row: GatewaySessionRow | null }) => {
   row: GatewaySessionRow | null;
+  readRevision?: number;
   invalidate?: "now" | "later";
   retire?: boolean;
   eventResult?: SessionChangedRowResult;
@@ -70,6 +83,7 @@ export function createSessionRosterObservations(
     ) => SessionsListResult | null;
   },
   lists: ReadonlyMap<string, ObservedSessionList>,
+  onIssue: (request: Promise<unknown>) => void,
 ) {
   const provenance = createSessionRowProvenance();
   const { owner, identity, inheritRow, mergeRow, rowRevision, observeReadRow } = provenance;
@@ -109,9 +123,30 @@ export function createSessionRosterObservations(
     matchesTarget(row, entry.target) &&
     Boolean(row.sessionId && entry.isValid(row.sessionId)) &&
     (entry.snapshot.sessionId === null || entry.snapshot.sessionId === row.sessionId);
-  const captureHeldRows = (sessionIds?: ReadonlySet<string | undefined>) => {
+  let pendingKeys = new Set<string>();
+  const captureHeldRows = (
+    sessionIds?: ReadonlySet<string | undefined>,
+    keys?: ReadonlySet<string>,
+  ) => {
     const state = host.readState();
-    const primaryRows = indexRows(state.result?.sessions ?? [], state.agentId, sessionIds);
+    const select = (result: SessionsListResult | null) => {
+      if (!result || !keys) {
+        return result?.sessions ?? [];
+      }
+      const { byKey } = sessionWindowIndex(result.sessions);
+      if (keys.size === 1) {
+        return byKey.get(keys.values().next().value!) ?? [];
+      }
+      const selected: GatewaySessionRow[] = [];
+      for (const key of keys) {
+        const rows = byKey.get(key);
+        if (rows) {
+          selected.push(...rows);
+        }
+      }
+      return selected;
+    };
+    const primaryRows = indexRows(select(state.result), state.agentId, sessionIds);
     const observedRows = new Map<string, GatewaySessionRow[]>();
     const append = (row: GatewaySessionRow, agentId?: string | null) => {
       if (
@@ -132,14 +167,19 @@ export function createSessionRosterObservations(
     };
     for (const entry of lists.values()) {
       if (entry.connectionEpoch === host.connection.capture()?.epoch) {
-        for (const row of entry.snapshot.result?.sessions ?? []) {
+        for (const row of select(entry.snapshot.result)) {
           append(row, entry.snapshot.agentId);
         }
       }
     }
     for (const entry of registeredRows) {
-      if (isCurrent(entry) && entry.snapshot.row) {
-        append(entry.snapshot.row, entry.target.agentId);
+      const row = entry.snapshot.row;
+      if (
+        row &&
+        (!keys || keys.has(normalizeDefaultMainSessionAliasForUi(row.key))) &&
+        isCurrent(entry)
+      ) {
+        append(row, entry.target.agentId);
       }
     }
     return { state, primaryRows, observedRows };
@@ -180,8 +220,15 @@ export function createSessionRosterObservations(
     scope: SessionConnectionScope | null,
     project: (entry: ObservedSessionList) => SessionsListResult | null | undefined,
     projectRow?: RowProjection,
-    event?: SessionEventDelivery,
-    reason?: string,
+    {
+      event,
+      reason,
+      withdraw,
+    }: {
+      event?: SessionEventDelivery;
+      reason?: string;
+      withdraw?: (target: SessionRowTarget, sessionId: string | null) => number | undefined;
+    } = {},
   ) => {
     if (!scope || !host.connection.isCurrent(scope)) {
       return { changed: false, notify: () => {} };
@@ -190,14 +237,14 @@ export function createSessionRosterObservations(
     const changedRows: RegisteredRow[] = [];
     const invalidateNow: RegisteredRow[] = [];
     for (const entry of lists.values()) {
-      if (entry.connectionEpoch !== scope.epoch) {
+      if (!withdraw && entry.connectionEpoch !== scope.epoch) {
         continue;
       }
       const projected = project(entry);
       if (projected === undefined) {
         continue;
       }
-      const result = host.decorate(projected, entry);
+      const result = withdraw ? projected : host.decorate(projected, entry);
       if (result !== entry.snapshot.result) {
         entry.snapshot = { ...entry.snapshot, result };
         changedLists.push(entry);
@@ -205,6 +252,15 @@ export function createSessionRosterObservations(
     }
     for (const entry of registeredRows) {
       if (!isAttached(entry)) {
+        continue;
+      }
+      if (withdraw) {
+        const revision = withdraw(entry.target, entry.snapshot.sessionId);
+        if (revision !== undefined && revision >= entry.readRevision && isCurrent(entry)) {
+          entry.readRevision = revision;
+          entry.snapshot = { ...entry.snapshot, row: null, hasObserved: true };
+          changedRows.push(entry);
+        }
         continue;
       }
       const projected = projectRow?.({ target: entry.target, row: entry.snapshot.row }) ?? {
@@ -240,6 +296,9 @@ export function createSessionRosterObservations(
       const row = projected.row ? entry.decorate(projected.row) : null;
       if (row && !matchesTarget(row, entry.target)) {
         continue;
+      }
+      if (row && projected.readRevision !== undefined) {
+        entry.readRevision = Math.max(entry.readRevision, projected.readRevision);
       }
       if (row !== entry.snapshot.row || projected.eventResult?.deletedKey) {
         entry.snapshot = {
@@ -334,6 +393,7 @@ export function createSessionRosterObservations(
           ?.get(normalizeDefaultMainSessionAliasForUi(entry.target.key))
           ?.find((row) => matchesTarget(row, entry.target));
         return {
+          readRevision: matching && rowRevision(matching),
           row: matching
             ? entry.row && entry.row.sessionId === matching.sessionId
               ? mergeRow(entry.row, matching, entry.target.agentId)
@@ -343,14 +403,19 @@ export function createSessionRosterObservations(
       },
     ).notify;
   };
-  const publishedRow = (matches: (row: GatewaySessionRow, agentId?: string | null) => boolean) => {
+  const publishedRow = (
+    matches: (row: GatewaySessionRow, agentId?: string | null) => boolean,
+    key?: string,
+  ) => {
+    const candidates = (result: SessionsListResult | null) =>
+      result && key ? sessionCandidates(result.sessions, key) : result?.sessions;
     const state = host.readState();
-    const primary = state.result?.sessions.find((row) => matches(row, state.agentId));
+    const primary = candidates(state.result)?.find((row) => matches(row, state.agentId));
     if (primary) {
       return primary;
     }
     for (const entry of lists.values()) {
-      const row = entry.snapshot.result?.sessions.find((candidate) =>
+      const row = candidates(entry.snapshot.result)?.find((candidate) =>
         matches(candidate, entry.scope.agentId),
       );
       if (row) {
@@ -370,6 +435,7 @@ export function createSessionRosterObservations(
   };
   const descriptions = createSessionDescribeReads({
     connection: host.connection,
+    onIssue,
     canReuse: () => host.observerError() === null,
     currentRow: (params) =>
       publishedRow((row, agentId) =>
@@ -381,6 +447,7 @@ export function createSessionRosterObservations(
     descriptions,
     reset() {
       provenance.reset();
+      pendingKeys.clear();
       registeredRows.clear();
       invalidatedRows.clear();
       refresh.reset();
@@ -394,6 +461,7 @@ export function createSessionRosterObservations(
       const entry: RegisteredRow = {
         target,
         scope: host.connection.capture(),
+        readRevision: 0,
         listener,
         ...options,
         snapshot: { row: null, sessionId: null, hasObserved: false, retired: false },
@@ -408,17 +476,10 @@ export function createSessionRosterObservations(
           ).notify(),
         current: () => (isCurrent(entry) ? entry.snapshot.row : null),
         sessionId: () => entry.snapshot.sessionId,
+        readRevision: () => entry.readRevision,
         hasObserved: () => entry.snapshot.hasObserved,
         isCurrent: () => isCurrent(entry),
         acceptsRead: (row: GatewaySessionRow) => acceptsRow(entry, row),
-        clear: () => {
-          entry.snapshot = { ...entry.snapshot, row: null, hasObserved: true };
-          return () => {
-            if (isCurrent(entry)) {
-              listener(null);
-            }
-          };
-        },
         dispose: () => {
           registeredRows.delete(entry);
           invalidatedRows.delete(entry);
@@ -429,15 +490,59 @@ export function createSessionRosterObservations(
     mergeRow,
     currentRow,
     publishedRow,
-    observedRow: (key: string, agentId?: string | null) =>
-      publishedRow(
-        (row, ownerAgentId) =>
-          provenance.hasObservation(row) &&
-          matchesExistingSession(row, key, agentId ?? ownerAgentId ?? null),
-      ),
+    observedRow: (key: string, agentId?: string | null) => {
+      let ownerId: string | null | undefined;
+      let matches: ((row: GatewaySessionRow) => boolean) | undefined;
+      return publishedRow((row, ownerAgentId) => {
+        if (!provenance.hasObservation(row)) {
+          return false;
+        }
+        const selected = agentId ?? ownerAgentId ?? null;
+        if (!matches || ownerId !== selected) {
+          ownerId = selected;
+          matches = createExistingSessionMatcher(key, selected);
+        }
+        return matches(row);
+      }, key);
+    },
     mergeRows: merge,
     projectFields,
     prepareProjection,
+    prepareEventProjection(snapshots: readonly (ParsedSessionChangedEvent | null)[]) {
+      const keys = pendingKeys;
+      pendingKeys = new Set();
+      for (const snapshot of snapshots) {
+        if (!snapshot) {
+          continue;
+        }
+        const { key } = snapshot[0];
+        keys.add(normalizeDefaultMainSessionAliasForUi(key));
+        if (isUiGlobalSessionKey(key)) {
+          const addGlobals = (result: SessionsListResult | null) => {
+            if (result) {
+              for (const row of sessionWindowIndex(result.sessions).globals) {
+                keys.add(normalizeDefaultMainSessionAliasForUi(row.key));
+              }
+            }
+          };
+          addGlobals(host.readState().result);
+          for (const entry of lists.values()) {
+            addGlobals(entry.snapshot.result);
+          }
+        }
+      }
+      const projection = prepareProjection(undefined, keys);
+      return {
+        projectFields: projection.projectFields,
+        projectResult(result: SessionsListResult | null) {
+          if (!result) {
+            return null;
+          }
+          const sessions = projectSessionWindow(result.sessions, keys, projection.projectFields);
+          return sessions === result.sessions ? result : { ...result, sessions };
+        },
+      };
+    },
     projectRows: (rows: readonly GatewaySessionRow[]) => prepareProjection(rows).projectRows(rows),
     stageObservedRows,
     stageManagedResults,
@@ -536,10 +641,18 @@ export function createSessionRosterObservations(
         previous.resultCached ? null : previous.result,
       );
       observations.inherit(presented, result, agentId);
-      return projectSessionResultRows(
-        presented,
-        observations.projectRows(presented?.sessions ?? []),
+      if (!presented) {
+        return null;
+      }
+      const projected = prepareProjection(presented.sessions).projectRows(
+        presented.sessions,
+        (row) => pendingKeys.add(normalizeDefaultMainSessionAliasForUi(row.key)),
       );
+      const accepted = projectSessionResultRows(presented, projected);
+      if (accepted) {
+        sessionWindowIndex(accepted.sessions);
+      }
+      return accepted;
     },
     inherit(
       result: SessionsListResult | null,

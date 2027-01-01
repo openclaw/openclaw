@@ -71,6 +71,7 @@ async function resolvePluginArchiveRootDir(params: {
   if (runtime.detectBundleManifestFormat(extractDir) === "claude") {
     return await stageFlatBundleRootUnderArchiveName(params);
   }
+  packedRootDir ??= await runtime.resolveWrapperBesideMacOSMetadata(extractDir);
   if (packedRootDir) {
     return packedRootDir;
   }

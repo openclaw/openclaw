@@ -22,8 +22,15 @@ import {
   parseAgentSessionKey,
   uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
+import { parseSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
 import { resolveUiSessionPlacementParentKey } from "../../lib/sessions/sidebar-placement.ts";
+import { isChatHistoryDenied } from "./chat-history-retry.ts";
 import { commitCurrentChatHistorySnapshot } from "./chat-history-snapshot.ts";
+import {
+  chatHistoryRequests,
+  resetChatHistoryProjection,
+  retireChatHistoryRead,
+} from "./chat-history-state.ts";
 import { resolveChatPaneParentSession } from "./chat-pane-header-identity.ts";
 import { ChatPaneSessionCreation } from "./chat-pane-session-creation.ts";
 import {
@@ -345,6 +352,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
   };
 
   private sessionObservation: {
+    confirmedTitleSessionId?: string;
     retryFailedRead: () => void;
     matchesPane: () => boolean;
     observation: SessionRowObservation | null;
@@ -516,15 +524,29 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     return binding?.matchesPane() && binding.observation?.isCurrent() ? binding.observation : null;
   }
 
+  protected confirmedReconnectTitleRow() {
+    const sessionId = this.sessionObservation?.confirmedTitleSessionId;
+    if (!sessionId || this.context.sessions.canonicalListReady) {
+      return undefined;
+    }
+    const row = this.resourceSessionObservation()?.row;
+    return row?.sessionId === sessionId ? row : undefined;
+  }
+
   protected retireSessionObservation() {
     this.modelParentRevision = undefined;
     this.retireParentSessionObservation();
     const previous = this.sessionObservation;
     this.sessionObservation = null;
+    if (this.state) {
+      delete chatHistoryRequests(this.state).onSnapshotAccess;
+    }
     previous?.observation?.dispose();
   }
 
-  protected synchronizeSessionObservation(options: { eventSessionId?: string | null } = {}) {
+  protected synchronizeSessionObservation(
+    options: { eventSessionId?: string | null; displayedSessionId?: string | null } = {},
+  ) {
     const state = this.state;
     if (state) {
       syncChatSending(state);
@@ -558,7 +580,10 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         : null;
     this.retireSessionObservation();
     const binding: NonNullable<ChatPaneSessionObservation["sessionObservation"]> = {
-      retryFailedRead: () => refreshRunner.retryFailedRead(),
+      retryFailedRead: () => {
+        restoreSnapshot();
+        refreshRunner.retryFailedRead();
+      },
       matchesPane: () =>
         this.state === state &&
         state.sessionKey === key &&
@@ -576,11 +601,63 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       ownsPane,
       () => binding.observation,
     );
+    const requests = chatHistoryRequests(state);
+    const retainedSnapshot = state.currentSessionId;
+    let requestedSnapshot: string | undefined;
+    const restoreSnapshot = (withdrawn = false) => {
+      const observation = this.resourceSessionObservation();
+      const id = observation?.row?.sessionId;
+      const displayed = requestedSnapshot ?? (observation?.hasObserved && retainedSnapshot);
+      const changed = displayed && displayed !== id;
+      const reset = changed && state.currentSessionId === displayed;
+      if ((withdrawn || reset) && this.boardProviderLease) {
+        this.releaseBoardProviderLease();
+        queueMicrotask(() => this.refreshBoardSubscriptions());
+      }
+      if (changed) {
+        if (reset) {
+          const target = this.resolveChatReadTarget();
+          if (target) {
+            this.progressCards.invalidate(target);
+          }
+          state.currentSessionId = null;
+          state.chatDisplayedLeafEntryId = undefined;
+          resetChatHistoryProjection(state, agentId);
+        }
+        requestedSnapshot = undefined;
+      }
+      if (!requestedSnapshot && id && observation && this.chatSnapshotOwner(state)) {
+        requestedSnapshot = id;
+        this.hydrateStoredChatSnapshot(state, key, observation);
+      }
+    };
+    requests.onSnapshotAccess = (granted) => {
+      if (!ownsPane()) {
+        return;
+      }
+      if (!granted) {
+        binding.observation?.captureReconcile()(undefined);
+      } else if (binding.observation?.row) {
+        requestedSnapshot = undefined;
+        restoreSnapshot();
+      } else {
+        refreshRunner.refresh();
+      }
+    };
     this.sessionObservation = binding;
     binding.observation = sessions.observeRow(
       { key, agentId },
       (row, notification) => {
+        const displayedSessionId = state.currentSessionId;
         if (ownsPane() && (row !== null || binding.observation?.hasObserved)) {
+          if (!row) {
+            const load = requests.historyLoad;
+            if (load.phase === "in-flight" && load.refresh) {
+              requests.historyRead?.abort();
+            } else {
+              retireChatHistoryRead(state);
+            }
+          }
           const pending = state.pendingAbort;
           if (
             !row &&
@@ -589,9 +666,11 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
           ) {
             state.pendingAbort = null;
           }
+          restoreSnapshot(!row);
           applyObservedChatSessionRow(state, row, binding.observation?.sessionId ?? null, () =>
             this.retireHeaderSessionMutations(),
           );
+          this.retainChatSnapshotAdmission(binding.observation);
           this.synchronizeParentSessionObservation();
           if (state.pendingAbort) {
             void replayPendingChatAbort(state);
@@ -603,10 +682,11 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
           binding.observation &&
           !binding.observation.isCurrent()
         ) {
-          this.synchronizeSessionObservation();
+          this.synchronizeSessionObservation({ displayedSessionId });
         }
       },
       {
+        withdrawOnAbsence: true,
         onInvalidate: (reason) => {
           if (ownsPane()) {
             if (reason === "runner-availability") {
@@ -630,7 +710,8 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
           }
           let eventResult = result;
           let predecessorSessionId = retainedTranscriptSessionId;
-          const incoming = readSessionChangedEvent(event.payload);
+          const parsed = parseSessionChangedEvent(event.payload);
+          const incoming = parsed?.[0];
           if (binding.observation && !binding.observation.isCurrent()) {
             const previousSessionId = binding.observation.sessionId;
             predecessorSessionId = previousSessionId;
@@ -661,6 +742,17 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
             eventResult = { applied: false };
           }
           const observation = this.sessionObservation?.observation;
+          if (
+            parsed &&
+            eventResult.admittedRow?.sessionId &&
+            eventResult.admittedRow.sessionId === observation?.sessionId &&
+            !sessions.canonicalListReady &&
+            ["label", "displayName", "derivedTitle", "titlePending"].some((field) =>
+              Object.hasOwn(parsed[2], field),
+            )
+          ) {
+            binding.confirmedTitleSessionId = observation.sessionId;
+          }
           const transcriptSessionId = state.currentSessionId ?? predecessorSessionId;
           if (
             incoming?.sessionId &&
@@ -694,6 +786,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     if (!ownsPane()) {
       binding.observation.dispose();
     } else {
+      restoreSnapshot();
       this.projectObservedSessionRow();
       const observation = binding.observation;
       const pendingAbort = state.pendingAbort;
@@ -717,15 +810,23 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
           ) {
             return;
           }
-          const reconcile = observation.captureReconcile();
-          const { session } = await sessions.describe({ key }, { client: scope.client });
-          if (session && ownsPane() && !observation.hasObserved) {
-            reconcile(session);
+          const request = sessions.describe({ key }, { client: scope.client });
+          const reconcile = observation.captureReconcile(request);
+          try {
+            const { session } = await request;
+            if (ownsPane() && (!session || !observation.hasObserved)) {
+              reconcile(session ?? null, state.currentSessionId);
+            }
+          } catch (error) {
+            if (ownsPane() && isChatHistoryDenied(error)) {
+              reconcile(undefined);
+            }
           }
         };
-        void describe().catch(() => {});
+        void describe();
       }
-      const transcriptSessionId = state.currentSessionId ?? retainedTranscriptSessionId;
+      const transcriptSessionId =
+        state.currentSessionId ?? options.displayedSessionId ?? retainedTranscriptSessionId;
       if (
         previousObservationSessionId &&
         observation?.isCurrent() &&

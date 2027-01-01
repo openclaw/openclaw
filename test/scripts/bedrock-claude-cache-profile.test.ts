@@ -390,8 +390,13 @@ describe("Bedrock Claude chat cache profile", () => {
     const { plan, cachePreference } = prepare(route);
     expect(plan.modelProfile?.resolved.profileId).toBe("openclaw/base");
     expect(cachePreference).toBeUndefined();
-    const config = { agents: { defaults: { modelProfile: profileId } } };
-    expect(() => prepare({ ...route, config })).toThrow("Explicit profile does not apply");
+    const configured = () =>
+      prepare({ ...route, config: { agents: { defaults: { modelProfile: profileId } } } });
+    if (route.runtime) {
+      expect(configured().plan.modelProfile?.resolved.profileId).toBe("openclaw/base");
+    } else {
+      expect(configured).toThrow("Explicit profile does not apply");
+    }
   });
 
   it("leaves a mixed route to the shared GPT-5 class", async () => {

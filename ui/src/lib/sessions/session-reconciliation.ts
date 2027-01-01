@@ -6,7 +6,6 @@ import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import type { SessionArchivedFilter } from "./navigation.ts";
 import {
-  projectSessionResultRows,
   mapSessionResultRows,
   reconcileParsedSessionChanged,
   reconcileSessionHistory,
@@ -49,6 +48,12 @@ import type {
 type Host = {
   readState: () => SessionState;
   publish: (state: SessionState) => void;
+  withdraw: (
+    without: (
+      result: SessionsListResult | null,
+      agentId: string | null,
+    ) => SessionsListResult | null,
+  ) => void;
   connection: SessionConnectionOwner;
   snapshot: () => SessionGateway["snapshot"];
   permissions: Pick<
@@ -67,7 +72,7 @@ type Host = {
   decorate: (result: SessionsListResult | null) => SessionsListResult | null;
   deletions: Pick<
     ReturnType<typeof createSessionDeletions>,
-    "acceptsGeneration" | "deletionState" | "observe"
+    "acceptsGeneration" | "deletionState" | "isWithdrawn" | "observe" | "withdrawReads"
   >;
   githubPublication: Pick<
     ReturnType<typeof createSessionGitHubPublication>,
@@ -223,7 +228,12 @@ export function createSessionReconciliation(host: Host) {
     }
     if (
       row &&
-      (!host.deletions.acceptsGeneration(row.key, row.sessionId, historyAgentId) ||
+      ((observation &&
+        host.deletions.isWithdrawn(
+          { key: row.key, agentId: historyAgentId },
+          observation.revision,
+        )) ||
+        !host.deletions.acceptsGeneration(row.key, row.sessionId, historyAgentId) ||
         host.deletions.deletionState(row.key, historyAgentId, row.sessionId))
     ) {
       return false;
@@ -298,7 +308,11 @@ export function createSessionReconciliation(host: Host) {
   const observeRow = (
     target: SessionRowTarget,
     listener: SessionRowListener,
-    options?: { onInvalidate?: (reason?: string) => void; onEvent?: SessionRowEventListener },
+    options?: {
+      onInvalidate?: (reason?: string) => void;
+      onEvent?: SessionRowEventListener;
+      withdrawOnAbsence?: boolean;
+    },
   ): SessionRowObservation => {
     const { roster, deletions } = host;
     if (!target.key.trim() || !target.agentId.trim()) {
@@ -317,16 +331,23 @@ export function createSessionReconciliation(host: Host) {
               owned.agentId,
             ),
     });
-    const held = roster.observations.publishedRow((row, agentId) => {
-      const sourceAgentId = parseAgentSessionKey(row.key)?.agentId ?? row.agentId ?? agentId;
+    const matchesTarget = (
+      row: Pick<GatewaySessionRow, "key" | "agentId">,
+      agentId?: string | null,
+    ) => {
+      const source = parseAgentSessionKey(row.key)?.agentId ?? row.agentId ?? agentId;
       return Boolean(
-        sourceAgentId &&
+        source &&
         areUiSessionKeysEquivalent(row.key, owned.key) &&
-        normalizeAgentId(sourceAgentId) === owned.agentId &&
+        normalizeAgentId(source) === owned.agentId,
+      );
+    };
+    const held = roster.observations.publishedRow(
+      (row, agentId) =>
+        matchesTarget(row, agentId) &&
         roster.observations.hasLiveObservation(row) &&
         deletions.acceptsGeneration(row.key, row.sessionId, owned.agentId),
-      );
-    });
+    );
     if (held) {
       registration.seed(held);
     }
@@ -342,15 +363,16 @@ export function createSessionReconciliation(host: Host) {
       },
       isCurrent: registration.isCurrent,
       dispose: registration.dispose,
-      captureReconcile() {
-        const captured = roster.captureReconciliation();
-        return (row) => {
+      captureReconcile(request) {
+        const captured = roster.captureReconciliation(request);
+        return (row, displayedId) => {
           if (!registration.isCurrent() || !captured.isCurrent()) {
             return { status: "retired" };
           }
           if (row) {
             if (
               !registration.acceptsRead(row) ||
+              deletions.isWithdrawn(owned, captured.revision) ||
               deletions.deletionState(row.key, owned.agentId, row.sessionId) ||
               !captured.isCurrent()
             ) {
@@ -386,8 +408,41 @@ export function createSessionReconciliation(host: Host) {
               }
               notify();
             }
-          } else {
-            registration.clear()();
+          } else if (captured.revision > registration.readRevision()) {
+            let id: string | undefined;
+            if (options?.withdrawOnAbsence) {
+              id = deletions.withdrawReads(owned, registration.sessionId() ?? displayedId ?? null);
+              roster.observations.descriptions.withdraw(matchesTarget, id);
+              if (row === null && !id) {
+                return { status: "current", row: null };
+              }
+            }
+            const without = (result: SessionsListResult | null, agentId?: string | null) => {
+              const sessions = result?.sessions.filter(
+                (candidate) => candidate.sessionId !== id || !matchesTarget(candidate, agentId),
+              );
+              return result && sessions && sessions.length !== result.sessions.length
+                ? { ...result, sessions, count: sessions.length }
+                : result;
+            };
+            const staged = roster.observations.stageManagedResults(
+              captured.scope,
+              ({ snapshot }) => (id ? without(snapshot.result, snapshot.agentId) : undefined),
+              undefined,
+              {
+                withdraw: (candidate, sessionId) =>
+                  candidate === owned ||
+                  (options?.withdrawOnAbsence &&
+                    (!sessionId || sessionId === id) &&
+                    matchesTarget(candidate))
+                    ? captured.revision
+                    : undefined,
+              },
+            );
+            if (id) {
+              host.withdraw(without);
+            }
+            staged.notify();
           }
           return registration.isCurrent()
             ? { status: "current", row: registration.current() }
@@ -470,7 +525,7 @@ export function createSessionReconciliation(host: Host) {
       | Pick<SessionChangedResult, "applied" | "key" | "row" | "deletedKey">
       | undefined;
     let admittedRosterResult: Omit<SessionChangedResult, "result"> | undefined;
-    const projection = roster.observations.prepareProjection();
+    const projection = roster.observations.prepareEventProjection(snapshots);
     const projectEventFields = (
       admitted: GatewaySessionRow,
       previousRow: GatewaySessionRow,
@@ -505,7 +560,7 @@ export function createSessionReconciliation(host: Host) {
       ownerAgentId: string | null,
       archivedFilter: SessionArchivedFilter,
     ) => {
-      const current = projectSessionResultRows(held, projection.projectRows(held?.sessions ?? []));
+      const current = projection.projectResult(held);
       const result = reconcileParsedSessionChanged(
         current,
         snapshots,
@@ -538,7 +593,6 @@ export function createSessionReconciliation(host: Host) {
         (info) =>
           deletions.acceptsGeneration(info.key, info.sessionId, info.agentId ?? ownerAgentId),
       );
-      roster.observations.inherit(result.result, current, ownerAgentId);
       if (!admittedRosterResult && result.admittedRow) {
         const { result: _result, ...facts } = result;
         admittedRosterResult = facts;
@@ -640,8 +694,7 @@ export function createSessionReconciliation(host: Host) {
             : {}),
         };
       },
-      eventObservation,
-      invalidationReason,
+      { event: eventObservation, reason: invalidationReason },
     );
     const claimChanged = thinkingClaims.observeEvent(
       eventInfo?.reason === "delete"

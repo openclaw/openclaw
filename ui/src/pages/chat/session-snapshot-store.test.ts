@@ -16,6 +16,7 @@ import { prewarmChatSnapshot } from "./chat-snapshot-prewarm.ts";
 import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { MAX_CACHED_CHAT_SESSIONS } from "./session-cache.ts";
 import {
+  appendChatMessageToCache,
   cacheChatSessionSnapshot,
   readChatSessionSnapshot,
   type ChatMessageCache,
@@ -33,7 +34,7 @@ import {
   deleteStoredChatSnapshot,
 } from "./session-snapshot-invalidation.ts";
 import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
-import { CHAT_SNAPSHOT_PROJECTION_VERSION } from "./session-snapshot-record.ts";
+import { CHAT_SNAPSHOT_PROJECTION_VERSION } from "./session-snapshot-projection.ts";
 import {
   cacheSnapshot,
   key,
@@ -381,6 +382,47 @@ describe("persistent chat session snapshots", () => {
     expect(JSON.stringify(hydrated?.messages)).toContain("saved elsewhere");
     expect(reads).toHaveBeenCalledOnce();
     reads.mockRestore();
+  });
+
+  it.each(["removal", "update"])(
+    "keeps a pending board %s through an older warm",
+    async (change) => {
+      const prior = boardSnapshot(sessionKey, "saved");
+      await seed(prior);
+      const memory: ChatMessageCache = new Map();
+      const store = makeStore(memory);
+      const board =
+        change === "removal"
+          ? null
+          : { snapshot: { ...prior.board.snapshot, revision: 2 }, receivedAtMs: 200 };
+      cacheSnapshot(memory, sessionKey, { ...prior, board });
+      memory.delete(sessionKey);
+      await store.warm(sessionKey);
+      const live = snapshot("live");
+      cacheSnapshot(memory, sessionKey, live);
+      await store.flush();
+      expect(await readSnapshot()).toEqual({ ...live, board });
+    },
+  );
+
+  it("keeps offline admission in memory across delivery but not replacement", async () => {
+    const memory: ChatMessageCache = new Map();
+    const store = makeStore(memory, true);
+    const target = { sessionKey: rawKey(sessionKey) };
+    cacheSnapshot(memory, sessionKey, snapshot("original"));
+    const entry = memory.get(sessionKey);
+    assert(entry);
+    const admission = { owner: {}, generation: 1, sourceId: 1, revision: 1 };
+    entry.admission = admission;
+    appendChatMessageToCache(memory, snapshotHost, target, "delivered");
+    await store.flush();
+    expect(await readSnapshot()).toEqual({ ...snapshot(), messages: ["original", "delivered"] });
+    expect(memory.get(sessionKey)?.admission).toBe(admission);
+
+    cacheSnapshot(memory, sessionKey, snapshot("replacement", "session-2"));
+    appendChatMessageToCache(memory, snapshotHost, target, "another delivery");
+    expect(memory.get(sessionKey)?.snapshot.messages).toEqual(["replacement", "another delivery"]);
+    expect(memory.get(sessionKey)?.admission).toBeUndefined();
   });
 
   it("persists board removal before any transcript is in memory", async () => {

@@ -54,22 +54,35 @@ import { deleteStoredChatSnapshot } from "./session-snapshot-invalidation.ts";
 import {
   CHAT_SNAPSHOT_PROJECTION_VERSION,
   createSnapshotRecord,
-  metadataRecordsSchema,
-  parseSnapshotRecord,
-  recordSchema,
-  type PreparedSnapshotRecord,
-  type SessionSnapshotMetadata,
-} from "./session-snapshot-record.ts";
+} from "./session-snapshot-projection.ts";
+import type { PreparedSnapshotRecord, SessionSnapshotMetadata } from "./session-snapshot-record.ts";
 const CHAT_SNAPSHOT_WRITE_DELAY_MS = 500;
 const CHAT_SNAPSHOT_IDLE_TIMEOUT_MS = 1000;
 
-type PendingSessionState = Parameters<typeof createSnapshotRecord>[1] & { weight: number };
+type PendingSessionState = Parameters<typeof createSnapshotRecord>[1] & {
+  weight: number;
+  retainedBoard?: boolean;
+};
+type SnapshotWrite = Omit<PendingSessionState, "savedAt">;
 type SnapshotReadScope = {
   isCurrent: () => boolean;
+  live: () => SnapshotWrite | undefined;
   dispose: () => void;
 };
 
 const activeStores = new Set<SessionSnapshotStore>();
+type SnapshotRecordCodec = typeof import("./session-snapshot-record.ts");
+
+async function loadSnapshotRecordCodec(): Promise<SnapshotRecordCodec | null> {
+  try {
+    const { parseSnapshotRecord, metadataRecordsSchema, recordSchema } =
+      await import("./session-snapshot-record.ts");
+    return { parseSnapshotRecord, metadataRecordsSchema, recordSchema };
+  } catch (error) {
+    debugSnapshotStore("snapshot codec could not be loaded", error);
+    return null;
+  }
+}
 
 function readSharedPrewarm(
   entry: PrewarmedSnapshot,
@@ -107,19 +120,27 @@ async function readSnapshotRecord(
   sessionKey: string,
   value: unknown,
   isCurrent: () => boolean,
+  canRead: () => boolean = isCurrent,
 ): Promise<ChatSessionSnapshot | null> {
-  if (value === undefined || !isCurrent() || !isPersistableChatSnapshotKey(sessionKey)) {
+  if (value === undefined || !isPersistableChatSnapshotKey(sessionKey) || !canRead()) {
     return null;
   }
   if (asOptionalRecord(value)?.projectionVersion !== CHAT_SNAPSHOT_PROJECTION_VERSION) {
-    await deleteStoredChatSnapshot(sessionKey, "cache-eviction");
+    if (isCurrent()) {
+      debugSnapshotStore("discarding malformed snapshot record");
+      await deleteStoredChatSnapshot(sessionKey, "cache-eviction");
+    }
     return null;
   }
-  const record = await parseSnapshotRecord(value, sessionKey);
-  if (!isCurrent()) {
+  const codec = await loadSnapshotRecordCodec();
+  if (!codec || !canRead()) {
     return null;
   }
-  if (!record) {
+  const record = await codec.parseSnapshotRecord(value, sessionKey);
+  if (!canRead()) {
+    return null;
+  }
+  if (!record && isCurrent()) {
     debugSnapshotStore("discarding malformed snapshot record");
     await deleteStoredChatSnapshot(sessionKey, "cache-eviction");
   }
@@ -142,6 +163,11 @@ export async function readPrewarmedChatSnapshot(
 }
 
 async function readSnapshotMetadata(): Promise<SessionSnapshotMetadata[] | null> {
+  const codec = await loadSnapshotRecordCodec();
+  if (!codec) {
+    return [];
+  }
+  const { metadataRecordsSchema } = codec;
   const database = await openSessionSnapshotDatabase();
   if (!database) {
     return [];
@@ -167,13 +193,49 @@ async function readSnapshotMetadata(): Promise<SessionSnapshotMetadata[] | null>
   }
 }
 
+function withBoard(
+  write: SnapshotWrite | undefined,
+  stored: Pick<ChatSessionSnapshot, "board" | "sessionId"> | null | undefined,
+): SnapshotWrite | null | undefined {
+  if (
+    !write?.snapshot.sessionId ||
+    stored?.sessionId !== write.snapshot.sessionId ||
+    stored.board === undefined
+  ) {
+    return undefined;
+  }
+  const board = write.snapshot.board;
+  if (
+    board !== undefined &&
+    (!write.retainedBoard ||
+      !board ||
+      (stored.board && board.receivedAtMs > stored.board.receivedAtMs))
+  ) {
+    return undefined;
+  }
+  try {
+    const base = write.weight - (board ? JSON.stringify({ board }).length - 1 : 0);
+    const weight = base + JSON.stringify({ board: stored.board }).length - 1;
+    if (weight <= MAX_CACHED_CHAT_SNAPSHOT_WEIGHT) {
+      return { snapshot: { ...write.snapshot, board: stored.board }, weight, retainedBoard: true };
+    }
+    if (board) {
+      return { snapshot: { ...write.snapshot, board: undefined }, weight: base };
+    }
+  } catch {}
+  return null;
+}
+
 async function writeSnapshotRecords(
   records: PreparedSnapshotRecord[],
   generation: number,
+  codec: SnapshotRecordCodec,
+  currentWrite: (sessionKey: string) => PendingSessionState | undefined,
 ): Promise<string[] | null> {
   if (records.length === 0 || generation !== snapshotStoreGeneration) {
     return null;
   }
+  const { metadataRecordsSchema, recordSchema } = codec;
   const database = await openSessionSnapshotDatabase();
   if (!database) {
     return null;
@@ -181,6 +243,10 @@ async function writeSnapshotRecords(
   try {
     if (generation !== snapshotStoreGeneration) {
       return null;
+    }
+    const currentRecords = records.filter(({ record }) => currentWrite(record.sessionKey));
+    if (currentRecords.length === 0) {
+      return [];
     }
     const transaction = database.transaction(
       [CHAT_SNAPSHOT_STORE_NAME, CHAT_SNAPSHOT_METADATA_STORE_NAME],
@@ -195,7 +261,44 @@ async function writeSnapshotRecords(
       throw new Error("IndexedDB metadata shape mismatch");
     }
     const next = new Map(current.map((metadata) => [metadata.sessionKey, metadata]));
-    for (const { record, metadata } of records) {
+    for (const { record, metadata } of currentRecords) {
+      const write = currentWrite(record.sessionKey);
+      if (!write) {
+        continue;
+      }
+      if (write.retainedBoard && next.has(record.sessionKey)) {
+        const stored = json.parseSnapshot(
+          recordSchema,
+          await requestResult(snapshotStore.get(record.sessionKey)),
+        );
+        if (
+          stored?.projectionVersion === CHAT_SNAPSHOT_PROJECTION_VERSION &&
+          stored.sessionKey === record.sessionKey
+        ) {
+          const envelopeWeight = JSON.stringify({
+            projectionVersion: record.projectionVersion,
+            savedAt: record.savedAt,
+            sessionId: record.sessionId,
+            sessionKey: record.sessionKey,
+          }).length;
+          const snapshotWeight = metadata.weight - envelopeWeight;
+          const merged = withBoard(
+            {
+              snapshot: record.snapshot,
+              weight: snapshotWeight,
+              retainedBoard: true,
+            },
+            stored.snapshot,
+          );
+          if (merged) {
+            record.snapshot = merged.snapshot;
+            metadata.weight += merged.weight - snapshotWeight;
+          }
+        }
+      }
+      if (!currentWrite(record.sessionKey)) {
+        continue;
+      }
       next.set(record.sessionKey, metadata);
       snapshotStore.put(record);
       metadataStore.put(metadata);
@@ -258,16 +361,17 @@ async function writeSnapshotRecords(
 export class SessionSnapshotStore implements ChatCacheObserver {
   private connected = false;
   private pending = new Map<string, PendingSessionState>();
+  private inFlight = new Map<string, PendingSessionState>();
   private readonly hydratedSnapshots = new Map<string, WeakRef<ChatSessionSnapshot>>();
   // One stored snapshot read ahead of an open, so the opening pane can paint it in its mount frame.
   private warmed:
     | {
         sessionKey: string;
         promise: Promise<ChatSessionSnapshot | null>;
-        snapshot?: ChatSessionSnapshot | null;
+        snapshot?: ChatSessionSnapshot;
       }
     | undefined;
-  private readonly readScopes = new Map<string, { readers: number }>();
+  private readonly readScopes = new Map<string, { readers: number; write?: SnapshotWrite }>();
   private readonly savedAtBySession = new Map<string, number>();
   private savedAtSeed: Promise<void> | null = null;
   private cancelScheduledWrite: (() => void) | null = null;
@@ -297,11 +401,14 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     this.readScopes.set(sessionKey, entry);
     entry.readers += 1;
     let disposed = false;
+    const write = entry.write;
+    const ownsRead = () =>
+      !disposed &&
+      generation === snapshotStoreGeneration &&
+      this.readScopes.get(sessionKey) === entry;
     return {
-      isCurrent: () =>
-        !disposed &&
-        generation === snapshotStoreGeneration &&
-        this.readScopes.get(sessionKey) === entry,
+      isCurrent: () => ownsRead() && entry.write === write,
+      live: () => (ownsRead() ? entry.write : undefined),
       dispose: () => {
         if (disposed) {
           return;
@@ -382,20 +489,23 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     }
   }
 
-  // Shared by the hover warm, the intent prefetch and pane hydration, so one open costs one
-  // stored read. Reads the record itself: another tab's writes never reach this tab's saved-at index.
   warm(sessionKey: string): Promise<ChatSessionSnapshot | null> {
     if (this.warmed?.sessionKey !== sessionKey) {
+      const pending = this.pending.get(sessionKey)?.snapshot;
+      const reading =
+        pending?.sessionId && pending.board !== undefined
+          ? Promise.resolve(pending)
+          : this.read(sessionKey);
       const warmed: NonNullable<SessionSnapshotStore["warmed"]> = {
         sessionKey,
-        promise: this.read(sessionKey)
+        promise: reading
+          .catch(() => null)
           .then((snapshot) => {
             if (this.warmed === warmed) {
-              warmed.snapshot = snapshot;
+              this.warmed = snapshot ? { ...warmed, snapshot } : undefined;
             }
             return snapshot;
-          })
-          .catch(() => null),
+          }),
       };
       this.warmed = warmed;
     }
@@ -405,11 +515,9 @@ export class SessionSnapshotStore implements ChatCacheObserver {
   readReady(sessionKey: string): ChatSessionSnapshot | undefined {
     const warmed = this.warmed;
     // A read still in flight stays for the pane's asynchronous hydration to adopt.
-    if (warmed?.sessionKey === sessionKey && warmed.snapshot !== undefined) {
+    if (warmed?.sessionKey === sessionKey && warmed.snapshot) {
       this.warmed = undefined;
-      if (warmed.snapshot) {
-        return warmed.snapshot;
-      }
+      return warmed.snapshot;
     }
     const entry = peekPrewarmedChatSnapshot();
     const snapshot = entry?.prepared?.snapshot;
@@ -421,23 +529,35 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     return snapshot;
   }
 
-  async read(sessionKey: string): Promise<ChatSessionSnapshot | null> {
-    const warmed = this.warmed;
-    if (warmed?.sessionKey === sessionKey) {
-      this.warmed = undefined;
-      return warmed.promise;
+  async read(sessionKey: string, opening = false): Promise<ChatSessionSnapshot | null> {
+    if (opening || this.warmed?.sessionKey === sessionKey) {
+      const reading = this.warm(sessionKey);
+      try {
+        return await reading;
+      } finally {
+        if (this.warmed?.promise === reading) {
+          this.warmed = undefined;
+        }
+      }
     }
     const scope = this.captureReadScope(sessionKey);
     try {
       const prewarm = consumePrewarmedChatSnapshot(sessionKey);
       const read = () =>
         (prewarm?.promise ?? readStoredChatSnapshotRecord(sessionKey)).then((value) =>
-          readSnapshotRecord(sessionKey, value, scope.isCurrent),
+          scope.isCurrent() || scope.live()
+            ? readSnapshotRecord(
+                sessionKey,
+                value,
+                scope.isCurrent,
+                () => scope.isCurrent() || Boolean(scope.live()),
+              )
+            : null,
         );
       const prepared = prewarm ? readSharedPrewarm(prewarm, read) : undefined;
       const snapshot = await (prepared?.promise ?? read());
       if (!snapshot || !scope.isCurrent()) {
-        return null;
+        return withBoard(scope.live(), snapshot)?.snapshot ?? null;
       }
       setSessionCacheValue(this.hydratedSnapshots, sessionKey, new WeakRef(snapshot));
       return snapshot;
@@ -467,16 +587,40 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     if (!isPersistableChatSnapshotKey(sessionKey) || weight > MAX_CACHED_CHAT_SNAPSHOT_WEIGHT) {
       return;
     }
+    const prior = this.pending.get(sessionKey) ?? this.inFlight.get(sessionKey);
+    const retained = withBoard({ snapshot, weight }, prior?.snapshot);
+    if (retained === null) {
+      return;
+    }
+    const stored = this.readReady(sessionKey);
+    const missingBoard = !retained && Boolean(snapshot.sessionId) && snapshot.board === undefined;
+    const write = retained ?? { snapshot, weight, retainedBoard: missingBoard };
+    if (missingBoard && peekPrewarmedChatSnapshot()?.cacheKey === sessionKey) {
+      void this.warm(sessionKey);
+    }
     discardPrewarmedChatSnapshot(sessionKey);
-    this.readScopes.delete(sessionKey);
-    if (this.warmed?.sessionKey === sessionKey) {
-      this.warmed = undefined;
+    const pending = this.readScopes.get(sessionKey);
+    if (
+      pending &&
+      missingBoard &&
+      (!pending.write || pending.write.snapshot.sessionId === snapshot.sessionId)
+    ) {
+      pending.write = write;
+    } else {
+      this.readScopes.delete(sessionKey);
+      if (this.warmed?.sessionKey === sessionKey) {
+        this.warmed = undefined;
+      }
     }
     if (getSessionCacheValue(this.hydratedSnapshots, sessionKey)?.deref() === snapshot) {
       return;
     }
     this.hydratedSnapshots.delete(sessionKey);
-    this.schedule(sessionKey, snapshot, weight);
+    const current = (retained ?? withBoard(write, stored))?.snapshot;
+    if (current) {
+      this.warmed = { sessionKey, snapshot: current, promise: Promise.resolve(current) };
+    }
+    this.schedule(sessionKey, write);
   }
 
   async delete(sessionKey: string, reason?: SessionSnapshotInvalidationReason): Promise<void> {
@@ -488,6 +632,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     discardPrewarmedChatSnapshot(sessionKey);
     this.readScopes.delete(sessionKey);
     this.pending.delete(sessionKey);
+    this.inFlight.delete(sessionKey);
     this.hydratedSnapshots.delete(sessionKey);
     if (this.warmed?.sessionKey === sessionKey) {
       this.warmed = undefined;
@@ -518,6 +663,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     while (this.pending.size > 0) {
       const pending = this.pending;
       this.pending = new Map();
+      this.inFlight = pending;
       const scopes = new Map(
         [...pending.keys()].map((sessionKey) => [sessionKey, this.captureReadScope(sessionKey)]),
       );
@@ -525,10 +671,11 @@ export class SessionSnapshotStore implements ChatCacheObserver {
         const records: PreparedSnapshotRecord[] = [];
         let weight = 0;
         for (const [sessionKey, state] of pending) {
-          pending.delete(sessionKey);
           const record = await createSnapshotRecord(sessionKey, state);
           if (!record) {
-            await this.delete(sessionKey, "cache-eviction");
+            if (scopes.get(sessionKey)!.isCurrent()) {
+              await this.delete(sessionKey, "cache-eviction");
+            }
             continue;
           }
           records.push(record);
@@ -537,18 +684,25 @@ export class SessionSnapshotStore implements ChatCacheObserver {
             weight -= records.shift()!.metadata.weight;
           }
         }
+        const codec = await loadSnapshotRecordCodec();
+        if (!codec) {
+          return;
+        }
         const generation = snapshotStoreGeneration;
         this.writeChain = this.writeChain.then(async () => {
-          const currentRecords = records.filter(({ record: { sessionKey } }) =>
-            scopes.get(sessionKey)!.isCurrent(),
-          );
-          const evicted = await writeSnapshotRecords(currentRecords, generation);
+          const currentWrite = (sessionKey: string) =>
+            scopes.get(sessionKey)!.isCurrent() ? pending.get(sessionKey) : undefined;
+          const evicted = await writeSnapshotRecords(records, generation, codec, currentWrite);
           if (evicted === null) {
             this.savedAtBySession.clear();
             return;
           }
-          for (const { metadata } of currentRecords) {
-            if (scopes.get(metadata.sessionKey)!.isCurrent()) {
+          for (const { metadata } of records) {
+            const write = currentWrite(metadata.sessionKey);
+            if (write) {
+              if (write.retainedBoard && this.warmed?.sessionKey === metadata.sessionKey) {
+                this.warmed = undefined;
+              }
               const openedAt = this.savedAtBySession.get(metadata.sessionKey) ?? 0;
               this.savedAtBySession.set(metadata.sessionKey, Math.max(openedAt, metadata.savedAt));
             }
@@ -559,6 +713,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
         });
         await this.writeChain;
       } finally {
+        this.inFlight.clear();
         for (const scope of scopes.values()) {
           scope.dispose();
         }
@@ -571,6 +726,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
       ...(this.warmed ? [this.warmed.sessionKey] : []),
       ...this.readScopes.keys(),
       ...this.pending.keys(),
+      ...this.inFlight.keys(),
       ...this.hydratedSnapshots.keys(),
       ...this.savedAtBySession.keys(),
       ...(this.memoryCache?.keys() ?? []),
@@ -585,6 +741,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     this.cancelScheduledWrite?.();
     this.cancelScheduledWrite = null;
     this.pending.clear();
+    this.inFlight.clear();
     this.hydratedSnapshots.clear();
     this.warmed = undefined;
     this.readScopes.clear();
@@ -605,11 +762,10 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     } while (accepted !== this.writeChain);
   }
 
-  private schedule(sessionKey: string, snapshot: ChatSessionSnapshot, weight: number): void {
+  private schedule(sessionKey: string, write: SnapshotWrite): void {
     const pending = {
       savedAt: this.readSavedAt(sessionKey) ?? Date.now(),
-      snapshot,
-      weight,
+      ...write,
     };
     this.pending.delete(sessionKey);
     this.pending.set(sessionKey, pending);

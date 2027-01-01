@@ -118,7 +118,6 @@ suite.define(() => {
     expect(await page.evaluate(() => Reflect.get(window, "railRestoreFrames"))).toEqual([]);
     await gateway.deferNext("chat.startup");
     await gateway.setMethodDelay("sessions.list", "forever");
-    await gateway.setMethodDelay("sessions.describe", "forever");
     await gateway.resolveDeferred("connect");
     await page.waitForFunction(() => Reflect.get(window, "railRestoreFrames").length >= 2);
     await page.locator('.chat-bubble[data-entry-id="final-answer"]').evaluate(async (bubble) => {
@@ -148,7 +147,6 @@ suite.define(() => {
     const refreshed = "The live answer replaces the saved transcript.";
     await gateway.setHistoryMessages([chatMessage("assistant", refreshed)]);
     await gateway.setMethodDelay("sessions.list", null);
-    await gateway.setMethodDelay("sessions.describe", null);
     await gateway.resolveDeferred("chat.startup");
     await page.getByText(refreshed, { exact: true }).waitFor();
     expect(await page.locator('[data-position-marker-id="final-answer"]').count()).toBe(0);

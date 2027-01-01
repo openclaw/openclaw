@@ -1,6 +1,7 @@
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { finishBootFrame } from "../../app/boot-composer.ts";
 import { readOfflineStorageScope, type BootRecord } from "../../app/boot-record.ts";
+import { peekPrewarmedChatSnapshot } from "../../pages/chat/chat-snapshot-prewarm.ts";
 import {
   sidebarSnapshotInvalidationMatches,
   sidebarSnapshotDeletedSessionKey,
@@ -88,11 +89,14 @@ export function createSessionBootSnapshot(
     ? { mainKey: bootRecord.agents.mainKey, scope: bootRecord.agents.scope }
     : undefined;
   const settled = new Promise<void>((resolve) => {
-    if (!bootRecord || gateway.snapshot.phase === "connected") {
+    if (gateway.snapshot.phase === "connected" || (!bootRecord && !peekPrewarmedChatSnapshot())) {
       resolve();
       return;
     }
     listen(retirement.signal, "abort", () => resolve(), { once: true });
+    if (!bootRecord) {
+      return;
+    }
     void readSidebarBootSnapshot(gateway)
       .then(async (snapshot) => {
         if (!snapshot || retirement.signal.aborted || !current()) {

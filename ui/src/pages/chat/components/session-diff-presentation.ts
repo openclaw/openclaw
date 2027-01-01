@@ -16,7 +16,7 @@ import type {
 } from "./session-diff-menus.tsx";
 import type { SessionDiffMode } from "./session-diff-preferences.ts";
 import type { SessionDiffSyncMobileData } from "./session-diff-sync-mobile.tsx";
-import type { DiffValue, FileView } from "./session-diff-types.ts";
+import type { DiffValue, FileSource, FileView } from "./session-diff-types.ts";
 
 export type SessionDiffViewBindings = {
   props: SessionDiffProps;
@@ -39,6 +39,7 @@ export type SessionDiffViewBindings = {
   syncData: Accessor<SessionDiffSyncMobileData | null>;
   loading: Accessor<boolean>;
   gapRevision: Accessor<number>;
+  sourceGapRevision: (source: FileSource) => number;
   pairedRows: Accessor<Map<FileView, ReturnType<typeof pairSessionDiffLines>>>;
   effectiveSplit: Accessor<boolean>;
   toggleFile: (path: string) => void;

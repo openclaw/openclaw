@@ -32,3 +32,7 @@ export const discordComponentRegistryState = resolveGlobalSingleton(
       state.persistentRegistryDisabled = false;
     }),
 );
+
+if (discordComponentRegistryState.withRegistryLock === undefined) {
+  discordComponentRegistryState.withRegistryLock = createAsyncLock();
+}

@@ -52,6 +52,219 @@ function watchSavedContent([label, message]: [string, string]) {
 }
 
 suite.define(() => {
+  const exact = createControlUiSessionRow(
+    "agent:main:chat:1a2b3c4d-7890-4abc-8abc-123456789012",
+    "Shared itinerary",
+    3,
+  );
+
+  it.each([
+    "mounted denial",
+    "withdrawn after restore",
+    "withdrawn sidebar row",
+    "replaced conversation",
+    "unidentified writer",
+    "unidentified same account",
+  ])("checks current access before using saved content (%s)", async (scenario) => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          authMethod: "trusted-proxy",
+          authMode: "trusted-proxy",
+          presenceUsers: [{ id: "account-a", self: true }],
+          sessionKey: exact.key,
+          sessions: [exact, saved, target],
+          sessionTranscripts: {
+            [exact.key]: transcript(history),
+            [target.key]: transcript(destination),
+          },
+          heldMethods: ["connect"],
+          methodResponses: {
+            "chat.send": { __mockError: { code: "FORBIDDEN", message: "Synthetic rejection" } },
+          },
+          subscriptionInitialHistory: false,
+          awaitInitialRoster: false,
+        });
+        const url = controlUiSessionUrl(suite.server.baseUrl, exact.key);
+        await page.goto(url);
+        await gateway.waitForRequest("connect");
+        await gateway.resolveDeferred("connect");
+        const pane = page.locator(".chat-pane-cache__pane--active");
+        const sidebar = page.locator("openclaw-app-sidebar");
+        const composer = pane.locator(".agent-chat__composer-combobox textarea");
+        await pane.getByText(history, { exact: true }).waitFor();
+        await sidebar.getByText(saved.label!, { exact: true }).first().waitFor();
+        await sidebar.locator('aside[data-snapshot-saved="true"]').waitFor();
+        await pane.evaluate(async (element) =>
+          Reflect.get(element, "sessionSnapshotStore").flush(),
+        );
+        expect(await composer.inputValue()).toBe("");
+        const hello = await evaluateControlUiContext(page, (ctx) => ctx.gateway.snapshot.hello);
+        const draft = "Check this message before sending";
+        const switching = scenario === "unidentified writer";
+        const earlyInput = switching || scenario === "unidentified same account";
+        const replaced = scenario === "replaced conversation";
+        const current = replaced ? { ...exact, sessionId: "replacement-session" } : exact;
+        const withdrawn = scenario === "withdrawn after restore";
+        const denied = scenario === "mounted denial" || withdrawn;
+        const markers: [string, string] = [denied ? exact.label! : saved.label!, history];
+        await page.addInitScript(watchSavedContent, markers);
+        await page.goto(earlyInput ? `${suite.server.baseUrl}chat/main/1a2b3c4d` : url, {
+          waitUntil: "domcontentloaded",
+        });
+        const auth = await gateway.waitForRequest("connect");
+        const seen = () => page.evaluate(() => Reflect.get(window, "savedContentSeen")());
+        const sends = () => gateway.getRequests("chat.send");
+        await sidebar.locator(".sidebar-footer-bar__home").waitFor();
+        if (earlyInput) {
+          const boot = page.locator("#openclaw-boot-composer");
+          await boot.fill(draft);
+          await boot.press("Enter");
+          await gateway.deferNext("sessions.resolve");
+        } else {
+          await pane.locator(".chat-pane__connection-state").waitFor();
+          expect(await pane.evaluate((element) => Reflect.get(element, "state").sessionKey)).toBe(
+            exact.key,
+          );
+        }
+        await twoFrames(page);
+        expect(await seen()).toEqual([]);
+        expect(await sends()).toHaveLength(0);
+        await gateway.setMethodDelay("sessions.list", "forever");
+        await gateway.setSessionsListResponse({ sessions: denied ? [target] : [current, target] });
+        if (earlyInput) {
+          const client = isRecord(auth.params) ? auth.params.client : null;
+          if (!hello || !isRecord(client)) {
+            throw new Error("Missing sign-in fixture");
+          }
+          await gateway.setMethodResponse("chat.startup", {
+            ...transcript(destination),
+            sessionId: exact.sessionId,
+          });
+          await gateway.resolveDeferred(
+            "connect",
+            switching
+              ? {
+                  ...hello,
+                  auth: { ...hello.auth, recoveryScope: "second-scope" },
+                  snapshot: {
+                    ...hello.snapshot,
+                    presence: [
+                      {
+                        instanceId: client.instanceId,
+                        reason: "connect",
+                        user: { id: "account-b" },
+                      },
+                    ],
+                  },
+                }
+              : undefined,
+          );
+          await gateway.waitForRequest("sessions.resolve");
+          expect(
+            await evaluateControlUiContext(page, (ctx) => ctx.gateway.snapshot.selfUser?.id),
+          ).toBe(switching ? "account-b" : "account-a");
+          expect(await sends()).toHaveLength(0);
+          await gateway.resolveDeferred("sessions.resolve");
+        } else {
+          if (denied) {
+            if (withdrawn) {
+              await gateway.deferNext("sessions.describe", { key: exact.key });
+            } else {
+              await gateway.setMethodResponse("sessions.describe", { session: null });
+            }
+            await gateway.deferNext("sessions.messages.subscribe", { key: exact.key });
+            for (const method of ["chat.startup", "chat.history"]) {
+              await gateway.setMethodResponse(method, {
+                __mockError: { code: "FORBIDDEN", message: "No access to this conversation" },
+              });
+            }
+          } else {
+            await gateway.deferNext("sessions.describe", { key: exact.key });
+            await gateway.deferNext("chat.startup");
+          }
+          await gateway.resolveDeferred("connect");
+          await gateway.waitForRequest("sessions.messages.subscribe", {
+            match: { key: exact.key },
+          });
+          if (denied) {
+            await twoFrames(page);
+            expect(await seen()).toEqual([]);
+            if (withdrawn) {
+              await gateway.waitForRequest("sessions.describe", { match: { key: exact.key } });
+              await gateway.resolveDeferred("sessions.describe", { session: exact });
+              await pane.getByText(history, { exact: true }).waitFor();
+              await expect.poll(() => page.title()).toContain(exact.label);
+              await composer.fill(draft);
+            }
+            await gateway.rejectDeferred("sessions.messages.subscribe", {
+              code: "FORBIDDEN",
+              message: "No access to this conversation",
+            });
+            await page
+              .getByText(/No access to this conversation/u)
+              .first()
+              .waitFor();
+            if (withdrawn) {
+              await twoFrames(page);
+              expect(await pane.getByText(history, { exact: true }).count()).toBe(0);
+              expect(await page.getByText(exact.label!, { exact: true }).count()).toBe(0);
+              expect(await page.title()).not.toContain(exact.label);
+              expect(await composer.inputValue()).toBe(draft);
+              await page.evaluate(watchSavedContent, markers);
+            }
+          } else {
+            await gateway.waitForRequest("sessions.describe", { match: { key: exact.key } });
+            await gateway.waitForRequest("chat.startup");
+            await twoFrames(page);
+            expect(await seen()).toEqual([]);
+            await gateway.resolveDeferred("sessions.describe", { session: current });
+            await pane
+              .locator(".chat-pane__session-title-text")
+              .filter({ hasText: exact.label })
+              .waitFor();
+            if (!replaced) {
+              await pane.getByText(history, { exact: true }).waitFor();
+              expect(await seen()).toEqual(["transcript"]);
+            } else {
+              await twoFrames(page);
+              expect(await seen()).toEqual([]);
+            }
+            await gateway.resolveDeferred("chat.startup", {
+              ...transcript(destination),
+              sessionId: current.sessionId,
+            });
+          }
+        }
+        if (!denied) {
+          await pane.getByText(destination, { exact: true }).waitFor();
+        }
+        await twoFrames(page);
+        expect(await sends()).toHaveLength(0);
+        if (earlyInput) {
+          expect(await composer.inputValue()).toBe(draft);
+          expect(await composer.isEditable()).toBe(true);
+        }
+        if (scenario === "withdrawn sidebar row" || scenario === "unidentified same account") {
+          expect(await seen()).not.toContain("sidebar");
+        } else {
+          expect(await seen()).toEqual([]);
+        }
+        await gateway.setMethodDelay("sessions.list", null);
+        await sidebar.getByText(target.label!, { exact: true }).first().waitFor();
+        expect(await seen()).not.toContain("sidebar");
+        expect(await sends()).toHaveLength(0);
+        if (scenario === "unidentified same account") {
+          await composer.press("Enter");
+          const request = await gateway.waitForRequest("chat.send");
+          expect(request.params).toMatchObject({ sessionKey: exact.key, message: draft });
+          expect(await sends()).toHaveLength(1);
+        }
+      },
+    );
+  });
+
   it.each([
     "unconfirmed",
     "offline",

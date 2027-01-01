@@ -363,7 +363,10 @@ suite.define(() => {
       await entry.request;
       await page.waitForFunction(() => Reflect.has(window, "firstComposerVisible"));
       expect(await page.evaluate(() => Reflect.get(window, "firstComposerVisible"))).toBe(true);
-      await page.locator("#openclaw-boot-composer").fill(draft);
+      const boot = page.locator("#openclaw-boot-composer");
+      await boot.fill(draft);
+      await boot.press("Enter");
+      expect(await boot.getAttribute("data-submit-queued")).toBeNull();
     } finally {
       entry.release();
     }
@@ -399,6 +402,8 @@ suite.define(() => {
     await expectDraft(draft, true);
     const edited = "Draft edited while sign-in is pending";
     await composer.fill(edited);
+    expect(await pane.locator(".chat-send-btn--send").isDisabled()).toBe(true);
+    await composer.press("Enter");
     await expectDraft(edited, true);
     expect(await gateway.getRequests("chat.send")).toEqual([]);
     expect(await getInitialHistoryRequests(gateway)).toEqual([]);
@@ -430,12 +435,10 @@ suite.define(() => {
     const opening = await gateway.waitForRequest("sessions.messages.subscribe", {
       match: { key: sessionKey },
     });
-    if (switched) {
-      expect(opening.params).toHaveProperty("initialHistory.limit", 8);
-      expect(opening.params).toHaveProperty("initialHistory.toolResultMaxChars", 512);
-      expect(opening.params).not.toHaveProperty("initialHistory.cursor");
-    } else {
-      expect(opening.params).toHaveProperty("initialHistory.cursor", cursor);
+    expect(opening.params).toHaveProperty("initialHistory.limit", 8);
+    expect(opening.params).toHaveProperty("initialHistory.toolResultMaxChars", 512);
+    expect(opening.params).not.toHaveProperty("initialHistory.cursor");
+    if (!switched) {
       await page.evaluate(() => Reflect.get(window, "resumeDeviceTokenDigest")());
     }
     expect(await getInitialHistoryRequests(gateway, sessionKey)).toHaveLength(1);

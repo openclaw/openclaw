@@ -325,14 +325,12 @@ suite.define(() => {
             await expectDashboardHidden(documents);
             await page.waitForFunction(() => window.openclawControlUi !== undefined);
             await gateway.setMethodDelay("sessions.list", "forever");
-            await gateway.setMethodDelay("sessions.describe", "forever");
             await gateway.setMethodDelay("chat.history", "forever");
             await gateway.deferNext("chat.startup");
             await gateway.resolveDeferred("connect");
           };
           const releaseSession = async () => {
             await gateway.setMethodDelay("sessions.list", null);
-            await gateway.setMethodDelay("sessions.describe", null);
             await gateway.setMethodDelay("chat.history", null);
             await gateway.resolveDeferred("chat.startup");
           };

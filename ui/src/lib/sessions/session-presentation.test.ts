@@ -16,6 +16,8 @@ const row: GatewaySessionRow = {
   derivedTitle: "Museum itinerary",
   updatedAt: 1,
 };
+const target = { key: row.key, agentId: "main" };
+const query = { agentId: "main", search: "e", limit: 2 };
 function harness() {
   let result = sessionsResult([row], 1);
   let holding = false;
@@ -115,6 +117,220 @@ describe("session roster presentation", () => {
     await h.sessions.refresh({ agentId: "main", force: true });
     expect(h.sessions.presentation.result?.sessions).toEqual([]);
   });
+  it("rejects a pre-denial reply from an unseeded auxiliary observation", () => {
+    const { sessions } = harness();
+    const auxiliary = sessions.observeRow(target, () => {});
+    const access = sessions.observeRow(target, () => {}, { withdrawOnAbsence: true });
+    const other = {
+      ...row,
+      key: "agent:main:another",
+      sessionId: "another",
+      derivedTitle: "Other",
+    };
+    const otherObservation = sessions.observeRow({ key: other.key, agentId: "main" }, () => {});
+    const earlier = auxiliary.captureReconcile();
+    const earlierHistory = sessions.captureReconcile();
+    const earlierOtherHistory = sessions.captureReconcile();
+    access.captureReconcile()(undefined);
+    earlier(row);
+    expect(access.row).toBeNull();
+    expect(auxiliary.row).toBeNull();
+    const staleHistory = earlierHistory(row, undefined, { resultAgentId: "main" });
+    expect(access.row).toBeNull();
+    expect(auxiliary.row).toBeNull();
+    expect(staleHistory).toBe(false);
+    expect(earlierOtherHistory(other, undefined, { resultAgentId: "main" })).toBe(true);
+    expect(otherObservation.row).toEqual(other);
+    const pendingDenial = access.captureReconcile();
+    auxiliary.captureReconcile()(row);
+    pendingDenial(undefined);
+    expect(access.row).toEqual(row);
+    access.captureReconcile()(undefined);
+    expect(access.row).toBeNull();
+    expect(sessions.captureReconcile()(row, undefined, { resultAgentId: "main" })).toBe(true);
+    expect(access.row).toEqual(row);
+    expect(otherObservation.row).toEqual(other);
+  });
+  it.each([
+    {
+      name: "qualified session without an agent in the history result",
+      history: row,
+      target,
+      options: undefined,
+      grantOptions: undefined,
+    },
+    {
+      name: "global session with an explicitly selected agent",
+      history: { ...row, key: "global", kind: "global" as const },
+      target: { key: "global", agentId: "work" },
+      options: { selectedGlobalAgentId: "work" },
+      grantOptions: undefined,
+    },
+    {
+      name: "global session with its agent on the row",
+      history: { ...row, key: "global", kind: "global" as const, agentId: "work" },
+      target: { key: "global", agentId: "work" },
+      options: undefined,
+      grantOptions: undefined,
+    },
+    {
+      name: "global session with the default agent",
+      history: { ...row, key: "global", kind: "global" as const },
+      target: { key: "global", agentId: "main" },
+      options: undefined,
+      grantOptions: { selectedGlobalAgentId: "main" },
+    },
+  ])(
+    "does not revive a withdrawn $name",
+    ({ history, target: observed, options, grantOptions }) => {
+      const { sessions } = harness();
+      const access = sessions.observeRow(observed, () => {}, { withdrawOnAbsence: true });
+      const earlier = sessions.captureReconcile();
+      access.captureReconcile()(undefined);
+      expect(earlier(history, undefined, options)).toBe(false);
+      expect(access.row).toBeNull();
+      expect(sessions.captureReconcile()(history, undefined, grantOptions ?? options)).toBe(true);
+      expect(access.row).toEqual(history);
+    },
+  );
+  it.each(["descriptor", "history"])(
+    "reopens a withdrawn unlisted session with a replacement ID from fresh %s",
+    (source) => {
+      const { sessions } = harness();
+      const observe = () => sessions.observeRow(target, () => {}, { withdrawOnAbsence: true });
+      let access = observe();
+      const read = () =>
+        source === "descriptor" ? access.captureReconcile() : sessions.captureReconcile();
+      read()(row);
+      expect(access.row).toEqual(row);
+      const earlier = sessions.captureReconcile();
+      access.captureReconcile()(undefined);
+      expect(access.row).toBeNull();
+      access.dispose();
+
+      access = observe();
+      const replacement = { ...row, sessionId: "replacement" };
+      expect(earlier(replacement)).toBe(false);
+      expect(access.row).toBeNull();
+      read()(replacement);
+      expect(access.row).toEqual(replacement);
+      expect(sessions.canonicalListRevision).toBe(0);
+    },
+  );
+  it("keeps global withdrawals scoped to their agent", () => {
+    const { sessions } = harness();
+    const main = { ...row, key: "global", kind: "global" as const, agentId: "main" };
+    const work = { ...main, agentId: "work", sessionId: "work-session" };
+    const access = sessions.observeRow({ key: "global", agentId: "main" }, () => {}, {
+      withdrawOnAbsence: true,
+    });
+    const other = sessions.observeRow({ key: "global", agentId: "work" }, () => {});
+    const earlierMain = sessions.captureReconcile();
+    const earlierWork = sessions.captureReconcile();
+    access.captureReconcile()(undefined);
+    expect(earlierMain(main)).toBe(false);
+    expect(earlierWork(work)).toBe(true);
+    expect(access.row).toBeNull();
+    expect(other.row).toEqual(work);
+    expect(sessions.captureReconcile()(main)).toBe(true);
+    expect(access.row).toEqual(main);
+    expect(other.row).toEqual(work);
+  });
+  it("publishes fresh global history only to an identified agent", () => {
+    const { sessions } = harness();
+    const global = { ...row, key: "global", kind: "global" as const };
+    const access = sessions.observeRow({ key: "global", agentId: "main" }, () => {}, {
+      withdrawOnAbsence: true,
+    });
+    expect(sessions.captureReconcile()(global)).toBe(true);
+    expect(access.row).toBeNull();
+    expect(sessions.captureReconcile()(global, undefined, { selectedGlobalAgentId: "main" })).toBe(
+      true,
+    );
+    expect(access.row).toEqual(global);
+  });
+  it.each(["primary", "managed"])(
+    "only lets a later lookup deny a %s roster grant",
+    async (source) => {
+      const h = harness();
+      const pending = h.hold();
+      const access = h.sessions.observeRow(target, () => {}, { withdrawOnAbsence: true });
+      const auxiliary = h.sessions.observeRow(target, () => {});
+      const stale = auxiliary.captureReconcile();
+      access.captureReconcile()(undefined);
+      const earlier = access.captureReconcile();
+      const managed = source === "managed" ? h.sessions.observeList(query, () => {}) : undefined;
+      const refresh = managed
+        ? managed.refresh()
+        : h.sessions.refresh({ agentId: "main", force: true });
+      const later = access.captureReconcile();
+      pending.resolve(sessionsResult([row]));
+      await refresh;
+      const result = () =>
+        managed ? h.sessions.listSnapshot(query).result : h.sessions.presentation.result;
+      expect(access.row).toEqual(row);
+      earlier(undefined);
+      expect(access.row).toEqual(row);
+      stale({ ...row, updatedAt: 2, derivedTitle: "Stale title" });
+      expect(access.row).toEqual(row);
+      expect(result()?.sessions).toEqual([row]);
+      later(undefined);
+      expect(access.row).toBeNull();
+      expect(result()?.sessions).toEqual([]);
+    },
+  );
+  it.each(["refresh", "reconnect"])(
+    "withdraws only the denied row before and after a pending %s",
+    async (phase) => {
+      const h = harness();
+      const other = { ...row, key: "agent:main:other", sessionId: "other", derivedTitle: "Other" };
+      h.setResult(sessionsResult([row, other]));
+      await h.sessions.refresh({ agentId: "main" });
+      let visible: SessionsListResult | null = null;
+      const managed = h.sessions.observeList(query, (snapshot) => {
+        visible = snapshot.result;
+      });
+      onTestFinished(managed.dispose);
+      await managed.refresh();
+      const pending = h.hold();
+      if (phase === "reconnect") {
+        h.publish({ phase: "reconnecting" });
+        h.publish({ phase: "connected" });
+      }
+      const canonical = createDeferred();
+      const refresh =
+        phase === "refresh"
+          ? h.sessions.refresh({ agentId: "main", force: true })
+          : canonical.promise;
+      const access = h.sessions.observeRow(target, () => {}, { withdrawOnAbsence: true });
+      onTestFinished(access.dispose);
+      expect(access.row).toEqual(phase === "refresh" ? row : null);
+      expect(h.sessions.presentation.result?.sessions).toEqual([row, other]);
+      const delivered: Array<SessionsListResult | null> = [];
+      h.sessions.subscribe(() => {
+        delivered.push(h.sessions.presentation.result);
+        if (h.sessions.canonicalListReady) {
+          canonical.resolve();
+        }
+      });
+      expect(visible).toMatchObject({ sessions: [row, other] });
+      access.captureReconcile()(undefined);
+      expect(visible).toMatchObject({ sessions: [other], count: 1 });
+      expect(h.sessions.listSnapshot(query).result).toBe(visible);
+      expect(h.sessions.presentation.result?.sessions).toEqual([other]);
+      expect(delivered[0]?.sessions).toEqual([other]);
+      expect(h.sessions.canonicalListReady).toBe(phase === "refresh");
+      const updated = { ...other, derivedTitle: "Updated", updatedAt: 2 };
+      pending.resolve(sessionsResult([row, updated], 2));
+      await refresh;
+      expect(h.sessions.state.result?.sessions).toEqual([updated]);
+      expect(h.sessions.presentation.result?.sessions).toEqual([updated]);
+      expect(access.row).toBeNull();
+      h.setResult(sessionsResult([row], 3));
+      await h.sessions.refresh({ agentId: "main", force: true });
+      expect(access.row).toEqual(row);
+    },
+  );
   it.each([
     "credential",
     "gateway",
