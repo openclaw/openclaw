@@ -275,7 +275,11 @@ struct ExecAllowlistTests {
         let verified = try #require(await ExecHostExecutor.wrappedExecutables(
             invocation, cwd: cwd.path, env: [:], reviewed: files([reviewedDate]), requireReview: true))
         #expect(await ExecHostExecutor.wrappedExecutables(
-            invocation, cwd: cwd.path, env: [:], reviewed: files([reviewedDate, reviewedDate]), requireReview: true) == nil)
+            invocation,
+            cwd: cwd.path,
+            env: [:],
+            reviewed: files([reviewedDate, reviewedDate]),
+            requireReview: true) == nil)
         let clock = try #require(verified.last)
         #expect(ExecCommandResolution.revalidateApprovalExecutable(clock, cwd: cwd.path, env: [:]))
         try manager.removeItem(atPath: alias)

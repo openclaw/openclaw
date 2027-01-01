@@ -254,7 +254,8 @@ enum ExecHostExecutor {
             let verification: ExecApprovalExecutableSnapshot.Check = if reviewed == nil {
                 check
             } else if check == .protectedEnv, !installed, index == program, indices.count == 2,
-                      snapshots.last?.path == "/usr/bin/env" {
+                      snapshots.last?.path == "/usr/bin/env"
+            {
                 .protectedEnv
             } else {
                 installed && match != nil ? .reviewed : .content
