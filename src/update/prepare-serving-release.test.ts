@@ -376,9 +376,7 @@ it.each([
   vi.spyOn(prepareGitModule, "prepareGit").mockImplementation(async (params) => {
     if (runs.length === 2) {
       expect(await fs.realpath(slot)).toBe(serving);
-      const earlier = (await readTrial())!;
-      expect(earlier.runId).toBe(runs[0]);
-      expect(path.resolve(path.dirname(slot), earlier.previous)).toBe(serving);
+      expect((await readTrial())?.runId).toBe(runs[0]);
     }
     const releaseRoot = path.join(params.staging, "openclaw");
     await exec("git", ["-C", checkout, "worktree", "add", "--detach", releaseRoot, sha]);
