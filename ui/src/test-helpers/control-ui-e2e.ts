@@ -799,16 +799,14 @@ function installControlUiMockGateway(
     appliedConfigHash: string | null;
   };
   let configRevision = 0;
-  const initialConfig = scenario.methodResponses["config.get"];
-  let fileFixture = readMockSnapshot(initialConfig);
-  let configState = fileFixture;
+  let configFixture = scenario.methodResponses["config.get"];
+  let configState: MockConfigSnapshot | null = null;
   try {
     const raw = window.sessionStorage.getItem(configStateKey);
     const stored: unknown = raw ? JSON.parse(raw) : null;
     if (isRecord(stored) && typeof stored.revision === "number") {
       configRevision = stored.revision;
-      // Scripted reads restart at their first reply on page load.
-      if (!isConfigScript(initialConfig)) {
+      if (!isConfigScript(configFixture)) {
         configState = readMockSnapshot(stored.snapshot, true);
       }
     }
@@ -828,13 +826,11 @@ function installControlUiMockGateway(
     return responseFixtures.sequence(value) !== null || responseFixtures.cases(value) !== null;
   }
 
-  function adoptFileFixture(next: MockConfigSnapshot | null) {
-    // A repeated fixture describes the same file even if a save advanced the live snapshot.
-    if (next && preferenceFixtures.sameValue(fileFixture, next)) {
-      return;
+  function selectConfigFixture(next: unknown) {
+    if (!preferenceFixtures.sameValue(configFixture, next)) {
+      configFixture = next;
+      replaceMockSnapshot(null);
     }
-    fileFixture = next;
-    replaceMockSnapshot(next);
   }
 
   function mockConfigSource(snapshot: MockConfigSnapshot) {
@@ -876,8 +872,7 @@ function installControlUiMockGateway(
     parsed = config,
   ) {
     const hash = `mock-config-hash-${++configRevision}`;
-    const fixture =
-      fileFixture ?? readMockSnapshot(scenario.methodResponses["config.get"], true) ?? snapshot;
+    const fixture = readMockSnapshot(configFixture, true) ?? snapshot;
     const before = mockConfigSource(fixture);
     const wasApplied =
       snapshot.appliedConfigHash === (snapshot.configRevisionHash ?? snapshot.hash);
@@ -1388,7 +1383,7 @@ function installControlUiMockGateway(
     const seed =
       configState ??
       (hasOwn(scenario.methodResponses, "config.get")
-        ? scenario.methodResponses["config.get"]
+        ? configFixture
         : { config: {}, valid: true, issues: [] });
     if (isRecord(seed) && seed.valid === false) {
       return {
@@ -1437,11 +1432,12 @@ function installControlUiMockGateway(
       return pending;
     }
     if (method === "config.set" || method === "config.apply") {
-      const seed = scenario.methodResponses["config.get"];
+      const fileFixture = readMockSnapshot(configFixture);
       const snapshot =
         configState ??
-        (isRecord(seed) && isRecord(seed.config) && configHash(seed)
-          ? readMockSnapshot(seed, true)
+        fileFixture ??
+        (isRecord(configFixture) && isRecord(configFixture.config) && configHash(configFixture)
+          ? readMockSnapshot(configFixture, true)
           : null);
       if (snapshot) {
         const scripted = fileFixture ? undefined : responseFixtures.select(method, params);
@@ -1479,15 +1475,18 @@ function installControlUiMockGateway(
       }
     }
     const configured = responseFixtures.select(method, params);
-    if (method === "config.get" && configState) {
+    if (method === "config.get") {
       if (configured.found && isConfigScript(scenario.methodResponses[method])) {
-        const next = readMockSnapshot(configured.value);
-        if (!next) {
+        if (fixtureRejected(configured.value)) {
           return configured.value;
         }
-        adoptFileFixture(next);
+        selectConfigFixture(configured.value);
+        return configState ?? configured.value;
       }
-      return configState;
+      const snapshot = configState ?? readMockSnapshot(configFixture);
+      if (snapshot) {
+        return snapshot;
+      }
     }
     if (!configured.found && method === "approval.resolve" && isRecord(params)) {
       const denied = params.decision === "deny";
@@ -2434,9 +2433,8 @@ function installControlUiMockGateway(
       scenario.methodResponses[method] = payload;
       responseFixtures.resetSequence(method);
       methodResponseOverrides[method] = payload;
-      // A file-backed script selects a revision on each read, never when installed.
-      if (method === "config.get" && !(fileFixture && isConfigScript(payload))) {
-        adoptFileFixture(readMockSnapshot(payload));
+      if (method === "config.get" && !isConfigScript(payload)) {
+        selectConfigFixture(payload);
       }
       try {
         window.sessionStorage.setItem(

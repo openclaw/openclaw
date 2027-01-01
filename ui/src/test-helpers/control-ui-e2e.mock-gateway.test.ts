@@ -525,8 +525,41 @@ it.for(["config.set", "config.apply"] as const)(
     const reloaded = gatewayPage.connect();
     await flushMockTimers();
     expect(await reloaded.request("restart", "config.get", {})).toEqual(first);
+    expect(await reloaded.request("resave", method, { baseHash: first.hash, raw })).toMatchObject({
+      ok: true,
+      config,
+      hash: "mock-config-hash-3",
+    });
   },
 );
+
+it("merges preferences into the selected parsed file and preserves its withheld text", async ({
+  gatewayPage,
+}) => {
+  gatewayPage.execute(
+    createControlUiMockGatewayInitScript({
+      methodResponses: { "config.get": { raw: "{}", hash: "previous" } },
+    }),
+  );
+  const { request } = gatewayPage.connect();
+  await flushMockTimers();
+  const config = { logging: { level: "info" } };
+  const selected = { config, parsed: config, raw: null, hash: "current" };
+  getGateway(gatewayPage.window).setMethodResponse("config.get", {
+    cases: [{ match: {}, response: selected }],
+  });
+  expect(await request("read", "config.get", {})).toEqual(selected);
+  const patch = { ui: { prefs: { themeMode: "dark" } } };
+  const saved = await request("save", "config.patch", { raw: JSON.stringify(patch) });
+  const expected = { ...config, ...patch };
+  expect(saved).toMatchObject({ ok: true, config: expected });
+  expect(await request("again", "config.get", {})).toMatchObject({
+    raw: null,
+    config: expected,
+    parsed: expected,
+    hash: saved.hash,
+  });
+});
 
 it.for(["config.set", "config.apply"] as const)(
   "uses a parsed replacement as the base for %s after a preference save",
