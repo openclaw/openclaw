@@ -161,7 +161,7 @@ internal fun ChatMermaidBlock(source: String) {
             actionLabel = nativeString("Retry").takeIf { result == ChatRichBlockResult.TransientFailure },
             onAction = { attempt += 1 },
           )
-          ChatCodeBlock(source, language = "mermaid")
+          ChatCodeBlock(source, language = "mermaid", renders = false)
         }
       }
     }

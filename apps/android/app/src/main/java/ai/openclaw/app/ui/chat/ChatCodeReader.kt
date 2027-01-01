@@ -38,6 +38,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -137,8 +138,10 @@ internal fun ChatCodeReader(
 ) {
   val context = LocalContext.current
   val rendered = if (renders) rememberRenderedSource(code, language) else null
-  var showSource by remember { mutableStateOf(false) }
+  // Code opened while it was still arriving stays as code when it can be drawn.
+  var showSource by remember { mutableStateOf(!renders) }
   val source = showSource || rendered == null
+  val places = rememberSaveableStateHolder()
   val title = codeLanguageName(language)
   val wrapByDefault = LocalChatWrapCode.current
   var wrap by remember { mutableStateOf(wrapByDefault) }
@@ -188,19 +191,21 @@ internal fun ChatCodeReader(
         ClawPill(it.sourceLabel, selected = source, onClick = { showSource = true })
       }
     }
-    if (!source) {
-      rendered.content(Modifier.weight(1f).fillMaxWidth())
-      return@ClawReaderSheet
+    places.SaveableStateProvider(source) {
+      if (showSource || rendered == null) {
+        ChatCodeLines(
+          code = code,
+          language = language,
+          wrap = wrap,
+          picked = lines,
+          onPick = if (selecting) ({ line -> lines = lines?.tap(line) ?: ChatLineRange(line) }) else null,
+          modifier = Modifier.weight(1f).fillMaxWidth(),
+          contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 12.dp),
+        )
+      } else {
+        rendered.content(Modifier.weight(1f).fillMaxWidth())
+      }
     }
-    ChatCodeLines(
-      code = code,
-      language = language,
-      wrap = wrap,
-      picked = lines,
-      onPick = if (selecting) ({ line -> lines = lines?.tap(line) ?: ChatLineRange(line) }) else null,
-      modifier = Modifier.weight(1f).fillMaxWidth(),
-      contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 12.dp),
-    )
   }
 }
 
