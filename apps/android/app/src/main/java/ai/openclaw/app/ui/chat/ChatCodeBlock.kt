@@ -15,7 +15,9 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -90,8 +92,9 @@ fun ChatCodeBlock(
     }
     if (!short) {
       val readers = rememberChatReaders()
+      val latestCode by rememberUpdatedState(code)
       val label = if (lineCount > PREVIEW_LINES) nativeString("Show all \$count lines", lineCount) else nativeString("Show all code")
-      ChatMoreButton(label) { readers.open { onDismiss -> ChatCodeReader(code, language, readers.quote, onDismiss) } }
+      ChatMoreButton(label) { readers.open { onDismiss -> ChatCodeReader(latestCode, language, readers.quote, onDismiss) } }
     }
   }
 }
