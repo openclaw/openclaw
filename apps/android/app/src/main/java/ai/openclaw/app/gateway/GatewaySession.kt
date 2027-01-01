@@ -1269,9 +1269,14 @@ class GatewaySession(
 
     @Volatile private var networkRestoreProbe: Job? = null
     private var networkRestoreProbeOnForeground = false
+    private var networkRestoreProbeOnlyIfQuiet = false
     private val socketActivity =
       GatewaySocketActivity {
-        if (networkRestoreProbe != null) cancelNetworkRestoreProbe()
+        if (networkRestoreProbe != null) {
+          synchronized(lifecycleLock) {
+            if (networkRestoreProbeOnlyIfQuiet) cancelNetworkRestoreProbe()
+          }
+        }
       }
 
     @Volatile
@@ -1749,11 +1754,16 @@ class GatewaySession(
     ): Job? =
       synchronized(lifecycleLock) {
         if (!isReady()) return@synchronized null
-        val compare = "health.ping" in advertisedMethods && socketActivity.transportReadObserved
-        if (onlyIfQuiet && (!compare || quietCheckDelayMs() > 0)) return@synchronized null
-        if (compare && pending.isNotEmpty()) return@synchronized null
+        if (onlyIfQuiet &&
+          (
+            "health.ping" !in advertisedMethods || !socketActivity.transportReadObserved ||
+              quietCheckDelayMs() > 0 || pending.isNotEmpty()
+          )
+        ) {
+          return@synchronized null
+        }
         if (networkRestoreProbe?.isActive == true) {
-          if (onForeground || !networkRestoreProbeOnForeground) return@synchronized null
+          if (onlyIfQuiet || (!networkRestoreProbeOnlyIfQuiet && (onForeground || !networkRestoreProbeOnForeground))) return@synchronized null
           networkRestoreProbe?.cancel()
         }
         val probe =
@@ -1761,54 +1771,36 @@ class GatewaySession(
             val id = UUID.randomUUID().toString()
             val receivedBefore = socketActivity.readProgress
             try {
-              if (onlyIfQuiet) {
-                registerPending(id)
+              coroutineScope {
+                val comparison =
+                  if (onlyIfQuiet) {
+                    launch(start = CoroutineStart.LAZY) { compareReadyConnection(id, receivedBefore) }
+                  } else {
+                    null
+                  }
                 try {
-                  sendJson(buildRequestFrame(id, "health.ping", null)) { enqueue ->
-                    if ((socket?.queueSize() ?: 0L) > 0L) throw CancellationException()
+                  val method = if (onlyIfQuiet) "health.ping" else "health"
+                  val params = if (onlyIfQuiet) null else buildJsonObject { put("probe", JsonPrimitive(false)) }
+                  request(method, params, timeoutMs = 15_000, id = id) { enqueue ->
+                    val queuedLimit = if (onlyIfQuiet) 0L else FOREGROUND_PROBE_MAX_QUEUED_BYTES
+                    if (onForeground && (socket?.queueSize() ?: 0L) > queuedLimit) throw CancellationException()
                     enqueue()
+                    comparison?.start()
                   }
-                  compareReadyConnection(id, receivedBefore)
                 } finally {
-                  pending.remove(id)
-                }
-              } else {
-                coroutineScope {
-                  val comparison =
-                    if (compare) {
-                      launch(start = CoroutineStart.LAZY) {
-                        try {
-                          compareReadyConnection(id, receivedBefore)
-                        } catch (cancelled: CancellationException) {
-                          throw cancelled
-                        } catch (_: Exception) {
-                        }
-                      }
-                    } else {
-                      null
-                    }
-                  try {
-                    val method = if (compare) "health.ping" else "health"
-                    val params = if (compare) null else buildJsonObject { put("probe", JsonPrimitive(false)) }
-                    request(method, params, timeoutMs = 15_000, id = id) { enqueue ->
-                      if (onForeground && (socket?.queueSize() ?: 0L) > FOREGROUND_PROBE_MAX_QUEUED_BYTES) throw CancellationException()
-                      enqueue()
-                      comparison?.start()
-                    }
-                  } finally {
-                    comparison?.cancelAndJoin()
-                  }
+                  comparison?.cancelAndJoin()
                 }
               }
             } catch (err: CancellationException) {
               throw err
             } catch (_: Exception) {
               currentCoroutineContext().ensureActive()
-              if (!onlyIfQuiet) retireQuietConnection(id, receivedBefore)
+              if (!onlyIfQuiet) closeQuietly()
             }
           }
         networkRestoreProbe = probe
         networkRestoreProbeOnForeground = onForeground
+        networkRestoreProbeOnlyIfQuiet = onlyIfQuiet
         probe.start()
         probe
       }

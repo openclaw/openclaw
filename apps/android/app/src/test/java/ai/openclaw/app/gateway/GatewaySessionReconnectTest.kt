@@ -280,31 +280,117 @@ private data class ReconnectServer(
   }
 }
 
+private fun OkHttpClient.withPausedSocketReads(
+  paused: AtomicBoolean,
+  readWaiting: Channel<Unit>,
+  allowRead: Semaphore,
+): OkHttpClient =
+  newBuilder()
+    .addInterceptor { chain ->
+      val response = chain.proceed(chain.request())
+      val socket = checkNotNull(response.socket)
+      response
+        .newBuilder()
+        .socket(
+          object : Socket by socket {
+            override val source =
+              object : ForwardingSource(socket.source) {
+                override fun read(
+                  sink: Buffer,
+                  byteCount: Long,
+                ): Long {
+                  if (!paused.get()) return super.read(sink, byteCount)
+                  readWaiting.trySend(Unit)
+                  check(allowRead.tryAcquire(LIFECYCLE_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+                  return super.read(sink, minOf(byteCount, 16))
+                }
+              }
+          },
+        ).build()
+    }.build()
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class GatewaySessionReconnectTest {
   @Test
-  fun networkAttachmentProbesReadyTransportBeforeRetiringIt() =
+  fun networkAttachmentProbesReadyTransportBeforeRetiringIt() {
+    assertExplicitRecovery(onForeground = false)
+  }
+
+  @Test
+  fun networkRecoveryKeepsExplicitDeadlineWithPendingRequests() {
+    for (method in listOf("health.ping", "sessions.list")) {
+      assertExplicitRecovery(onForeground = false, pendingMethod = method)
+    }
+  }
+
+  @Test
+  fun foregroundRecoveryKeepsExplicitDeadlineWithPendingRequests() {
+    for (method in listOf("health.ping", "sessions.list")) {
+      assertExplicitRecovery(onForeground = true, pendingMethod = method)
+    }
+  }
+
+  @Test
+  fun explicitRecoveryWaitsForACompleteMessageAfterPartialRead() {
+    for (foreground in listOf(false, true)) {
+      assertExplicitRecovery(onForeground = foreground, partialFrame = true)
+    }
+  }
+
+  private fun assertExplicitRecovery(
+    onForeground: Boolean,
+    pendingMethod: String? = null,
+    partialFrame: Boolean = false,
+  ) {
     runBlocking {
       val dispatcher = ReconnectTestDispatcher()
       val connected = Channel<Unit>(Channel.UNLIMITED)
+      val activityObserved = CompletableDeferred<Unit>()
+      val pendingReceived = CompletableDeferred<Unit>()
       val probe = CompletableDeferred<Unit>()
+      val paused = AtomicBoolean()
+      val readWaiting = Channel<Unit>(Channel.UNLIMITED)
+      val allowRead = Semaphore(0)
+      var pendingWork: Job? = null
       val server =
         startGatewayServer(json = Json) { socket, id, method ->
           when (method) {
-            "connect" -> socket.send(connectResponseFrame(id))
+            "connect" -> socket.send(if (pendingMethod == null) connectResponseFrame(id) else connectResponseFrame(id, methods = setOf("health.ping")))
             "health" -> probe.complete(Unit)
+            "health.ping", "sessions.list" -> pendingReceived.complete(Unit)
           }
         }
       val harness =
         createReconnectHarness(
           lifecycleDispatcher = dispatcher,
           onConnected = { connected.trySend(Unit) },
+          onEvent = { event, _ -> if (event == "activity-observed") activityObserved.complete(Unit) },
+          webSocketFactory = { client, request, listener ->
+            val transport = if (partialFrame) client.withPausedSocketReads(paused, readWaiting, allowRead) else client
+            transport.newWebSocket(request, listener)
+          },
         )
       try {
         connectSession(harness.session, server.port)
         withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connected.receive() }
-        repeat(3) { harness.session.retryAfterNetworkRestore() }
+        server.sockets.first().send("""{"type":"event","event":"activity-observed","payload":{}}""")
+        withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { activityObserved.await() }
+        if (pendingMethod != null) {
+          pendingWork = launch(start = CoroutineStart.UNDISPATCHED) { runCatching { harness.session.request(pendingMethod, "{}", timeoutMs = 0) } }
+          withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { pendingReceived.await() }
+        }
+        if (partialFrame) {
+          paused.set(true)
+          server.sockets.first().send("""{"type":"event","event":"partial-update","payload":{"text":"""" + "x".repeat(65_536) + """"}}""")
+          withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { readWaiting.receive() }
+        }
+        val connection = readField<Any>(harness.session, "currentConnection")
+        repeat(3) {
+          if (onForeground) harness.session.checkConnectionOnForeground() else harness.session.retryAfterNetworkRestore()
+        }
+        val owner = readField<Job?>(connection, "networkRestoreProbe")
+        assertTrue("Explicit recovery must still start with a pending RPC", owner != null)
         withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { probe.await() }
         assertEquals(1, server.requestFrames.count { it["method"]?.jsonPrimitive?.content == "health" })
         assertEquals(
@@ -319,16 +405,33 @@ class GatewaySessionReconnectTest {
         assertTrue(harness.session.isReady())
         val timeout = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextTimeoutRegistration() }
         assertEquals(15_000L, timeout.delayMs)
-        ShadowSystemClock.advanceBy(Duration.ofMillis(timeout.delayMs))
-        dispatcher.advanceRegisteredTimeBy(timeout.delayMs)
-        withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connected.receive() }
-        assertTrue(harness.session.isReady())
-        assertEquals(2, server.requestCount)
+        if (partialFrame) {
+          allowRead.release()
+          withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { readWaiting.receive() }
+          assertTrue("A partial frame must not cancel the explicit recovery deadline", checkNotNull(owner).isActive)
+          assertFalse(timeout.disposed.isCompleted)
+          paused.set(false)
+          allowRead.release()
+          withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { timeout.disposed.await() }
+          assertTrue(harness.session.isReady())
+          assertEquals(1, server.requestCount)
+        } else {
+          ShadowSystemClock.advanceBy(Duration.ofMillis(timeout.delayMs))
+          dispatcher.advanceRegisteredTimeBy(timeout.delayMs)
+          withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connected.receive() }
+          assertTrue(harness.session.isReady())
+          assertEquals(2, server.requestCount)
+        }
       } finally {
+        paused.set(false)
+        allowRead.release()
+        pendingWork?.cancelAndJoin()
         connected.close()
         shutdownReconnectHarness(harness, server)
+        readWaiting.close()
       }
     }
+  }
 
   @Test
   fun foregroundCheckYieldsToNetworkChecksAndSkipsUnfinishedUploads() =
@@ -404,7 +507,127 @@ class GatewaySessionReconnectTest {
     }
 
   @Test
-  fun foregroundRecoveryRequiresAValidFreshGatewayWithoutInterruptingOtherWork() =
+  fun quietReplyComparisonReleasesStalledUpgradeAtTheProbeDeadline() =
+    runBlocking {
+      for (action in listOf("expiry", "foreground", "network")) {
+        val dispatcher = ReconnectTestDispatcher()
+        val connected = Channel<Unit>(Channel.UNLIMITED)
+        val activityObserved = CompletableDeferred<Unit>()
+        val quietSent = CompletableDeferred<Unit>()
+        val explicitSent = CompletableDeferred<Unit>()
+        val freshStalled = CompletableDeferred<Unit>()
+        val freshRetried = CompletableDeferred<Unit>()
+        val freshClosed = CompletableDeferred<Unit>()
+        val dials = AtomicInteger()
+        var monitor: Job? = null
+        val server =
+          startGatewayServer(json = Json) { socket, id, method ->
+            when (method) {
+              "connect" -> socket.send(connectResponseFrame(id, methods = setOf("health.ping")))
+              "health.ping" -> quietSent.complete(Unit)
+              "health" -> explicitSent.complete(Unit)
+            }
+          }
+        val harness =
+          createReconnectHarness(
+            lifecycleDispatcher = dispatcher,
+            onConnected = { connected.trySend(Unit) },
+            onEvent = { event, _ -> if (event == "activity-observed") activityObserved.complete(Unit) },
+            webSocketFactory = { client, request, listener ->
+              if (dials.incrementAndGet() == 2) {
+                client.newWebSocket(
+                  request,
+                  object : WebSocketListener() {
+                    override fun onFailure(
+                      webSocket: WebSocket,
+                      t: Throwable,
+                      response: Response?,
+                    ) {
+                      listener.onFailure(webSocket, t, response)
+                      freshClosed.complete(Unit)
+                    }
+                  },
+                )
+              } else {
+                client.newWebSocket(request, listener)
+              }
+            },
+          )
+
+        suspend fun advanceDelay() {
+          val delay = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextDelayRegistration() }
+          ShadowSystemClock.advanceBy(Duration.ofMillis(delay))
+          dispatcher.advanceRegisteredTimeBy(delay)
+        }
+        try {
+          connectSession(harness.session, server.port)
+          withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connected.receive() }
+          server.sockets.first().send("""{"type":"event","event":"activity-observed","payload":{}}""")
+          withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { activityObserved.await() }
+          val normal = server.server.dispatcher
+          val attempts = AtomicInteger()
+          server.server.dispatcher =
+            object : Dispatcher() {
+              override fun dispatch(request: RecordedRequest): MockResponse {
+                if (attempts.incrementAndGet() == 1) {
+                  freshStalled.complete(Unit)
+                  return MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
+                }
+                freshRetried.complete(Unit)
+                return normal.dispatch(request)
+              }
+            }
+          monitor = launch(dispatcher) { harness.session.monitorActiveReplyConnection() }
+          advanceDelay()
+          withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { quietSent.await() }
+          advanceDelay()
+          withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { freshStalled.await() }
+          val connection = readField<Any>(harness.session, "currentConnection")
+          val quietOwner = readField<Job>(connection, "networkRestoreProbe")
+          val budget =
+            try {
+              withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextTimeoutRegistration() }
+            } catch (error: kotlinx.coroutines.TimeoutCancellationException) {
+              throw AssertionError("Quiet comparison accepted a stalled upgrade without the existing RPC budget", error)
+            }
+          assertEquals(15_000L, budget.delayMs)
+          if (action == "expiry") {
+            ShadowSystemClock.advanceBy(Duration.ofMillis(budget.delayMs))
+            dispatcher.advanceRegisteredTimeBy(budget.delayMs)
+            withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { freshClosed.await() }
+            withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { quietOwner.join() }
+            assertTrue("A failed fresh comparison must retain the old connection", harness.session.isReady())
+            assertFalse(quietOwner.isActive)
+            advanceDelay()
+            advanceDelay()
+            withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { freshRetried.await() }
+            assertEquals(3, dials.get())
+          } else {
+            if (action == "foreground") harness.session.checkConnectionOnForeground() else harness.session.retryAfterNetworkRestore()
+            val explicitOwner = readField<Job>(connection, "networkRestoreProbe")
+            assertTrue("Explicit recovery must replace a quiet-only check", explicitOwner !== quietOwner)
+            withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { budget.disposed.await() }
+            withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { freshClosed.await() }
+            withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { explicitSent.await() }
+            monitor.cancelAndJoin()
+            monitor = null
+            val explicitBudget = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextTimeoutRegistration() }
+            assertEquals(15_000L, explicitBudget.delayMs)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(explicitBudget.delayMs))
+            dispatcher.advanceRegisteredTimeBy(explicitBudget.delayMs)
+            withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connected.receive() }
+            assertTrue(harness.session.isReady())
+          }
+        } finally {
+          monitor?.cancelAndJoin()
+          connected.close()
+          shutdownReconnectHarness(harness, server)
+        }
+      }
+    }
+
+  @Test
+  fun activeReplyRecoveryRequiresAValidFreshGatewayWithoutInterruptingOtherWork() =
     runBlocking {
       for (scenario in listOf("silent", "responding", "invalid-fresh", "pending-write", "partial-frame", "fresh-silent", "fresh-refused")) {
         val dispatcher = ReconnectTestDispatcher()
@@ -414,6 +637,7 @@ class GatewaySessionReconnectTest {
         val freshClosed = CompletableDeferred<Unit>()
         val activityObserved = CompletableDeferred<Unit>()
         val oldResponse = CompletableDeferred<Unit>()
+        val oldProbeSent = CompletableDeferred<Unit>()
         val probing = AtomicBoolean()
         val closedAt = CompletableDeferred<Long>()
         val dials = AtomicInteger()
@@ -421,12 +645,19 @@ class GatewaySessionReconnectTest {
         val readWaiting = Channel<Unit>(Channel.UNLIMITED)
         val allowRead = Semaphore(0)
         var pendingWrite: Job? = null
+        var monitor: Job? = null
         lateinit var harness: ReconnectHarness
         val server =
           startGatewayServer(json = Json) { socket, id, method ->
             when (method) {
-              "connect" -> socket.send(connectResponseFrame(id, methods = setOf("health.ping")))
-              "health", "health.ping" -> if (scenario == "responding") socket.send("""{"type":"res","id":"$id","ok":true,"payload":{}}""")
+              "connect" -> {
+                socket.send(connectResponseFrame(id, methods = setOf("health.ping")))
+              }
+
+              "health", "health.ping" -> {
+                oldProbeSent.complete(Unit)
+                if (scenario == "responding") socket.send("""{"type":"res","id":"$id","ok":true,"payload":{}}""")
+              }
             }
           }
         harness =
@@ -443,30 +674,7 @@ class GatewaySessionReconnectTest {
               }
               val transport =
                 if (dial == 1 && scenario == "partial-frame") {
-                  client
-                    .newBuilder()
-                    .addInterceptor { chain ->
-                      val response = chain.proceed(chain.request())
-                      val socket = checkNotNull(response.socket)
-                      response
-                        .newBuilder()
-                        .socket(
-                          object : Socket by socket {
-                            override val source =
-                              object : ForwardingSource(socket.source) {
-                                override fun read(
-                                  sink: Buffer,
-                                  byteCount: Long,
-                                ): Long {
-                                  if (!throttle.get()) return super.read(sink, byteCount)
-                                  readWaiting.trySend(Unit)
-                                  check(allowRead.tryAcquire(LIFECYCLE_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS))
-                                  return super.read(sink, minOf(byteCount, 16))
-                                }
-                              }
-                          },
-                        ).build()
-                    }.build()
+                  client.withPausedSocketReads(throttle, readWaiting, allowRead)
                 } else {
                   client
                 }
@@ -545,15 +753,17 @@ class GatewaySessionReconnectTest {
           }
           probing.set(true)
           val connection = readField<Any>(harness.session, "currentConnection")
-          val probe =
-            readField<Mutex>(harness.session, "writeLock").withLock {
-              harness.session.checkConnectionOnForeground()
-              readField<Job>(connection, "networkRestoreProbe")
-            }
+          monitor = launch(dispatcher) { harness.session.monitorActiveReplyConnection() }
+          val quiet = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextDelayRegistration() }
+          ShadowSystemClock.advanceBy(Duration.ofMillis(quiet))
+          dispatcher.advanceRegisteredTimeBy(quiet)
+          withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { oldProbeSent.await() }
+          val probe = readField<Job?>(connection, "networkRestoreProbe")
           if (scenario == "responding") {
             withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { oldResponse.await() }
-            withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { probe.join() }
+            withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { probe?.join() }
           } else {
+            checkNotNull(probe)
             val grace = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextDelayRegistration() }
             if (scenario == "partial-frame") {
               ShadowSystemClock.advanceBy(Duration.ofMillis(1))
@@ -589,6 +799,7 @@ class GatewaySessionReconnectTest {
           if (scenario == "responding" || scenario == "partial-frame") assertEquals(1, dials.get())
           if (scenario in listOf("invalid-fresh", "pending-write", "fresh-silent", "fresh-refused")) assertEquals(2, dials.get())
         } finally {
+          monitor?.cancelAndJoin()
           throttle.set(false)
           allowRead.release()
           pendingWrite?.cancelAndJoin()
