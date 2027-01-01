@@ -18,10 +18,12 @@ changes still require a session reset.
 
 Native startup defaults to a 120-second first-event deadline, in addition to any shorter
 attempt deadline. It covers session creation or reasoning updates, saved-state
-reads, stream connection, and the first native event. HTTP acknowledgments and
-stream keepalives do not satisfy it. Once native events arrive, the existing turn
-progress and execution deadlines govern the attempt. Admitted work still goes
-through bounded cancellation and reconciliation before the attempt returns.
+reads, stream connection, and the first sign of current work. HTTP acknowledgments,
+stream keepalives, and updates about an earlier turn do not satisfy it. On a resumed
+session, OpenClaw looks for a new turn, new input on the active turn, or a recovered
+answer. The existing turn progress and execution deadlines then govern the attempt.
+Admitted work still goes through bounded cancellation and reconciliation before the
+attempt returns.
 
 When startup stalls, the error directs the operator to inspect the native session
 or use `/reset`. The saved binding is retained: automatically replacing it could
@@ -41,7 +43,7 @@ have independent budgets so that stopping the attempt does not abandon remote wo
 
 | Key               | Default | What it limits                                                                                                                                            |
 | ----------------- | ------: | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `startup`         | 120,000 | Wait for the first native event                                                                                                                           |
+| `startup`         | 120,000 | Wait for native progress on the current request                                                                                                           |
 | `http-request`    | 600,000 | OpenAI SDK HTTP request; when set, also applies to direct connection setup and stream inactivity rather than the total lifetime of a healthy event stream |
 | `submission`      |  60,000 | Acknowledgement of an admitted message or tool result                                                                                                     |
 | `cancellation`    |  30,000 | Native cancellation request and wait for idle                                                                                                             |

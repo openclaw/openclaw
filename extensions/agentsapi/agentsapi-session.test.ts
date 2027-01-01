@@ -539,12 +539,14 @@ describe("Agents API native session receipts", () => {
   );
 
   it.each(
-    ["idle", "in_progress"].flatMap((status) =>
-      [false, true].map((immediate) => ({ status, immediate })),
+    ["idle", "in_progress", "requires_action"].flatMap((status) =>
+      [false, true].flatMap((immediate) =>
+        [false, true].map((acknowledged) => ({ status, immediate, acknowledged })),
+      ),
     ),
   )(
-    "does not count queued $status as progress on a pending message (immediate persistence: $immediate)",
-    async ({ status, immediate }) => {
+    "does not count queued $status as progress on a pending message (immediate persistence: $immediate, acknowledged: $acknowledged)",
+    async ({ status, immediate, acknowledged }) => {
       const previous = createTurn({ id: "prior" });
       savedTurns = [previous];
       const persist = deferred<void>();
@@ -559,7 +561,8 @@ describe("Agents API native session receipts", () => {
         return Response.json({});
       };
       const onFirstEvent = vi.fn();
-      const session = createSession({ onFirstEvent });
+      const history = deferred<void>();
+      const session = createSession({ onFirstEvent, onReconcileHistory: () => history.promise });
       const result = session.run(
         "Continue",
         async () => {
@@ -584,10 +587,17 @@ describe("Agents API native session receipts", () => {
           setImmediate(resolve);
         });
         expect(onFirstEvent).not.toHaveBeenCalled();
+        if (acknowledged) {
+          receipt.resolve(Response.json({}));
+          await submitted.promise;
+          await flushEvents();
+          expect(onFirstEvent).not.toHaveBeenCalled();
+        }
         completeSavedState();
         savedTurns.unshift(previous);
         void stream.send({ type: "agent.session.turn.in_progress", turn_id: "turn-fixture" });
         await vi.waitFor(() => expect(onFirstEvent).toHaveBeenCalledOnce());
+        history.resolve();
         receipt.resolve(Response.json({}));
         await submitted.promise;
         void stream.send({ type: "agent.session.idle" });
@@ -595,6 +605,7 @@ describe("Agents API native session receipts", () => {
         expect(onFirstEvent).toHaveBeenCalledOnce();
         expect(inputTypes).toEqual(["agent.session.input.message"]);
       } finally {
+        history.resolve();
         persisted.resolve();
         receipt.resolve(Response.json({}));
         await abortSession(session, result);
@@ -629,6 +640,71 @@ describe("Agents API native session receipts", () => {
     await posted.promise;
     return { session, result, receipt, onFirstEvent, observed };
   }
+
+  it("coalesces repeated item checks without losing a successor behind a held lookup", async () => {
+    const previous = createTurn({ id: "previous" });
+    savedTurns = [previous];
+    savedItems = [{ ...createSavedMessage("old", "assistant", "Earlier"), turn_id: previous.id }];
+    const history = deferred<void>();
+    const reading = deferred<void>();
+    const checking = deferred<void>();
+    const release = deferred<void>();
+    const { session, result, receipt, onFirstEvent, observed } = await startPendingMessage(() => {
+      reading.resolve();
+      return history.promise;
+    });
+    try {
+      await reading.promise;
+      receipt.resolve(Response.json({}));
+      await submitted.promise;
+      let scans = 0;
+      read = async (url) => {
+        const response = savedStateResponse(url);
+        if (new URL(url).pathname.endsWith("/items") && ++scans === 1) {
+          checking.resolve();
+          await release.promise;
+        }
+        return response;
+      };
+      const event = {
+        type: "agent.session.turn.output_text.done",
+        item_id: "old",
+        text: "Earlier",
+      };
+      void stream.send(event);
+      await checking.promise;
+      for (let i = 0; i < 5; i++) {
+        void stream.send(event);
+      }
+      await flushEvents();
+      expect(onFirstEvent).not.toHaveBeenCalled();
+      const current = createTurn();
+      savedTurns.push(current);
+      savedItems.push(
+        createInput("new", current.id),
+        createSavedMessage("answer", "assistant", "Done"),
+      );
+      void stream.send({ ...event, item_id: "answer", text: "Done" });
+      await flushEvents();
+      release.resolve();
+      await vi.waitFor(() => expect(onFirstEvent).toHaveBeenCalledOnce());
+      expect(scans).toBeLessThanOrEqual(3);
+      expect(observed).toEqual([]);
+      read = savedStateResponse;
+      savedSession = createHostedSession("idle");
+      history.resolve();
+      void stream.send({ type: "agent.session.idle" });
+      await expect(result).resolves.toMatchObject({ turn: { id: current.id } });
+      expect(observed).toEqual([event.type, "agent.session.idle"]);
+      expect(inputTypes).toEqual(["agent.session.input.message"]);
+    } finally {
+      read = savedStateResponse;
+      release.resolve();
+      history.resolve();
+      receipt.resolve(Response.json({}));
+      await abortSession(session, result);
+    }
+  });
 
   it.each(
     (["session", "turn", "prior input", "idle"] as const).flatMap((source) =>

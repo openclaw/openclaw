@@ -164,12 +164,20 @@ it.each([
 );
 
 it.each(
-  ["session", "current turn", "prior turn only"].flatMap((progress) =>
-    [false, true].map((delayed) => ({ progress, delayed })),
+  [
+    { progress: "session", event: "in_progress", successor: true },
+    { progress: "current turn", event: "turn", successor: true },
+    { progress: "prior turn only", event: "none", successor: true },
+    { progress: "stale idle", event: "idle", successor: false },
+    { progress: "stale session", event: "in_progress", successor: false },
+    { progress: "stale action", event: "requires_action", successor: false },
+    { progress: "idle then successor", event: "idle-then-turn", successor: true },
+  ].flatMap(({ progress, event, successor }) =>
+    [false, true].map((delayed) => ({ progress, event, successor, delayed })),
   ),
 )(
   "counts only admitted progress while earlier history is pending: $progress (delayed receipt: $delayed)",
-  async ({ progress, delayed }) => {
+  async ({ event, successor, delayed }) => {
     await withPersistenceFixture("session-fixture", async (fixture) => {
       await fixture.run();
       const binding = await fixture.openStore().lookup(fixture.params.sessionId);
@@ -179,6 +187,8 @@ it.each(
         await vi.importActual<typeof import("./agentsapi-session.js")>("./agentsapi-session.js");
       createSession.mockImplementation(actual.createAgentsApiSession);
       const previous = createTurn({ id: "previous" });
+      const stalled = !successor || event === "none";
+      let visible = successor && event !== "idle-then-turn";
       const current = createTurn({
         usage: {
           input_tokens: 1,
@@ -189,12 +199,18 @@ it.each(
         },
       });
       const history = createDeferred<void>();
+      const successorReady = createDeferred<void>();
       const sent = createDeferred<void>();
       const stream = createDeferred<AbortSignal>();
       const client = AgentsApiClient.prototype;
       const cancel = vi.spyOn(client, "cancel").mockResolvedValue();
       vi.spyOn(client, "turns").mockImplementation(async (_id, signal, after, latest) => {
         if (after) {
+          if (!visible) {
+            return cancel.mock.calls.length
+              ? [createTurn({ status: "cancelled", usage: current.usage })]
+              : [];
+          }
           return [current];
         }
         if (!latest) {
@@ -203,18 +219,22 @@ it.each(
         }
         return [previous];
       });
-      vi.spyOn(client, "items").mockResolvedValue([
-        { id: "input", type: "message", role: "user", turn_id: current.id },
-        {
-          id: "answer",
-          type: "message",
-          role: "assistant",
-          turn_id: current.id,
-          status: "completed",
-          phase: "final_answer",
-          content: [{ type: "output_text", text: "Completed" }],
-        },
-      ]);
+      vi.spyOn(client, "items").mockResolvedValue(
+        !successor
+          ? []
+          : [
+              { id: "input", type: "message", role: "user", turn_id: current.id },
+              {
+                id: "answer",
+                type: "message",
+                role: "assistant",
+                turn_id: current.id,
+                status: "completed",
+                phase: "final_answer",
+                content: [{ type: "output_text", text: "Completed" }],
+              },
+            ],
+      );
       const receipt = createDeferred<void>();
       fixture.message.mockImplementation(async () => {
         sent.resolve();
@@ -227,10 +247,15 @@ it.each(
           await sent.promise;
           stream.resolve(signal);
           yield { type: "agent.session.turn.completed", turn_id: previous.id };
-          if (progress === "session") {
-            yield { type: "agent.session.in_progress" };
-          } else if (progress === "current turn") {
+          if (event === "idle-then-turn") {
+            yield { type: "agent.session.idle" };
+            await successorReady.promise;
+            visible = true;
+          }
+          if (event === "turn" || event === "idle-then-turn") {
             yield { type: "agent.session.turn.in_progress", turn_id: current.id };
+          } else if (event !== "none") {
+            yield { type: "agent.session." + event };
           }
           await history.promise;
           signal.throwIfAborted();
@@ -238,19 +263,22 @@ it.each(
         })(),
       );
       const onRunProgress = vi.fn();
+      const controller = new AbortController();
       const result = fixture.harness.runAttempt({
         ...fixture.params,
         runId: "resumed-with-history",
+        abortSignal: controller.signal,
         timeoutMs: 60_000,
         config: { timeouts: { "plugin.agentsapi.startup": 10_000 } },
         onRunProgress,
       });
       try {
         const signal = await stream.promise;
-        await vi.advanceTimersByTimeAsync(9_999);
+        await vi.advanceTimersByTimeAsync(500);
+        successorReady.resolve();
+        await vi.advanceTimersByTimeAsync(9_499);
         expect(signal.aborted).toBe(false);
         await vi.advanceTimersByTimeAsync(1);
-        const stalled = progress === "prior turn only";
         expect(signal.aborted).toBe(stalled);
         await vi.advanceTimersByTimeAsync(2_000);
         if (delayed) {
@@ -261,8 +289,16 @@ it.each(
         expect(onRunProgress).not.toHaveBeenCalled();
         history.resolve();
         const outcome = await result;
-        expect(outcome).toMatchObject({ terminal: { kind: stalled ? "failed" : "ok" } });
-        if (!stalled) {
+        if (stalled) {
+          expect(outcome).toMatchObject({
+            terminal: {
+              kind: "failed",
+              error: { message: expect.stringContaining("startup stalled for 10 seconds") },
+            },
+          });
+          expect(outcome.assistantTexts).toEqual([]);
+        } else {
+          expect(outcome).toMatchObject({ terminal: { kind: "ok" } });
           expect(outcome.assistantTexts).toEqual(["Completed"]);
         }
         expect(outcome.replayMetadata).toEqual({
@@ -274,6 +310,8 @@ it.each(
         expect(fixture.create).toHaveBeenCalledOnce();
         expect(await fixture.openStore().lookup(fixture.params.sessionId)).toEqual(binding);
       } finally {
+        controller.abort();
+        successorReady.resolve();
         receipt.resolve();
         history.resolve();
         await result;

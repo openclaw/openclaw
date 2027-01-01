@@ -235,6 +235,7 @@ export function createAgentsApiSession(options: {
           excludedTurnIds.add(baselineTurnId);
         }
       }
+      const needsInputEvidence = Boolean(baselineTurnId || joinedTurnId);
       const callAdmissions = new Map<string, { inputCount: number; relayed: boolean }>();
       const relayFunctions = async (): Promise<void> => {
         assertCurrent();
@@ -425,7 +426,7 @@ export function createAgentsApiSession(options: {
         if (turnId && turnId === joinedTurnId && event?.item && isNewInput(event.item)) {
           return true;
         }
-        if (!identity && !baselineTurnId && !joinedTurnId) {
+        if (!identity && !needsInputEvidence) {
           return true;
         }
         let items: AgentsApiItem[] | undefined;
@@ -462,18 +463,20 @@ export function createAgentsApiSession(options: {
         }
       };
       const createActivityObserver = () => {
-        const pending: Array<AgentsApiEvent | undefined> = [];
+        const pending = new Map<string | undefined, AgentsApiEvent | undefined>();
         let checking: Promise<void> | undefined;
         const check = async () => {
-          while (pending.length && !readSignal.aborted) {
-            await observeActivity(pending.shift());
+          for (const [id, event] of pending) {
+            if (readSignal.aborted) {
+              break;
+            }
+            pending.delete(id);
+            await observeActivity(event);
           }
           checking = undefined;
         };
-        return (event?: AgentsApiEvent) => {
-          if (event || !pending.length) {
-            pending.push(event);
-          }
+        return (event?: AgentsApiEvent, id?: string) => {
+          pending.set(id, event);
           if (!checking) {
             checking = check();
             void checking.catch(() => {});
@@ -502,9 +505,9 @@ export function createAgentsApiSession(options: {
             checkJoinedTurn(event);
           }
         } else if (turnId) {
-          checkNewTurn(event);
+          checkNewTurn(event, turnId);
         } else if (event.item || event.item_id) {
-          checkItem(event);
+          checkItem(event, event.item?.id ?? event.item_id);
         } else if (
           event.type === "agent.session.in_progress" ||
           event.type === "agent.session.requires_action"
@@ -647,14 +650,12 @@ export function createAgentsApiSession(options: {
         }
         onSubmitted();
         assertCurrent();
-        if (!joinedTurnId) {
+        if (!needsInputEvidence) {
           progressProbe.abort();
         } else if (onFirstEvent) {
           for (const event of bufferedEvents) {
             eventIdentity(event);
-          }
-          if (bufferedEvents.length > 0) {
-            checkStatus();
+            await observeProgress(event, true);
           }
           await bufferUntil(pendingHistory, "history");
           pendingHistory = undefined;
@@ -712,7 +713,7 @@ export function createAgentsApiSession(options: {
           }
           if (onFirstEvent) {
             if (
-              !joinedTurnId ||
+              !needsInputEvidence ||
               (admission.turnId && admission.turnId !== joinedTurnId) ||
               observedInputItems.size > 0
             ) {
