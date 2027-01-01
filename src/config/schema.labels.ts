@@ -125,6 +125,8 @@ export const FIELD_LABELS: Record<string, string> = {
   "agents.entries.*.thinkingDefault": "Agent Thinking Default",
   "agents.entries.*.reasoningDefault": "Agent Reasoning Default",
   "agents.entries.*.fastModeDefault": "Agent Fast Mode Default",
+  "agents.defaults.cliLiveSessionMax": "Maximum Live CLI Sessions",
+  "agents.defaults.cliLiveSessionFailFast": "Fail Fast at the CLI Session Limit",
   "agents.defaults.cliLiveSessionMinFreeMiB": "CLI Live Session Minimum Free Memory (MiB)",
   "agents.defaults.fastModeDefault": "Default Agent Fast Mode",
   "agents.entries.*.contextInjection": "Agent Context Injection",

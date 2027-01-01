@@ -109,16 +109,35 @@ function occupiedSlots(): number {
   );
 }
 
-function slotLimit(foreground: boolean): number {
+function automaticSlotLimit(): number {
   const host = getGatewayResourceProfile();
-  const total = host
-    ? Math.min(
-        MAX_LIVE_SESSIONS,
-        host.cpus * 2,
-        Math.floor(host.memoryLimitBytes / BYTES_PER_LIVE_SESSION),
-      )
-    : BASE_LIVE_SESSIONS;
-  return Math.max(BASE_LIVE_SESSIONS, foreground ? total : total - 1);
+  if (!host) {
+    return BASE_LIVE_SESSIONS;
+  }
+  const capacity = Math.min(
+    host.cpus * 2,
+    Math.floor(host.memoryLimitBytes / BYTES_PER_LIVE_SESSION),
+  );
+  return Math.max(BASE_LIVE_SESSIONS, Math.min(MAX_LIVE_SESSIONS, capacity));
+}
+
+function slotLimit(context: PreparedCliRunContext, foreground: boolean): number {
+  const total = context.params.config?.agents?.defaults?.cliLiveSessionMax ?? automaticSlotLimit();
+  return !foreground && total > BASE_LIVE_SESSIONS ? total - 1 : total;
+}
+
+function atBusyLimit(context: PreparedCliRunContext, foreground: boolean): boolean {
+  const limit = slotLimit(context, foreground);
+  let occupied = occupiedSlots();
+  if (occupied < limit) {
+    return false;
+  }
+  for (const record of liveSessions.values()) {
+    if (isIdleCandidate(record) && --occupied < limit) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function tryReserveSlot(
@@ -128,7 +147,7 @@ function tryReserveSlot(
   canWait = true,
 ): "capacity" | "memory" | "priority" | "reserved" {
   const occupied = occupiedSlots();
-  if (occupied >= slotLimit(foreground)) {
+  if (occupied >= slotLimit(context, foreground)) {
     return "capacity";
   }
   if (!foreground && retiringSessions.size && waiters.length) {
@@ -141,7 +160,7 @@ function tryReserveSlot(
         }
       }
     }
-    if (occupied + replacements.size >= slotLimit(true)) {
+    if (occupied + replacements.size >= slotLimit(context, true)) {
       return "priority";
     }
   }
@@ -385,6 +404,12 @@ export async function prepareCliLiveSessionStart(
         void recheckUnconfirmedExits().catch(logCleanupFailure);
       }
       return;
+    }
+    if (
+      context.params.config?.agents?.defaults?.cliLiveSessionFailFast &&
+      atBusyLimit(context, foreground)
+    ) {
+      throw createSessionLimitError(context);
     }
   }
   const entry: Waiter = {
@@ -678,7 +703,7 @@ export function assertCliLiveSessionCapacity(context: PreparedCliRunContext): vo
     acceptsCliLiveSession(context) &&
     !liveSessions.has(buildCliLiveSessionKey(context)) &&
     !exitingProcesses.size &&
-    occupiedSlots() >= slotLimit(false) &&
+    occupiedSlots() >= slotLimit(context, false) &&
     !Array.from(liveSessions.values()).some(isIdleCandidate)
   ) {
     throw createSessionLimitError(context);

@@ -377,6 +377,122 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
+  it.each([
+    { limit: 2, failFast: undefined, occupied: 2 },
+    { limit: undefined, failFast: true, occupied: 16 },
+    { limit: 2, failFast: true, occupied: 2 },
+  ])(
+    "honors CLI capacity overrides: limit=$limit failFast=$failFast",
+    async ({ limit, failFast, occupied }) => {
+      vi.useFakeTimers();
+      setCapacity(8, 4);
+      const { context: owner } = await createExecution();
+      const [first] = await fillLiveSessions(owner, occupied);
+      assert(first);
+      const { context } = await createExecution({
+        config: {
+          agents: {
+            defaults: {
+              ...(limit !== undefined && { cliLiveSessionMax: limit }),
+              ...(failFast !== undefined && { cliLiveSessionFailFast: failFast }),
+            },
+          },
+        },
+      });
+      context.params.trigger = "user";
+      const launched = vi.fn(() => "answer");
+      const refused = vi.fn();
+      const pending = runTurn(context, launched, { liveSession: true }).catch(refused);
+      await vi.advanceTimersByTimeAsync(1);
+      try {
+        expect(launched).not.toHaveBeenCalled();
+        if (failFast) {
+          expect(refused).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE }),
+          );
+        } else {
+          expect(refused).not.toHaveBeenCalled();
+        }
+      } finally {
+        first.handle.close("abort");
+        await vi.advanceTimersByTimeAsync(1);
+        await pending;
+      }
+      expect(launched).toHaveBeenCalledTimes(failFast ? 0 : 1);
+    },
+  );
+
+  it("reuses the current session and evicts idle sessions with fail-fast enabled", async () => {
+    const config = { agents: { defaults: { cliLiveSessionMax: 1, cliLiveSessionFailFast: true } } };
+    const { context } = await createExecution({ config });
+    const owner = await registerOwnerSession(context, "warm");
+    await runTurn(
+      context,
+      (execution) => expect(execution.liveSession?.current()).toBe(owner.handle),
+      { liveSession: true, useResume: true },
+    );
+    expect(owner.close).not.toHaveBeenCalled();
+    context.params.sessionId = "another";
+    await expect(runTurn(context, () => "answer", { liveSession: true })).resolves.toBe("answer");
+    expect(owner.close).toHaveBeenCalledWith("idle");
+  });
+
+  it("fails fast without evicting an idle session when busy work fills a lowered cap", async () => {
+    vi.useFakeTimers();
+    const { context: owner } = await createExecution();
+    const [first, second] = await fillLiveSessions(owner, 2);
+    assert(first && second);
+    vi.spyOn(second.handle, "isIdle").mockReturnValue(true);
+    const { context } = await createExecution({
+      config: { agents: { defaults: { cliLiveSessionMax: 1, cliLiveSessionFailFast: true } } },
+    });
+    context.params.trigger = "user";
+    const refused = vi.fn();
+    const pending = runTurn(context, () => "started", { liveSession: true }).catch(refused);
+    await vi.advanceTimersByTimeAsync(1);
+    try {
+      expect(refused).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE }),
+      );
+      expect(second.close).not.toHaveBeenCalled();
+    } finally {
+      first.handle.close("abort");
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+    }
+  });
+
+  it("keeps a user slot above 16 when a fixed cap exceeds the host size", async () => {
+    vi.useFakeTimers();
+    setCapacity(8, 4);
+    const config = {
+      agents: { defaults: { cliLiveSessionMax: 17, cliLiveSessionFailFast: true } },
+    };
+    const { context: owner } = await createExecution({ config });
+    const [first] = await fillLiveSessions(owner);
+    assert(first);
+    const { context } = await createExecution({ config });
+    context.params.trigger = "event";
+    const refused = vi.fn();
+    const internal = runTurn(context, () => "started", { liveSession: true }).catch(refused);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(refused).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE }),
+    );
+    await internal;
+    context.params.trigger = "user";
+    const started = vi.fn();
+    const pending = runTurn(context, started, { liveSession: true });
+    await vi.advanceTimersByTimeAsync(1);
+    try {
+      expect(started).toHaveBeenCalledOnce();
+    } finally {
+      first.handle.close("abort");
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+    }
+  });
+
   it("admits uncancelled user turns in FIFO order ahead of internal turns without tripping silence watchdog", async () => {
     vi.useFakeTimers();
     const { context: owner } = await createExecution();

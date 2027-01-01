@@ -88,6 +88,10 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Agent avatar (workspace-relative path, http(s) URL, or data URI).",
   "agents.entries.*.nativeRuntimeConsent":
     "Harness IDs allowed to use their native permissions for this agent. New chats use Full access with sandbox off. Remove an ID to revoke remembered consent immediately; explicit per-chat consent is unchanged. Required sandbox and workspace boundaries still apply.",
+  "agents.defaults.cliLiveSessionMax":
+    "Pin the live CLI session limit per process to a positive integer instead of sizing it automatically (16–64). Above 16, one slot stays reserved for users. Memory checks still apply.",
+  "agents.defaults.cliLiveSessionFailFast":
+    "Refuse new CLI sessions immediately when all available slots are busy instead of waiting for one to open (default: false). Compatible warm sessions can still be reused.",
   "agents.defaults.cliLiveSessionMinFreeMiB":
     "Minimum available host memory in MiB before starting a new CLI live session (default: 1024). Set to 0 to disable the memory check. Lower values increase the risk of running out of memory.",
   "agents.defaults.model.primary": "Primary model (provider/model).",

@@ -27,6 +27,24 @@ describe("agent defaults schema", () => {
     );
   });
 
+  it("keeps CLI capacity automatic unless a positive limit or fail-fast policy is set", () => {
+    const unset = AgentDefaultsSchema.parse({});
+    expect(unset?.cliLiveSessionMax).toBeUndefined();
+    expect(unset?.cliLiveSessionFailFast).toBeUndefined();
+    const settings = { cliLiveSessionMax: 2, cliLiveSessionFailFast: true };
+    expect(AgentDefaultsSchema.parse(settings)).toMatchObject(settings);
+    for (const cliLiveSessionMax of [0, -1, 1.5, "2"]) {
+      expectSchemaFailurePath(
+        AgentDefaultsSchema.safeParse({ cliLiveSessionMax }),
+        "cliLiveSessionMax",
+      );
+    }
+    expectSchemaFailurePath(
+      AgentDefaultsSchema.safeParse({ cliLiveSessionFailFast: "true" }),
+      "cliLiveSessionFailFast",
+    );
+  });
+
   it("accepts only nonnegative whole MiB for the CLI memory floor", () => {
     for (const cliLiveSessionMinFreeMiB of [0, 512]) {
       expect(AgentDefaultsSchema.parse({ cliLiveSessionMinFreeMiB })).toMatchObject({
