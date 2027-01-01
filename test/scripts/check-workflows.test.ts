@@ -3,6 +3,7 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -442,7 +443,9 @@ describe("check-workflows", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32").each(["pass", "mismatch", "lint-failure"])(
+  it
+    .skipIf(process.platform === "win32")
+    .each(["pass", "mismatch", "lint-failure", "shared-stage", "alias", "missing-stage"])(
     "uses a private Go build for a non-private cache, then cleans up after %s",
     (outcome) => {
       const home = tempDirs.make("check-workflows-temp-go-");
@@ -461,7 +464,22 @@ describe("check-workflows", () => {
         return outcome === "lint-failure" ? 7 : 0;
       });
       try {
-        const check = () => goActionlint("fixture", () => outcome !== "mismatch", lint);
+        const validate = vi.fn(() => outcome !== "mismatch");
+        const check = () => goActionlint("fixture", validate, lint);
+        const alias = path.join(home, "alias");
+        if (outcome === "shared-stage" || outcome === "missing-stage") {
+          vi.stubEnv("TMPDIR", outcome === "shared-stage" ? cache : alias);
+          expect(check()).toBeUndefined();
+          expect(validate).not.toHaveBeenCalled();
+          expect(lint).not.toHaveBeenCalled();
+          expect(existsSync(path.join(cache, "stage"))).toBe(false);
+          expect(readdirSync(cache)).toEqual([]);
+          return;
+        }
+        if (outcome === "alias") {
+          symlinkSync(home, alias);
+          vi.stubEnv("TMPDIR", alias);
+        }
         if (outcome === "mismatch") {
           expect(check).toThrow("Expected actionlint fixture");
           expect(lint).not.toHaveBeenCalled();
@@ -470,6 +488,9 @@ describe("check-workflows", () => {
           expect(lint).toHaveBeenCalledOnce();
         }
         const stage = readFileSync(path.join(cache, "stage"), "utf8");
+        if (outcome === "alias") {
+          expect(path.dirname(stage)).toBe(realpathSync(home));
+        }
         expect(path.basename(stage)).toMatch(/^openclaw-actionlint-/u);
         expect(existsSync(stage)).toBe(false);
       } finally {
@@ -479,31 +500,48 @@ describe("check-workflows", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32").each([
-    [
-      "types: [file, text, yaml]",
+  const whitespace = ["\u001c", "\u001f", "\u0085", "\u00a0", "\u2007", "\u3000"];
+  const nonWhitespace = ["\u200b", "\ufeff", "🦞"];
+  const workflowNames = (chars: string[]) => chars.toSorted().map((char) => "gap" + char + ".yml");
+  it
+    .skipIf(process.platform === "win32")
+    .each([
+      ...["\\s", "[\\s]", "[^\\S]", "\\S", "[x\\S]", "[^\\s]"].map(
+        (token, index) =>
+          [
+            `files: '/gap${token}\\.yml$'`,
+            workflowNames(index < 3 ? whitespace : nonWhitespace),
+          ] as const,
+      ),
       [
-        "Dockerfile.yml",
-        "README.Dockerfile.yml",
-        "a.yaml",
-        "dockerfile.yml",
-        "foo.Containerfile.yaml",
-        "run.yml",
+        "types: [file, text, yaml]",
+        [
+          "Dockerfile.yml",
+          "README.Dockerfile.yml",
+          "a.yaml",
+          "dockerfile.yml",
+          "foo.Containerfile.yaml",
+          "run.yml",
+        ],
       ],
-    ],
-    ["types_or: [json, dockerfile]", ["Dockerfile.yml", "foo.Containerfile.yaml"]],
-    ["types: [yaml, plain-text]", ["README.Dockerfile.yml"]],
-    [
-      "types_or: [dockerfile, plain-text]\n        exclude_types: [dockerfile]",
-      ["README.Dockerfile.yml"],
-    ],
-    ["types: [yaml, json]", []],
-    ["types: []\n        types_or: [json, executable]", ["run.yml"]],
-    ["types_or: [binary, python]", []],
-    ["exclude_types: [yaml]", []],
-    ["exclude_types: [non-executable]", ["run.yml"]],
-  ] as const)("honors workflow hook type filters %s", (filter, expected) => {
+      ["types_or: [json, dockerfile]", ["Dockerfile.yml", "foo.Containerfile.yaml"]],
+      ["types: [yaml, plain-text]", ["README.Dockerfile.yml"]],
+      [
+        "types_or: [dockerfile, plain-text]\n        exclude_types: [dockerfile]",
+        ["README.Dockerfile.yml"],
+      ],
+      ["types: [yaml, json]", []],
+      ["types: []\n        types_or: [json, executable]", ["run.yml"]],
+      ["types_or: [binary, python]", []],
+      ["exclude_types: [yaml]", []],
+      ["exclude_types: [non-executable]", ["run.yml"]],
+    ] as const)("honors workflow hook filters %s", (filter, expected) => {
     const { temp, workflowDir, config, configPath } = workflowFixture();
+    if (filter.startsWith("files:")) {
+      for (const name of workflowNames([...whitespace, ...nonWhitespace])) {
+        writeFileSync(path.join(workflowDir, name), "");
+      }
+    }
     for (const name of [
       "Dockerfile.yml",
       "README.Dockerfile.yml",
@@ -1045,6 +1083,24 @@ describe("check-workflows", () => {
         git(["checkout", "--detach", "--quiet", revision]);
         const probe = vi.fn(() => true);
         const shared = tool === "zizmor" ? { hookPath: expected.hookPath } : undefined;
+        if (process.platform === "darwin") {
+          for (const file of [parent, home, path.join(checkout, ".git/config"), exe]) {
+            const acl = (...args: string[]) => {
+              const result = spawnSync("/bin/chmod", [...args, file], { encoding: "utf8" });
+              expect(result.status, result.stderr).toBe(0);
+            };
+            try {
+              acl("+a", "everyone deny delete");
+              expect(resolveCachedHook(hook, probe)).toEqual(expected);
+              probe.mockClear();
+              acl("+a", "everyone allow write");
+              expect(resolveCachedHook(hook, probe)).toEqual(shared);
+              expect(probe).not.toHaveBeenCalled();
+            } finally {
+              acl("-N");
+            }
+          }
+        }
         try {
           chmodSync(parent, 0o775);
           expect(resolveCachedHook(hook, probe)).toEqual(shared);

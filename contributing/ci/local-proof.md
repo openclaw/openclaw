@@ -308,8 +308,11 @@ If a hook needs to be set up, the checker looks for prek 0.6.2 on PATH. On
 Windows this includes a global npm installation of `@j178/prek`. Both the
 plain Cargo version and the official release build with its Git revision
 are accepted. The checker validates the hook filters and arguments first.
-The filters support verbose patterns, Unicode word boundaries, word characters
-and decimal digits. For regular workflow YAML files the checker applies all
+The filters support verbose patterns, Unicode word boundaries, word characters,
+decimal digits and [Python whitespace](https://docs.python.org/3/library/re.html#regular-expression-syntax).
+The checker selects files before applying `pass_filenames`. An `always_run`
+hook still runs without matching files unless skipped. For regular workflow
+YAML files the checker applies all
 `types`, any nonempty `types_or` list, then `exclude_types`. The file tags
 include `file`, `text`, `yaml` and either `executable` or `non-executable`.
 The checker uses [Identify 2.6.20](https://github.com/pre-commit/identify/tree/v2.6.20)
@@ -328,8 +331,11 @@ empty-input error for a group only if none of its commands audited a file. Each 
 code units on Windows. On Linux and macOS, the checker subtracts the environment
 and 2 KiB of headroom from `getconf ARG_MAX`, then limits groups to 4–128 KiB.
 It also looks for `getconf` in `/usr/bin` and `/bin` when the tool path is
-restricted. It uses 128 KiB if the host cannot report a limit. Use `[^\w]` for a non-word
-character instead of nesting `\W` inside a character class.
+restricted. If the query fails, Linux uses the process stack limit on glibc or
+the 128 KiB limit on musl. macOS queries `kern.argmax` with `sysctl`. If the
+checker cannot determine the limit, restore `getconf` and retry.
+Use `[^\w]` for a non-word character instead of nesting `\W` inside a
+character class.
 
 The checker inspects the indexed hook checkout even when Git supplies a different
 working tree or index. It uses the hook’s `language_version` first, then the
@@ -386,6 +392,13 @@ protected from group and other writes. If one environment is unreadable, the
 checker tries the next eligible installation. The first completed installation's
 path still determines how files are grouped, even if a later one supplies the
 executable.
+
+On Linux and macOS, the checker verifies owner and write permissions through
+the filesystem root. A sticky parent can protect an owned directory. On macOS
+the checker also inspects access control lists. It accepts read-only grants and
+deny entries, including the default ban on deleting the home directory. If a
+temporary Go build cannot run from its staging directory, the checker tries
+the pinned hook. A different tool version or a lint failure still fails the check.
 
 On Windows the checker verifies the local owner and access controls before
 using Git or running a cached program. Only the current account, SYSTEM or

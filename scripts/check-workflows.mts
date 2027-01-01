@@ -129,6 +129,10 @@ const workflowConfig = filters.extend({
   ),
 });
 
+const pythonSpaces = {
+  s: "\\p{White_Space}\\x1c-\\x1f",
+  S: "\\x00-\\x08\\x0e-\\x1b\\x21-\\x84\\x86-\\x9f\\xa1-\\u167f\\u1681-\\u1fff\\u200b-\\u2027\\u202a-\\u202e\\u2030-\\u205e\\u2060-\\u2fff\\u3001-\\u{10ffff}",
+};
 const unicodeWord = "\\p{L}\\p{N}_";
 const word = `[${unicodeWord}]`;
 const boundary = `(?:(?<!${word})(?=${word})|(?<=${word})(?!${word}))`;
@@ -155,6 +159,9 @@ function hookPattern(source: string) {
           throw new Error("Use a negated word class instead of nested \\W");
         }
         compact += inClass ? unicodeWord : `[${next === "W" ? "^" : ""}${unicodeWord}]`;
+      } else if (next === "s" || next === "S") {
+        const ranges = pythonSpaces[next];
+        compact += inClass ? ranges : `[${ranges}]`;
       } else if (next === "d" || next === "D") {
         compact += next === "d" ? "\\p{Nd}" : "\\P{Nd}";
       } else {

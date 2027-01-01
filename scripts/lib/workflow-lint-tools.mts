@@ -242,8 +242,10 @@ function sha256(bytes: Buffer) {
 
 type CacheUse = "execute" | "pinned-input";
 
-const windowsPermissions =
-  process.platform === "win32" ? await import("@openclaw/fs-safe/permissions") : undefined;
+const nativePermissions =
+  process.platform === "win32" || process.platform === "darwin"
+    ? await import("@openclaw/fs-safe/permissions")
+    : undefined;
 const WINDOWS_WRITE_RIGHTS = 0x500d0156;
 const WINDOWS_REPLACEMENT_RIGHTS = 0x520d0040;
 const WINDOWS_DELETE_SELF = 0x10000;
@@ -274,14 +276,55 @@ export function workflowCacheAclAllowed(acl: OwnerAndDaclResult, ancestor: boole
 }
 
 function windowsCacheEntryAllowed(file: string, ancestor = false) {
-  if (!windowsPermissions) {
+  if (!nativePermissions) {
     return false;
   }
   try {
-    return workflowCacheAclAllowed(windowsPermissions.readOwnerAndDacl(file), ancestor);
+    return workflowCacheAclAllowed(nativePermissions.readOwnerAndDacl(file), ancestor);
   } catch {
     return false;
   }
+}
+
+const readableMacRights = new Set([
+  "read",
+  "list",
+  "search",
+  "execute",
+  "readattr",
+  "readextattr",
+  "readsecurity",
+  "synchronize",
+]);
+
+function macCacheEntryAllowed(file: string) {
+  if (process.platform !== "darwin") {
+    return true;
+  }
+  const acl = nativePermissions?.inspectDarwinAcl(file);
+  if (acl?.kind !== "present") {
+    return acl?.kind === "none";
+  }
+  const details = spawnSync("/bin/ls", ["-lden", "--", file], {
+    encoding: "utf8",
+    env: { LC_ALL: "C" },
+  });
+  if (details.status !== 0) {
+    return false;
+  }
+  const entries = details.stdout.trimEnd().split("\n").slice(1);
+  return (
+    entries.length > 0 &&
+    entries.every((line) => {
+      const entry = /^\s*\d+:\s+.+\s+(allow|deny)\s+([a-z_,]+)$/u.exec(line);
+      if (!entry?.[2]) {
+        return false;
+      }
+      return (
+        entry[1] === "deny" || entry[2].split(",").every((right) => readableMacRights.has(right))
+      );
+    })
+  );
 }
 
 function cacheParentsAllowed(root: string) {
@@ -297,7 +340,8 @@ function cacheParentsAllowed(root: string) {
       }
     } else if (
       (parent.uid !== 0 && parent.uid !== process.getuid?.()) ||
-      ((parent.mode & 0o022) !== 0 && (parent.mode & 0o1000) === 0)
+      ((parent.mode & 0o022) !== 0 && (parent.mode & 0o1000) === 0) ||
+      !macCacheEntryAllowed(current)
     ) {
       return false;
     }
@@ -315,7 +359,10 @@ function cacheEntryAllowed(file: string, stat: Stats, use: CacheUse) {
   const forbiddenWrites = use === "execute" ? 0o022 : 0o002;
   const uid = process.getuid?.();
   return (
-    uid !== undefined && (stat.uid === uid || stat.uid === 0) && (stat.mode & forbiddenWrites) === 0
+    uid !== undefined &&
+    (stat.uid === uid || stat.uid === 0) &&
+    (stat.mode & forbiddenWrites) === 0 &&
+    (use === "pinned-input" || macCacheEntryAllowed(file))
   );
 }
 
@@ -438,6 +485,17 @@ function buildPath(tool: "actionlint" | "prek" | "zizmor", version: string) {
   );
 }
 
+function toolStage(parent: string, tool: "actionlint" | "zizmor") {
+  try {
+    return mkdtempSync(join(realpathSync(parent), `openclaw-${tool}-`));
+  } catch (error) {
+    if (types.isNativeError(error) && "code" in error && error.code === "ENOENT") {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
 function stagedBuild(dir: string, destination: string) {
   const built = join(dir, basename(destination));
   if (process.platform !== "win32" && lstatSync(built).isFile()) {
@@ -498,22 +556,23 @@ export function goActionlint<T>(
   let stage: string | undefined;
   try {
     const temporary = tryToolInstall(() => {
-      stage = mkdtempSync(join(tmpdir(), "openclaw-actionlint-"));
-      const dir = realpathSync(stage);
+      stage = toolStage(tmpdir(), "actionlint");
+      if (!stage || !cachePathAllowed(stage, stage)) {
+        return undefined;
+      }
       const result = spawnSync(
         "go",
         ["install", `github.com/rhysd/actionlint/cmd/actionlint@${revision}`],
-        { stdio: "inherit", env: { ...process.env, GOBIN: dir } },
+        { stdio: "inherit", env: { ...process.env, GOBIN: stage } },
       );
       if (result.status !== 0) {
         return undefined;
       }
-      const executable = stagedBuild(dir, file);
-      if (
-        !cachePathAllowed(executable, dir) ||
-        !statSync(executable).isFile() ||
-        !verify(executable)
-      ) {
+      const executable = stagedBuild(stage, file);
+      if (!cachePathAllowed(executable, stage)) {
+        return undefined;
+      }
+      if (!statSync(executable).isFile() || !verify(executable)) {
         throw new Error(`Expected actionlint ${revision} at ${executable}`);
       }
       return executable;
@@ -724,7 +783,10 @@ function privateZizmor(file: string, bytes: Buffer) {
       let stage: string | undefined;
       try {
         const command = tryToolInstall(() => {
-          stage = mkdtempSync(join(parent(), "openclaw-zizmor-"));
+          stage = toolStage(parent(), "zizmor");
+          if (!stage || !cachePathAllowed(stage, stage)) {
+            return undefined;
+          }
           const exe = join(stage, basename(file));
           writeFileSync(exe, bytes, { flag: "wx", mode: 0o700 });
           if (!cachePathAllowed(exe, stage)) {
