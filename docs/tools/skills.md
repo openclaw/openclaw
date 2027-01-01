@@ -235,8 +235,7 @@ Use `{baseDir}` in the body to reference files in the skill directory, for examp
 
 ## Gating
 
-`metadata.openclaw` in the frontmatter controls when a skill is eligible. A skill
-without it is always eligible unless disabled.
+Without `metadata.openclaw` in frontmatter, skills are eligible unless disabled.
 
 ```markdown
 ---
@@ -253,31 +252,31 @@ metadata:
 ---
 ```
 
-| Key                | Type                                            | Description                                                                                                              |
-| ------------------ | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `always`           | boolean                                         | Include whenever `os` matches, bypassing `requires.bins`, `requires.anyBins`, `requires.env`, `requires.config`.         |
-| `emoji`            | string                                          | Emoji shown in the macOS Skills UI.                                                                                      |
-| `homepage`         | string                                          | URL shown as "Website" in the macOS Skills UI.                                                                           |
-| `os`               | `("darwin" \| "macos" \| "linux" \| "win32")[]` | Hard platform filter on the local host or a connected remote runtime. `always` does not override it. `macos` = `darwin`. |
-| `requires.bins`    | string[]                                        | Each binary must exist on `PATH`.                                                                                        |
-| `requires.anyBins` | string[]                                        | At least one binary must exist on `PATH`.                                                                                |
-| `requires.env`     | string[]                                        | Each env var must exist in the process or be provided via config.                                                        |
-| `requires.config`  | string[]                                        | Each `openclaw.json` path must be truthy.                                                                                |
-| `primaryEnv`       | string                                          | Env var name associated with `skills.entries.<name>.apiKey`.                                                             |
-| `skillKey`         | string                                          | Key to use under `skills.entries` instead of the skill name.                                                             |
-| `install`          | object[]                                        | Installer specs for the macOS Skills UI (brew / node / go / uv / download).                                              |
+| Key                | Type                                            | Description                                                                                                                                      |
+| ------------------ | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `always`           | boolean                                         | Include whenever `os` matches, bypassing `requires.bins`, `requires.anyBins`, `requires.env`, `requires.config`.                                 |
+| `emoji`            | string                                          | Emoji shown in the macOS Skills UI.                                                                                                              |
+| `homepage`         | string                                          | URL shown as "Website" in the macOS Skills UI.                                                                                                   |
+| `os`               | `("darwin" \| "macos" \| "linux" \| "win32")[]` | Hard platform filter on the local host or a connected remote runtime. `always` does not override it. `macos` = `darwin`.                         |
+| `requires.bins`    | string[]                                        | Each binary must exist on `PATH`.                                                                                                                |
+| `requires.anyBins` | string[]                                        | At least one binary must exist on `PATH`.                                                                                                        |
+| `requires.env`     | string[]                                        | Each env var must exist in the process or be provided via config.                                                                                |
+| `requires.config`  | string[]                                        | Each `openclaw.json` path must be truthy.                                                                                                        |
+| `primaryEnv`       | string                                          | Env var name associated with `skills.entries.<name>.apiKey`.                                                                                     |
+| `skillKey`         | string                                          | Key to use under `skills.entries` instead of the skill name.                                                                                     |
+| `install`          | object[]                                        | Installer specs for the macOS Skills UI (brew / node / go / uv / download).                                                                      |
+| `sandboxRuntime`   | `"node"`                                        | [Verified bundled helpers](/gateway/sandboxing/images-and-setup#bundled-javascript-helpers-in-existing-sandboxes). Host commands stay unchanged. |
 
-If a skill is installed but missing for an agent, run
+For missing skills, run
 [`openclaw skills check`](/cli/skills#commands).
 
 <Note>
-  OpenClaw does not read the pre-July 2026 `metadata.clawdbot` block. Rename it
-  to `metadata.openclaw`. Until you do, its gates and installer hints are ignored.
+  Rename pre-July 2026 `metadata.clawdbot` to `metadata.openclaw` to keep its gates and installer hints active.
 </Note>
 
 ### Installer specs
 
-Installer specs tell the macOS Skills UI how to install a dependency:
+The macOS Skills UI uses these dependency installers.
 
 ```markdown
 ---
@@ -317,8 +316,7 @@ metadata:
   (`tar.gz` | `tar.bz2` | `zip`), `extract` (default: auto for archives),
   `stripComponents`, `targetDir` (default: `~/.openclaw/tools/<skillKey>`). Downloads are
   capped at 256 MiB.
-- **Sandboxes:** `requires.bins` is checked on the **host**. A sandboxed agent also needs
-  the binary **inside the container**: use
+- **Sandboxes:** `requires.bins` checks the host. Install the binary inside the container with
   `agents.defaults.sandbox.docker.setupCommand` or a custom image. `setupCommand` runs
   once after container creation and needs network egress, a writable root FS, and a root
   user.
