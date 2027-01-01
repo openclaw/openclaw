@@ -476,6 +476,7 @@ data class ChatSessionEntry(
   val hasSharingRoleMetadata: Boolean = sharingRole != null,
   val hasVisibilityMetadata: Boolean = visibility != null,
   val unread: Boolean? = null,
+  val createdAt: Long? = null,
   val lastReadAt: Long? = null,
   val markedUnreadAt: Long? = null,
   val hasMarkedUnreadMetadata: Boolean = markedUnreadAt != null,
@@ -657,6 +658,7 @@ data class ChatHistory(
   internal val loadedOlder: Boolean = false,
   internal val pendingInputIds: Set<String> = emptySet(),
   internal val consumedInputIds: Set<String> = emptySet(),
+  internal val knownInputIds: Set<String> = emptySet(),
 ) {
   internal fun oldestPagingRow(): ChatMessage? {
     val first = messages.firstOrNull() ?: return null

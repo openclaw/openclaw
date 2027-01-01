@@ -159,4 +159,44 @@ describe("splitConfigSchemaByTier", () => {
     expect(split.advanced?.properties).toEqual({ enabled: { type: "boolean" } });
     expect(split.advanced?.additionalProperties).toBe(true);
   });
+
+  it("splits deeply nested object chains in linear time without exponential re-walks", () => {
+    const current: JsonSchema = {
+      type: "object",
+      properties: {
+        leafCommon: { type: "string" },
+        leafAdvanced: { type: "string" },
+      },
+    };
+    const pathSegments = ["root"];
+    for (let depth = 0; depth < 14; depth += 1) {
+      pathSegments.push(`level${depth}`);
+    }
+    let node = current;
+    for (let depth = 13; depth >= 0; depth -= 1) {
+      node = {
+        type: "object",
+        properties: {
+          [`level${depth}`]: node,
+          [`advOnly${depth}`]: { type: "boolean" },
+        },
+      };
+    }
+    const hints = {
+      [`${pathSegments.join(".")}.leafCommon`]: { advanced: false },
+      [`${pathSegments.join(".")}.leafAdvanced`]: { advanced: true },
+    };
+    const split = splitConfigSchemaByTier({
+      schema: node,
+      path: ["root"],
+      hints,
+    });
+    expect(split.common).not.toBeNull();
+    expect(split.advanced).not.toBeNull();
+    let cursor = split.common;
+    for (let depth = 0; depth < 14; depth += 1) {
+      cursor = cursor?.properties?.[`level${depth}`] ?? null;
+    }
+    expect(Object.keys(cursor?.properties ?? {})).toEqual(["leafCommon"]);
+  });
 });

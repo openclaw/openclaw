@@ -18,6 +18,7 @@ import { defaultRuntime } from "../../runtime.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../../state/openclaw-state-db-contract.js";
 import { tryRunSystemServicePackageUpdate } from "../../update/cli.js";
 import { VERSION } from "../../version.js";
+import { throwExpectedCliError } from "../expected-cli-error.js";
 import type { createUpdateProgress } from "./progress.js";
 import { confirmUpdateDowngrade, type UpdateCommandOptions } from "./shared.js";
 import {
@@ -58,6 +59,11 @@ export async function updateCommand(
   inputOpts: UpdateCommandOptions,
   executorOptions?: UpdateCommandExecutorOptions,
 ): Promise<void> {
+  if (inputOpts.tag !== undefined && !inputOpts.tag.trim()) {
+    throwExpectedCliError(
+      "--tag must not be blank. Supply a package tag or version, or omit --tag to use the channel default.",
+    );
+  }
   return await withSystemPackageOwnershipRun(() =>
     withDeferredDebugProxyCapture(async () => {
       const { tryRunImmutableUpdateCommand } = await import("./update-command-immutable.js");
