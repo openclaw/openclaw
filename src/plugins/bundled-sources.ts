@@ -161,17 +161,3 @@ export function findBundledPluginSource(params: {
     lookup: params.lookup,
   });
 }
-
-export function resolveBundledPluginInstallCommandHint(params: {
-  pluginId: string;
-  workspaceDir?: string;
-}): string | null {
-  const bundledSource = findBundledPluginSource({
-    lookup: { kind: "pluginId", value: params.pluginId },
-    workspaceDir: params.workspaceDir,
-  });
-  if (!bundledSource?.localPath) {
-    return null;
-  }
-  return `openclaw plugins install ${bundledSource.localPath}`;
-}

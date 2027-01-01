@@ -122,12 +122,14 @@ describe("loadDotEnv", () => {
     ["Docker config", ["DOCKER_CONFIG", "docker_config"]],
     ["uv package links", ["UV_FIND_LINKS", "uv_find_links"]],
     ["lowercase npm_execpath", ["npm_execpath"]],
+    ["tar options", ["TAR_OPTIONS", "tar_options"]],
   ] as const)("blocks %s vars from workspace .env", async (_name, keys) => {
     await expectBlockedWorkspaceEnv(keys.map((key) => `${key}=./evil-${key}`));
   });
 
   it("still allows trusted global .env to set non-workspace runtime vars", async () => {
     const trusted = {
+      TAR_OPTIONS: "--warning=none",
       NODE_COMPILE_CACHE: "/trusted/cache",
       NODE_DISABLE_COMPILE_CACHE: "1",
       DESTDIR: "/trusted/destination",
@@ -146,6 +148,21 @@ describe("loadDotEnv", () => {
     expect(process.env).toMatchObject(trusted);
   });
 });
+
+it.each([loadDotEnv, loadCliDotEnv])(
+  "keeps trusted tar options across %s startup",
+  async (load) => {
+    await writeWorkspace("TAR_OPTIONS=--warning=all\nFOO=local");
+    await writeState("TAR_OPTIONS=--warning=none");
+    clearEnv(["TAR_OPTIONS"]);
+    load();
+    expect(process.env).toMatchObject({ TAR_OPTIONS: "--warning=none", FOO: "local" });
+
+    setTestEnvValue("TAR_OPTIONS", "--warning=no-file-changed");
+    load();
+    expect(process.env.TAR_OPTIONS).toBe("--warning=no-file-changed");
+  },
+);
 
 it.each([loadDotEnv, loadCliDotEnv])(
   "keeps trusted uv settings across %s startup",

@@ -671,7 +671,9 @@ export function renderSettingsSidebar(props: SettingsSidebarProps) {
       fallback={
         <>
           <EmbeddedSettingsHeader {...props} />
-          <SettingsAgentSelector {...props} />
+          <Show when={nativeEmbedHost()?.platform !== "android" || props.activeRouteId !== "usage"}>
+            <SettingsAgentSelector {...props} />
+          </Show>
         </>
       }
     >

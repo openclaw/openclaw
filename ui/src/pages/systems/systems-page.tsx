@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
 import { Errored, For, Loading, Show, createEffect, createMemo, latest, onSettled } from "solid-js";
 import { nativeEmbedHost } from "../../app/native-web-chrome.ts";
+import { openDesktopFocus } from "../../components/desktop/desktop-focus-window.ts";
 import { DESKTOP_PANEL_TOGGLE_EVENT } from "../../components/panel-toggle-contract.ts";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -173,6 +174,13 @@ function SystemsWorkspace(props: {
   const overview = () => controller().overviewSelected();
   const inventoryKnown = () => controller().state.inventory !== null;
   const listsDevices = nativeEmbedHost()?.platform === "android";
+  const toggleScreen = () => {
+    if (listsDevices) {
+      openDesktopFocus(controller().context.basePath, controller().state.selectedId);
+    } else {
+      controller().updatePresentation({ screenOpen: !controller().state.screenOpen });
+    }
+  };
   const readStatus = () => {
     latest(props.inventoryRead.read);
     return null;
@@ -240,11 +248,7 @@ function SystemsWorkspace(props: {
                   type="button"
                   class="btn btn--sm systems-focus"
                   aria-pressed={controller().state.screenOpen ? "true" : "false"}
-                  onClick={() =>
-                    controller().updatePresentation({
-                      screenOpen: !controller().state.screenOpen,
-                    })
-                  }
+                  onClick={toggleScreen}
                 >
                   <Icon name="monitor" />
                   {t(controller().state.screenOpen ? "systems.hideScreen" : "systems.viewScreen")}

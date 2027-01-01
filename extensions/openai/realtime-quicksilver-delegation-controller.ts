@@ -403,20 +403,27 @@ export class OpenAIQuicksilverDelegationController {
         try {
           await steer({ prompt: delegation.prompt, signal: controller.signal });
         } catch (error) {
-          this.revokeRequesterFinal();
           if (
             this.stopped ||
             controller.signal.aborted ||
+            this.consultController !== controller ||
             readErrorName(error) === "AbortError" ||
             extractErrorCode(error) === "ABORT_ERR"
           ) {
             return;
           }
-          const fatal = toErrorObject(error, "Realtime delegation steering failed");
-          this.pendingDelegation = undefined;
-          controller.abort(fatal);
-          this.fail(fatal);
-          return;
+          this.options.logger.warn("OpenAI GPT-Live could not confirm follow-up delivery");
+          try {
+            this.sendAppend(
+              "Tell the user you could not confirm delivery of the follow-up. Check the conversation before retrying. Do not resend it automatically.",
+              "speakable",
+              delegation.id,
+            );
+          } catch (sendError) {
+            this.fail(toErrorObject(sendError, "OpenAI GPT-Live follow-up response failed"));
+            return;
+          }
+          continue;
         }
         if (this.stopped || controller.signal.aborted || this.consultController !== controller) {
           return;

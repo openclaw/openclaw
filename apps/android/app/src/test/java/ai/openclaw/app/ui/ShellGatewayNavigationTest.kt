@@ -102,7 +102,7 @@ class ShellGatewayNavigationTest {
       val searchResults = hasScrollAction() and hasAnyDescendant(hasSetTextAction())
       val providersResult =
         composeRule.onNode(
-          hasText("Providers & Models") and hasClickAction() and hasAnyAncestor(searchResults),
+          hasText("Providers & models") and hasClickAction() and hasAnyAncestor(searchResults),
         )
       providersResult.performScrollTo()
       providersResult.performClick()

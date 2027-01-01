@@ -52,6 +52,7 @@ internal fun ShellDestination(
           onOpenDashboard = nav::openSessionDashboard,
           onOpenGatewaySettings = { nav.openSettingsRoute(SettingsRoute.Gateway) },
           onOpenProvidersModels = { nav.openDetailTab(Tab.ProvidersModels) },
+          onOpenSessions = { nav.openDetailTab(Tab.Sessions) },
           chatUnobscured = chatUnobscured(),
         )
       }
@@ -111,7 +112,8 @@ internal fun ShellDestination(
           route = nav.settingsRoute,
           showSidebarButton = showSidebarButton,
           onOpenSidebar = onOpenSidebar,
-          onRouteChange = nav::openSettingsRouteFromHome,
+          onRouteChange = nav::openNestedSettingsRoute,
+          onOpenTab = { tab -> if (tab == Tab.Dashboard) nav.openDashboardPages() else nav.openDetailTab(tab) },
           onBack = nav::back,
           onOpenCommand = onOpenCommand,
         )
