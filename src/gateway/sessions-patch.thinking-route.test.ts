@@ -1,8 +1,9 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { buildPreparedModelCatalogSnapshot } from "../agents/model-catalog.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import * as providerRuntime from "../plugins/provider-runtime.runtime.js";
 import { projectSessionPatchResult } from "./session-utils-model.js";
 import { projectSessionsPatchEntry } from "./sessions-patch.js";
 import {
@@ -32,7 +33,14 @@ test("an effort selection keeps the context window offered by its validator", as
   const first = variant("other", "200k", 200_000, "max");
   const configured = variant("demo", "1m", 1_000_000, "low");
   const snapshot = { entries: [configured], routeVariants: [first, configured] };
-  const cfg = { agents: { defaults: { model: "demo/x" } } };
+  const cfg: OpenClawConfig = {
+    agents: { defaults: { model: "demo/x" } },
+    models: {
+      providers: {
+        demo: { api: "openai-completions", baseUrl: "https://demo.invalid/v1/", models: [] },
+      },
+    },
+  };
   const patch = (contextWindow: string) =>
     projectSessionsPatchEntry({
       cfg,
@@ -60,6 +68,62 @@ test("an effort selection keeps the context window offered by its validator", as
   expect(resolved?.contextWindows?.map((option) => option.id)).toEqual(["200k"]);
 });
 
+test("keeps an unpinned registry route's effort when a proxy template augments it", async () => {
+  const cfg = { agents: { defaults: { model: "demo/x" } } };
+  const target: ModelCatalogEntry = {
+    provider: "demo",
+    id: "x",
+    name: "X",
+    api: "openai-responses",
+    baseUrl: "https://demo.invalid/v1",
+    reasoning: true,
+    compat: { thinkingLevels: ["high"] },
+  };
+  const template = {
+    ...target,
+    id: "y",
+    baseUrl: "https://proxy.invalid/v1",
+    compat: { thinkingLevels: ["low"] },
+  };
+  using augment = vi.spyOn(providerRuntime, "augmentModelCatalogWithProviderPlugins");
+  augment.mockResolvedValue([{ ...template, id: target.id }]);
+  const snapshot = await buildPreparedModelCatalogSnapshot({
+    config: cfg,
+    agentDir: "/unused",
+    authCredentials: {},
+    metadataSnapshot: createPluginMetadataSnapshotFixture(),
+    models: [target, template],
+    providerOutcomes: [{ provider: "demo", status: "ready", modelOrder: ["x", "y"] }],
+  });
+  expect(snapshot.entries.find(({ id }) => id === "x")).toMatchObject({
+    baseUrl: template.baseUrl,
+    compat: template.compat,
+  });
+  const entry = expectPatchOk(
+    await projectSessionsPatchEntry({
+      cfg,
+      storeKey: MAIN_SESSION_KEY,
+      existingEntry: mainStoreEntry({})[MAIN_SESSION_KEY],
+      isLabelInUse: () => false,
+      preparedAgentRuntime: "openclaw",
+      patch: { key: MAIN_SESSION_KEY, thinkingLevel: "high" },
+      loadGatewayModelCatalogSnapshot: async () => snapshot,
+    }),
+  );
+  const { resolved } = projectSessionPatchResult({
+    cfg,
+    canonicalKey: MAIN_SESSION_KEY,
+    entry: { ...entry, agentRuntimeOverride: "openclaw" },
+    preparedAcpMeta: null,
+    modelCatalog: snapshot.entries,
+    modelCatalogRouteVariants: snapshot.routeVariants,
+    storePath: "/unused/sessions.json",
+    targetAgentId: "main",
+  });
+  expect(resolved?.thinkingLevel).toBe("high");
+  expect(resolved?.thinkingLevels?.map(({ id }) => id)).toEqual(["high", "ultra"]);
+});
+
 test.each([
   { api: "openai-completions", baseUrl: "https://other.invalid/v1" },
   { api: "openai-responses", baseUrl: "https://demo.invalid/v1" },
@@ -75,7 +139,7 @@ test.each([
         providers: {
           demo: {
             api,
-            baseUrl: "https://demo.invalid/v1",
+            baseUrl: other.baseUrl,
             models: [
               {
                 ...model,

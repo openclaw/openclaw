@@ -301,7 +301,12 @@ export function resolveGatewaySessionThinkingProjectionInternal(
       : undefined;
   const catalogEntry =
     logicalEntry && runtimeSelection
-      ? selectSessionThinkingCatalogEntry(logicalEntry, thinkingRuntime, runtimeSelection)
+      ? selectSessionThinkingCatalogEntry(
+          params.cfg,
+          logicalEntry,
+          thinkingRuntime,
+          runtimeSelection,
+        )
       : logicalEntry;
   const runtimeCatalog =
     catalogEntry && params.modelCatalogRouteVariants ? [catalogEntry] : params.modelCatalog;
