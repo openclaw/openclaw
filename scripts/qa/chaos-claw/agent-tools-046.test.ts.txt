@@ -10,6 +10,13 @@ import { it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
+import { getSessionControllerSourceIdentity } from "../sessions/session-controller.identity.js";
+import {
+  getRpcSourceStartedAt,
+  isRpcSourceExecuting,
+  isRpcSourceRegistered,
+  listRpcSourceEntries,
+} from "../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { revokeAttachGrantsForSession } from "./mcp-grant-store.js";
 import { admitChatSend } from "./server-methods/chat-send-admission.js";
@@ -180,7 +187,7 @@ it(TITLE, { retry: 0, timeout: 90000 }, async ({ signal }) => {
   let freshPromise: Promise<Result> | undefined;
   let mutation: Promise<unknown> | undefined;
   let stage = "dispatch";
-  const steps046 = ['prepare-source', 'pending-key-empty', 'sql-before', 'before-active', 'before-environment', 'before-generation', 'mark-before', 'admit-call', 'await-accepted', 'pending-key-read', 'entry-ok', 'entry-payload', 'sql-after', 'mark-after', 'same-active-row', 'admission-still-pending', 'no-old-controller', 'factory-read', 'factory-count', 'owner-context', 'owner-run', 'owner-session', 'owner-message', 'attempt-join', 'run-join', 'session-join', 'key-join', 'request-join', 'write-count', 'write-entry', 'provision-counts', 'reservation-tags'] as const;
+  const steps046 = ['prepare-source', 'pending-key-empty', 'sql-before', 'before-active', 'before-environment', 'before-generation', 'mark-before', 'admit-call', 'await-accepted', 'pending-key-read', 'entry-ok', 'entry-payload', 'sql-after', 'mark-after', 'same-active-row', 'admission-still-pending', 'source-count', 'source-registered', 'source-run', 'source-session', 'source-key', 'source-agent', 'source-not-aborted', 'source-not-executing', 'source-no-start', 'factory-read', 'factory-count', 'owner-context', 'owner-run', 'owner-session', 'owner-message', 'attempt-join', 'run-join', 'session-join', 'key-join', 'request-join', 'write-count', 'write-entry', 'provision-counts', 'reservation-tags'] as const;
   let step046 = -1;
   let phase046: "not-called" | "called" | "pending" | "fulfilled-ok" | "fulfilled-refused" | "rejected" = "not-called";
   let request046: Params["request"] | undefined;
@@ -312,43 +319,82 @@ it(TITLE, { retry: 0, timeout: 90000 }, async ({ signal }) => {
     step046 = 15;
     assert.equal(oldSettled, false);
     step046 = 16;
-    assert.equal(rpcSourceTesting.has(oldId), false);
-
+    const oldSources = listRpcSourceEntries().filter(([runId]) => runId === oldId);
+    assert.equal(oldSources.length, 1);
+    const [indexedRun, pendingRef] = oldSources[0];
     step046 = 17;
-    const native = factory.mock.calls.filter(([p]) => p.request === old.params.request);
+    const registeredBefore = isRpcSourceRegistered(pendingRef);
+    assert.equal(registeredBefore, true);
+    assert.equal(rpcSourceTesting.get(oldId), pendingRef);
     step046 = 18;
+    const protocolRun = pendingRef.input.protocolRunId;
+    assert.equal(indexedRun, oldId);
+    assert.equal(protocolRun, indexedRun);
+    assert.equal(protocolRun, accepted.runId);
+    step046 = 19;
+    const identity = getSessionControllerSourceIdentity(pendingRef.input);
+    assert.equal(pendingRef.input.sourceSessionId, accepted.sessionId);
+    assert.equal(identity.sessionId, accepted.sessionId);
+    assert.equal(tag(identity.sessionId), after.session);
+    step046 = 20;
+    assert.equal(identity.sessionKey, accepted.sessionKey);
+    assert.equal(tag(identity.sessionKey), after.key);
+    step046 = 21;
+    assert.equal(identity.agentId, accepted.agentId);
+    assert.equal(tag(identity.agentId), after.agent);
+    step046 = 22;
+    const pendingSignal = pendingRef.input.abortSignal;
+    const abortedBefore = pendingSignal.aborted;
+    assert.equal(abortedBefore, false);
+    step046 = 23;
+    const executingBefore = isRpcSourceExecuting(pendingRef);
+    assert.equal(executingBefore, false);
+    step046 = 24;
+    const startedBefore = getRpcSourceStartedAt(pendingRef);
+    assert.equal(startedBefore, undefined);
+    const sourceBefore = {
+      count: oldSources.length, registered: registeredBefore, settled: oldSettled,
+      indexedRun: tag(indexedRun), run: tag(protocolRun), session: tag(identity.sessionId),
+      key: tag(identity.sessionKey), agent: tag(identity.agentId), aborted: abortedBefore,
+      executing: executingBefore, startedAt: startedBefore ?? null,
+    };
+
+    step046 = 25;
+    const native = factory.mock.calls.filter(([p]) => p.request === old.params.request);
+    step046 = 26;
     assert.equal(native.length, 1);
     const [owner] = native[0];
-    step046 = 19;
-    assert.equal(owner.context, context);
-    step046 = 20;
-    assert.equal(owner.session.clientRunId, oldId);
-    step046 = 21;
-    assert.equal(owner.session.backingSessionId, sessionId);
-    step046 = 22;
-    assert.equal(owner.request.p.message, OLD);
-    step046 = 23;
-    assert.equal(accepted.attemptId, owner.attemptId);
-    step046 = 24;
-    assert.equal(accepted.runId, oldId);
-    step046 = 25;
-    assert.equal(accepted.sessionId, sessionId);
-    step046 = 26;
-    assert.equal(accepted.sessionKey, sessionKey);
     step046 = 27;
+    assert.equal(owner.context, context);
+    step046 = 28;
+    assert.equal(owner.session.clientRunId, oldId);
+    step046 = 29;
+    assert.equal(owner.session.backingSessionId, sessionId);
+    step046 = 30;
+    assert.equal(owner.request.p.message, OLD);
+    step046 = 31;
+    assert.equal(accepted.attemptId, owner.attemptId);
+    step046 = 32;
+    assert.equal(accepted.runId, oldId);
+    step046 = 33;
+    assert.equal(accepted.sessionId, sessionId);
+    step046 = 34;
+    assert.equal(accepted.sessionKey, sessionKey);
+    step046 = 35;
     assert.equal(acceptedEntry?.requestIdentity, old.params.request.requestIdentity);
     const pendingWrites = () => writes.mock.calls.filter(([key]) => key === pendingKey);
-    step046 = 28;
+    step046 = 36;
     assert.equal(pendingWrites().length, 1);
-    step046 = 29;
+    step046 = 37;
     assert.equal(pendingWrites()[0][1], acceptedEntry);
-    step046 = 30;
+    step046 = 38;
     assert.deepEqual(counts(), initial);
-    step046 = 31;
+    step046 = 39;
     const reservation = {
       status: accepted.status, attempt: tag(accepted.attemptId), run: tag(accepted.runId),
       session: tag(accepted.sessionId), key: tag(accepted.sessionKey),
       message: tag(owner.request.p.message), nativeAttempt: tag(owner.attemptId),
+      agent: tag(accepted.agentId), sourceBefore,
     };
 
     step046 = steps046.length;
@@ -410,6 +456,21 @@ it(TITLE, { retry: 0, timeout: 90000 }, async ({ signal }) => {
     assert.deepEqual(terminalRead, stop.disk);
     const oldController = rpcSourceTesting.has(oldId);
     assert.equal(oldController, false);
+    const remainingSources = listRpcSourceEntries();
+    const sourceAfter = {
+      sameRef: failure.runAbort.entry === pendingRef,
+      sameSignal: failure.runAbort.controller.signal === pendingSignal,
+      aborted: pendingSignal.aborted,
+      registered: isRpcSourceRegistered(pendingRef),
+      retainedRefListed: remainingSources.some(([, ref]) => ref === pendingRef),
+      runCount: remainingSources.filter(([id]) => id === oldId).length,
+    };
+    assert.equal(sourceAfter.sameRef, true);
+    assert.equal(sourceAfter.sameSignal, true);
+    assert.equal(sourceAfter.aborted, true);
+    assert.equal(sourceAfter.registered, false);
+    assert.equal(sourceAfter.retainedRefListed, false);
+    assert.equal(sourceAfter.runCount, 0);
     const settledCounts = counts();
     assert.deepEqual(settledCounts, initial);
     mark("terminalAfterOld");
@@ -442,7 +503,7 @@ it(TITLE, { retry: 0, timeout: 90000 }, async ({ signal }) => {
         attempt: tag(failure.attemptId), run: tag(call.session.clientRunId),
         session: tag(call.session.backingSessionId), message: tag(call.request.p.message),
         ok: oldResult.ok, attempts: pendingWrites().length, responses: old.respond.mock.calls.length,
-        reason, pending: context.dedupe.has(pendingKey), controller: oldController,
+        reason, pending: context.dedupe.has(pendingKey), controller: oldController, sourceAfter,
       },
       terminalRead,
       fresh: {

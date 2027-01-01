@@ -2,12 +2,12 @@
 import hashlib,json,os,re,stat,sys,time
 from pathlib import Path
 PROFILE="agent-tools-046"
-PARENT="6137084503845ac8ce10c9ebf0226945058d3934"
+PARENT="5c46f3849afe689299635bc8d9b1014df803e2a0"
 PRODUCT="d99cd0bbb7bf0d1f7c336558f1378532db3a8363"
 TREE="915a878f881070937af07253604757fb8db55ebc"
 SUITE="src/gateway/server.worker-placement.agent-tools-046.test.ts"
 TITLE="refuses the reserved pre-Stop attempt without reviving the reclaimed placement"
-PRIOR=dict(run="53092402007",attempt=1,head=PARENT,authorization="164406725071",trial="164406761498",totalJobs=56,skippedJobs=54,artifact="18382982563",zipBytes=645,zipSha256="4b501fbbe8f702ca8871acd6424405ec42c9701e3d38101d09e7bf597ce6899d",receiptSha256="e1a1da6687dc6684c0174ed362903dd4a179759f2cda5680c26022cf53310380",outcome="inconclusive",previous=dict(run="53090125208",attempt=1,head="db10bf124d16f9e605a9789ae8824b288fcb4402",authorization="164399520593",authorizationStep=2,authorizationOutcome="failure",trial="164399556633",trialOutcome="skipped",totalJobs=57,skippedJobs=56,artifacts=0,outcome="authorization-stop"))
+PRIOR=dict(run="53093723128",attempt=1,head=PARENT,authorization="164410905447",trial="164410958163",totalJobs=56,skippedJobs=54,artifact="18383471363",zipBytes=954,zipSha256="289e0c9d0acf2636b592b4b418e265e410695788a600ab3691ba5a6654e0fe46",receiptSha256="b726e847f98025ad18d3c0b3d0a9c5b3efb597a99fb728c40d7af5510ae58381",outcome="inconclusive",previous=dict(run="53092402007",attempt=1,head="6137084503845ac8ce10c9ebf0226945058d3934",authorization="164406725071",trial="164406761498",totalJobs=56,skippedJobs=54,artifact="18382982563",zipBytes=645,zipSha256="4b501fbbe8f702ca8871acd6424405ec42c9701e3d38101d09e7bf597ce6899d",receiptSha256="e1a1da6687dc6684c0174ed362903dd4a179759f2cda5680c26022cf53310380",outcome="inconclusive",previous=dict(run="53090125208",attempt=1,head="db10bf124d16f9e605a9789ae8824b288fcb4402",authorization="164399520593",authorizationStep=2,authorizationOutcome="failure",trial="164399556633",trialOutcome="skipped",totalJobs=57,skippedJobs=56,artifacts=0,outcome="authorization-stop")))
 def need(value):
     if not value: raise ValueError("missing observation")
 def keys(data,names):need(type(data) is dict and set(data)==set(names.split()))
@@ -75,11 +75,19 @@ def grade(e):
     _require(before == after)
 
     r = e["reservation"]
-    _fields(r, "status attempt run session key message nativeAttempt")
+    _fields(r, "status attempt run session key message nativeAttempt agent sourceBefore")
     _require(r["status"] == "accepted" and _tag(r["attempt"]) and _tag(r["run"]))
     _require(r["attempt"] == r["nativeAttempt"] and r["attempt"] != r["run"])
     _require(r["session"] == before["session"] and r["key"] == before["key"])
     _require(r["message"] == _digest("Read the first folio card."))
+    _require(r["agent"] == before["agent"])
+    sb = r["sourceBefore"]
+    _fields(sb, "count registered settled indexedRun run session key agent aborted executing startedAt")
+    _require(_int(sb["count"]) and sb["count"] == 1)
+    _require(sb["registered"] is True and sb["settled"] is False)
+    _require(sb["indexedRun"] == sb["run"] == r["run"])
+    _require(all(sb[k] == r[k] == after[k] for k in ("session", "key", "agent")))
+    _require(sb["aborted"] is False and sb["executing"] is False and sb["startedAt"] is None)
 
     stop = e["stop"]
     _fields(stop, "result disk")
@@ -92,12 +100,17 @@ def grade(e):
     _require(disk["generation"] > after["generation"])
 
     f = e["refusal"]
-    _fields(f, "attempt run session message ok attempts responses reason pending controller")
+    _fields(f, "attempt run session message ok attempts responses reason pending controller sourceAfter")
     _require(all(f[k] == r[k] for k in ("attempt", "run", "session", "message")))
     _require(f["ok"] is False and f["pending"] is False and f["controller"] is False)
     _require(_int(f["attempts"]) and f["attempts"] == 1)
     _require(_int(f["responses"]) and f["responses"] == 1)
     _require(f["reason"] in ("placement-reclaim", "placement-cancel", "cached-rpc-stop"))
+    sa = f["sourceAfter"]
+    _fields(sa, "sameRef sameSignal aborted registered retainedRefListed runCount")
+    _require(sa["sameRef"] is True and sa["sameSignal"] is True and sa["aborted"] is True)
+    _require(sa["registered"] is False and sa["retainedRefListed"] is False)
+    _require(_int(sa["runCount"]) and sa["runCount"] == 0)
     _placement(e["terminalRead"], "reclaimed")
     _require(e["terminalRead"] == disk)
 
@@ -154,7 +167,7 @@ def main():
             "prepare-source pending-key-empty sql-before before-active before-environment "
             "before-generation mark-before admit-call await-accepted pending-key-read entry-ok "
             "entry-payload sql-after mark-after same-active-row admission-still-pending "
-            "no-old-controller factory-read factory-count owner-context owner-run owner-session "
+            "source-count source-registered source-run source-session source-key source-agent source-not-aborted source-not-executing source-no-start factory-read factory-count owner-context owner-run owner-session "
             "owner-message attempt-join run-join session-join key-join request-join write-count "
             "write-entry provision-counts reservation-tags"
         ).split()
