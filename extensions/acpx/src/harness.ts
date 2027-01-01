@@ -378,13 +378,6 @@ export function createAcpAgentHarness(params: {
         }
       : {}),
     supports: ({ provider, requestedRuntime, modelProvider }) => {
-      if (!params.isEnabled()) {
-        return {
-          supported: false,
-          disabledInModels: true,
-          reason: `${params.label} is disabled in Models settings.`,
-        };
-      }
       const providerVouches =
         provider !== id && modelProvider?.runtimePolicy?.compatibleIds?.includes(id) === true;
       if (provider !== id && !providerVouches) {
@@ -406,6 +399,13 @@ export function createAcpAgentHarness(params: {
         return {
           supported: false,
           reason: `${params.label} owns its login and cannot use an OpenClaw credential or custom provider transport`,
+        };
+      }
+      if (!params.isEnabled()) {
+        return {
+          supported: false,
+          disabledInModels: true,
+          reason: `${params.label} is disabled in Models settings.`,
         };
       }
       return { supported: true, priority: 100 };

@@ -126,7 +126,9 @@ export function resolveAgentHarnessSelectionDecision(
         return finishSelection("forced_plugin", forced);
       }
       if (!isCliRuntimeAliasForProvider({ runtime, provider: params.provider })) {
-        if (support.disabledInModels && forced.id === params.provider && params.modelId) {
+        const routeCompatible =
+          forced.id === params.provider || availability.routePolicyCompatible === true;
+        if (support.disabledInModels && routeCompatible && params.modelId) {
           const message = formatDisabledNativeAgentRecoveryMessage(forced.label);
           throw new FailoverError(message, {
             reason: "model_not_found",

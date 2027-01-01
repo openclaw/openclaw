@@ -114,6 +114,7 @@ import {
   runAgentHarnessAttempt,
   runAgentHarnessSettledTurnFinalization,
   selectAgentHarness,
+  selectAgentHarnessDecision,
   selectAgentHarnessForPreparedModelProviders,
 } from "./selection.js";
 import { registerSelectionQueueInputCases } from "./selection.queue-input.cases.js";
@@ -2887,29 +2888,47 @@ describe("selectAgentHarness", () => {
     ).toThrow('Requested agent harness "google-gemini-cli" is not registered');
   });
 
-  it("throws model_not_found FailoverError only for matching disabled explicit runtimes", () => {
+  it.each([
+    ["acp-opencode", "OpenCode", "acp-opencode", "opencode/big-pickle"],
+    ["acp-vibe", "Mistral Vibe", "mistral", "mistral-large-4"],
+  ])("reports disabled %s only on compatible routes", (id, label, provider, modelId) => {
     let disabledInModels: true | undefined = true;
     registerHarness({
-      id: "acp-opencode",
-      label: "OpenCode",
+      id,
+      label,
       supports: () => ({ supported: false, disabledInModels, reason: "disabled" }),
     });
-    const call = (provider: string, modelId: string) => () =>
-      selectAgentHarness({ provider, modelId, agentHarnessRuntimeOverride: "acp-opencode" });
+    const route = {
+      provider,
+      modelId,
+      agentHarnessRuntimeOverride: id,
+      preparedModelProvider: true,
+    };
+    const modelProvider =
+      provider === id ? undefined : { runtimePolicy: { compatibleIds: ["openclaw", id] } };
     try {
-      call("acp-opencode", "opencode/big-pickle")();
+      selectAgentHarnessDecision({ ...route, modelProvider });
       expect.unreachable();
     } catch (err) {
       expect(err).toBeInstanceOf(FailoverError);
       expect(err).toMatchObject({
         reason: "model_not_found",
-        provider: "acp-opencode",
-        model: "opencode/big-pickle",
-        userMessage: "OpenCode is disabled. Enable it in Models settings or choose another model.",
+        provider,
+        model: modelId,
+        userMessage: `${label} is disabled. Enable it in Models settings or choose another model.`,
       });
     }
-    expect(call("openai", "gpt-5.5")).toThrow("does not support openai/gpt-5.5 (disabled).");
+    if (provider !== id) {
+      expect(() => selectAgentHarnessDecision(route)).toThrow(
+        "does not support mistral/mistral-large-4",
+      );
+    }
+    expect(() =>
+      selectAgentHarnessDecision({ ...route, provider: "openai", modelId: "gpt-5.5" }),
+    ).toThrow("does not support openai/gpt-5.5 (disabled).");
     disabledInModels = undefined;
-    expect(call("acp-opencode", "opencode/big-pickle")).toThrow("does not support");
+    expect(() => selectAgentHarnessDecision({ ...route, modelProvider })).toThrow(
+      "does not support",
+    );
   });
 });
