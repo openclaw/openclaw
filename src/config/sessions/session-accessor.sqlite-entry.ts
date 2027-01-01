@@ -664,6 +664,10 @@ export async function recordInboundSessionMeta(
     {
       kind: "inbound-metadata",
       sessionKey: input.sessionKey,
+      expected: input.expectedOccurrence && {
+        sessionId: input.expectedOccurrence.sessionId,
+        lifecycleRevision: input.expectedOccurrence.lifecycleRevision,
+      },
       metadata,
       creation: buildInboundSessionCreationStamp(input.ctx),
     },

@@ -38,6 +38,7 @@ it("shares tab styles across components and releases them with the last consumer
       createComponent(PanelTabStrip, {
         tabs: [{ id: "first", domId: "tab-first", label: "First", closeLabel: "Close first" }],
         activeId: "first",
+        ariaLabel: "Panels",
         ariaControls: "panel",
         newLabel: "New tab",
         onSelect() {},

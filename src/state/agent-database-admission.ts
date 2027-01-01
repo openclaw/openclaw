@@ -756,6 +756,9 @@ export function failPendingAgentDatabase(
         }),
   );
   current.refusals = refusals;
+  runOutsideAgentDatabasePreparation(() =>
+    sessionChanges.emit({ all: true, scope: { agentId: refusal.agentId, topology: true } }),
+  );
 }
 
 export function listAgentDatabaseAdmissionRefusals(

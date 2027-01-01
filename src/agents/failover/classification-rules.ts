@@ -76,6 +76,7 @@ const BILLING_402_HINTS = [
   "insufficient quota",
   "credit balance",
   "insufficient balance",
+  "prepayment credits are depleted",
   "plans & billing",
   "add more credits",
   "top up",
@@ -238,6 +239,9 @@ export function classifyFailoverClassificationFromHttpStatus(
     return null;
   }
   if (status === 402) {
+    if (opts?.preserveProviderSignalClassification && messageReason === "route_unavailable") {
+      return messageClassification;
+    }
     if (!message) {
       return toReasonClassification("billing");
     }

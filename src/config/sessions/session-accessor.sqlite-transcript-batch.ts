@@ -207,12 +207,9 @@ export function insertTranscriptRowsWithoutProjectionInTransaction(
       const event = withoutSqliteDatabaseWriteScope(database.db, () =>
         canonicalizeTranscriptEventMedia(row.event),
       );
+      const eventJson = withoutSqliteDatabaseWriteScope(database.db, () => JSON.stringify(event));
       if (row.storedEventSeq === undefined) {
-        insertEvent({
-          seq: row.seq,
-          eventJson: withoutSqliteDatabaseWriteScope(database.db, () => JSON.stringify(event)),
-          createdAt: row.createdAt,
-        });
+        insertEvent({ seq: row.seq, eventJson, createdAt: row.createdAt });
       } else {
         copyRetainedTranscriptPayload(database, sessionId, row.storedEventSeq, row.seq);
       }

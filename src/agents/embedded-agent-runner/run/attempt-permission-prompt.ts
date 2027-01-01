@@ -1,3 +1,4 @@
+import { setInternalBeforeNextModel } from "../../../../packages/agent-core/src/internal-hooks.js";
 import { raceWithAbortSignal } from "../../agent-tools.abort.js";
 import {
   agentSessionQueuePromptContext,
@@ -139,9 +140,6 @@ export function installAttemptPermissionPrompt(input: {
   });
   const previousPrepareNextTurn = activeSession.agent.prepareNextTurn;
   const prepareNextTurn: typeof activeSession.agent.prepareNextTurn = async (signal) => {
-    if (attempt.pluginRuntimeRefreshPending?.()) {
-      return { stop: true };
-    }
     const snapshot = await previousPrepareNextTurn?.call(activeSession.agent, signal);
     if (prepareSystemPromptUpdate) {
       return {
@@ -175,6 +173,7 @@ export function installAttemptPermissionPrompt(input: {
       : snapshot;
   };
   activeSession.agent.prepareNextTurn = prepareNextTurn;
+  setInternalBeforeNextModel(activeSession.agent, attempt.pluginRuntimeRefreshPending);
   attempt.registerPluginRuntimeRefreshConsumer?.(
     () =>
       activeSession.agent.prepareNextTurn === prepareNextTurn &&

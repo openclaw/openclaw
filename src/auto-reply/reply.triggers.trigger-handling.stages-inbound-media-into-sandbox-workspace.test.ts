@@ -240,7 +240,6 @@ describe("stageSandboxMedia", () => {
       const { staged } = await m.run({ ctx, sessionCtx });
       expect(new Set(staged.values()).size).toBe(2);
       expect(resolveStagedInputMediaPaths(ctx.media)).toEqual(new Map());
-      // Edits use up the reusable directories of the second attachment.
       copies.add(staged.get(1)!);
       await fs.writeFile(join(ctx.media[1]!.workspaceDir!, staged.get(1)!), "edited");
     }

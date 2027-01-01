@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { formatDocsLink } from "../../packages/terminal-core/src/links.js";
 import { buildAgentMainSessionKey, normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
 import type { TuiBoundGateway } from "../tui/tui-types.js";
@@ -18,7 +19,6 @@ import {
   createNoExitRuntime,
   executeSetDefaultModel,
   executeSetup,
-  formatChannelDocsUrl,
   formatConfigValidationLine,
   formatGatewayStatusLine,
   getRegularAgentSetupNotice,
@@ -281,7 +281,7 @@ export async function executeSystemAgentOperation(
           entry.meta.blurb,
           `Configured: ${isConfigured(cfg, entry.id) ? "yes" : "no"}`,
           `Installed: ${installed ? "yes" : "no"}`,
-          `Docs: ${formatChannelDocsUrl(entry.meta.docsPath)}`,
+          `Docs: ${formatDocsLink(entry.meta.docsPath, undefined, { force: false })}`,
           "",
           `Say \`connect ${entry.id}\` to set it up here, or \`open channel wizard for ${entry.id}\` for the masked terminal wizard.`,
         ].join("\n"),
@@ -578,7 +578,7 @@ export async function executeSystemAgentOperation(
         }
         const result = await ctx.commit(() => runGatewayLifecycle(action));
         if (result === false) {
-          throw new Error("Gateway restart did not complete");
+          throw new Error(`Gateway ${action} did not complete`);
         }
         return {
           summary:
