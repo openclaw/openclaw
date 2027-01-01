@@ -247,10 +247,12 @@ test.each(["all", "off"] as const)(
       { projectId: "workspace:other", worktree: true },
       { projectId: "workspace:other", worktree: true, message: "Start" },
     ]) {
-      const refusedKey = "agent:main:dashboard:outside-workspace";
+      const requestedKey =
+        `agent:main:dashboard:${worktree ? "worktree" : "current"}-${message ?? "blank"}-${projectId === project.id ? "project" : "outside"}`.toLowerCase();
       const [ok, result, error] = (await request("sessions.create", {
         projectId,
-        ...(message ? { key: refusedKey, message } : {}),
+        key: requestedKey,
+        ...(message ? { message } : {}),
         ...(worktree ? { worktree: true } : {}),
       }))!;
       if (worktree && projectId === project.id) {
@@ -279,7 +281,7 @@ test.each(["all", "off"] as const)(
         },
       });
       expect(
-        loadSessionEntry({ agentId: "main", sessionKey: refusedKey, storePath }),
+        loadSessionEntry({ agentId: "main", sessionKey: requestedKey, storePath }),
       ).toBeUndefined();
     }
     visibility[repository] = "private";
