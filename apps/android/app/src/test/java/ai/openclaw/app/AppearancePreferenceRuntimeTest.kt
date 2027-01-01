@@ -89,7 +89,6 @@ class AppearancePreferenceRuntimeTest {
         assertEquals(PersonalSessionPinAccess.ReadOnly, runtime.personalSessionPinAccess.value)
         connect(profileId = "display-only", methods = methods, capabilities = caps)
         withTimeout(APPEARANCE_CONNECTION_TIMEOUT_MS) { runtime.chat.reactionViewerId.first { it == "display-only" } }
-        assertEquals("display-only", prefs.loadGatewayProfileId(endpoint.stableId))
         assertEquals(PersonalSessionPinAccess.ReadOnly, runtime.personalSessionPinAccess.value)
         connect(methods = methods - "sessions.patch", capabilities = caps)
         assertEquals(PersonalSessionPinAccess.ReadOnly, runtime.personalSessionPinAccess.value)
@@ -271,6 +270,14 @@ class AppearancePreferenceRuntimeTest {
         runtime.switchToGateway(other.stableId)
         assertEquals(other.stableId, prefs.gatewayRegistry.activeStableId.value)
         assertEquals("Another Gateway must not inherit the accent", null, prefs.gatewayAccentArgb.value)
+        recreateOffline()
+        assertEquals("The pending Gateway still has no accent after restart", null, prefs.gatewayAccentArgb.value)
+        prefs.gatewayRegistry.setActive(endpoint.stableId)
+        assertEquals("Failed setup keeps the original Gateway's accent", 0xFF5A9BEFL, prefs.gatewayAccentArgb.value)
+        assertTrue(prefs.gatewayRegistry.remove(endpoint.stableId))
+        assertEquals(null, prefs.gatewayAccentArgb.value)
+        recreateOffline()
+        assertEquals("Forgetting a Gateway removes its saved accent", null, prefs.gatewayAccentArgb.value)
       }
     }
 

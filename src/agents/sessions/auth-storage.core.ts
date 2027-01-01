@@ -320,7 +320,7 @@ export class AuthStorage {
     }
   }
 
-  /** @deprecated Use forAgentAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use forAgentAsync. Removal is pending until published plugins have migrated. */
   static forAgent(this: void, agentDir: string, config?: OpenClawConfig): AuthStorage {
     warnSynchronousAuthStorage("forAgent", "forAgentAsync");
     const scope = createAuthProfileStoreReadScope(agentDir, config);
@@ -400,7 +400,7 @@ export class AuthStorage {
     );
   }
 
-  /** @deprecated Use reloadAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use reloadAsync. Removal is pending until published plugins have migrated. */
   reload(): void {
     warnSynchronousAuthStorage("reload", "reloadAsync");
     this.loadFromStorage();
@@ -505,7 +505,7 @@ export class AuthStorage {
     return isAuthStorageOAuthRefreshFence(provider, credential) ? undefined : credential;
   }
 
-  /** @deprecated Use setAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use setAsync. Removal is pending until published plugins have migrated. */
   set(provider: string, credential: AuthCredential): void {
     warnSynchronousAuthStorage("set", "setAsync");
     this.persistProviderChange(provider, credential);
@@ -515,7 +515,7 @@ export class AuthStorage {
     return this.persistProviderChangeAsync(provider, credential);
   }
 
-  /** @deprecated Use removeAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use removeAsync. Removal is pending until published plugins have migrated. */
   remove(provider: string): void {
     warnSynchronousAuthStorage("remove", "removeAsync");
     this.persistProviderChange(provider, undefined);
@@ -589,7 +589,7 @@ export class AuthStorage {
     await this.setAsync(providerId, { type: "oauth", ...credentials });
   }
 
-  /** @deprecated Use logoutAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use logoutAsync. Removal is pending until published plugins have migrated. */
   logout(provider: string): void {
     warnSynchronousAuthStorage("logout", "logoutAsync");
     this.remove(provider);

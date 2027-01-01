@@ -25,6 +25,9 @@ class ChatMessageAuthorTest {
     assertEquals(mapOf("namesake" to "Alex", "slack" to "Sam", "unknown" to null), peers.mapValues { it.value.name })
     assertEquals("slack", peers.getValue("slack").channel)
     assertEquals(3, peers.values.distinctBy { it.key }.size)
+    val unattributed = listOf(messages.first(), messages.last())
+    assertEquals(setOf("unknown"), chatMessagePeers(unattributed, "me", viewerOwnsChat = false).keys)
+    assertEquals(emptySet<String>(), chatMessagePeers(unattributed, "me", viewerOwnsChat = true).keys)
 
     assertEquals(emptySet<String>(), chatMessagePeers(messages.take(1) + messages.last(), null, viewerOwnsChat = true).keys)
     assertEquals(setOf("mine", "unknown"), chatMessagePeers(messages.take(1) + messages.last(), null, viewerOwnsChat = false).keys)

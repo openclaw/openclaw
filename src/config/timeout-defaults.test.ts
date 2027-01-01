@@ -33,6 +33,15 @@ it("resolves only the selected operation and follows the current published snaps
   expect(resolveTimeoutMs("other", 500)).toBe(500);
 });
 
+it("accepts only positive whole milliseconds for the user CLI slot wait", () => {
+  const schema = OpenClawSchemaShape.timeouts;
+  const timeouts = { "agent.cli-session-slot-user": 3_500 };
+  expect(schema.parse(timeouts)).toEqual(timeouts);
+  for (const value of [0, -1, 1.5]) {
+    expect(schema.safeParse({ "agent.cli-session-slot-user": value }).success).toBe(false);
+  }
+});
+
 it("rejects invalid durations and malformed names without changing omitted defaults", () => {
   type Timeouts = OpenClawConfig["timeouts"];
   expectTypeOf<Timeouts>().toEqualTypeOf<Record<string, number> | undefined>();

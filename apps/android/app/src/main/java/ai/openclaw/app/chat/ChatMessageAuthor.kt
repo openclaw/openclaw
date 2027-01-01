@@ -65,7 +65,7 @@ internal fun chatMessagePeers(
       viewerId == null -> soleWriter
       else -> (sender.profileId ?: sender.id.takeIf { sender.channel == null }) == viewerId
     }
-  val shared = people.any { !isReader(it) }
+  val shared = !viewerOwnsChat || people.any { !isReader(it) }
   return buildMap {
     requests.forEach { message ->
       val sender = message.sender

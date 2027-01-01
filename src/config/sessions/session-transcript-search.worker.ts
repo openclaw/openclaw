@@ -5,11 +5,9 @@ import {
   type Expression,
   type InferResult,
   type RawBuilder,
-  type SqlBool,
 } from "kysely";
 import { admitStoreSearch } from "../../infra/database-engine/adapters.js";
 import { DatabaseSearchCapabilityUnavailableError } from "../../infra/database-engine/capability-unavailable.js";
-import { jsonOrderedArray } from "../../infra/database-engine/json-values.js";
 import { runOwnedReadSnapshotSync } from "../../infra/database-engine/owned-read-snapshot.js";
 import { engineStringPosition } from "../../infra/database-engine/scalar.js";
 import type { TextQuery } from "../../infra/database-engine/text-contract.js";
@@ -37,6 +35,7 @@ import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import { agentTranscriptSearchSchema } from "../../state/openclaw-agent-search-schema.js";
 import { resolveSqliteReadScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import { matchesDeletedSessionStateKey } from "./session-deleted-state-key.js";
+import { selectSessionTranscriptIndexStatus } from "./session-transcript-index.js";
 import {
   boundSessionTranscriptSearchSnippet,
   compareSessionTranscriptSearchHits,
@@ -59,8 +58,6 @@ import type {
   SessionTranscriptSearchResult,
 } from "./session-transcript-search.types.js";
 import { hasTranscriptV2Storage } from "./transcript-v2-read.js";
-
-const MAX_CJK_INDEX_LOOKUPS = 4;
 
 type SearchPhrase = Extract<TextQuery, { kind: "phrase" }>;
 
@@ -103,7 +100,7 @@ export function searchSessionTranscriptsReadOnlySync(
       ),
     options,
   );
-  return result.found ? result.value : { found: false, hits: [], truncated: false };
+  return result.found ? result.value : { hits: [], truncated: false };
 }
 
 export async function searchSessionTranscriptsFiltered(
@@ -115,7 +112,7 @@ export async function searchSessionTranscriptsFiltered(
   const validated = { ...params, query: validateSessionTranscriptSearchQuery(params.query) };
   const retained = retainOpenClawAgentDatabaseReadOnly(options);
   if (!retained.found) {
-    return { found: false, hits: [], truncated: false };
+    return { hits: [], truncated: false };
   }
   const cursor = readSessionTranscriptSearch(retained.database, validated, true);
   try {
@@ -140,12 +137,14 @@ export async function searchSessionTranscriptsFiltered(
     return step.value;
   } finally {
     try {
-      cursor.return({ found: false, hits: [], truncated: false });
+      cursor.return({ hits: [], truncated: false });
     } finally {
       retained.claim.release();
     }
   }
 }
+
+const SESSION_SEARCH_SCAN_STEP = 20_000;
 
 type Hit = SessionTranscriptSearchResult["hits"][number];
 type OtherFork = NonNullable<Hit["otherForks"]>[number];
@@ -254,6 +253,48 @@ function* readSessionTranscriptSearch(
   const recentWindow = params.recentWindow === true && params.order !== "recent";
   const metadataSessionKeys =
     recentWindow && params.sessionKeys && !filtered ? new Set<string>() : undefined;
+  const snapshotRows =
+    filtered && !postgres
+      ? iterateSqliteQuerySync(connection, selectedWindows.limit(1))
+      : undefined;
+  using heldSnapshot = snapshotRows && {
+    first: snapshotRows.next(),
+    [Symbol.dispose]: () => {
+      snapshotRows.return?.();
+    },
+  };
+  if (heldSnapshot?.first.done) {
+    return { hits: [], truncated: false };
+  }
+  const stale = executeSqliteQuerySync(
+    connection,
+    db
+      .selectFrom(selectedWindows.as("window"))
+      .select(["window.session_id", "window.session_key"])
+      .where((eb) =>
+        eb(
+          eb
+            .selectFrom(
+              selectSessionTranscriptIndexStatus(connection, eb.ref("window.session_id")).as(
+                "status",
+              ),
+            )
+            .select("needs_reconcile"),
+          "=",
+          postgres ? sql.lit(true) : 1,
+        ),
+      ),
+  ).rows;
+  const staleSessionIds: string[] = [];
+  for (let start = 0; start < stale.length; start += SESSION_SEARCH_COLD_FILTER_BATCH_SIZE) {
+    const batch = stale.slice(start, start + SESSION_SEARCH_COLD_FILTER_BATCH_SIZE);
+    const allowed = filtered ? yield batch.map((row) => row.session_key) : undefined;
+    for (const [index, row] of batch.entries()) {
+      if (!allowed || allowed[index]) {
+        staleSessionIds.push(row.session_id);
+      }
+    }
+  }
   let archivedTranscriptsExcluded = 0;
   if (filtered || metadataSessionKeys) {
     const flush = function* (
@@ -341,7 +382,6 @@ function* readSessionTranscriptSearch(
         ).rows
       : [];
   const substringClauses = new Map<string, (typeof fullQuery.clauses)[number]>();
-  let scanTruncated = false;
   let hits: SessionTranscriptSearchResult["hits"];
   do {
     const substringTerms = [...substringClauses.keys()];
@@ -770,83 +810,91 @@ function* readSessionTranscriptSearch(
           }
         }
       }
-      // The final partial batch can outlive the ranking cursor. Keep its SQLite
-      // snapshot open so a concurrent index rebuild cannot reuse a selected row ID.
-      const snapshot = deferSnippets
-        ? iterateSqliteQuerySync(database.db, selectedWindows.limit(1))
-        : undefined;
-      try {
-        if (snapshot?.next().done) {
+      for (const row of iterateRows(stream)) {
+        if (pastEnd(row)) {
           break;
         }
-        for (const row of iterateRows(stream)) {
-          if (pastEnd(row)) {
-            break;
-          }
-          batch.push(row);
-          if (batch.length === batchSize) {
-            yield* retainBatch(batch);
-            batch = [];
-          }
-        }
-        if (batch.length) {
+        batch.push(row);
+        if (batch.length === batchSize) {
           yield* retainBatch(batch);
+          batch = [];
         }
-      } finally {
-        snapshot?.return?.();
+      }
+      if (batch.length) {
+        yield* retainBatch(batch);
       }
       hits = hits.map((hit) => withOtherForks(hit, forks.get(hit)));
     } else {
-      const scanWindowed = recentWindow && substringTerms.length > 0;
-      const windowedCandidates = candidates.$if(scanWindowed, (builder) => {
-        const newestIds = (terms: Expression<SqlBool>[], count: number) => {
-          const rows = executeSqliteQuerySync(
-            database.db,
-            eligibleRows(expression.and(terms), terms.length > 0)
-              .select(["mapped.id", "window.session_key"])
-              .orderBy(terms.length ? fullText.identity(textIndex) : "mapped.id", "desc")
-              .limit(count),
-          ).rows;
-          if (metadataSessionKeys && (scanTruncated || rows.length > SESSION_SEARCH_SCAN_WINDOW)) {
-            for (const row of rows) {
-              metadataSessionKeys.add(row.session_key);
+      const windowedCandidates = candidates.$if(recentWindow, (builder) => {
+        const matches = eligibleRows(match)
+          .select(["mapped.id", "window.session_key"])
+          .orderBy(useFts ? fullText.identity(textIndex) : "mapped.id", "desc")
+          .limit(SESSION_SEARCH_SCAN_WINDOW);
+        const recentRows = useFts
+          ? []
+          : executeSqliteQuerySync(
+              connection,
+              eligibleRows(expression.and([]), false)
+                .select(["mapped.id", "window.session_key"])
+                .orderBy("mapped.id", "desc")
+                .limit(SESSION_SEARCH_SCAN_WINDOW),
+            ).rows;
+        const oldestRecent =
+          recentRows.length === SESSION_SEARCH_SCAN_WINDOW ? recentRows.at(-1)!.id : undefined;
+        const ids: number[] = [];
+        const chats = new Set<string>();
+        let before: number | undefined;
+        for (let first = true; ; first = false) {
+          if (params.stopFlag && Atomics.load(params.stopFlag, 0)) {
+            throw new Error("Session search was replaced by a newer one");
+          }
+          const floor = first
+            ? oldestRecent
+            : useFts
+              ? undefined
+              : before! - SESSION_SEARCH_SCAN_STEP;
+          const windowFull = ids.length >= SESSION_SEARCH_SCAN_WINDOW;
+          const page = matches
+            .$if(floor !== undefined, (rows) => rows.where("mapped.id", ">=", floor!))
+            .$if(before !== undefined, (rows) => rows.where("mapped.id", "<", before!))
+            .$if(windowFull, (rows) => rows.where("window.session_key", "not in", [...chats]));
+          let read = 0;
+          for (const row of postgres
+            ? executeSqliteQuerySync(connection, page).rows
+            : iterateSqliteQuerySync(connection, page)) {
+            read++;
+            before = row.id;
+            if (windowFull && chats.has(row.session_key)) {
+              continue;
+            }
+            ids.push(row.id);
+            chats.add(row.session_key);
+            if (!first && chats.size > limit) {
+              break;
             }
           }
-          return rows.map((row) => row.id);
-        };
-        const windowIds = newestIds(indexedMatch, SESSION_SEARCH_SCAN_WINDOW + 1);
-        const firstOlderId =
-          windowIds.length > SESSION_SEARCH_SCAN_WINDOW ? windowIds.pop() : undefined;
-        scanTruncated = firstOlderId !== undefined;
-        if (firstOlderId !== undefined && substringTerms.length > 1) {
-          const older = expression(fullText.identity(textIndex), "<=", firstOlderId);
-          const clauses = [...substringClauses.values()];
-          const lookups = Math.min(clauses.length, MAX_CJK_INDEX_LOOKUPS);
-          if (clauses.length > lookups) {
-            clauses.sort((a, b) => b.text.length - a.text.length || a.text.localeCompare(b.text));
-          }
-          const perLookup = Math.floor((2 * SESSION_SEARCH_SCAN_WINDOW) / lookups);
-          for (let i = 0; i < lookups; i++) {
-            const indexed = fullText.match(
-              textIndex,
-              i === lookups - 1
-                ? { kind: "any", clauses: clauses.slice(i).flatMap(phraseSpellings) }
-                : matchEitherSpelling(clauses[i]!),
-            );
-            windowIds.push(...newestIds([...indexedMatch, indexed, older], perLookup));
+          const pageDone = read < SESSION_SEARCH_SCAN_WINDOW;
+          before = pageDone ? (floor ?? before) : before;
+          if (chats.size > limit || (pageDone && (floor ?? 0) <= 1)) {
+            break;
           }
         }
-        return builder.where("mapped.id", "in", sqliteNumberSet([...new Set(windowIds)]));
+        if (
+          metadataSessionKeys &&
+          (chats.size > limit || ids.length >= SESSION_SEARCH_SCAN_WINDOW)
+        ) {
+          for (const key of [...chats, ...recentRows.map((row) => row.session_key)]) {
+            metadataSessionKeys.add(key);
+          }
+        }
+        return builder
+          .where("mapped.id", "in", sqliteNumberSet(ids))
+          .where(fullText.identity(textIndex), ">=", ids.at(-1) ?? 0);
       });
       const withHits = db
         .with(
           (cte) => cte("scores").materialized(),
-          () =>
-            windowedCandidates.$if(recentWindow, (builder) =>
-              builder
-                .orderBy(fullText.identity(textIndex), "desc")
-                .limit(SESSION_SEARCH_SCAN_WINDOW),
-            ),
+          () => windowedCandidates,
         )
         .with(
           (cte) => cte("hits").materialized(),
@@ -930,41 +978,9 @@ function* readSessionTranscriptSearch(
             "hits.rank as rank",
             ...snippets,
           ])
-          .$if(Boolean(metadataSessionKeys) && !scanWindowed, (builder) =>
-            builder.select((eb) =>
-              eb
-                .case()
-                .when(
-                  "hits.fts_rowid",
-                  "=",
-                  eb.selectFrom("hits").select((hit) => hit.fn.min("hits.fts_rowid").as("first")),
-                )
-                .then(
-                  eb
-                    .selectFrom("scores")
-                    .select((score) =>
-                      jsonOrderedArray(connection, score.ref("scores.session_key"), []).as("keys"),
-                    )
-                    .having((score) =>
-                      score(score.fn.countAll(), ">=", SESSION_SEARCH_SCAN_WINDOW),
-                    ),
-                )
-                .end()
-                .as("window_keys"),
-            ),
-          )
           .orderBy(order),
       ).rows;
       hits = rows.flatMap((row) => {
-        if (row.window_keys && metadataSessionKeys) {
-          const keys: unknown = JSON.parse(row.window_keys);
-          if (!Array.isArray(keys) || !keys.every((key) => typeof key === "string")) {
-            throw new Error("Invalid transcript search window keys");
-          }
-          for (const key of keys) {
-            metadataSessionKeys.add(key);
-          }
-        }
         const hit = decode(row);
         return hit ? [withOtherForks(hit, readOtherForks(row.fts_rowid, hit.sessionId))] : [];
       });
@@ -990,9 +1006,9 @@ function* readSessionTranscriptSearch(
   }
   success = true;
   return {
-    found: true,
     hits: pageHits,
-    truncated: hits.length > limit || scanTruncated,
+    truncated: hits.length > limit,
+    ...(staleSessionIds.length > 0 ? { staleSessionIds } : {}),
     ...(metadataSessionKeys && { metadataSessionKeys: [...metadataSessionKeys] }),
     ...(archivedTranscriptsExcluded > 0 ? { archivedTranscriptsExcluded } : {}),
   };

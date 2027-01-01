@@ -369,7 +369,10 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
       recentWindow: true,
     } satisfies Partial<SessionTranscriptSearchParams>;
 
-    expect(await search("予約", options)).toMatchObject({ hits: [], truncated: true });
+    expect(await search("予約", options)).toMatchObject({
+      hits: [{ messageId: "travel-hit" }],
+      truncated: false,
+    });
     expect(await hitIds("京都駅 予約", options)).toEqual(["travel-hit"]);
     expect(await hitIds(`会议 ${filename}`, options)).toEqual(["meeting-hit"]);
 
@@ -379,9 +382,8 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     const result = withEngineStoreAdmission(() =>
       searchSessionTranscriptsReadOnlySync({ ...travel, ...options, query }),
     );
-    expect(result).toMatchObject({ hits: [], truncated: true });
+    expect(result).toMatchObject({ hits: [], truncated: false });
     const lookups = reads.events.filter(isRecord).map((event) => String(event.sql));
-    expect(lookups.some((sql) => sql.includes("@@"))).toBe(true);
     const perRowExpansion = /EXISTS \(SELECT \? FROM json_array_elements_text/i;
     expect(lookups.some((sql) => perRowExpansion.test(sql))).toBe(false);
   });

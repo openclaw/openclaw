@@ -60,7 +60,7 @@ public struct OpenClawChatOutboxScope: Hashable, Sendable {
 /// Persisted branch ownership captured before bootstrap can advance the transcript tip.
 public struct OpenClawChatOutboxBranchState: Equatable, Sendable {
     public let epoch: Int
-    public let lastActiveLeafEntryID: String?
+    public internal(set) var lastActiveLeafEntryID: String?
     public let hadPendingCommands: Bool
     var hasPendingSteer = false
     public let switchPendingSince: TimeInterval?
