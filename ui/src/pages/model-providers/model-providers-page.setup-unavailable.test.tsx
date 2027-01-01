@@ -65,6 +65,14 @@ it.each(
           `[data-models-catalog-provider="account:${id}"] button`,
         );
       await waitForSolid(() => expect(select()?.disabled).toBe(false));
+      if (!firstRun) {
+        const catalog = view.container.querySelector("[data-models-catalog]")!;
+        await waitForSolid(() =>
+          expect(catalog.querySelector('[role="alert"]')?.textContent).toContain("Local models"),
+        );
+        expect(catalog.querySelector('button[aria-label="Retry: Local models"]')).not.toBeNull();
+        expect(request.mock.calls.some(([name]) => name === "openclaw.setup.detect")).toBe(false);
+      }
       select()!.click();
       if (method === "account") {
         await waitForSolid(() =>

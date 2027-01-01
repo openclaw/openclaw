@@ -64,6 +64,7 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
     getData: () => { agentLabel: string; credentialChoices: readonly string[]; firstRun?: boolean },
     renderCatalog?: (
       setup: () => ModelSetupViewProps | undefined,
+      retrySetup: () => (() => void) | undefined,
     ) => import("@solidjs/web").JSX.Element,
   ) {
     const close = (refresh = false) => {
@@ -76,6 +77,7 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
       <Show when={opened()} keyed>
         {(target) => {
           const [setup, setSetup] = createSignal<(() => ModelSetupViewProps) | undefined>();
+          const [retrySetup, setRetrySetup] = createSignal<(() => void) | undefined>();
           const ModelSetup = lazy(
             async () => {
               const module = await import("../model-setup/model-setup-page.tsx");
@@ -88,17 +90,20 @@ export function createModelProviderDiscovery(options: DiscoveryOptions) {
           );
           return (
             <>
-              {renderCatalog?.(() => setup()?.())}
+              {renderCatalog?.(() => setup()?.(), retrySetup)}
               <Errored
-                fallback={(error) => {
+                fallback={(error, retry) => {
                   onSettled(() => {
                     if (owner === target) {
                       const phase = loading ? "loading" : "setup";
                       if (!renderCatalog) {
                         reset();
+                      } else {
+                        setRetrySetup(() => retry);
                       }
                       options.onError(error(), phase);
                     }
+                    return () => setRetrySetup(undefined);
                   });
                   return undefined;
                 }}

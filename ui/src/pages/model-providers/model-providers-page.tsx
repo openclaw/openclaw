@@ -80,7 +80,7 @@ export function ModelProvidersContent(props: {
           ),
       ),
   );
-  const Catalog = (data: { setup: ModelSetupViewProps | undefined }) => (
+  const Catalog = (data: { setup: ModelSetupViewProps | undefined; retrySetup?: () => void }) => (
     <ProviderCatalog
       providers={catalogProviders()}
       connected={connectedProviders()}
@@ -89,6 +89,7 @@ export function ModelProvidersContent(props: {
       onBack={catalogMethod() ? () => props.controller.discovery.close() : undefined}
       agentLabel={discoveryData().agentLabel}
       setup={data.setup}
+      retrySetup={data.retrySetup}
       active={!props.controller.login.busy && !current().props.addProviderOpen}
       disabled={!current().props.canMutate || firstRunState().unresolved}
       providerQuery={current().props.providerQuery}
@@ -106,7 +107,9 @@ export function ModelProvidersContent(props: {
     />
   );
   const Discovery = () =>
-    props.controller.discovery.render(discoveryData, (setup) => <Catalog setup={setup()} />);
+    props.controller.discovery.render(discoveryData, (setup, retrySetup) => (
+      <Catalog setup={setup()} retrySetup={retrySetup()} />
+    ));
   const installedAgents = <InstalledAgents />;
   const modelPull = (
     <props.controller.ModelPullSection

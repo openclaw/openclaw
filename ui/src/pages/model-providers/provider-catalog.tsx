@@ -71,6 +71,7 @@ export function ProviderCatalog(props: {
   agentLabel: string;
   onClose: () => void;
   setup: ModelSetupViewProps | undefined;
+  retrySetup?: () => void;
   active: boolean;
 }) {
   let catalogElement: HTMLDivElement | undefined;
@@ -84,6 +85,18 @@ export function ProviderCatalog(props: {
   const accountsOnly = () =>
     !localOnly() && (props.method === "subscription" || props.method === "api-key");
   const result = () => (props.setup?.page.phase === "ready" ? props.setup.page.result : undefined);
+  const refreshDisabled = () => {
+    const setup = props.setup;
+    return (
+      props.disabled ||
+      (setup
+        ? setup.actionsDisabled ||
+          setup.detecting === true ||
+          !setup.canAdmin ||
+          setup.gatewayTooOld
+        : !props.retrySetup)
+    );
+  };
   const detectionIdentity = createMemo(() => props.setup?.detectionIdentity());
   const detection: () => null = createDeferred(
     () =>
@@ -382,15 +395,8 @@ export function ProviderCatalog(props: {
             label={t("modelSetup.checkAgain")}
             tooltip={false}
             class="model-provider-catalog__refresh"
-            disabled={
-              !props.setup ||
-              props.disabled ||
-              props.setup.actionsDisabled ||
-              props.setup.detecting === true ||
-              !props.setup.canAdmin ||
-              props.setup.gatewayTooOld
-            }
-            onClick={() => props.setup?.onDetect()}
+            disabled={refreshDisabled()}
+            onClick={() => (props.retrySetup ?? props.setup?.onDetect)?.()}
           />
           <IconButton
             size={28}
@@ -446,6 +452,24 @@ export function ProviderCatalog(props: {
               name: t("modelProviders.accessTitle"),
             })}
           />
+          <Show when={props.retrySetup}>
+            {(retry) => (
+              <InlineAlert tone="warning" role="alert">
+                <p>{t("modelProviders.catalog.localUnavailable")}</p>
+                <button
+                  type="button"
+                  class="btn btn--sm"
+                  aria-label={t("modelProviders.actionNamed", {
+                    action: t("common.retry"),
+                    name: t("modelProviders.catalog.localModels"),
+                  })}
+                  onClick={() => retry()()}
+                >
+                  {t("common.retry")}
+                </button>
+              </InlineAlert>
+            )}
+          </Show>
           <Show when={props.setup}>{(setup) => <ActivationNotices {...setup()} />}</Show>
           <Show when={popular().length}>
             <h3>

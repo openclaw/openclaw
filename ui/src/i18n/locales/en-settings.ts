@@ -1315,6 +1315,7 @@ const enSettings = {
       close: "Close provider setup",
       navigation: "Provider setup",
       localModels: "Local models",
+      localUnavailable: "Local models couldn’t load. You can still connect an account.",
       popular: "Popular providers",
       allProviders: "All providers",
       firstTitle: "Connect a provider",
