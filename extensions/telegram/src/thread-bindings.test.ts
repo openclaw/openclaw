@@ -23,6 +23,7 @@ import {
 } from "./thread-bindings.test-support.js";
 
 const {
+  acquireTelegramThreadBindingManager,
   getTelegramThreadBindingManager,
   setTelegramThreadBindingIdleTimeoutBySessionKey: setLegacyIdleTimeout,
   setTelegramThreadBindingIdleTimeoutBySessionKeyAsync: setIdleTimeout,
@@ -575,6 +576,100 @@ describe("telegram thread bindings", () => {
     expect(replacement.getByConversationId("replacement-thread")?.targetSessionKey).toBe(
       "agent:main:subagent:replacement",
     );
+  });
+
+  it.each(["forward", "reverse"] as const)(
+    "keeps leased manager alive across concurrent startup and idempotent stops (%s order)",
+    async (order) => {
+      const accountId = `leased-${order}`;
+      const [first, second] = await Promise.all([
+        acquireTelegramThreadBindingManager({
+          cfg: TELEGRAM_THREAD_BINDINGS_TEST_CFG,
+          accountId,
+          persist: true,
+          enableSweeper: false,
+          idleTimeoutMs: 3_600_000,
+        }),
+        acquireTelegramThreadBindingManager({
+          cfg: TELEGRAM_THREAD_BINDINGS_TEST_CFG,
+          accountId,
+          persist: true,
+          enableSweeper: false,
+          idleTimeoutMs: 86_400_000,
+        }),
+      ]);
+      expect(first.manager).toBe(second.manager);
+      expect(first.manager.getIdleTimeoutMs()).toBe(86_400_000);
+
+      const conversation = conversationFor(accountId, "leased-thread");
+      await bind(accountId, "agent:main:subagent:leased", { conversation });
+
+      const [stopFirst, stopLast, expectedRemainingIdleMs] =
+        order === "forward" ? [first, second, 86_400_000] : [second, first, 3_600_000];
+      await stopFirst.stop();
+      await stopFirst.stop();
+
+      expect(getTelegramThreadBindingManager(accountId)).toBe(stopLast.manager);
+      expect(stopLast.manager.getIdleTimeoutMs()).toBe(expectedRemainingIdleMs);
+      await expect(
+        getSessionBindingService().resolveByConversationAsync(conversation),
+      ).resolves.toMatchObject({ targetSessionKey: "agent:main:subagent:leased" });
+
+      await stopLast.stop();
+      await stopLast.stop();
+      expect(getTelegramThreadBindingManager(accountId)).toBeNull();
+      expect(getSessionBindingService().getCapabilities(conversation)).toEqual({
+        adapterAvailable: false,
+        bindSupported: false,
+        unbindSupported: false,
+        placements: [],
+      });
+      await expect(
+        getSessionBindingService().resolveByConversationAsync(conversation),
+      ).resolves.toBeNull();
+    },
+  );
+
+  it("serializes concurrent lease stop and replacement acquire behind an in-flight write", async () => {
+    const accountId = "leased-concurrent-stop-start";
+    const conversation = conversationFor(accountId, "inflight-thread");
+    const first = await acquireTelegramThreadBindingManager({
+      cfg: TELEGRAM_THREAD_BINDINGS_TEST_CFG,
+      accountId,
+      persist: true,
+      enableSweeper: false,
+    });
+    const { entered, release } = pauseRegistration();
+    const pendingBind = bind(accountId, "agent:main:subagent:inflight", { conversation });
+    await entered.promise;
+
+    const stoppingFirst = first.stop();
+    const acquiringSecond = acquireTelegramThreadBindingManager({
+      cfg: TELEGRAM_THREAD_BINDINGS_TEST_CFG,
+      accountId,
+      persist: true,
+      enableSweeper: false,
+    });
+    release.resolve();
+    const [, second] = await Promise.all([stoppingFirst, acquiringSecond, pendingBind]);
+
+    expect(getTelegramThreadBindingManager(accountId)).toBe(second.manager);
+    expect(getSessionBindingService().getCapabilities(conversation).adapterAvailable).toBe(true);
+    await expect(
+      getSessionBindingService().resolveByConversationAsync(conversation),
+    ).resolves.toMatchObject({ targetSessionKey: "agent:main:subagent:inflight" });
+
+    await second.stop();
+    expect(getTelegramThreadBindingManager(accountId)).toBeNull();
+    expect(getSessionBindingService().getCapabilities(conversation)).toEqual({
+      adapterAvailable: false,
+      bindSupported: false,
+      unbindSupported: false,
+      placements: [],
+    });
+    await expect(
+      getSessionBindingService().resolveByConversationAsync(conversation),
+    ).resolves.toBeNull();
   });
 
   it("persists only the changed binding without scanning or rewriting its siblings", async () => {

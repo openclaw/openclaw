@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import type { StoreWriterQueue } from "openclaw/plugin-sdk/sqlite-runtime";
 import type { TelegramRuntime } from "./runtime.types.js";
@@ -11,11 +12,28 @@ import type {
 
 type PendingBindingMutation = { preparedValueJson?: string | null };
 
+export type TelegramThreadBindingOwnerParams = {
+  cfg: OpenClawConfig;
+  idleTimeoutMs?: number;
+  maxAgeMs?: number;
+};
+
+export type TelegramThreadBindingManagerController = {
+  owners: Map<symbol, TelegramThreadBindingOwnerParams>;
+  promoteAdapter: () => void;
+  updateParams: (params: TelegramThreadBindingOwnerParams) => void;
+  retireNow: () => void;
+};
+
 type TelegramThreadBindingsState = {
   managersByAccountId: Map<string, TelegramThreadBindingManager>;
   queues: Map<string, StoreWriterQueue>;
   pendingMutations: WeakMap<TelegramThreadBindingManager, Map<string, PendingBindingMutation>>;
   bindingsByAccountConversation: Map<string, TelegramThreadBindingRecord>;
+  managerControllers?: WeakMap<
+    TelegramThreadBindingManager,
+    TelegramThreadBindingManagerController
+  >;
 };
 
 const TELEGRAM_THREAD_BINDINGS_STATE_KEY = Symbol.for("openclaw.telegramThreadBindingsState");
@@ -35,9 +53,25 @@ export function getThreadBindingsState(): TelegramThreadBindingsState {
         Map<string, PendingBindingMutation>
       >(),
       bindingsByAccountConversation: new Map<string, TelegramThreadBindingRecord>(),
+      managerControllers: new WeakMap<
+        TelegramThreadBindingManager,
+        TelegramThreadBindingManagerController
+      >(),
     }),
   );
   return threadBindingsState;
+}
+
+export function getManagerControllers(): WeakMap<
+  TelegramThreadBindingManager,
+  TelegramThreadBindingManagerController
+> {
+  const state = getThreadBindingsState();
+  state.managerControllers ??= new WeakMap<
+    TelegramThreadBindingManager,
+    TelegramThreadBindingManagerController
+  >();
+  return state.managerControllers;
 }
 
 export function finishBindingMutationScope(manager: TelegramThreadBindingManager) {

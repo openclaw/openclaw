@@ -83,8 +83,12 @@ async function prepareConfig(scope: "channel" | "account" | "enabled", idleHours
   return cfg;
 }
 
-async function createBot(scope: "channel" | "account" | "enabled", botToken = token) {
-  const cfg = await prepareConfig(scope);
+async function createBot(
+  scope: "channel" | "account" | "enabled",
+  botToken = token,
+  idleHours = 24,
+) {
+  const cfg = await prepareConfig(scope, idleHours);
   if (botToken) {
     return createNativeBot(false, true, cfg, false, accountId);
   }
@@ -161,6 +165,7 @@ it.each([
   ["channel", "channel"],
   ["enabled", "channel"],
   ["channel", "enabled"],
+  ["enabled", "enabled"],
 ] as const)("keeps replacement owner: %s → %s", async (previous, next) => {
   const predecessor = await createBot(previous);
   const current = await createBot(next);
@@ -169,13 +174,40 @@ it.each([
   if (next === "enabled") {
     expect(service.getCapabilities(conversation).bindSupported).toBe(true);
     await expect(service.resolveByConversationAsync(conversation)).resolves.toBeNull();
+    if (previous === "enabled") {
+      await current.handleUpdate({
+        update_id: 1002,
+        message: { message_id: 102, date: 1736380800, chat, from, text: "hello after restart" },
+      });
+      const sent = apiCalls.mock.calls.filter(([method]) => method === "sendMessage");
+      expect(sent).toEqual([["sendMessage", expect.objectContaining({ text: "ordinary reply" })]]);
+    }
   } else {
     await expectAvailableEmptyOwner();
   }
   await current.stop();
   await current.stop();
+  expect(getTelegramThreadBindingManager(accountId)).toBeNull();
   await expectUnavailableOwner();
   expect(storedBindings()).toEqual([]);
+});
+
+it("promotes a newer enabled bot above an intervening disabled bot and cleans up on final stop", async () => {
+  const first = await createBot("enabled", token, 1);
+  const middle = await createBot("channel");
+  const newest = await createBot("enabled", token, 24);
+  expect(service.getCapabilities(conversation).bindSupported).toBe(true);
+  expect(getTelegramThreadBindingManager(accountId)?.getIdleTimeoutMs()).toBe(86_400_000);
+  await first.stop();
+  await first.stop();
+  await middle.stop();
+  await middle.stop();
+  expect(service.getCapabilities(conversation).bindSupported).toBe(true);
+  await expect(service.resolveByConversationAsync(conversation)).resolves.toBeNull();
+  await newest.stop();
+  await newest.stop();
+  expect(getTelegramThreadBindingManager(accountId)).toBeNull();
+  await expectUnavailableOwner();
 });
 
 it("does not retain an owner when the real bot constructor fails with enabled bindings", async () => {
