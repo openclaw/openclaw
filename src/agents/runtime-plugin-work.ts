@@ -62,9 +62,10 @@ export function createRuntimePluginWork(
     }
     const yieldable = canYield && (() => canYield(instance));
     holds.set(instance, instance.retainWork(reason, canHandOver, yieldable));
-    if (!onReplacementRequested || watchers.has(instance)) {
+    if (!onReplacementRequested) {
       return;
     }
+    watchers.get(instance)?.();
     watchers.set(
       instance,
       watchPluginReplacement(instance, () => {

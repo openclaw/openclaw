@@ -247,7 +247,7 @@ export class AgentsApiMessageProjection {
     }
   }
 
-  async commit(turn: NativeTurn, items: AgentsApiItem[]): Promise<void> {
+  async commit(turn: NativeTurn, items: AgentsApiItem[], { close = true } = {}): Promise<void> {
     this.assertCurrent();
     if (this.finalTurnId) {
       if (this.finalTurnId !== turn.id) {
@@ -281,19 +281,21 @@ export class AgentsApiMessageProjection {
     const remainder = readAgentsApiFinalText(unsaved);
     const replyItemId = `agentsapi:${this.remoteSessionId}:${turn.id}:reply`;
     if (text) {
-      const saved = await this.append(
-        {
-          ...assistant,
-          ...(unsaved.length < finals.length
-            ? remainder
-              ? { content: [{ type: "text", text: remainder }] }
-              : { openclawDisplayContent: [], excludeFromContext: true }
-            : {}),
-          idempotencyKey: `agentsapi:${this.remoteSessionId}:${turn.id}`,
-        },
-        [...finals.map(({ item }) => this.identity(turn.id, item.id)), replyItemId],
-      );
-      this.reply.lastAssistant = { ...saved, content: assistant.content };
+      const saved =
+        close &&
+        (await this.append(
+          {
+            ...assistant,
+            ...(unsaved.length < finals.length
+              ? remainder
+                ? { content: [{ type: "text", text: remainder }] }
+                : { openclawDisplayContent: [], excludeFromContext: true }
+              : {}),
+            idempotencyKey: `agentsapi:${this.remoteSessionId}:${turn.id}`,
+          },
+          [...finals.map(({ item }) => this.identity(turn.id, item.id)), replyItemId],
+        ));
+      this.reply.lastAssistant = { ...(saved || assistant), content: assistant.content };
       this.assertCurrent();
       await this.params.onAssistantMessageStart?.();
       this.assertCurrent();

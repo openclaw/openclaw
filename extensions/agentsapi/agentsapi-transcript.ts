@@ -10,6 +10,7 @@ import {
   type AnyAgentTool,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { NativeSessionBindingAuthority } from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import type { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import type { SessionTurnHistory } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { AgentsApiFunctionCall, AgentsApiItem } from "./agentsapi-client.js";
@@ -338,4 +339,32 @@ export async function recordAgentsApiNativeHistory(
       assertCurrent();
     }
   }
+}
+
+export function countAgentsApiUndeliveredInputs(
+  entries: ReturnType<SessionManager["getBranch"]>,
+  nativeSessionId: string,
+  turnId: string,
+): number {
+  const turnKey = `agentsapi:${nativeSessionId}:${turnId}`;
+  const messages = entries.flatMap((entry) =>
+    entry.type === "message" ? [asOptionalRecord(entry.message)] : [],
+  );
+  const keys = messages.map((message) =>
+    typeof message?.idempotencyKey === "string" ? message.idempotencyKey : "",
+  );
+  if (keys.includes(turnKey)) {
+    return 0;
+  }
+  const previousTurn = keys.findLastIndex(
+    (key) =>
+      key.startsWith("agentsapi:") &&
+      ![`${turnKey}:`, `agentsapi:tool:${turnId}:`].some((own) => key.startsWith(own)),
+  );
+  return messages
+    .slice(previousTurn + 1)
+    .filter(
+      (message) =>
+        message?.role === "user" && asOptionalRecord(message.provenance)?.sourceTool !== "restart",
+    ).length;
 }

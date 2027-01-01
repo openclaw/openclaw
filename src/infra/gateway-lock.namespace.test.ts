@@ -60,9 +60,24 @@ function resolveTestLockDir(env: NodeJS.ProcessEnv) {
   return path.join(resolveStateDir(env), "__locks");
 }
 
-async function makeEnv() {
+function primeDarwinNamespace() {
+  const platform = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+  const boot = vi.spyOn(bootReader, "createManagedHandoffBootIdentityReader");
+  boot.mockReturnValue(() => ({
+    platform: "darwin",
+    identity: "01234567-89ab-cdef-0123-456789abcdef",
+  }));
+  readGatewayLockProcessNamespace();
+  return { platform, boot };
+}
+
+function makeConfigPaths() {
   const dir = tempDirs.make("openclaw-gateway-lock-namespace-");
-  const configPath = path.join(dir, "openclaw.json");
+  return { dir, configPath: path.join(dir, "openclaw.json") };
+}
+
+async function makeEnv() {
+  const { dir, configPath } = makeConfigPaths();
   await fs.writeFile(configPath, "{}", "utf8");
   return { ...process.env, OPENCLAW_STATE_DIR: dir, OPENCLAW_CONFIG_PATH: configPath };
 }
@@ -203,11 +218,11 @@ describe("gateway lock namespaces", () => {
   ] as const)(
     "preserves Linux previous-boot classification with $kind machine evidence",
     async (row) => {
-      const env = await makeEnv();
-      const namespace = mockLinuxNamespace(env.OPENCLAW_STATE_DIR);
+      const { dir, configPath } = makeConfigPaths();
+      const namespace = mockLinuxNamespace(dir);
       vi.spyOn(machineIdentity, "readProcessMachineIdentity").mockReturnValue(row.localMachine);
       const payload = {
-        ...createLockPayload({ configPath: env.OPENCLAW_CONFIG_PATH, startTime: 1 }),
+        ...createLockPayload({ configPath, startTime: 1 }),
         machineIdentity: row.machine,
         processNamespace: {
           ...namespace,
@@ -244,10 +259,10 @@ describe("gateway lock namespaces", () => {
   ] as const)(
     "classifies a Linux owner recorded under another hostname by its $kind",
     async (row) => {
-      const env = await makeEnv();
-      const namespace = mockLinuxNamespace(env.OPENCLAW_STATE_DIR);
+      const { dir, configPath } = makeConfigPaths();
+      const namespace = mockLinuxNamespace(dir);
       const payload = {
-        ...createLockPayload({ configPath: env.OPENCLAW_CONFIG_PATH, startTime: 1 }),
+        ...createLockPayload({ configPath, startTime: 1 }),
         processNamespace: {
           ...namespace,
           host: `${namespace.host}-before-rename`,
@@ -279,13 +294,7 @@ describe("gateway lock namespaces", () => {
   });
 
   it("reads Android's Linux namespace identity without following its procfs magic link", () => {
-    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-    const boot = vi.spyOn(bootReader, "createManagedHandoffBootIdentityReader");
-    boot.mockReturnValue(() => ({
-      platform: "darwin",
-      identity: "01234567-89ab-cdef-0123-456789abcdef",
-    }));
-    readGatewayLockProcessNamespace();
+    const { platform, boot } = primeDarwinNamespace();
     boot.mockRestore();
     platform.mockReturnValue("android");
     vi.spyOn(fsSync, "readFileSync").mockReturnValueOnce("01234567-89ab-cdef-0123-456789abcdef\n");
@@ -312,13 +321,7 @@ describe("gateway lock namespaces", () => {
 
   it("uses native process identity for local Windows owners without a boot probe", async () => {
     const platform = "win32";
-    const mockedPlatform = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-    const boot = vi.spyOn(bootReader, "createManagedHandoffBootIdentityReader");
-    boot.mockReturnValue(() => ({
-      platform: "darwin",
-      identity: "01234567-89ab-cdef-0123-456789abcdef",
-    }));
-    readGatewayLockProcessNamespace();
+    const { platform: mockedPlatform, boot } = primeDarwinNamespace();
     mockedPlatform.mockReturnValue(platform);
     boot.mockReturnValue(() => {
       throw new Error("Windows boot observation unavailable");
@@ -378,13 +381,7 @@ describe("gateway lock namespaces", () => {
       const env = { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-owner-boot-mismatch-") };
       const databasePath = path.join(env.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite");
       vi.spyOn(os, "homedir").mockReturnValue(env.OPENCLAW_STATE_DIR);
-      const platform = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-      const boot = vi.spyOn(bootReader, "createManagedHandoffBootIdentityReader");
-      boot.mockReturnValue(() => ({
-        platform: "darwin",
-        identity: "01234567-89ab-cdef-0123-456789abcdef",
-      }));
-      readGatewayLockProcessNamespace();
+      const { platform, boot } = primeDarwinNamespace();
       platform.mockReturnValue("win32");
       boot.mockReturnValue(() => ({
         platform: "win32",
@@ -448,13 +445,7 @@ describe("gateway lock namespaces", () => {
       });
       await fs.mkdir(path.dirname(paths.ownerLockPath), { recursive: true });
       await fs.writeFile(paths.ownerLockPath, record);
-      const platform = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-      const boot = vi.spyOn(bootReader, "createManagedHandoffBootIdentityReader");
-      boot.mockReturnValue(() => ({
-        platform: "darwin",
-        identity: "01234567-89ab-cdef-0123-456789abcdef",
-      }));
-      readGatewayLockProcessNamespace();
+      const { platform, boot } = primeDarwinNamespace();
       platform.mockReturnValue("linux");
       boot.mockReturnValue(() => {
         if (failure === "boot unavailable") {
