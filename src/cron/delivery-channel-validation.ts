@@ -281,21 +281,35 @@ export async function assertValidCronCreateDelivery(
   job: CronJobCreate & Partial<Pick<CronStoredJob, "createdActor" | "sourceConversation">>,
   defaultAgentId?: string,
   configuredChannels?: readonly string[],
-  previousJob?: CronStoredJob,
-  replayedFailureChannel?: string,
+  declaration?: {
+    previousJob?: CronStoredJob;
+    replayedFailureChannel?: string;
+    requestedFailureAlert?: CronJobCreate["failureAlert"];
+  },
 ) {
+  const { previousJob, replayedFailureChannel, requestedFailureAlert } = declaration ?? {};
   const validation = {
     cfg,
-    replayedFailureChannel,
     configuredChannels,
     delivery: job.delivery,
     failureAlert: job.failureAlert,
     owner: job,
     defaultAgentId,
   };
-  await assertValidCronAnnounceDelivery(validation);
+  await assertValidCronAnnounceDelivery({ ...validation, replayedFailureChannel });
+  if (
+    replayedFailureChannel &&
+    requestedFailureAlert &&
+    !isDeepStrictEqual(requestedFailureAlert, job.failureAlert)
+  ) {
+    await assertValidCronFailureAlert({ ...validation, failureAlert: requestedFailureAlert });
+  }
   await assertValidCronFailureAlert({
     ...validation,
-    retainedFrom: job.enabled && previousJob?.enabled === false ? undefined : previousJob,
+    replayedFailureChannel,
+    retainedFrom:
+      requestedFailureAlert !== undefined || (job.enabled && previousJob?.enabled === false)
+        ? undefined
+        : previousJob,
   });
 }

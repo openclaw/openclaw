@@ -2383,7 +2383,13 @@ describe("cron method validation", () => {
         await invoke("cron.add", { ...edited, failureAlert: standalone }),
         expect.objectContaining({ updated: false }),
       );
+      const withStandalone = await readSaved();
+      expectResponseError(
+        await invoke("cron.add", { ...replay, failureAlert: telegram }),
+        failureAlertChannelError,
+      );
       expectResponseError(await setAlert(telegram), failureAlertChannelError);
+      expect(await readSaved()).toStrictEqual(withStandalone);
       Object.assign(config, telegramSlackConfig());
       expectCronReply(await setAlert(null), expect.objectContaining({ id: selected.id }));
       Object.assign(config, slackConfig());
