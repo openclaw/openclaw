@@ -54,6 +54,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
@@ -174,7 +175,8 @@ internal fun ControlUiWebView(
     }
     Box(modifier) {
       AndroidView(
-        modifier = Modifier.fillMaxSize(),
+        // Until its first frame, a WebView paints its background past its own bounds.
+        modifier = Modifier.fillMaxSize().clipToBounds(),
         factory = {
           val webView =
             object : WebView(controlUiWebViewContext(context, darkAppearance)) {
