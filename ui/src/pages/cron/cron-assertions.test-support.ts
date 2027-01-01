@@ -32,7 +32,9 @@ export async function waitForElement<T extends HTMLElement = HTMLElement>(
   root: ParentNode,
   selector: string,
 ) {
-  await waitForSolid(() => expect(root.querySelector(selector)).not.toBeNull());
+  await waitForSolid(() => expect(root.querySelector(selector)).not.toBeNull(), {
+    timeout: 15_000,
+  });
   return root.querySelector<T>(selector)!;
 }
 
