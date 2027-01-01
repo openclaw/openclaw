@@ -268,6 +268,7 @@ export type PreparedCliRunContext = {
   claudeForkHistory?: ClaudeCliForkHistory;
   freshForkRetry?: {
     prompt: string;
+    maxHistoryChars?: number;
     recover: (signal?: AbortSignal) => Promise<{
       reseedMessages: import("./session-history.js").CliSessionReseedMessage[];
       contextHandoff?: import("../harness/context-handoff.js").ContextHandoffRecord;

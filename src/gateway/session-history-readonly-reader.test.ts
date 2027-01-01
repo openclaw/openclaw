@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import {
   isSessionNodePayloadSelect,
@@ -7,12 +8,18 @@ import {
 } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   appendTranscriptMessage,
+  appendTranscriptMessageSync,
   readLatestSessionTranscriptMessageEvent,
   replaceSessionEntry,
   waitForSessionTranscriptProjection,
 } from "../config/sessions/session-accessor.js";
+import * as projectionRead from "../config/sessions/session-accessor.sqlite-projection-read.js";
 import { readActiveTranscriptEntryAnchor } from "../config/sessions/session-accessor.sqlite-transcript-admitted-read.js";
-import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import {
+  appendTranscriptEventSync,
+  replaceTranscriptEvents,
+  replaceTranscriptEventsSync,
+} from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { captureDurableSessionActor } from "../config/sessions/session-actor-durable.js";
 import { readSessionActorProjectionReceipt } from "../config/sessions/session-actor-replica.js";
 import {
@@ -44,15 +51,20 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { readChatHistoryPageKernel } from "./chat-history-page-kernel.js";
 import {
   applyArtifactSummaryWorkerSync,
   isCacheableArtifactSummaryListQuery,
   prepareArtifactSummaryWorkerSeed,
 } from "./session-artifact-read.js";
-import { expectMessageIds, messageEvent } from "./session-history-events.test-support.js";
+import {
+  expectMessageIds,
+  historyParams,
+  messageEvent,
+} from "./session-history-events.test-support.js";
 import type { PreparedSessionHistoryReadTarget } from "./session-history-read.types.js";
 import { createReadonlySessionHistoryReader } from "./session-history-readonly-reader.js";
-import { readChatHistoryAnchorPage } from "./session-history-tail.js";
+import { readChatHistoryAnchorPage, readChatHistoryMessageId } from "./session-history-tail.js";
 import { readSessionHistoryRequest } from "./session-history-worker-reader.js";
 
 type HistoryTarget = PreparedSessionHistoryReadTarget & { transcript: { sessionKey: string } };
@@ -842,5 +854,202 @@ it("keeps display history separate from the current-turn context cutoff", async 
     } finally {
       retained.close();
     }
+  });
+});
+
+const replyTargetIds = Array.from({ length: 40 }, (_, index) => `target-${index}`);
+
+function replyTargetEvents(
+  sessionId: string,
+  originals: Record<string, unknown> = {},
+  ids = replyTargetIds,
+) {
+  return [
+    { type: "session", version: 3, id: sessionId },
+    ...ids.map((id, index) =>
+      messageEvent(
+        id,
+        originals[id] ?? { role: "user", content: `Original ${id}`, timestamp: 1000 },
+        ids[index - 1] ?? null,
+      ),
+    ),
+  ];
+}
+
+function beforeHistorySnapshots(
+  write: (previous: unknown) => void,
+  readSnapshot = projectionRead.readCurrentProjectionSnapshot,
+) {
+  let previous: unknown;
+  return vi
+    .spyOn(projectionRead, "readCurrentProjectionSnapshot")
+    .mockImplementation((database, resolved, read, prepared, options) => {
+      write(previous);
+      const result = readSnapshot(database, resolved, read, prepared, options);
+      previous = result.kind === "value" ? result.value : undefined;
+      return result;
+    });
+}
+
+it("keeps a reply-heavy history page when a message arrives between original reads", async () => {
+  await withHistory(async ({ target, reader }) => {
+    const { transcript } = target;
+    const originals = replyTargetIds.slice(0, 12);
+    let parentId = replyTargetIds.at(-1)!;
+    const replies = originals.map((replyToId) => {
+      const event = messageEvent(
+        `reply-${replyToId}`,
+        { role: "user", content: "Reply", timestamp: 1000, __openclaw: { replyToId } },
+        parentId,
+      );
+      parentId = event.id;
+      return event;
+    });
+    await replaceTranscriptEvents(transcript, [
+      ...replyTargetEvents(transcript.sessionId),
+      ...replies,
+    ]);
+    await waitForSessionTranscriptProjection(transcript);
+    let arrived = false;
+    using _ = beforeHistorySnapshots((previous) => {
+      const readEighth = [previous]
+        .flat()
+        .some((value) => readChatHistoryMessageId(asOptionalRecord(value)?.message) === "target-7");
+      if (!readEighth || arrived) {
+        return;
+      }
+      arrived = true;
+      const append = appendTranscriptMessageSync(transcript, {
+        eventId: "arrived",
+        parentId,
+        message: { role: "assistant", content: "Arrived during the read" },
+      });
+      expect(append.ok).toBe(true);
+    });
+    const page = await readChatHistoryPageKernel(
+      {
+        ...historyParams(transcript, {
+          sessionId: transcript.sessionId,
+          updatedAt: 1,
+          sessionStartedAt: 500,
+        }),
+        max: replies.length,
+      },
+      { readers: reader, readOnly: true },
+    );
+    expect(arrived).toBe(true);
+    expect(page.messages).toMatchObject(
+      originals.map((id) => ({
+        __openclaw: {
+          id: `reply-${id}`,
+          replyToMessage: { ok: true, message: { content: `Original ${id}` } },
+        },
+      })),
+    );
+  });
+});
+
+it.each([
+  {
+    change: "edited",
+    write: (sessionId: string) =>
+      replyTargetEvents(sessionId, {
+        "target-9": { role: "user", content: "Edited original", timestamp: 1000 },
+      }),
+    expected: { found: true, message: { content: "Edited original" } },
+  },
+  {
+    change: "deleted",
+    write: (sessionId: string) =>
+      replyTargetEvents(
+        sessionId,
+        {},
+        replyTargetIds.filter((id) => id !== "target-9"),
+      ),
+    expected: { found: false, oversized: false },
+  },
+  {
+    change: "hidden",
+    write: (sessionId: string) =>
+      replyTargetEvents(sessionId, {
+        "target-9": {
+          role: "user",
+          content: "Internal completion",
+          timestamp: 100,
+          provenance: { kind: "inter_session", sourceTool: "subagent_announce" },
+        },
+      }),
+    expected: { found: false, oversized: false, historyHidden: true },
+  },
+])("returns current originals when one is $change between reads", async ({ write, expected }) => {
+  await withHistory(async ({ target, reader }) => {
+    const { transcript } = target;
+    await replaceTranscriptEvents(transcript, replyTargetEvents(transcript.sessionId));
+    await waitForSessionTranscriptProjection(transcript);
+    const messageIds = replyTargetIds.slice(0, 12);
+    const options = { historyVisibility: { sessionStartedAt: 500 } };
+    let snapshots = 0;
+    const observed = beforeHistorySnapshots(() => {
+      if (++snapshots === 2) {
+        expect(replaceTranscriptEventsSync(transcript, write(transcript.sessionId))).toBe(true);
+      }
+    });
+    const results = await reader
+      .readSessionMessagesByIdsAsync(transcript, { messageIds, options })
+      .finally(() => observed.mockRestore());
+    expect(results).toMatchObject(
+      messageIds.map((id) =>
+        id === "target-9" ? expected : { found: true, message: { content: `Original ${id}` } },
+      ),
+    );
+    const current = await Promise.all(
+      messageIds.map((id) => reader.readSessionMessageByIdAsync(transcript, id, options)),
+    );
+    expect(results.slice(8)).toEqual(current.slice(8));
+  });
+});
+
+it("finishes reply originals in one pass while the conversation changes before every read", async () => {
+  await withHistory(async ({ target, reader }) => {
+    const { transcript } = target;
+    await replaceTranscriptEvents(transcript, [
+      ...replyTargetEvents(transcript.sessionId),
+      {
+        type: "compaction",
+        id: "summary-0",
+        parentId: replyTargetIds.at(-1)!,
+        summary: "Summary",
+        tokensBefore: 10,
+        firstKeptEntryId: "target-0",
+      },
+    ]);
+    await waitForSessionTranscriptProjection(transcript);
+    let snapshots = 0;
+    using _ = beforeHistorySnapshots(() => {
+      const append = appendTranscriptEventSync(transcript, {
+        type: "compaction",
+        id: `summary-${snapshots + 1}`,
+        parentId: `summary-${snapshots}`,
+        summary: "Summary",
+        tokensBefore: 10,
+        firstKeptEntryId: "target-0",
+      });
+      expect(append).toMatchObject({ ok: true, value: true });
+      snapshots++;
+    });
+    const messageIds = [...replyTargetIds.slice(0, 39), "summary-4"];
+    const results = await reader.readSessionMessagesByIdsAsync(transcript, {
+      messageIds,
+      options: { historyVisibility: { sessionStartedAt: 500 } },
+    });
+    expect(results).toMatchObject([
+      ...messageIds.slice(0, 39).map((id, index) => ({
+        found: true,
+        seq: index + 1,
+        message: { content: `Original ${id}` },
+      })),
+      { found: true, seq: 45, message: { __openclaw: { id: "summary-4" } } },
+    ]);
+    expect(snapshots).toBe(5);
   });
 });

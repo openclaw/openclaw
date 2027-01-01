@@ -4223,6 +4223,34 @@ describe("prepareCliRunContext", () => {
         },
         finishAttempt: async () => ({ meta: { durationMs: 1 } }),
       });
+      response.output = "'".repeat(40_000) + " Batch number: 784 @native-batch.txt";
+      fs.writeFileSync(nativeFile, records.map((record) => JSON.stringify(record)).join("\n"));
+      const longPrompt = "Which batch? ".padEnd(10_000, "x");
+      const fresh = await fixture.prepare({ ...child, prompt: longPrompt });
+      const quotedBytes = (prompt: string | undefined) =>
+        Buffer.byteLength(JSON.stringify(prompt).replaceAll("'", "''''"));
+      expect(quotedBytes(fresh.openClawHistoryPrompt)).toBeLessThan(116_000);
+      const boundedRetry = await fixture.prepare({
+        ...child,
+        prompt: longPrompt,
+        cliSessionId: "expired-large-child",
+      });
+      await runCliRecovery({
+        context: boundedRetry,
+        executeAttempt: async (sessionId) => {
+          if (sessionId) {
+            throw new FailoverError("Session expired", { reason: "session_expired" });
+          }
+          expect(boundedRetry.openClawHistoryPrompt).toContain(
+            String.raw`Batch number: 784 \@native-batch.txt`,
+          );
+          expect(
+            quotedBytes(boundedRetry.openClawHistoryPrompt),
+            "fresh-retry Gemini history cap",
+          ).toBeLessThan(116_000);
+        },
+        finishAttempt: async () => ({ meta: { durationMs: 1 } }),
+      });
       setRawCliBackendForPrepareTest(backend);
       singleUse = true;
       expect((await fixture.prepare(child)).openClawHistoryPrompt).not.toContain(

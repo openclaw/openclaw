@@ -1780,14 +1780,15 @@ async function prepareCliRunContextWithinReadFence(
     }
     const quoted = historyPromptCurrentTurn.replace(/["\\$`!]/gu, "$&$&").replace(/['@]/gu, "0000");
     const room = Math.floor((114_000 - Buffer.byteLength(quoted)) / 4);
+    const maxHistoryChars =
+      backendResolved.id === "google-gemini-cli"
+        ? Math.min(resolveAutoCliSessionReseedHistoryChars(contextWindowInfo.tokens), room)
+        : autoReseedHistoryChars;
     const historyInput = shouldPrepareOpenClawHistoryPrompt
       ? await prepareCliSessionHistoryInput({
           messages: sessionPromptContext?.reseedMessages ?? [],
           prompt: historyPromptCurrentTurn,
-          maxHistoryChars:
-            backendResolved.id === "google-gemini-cli"
-              ? Math.min(resolveAutoCliSessionReseedHistoryChars(contextWindowInfo.tokens), room)
-              : autoReseedHistoryChars,
+          maxHistoryChars,
           escapeFileReferences: backendResolved.config.imageArg === "@",
           workspaceDir,
           config: runConfig,
@@ -1978,7 +1979,11 @@ async function prepareCliRunContextWithinReadFence(
       claudeForkHistory,
       freshForkRetry:
         historyInput && sessionPromptContext?.recoverFork
-          ? { prompt: historyPromptCurrentTurn, recover: sessionPromptContext.recoverFork }
+          ? {
+              prompt: historyPromptCurrentTurn,
+              maxHistoryChars,
+              recover: sessionPromptContext.recoverFork,
+            }
           : undefined,
       resumeContext: sessionPromptContext?.resumeContext,
       freshForkImageContext: sessionPromptContext?.freshForkImageContext,

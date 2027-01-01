@@ -73,14 +73,18 @@ it.skipIf(process.platform !== "linux")(
           expectDefined(client, "connected client").request<T>(method, params, {
             expectFinal: false,
           });
-        const send = (message: string) =>
-          call("chat.send", {
+        const runIds = new Map<string, string>();
+        const send = (message: string) => {
+          const runId = randomUUID();
+          runIds.set(message, runId);
+          return call("chat.send", {
             sessionKey,
-            idempotencyKey: randomUUID(),
+            idempotencyKey: runId,
             message,
             deliver: false,
             queueMode: "followup",
           });
+        };
         const answers = async (expected: string[]) => {
           const read = async () => {
             const { messages } = await call<{ messages: { role?: string }[] }>("chat.history", {
@@ -113,10 +117,25 @@ ${gateway.logs()}`,
           await send(message);
         }
 
+        const last = runIds.get("QUEUED_THREE");
+        await call("sessions.patch", { key: sessionKey, queueOrder: ["not-waiting", last] });
+        const savedOrder = (order: unknown) =>
+          expect
+            .poll(
+              async () => {
+                const { sessions } = (await call("sessions.list", {})) as {
+                  sessions: { key: string; queueOrder?: string[] }[];
+                };
+                return sessions.find(({ key }) => key === sessionKey)?.queueOrder;
+              },
+              { timeout: 20_000 },
+            )
+            .toEqual(order);
         await call("sessions.abort", { key: sessionKey, pauseQueued: true });
         release.resolve();
         await send("AFTER_STOP");
         await answers(["AFTER_STOP"]);
+        await savedOrder([last]);
 
         await client.stopAndWait({ timeoutMs: 1000 });
         client = undefined;
@@ -125,10 +144,17 @@ ${gateway.logs()}`,
         client = await connectRestartClient(gateway, {}, signal);
         await send("AFTER_RESTART");
         await answers(["AFTER_STOP", "AFTER_RESTART"]);
+        await savedOrder([last]);
 
-        await call("sessions.patch", { key: sessionKey, queuePausedAt: null });
-        await answers(["AFTER_STOP", "AFTER_RESTART", ...waiting]);
-        expect(asked).toEqual(["KEEP_OPEN", "AFTER_STOP", "AFTER_RESTART", ...waiting]);
+        const reordered = waiting.toReversed();
+        await call("sessions.patch", {
+          key: sessionKey,
+          queueOrder: reordered.map((message) => runIds.get(message)),
+          queuePausedAt: null,
+        });
+        await answers(["AFTER_STOP", "AFTER_RESTART", ...reordered]);
+        expect(asked).toEqual(["KEEP_OPEN", "AFTER_STOP", "AFTER_RESTART", ...reordered]);
+        await savedOrder(undefined);
       },
       () => release.resolve(),
       () => client?.stopAndWait({ timeoutMs: 1000 }),

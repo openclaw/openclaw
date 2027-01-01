@@ -693,7 +693,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       return buildActiveNodeContextText(requesterProfileId);
     },
     bindToolSurface: (tools, options) => bindTools(tools, options, () => {}),
-    /** @deprecated Await createToolSurfaceAsync for worker-backed tool construction. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+    /** @deprecated Await createToolSurfaceAsync for worker-backed tool construction. Removal is pending until published plugins have migrated. */
     createToolSurface: (options, bindingOptions) => {
       warnPluginSdkDeprecation({
         family: "agent-harness-host",

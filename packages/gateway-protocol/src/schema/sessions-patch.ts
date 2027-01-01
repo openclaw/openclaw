@@ -51,6 +51,7 @@ const SessionsPatchMutationProperties = {
     }),
   ),
   queuePausedAt: Type.Optional(Type.Null()),
+  queueOrder: Type.Optional(Type.Array(NonEmptyString, { minItems: 1, maxItems: 100 })),
   unread: Type.Optional(
     Type.Boolean({ description: "Set true to mark unread; false records the session as read." }),
   ),
