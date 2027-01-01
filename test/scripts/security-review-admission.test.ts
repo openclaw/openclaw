@@ -47,7 +47,7 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
     updated_at: "2026-09-27T11:30:00Z",
     html_url: "https://github.com/openclaw/openclaw/pull/7#issuecomment-11",
   };
-  const comments = needsApproval
+  const comments: Array<ReturnType<typeof notice> | typeof approval> = needsApproval
     ? [
         notice("<!-- openclaw:dependency-graph-guard -->"),
         notice("<!-- openclaw:security-sensitive-guard -->"),
