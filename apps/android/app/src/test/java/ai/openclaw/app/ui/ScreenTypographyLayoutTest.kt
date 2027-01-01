@@ -129,7 +129,7 @@ class ScreenTypographyLayoutTest {
   @Test
   fun appearanceOffersWebTextSizeChoices() {
     show { SettingsDetailScreen(model, SettingsRoute.Appearance, onBack = {}) }
-    composeRule.onNodeWithText("App language").performScrollTo()
+    composeRule.onNodeWithText("Text size").performScrollTo()
     capture("appearance-text-size")
     composeRule.onNodeWithText("Text size").assertIsDisplayed()
     for (percent in listOf(90, 100, 110, 125, 140)) {
@@ -154,7 +154,6 @@ class ScreenTypographyLayoutTest {
       assertEquals(percent, restored.appearanceTextScale.value.percent)
     }
     composeRule.onNodeWithText("140%").performScrollTo().performClick()
-    composeRule.onNodeWithText("App language").performScrollTo()
     composeRule.onNodeWithText("140%").assertIsDisplayed().assertIsSelected()
     capture("appearance-140")
     composeRule.onNodeWithContentDescription("Back").performClick()
@@ -481,7 +480,7 @@ class ScreenTypographyLayoutTest {
     composeRule.onNodeWithText("Device profile").performClick()
     capture("profile-dark")
     assertTextStyle("Profile", type.display)
-    composeRule.onNodeWithText("Save Profile").assertIsDisplayed()
+    composeRule.onNodeWithText("Save").assertIsDisplayed()
     composeRule.onNodeWithContentDescription("Back").performClick()
     assertTextStyle("Settings", type.display)
   }
@@ -515,8 +514,8 @@ class ScreenTypographyLayoutTest {
     show { SettingsDetailScreen(model, SettingsRoute.Profile, onBack = {}) }
     capture("profile-detail-dark")
     assertTextStyle("Profile", type.display)
-    assertTextStyle("How this phone appears to OpenClaw.", type.label.copy(fontWeight = FontWeight.Medium))
-    composeRule.onNodeWithText("Save Profile").assertIsDisplayed()
+    assertTextStyle("This is the name OpenClaw Gateway sees.", type.label.copy(fontWeight = FontWeight.Medium, lineHeight = 21.sp))
+    composeRule.onNodeWithText("Save").assertIsDisplayed()
   }
 
   @Test
