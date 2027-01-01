@@ -150,7 +150,10 @@ it.each([
       const record = JSON.parse(line);
       expect(record).toMatchObject({
         "1": {
-          instances: [{ references: [{ referenceId, owner: acquisitionOwner }] }],
+          instances: [
+            { references: [{ referenceId, owner: acquisitionOwner }] },
+            { pluginId: "idle", references: [] },
+          ],
         },
       });
       expect(record.message).toContain("a turn awaiting its own retained work cannot drain");
