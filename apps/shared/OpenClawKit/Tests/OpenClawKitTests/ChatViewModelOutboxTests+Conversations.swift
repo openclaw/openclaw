@@ -117,13 +117,18 @@ extension ChatViewModelOutboxTests {
     }
 
     @Test(arguments: [
-        ("/btw What does this mean?", "/btw\n> **Molty:** Set $home to $5.\n\nWhat does this mean?"),
-        ("/side : Why?", "/btw\n> **Molty:** Set $home to $5.\n\nWhy?"),
-        ("/btw :", "/btw :"),
-        ("/btw /status", "/btw /status"),
-        ("/status", "/status"),
+        ("/btw What does this mean?", nil, "/btw\n> **Molty:** Set $home to $5.\n\nWhat does this mean?"),
+        ("/side : Why?", nil, "/btw\n> **Molty:** Set $home to $5.\n\nWhy?"),
+        ("/btw Why?", "original", "/btw Why?"),
+        ("/btw :", "original", "/btw :"),
+        ("/btw /status", "original", "/btw /status"),
+        ("/status", "original", "/status"),
     ]) @MainActor
-    func `a side question takes the selected quote along`(typed: String, sent: String) async throws {
+    func `a side question takes the selected message along`(
+        typed: String,
+        original: String?,
+        sent: String) async throws
+    {
         let (store, databases, directory) = try makeOutboxStore()
         defer {
             try? databases.close()
@@ -132,11 +137,15 @@ extension ChatViewModelOutboxTests {
         let model = await makeOutboxViewModel(
             transport: OutboxTestTransport(healthy: false), outbox: store, transcriptCache: store)
         defer { model.detachTransport() }
-        model.setReplyTarget(messageID: UUID(), text: "Set $home to $5.", senderLabel: "Molty")
+        model.setReplyTarget(
+            messageID: UUID(), text: "Set $home to $5.", senderLabel: "Molty", sourceMessageID: original)
         model.input = typed
         await model.send()?.value
-        #expect(await store.loadCommands().map(\.text) == [sent])
-        #expect((model.replyTarget == nil) == sent.contains("Molty"))
+        let isQuestion = sent.contains("?")
+        let commands = await store.loadCommands()
+        #expect(commands.map(\.text) == [sent])
+        #expect(commands.map(\.replyToId) == [isQuestion ? original : nil])
+        #expect((model.replyTarget == nil) == isQuestion)
     }
 
     @Test(arguments: ["/ new ideas", "/new@other hello", "/newer hello"]) @MainActor

@@ -436,8 +436,7 @@ extension OpenClawChatViewModel {
         }
 
         var replyToID: String? {
-            self.attachmentSourceMessageID ??
-                (ChatReplyQuote.sideQuestion(in: self.trimmed) == nil ? self.replyTarget?.sourceMessageID : nil)
+            self.attachmentSourceMessageID ?? self.replyTarget?.sourceMessageID
         }
     }
 
