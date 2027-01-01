@@ -155,6 +155,8 @@ internal fun AppModalBottomSheet(
   shape: Shape = BottomSheetDefaults.ExpandedShape,
   dragHandle: (@Composable () -> Unit)? = { BottomSheetDefaults.DragHandle() },
   properties: ModalBottomSheetProperties = ModalBottomSheetProperties(),
+  sheetGesturesEnabled: Boolean = true,
+  contentWindowInsets: @Composable () -> WindowInsets = { BottomSheetDefaults.windowInsets },
   content: @Composable ColumnScope.() -> Unit,
 ) {
   val density = LocalDensity.current
@@ -169,6 +171,8 @@ internal fun AppModalBottomSheet(
     dragHandle = dragHandle,
     scrimColor = MaterialTheme.colorScheme.scrim,
     properties = properties,
+    sheetGesturesEnabled = sheetGesturesEnabled,
+    contentWindowInsets = contentWindowInsets,
   ) {
     CompositionLocalProvider(LocalDensity provides density) { content() }
   }

@@ -52,6 +52,7 @@ import org.bouncycastle.asn1.x509.V3TBSCertificateGenerator
 import org.bouncycastle.asn1.x509.Validity
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -357,6 +358,15 @@ class GatewaySessionCustomHeadersTest {
         assertInboundPhotos(contextPath = "/socket", basePath = "/ui", proxyAcceptsRead = proxyAcceptsRead)
       }
     }
+
+  @Test
+  fun embedPlaybackNeedsAPolicyTheOperatorCanSee() {
+    fun config(mode: String?) = Json.parseToJsonElement(if (mode == null) "{}" else """{"gateway":{"controlUi":{"embedSandbox":"$mode"}}}""").jsonObject
+
+    assertTrue(resolveGatewayAllowsEmbedScripts(config(null), adminView = true))
+    assertFalse(resolveGatewayAllowsEmbedScripts(config("strict"), adminView = true))
+    assertFalse(resolveGatewayAllowsEmbedScripts(config(null), adminView = false))
+  }
 
   @Test
   fun inboundPhotosUseSeparateGatewayCredentialsWhenTheAcceptedHelloAdvertisesThem() =

@@ -33,9 +33,11 @@ import {
   resolveCronFailureAlertDefaults,
 } from "../delivery-defaults.js";
 import {
+  resolveCronDeliveryAccountRoute,
   resolveCronDeliveryPlan,
   resolveCronPlanChannel,
   resolveFailureDestination,
+  withKnownLastChannel,
 } from "../delivery-plan.js";
 import type { CronReportDestination } from "../delivery-target-validation.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
@@ -620,7 +622,31 @@ export function applyFailureReportSnapshot(
   }
 }
 
-export function retargetFailureDelivery(
+export function retargetCronDelivery(
+  state: Parameters<typeof resolveFailureAlert>[0],
+  stored: CronStoredJob,
+  next: CronStoredJob,
+  requested: CronJobPatch,
+  lastChannel?: string,
+) {
+  const previous = withKnownLastChannel(stored, next, lastChannel);
+  let patch = requested;
+  if (
+    requested.delivery &&
+    next.delivery?.accountId &&
+    clearRetargetedCronDeliveryAccount(
+      next.delivery,
+      requested.delivery,
+      resolveCronDeliveryAccountRoute(previous),
+      resolveCronDeliveryAccountRoute(next),
+    )
+  ) {
+    patch = { ...requested, delivery: { ...requested.delivery, accountId: null } };
+  }
+  return { previous, patch: retargetFailureDelivery(state, previous, next, patch) };
+}
+
+function retargetFailureDelivery(
   state: Parameters<typeof resolveFailureAlert>[0],
   previous: CronStoredJob,
   next: CronStoredJob,

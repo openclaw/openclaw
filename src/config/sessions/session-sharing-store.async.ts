@@ -35,6 +35,7 @@ import type { recordSessionParticipant } from "./session-accessor.sqlite-partici
 import { prepareSessionEntryReplacementDatabase } from "./session-accessor.sqlite-replacement-worker.js";
 import {
   prepareSqliteScope,
+  resolveSqliteSessionKey,
   resolveSqliteWriteAdmissionScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
@@ -142,11 +143,14 @@ export async function runSessionCollaborationWrite<
   env.OPENCLAW_STATE_DIR = resolveStateDir(env);
   const capturedScope = { ...scope, env };
   const reservationScope = resolveSqliteWriteAdmissionScope(capturedScope);
+  const admissionScope = (sessionKey: string) =>
+    command.type === "participant" ? { chatKeys: [sessionKey] } : undefined;
   const run = async () => {
     const resolved = await prepareSqliteScope(capturedScope);
     const resolvedOptions = toDatabaseOptions(resolved);
     const options = {
       ...resolvedOptions,
+      admissionScope: admissionScope(resolved.sessionKey),
       env,
       path: resolveOpenClawAgentSqlitePath({ ...resolvedOptions, env }),
     };
@@ -454,7 +458,16 @@ export async function runSessionCollaborationWrite<
     }
   };
   return reservationScope
-    ? runOpenClawAgentWriteAdmission(toDatabaseOptions(reservationScope), run, true)
+    ? runOpenClawAgentWriteAdmission(
+        {
+          ...toDatabaseOptions(reservationScope),
+          admissionScope: admissionScope(
+            resolveSqliteSessionKey(capturedScope.sessionKey, reservationScope.agentId),
+          ),
+        },
+        run,
+        true,
+      )
     : run();
 }
 

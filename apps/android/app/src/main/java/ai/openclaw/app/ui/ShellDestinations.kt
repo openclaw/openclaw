@@ -2,6 +2,7 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.ui.chat.ChatOfflineNoticeKind
+import ai.openclaw.app.ui.design.ClawTopBarNavigation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
@@ -50,7 +51,7 @@ internal fun ShellDestination(
           showSidebarButton = showSidebarButton,
           onOpenSidebar = onOpenSidebar,
           onOpenDashboard = nav::openSessionDashboard,
-          onOpenGatewaySettings = { nav.openSettingsRoute(SettingsRoute.Gateway) },
+          onOpenGatewaySettings = { nav.openSettingsRoute(SettingsRoute.GatewayConnection) },
           onOpenProvidersModels = { nav.openDetailTab(Tab.ProvidersModels) },
           onOpenSessions = { nav.openDetailTab(Tab.Sessions) },
           chatUnobscured = chatUnobscured(),
@@ -61,6 +62,9 @@ internal fun ShellDestination(
         ProvidersModelsScreen(
           viewModel = viewModel,
           onBack = nav::back,
+          onOpenRoute = nav::openSettingsRoute,
+          navigation = ClawTopBarNavigation.Menu.takeIf { showSidebarButton },
+          onNavigate = onOpenSidebar,
         )
       }
 
@@ -77,6 +81,7 @@ internal fun ShellDestination(
         WorkspaceFilesScreen(
           viewModel = viewModel,
           onBack = nav::back,
+          onConnectionSettings = { nav.openSettingsRoute(SettingsRoute.Gateway) },
         )
       }
 
