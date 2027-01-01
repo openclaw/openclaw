@@ -316,7 +316,7 @@ function createNativeApprovalChannelRoutePolicy<TTarget extends NativeApprovalTa
   };
 }
 
-/** @deprecated Use createNativeApprovalChannelRouteGatesAsync for worker-owned session reads. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use createNativeApprovalChannelRouteGatesAsync for worker-owned session reads. Removal is pending until published plugins have migrated. */
 export function createNativeApprovalChannelRouteGates<TTarget extends NativeApprovalTarget>(
   params: NativeApprovalChannelRouteGateParams<TTarget>,
 ): NativeApprovalChannelRouteGates {
@@ -505,7 +505,7 @@ function prepareForwardingMatch<TTarget extends NativeApprovalTarget>(
   };
 }
 
-/** @deprecated Use createNativeApprovalForwardingFallbackSuppressorAsync with awaited route eligibility. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use createNativeApprovalForwardingFallbackSuppressorAsync with awaited route eligibility. Removal is pending until published plugins have migrated. */
 export function createNativeApprovalForwardingFallbackSuppressor<
   TTarget extends NativeApprovalTarget,
 >(

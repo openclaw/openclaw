@@ -5,6 +5,7 @@ import { getWorkerPlacementStartupMocks } from "./server-worker-placement-startu
 
 const { runtimeFactoryMocks } = getWorkerPlacementStartupMocks();
 
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { getRuntimeConfig } from "../config/config.js";
 import * as hostMemory from "../infra/host-memory.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -68,16 +69,12 @@ beforeEach(() => {
 describe("worker placement startup health lifetime", () => {
   it("admits startup while publication recovery waits and drains that recovery on stop", async () => {
     using _ = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
-    const publicationStarted = createDeferredCore();
-    const releasePublication = createDeferredCore();
+    const publicationStartedGate = createEnteredGate();
     mockDispatch();
     const environments = createEnvironments();
     const runtime = createRuntime({ environments: environments as never });
     vi.spyOn(runtime.githubPublication, "resumeSessionRequests").mockImplementationOnce(
-      async () => {
-        publicationStarted.resolve();
-        await releasePublication.promise;
-      },
+      publicationStartedGate.wait,
     );
     let ready = false;
     const starting = startRuntime(runtime).then((sidecar) => {
@@ -85,7 +82,7 @@ describe("worker placement startup health lifetime", () => {
       return sidecar;
     });
     try {
-      await publicationStarted.promise;
+      await publicationStartedGate.entered;
       await nextTurn();
       expect(ready).toBe(true);
       const sidecar = await starting;
@@ -99,11 +96,11 @@ describe("worker placement startup health lifetime", () => {
       await nextTurn();
       expect(stopped).toBe(false);
       expect(environments.stop).not.toHaveBeenCalled();
-      releasePublication.resolve();
+      publicationStartedGate.release();
       await stopping;
       expect(environments.stop).toHaveBeenCalledOnce();
     } finally {
-      releasePublication.resolve();
+      publicationStartedGate.release();
       await (await starting)?.stop();
     }
   });

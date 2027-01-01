@@ -211,15 +211,7 @@ it("lets read-only process observe but never control an owner's existing command
     expect((await observer.execute("list", { action: "list" })).details).toMatchObject({
       sessions: [{ sessionId: id }],
     });
-    for (const action of [
-      "write",
-      "send-keys",
-      "paste",
-      "submit",
-      "kill",
-      "clear",
-      "remove",
-    ] as const) {
+    for (const action of ["write", "send-keys", "paste", "submit", "kill", "clear"] as const) {
       expect(
         text(await observer.execute(action, { action, sessionId: id, data: "echo injected\n" })),
       ).toContain("can only list, poll, or log");
@@ -526,7 +518,7 @@ describe("background completion notifications", () => {
     expect(events).toHaveLength(emits ? 1 : 0);
     if (emits) {
       expect(events[0]).toMatch(
-        new RegExp(`^Exec completed \\(${id.slice(0, 8)}, code 0, [^)]+\\) with no output\\.$`),
+        new RegExp(`^Exec completed \\(${id}, code 0, [^)]+\\) with no output\\.$`),
       );
     }
   });

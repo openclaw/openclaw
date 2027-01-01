@@ -5,6 +5,8 @@ scenario:
   surface: cron
   category: automation.heartbeat
   coverage:
+    primary:
+      - automation.heartbeat-context-isolation
     secondary:
       - automation.wake-and-cooldown-handling
       - channels.qa-channel-final-reply

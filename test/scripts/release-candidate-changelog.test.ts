@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -54,10 +54,10 @@ function createFixture(selectedVersion = version, split = true) {
   };
   writeSelected();
   const targetSha = commit();
-  const validate = (tag = "v" + selectedVersion, target = targetSha) => {
-    const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
+  const validate = (tag = "v" + selectedVersion, target = targetSha, rootDir = root) => {
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(rootDir);
     try {
-      const input = { rootDir: root, repository: "openclaw/openclaw", tag, targetSha: target };
+      const input = { rootDir, repository: "openclaw/openclaw", tag, targetSha: target };
       return validateCandidateChangelog(input);
     } finally {
       cwd.mockRestore();
@@ -147,6 +147,7 @@ describe("candidate publication changelog scope", () => {
     git("init", "-q", "--initial-branch=main");
     git("remote", "add", "origin", pathToFileURL(f.root).href);
     git("fetch", "--no-tags", "--depth=1", "origin", target);
+    git("fetch", "--no-tags", "--depth=1", "origin", audited);
     git("update-ref", "--no-deref", "HEAD", target);
     const args = [
       resolve("scripts/check-release-notes-range.mts"),
@@ -275,6 +276,36 @@ describe("candidate publication changelog scope", () => {
     f.write("CHANGELOG/2026.7.1.md", "## 2026.7.1\n\n- Rewritten history.\n");
     expect(() => checkFinalReleaseNotes({ ...input, targetSha: f.commit() })).toThrow(
       "Unexpected release changelog delta after the notes audit: CHANGELOG/2026.7.1.md",
+    );
+  });
+
+  it.each([1, 2])("checks provenance in a depth-%s clone without fetching history", (depth) => {
+    const f = createFixture();
+    const seed = f.git("rev-parse", "HEAD^");
+    const shallow = tempDirs.make("openclaw-shallow-changelog-");
+    f.git("clone", "--depth=" + depth, "--no-tags", pathToFileURL(f.root).href, shallow);
+    const git = fixtureGit(shallow, "Release Fixture", "release-fixture@example.com", true);
+    if (depth === 1) {
+      git("fetch", "--depth=1", "origin", seed);
+      expect(() => f.validate(undefined, undefined, shallow)).toThrow(/shallow.*fetch.*history/iu);
+      expect(git("rev-parse", "--is-shallow-repository")).toBe("true");
+      expect(git("rev-list", "--count", "HEAD")).toBe("1");
+      git("fetch", "--unshallow", "origin");
+    }
+    expect(f.validate(undefined, undefined, shallow).releaseNotesProvenance.status).toBe("passed");
+  });
+
+  it("still rejects a genuinely unrelated contribution record base", () => {
+    const f = createFixture(version, false);
+    const seed = f.git("rev-parse", "HEAD^");
+    const unrelated = f.git("commit-tree", "HEAD^{tree}", "-m", "unrelated history");
+    f.write(
+      "CHANGELOG.md",
+      readFileSync(join(f.root, "CHANGELOG.md"), "utf8").replace(seed + "..", unrelated + ".."),
+    );
+    const target = f.commit();
+    expect(() => f.validate(undefined, target)).toThrow(
+      "contribution record base " + unrelated + " is not an ancestor of recorded target " + seed,
     );
   });
 

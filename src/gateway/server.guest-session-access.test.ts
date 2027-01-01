@@ -5,11 +5,14 @@ import { loadPublishedPreparedModelCatalog } from "../agents/prepared-model-cata
 import { managedWorktrees } from "../agents/worktrees/service.js";
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { getSessionRowSelectionMetrics } from "../infra/gateway-work-metrics.js";
+import { getGatewayContextResolver } from "../plugins/runtime/gateway-context-binding.js";
 import { waitForGatewayRootWorkIdle } from "../process/gateway-work-admission.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
+import { getGatewayLifecycleRuntime } from "./server-lifecycle-runtime-context.js";
 import { initializeRepository } from "./server-methods/projects.test-support.js";
 import * as listFilters from "./session-list-filters.js";
+import { requireSessionRowProjection } from "./session-row-projection-access.js";
 import * as sharing from "./session-sharing-preparation.js";
 import { writeResidentEntries } from "./session-utils.perf.test-support.js";
 import type { SessionsListResult } from "./session-utils.types.js";
@@ -82,6 +85,10 @@ it("refreshes warmed activity lists on sharing commits without rebuilding the ro
       ),
     );
     await loadPublishedPreparedModelCatalog({ agentId: "main", refreshFullCatalog: "wait" });
+    const runtime = getGatewayLifecycleRuntime();
+    await requireSessionRowProjection(
+      runtime && getGatewayContextResolver(runtime)?.(),
+    ).ensureMaterialized();
     expect(await visible()).toEqual([true, false, false]);
     expect(await visible()).toEqual([true, false, false]);
     const warmMisses = partitionMisses();

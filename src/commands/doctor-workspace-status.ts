@@ -1,12 +1,13 @@
 import { listAgentIds, resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { resolveOpenClawReleaseCohortVersion } from "../infra/npm-registry-spec.js";
 import type { PluginMetadataSnapshotScopeRunner } from "../plugins/current-plugin-metadata-snapshot.js";
+import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
 import {
   resolvePluginVersionDriftRegistryLag,
-  resolvePluginVersionDriftUpdateCommand,
+  resolvePluginVersionDriftUpdateTarget,
   type PluginVersionRestartReadiness,
 } from "../plugins/plugin-version-drift.js";
 import { formatPluginCompatibilityNotice } from "../plugins/status-compatibility.js";
@@ -42,6 +43,7 @@ function claimPluginDiagnostic(seen: Set<string>, diagnostic: WorkspacePluginDia
 
 function pluginVersionReadinessToHealthFindings(
   readiness: PluginVersionRestartReadiness | undefined,
+  env?: NodeJS.ProcessEnv,
 ): HealthFinding[] {
   if (!readiness) {
     return [];
@@ -56,8 +58,7 @@ function pluginVersionReadinessToHealthFindings(
         message: `Could not check plugin restart readiness: ${readiness.reason}`,
         path: "plugins",
         requirement: "plugin-version-restart-readiness",
-        fixHint:
-          "Repair the Gateway service installation, then rerun openclaw doctor before restarting.",
+        fixHint: `Repair the Gateway service installation, then rerun ${formatRecoveryCommand("openclaw doctor", env)} before restarting.`,
       },
     ];
   }
@@ -79,7 +80,7 @@ function pluginVersionReadinessToHealthFindings(
         message: `Active official plugins match post-restart OpenClaw ${drift.gatewayVersion}, but the running Gateway is ${runningGatewayVersion}.`,
         path: "plugins",
         requirement: "plugin-version-gateway-restart",
-        fixHint: formatCliCommand("openclaw gateway restart"),
+        fixHint: formatRecoveryCommand("openclaw gateway restart", env),
       },
     ];
   }
@@ -99,7 +100,7 @@ function pluginVersionReadinessToHealthFindings(
           "No plugin repair is available. Keep the current plugin and check its official registry for a compatible release before changing versions.",
       };
     }
-    const updateCommand = resolvePluginVersionDriftUpdateCommand(entry);
+    const updateTarget = resolvePluginVersionDriftUpdateTarget(entry);
     const targetResolution = entry.targetResolution;
     const targetError =
       entry.targetResolution?.status === "unresolved"
@@ -110,13 +111,13 @@ function pluginVersionReadinessToHealthFindings(
       severity: "warning",
       category: "fix-now",
       docsUrl: PLUGIN_DIAGNOSTICS_DOCS,
-      message: `Plugin ${entry.pluginId} is ${entry.installedVersion}, but a Gateway restart will load OpenClaw ${drift.gatewayVersion}.${targetResolution?.status === "resolved" ? ` The confirmed plugin target is ${targetResolution.version}.` : ""}${runningGatewayVersion ? ` The running Gateway is ${runningGatewayVersion}.` : ""}${updateCommand ? "" : ` Repair target resolution failed: ${targetError}.`}`,
+      message: `Plugin ${entry.pluginId} is ${entry.installedVersion}, but a Gateway restart will load OpenClaw ${drift.gatewayVersion}.${targetResolution?.status === "resolved" ? ` The confirmed plugin target is ${targetResolution.version}.` : ""}${runningGatewayVersion ? ` The running Gateway is ${runningGatewayVersion}.` : ""}${updateTarget ? "" : ` Repair target resolution failed: ${targetError}.`}`,
       path: `plugins.entries.${entry.pluginId}`,
       target: entry.pluginId,
       requirement: "plugin-version-drift",
-      fixHint: updateCommand
-        ? `${formatCliCommand("openclaw gateway stop")} && ${formatCliCommand(updateCommand)} && ${formatCliCommand("openclaw gateway start")}`
-        : `No install command generated; retry openclaw doctor after checking registry availability (${targetError}).`,
+      fixHint: updateTarget
+        ? formatOfflinePluginUpdateHint([updateTarget])
+        : `No install command generated; retry ${formatRecoveryCommand("openclaw doctor", env)} after checking registry availability (${targetError}).`,
     };
   });
 }
@@ -170,6 +171,7 @@ export function collectPluginLoadHealthFindings(
 export function collectWorkspaceStatusHealthFindings(
   cfg: OpenClawConfig,
   options: {
+    env?: NodeJS.ProcessEnv;
     pluginVersionReadiness?: PluginVersionRestartReadiness;
     runWithPluginMetadataSnapshot?: PluginMetadataSnapshotScopeRunner;
   } = {},
@@ -242,7 +244,7 @@ export function collectWorkspaceStatusHealthFindings(
   }
 
   return [
-    ...pluginVersionReadinessToHealthFindings(options.pluginVersionReadiness),
+    ...pluginVersionReadinessToHealthFindings(options.pluginVersionReadiness, options.env),
     ...workspaceFindings,
   ];
 }

@@ -14,6 +14,10 @@ retains its historical profiles and timing keys: 4/8/16/32 profiles select
 Windows, ARM, hosted routing, coverage, and concurrency remain unchanged.
 See [runner allocation evidence](ci/routing-costs.md#blacksmith-physical-allocation).
 
+Baseline ratchets request the 16-GB Blacksmith 4-vCPU tier when routed to
+Blacksmith. The ratchet job exhausted the 8-GB tier; Boat and hosted
+routes keep their existing allocation. See [ratchet capacity evidence](ci/routing-costs.md#ratchet-admission-and-node-tests).
+
 Windows whole-file packing isolates the measured worker-deployment bottleneck
 within the existing five-row cap. Its current estimate and the passing source
 runs are recorded in [CI capacity](ci/capacity.md).
@@ -27,6 +31,13 @@ unchanged.
 CI continues during Full Release Validation; the legacy release-priority variable
 does not pause workflow admission. See [deferred CI recovery](https://github.com/openclaw/openclaw/blob/main/.agents/skills/release-openclaw-ci/SKILL.md#deferred-ci-recovery)
 for runs already deferred by older workflow revisions.
+
+On Boat, [scheduled main validation](ci/scheduled-workflows.md#nightly-full-release-validation)
+runs at 06:07 and 18:07 UTC. Use manual dispatch to validate `main` again
+between those times. Scheduled runs request `ubuntu-24.04` for all nine npm
+build and check jobs. If `OPENCLAW_RELEASE_RUNNER_GROUP` is set, the runner
+must also belong to that group. See the [runner guide](ci/runners.md) for
+manual job sizes and the hosted override.
 
 The protected dependency publisher rebuilds a new hosted Linux pnpm store before
 saving it, preserving authenticated bootstrap archives and the full dependency
@@ -355,7 +366,12 @@ schema/migration diffs, with no new runner or matrix row.
 
 Full `main` CI and cache warming are [hourly by default](ci/scheduled-workflows.md#hourly-main-ci); `OPENCLAW_CI_ON_PUSH=true` restores their existing per-push admission. CodeQL, Workflow Sanity, and CI's `security-fast` keep their existing main-push scopes. On every main push, `security-fast` also runs the direct-stop cleanup process contract and production lint-suppression inventory on both Node and pinned Bun, independently of changed paths. These two regressions reuse its dependency setup and collect all four results before failing; hourly main CI retains their existing owners. Docs-only `main` pushes still skip the CI workflow and push-triggered cache warming. The cache warmer publishes dependencies independently of long builds and maintains a bounded hosted seed in hybrid mode. Every admitted upstream `main` run exercises one published-driver × candidate Docker upgrade; ordinary manual/release validation adds the other five Docker seed lanes. QA Smoke, real-Gateway browser checks, and named process proofs retain their selected `main` coverage and manual/release validation. Pull requests and exact-head PR fallback dispatches run static correctness gates, owner-bounded tests, transitive import consumers, protected regressions, and a six-file runtime smoke set. Node rows target at most 150 estimated test seconds. Single files and indivisible standard groups can exceed that target; setup, builds, and queues are separate from test time. Node shards selecting sandbox container E2E cases prepare the Docker sandbox image when the runner does not already have it. Missing or unbounded runtime selection fails preflight instead of falling back to every test. Windows, browser, Docker, QA Smoke, packaging, contract, and extension families opt in through their existing owners; individual built-process proofs have independent owner flags. Full static fallback does not widen them. The [PR-exempt integration tier](ci/scope-and-routing/node-test-lanes.md) retains measured slow tests in hourly `main` and Full Release Validation, with PR opt-in when their tests or subjects change. The existing Plugin Prerelease workflow owns complete extension runtime coverage hourly and in Full Release Validation; normal CI selects affected extension owners on PRs. Windows retains its complete inventory across five measured file shards on hourly main and ordinary manual/release validation; Windows-owner PRs retain that complete inventory.
 
-Hourly iOS retains `ios-build (tests)` with Rust, voice, native Access, and focused lifecycle coverage. Successful current iOS builds run SwiftLint and SwiftFormat once through their required Xcode prebuild phases; a standalone fallback retains both checks after failed or skipped builds and for historical or frozen targets. Debug builds select their simulator before compiling, overlap its boot and SimSlim preparation with compilation, and join preparation before either focused simulator test group. Preparation failures or a timed-out join fail the job with its log; test selection and build settings stay unchanged. Current smoke builds prepare testing products once with `build-for-testing`; the voice cleanup and lifecycle groups separately reuse those products with `test-without-building`. Historical targets and other phases retain their existing build actions. Managed attachment UI/export, Watch operation, and Watch delivery UI suites retain every assertion in full manual/release validation. Main-tier simulator builds use the native architecture without indexing or verbose test diagnostics; logs and xcresult bundles remain available. A coalesced scheduled iOS cancellation can leave `openclaw/ci-gate` green with a notice delegating iOS proof to a later scheduled job; it does not validate the canceled revision, and the workflow can still be canceled. Genuine failures remain red. Screenshot capture runs for its own changed inputs and full manual/release validation. See [scope selection](ci/scope-and-routing/selection.md) and [capacity](ci/capacity.md#owner-path-and-release-coverage) for the coverage trade-off.
+Hourly iOS retains `ios-build (tests)` with Rust, voice, native Access, and focused lifecycle coverage. Successful current iOS builds run SwiftLint and SwiftFormat once through their required Xcode prebuild phases; a standalone fallback retains both checks after failed or skipped builds and for historical or frozen targets. Debug builds select their simulator before compiling, then boot it with SimSlim applied after compilation finishes. Either focused simulator test group runs only after that step succeeds. A failed or timed-out boot fails the job; test selection and build settings stay unchanged. Current smoke builds prepare testing products once with `build-for-testing`; the voice cleanup and lifecycle groups separately reuse those products with `test-without-building`. Historical targets and other phases retain their existing build actions. Managed attachment UI/export, Watch operation, and Watch delivery UI suites retain every assertion in full manual/release validation. Main-tier simulator builds use the native architecture without indexing or verbose test diagnostics; logs and xcresult bundles remain available. A coalesced scheduled iOS cancellation can leave `openclaw/ci-gate` green with a notice delegating iOS proof to a later scheduled job; it does not validate the canceled revision, and the workflow can still be canceled. Genuine failures remain red. Screenshot capture runs for its own changed inputs and full manual/release validation. See [scope selection](ci/scope-and-routing/selection.md) and [capacity](ci/capacity.md#owner-path-and-release-coverage) for the coverage trade-off.
+
+Adding or editing only Swift files in the iOS, Watch, OpenClawKit, Swabble and
+ESPProvision unit test targets keeps their [native CI scope](ci/scope-and-routing/selection.md)
+and skips screenshot capture. Deleting or renaming a test still selects capture
+because XcodeGen checks required sources before building the UI scheme.
 
 iOS Store Release reuses its locked Fastlane gems through `ruby/setup-ruby`'s
 Bundler cache for trusted `main` upload jobs. The action keys gems by runner
@@ -468,8 +484,8 @@ two-compiler limit. Full stripes and rows carrying root partitions stay unchange
 Scoped PR plans inspect the four root-test partitions separately and select every
 partition that consumes a changed input, including type-only imports. A change
 used only by tooling tests checks that partition; shared setup can select all
-four. Full checks retain the aggregate root alias. Missing or duplicate compiler
-inventories retain full coverage. Selected partitions keep their original stripe
+four. Missing or duplicate compiler inventories retain full coverage. Selected
+partitions keep their original stripe
 identities when four admitted core rows are available; smaller plans run only the
 selected partitions serially in the central row.
 
@@ -485,7 +501,11 @@ runner startup, then reject expired requests before checkout and hydration. This
 queue allowance does not extend running-job or idle deadlines; see
 [Testbox spending limits](ci/runners.md#testbox-spending-limits).
 
-Full GitHub and hybrid type checks run the five core stripes independently, retaining two compiler children per job. Eligible current-target Blacksmith core type rows in ordinary runs request the 2-vCPU class; dispatches and frozen, compatibility, or unclassified targets keep the 4-vCPU class. Compiler concurrency, graph selection, and hosted routing are unchanged. The last four rows then each run one root-test partition serially, leaving extension tests and scripts in the central row. Narrow plans reuse four already-selected rows when available; smaller selections retain central root checking. This adds no jobs or compiler overlap. Current hybrid full runs use three hosted extension-lint jobs; targeted layouts retain six stripe identities. Trusted hybrid first attempts retain both packed core-lint rows on the Blacksmith 16-class. Ordinary upstream hybrid push and scheduled runs, plus same-repository PRs, place `preflight`, the selected `pr-failure-report`, and `openclaw/ci-gate` on hosted `ubuntu-24.04`; fork first attempts and all dispatch, qualification, release, and other backend routes retain their existing overrides. The mandatory controls count toward the existing hosted-row budget. See [critical-path assignment evidence](ci/routing-costs.md#hosted-assignment-on-the-critical-path). Frozen targets keep their earlier layout; see [static checks](ci/runners.md#runner-backend-modes).
+Full GitHub and hybrid type checks on current targets run the five core stripes independently, retaining two compiler children per job. Eligible current-target Blacksmith core type rows in ordinary runs request the 2-vCPU class. Dispatches and frozen, compatibility, or unclassified targets keep the 4-vCPU class. Compiler concurrency, graph selection, and hosted routing are unchanged. Rows 2–5 then run one root-test partition each, leaving type checks for plugin tests and scripts in the central job. Narrow plans reuse four already-selected rows when available. Smaller selections retain central root checking.
+
+A frozen checkout that supports both selectors and the hosted runner contract uses five core jobs, three more than the paired layout. The workflow checks the target's capabilities even when the dispatch supplies only a commit SHA. See [type-check jobs by target](ci/runners.md#type-check-jobs-by-target).
+
+Current hybrid full runs use three hosted extension-lint jobs; targeted layouts retain six stripe identities. Trusted hybrid first attempts retain both packed core-lint rows on the Blacksmith 16-class. Ordinary upstream hybrid push and scheduled runs, plus same-repository PRs, place `preflight`, the selected `pr-failure-report`, and `openclaw/ci-gate` on hosted `ubuntu-24.04`. Fork first attempts and all dispatch, qualification, release, and other backend routes retain their existing overrides. The mandatory controls count toward the existing hosted-row budget. See [critical-path assignment evidence](ci/routing-costs.md#hosted-assignment-on-the-critical-path).
 
 Additional checks and narrow-PR guards and dependency scans start directly after preflight. Ordinary PRs selecting Madge or Kysely divide guards into `check-guards` and `check-guards-architecture`, with the same runner routing and no compiler-plan wait. The manifest retains every check once, and both selected rows must pass. Other events retain their existing rows. Guards retain the exact comparison base and shared check commands; compiler and lint rows wait for their selected graphs. Known full compiler selections skip discovery while retaining the core graph boundary in an existing required owner; see [pipeline ordering](ci/pipeline.md#fail-fast-order).
 
@@ -557,6 +577,9 @@ Additional hybrid check offloads require [fresh hosted assignment evidence](ci/r
 
 Windows keeps its complete explicit test inventory in five [measured project-aligned shards](ci/runners.md#runner-backend-modes) for main and release validation. Windows-owner PRs retain the complete family; unrelated PRs omit it.
 
+On Boat, the full Node Gateway build and its four release test shards each use
+[8 vCPUs and 16 GiB](ci/release-validation/install-smoke-and-docker-e2e.md#reusable-livee2e-workflow). Gateway’s Bun jobs stay on XL.
+
 Real-Gateway browser checks use [job budgets matched to their selected runner](ci/runners.md#blacksmith-runner-capacity).
 They restore the protected full-build cache and still run private-QA preparation.
 The Control UI step can reuse public build content because backend-only private
@@ -582,7 +605,7 @@ or failure. Package installation itself runs without a download deadline.
 
 The WebKit project requires every selected assertion to pass, with no expected-failure exceptions. Shared fixtures wait for usable overlay content, inspect native adopted stylesheets, and establish keyboard traversal independently of Safari's pointer-focus behavior.
 
-Linux repository checks and native grep tests reuse an existing `rg` or download the checksum-pinned ripgrep 15.2.0 release directly into the runner's temporary directory. Setup does not use apt, sudo, package-index refreshes, or package-manager locks. The small archive download has bounded retries and transfer timeouts; unsupported architectures and checksum failures fail the job.
+Linux baseline ratchets and native grep tests reuse an existing `rg` or download the checksum-pinned ripgrep 15.2.0 release directly into the runner's temporary directory. Setup does not use apt, sudo, package-index refreshes, or package-manager locks. The small archive download has bounded retries and transfer timeouts; unsupported architectures and checksum failures fail the job.
 
 Browser extension CI launches the installed, patched Chrome MCP dependency directly, on Node and on the pinned Bun fork.
 
@@ -780,15 +803,15 @@ The complete [startup corpus](ci/pipeline.md) uses eight state test files so exi
 
 | Page                                                             | Read it when                                                                                                        |
 | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| [CI pipeline jobs](ci/pipeline.md)                               | The job table, job ordering and failure reporting, and Control UI assets.                                           |
+| [CI pipeline jobs](ci/pipeline.md)                               | The job table, job ordering and failure reporting, and Control UI size budgets.                                     |
 | [Watch a CI run](ci/watching-runs.md)                            | Wait on one pull request head, recover a stuck run, and pass the evidence gate.                                     |
 | [CI checkout ownership](ci/checkout.md)                          | Shared checkout anchors, fetch retry budgets, and trusted action policy.                                            |
 | [CI scope and routing](ci/scope-and-routing.md)                  | Why a job did or did not run: changed-scope detection and manual dispatch.                                          |
-| [CI runner classes](ci/runners.md)                               | Trust-based runner routing, preflight and repository check admission, Blacksmith classes, and runner backend modes. |
+| [CI runner classes](ci/runners.md)                               | Trust-based runner routing, preflight and ratchet admission, Blacksmith classes, and runner backend modes.          |
 | [CI capacity and shard weights](ci/capacity.md)                  | Runner registration, bounded PR concurrency, and measured shard packing.                                            |
 | [Release validation workflows](ci/release-validation.md)         | Full Release Validation, live and E2E shards, Package Acceptance, install smoke, Docker E2E, and Plugin Prerelease. |
 | [Scheduled and maintenance workflows](ci/scheduled-workflows.md) | OpenClaw Performance, QA Lab, CodeQL, the maintenance jobs, and ClawSweeper activity forwarding.                    |
-| [Local checks and Testbox](ci/local-proof.md)                    | Reproduce a lane locally, run repository checks, and collect Crabbox or Testbox proof.                              |
+| [Local checks and Testbox](ci/local-proof.md)                    | Reproduce a lane locally, run baseline ratchets, and collect Crabbox or Testbox proof.                              |
 
 ## Where each section moved
 
@@ -796,7 +819,7 @@ Every section heading from the previous single-page version keeps its anchor her
 
 - <a id="pipeline-overview" />[Pipeline overview](ci/pipeline.md#pipeline-overview)
 - <a id="fail-fast-order" />[Job ordering and failure reporting](ci/pipeline.md#fail-fast-order)
-- <a id="control-ui-size-budgets" />[Control UI assets](ci/pipeline.md#control-ui-assets)
+- <a id="control-ui-size-budgets" />[Control UI size budgets](ci/pipeline.md#control-ui-size-budgets)
 - <a id="watching-pull-request-ci" />[Watching pull request CI](ci/watching-runs.md#watching-pull-request-ci)
 - <a id="recover-an-existing-pr-run-first" />[Recover an existing PR run first](ci/watching-runs.md#recover-an-existing-pr-run-first)
 - <a id="pr-context-and-evidence" />[PR context and evidence](ci/watching-runs.md#pr-context-and-evidence)
@@ -810,7 +833,7 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="blacksmith-runner-capacity" />[Blacksmith runner capacity](ci/runners.md#blacksmith-runner-capacity)
 - <a id="runner-backend-modes" />[Runner backend modes](ci/runners.md#runner-backend-modes)
 - <a id="runner-registration-budget" />[Runner registration budget](ci/capacity.md#runner-registration-budget)
-- <a id="surface-ratchets" />[Repository checks](ci/local-proof.md#repository-checks)
+- <a id="surface-ratchets" />[Surface ratchets](ci/local-proof.md#surface-ratchets)
 - <a id="local-equivalents" />[Local equivalents](ci/local-proof.md#local-equivalents)
 - <a id="openclaw-performance" />[OpenClaw Performance](ci/scheduled-workflows.md#openclaw-performance)
 - <a id="vitest-paired-benchmark" />[Vitest paired benchmark](ci/scheduled-workflows.md#vitest-paired-benchmark)
@@ -838,7 +861,7 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="docs-agent" />[Docs Agent](ci/scheduled-workflows.md#docs-agent)
 - <a id="duplicate-prs-after-merge" />[Duplicate PRs After Merge](ci/scheduled-workflows.md#duplicate-prs-after-merge)
 - <a id="local-check-gates-and-changed-routing" />[Local check gates and changed routing](ci/local-proof.md#local-check-gates-and-changed-routing)
-- <a id="config-baseline-count-ratchet" />[Config schema hash](ci/local-proof.md#config-schema-hash)
+- <a id="config-baseline-count-ratchet" />[Config baseline count ratchet](ci/local-proof.md#config-baseline-count-ratchet)
 - <a id="testbox-validation" />[Testbox validation](ci/local-proof.md#testbox-validation)
 
 ## Related
@@ -852,9 +875,8 @@ Every section heading from the previous single-page version keeps its anchor her
 Ordinary PR iOS smoke keeps app and test-bundle compilation while selecting its two simulator groups by source owner. With neither group selected, simulator preparation is skipped. `OPENCLAW_CI_IOS_SIMULATOR_FULL=true` restores full PR execution; [selection and routing](ci/scope-and-routing/selection.md) documents the owners and full hourly/release coverage.
 
 Selected iOS lanes install and verify the pinned simulator helper before compiling
-the app. A failed download stops the job before compilation. Simulator boot and
-preparation still run alongside the build, with the same checks required before
-tests start.
+the app. A failed download stops the job before compilation. The simulator
+boots after the build, and tests start only after its preparation succeeds.
 
 Android's existing `android-access-native` emulator rows retain their packaged
 Access-crypto proof and exercise Gateway WebSocket and widget HTTPS clients on

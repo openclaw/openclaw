@@ -1,6 +1,6 @@
 import { replyUnavailableComponentInteraction } from "./agent-components-context.js";
 import type { AgentComponentContext, AgentComponentInteraction } from "./agent-components.types.js";
-import { readDiscordInteractionPolicy } from "./live-policy-interaction.js";
+import { readWithinInteractionWait } from "./live-policy-interaction.js";
 
 export async function resolveAgentComponentPolicyContext(params: {
   ctx: AgentComponentContext;
@@ -10,7 +10,7 @@ export async function resolveAgentComponentPolicyContext(params: {
     return params.ctx;
   }
   try {
-    const policy = await readDiscordInteractionPolicy(params.ctx.readPolicy);
+    const policy = await readWithinInteractionWait(params.ctx.readPolicy);
     if (!policy) {
       await replyUnavailableComponentInteraction(
         params.interaction,

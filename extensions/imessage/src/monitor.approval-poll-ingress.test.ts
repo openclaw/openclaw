@@ -102,7 +102,7 @@ beforeEach(() => {
   });
 });
 
-function arrangeNotification(overrides: Partial<IMessagePayload> = {}) {
+function arrangeNotification(overrides: Partial<IMessagePayload>) {
   createClient.mockImplementation(async (params) => {
     return {
       request: vi.fn(async () => ({ subscription: 1 })),

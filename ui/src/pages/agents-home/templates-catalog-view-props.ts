@@ -1,5 +1,4 @@
 import type { TemplatePluginPresentation } from "./template-plugin-icon.tsx";
-import type { TemplateAddFailure } from "./templates-add-agent.ts";
 import type {
   TemplateCatalogDetail,
   TemplateCatalogEntry,
@@ -20,7 +19,6 @@ export type TemplatesCatalogViewProps = {
   readPluginPresentation: (
     item: TemplateCatalogIntegration,
   ) => TemplatePluginPresentation | null | undefined;
-  addFailure: Pick<TemplateAddFailure, "entry" | "message" | "catalogShelf"> | null;
   applying: boolean;
   consentWarning: string | null;
   canAdd: boolean;

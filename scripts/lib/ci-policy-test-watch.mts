@@ -1676,7 +1676,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     "src/agents/embedded-agent-runner/run/attempt-session-replay-cohort.test.ts",
     "src/config/sessions/session-accessor.sqlite-branches.test.ts",
     "src/gateway/session-message-events.test.ts",
-    "src/gateway/worker-environments/worker-turn-execution.test.ts",
   ].map((testFile): PolicyTestWatch => ({
     testFile,
     watchGlobs: ["src/config/sessions/session-transcript.worker.ts"],
@@ -1904,6 +1903,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   {
     testFile: "src/state/openclaw-database-preflight.artifacts.test.ts",
     watchGlobs: [
+      "src/agents/session-dirs.ts",
       "src/state/openclaw-agent-schema-inspection.worker.ts",
       "src/state/openclaw-agent-schema-inspection.ts",
       "src/infra/sqlite-readonly-location.worker.ts",

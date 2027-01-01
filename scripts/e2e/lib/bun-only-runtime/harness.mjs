@@ -376,7 +376,11 @@ try {
     fs.writeFileSync(
       nodeEnv.OPENCLAW_CONFIG_PATH,
       JSON.stringify({
-        nodeHost: { browserProxy: { enabled: false }, skills: { enabled: false } },
+        nodeHost: {
+          autoUpdate: { enabled: false },
+          browserProxy: { enabled: false },
+          skills: { enabled: false },
+        },
       }),
     );
     const host = start(

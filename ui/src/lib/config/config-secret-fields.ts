@@ -5,7 +5,7 @@ import type { ConfigSnapshot } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { t } from "../../i18n/index.ts";
-import { REDACTED_SENTINEL } from "../config-form-utils.ts";
+import { configChildValue, REDACTED_SENTINEL } from "../config-form-utils.ts";
 import { listen } from "../reactive/listener.ts";
 import { showToast } from "../toast.ts";
 import type { ConfigPatchAck } from "./config-draft-model.ts";
@@ -28,10 +28,7 @@ function savedValue(snapshot: ConfigSnapshot | null | undefined, path: ConfigPat
     if (isRecord(node) && isSecretRefShape(node)) {
       return REDACTED_SENTINEL;
     }
-    node =
-      isRecord(node) || Array.isArray(node)
-        ? (node as Record<string, unknown>)[segment]
-        : undefined;
+    node = configChildValue(node, segment);
   }
   return isRecord(node) && isSecretRefShape(node) ? REDACTED_SENTINEL : node;
 }

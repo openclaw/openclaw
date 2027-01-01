@@ -70,7 +70,6 @@ describe("PaletteSessionDraft", () => {
     const profile = {
       id: "dedicated",
       providerId: "device",
-      inference: "worker",
       executionModes: ["worker-turn"],
     };
     const { host, context, create } = await mount({

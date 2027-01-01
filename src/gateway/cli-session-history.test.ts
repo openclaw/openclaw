@@ -8,6 +8,7 @@ import {
 } from "../agents/cli-image-turn-correlation.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
 import { sanitizeTranscriptMessage } from "../agents/transcript-sanitize.js";
+import { buildInboundMediaNoteProjection } from "../auto-reply/media-note.js";
 import { latestRunCacheHitRate } from "../shared/prompt-cache-hit-rate.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.js";
 import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
@@ -240,6 +241,68 @@ describe("cli session history", () => {
     });
   });
 
+  it.each([1, 2])("matches repeated uploads of %i native Claude images by turn", async (count) => {
+    const uploadCaption = "Same caption";
+    const { media, text: note } = buildInboundMediaNoteProjection({
+      media: Array.from({ length: count }, (_, index) => ({
+        kind: "image",
+        contentType: "image/png",
+        path: `/media/turn-input-test/media/inbound/openclaw-staged-test/shape-${index}.png`,
+        url: `media://inbound/shape-${index}.png`,
+        fileName: `shape-${index}.png`,
+        sizeBytes: 1024,
+        messageId: `upload-${index}`,
+      })),
+    });
+    const ids = ["first", "second"];
+    const local = ids.map((id, i) => user(uploadCaption, i + 1, { id, media }));
+    const entries = ids.map((id) => {
+      const marker = formatCliImageTurnContext(hashCliImageTurnEntryId(id));
+      const text = `${note}\n${uploadCaption}\n\n${marker}`;
+      return claudeUser([{ type: "text", text }, ...media.map(() => nativeImage)], {
+        uuid: `native-${id}`,
+      });
+    });
+    const { messages } = await readBoundHistory(entries, local);
+    expect(messages).toMatchObject(
+      ids.map((id) => user(uploadCaption, undefined, { id, media, externalId: `native-${id}` })),
+    );
+  });
+
+  it("keeps the image turn identity when recovery removes a receipt-matched prompt", async () => {
+    const original = imageTurn("upload", "Look here", 1, "shape");
+    const marker = formatCliImageTurnContext(hashCliImageTurnEntryId("upload"));
+    const text = `${transformedPrompt}\n\n${marker}`;
+    const { messages } = await readBoundHistory(
+      [claudeUser([{ type: "text", text }, nativeImage], { uuid: "recovered" })],
+      [original],
+      receipt(text),
+    );
+    expect(messages).toMatchObject([
+      { ...original, __openclaw: { ...original["__openclaw"], externalId: "recovered" } },
+    ]);
+  });
+
+  it("matches an oversized native image without retaining its prompt or image bytes", async () => {
+    const id = "large-upload";
+    const marker = formatCliImageTurnContext(hashCliImageTurnEntryId(id));
+    const image = {
+      ...nativeImage,
+      source: { ...nativeImage.source, data: "A".repeat(1_228_800) },
+    };
+    const entry = claudeUser([{ type: "text", text: `Large image\n\n${marker}` }, image], {
+      uuid: "native-large",
+    });
+    const { messages } = await readImportedHistory([entry]);
+    expect(messages).toMatchObject([
+      { content: "[Claude CLI history record omitted from context because it exceeded 1 MiB.]" },
+    ]);
+    const original = imageTurn(id, "Large image", 1, "large");
+    expect(merge([original], messages)).toMatchObject([
+      { ...original, __openclaw: { ...original["__openclaw"], externalId: "native-large" } },
+    ]);
+  });
+
   it("merges a path-referenced image turn whose local row has no media facts", () => {
     const timestamp = Date.parse("2026-12-01T01:00:00.000Z");
     const localEntryId = "local-image-path";
@@ -251,6 +314,72 @@ describe("cli session history", () => {
     );
     expectDeduped(localMessage, importedMessage);
   });
+
+  it("merges an image turn whose local row does not mention the image", () => {
+    const timestamp = Date.parse("2026-12-01T01:00:00.000Z");
+    const localEntryId = "local-inline-image";
+    const localMessage = user("describe this", timestamp, { id: localEntryId });
+    const importedMessage = user(
+      `describe this\n\n${imagePrompt(localEntryId)}`,
+      timestamp + 1_500,
+      cliMeta("inline-image"),
+    );
+    const before = structuredClone({ localMessage, importedMessage });
+    for (const Index of [CliSessionHistoryIndex, MemoryCliSessionHistoryIndex]) {
+      expect(
+        mergeImportedChatHistoryMessages(
+          { localMessages: [localMessage], importedMessages: [importedMessage] },
+          new Index(),
+        ),
+      ).toEqual([
+        {
+          ...localMessage,
+          __openclaw: { ...localMessage["__openclaw"], ...importedMessage["__openclaw"] },
+        },
+      ]);
+    }
+    expect({ localMessage, importedMessage }).toEqual(before);
+  });
+
+  it.each([true, false])(
+    "keeps separate sends with the same caption apart (secondHasImage=%s)",
+    async (secondHasImage) => {
+      const uploadCaption = "Same caption";
+      const ids = ["first-inline", "second-send"];
+      const local = ids.map((id, index) => user(uploadCaption, 1_000 + index, { id }));
+      const entries = ids.map((id, index) => {
+        const hasImage = index === 0 || secondHasImage;
+        return claudeUser(
+          hasImage
+            ? [
+                {
+                  type: "text",
+                  text: `${uploadCaption}\n\n${formatCliImageTurnContext(hashCliImageTurnEntryId(id))}`,
+                },
+                nativeImage,
+              ]
+            : uploadCaption,
+          { uuid: `native-${id}` },
+        );
+      });
+      await withClaudeProjectsDir(async ({ filePath, readMessages }) => {
+        await writeClaudeEntries(filePath, entries);
+        const imported = await readMessages({ localSessionId: "openclaw-session" });
+        for (const Index of [CliSessionHistoryIndex, MemoryCliSessionHistoryIndex]) {
+          expect(
+            mergeImportedChatHistoryMessages(
+              { localMessages: local, importedMessages: imported },
+              new Index(),
+            ),
+          ).toMatchObject(
+            ids.map((id, index) =>
+              user(uploadCaption, 1_000 + index, { id, externalId: `native-${id}` }),
+            ),
+          );
+        }
+      });
+    },
+  );
 
   it.each([
     {
@@ -580,9 +709,12 @@ describe("cli session history", () => {
     },
   );
 
-  it("does not claim a native media turn with only a positional placeholder", () => {
+  it.each([
+    ["positional placeholder", [null]],
+    ["empty media list", []],
+  ])("does not claim a native media turn with only a %s", (_label, media) => {
     const id = "text-row";
-    const local = user("text only", 1, { id, media: [null] });
+    const local = user("text only", 1, { id, media });
     const imported = user(imagePrompt(id), 2, cliMeta("actual-image"));
     for (const Index of [CliSessionHistoryIndex, MemoryCliSessionHistoryIndex]) {
       expect(
@@ -716,7 +848,10 @@ describe("cli session history", () => {
     }
   });
 
-  it("gives native rows the run of the local turn whose prompt they answer", async () => {
+  it.each([
+    ["started", { idempotencyKey: "run-1:user" }],
+    ["joined", { idempotencyKey: "joined-run:user", steerTargetRunId: "run-1" }],
+  ])("gives native rows the run their local prompt %s", async (_name, promptMeta) => {
     const toolTurn = (id: string) => [
       {
         type: "assistant",
@@ -746,10 +881,10 @@ describe("cli session history", () => {
         { type: "user", uuid: "wake", isMeta: true, message: { role: "user", content: "Woke" } },
         ...toolTurn("woken"),
       ],
-      [user("Spawn and yield", undefined, { idempotencyKey: "run-1:user" })],
+      [user("Spawn and yield", undefined, promptMeta)],
     );
     expect(messages.map((message) => readRecord(message)["__openclaw"])).toEqual([
-      expect.objectContaining({ idempotencyKey: "run-1:user", externalId: "prompt" }),
+      expect.objectContaining({ ...promptMeta, externalId: "prompt" }),
       expect.objectContaining({ externalId: "asked-call", runId: "run-1" }),
       expect.not.objectContaining({ runId: expect.anything() }),
     ]);

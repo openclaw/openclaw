@@ -51,7 +51,7 @@ export function createContext(
     dedupe: new Map(),
     getSessionEventSubscriberConnIds: () => new Set(),
     getRuntimeConfig: () => cfg,
-    logGateway: { info: () => {}, warn: () => {} },
+    logGateway: { info: () => {}, warn: () => {}, isEnabled: () => false },
     ...options.extra,
   } as unknown as GatewayRequestContext;
 }

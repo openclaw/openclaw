@@ -32,7 +32,10 @@ import {
   resolveMessageActionOutcome,
   type MessageActionResult,
 } from "../infra/outbound/message-action-contracts.js";
-import { projectMessageActionPartialDelivery } from "../infra/outbound/message-action-execution.js";
+import {
+  projectGatewayQueuedDeliveryResult,
+  projectMessageActionPartialDelivery,
+} from "../infra/outbound/message-action-execution.js";
 import { runMessageAction } from "../infra/outbound/message-action-runner.js";
 import { resolveGatewayIdempotencyKey } from "../infra/outbound/message-gateway-options.js";
 import type { MessageSendResult } from "../infra/outbound/message.js";
@@ -71,10 +74,16 @@ async function resolveGatewaySendChannel(requestOwner: OwnerRequest) {
   );
 }
 
+type QueuedSend = {
+  kind: "queued";
+  channel: string | undefined;
+  payload: NonNullable<ReturnType<typeof projectGatewayQueuedDeliveryResult>>;
+};
+
 async function runOwnedGatewaySend(
   opts: Record<string, unknown>,
   owner: Extract<MessageSendOwner, { requestOwner: OwnerRequest }>,
-): Promise<Extract<MessageActionResult, { kind: "send" }>> {
+): Promise<Extract<MessageActionResult, { kind: "send" }> | QueuedSend> {
   const { config, requestOwner } = owner;
   const agentId = resolveMessageCommandAgentId(config);
   const { channel: scopedChannel } = resolveMessageSecretScope(opts);
@@ -110,9 +119,12 @@ async function runOwnedGatewaySend(
       idempotencyKey: await resolveGatewayIdempotencyKey(),
     });
   } catch (error) {
-    const partial = projectMessageActionPartialDelivery(
-      error instanceof Error ? (error.cause ?? error) : error,
-    );
+    const cause = error instanceof Error ? (error.cause ?? error) : error;
+    const queued = projectGatewayQueuedDeliveryResult(cause);
+    if (queued) {
+      return { kind: "queued", channel, payload: queued };
+    }
+    const partial = projectMessageActionPartialDelivery(cause);
     if (!partial) {
       throw error;
     }
@@ -249,22 +261,48 @@ async function reportMessageCommandResult(
   opts: Record<string, unknown>,
   action: string,
   runtime: RuntimeEnv,
-  run: () => Promise<MessageActionResult>,
+  run: () => Promise<MessageActionResult | QueuedSend>,
 ) {
   const json = opts.json === true;
   const dryRun = opts.dryRun === true;
   const needsSpinner = !json && !dryRun && (action === "send" || action === "poll");
 
-  const result = needsSpinner
-    ? await withProgress(
-        {
-          label: action === "poll" ? "Sending poll..." : "Sending...",
-          indeterminate: true,
-          enabled: true,
-        },
-        run,
-      )
-    : await run();
+  let result: MessageActionResult | QueuedSend;
+  try {
+    result = needsSpinner
+      ? await withProgress(
+          {
+            label: action === "poll" ? "Sending poll..." : "Sending...",
+            indeterminate: true,
+            enabled: true,
+          },
+          run,
+        )
+      : await run();
+  } catch (error) {
+    const queued = projectGatewayQueuedDeliveryResult(
+      error instanceof Error ? (error.cause ?? error) : error,
+    );
+    if (!queued) {
+      throw error;
+    }
+    result = { kind: "queued", channel: resolveMessageSecretScope(opts).channel, payload: queued };
+  }
+
+  if (result.kind === "queued") {
+    if (json) {
+      writeRuntimeJson(runtime, {
+        action,
+        channel: result.channel,
+        dryRun,
+        handledBy: "core",
+        payload: result.payload,
+      });
+    } else {
+      runtime.log(result.payload.message);
+    }
+    return undefined;
+  }
 
   if (json) {
     const messageId = resolveMessageActionMessageId(result.payload);

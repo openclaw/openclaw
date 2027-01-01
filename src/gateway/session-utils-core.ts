@@ -10,7 +10,8 @@ import {
   type readLiveSessionSubagentYieldWait,
 } from "../agents/subagents/registry/subagent-registry-read.js";
 import { RECENT_ENDED_SUBAGENT_CHILD_SESSION_MS } from "../agents/subagents/registry/subagent-run-liveness.js";
-import { isTerminalSessionStatus, type SessionEntry } from "../config/sessions.js";
+import type { SessionEntry } from "../config/sessions.js";
+import { isTerminalSessionStatus } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
 import { estimateAggregateUsageCost } from "../utils/usage-format.js";
@@ -56,7 +57,7 @@ export function prepareGatewaySessionBackgroundProcessScope(params: {
   cfg: OpenClawConfig;
   key: string;
   agentId: string;
-  entry?: Pick<SessionEntry, "sessionId">;
+  entry?: Pick<SessionEntry, "sessionId" | "status">;
 }) {
   return {
     scopeKeys: [
@@ -69,6 +70,7 @@ export function prepareGatewaySessionBackgroundProcessScope(params: {
       params.entry?.sessionId ?? "",
     ],
     agentId: params.agentId,
+    chatAnswered: isTerminalSessionStatus(params.entry?.status),
   };
 }
 
@@ -311,6 +313,23 @@ export function resolveSessionChildOwners(params: {
     owners: result,
   });
   return result;
+}
+
+export function isSessionChildOf(
+  params: Parameters<typeof resolveSessionChildOwners>[0],
+  owner: string,
+): boolean {
+  const { key, entry } = params;
+  if (key === owner) {
+    return false;
+  }
+  if (
+    normalizeOptionalString(entry.parentSessionKey) !== owner &&
+    normalizeOptionalString(entry.spawnedBy) !== owner
+  ) {
+    return resolveSessionChildController(key, entry) === owner;
+  }
+  return resolveSessionChildOwners(params).includes(owner);
 }
 
 export function sessionEntryChildOwnersChanged(

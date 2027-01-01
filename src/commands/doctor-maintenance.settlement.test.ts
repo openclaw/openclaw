@@ -764,7 +764,7 @@ it.each([false, true])(
     expectCalls(0, "restart", "health");
     expect(maintenance!.warnings).toEqual(
       reportStoppedService
-        ? [expect.stringMatching(/Gateway service is stopped.*openclaw gateway start/)]
+        ? [expect.stringMatching(/already stopped when this repair ran.*openclaw gateway start/)]
         : [],
     );
   },

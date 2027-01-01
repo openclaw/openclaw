@@ -83,6 +83,9 @@ export async function runCodexSessionRouteHealth(ctx: DoctorHealthFlowContext): 
   }
   const result = await maybeRepairCodexSessionRoutes({
     cfg: ctx.cfg,
+    ...(ctx.configResult.referenceSource?.resolved
+      ? { preMigrationCfg: ctx.configResult.referenceSource.resolved }
+      : {}),
     modelReplacements: ctx.options.modelReplacements,
     ...(ctx.configResult.retiredModelRefConfig
       ? { retiredModelRefConfig: ctx.configResult.retiredModelRefConfig }
@@ -172,6 +175,22 @@ export async function runSessionTranscriptLabelsHealth(
   await noteSessionTranscriptLabelHealth(sessionTranscriptRepairInputs(ctx));
 }
 
+export async function checkSessionTranscriptSearchTextContributionPending(
+  ctx: DoctorHealthFlowContext,
+): Promise<DoctorMaintenancePending> {
+  const { checkSessionTranscriptSearchTextRepairPending } =
+    await import("../commands/doctor-session-transcript-search-text.js");
+  return checkSessionTranscriptSearchTextRepairPending(sessionTranscriptRepairInputs(ctx));
+}
+
+export async function runSessionTranscriptSearchTextHealth(
+  ctx: DoctorHealthFlowContext,
+): Promise<void> {
+  const { noteSessionTranscriptSearchTextHealth } =
+    await import("../commands/doctor-session-transcript-search-text.js");
+  await noteSessionTranscriptSearchTextHealth(sessionTranscriptRepairInputs(ctx));
+}
+
 export async function runLegacyCronHealth(ctx: DoctorHealthFlowContext): Promise<void> {
   const { maybeRepairLegacyCronStore, noteLegacyWhatsAppCrontabHealthCheck } =
     await import("../commands/doctor/cron/index.js");
@@ -185,6 +204,14 @@ export async function runLegacyCronHealth(ctx: DoctorHealthFlowContext): Promise
       prompter: ctx.prompter,
     }),
   );
+  const accountId = ctx.configResult.previousQQBotDefaultAccountId;
+  if (accountId && ctx.prompter.shouldRepair) {
+    const { repairQQBotCronAccounts } =
+      await import("../commands/doctor/shared/qqbot-cron-accounts.js");
+    const result = await repairQQBotCronAccounts({ cfg: ctx.cfg, accountId });
+    noteDoctorRepairResult(result);
+    ctx.updateWarnings = [...(ctx.updateWarnings ?? []), ...result.warnings];
+  }
   const { noteScheduledContextReport } =
     await import("../commands/doctor/cron/execution-context-check.js");
   await measureGatewayBootstrapStep("doctor.legacy-cron.execution-context", () =>

@@ -19,7 +19,12 @@ import {
   readRegistryWorktreeForMutation,
   requireActiveWorktreeRecord,
 } from "./registry-read.js";
-import { deferFailedWorktreeRemoval, removalDeferralReason } from "./registry-retirement.js";
+import {
+  deferFailedWorktreeRemoval,
+  rejectedWorkspaceCheckpointDeferral,
+  removalDeferralReason,
+  workspaceByteLimitDeferral,
+} from "./registry-retirement.js";
 import {
   clearRegistryWorktreeProvisionedChunks,
   createWorktreeRemovalClaimsGuard,
@@ -88,6 +93,7 @@ export type RemoveWorktreeParams = Pick<CreateManagedWorktreeParams, "signal" | 
   reason: string;
   allowSnapshotLoss?: boolean;
   retryPreserved?: boolean;
+  previousRetry?: ManagedWorktreeRecord["gcRetry"];
   exactState?: ExactStateRetirement;
   requireLossless?: boolean;
   /** Conditional owner cleanup also refuses files outside ordinary snapshot custody. */
@@ -172,18 +178,34 @@ export async function removeManagedWorktreeWithAllocation(
     }
     let failure = error;
     try {
-      const reason = removalDeferralReason(error);
+      const workspaceLimit =
+        workspaceByteLimitDeferral(error) ??
+        (params.reason === "manual-delete" ||
+        params.reason === "session-delete" ||
+        params.reason === "session-reset" ||
+        params.requireLossless
+          ? await rejectedWorkspaceCheckpointDeferral(
+              error,
+              params.requireLossless ? "lossless" : "preserve",
+            )
+          : undefined);
+      const reason = workspaceLimit ?? removalDeferralReason(error);
       if (timing && reason) {
-        const deferred = await deferFailedWorktreeRemoval({
-          env: context.env,
-          id: record.id,
-          ...timing.removalProgress(),
-          ...reason,
-          now: Date.now(),
-          previousAttempts: record.gcRetry?.attempts ?? 0,
-          claimToken,
-          assertCurrent: params.rollbackGuard,
-        });
+        const defer = () =>
+          deferFailedWorktreeRemoval({
+            env: context.env,
+            id: record.id,
+            ...timing.removalProgress(),
+            ...reason,
+            now: Date.now(),
+            // Explicit GC clears the old receipt before it retries removal.
+            previousRetry: record.gcRetry ?? params.previousRetry,
+            claimToken,
+            assertCurrent: workspaceLimit ? params.commitGuard : params.rollbackGuard,
+          });
+        const deferred = await (workspaceLimit && params.withOwnerMutation
+          ? params.withOwnerMutation(defer)
+          : defer());
         onDeferred?.(deferred);
       }
     } catch (deferralError) {

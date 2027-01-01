@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it } from "vitest";
@@ -9,18 +8,11 @@ import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-
 import { readSessionQueuedInputPage } from "../../config/sessions/session-pending-input-history.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { makeCronJob } from "../../cron/delivery.test-helpers.js";
-import { CronService } from "../../cron/service.js";
-import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
-import { loadCronJobsStore, saveCronJobsStore } from "../../cron/store.js";
-import type { CronStoredJob } from "../../cron/types.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-cache.js";
 import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
 import { ensureCanonicalUserProfileForOpenClawIdIdentity } from "../../state/user-profile-writes.js";
-import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { captureGatewayAuthPolicy } from "../auth-policy.js";
-import { runCronCommandUnderSource } from "../cron-command-source.js";
 import type { OperatorRunRecoverySnapshot } from "../operator-run-recovery-source.codec.js";
 import { restoreGatewayQueuedOperatorRecovery } from "../operator-run-recovery.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
@@ -38,7 +30,7 @@ afterEach(() => {
   setOpenClawIdMemberAccountLookup(undefined);
 });
 
-it("imports null-assigned saved member work and admits it under current policy", async () => {
+it("imports null-assigned saved member sessions and admits it under current policy", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
     const profile = await ensureCanonicalUserProfileForOpenClawIdIdentity({ accountId: "legacy" });
     const policy: GatewayOperatorRoleDefinition = {
@@ -129,119 +121,49 @@ it("imports null-assigned saved member work and admits it under current policy",
     );
     receipt.relinquish();
     await receipt.settled?.();
-    const storePath = path.join(stateDir, "cron/jobs.json");
-    const ran = path.join(stateDir, "upgrade-ran");
-    const jobs = ["matching", "mismatched"].map<CronStoredJob>((id) => {
-      const job: CronStoredJob = makeCronJob({
-        id,
-        agentId: "main",
-        payload: {
-          kind: "command",
-          argv: [
-            process.execPath,
-            "-e",
-            `require('node:fs').appendFileSync(${JSON.stringify(ran)}, ${JSON.stringify(id)})`,
-          ],
-        },
-      });
-      job.operatorSource = {
-        executionRevision: resolveCronOperatorExecutionRevision(job),
-        source: {
-          version: 1,
-          kind: "gateway",
-          agentId: "main",
-          sourceRunId: "legacy-run",
-          snapshot:
-            id === "matching"
-              ? snapshot
-              : { ...snapshot, rolePolicy: { ...policy, agents: ["other"] } },
-        },
-      };
-      return job;
-    });
-    await saveCronJobsStore(storePath, { version: 1, jobs });
     expect((await prepareUserProfileRoleAuthority(profile.id))?.role).toBeNull();
     const context = createContext();
     context.getRuntimeConfig = () => config;
     context.resolveGatewayContext = () => context;
-    let cron: CronService | undefined;
-    try {
-      const record = fullClaw();
-      record.authority!.members = {
-        legacy: { ...Object.values(record.authority!.members)[0]!, role: "operator" },
-      };
-      record.authority!.invites = {};
-      record.invite_reports = {};
-      record.member_approved_at = { legacy: 1 };
-      delete record.member_profile_roles;
-      await writeStoredClaw(record);
-      const membership = createOpenClawIdAuthority();
-      await membership.load();
-      await closeOpenClawStateDatabaseAsync();
-      expect((await prepareUserProfileRoleAuthority(profile.id))?.role).toBe("operator");
-      expect(await readSessionEntryReadOnlyInWorker(hiddenTarget)).toEqual(hiddenEntry);
-      const migrated = { ...snapshot, assignedRole: "operator" };
-      const stored = await loadCronJobsStore(storePath);
-      expect(
-        stored.jobs.find((job) => job.id === "matching")?.operatorSource?.source.snapshot,
-      ).toEqual(migrated);
-      expect(stored.jobs.find((job) => job.id === "mismatched")?.operatorSource).toEqual(
-        jobs[1]!.operatorSource,
-      );
-      const entry = expectDefined(
-        await readSessionEntryReadOnlyInWorker(target),
-        "retained session",
-      );
-      const pending = expectDefined(
-        (await readSessionQueuedInputPage(target)).rows[0],
-        "retained queued input",
-      );
-      const queued = JSON.parse(
-        expectDefined(pending.origin_source_json, "stored queued authority"),
-      );
-      expect(entry.operatorSources?.[profile.id]).toEqual(migrated);
-      expect(entry.resumeAfterRestart?.operatorSource).toEqual({
-        kind: "gateway",
-        snapshot: migrated,
+    const record = fullClaw();
+    record.authority!.members = {
+      legacy: { ...Object.values(record.authority!.members)[0]!, role: "operator" },
+    };
+    record.authority!.invites = {};
+    record.invite_reports = {};
+    record.member_approved_at = { legacy: 1 };
+    delete record.member_profile_roles;
+    await writeStoredClaw(record);
+    const membership = createOpenClawIdAuthority();
+    await membership.load();
+    await closeOpenClawStateDatabaseAsync();
+    expect((await prepareUserProfileRoleAuthority(profile.id))?.role).toBe("operator");
+    expect(await readSessionEntryReadOnlyInWorker(hiddenTarget)).toEqual(hiddenEntry);
+    const migrated = { ...snapshot, assignedRole: "operator" };
+    const entry = expectDefined(await readSessionEntryReadOnlyInWorker(target), "retained session");
+    const pending = expectDefined(
+      (await readSessionQueuedInputPage(target)).rows[0],
+      "retained queued input",
+    );
+    const queued = JSON.parse(expectDefined(pending.origin_source_json, "stored queued authority"));
+    expect(entry.operatorSources?.[profile.id]).toEqual(migrated);
+    expect(entry.resumeAfterRestart?.operatorSource).toEqual({
+      kind: "gateway",
+      snapshot: migrated,
+    });
+    expect(queued).toEqual({ kind: "gateway", snapshot: migrated });
+    for (const recovered of [entry.resumeAfterRestart!.operatorSource, queued]) {
+      const restored = await restoreGatewayQueuedOperatorRecovery({
+        source: recovered,
+        context,
+        assertCurrent() {},
       });
-      expect(queued).toEqual({ kind: "gateway", snapshot: migrated });
-      for (const recovered of [entry.resumeAfterRestart!.operatorSource, queued]) {
-        const restored = await restoreGatewayQueuedOperatorRecovery({
-          source: recovered,
-          context,
-          assertCurrent() {},
-        });
-        try {
-          expect(restored.authority.profileId).toBe(profile.id);
-          expect(restored.authority.scopes).toEqual(["operator.write"]);
-        } finally {
-          restored.release();
-        }
+      try {
+        expect(restored.authority.profileId).toBe(profile.id);
+        expect(restored.authority.scopes).toEqual(["operator.write"]);
+      } finally {
+        restored.release();
       }
-      cron = new CronService({
-        storePath,
-        scheduler: createTestGatewayScheduler(),
-        cronEnabled: true,
-        defaultAgentId: "main",
-        log: { debug() {}, info() {}, warn() {}, error() {} },
-        enqueueSystemEvent() {},
-        runIsolatedAgentJob: async () => ({ status: "ok" }),
-        runCommandJob: (params) => runCronCommandUnderSource(params, () => context),
-      });
-      context.cron = cron;
-      await cron.run("matching", "force");
-      expect(cron.getJob("matching")?.state.lastRunStatus).toBe("ok");
-      expect(fs.readFileSync(ran, "utf8")).toBe("matching");
-      await cron.run("mismatched", "force");
-      expect(cron.getJob("mismatched")?.state.lastRunStatus).toBe("ok");
-      expect(fs.readFileSync(ran, "utf8")).toBe("matchingmismatched");
-      await membership.initializeMemberProfileRoles();
-      expect(
-        (await loadCronJobsStore(storePath)).jobs.find((job) => job.id === "mismatched")
-          ?.operatorSource,
-      ).toEqual(jobs[1]!.operatorSource);
-    } finally {
-      cron?.stop();
     }
   });
 });

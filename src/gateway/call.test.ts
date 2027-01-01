@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import type { HelloOk } from "../../packages/gateway-protocol/src/schema/frames.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { sessionsCleanupCommand } from "../commands/sessions-cleanup.js";
@@ -233,6 +233,7 @@ vi.mock("./client.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./client.js")>()),
   isGatewayConnectAssemblyError: (value: unknown) => connectAssemblyErrorState.has(value),
   GatewayClient: class {
+    readonly connected = true;
     constructor(opts: GatewayClientOptions) {
       lastClientOptions = opts;
     }
@@ -379,7 +380,29 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("requires response handlers to accept every result the call can return", () => {
+  type Options<T> = Parameters<typeof callGateway<T>>[0];
+  expectTypeOf<Options<string>>().not.toExtend<Options<unknown>>();
+  expectTypeOf<Options<unknown>>().toExtend<Options<string>>();
+});
+
 describe("callGateway url resolution", () => {
+  it("rejects an in-process session target before opening a socket", async () => {
+    await expect(
+      callGateway({
+        method: "sessions.delete",
+        expectedSessionMutationTarget: {
+          agentId: "main",
+          sessionKey: "agent:main:subagent:bound",
+          sessionId: "bound-session",
+          storePath: "/state/agent.sqlite",
+        },
+      }),
+    ).rejects.toThrow("bound session mutation target requires in-process Gateway dispatch");
+    expect(lastClientOptions).toBeNull();
+    expect(lastRequestOptions).toBeNull();
+  });
+
   it("binds an observed local endpoint without replacing its authentication", async () => {
     setGatewayNetworkDefaults();
     const expected = "ws://127.0.0.1:18789";
@@ -1093,7 +1116,8 @@ describe("callGateway error details", () => {
               },
             )
           : Object.assign(new Error(`connect ${code} 127.0.0.1:18789`), { code });
-      const request = callGateway({ method: "health" });
+      const onDispatch = vi.fn();
+      const request = callGateway({ method: "health", onDispatch });
       await waitForFast(() => expect(lastClientOptions).not.toBeNull());
       lastClientOptions?.onClose?.(1006, "", {
         phase: "pre-hello",
@@ -1103,17 +1127,17 @@ describe("callGateway error details", () => {
         connectError: cause,
       });
       const error = await request.catch((caught: unknown) => caught);
+      expect(onDispatch).not.toHaveBeenCalled();
       if (failure === "upgrade rejection") {
         expect(error).toBe(cause);
       } else {
         expect(isGatewayTransportError(error)).toBe(true);
-        expect(error).toMatchObject({ kind: "closed" });
+        expect(error).toMatchObject({ kind: "closed", requestDispatched: false });
         expect(error).not.toHaveProperty("code");
         const message = (error as Error).message;
         expect(message).toContain(`Gateway not reachable at ws://127.0.0.1:18789 (${code}).`);
-        expect(message).toContain(
-          "Start it with `openclaw gateway run` or check `openclaw gateway status`.",
-        );
+        expect(message).toContain("openclaw gateway status");
+        expect(message).not.toContain("openclaw gateway run");
         expect(message).not.toContain(`connect ${code}`);
       }
     },

@@ -86,6 +86,8 @@ it("publishes capabilities and retires a non-WebSocket transport before session 
           GATEWAY_SERVER_CAPS.COMPUTER_RUN_STEPS,
           GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
           GATEWAY_SERVER_CAPS.CHAT_CURSOR_SUBSCRIBE_PIPELINE,
+          GATEWAY_SERVER_CAPS.MODEL_CATALOG_REVISION,
+          "node-invoke-traceparent-v1",
         ],
       },
     });

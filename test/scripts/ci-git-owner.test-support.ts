@@ -85,6 +85,7 @@ const defaults: Record<string, string> = {
   TARGET_SHA: candidate,
   RELEASE_GATE: "false",
   FROZEN_TARGET: "false",
+  PAIR_CORE_TYPE_STRIPES: "false",
   HISTORICAL_TARGET: "false",
   FORMAT_CHECK: "false",
   SKIP_NPM_LOCK: "false",
@@ -94,7 +95,7 @@ const defaults: Record<string, string> = {
   HOSTED_RUNNER_STRIPES: "false",
   RUNNER_PROFILE: "github",
   PROTOCOL_SINCE_BASE_SHA: base,
-  CHECK_PR_HEAD_SHA: candidate,
+  RATCHET_PR_HEAD_SHA: candidate,
 };
 
 function stepEnvironment(step: Step, supplied: Record<string, string>) {

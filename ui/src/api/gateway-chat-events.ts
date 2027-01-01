@@ -5,6 +5,7 @@ import {
 } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseAgentSessionKeyParts } from "@openclaw/session-url-contract";
+import { traceChatReply } from "./gateway-request-trace.ts";
 import { GatewaySessionRowEvents } from "./gateway-session-row-events.ts";
 
 type RequestClient = {
@@ -29,6 +30,10 @@ export class GatewayChatEvents {
     params?: unknown,
     options?: GatewayProtocolRequestOptions,
   ): Promise<T> {
+    const runId = method === "chat.send" ? asNullableRecord(params)?.idempotencyKey : undefined;
+    if (typeof runId === "string") {
+      return this.send<T>(client, runId, params, options);
+    }
     const result = await client.request<T>(method, params, options);
     if (method === "sessions.messages.unsubscribe") {
       const key = asNullableRecord(result)?.key;
@@ -46,6 +51,40 @@ export class GatewayChatEvents {
       });
     }
     return result;
+  }
+
+  private async send<T>(
+    client: RequestClient,
+    runId: string,
+    params: unknown,
+    options?: GatewayProtocolRequestOptions,
+  ): Promise<T> {
+    // A send aborted before it starts never reaches the Gateway, so it has no reply wait.
+    if (options?.signal?.aborted) {
+      return client.request<T>("chat.send", params, options);
+    }
+    traceChatReply(runId, "sent");
+    try {
+      const result = await client.request<T>("chat.send", params, options);
+      // A resend can get the run's terminal result back instead of an admission, and a stop
+      // command stops other runs (`runIds`) without starting one.
+      const ack = asNullableRecord(result);
+      traceChatReply(
+        runId,
+        ack?.status === "ok" || ack?.status === "completed"
+          ? "final"
+          : ack?.summary === "aborted" || (ack?.status === undefined && Array.isArray(ack?.runIds))
+            ? "aborted"
+            : ack?.status === "timeout" || ack?.status === "error"
+              ? "error"
+              : "accepted",
+      );
+      return result;
+    } catch (error) {
+      // A send the client cancelled was already settled as aborted by its request trace.
+      traceChatReply(runId, "error");
+      throw error;
+    }
   }
 
   dispatch(event: EventFrame, listener?: (event: EventFrame) => void): void {
@@ -68,6 +107,16 @@ export class GatewayChatEvents {
     }
     const result = event.event === "chat" ? this.stream.project(event) : this.rows.project(event);
     const projected = result.missingBaseline ? null : result.event;
+    const chat = projected?.event === "chat" ? asNullableRecord(projected.payload) : null;
+    if (
+      typeof chat?.runId === "string" &&
+      (chat.state === "delta" ||
+        chat.state === "final" ||
+        chat.state === "error" ||
+        chat.state === "aborted")
+    ) {
+      traceChatReply(chat.runId, chat.state);
+    }
     if (result.missingBaseline) {
       this.reconnect(
         event.event === "chat" ? "chat stream baseline missing" : "session row baseline missing",

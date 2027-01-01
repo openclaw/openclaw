@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { deleteSessionEntryLifecycle } from "../config/sessions.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { runExec } from "../process/exec.js";
@@ -235,7 +236,7 @@ it.each(["incarnation", "namespace", "repository"] as const)(
           "private-change",
         );
         const entry = { incognito: true as const, repositoryWorkspaceId: repository.workspaceId };
-        const entered = createDeferredCore();
+        const entered = createTestCheckpoint();
         const release = createDeferredCore();
         const exposed = vi.fn();
         const retiredSnapshot = { ...snapshot, branch: { ...branch, branch: "retired" } };
@@ -249,11 +250,7 @@ it.each(["incarnation", "namespace", "repository"] as const)(
         });
         const loading = f.subscriptions.replace(f.client.connId!, [key]);
         try {
-          await awaitGateBeforeSettlement(
-            entered.promise,
-            loading,
-            "Private PR read was not admitted",
-          );
+          await entered.waitBefore(loading, "Private PR read was not admitted");
           if (change === "repository") {
             await getSessionRepositoryWorkspaceStore().delete({
               workspaceId: repository.workspaceId,
@@ -336,7 +333,7 @@ it.each(["unchanged", "revoked"] as const)(
       f.socket.send.mockClear();
       const refreshed = { ...snapshot, branch: { ...branch, branch: "after-topology" } };
       f.load.mockResolvedValue(refreshed);
-      const entered = createDeferredCore();
+      const entered = createTestCheckpoint();
       const release = createDeferredCore();
       const captureSource = stateReadWorker.captureOpenClawStateReadSource;
       let held = false;
@@ -368,8 +365,7 @@ it.each(["unchanged", "revoked"] as const)(
       sessionChanges.emit({ all: true, scope: "stores" });
       const polling = f.subscriptions.pollNow();
       try {
-        await awaitGateBeforeSettlement(
-          entered.promise,
+        await entered.waitBefore(
           polling,
           "PR polling finished before its pending topology was prepared",
         );
