@@ -281,8 +281,16 @@ export function buildInboundSessionCreationStamp(
   );
 }
 
+type SidebarPlacement = { sidebarRoot?: boolean; $sidebarParentKey?: string };
+
+export function isSideChatEntry(
+  entry: SidebarPlacement & { createdSurface?: SessionRow["createdSurface"] },
+): boolean {
+  return entry.createdSurface === "side-chat" && !entry.sidebarRoot && !entry.$sidebarParentKey;
+}
+
 export function preserveCreationStamp<
-  T extends Partial<ReturnType<typeof buildSessionCreationStamp>>,
+  T extends Partial<ReturnType<typeof buildSessionCreationStamp>> & SidebarPlacement,
 >(entry: T, authoritative: Partial<ReturnType<typeof buildSessionCreationStamp>> | undefined): T {
   return authoritative
     ? {
@@ -290,7 +298,11 @@ export function preserveCreationStamp<
         createdVia: authoritative.createdVia,
         createdIndependently: authoritative.createdIndependently,
         $creatorSession: authoritative.$creatorSession,
-        createdSurface: authoritative.createdSurface,
+        createdSurface:
+          authoritative.createdSurface === "side-chat" &&
+          (entry.sidebarRoot || entry.$sidebarParentKey)
+            ? undefined
+            : authoritative.createdSurface,
         createdActor: authoritative.createdActor,
         createdAt: authoritative.createdAt,
         inheritedGitContributorProfileIds: authoritative.inheritedGitContributorProfileIds,

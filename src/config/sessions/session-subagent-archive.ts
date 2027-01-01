@@ -5,6 +5,7 @@ import type { OpenClawConfig } from "../types.openclaw.js";
 import { settleSessionEntryExactReplacements } from "./session-accessor.sqlite-replacement-projection.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
 import { listSessionChildEntriesReadOnly } from "./session-entry-children-read.js";
+import { isSideChatEntry } from "./session-entry-provenance.js";
 import {
   readSessionEntryReadOnlyInWorker,
   readSessionEntrySummariesInWorker,
@@ -26,6 +27,10 @@ const ARCHIVE_PAGE_SIZE = 32;
 type ArchiveScope = SessionStoreTarget & { env?: NodeJS.ProcessEnv; signal?: AbortSignal };
 type ArchiveChild = SessionEntrySummary & { parentKey: string };
 
+export function sideChatParentKey(entry: SessionEntry): string | undefined {
+  return isSideChatEntry(entry) ? entry.parentSessionKey : undefined;
+}
+
 function isSubagent(sessionKey: string, entry: SessionEntry): boolean {
   return (
     entry.createdIndependently !== true &&
@@ -37,7 +42,10 @@ function isSubagent(sessionKey: string, entry: SessionEntry): boolean {
 }
 
 function archiveParentKey(sessionKey: string, entry: SessionEntry): string | undefined {
-  return isSubagent(sessionKey, entry) ? (entry.spawnedBy ?? entry.parentSessionKey) : undefined;
+  return (
+    sideChatParentKey(entry) ??
+    (isSubagent(sessionKey, entry) ? (entry.spawnedBy ?? entry.parentSessionKey) : undefined)
+  );
 }
 
 async function archiveSubagentEntries(scope: ArchiveScope, children: readonly ArchiveChild[]) {
@@ -279,7 +287,8 @@ export async function reconcileSubagentArchivePage(params: {
   for (const child of page.entries) {
     signal?.throwIfAborted();
     const { sessionKey, entry } = child;
-    if (!isSubagent(sessionKey, entry)) {
+    const sideChat = sideChatParentKey(entry) !== undefined;
+    if (!sideChat && !isSubagent(sessionKey, entry)) {
       continue;
     }
     const parentKey = archiveParentKey(sessionKey, entry);
@@ -293,7 +302,11 @@ export async function reconcileSubagentArchivePage(params: {
       const parent = await readAncestor(key);
       if (!parent) {
         if (key === parentKey) {
-          recordUnresolved(sessionKey);
+          if (sideChat && !params.reportOnly) {
+            eligible.push({ ...child, parentKey });
+          } else {
+            recordUnresolved(sessionKey);
+          }
         }
         break;
       }

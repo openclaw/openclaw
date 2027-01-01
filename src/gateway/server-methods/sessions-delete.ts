@@ -70,6 +70,7 @@ import {
   type SessionLifecycleDrain,
 } from "./sessions-lifecycle-drain.js";
 import { isAgentMainSessionKey, requireSessionKey, sessionLog } from "./sessions-shared.js";
+import { deleteSideChats } from "./sessions-side-chats.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
@@ -690,6 +691,13 @@ async function deleteGatewaySessionInScope(
       return { ok: false, error: error.error };
     }
     const response = publishDeletion(deletion);
+    if (deletion.deleted) {
+      void deleteSideChats(
+        context,
+        { agentId: target.agentId, sessionKey: target.canonicalKey, storePath },
+        purge ? { purge } : { deleteTranscript },
+      );
+    }
     if (purge && deletion.historyPending) {
       return {
         ok: false,

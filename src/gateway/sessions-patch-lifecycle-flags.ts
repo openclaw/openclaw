@@ -72,6 +72,12 @@ export function resolveSessionSnoozeError(
   return undefined;
 }
 
+function leaveSideChat(entry: SessionEntry) {
+  if (entry.createdSurface === "side-chat") {
+    delete entry.createdSurface;
+  }
+}
+
 export function applySessionPatchLifecycleFlags(params: {
   cfg: OpenClawConfig;
   patch: SessionsPatchParams;
@@ -100,6 +106,7 @@ export function applySessionPatchLifecycleFlags(params: {
     }
     next.$sidebarParentKey = parent;
     delete next.sidebarRoot;
+    leaveSideChat(next);
   }
   if ("sidebarRoot" in patch) {
     if (patch.sidebarRoot === true) {
@@ -109,6 +116,7 @@ export function applySessionPatchLifecycleFlags(params: {
       }
       next.sidebarRoot = true;
       delete next.$sidebarParentKey;
+      leaveSideChat(next);
     } else {
       delete next.sidebarRoot;
     }

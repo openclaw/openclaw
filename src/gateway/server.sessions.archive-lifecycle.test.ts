@@ -342,6 +342,64 @@ test("archiving one session archives hidden workers but keeps visible chats acti
   }
 });
 
+test("side chats follow their main chat until they are moved to the sidebar", async () => {
+  const { storePath } = await createSessionStoreDir();
+  const mainChat = "agent:main:dashboard:main-chat";
+  const sideChat = "agent:main:dashboard:side-chat";
+  const putAway = "agent:main:dashboard:side-chat-put-away";
+  const moved = "agent:main:dashboard:side-chat-moved";
+  const fork = "agent:main:dashboard:fork";
+  const child = { ...sharedEntry, parentSessionKey: mainChat } as const;
+  await writeSessionStore({
+    entries: {
+      [mainChat]: sessionStoreEntry("main-chat", sharedEntry),
+      [sideChat]: sessionStoreEntry("side-chat", { ...child, createdSurface: "side-chat" }),
+      [putAway]: sessionStoreEntry("side-chat-put-away", {
+        ...child,
+        createdSurface: "side-chat",
+        archivedAt: 1,
+      }),
+      [moved]: sessionStoreEntry("side-chat-moved", { ...child, createdSurface: "side-chat" }),
+      [fork]: sessionStoreEntry("fork", child),
+    },
+  });
+  const actor = { client: identifiedClient("archive-owner") };
+  const read = (sessionKey: string) => loadSessionEntry({ storePath, sessionKey });
+  const patch = async (key: string, sessionId: string, change: Record<string, unknown>) => {
+    const result = await directSessionReq(
+      "sessions.patch",
+      { key, expectedSessionId: sessionId, ...change },
+      actor,
+    );
+    expect(result.ok, result.error?.message).toBe(true);
+  };
+
+  await patch(moved, "side-chat-moved", { sidebarRoot: true });
+  expect(read(moved)?.createdSurface).toBeUndefined();
+  await patch(moved, "side-chat-moved", { sidebarRoot: false });
+  expect(read(moved)).toMatchObject({ parentSessionKey: mainChat });
+  expect(read(moved)?.createdSurface).toBeUndefined();
+
+  await patch(mainChat, "main-chat", { archived: true });
+  await expect.poll(() => read(sideChat)?.archivedAt).toEqual(expect.any(Number));
+  expect(read(moved)?.archivedAt).toBeUndefined();
+  expect(read(fork)?.archivedAt).toBeUndefined();
+
+  await patch(mainChat, "main-chat", { archived: false });
+  await expect.poll(() => read(sideChat)?.archivedAt).toBeUndefined();
+  expect(read(putAway)?.archivedAt).toBe(1);
+
+  const deleted = await directSessionReq(
+    "sessions.delete",
+    { key: mainChat, expectedSessionId: "main-chat" },
+    actor,
+  );
+  expect(deleted.ok, deleted.error?.message).toBe(true);
+  await expect.poll(() => [read(sideChat), read(putAway)]).toEqual([undefined, undefined]);
+  expect(read(moved)?.sessionId).toBe("side-chat-moved");
+  expect(read(fork)?.sessionId).toBe("fork");
+});
+
 test("reconciliation repairs prior archives without interrupting work or modifying missing-parent rows", async ({
   signal,
 }) => {

@@ -1,4 +1,5 @@
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { listSessionChildEntriesReadOnly } from "../config/sessions/session-entry-children-read.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntryMetadataRead } from "../config/sessions/session-entry-source-authority.js";
 import {
@@ -6,6 +7,7 @@ import {
   sessionEntryCommitGuardOptions,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import { sideChatParentKey } from "../config/sessions/session-subagent-archive.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { SessionWorkStartChangedError } from "../config/sessions/work-start-error.js";
 import {
@@ -71,7 +73,7 @@ export async function restoreArchivedSession(params: {
       return false;
     }
   };
-  return await runSessionMutation({
+  const restored = await runSessionMutation({
     scope: storePath,
     identities: [sessionKey, snapshotSessionId],
     run: async () => {
@@ -136,4 +138,20 @@ export async function restoreArchivedSession(params: {
       return updatedEntry ?? undefined;
     },
   });
+  if (restored && restored.archivedAt === undefined) {
+    for (const child of await listSessionChildEntriesReadOnly(scope)) {
+      if (
+        sideChatParentKey(child.entry) === sessionKey &&
+        (child.entry.archivedAt ?? 0) >= snapshotArchivedAt
+      ) {
+        await restoreArchivedSession({
+          ...params,
+          entry: child.entry,
+          placementContext,
+          sessionKey: child.sessionKey,
+        });
+      }
+    }
+  }
+  return restored;
 }
