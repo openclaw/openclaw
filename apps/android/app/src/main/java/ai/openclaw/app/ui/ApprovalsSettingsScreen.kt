@@ -158,8 +158,14 @@ private fun CommandReviewPage(
   val decisions = if (expired || !connected) emptyList() else approval.decisions
   val enabled = request.resolvingDecision == null
   val context = LocalContext.current
+  val isCommand = request.kind == GatewayApprovalKind.Exec
   SettingsPage(
-    title = if (expired) nativeString("Request expired") else nativeString("Review command"),
+    title =
+      when {
+        expired -> nativeString("Request expired")
+        isCommand -> nativeString("Review command")
+        else -> nativeString("Approval needed")
+      },
     onBack = onBack,
     actions = { RefreshButton(connected, onRefresh) },
     footer = {
@@ -182,8 +188,12 @@ private fun CommandReviewPage(
     SettingsList {
       SettingsRow(names.agent ?: nativeString("Agent"), icon = symbol(R.drawable.ic_symbol_smart_toy), detail = names.chat)
     }
-    if (request.kind != GatewayApprovalKind.Exec) request.title?.let { SettingsCopy(it) }
-    SettingsCode(request.reviewText())
+    if (isCommand) {
+      SettingsCode(request.reviewText())
+    } else {
+      request.title?.let { SettingsCopy(it) }
+      SettingsCopy(request.reviewText())
+    }
     commandApprovalNotes(request).forEach { (text, _) -> SettingsNote(text) }
     SettingsGroup(nativeString("Execution")) {
       SettingsRow(nativeString("Host"), value = commandApprovalHost(request, names.gateway))

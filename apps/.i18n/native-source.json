@@ -1887,6 +1887,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ApprovalsSettingsScreen.kt","kind":"ui-call","surface":"android","id":"native.android.3706a12c16b3be84","source":"Allow once"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ApprovalsSettingsScreen.kt","kind":"ui-call","surface":"android","id":"native.android.54f9f3a3d544d821","source":"Always allow"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ApprovalsSettingsScreen.kt","kind":"ui-call","surface":"android","id":"native.android.08a6483c9d4fbec3","source":"Approval for future runs"},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ApprovalsSettingsScreen.kt","kind":"ui-call","surface":"android","id":"native.android.03ac684cff8c3b46","source":"Approval needed"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ApprovalsSettingsScreen.kt","kind":"ui-call","surface":"android","id":"native.android.527be2042f5a85e3","source":"Chat"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ApprovalsSettingsScreen.kt","kind":"ui-call","surface":"android","id":"native.android.0e31be0b2de919ff","source":"Command approvals"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/ApprovalsSettingsScreen.kt","kind":"ui-call","surface":"android","id":"native.android.ca853f243b88409d","source":"Deadline"},
