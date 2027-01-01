@@ -268,7 +268,7 @@ To block this, start the Gateway with `OPENCLAW_DISABLE_CRON_HOST_EXECUTION=1`. 
   <Accordion title="Retry behavior">
     **One-shot retry**: rate limits, overload, network errors, timeouts and server errors retry after 30 seconds, 60 seconds and 5 minutes. A provider's reset time can delay a retry. Cancellation, revoked sign-in, invalid configuration and missing targets do not retry. When retries run out, the job ends and its owner is notified. For restarts, see [restart recovery](/automation/cron-jobs/how-it-works#task-reconciliation).
 
-    A run that may have made changes before it failed is not retried. Check what changed before **Run now**.
+    A run that may have made changes before it failed or ran out of time is not retried. Any shell command counts, even one that only reads. Check what changed before **Run now**.
 
     **Recurring retry**: consecutive execution errors back off (30s, 60s, 5m, 15m, 60m) until the next success. A successful forced run, re-enabling, or a schedule edit restores the normal schedule.
 

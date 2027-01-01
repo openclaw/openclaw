@@ -403,6 +403,12 @@ async function runCronIsolatedAgentTurnInTrace(
             let latestPromptDenial: CronCompletedPromptRun["carriedExecDenial"];
             let completedPromptRuns: readonly CronCompletedPromptRun[] = [];
             let hadPotentialSideEffects = false;
+            const notePotentialSideEffects = () => {
+              if (!hadPotentialSideEffects) {
+                hadPotentialSideEffects = true;
+                params.onPotentialSideEffects?.();
+              }
+            };
             let promptAdmission:
               | Parameters<CronRunExecutionParams["onPromptAdmission"]>[0]
               | undefined;
@@ -497,6 +503,7 @@ async function runCronIsolatedAgentTurnInTrace(
                   },
                   onExecutionStarted: notifyExecutionStarted,
                   onExecutionPhase: notifyExecutionPhase,
+                  onPotentialSideEffects: notePotentialSideEffects,
                   onLaneWait: params.onLaneWait,
                   beforeCandidate: () => tokenBudget?.noteCandidateStarted(),
                   onFailedCandidateUsage: (failedUsage) =>
@@ -508,12 +515,8 @@ async function runCronIsolatedAgentTurnInTrace(
                     latestPromptDenial = runs.at(-1)?.carriedExecDenial;
                     completedPromptRuns = runs;
                     tokenBudget?.notePromptsCompleted(runs);
-                    if (
-                      !hadPotentialSideEffects &&
-                      runs.at(-1)?.runResult.meta?.hadPotentialSideEffects
-                    ) {
-                      hadPotentialSideEffects = true;
-                      params.onPotentialSideEffects?.();
+                    if (runs.at(-1)?.runResult.meta?.hadPotentialSideEffects) {
+                      notePotentialSideEffects();
                     }
                   },
                   abortReason,

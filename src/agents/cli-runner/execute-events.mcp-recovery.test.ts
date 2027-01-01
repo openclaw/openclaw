@@ -52,3 +52,20 @@ it("keeps a managed Claude MCP call alive through its enforced response timeout"
   expect(activity.activeToolDeadlineAtMs).toBe(now + 3_610_000 + 900_000);
   expect(resolveRunStaleThresholdMs(activity, 900_000)).toBe(4_510_000);
 });
+
+it.each([
+  ["Bash", { command: "echo done >> report.txt" }, 1],
+  ["mcp__openclaw__message", { action: "send", message: "done" }, 1],
+  ["Read", { file_path: "report.txt" }, 0],
+] as const)("reports possible side effects when %s starts", (name, args, reports) => {
+  const onPotentialSideEffects = vi.fn();
+  const context = buildPreparedCliRunContext({ runId: "effects" });
+  context.params.onPotentialSideEffects = onPotentialSideEffects;
+  const handlers = createCliEventHandlers({
+    context,
+    toolTracking: { handleCliToolUseStart: vi.fn() } as unknown as CliToolTracking,
+    getRunState: () => ({ failed: false, error: undefined }),
+  });
+  handlers.emitParsedToolUseStart({ toolCallId: "call-1", name, kind: "tool_use", args });
+  expect(onPotentialSideEffects).toHaveBeenCalledTimes(reports);
+});

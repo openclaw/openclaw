@@ -38,6 +38,7 @@ import { runAgentHarnessAfterToolCallHook } from "../harness/hook-helpers.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { resolveCliToolTerminalReason } from "../run-termination.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
+import { isReplaySafeToolCall } from "../tool-mutation.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { settleRecreatedNotice } from "../worktrees/recreated-notice.js";
 import { cliAssistantItemId } from "./assistant-identity.js";
@@ -188,9 +189,13 @@ export function createCliEventHandlers(params: {
       startedAt: Date.now(),
     });
     recordToolSummary(event, false);
+    const toolName = normalizeCliToolName(stripOpenClawMcpToolPrefix(event.name));
+    if (!isReplaySafeToolCall(toolName, event.args)) {
+      runParams.onPotentialSideEffects?.();
+    }
     recordCliTrajectoryEvent(context.trajectoryRecorder, "tool.call", {
       toolCallId: event.toolCallId,
-      name: normalizeCliToolName(stripOpenClawMcpToolPrefix(event.name)),
+      name: toolName,
       args: event.args,
     });
     signalExecutionPhase("tool_execution_started");
