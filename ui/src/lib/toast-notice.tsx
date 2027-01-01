@@ -240,6 +240,7 @@ export function ToastNotice(props: {
                   "app-toast__action",
                   { "app-toast__action--primary": toast().actionPrimary },
                 ]}
+                aria-label={formatUiExternalText(toast().actionAccessibleName) || undefined}
                 href={toast().actionHref}
                 onClick={(event) => {
                   const action = toast().onAction;
@@ -257,6 +258,7 @@ export function ToastNotice(props: {
               <button
                 ref={(element) => (actionElement = element)}
                 type="button"
+                aria-label={formatUiExternalText(toast().actionAccessibleName) || undefined}
                 class={[
                   "app-toast__action",
                   { "app-toast__action--primary": toast().actionPrimary },

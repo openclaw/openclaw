@@ -764,6 +764,7 @@ describe("confirmed automation outcomes", () => {
 
   it("doesn't claim an automation is on when nobody answered, and pauses it on Try again", async () => {
     const { archive, silent, edited, jobs } = failedPause("lost", "changed");
+    Object.assign(jobs[1]!, { name: "Weekly report" });
     await archive(0);
     expect(lastToast()).toMatchObject({ actionLabel: "Pause" });
     silent.add("lost");
@@ -772,12 +773,14 @@ describe("confirmed automation outcomes", () => {
     await waitForFast(() => expect(showToast).toHaveBeenCalledTimes(3));
     const [, unknown, on] = vi.mocked(showToast).mock.calls.map(([toast]) => toast);
     expect(unknown).toMatchObject({
-      message: "Couldn’t load this chat’s automations.",
+      message: "Couldn’t confirm whether these automations are paused: “Nightly check”.",
       actionLabel: "Try again",
+      actionAccessibleName: "Try again: “Nightly check”, Chat 0",
     });
     expect(on).toMatchObject({
-      message: "Still on: “Nightly check”. Scheduled runs continue.",
+      message: "Still on: “Weekly report”. Scheduled runs continue.",
       actionLabel: "Pause",
+      actionAccessibleName: "Pause: “Weekly report”, Chat 0",
     });
     silent.clear();
     unknown?.onAction?.();
@@ -794,6 +797,10 @@ describe("confirmed automation outcomes", () => {
     const [first, second, repeated] = vi.mocked(showToast).mock.calls.map(([toast]) => toast);
     expect(second?.message).toBe(first?.message);
     expect([first?.description, second?.description]).toEqual(["Chat 0", "Chat 1"]);
+    expect([first?.actionAccessibleName, second?.actionAccessibleName]).toEqual([
+      "Pause: “Nightly check”, Chat 0",
+      "Pause: “Nightly check”, Chat 1",
+    ]);
     expect(second?.dedupeKey).not.toBe(first?.dedupeKey);
     expect(repeated?.dedupeKey).toBe(second?.dedupeKey);
     second?.onAction?.();
