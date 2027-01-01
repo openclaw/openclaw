@@ -3,7 +3,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway, reconnectMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { capability } from "../test-helpers/model-providers.ts";
+import { capability, loginOption } from "../test-helpers/model-providers.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import {
   createControlUiE2eSuite,
@@ -28,6 +28,85 @@ async function settleCatalog(page: import("playwright").Page) {
 }
 
 suite.define(() => {
+  it.each([400, 820, 1280].flatMap((width) => [false, true].map((found) => ({ width, found }))))(
+    "keeps first-run provider actions stationary at $width px when discovery settles (found: $found)",
+    async ({ width, found }) => {
+      await suite.withPage(
+        { viewport: { width, height: 900 }, reducedMotion: "reduce" },
+        async ({ page }) => {
+          const gateway = await installSetupGateway(page, {
+            featureMethods: [rpc.detect, rpc.activate, "models.authLogin"],
+            deferredMethods: [rpc.detect],
+            methodResponses: {
+              "models.authStatus": {
+                ts: 1,
+                providers: [],
+                providerCapabilities: [
+                  capability("example", {
+                    quickApiKeySetup: true,
+                    freeStart: loginOption(
+                      "example/free",
+                      "example",
+                      "Example free models",
+                      "oauth",
+                      { free: true },
+                    ),
+                  }),
+                ],
+              },
+              [rpc.detect]: setup.makeDetection({
+                candidates: found
+                  ? [setup.candidate("provider-auto:ollama", "Ollama", "ollama/example")]
+                  : [],
+              }),
+            },
+          });
+          await page.goto(suite.server.baseUrl + "settings/model-providers?firstRun=1");
+          await gateway.waitForRequest(rpc.detect);
+          const add = page.locator("[data-models-add-provider]");
+          const refresh = page.locator(".model-providers__refresh-button");
+          const actions = async () => {
+            await page.evaluate(async () => {
+              await document.fonts.ready;
+            });
+            return Promise.all(
+              [add, refresh].map(async (action) => {
+                await expect.poll(() => action.isEnabled()).toBe(true);
+                const box = await action.boundingBox();
+                expect(box).not.toBeNull();
+                return box;
+              }),
+            );
+          };
+          const capture = async (state: string) => {
+            if (width === 820 && !found) {
+              await writeFile(
+                path.join(suite.artifactDir, "first-run-" + state + ".png"),
+                await page.screenshot({ animations: "disabled" }),
+              );
+            }
+          };
+          await add.waitFor();
+          await page.locator(".model-providers__loading").waitFor();
+          const before = await actions();
+          await capture("pending");
+          await gateway.resolveDeferred(rpc.detect);
+          await page
+            .locator(
+              found
+                ? '[data-candidate-kind="provider-auto:ollama"] button'
+                : "[data-models-how-to-start] button",
+            )
+            .first()
+            .waitFor();
+          await page.locator(".model-providers__loading").waitFor({ state: "hidden" });
+          await capture("settled");
+          expect(await actions()).toEqual(before);
+        },
+      );
+    },
+  );
+
   it.each([400, 820, 1280])(
     "holds enabled controls through late account, local and reconnect events at %i px",
     async (width) => {
