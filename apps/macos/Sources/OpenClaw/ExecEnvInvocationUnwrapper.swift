@@ -40,10 +40,12 @@ enum ExecEnvInvocationUnwrapper {
                 }
                 guard !flags.isEmpty else { return false }
                 if flag == "S" {
-                    let assignments = flags.split { $0 == " " || $0 == "\t" }
-                    guard !assignments.isEmpty, assignments.allSatisfy({
-                        $0.range(of: #"^[A-Za-z_][A-Za-z0-9_]*=[^\s\\$#'"]*$"#, options: .regularExpression) != nil
-                    }) else { return false }
+                    let payload = String(flags)
+                    guard payload.range(of: #"[\\$#]|[^\S \t]"#, options: .regularExpression) == nil,
+                          let commands = ExecCommandResolution.literalCommands(payload),
+                          commands.count == 1, let assignments = commands.first, !assignments.isEmpty,
+                          assignments.allSatisfy(self.isEnvAssignment)
+                    else { return false }
                 }
                 needsAbsolute = needsAbsolute || flag != "u" || flags == "PATH"
                 return true

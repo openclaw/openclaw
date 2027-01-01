@@ -39,6 +39,13 @@ enum ExecInlineCommandParser {
     struct Match {
         let valueTokenIndex: Int
         let inlineCommand: String?
+
+        func payload(in argv: [String]) -> String? {
+            if let inlineCommand { return inlineCommand }
+            guard argv.indices.contains(self.valueTokenIndex) else { return nil }
+            let value = argv[self.valueTokenIndex]
+            return value.isEmpty ? nil : value
+        }
     }
 
     private struct CombinedCommandFlag {
@@ -101,11 +108,11 @@ enum ExecInlineCommandParser {
         matchesStartupOption: (String) -> Bool) -> Bool
     {
         var sawStartupOption = false
-        let match = self.findMatch(argv, flags: flags, allowCombinedC: true) { token in
+        let match = self.findMatch(argv, flags: flags, allowCombinedC: true, visitOption: { token in
             if matchesStartupOption(token) {
                 sawStartupOption = true
             }
-        }
+        })
         return match != nil && sawStartupOption
     }
 
@@ -130,18 +137,44 @@ enum ExecInlineCommandParser {
         return false
     }
 
+    static func reviewedOperand(_ argv: [String]) -> (script: Int?, command: String?) {
+        guard let first = argv.first else { return (nil, nil) }
+        let name = ExecShellMultiplexer.normalizedExecutable(first)
+        guard ExecShellMultiplexer.isValidationShell(name) || name == "mksh" else { return (nil, nil) }
+        if ["cmd", "powershell", "pwsh"].contains(name) {
+            return (argv.count > 1 && !argv[1].hasPrefix("-") ? 1 : nil, nil)
+        }
+        var index: Int?
+        let match = self.findMatch(
+            argv,
+            flags: ExecShellWrapperParser.posixInlineFlags,
+            allowCombinedC: true,
+            visitScript: { index = $0 })
+        return (index, match?.payload(in: argv))
+    }
+
     static func findMatch(
         _ argv: [String],
         flags: Set<String>,
         allowCombinedC: Bool,
+        visitScript: ((Int) -> Void)? = nil,
         visitOption: (String) -> Void = { _ in }) -> Match?
     {
         let longOptionPrefixEnd = allowCombinedC ? self.bashLongOptionPrefixEnd(argv) : 1
         var idx = 1
         while idx < argv.count {
-            let rawToken = argv[idx].trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawToken = visitScript == nil ? argv[idx].trimmingCharacters(in: .whitespacesAndNewlines) : argv[idx]
             let token = idx < longOptionPrefixEnd && rawToken.hasPrefix("-") && !rawToken.hasPrefix("--")
                 ? "-" + rawToken : rawToken
+            if let visitScript {
+                if token == "-" || token == "--" ||
+                    (token == "+" && ["zsh", "ksh", "mksh"].contains(ExecCommandToken.basenameLower(argv[0])))
+                {
+                    if idx + 1 < argv.count { visitScript(idx + 1) }
+                    return nil
+                }
+                if self.isPosixShortOption(token, containing: "s") || token.isEmpty { return nil }
+            }
             if token.isEmpty {
                 idx += 1
                 continue
@@ -161,6 +194,7 @@ enum ExecInlineCommandParser {
                     inlineCommand: nil)
             }
             if allowCombinedC, !token.hasPrefix("-"), !token.hasPrefix("+") {
+                visitScript?(idx)
                 break
             }
             let combinedValueCount = allowCombinedC ? self.combinedSeparateValueOptionCount(token) : 0
@@ -182,16 +216,7 @@ enum ExecInlineCommandParser {
         flags: Set<String>,
         allowCombinedC: Bool) -> String?
     {
-        guard let match = self.findMatch(argv, flags: flags, allowCombinedC: allowCombinedC) else {
-            return nil
-        }
-        if let inlineCommand = match.inlineCommand {
-            return inlineCommand
-        }
-        let payload = match.valueTokenIndex < argv.count
-            ? argv[match.valueTokenIndex]
-            : ""
-        return payload.isEmpty ? nil : payload
+        self.findMatch(argv, flags: flags, allowCombinedC: allowCombinedC)?.payload(in: argv)
     }
 
     private static func parseCombinedCommandFlag(_ token: String) -> CombinedCommandFlag? {

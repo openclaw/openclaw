@@ -267,6 +267,49 @@ struct ExecAllowlistTests {
             timed, cwd: cwd.path, env: [:], reviewed: files([]), requireReview: true) == nil)
         let checked = try #require(await ExecHostExecutor.wrappedExecutables(
             timed, cwd: cwd.path, env: [:], reviewed: files([], script: binding), requireReview: true))
+        let dash = root.appendingPathComponent("-x")
+        try original.write(to: dash)
+        for (index, command) in [
+            (2, ["/bin/sh", "-", "-x", "report"]),
+            (2, ["/bin/sh", "--", "job.sh"]),
+            (2, ["/bin/sh", "-e", "job.sh"]),
+            (2, ["/bin/bash", "-eu", "job.sh"]),
+            (3, ["/bin/bash", "-o", "errexit", "job.sh"]),
+            (3, ["/usr/bin/env", "/bin/sh", "-e", "job.sh"]),
+        ] {
+            let script = ExecReviewedExecutable(argvIndex: index, path: cwd.path + "/" + command[index], sha256: digest)
+            #expect(await ExecHostExecutor.wrappedExecutables(
+                command, cwd: cwd.path, env: [:], requireReview: true) == nil)
+            #expect(await ExecHostExecutor.wrappedExecutables(
+                command, cwd: cwd.path, env: [:], reviewed: files([], script: script), requireReview: true) != nil)
+        }
+        for command in [["/bin/sh", "-c", "echo OK"], ["/bin/sh", "-s", "job.sh"]] {
+            #expect(await ExecHostExecutor.wrappedExecutables(
+                command, cwd: cwd.path, env: [:], requireReview: true) != nil)
+        }
+        let attached = ExecReviewedExecutable(argvIndex: 1, path: binding.path, sha256: digest)
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            ["/usr/bin/sed", "-f./job.sh", "input"],
+            cwd: cwd.path,
+            env: [:],
+            reviewed: files([], script: attached),
+            requireReview: true) != nil)
+        let prefix = ["/usr/bin/time", "-p", "/usr/bin/env", "-S"]
+        for value in ["LABEL='two words'", "X=1 Y=2"] {
+            #expect(await ExecHostExecutor.wrappedExecutables(
+                prefix + [value, "/bin/date", "-u"], cwd: cwd.path, env: [:], requireReview: true) != nil)
+        }
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            prefix + ["LABEL=ok /bin/echo OTHER", "/bin/date"], cwd: cwd.path, env: [:]) == nil)
+        let inline = ["/bin/sh", "-c", "'\(link)' 'two words'"]
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            inline, cwd: cwd.path, env: [:], requireReview: true) == nil)
+        let carried = try #require(await ExecHostExecutor.wrappedExecutables(
+            inline, cwd: cwd.path, env: [:], reviewed: files([reviewed]), requireReview: true))
+        #expect(carried.contains(child))
+        let nested = ["/bin/sh", "-c", "/bin/sh -c \"/usr/bin/time -p '\(link)' report\""]
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            nested, cwd: cwd.path, env: [:], reviewed: files([reviewed]), requireReview: true) != nil)
         let selectedScript = checked.first(where: \.isScript)
         let operand = try #require(selectedScript)
         #expect(ExecCommandResolution.revalidateApprovalExecutable(operand, cwd: cwd.path, env: [:]))
@@ -278,6 +321,8 @@ struct ExecAllowlistTests {
         #expect(current())
         try Data("other".utf8).write(to: target)
         #expect(!current())
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            inline, cwd: cwd.path, env: [:], reviewed: files([reviewed]), requireReview: true) == nil)
         #expect(await !savedChild())
         try original.write(to: target)
         #expect(current())

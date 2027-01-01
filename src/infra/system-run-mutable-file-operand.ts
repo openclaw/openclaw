@@ -173,7 +173,9 @@ export function unwrapArgvForMutableOperand(argv: string[]) {
     current = next;
   }
   const powerShell = resolvePowerShellInvocation(current);
-  const fileWrapper = dispatches.some(({ wrapper }) => wrapper === "flock" || wrapper === "time");
+  const fileWrapper = dispatches.some(
+    ({ wrapper }) => wrapper === "flock" || wrapper === "time" || wrapper === "timeout",
+  );
   const inspectedPayload =
     fileWrapper &&
     isPosixScriptShell(current[0] ?? "") &&

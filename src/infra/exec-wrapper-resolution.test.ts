@@ -181,7 +181,16 @@ describe("unwrapKnownDispatchWrapperInvocation", () => {
     expect(inspectDispatchEnvironment(["time", "--version"]).incomplete).toBe(false);
     expect(inspectDispatchEnvironment(["flock", "-V"]).incomplete).toBe(false);
     expect(inspectDispatchEnvironment(["flock", "-h"]).incomplete).toBe(false);
-    expect(inspectDispatchEnvironment(["xcrun", "--show-sdk-path"]).incomplete).toBe(false);
+    for (const query of ["--show-sdk-path", "--show-sdk-version"]) {
+      for (const selection of [[], ["--sdk", "macosx"]]) {
+        const argv = ["xcrun", ...selection, query];
+        expect(inspectDispatchEnvironment(argv).incomplete).toBe(false);
+        expect(resolveDispatchWrapperTrustPlan(argv)).toMatchObject({ argv, policyBlocked: true });
+        expect(inspectDispatchEnvironment([...argv, "env", "A=B", "true"]).incomplete).toBe(
+          process.platform === "darwin",
+        );
+      }
+    }
     expect(inspectDispatchEnvironment(["env", "-v", "X=1", "true"])).toEqual({
       assignmentKeys: ["X"],
       incomplete: false,

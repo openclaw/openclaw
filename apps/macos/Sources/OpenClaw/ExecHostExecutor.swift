@@ -79,7 +79,8 @@ enum ExecHostExecutor {
         }
         let reusable = !needsPrompt && security == .allowlist && !explicitlyApproved && context
             .authorizationBasis != nil
-        guard let executionCommand = reusable && wrapperRequest == nil ? context.boundCommand : validatedRequest.command else {
+        let useLocalBinding = reusable && wrapperRequest == nil
+        guard let executionCommand = useLocalBinding ? context.boundCommand : validatedRequest.command else {
             return self.errorResponse(
                 code: "UNAVAILABLE",
                 message: "SYSTEM_RUN_DENIED: reusable approval could not bind executable",
@@ -91,7 +92,8 @@ enum ExecHostExecutor {
             cwd: effectiveCwd,
             env: context.env,
             reviewed: request.reviewedFiles,
-            requireReview: requireReview)
+            requireReview: requireReview,
+            check: check)
         guard !Task.isCancelled else { return self.cancelledResponse() }
         guard let wrapped else {
             return self.unverifiedProgramResponse(missingReview: requireReview && request.reviewedFiles == nil)
@@ -209,55 +211,81 @@ enum ExecHostExecutor {
         cwd: String,
         env: [String: String],
         reviewed: ExecReviewedFiles? = nil,
-        requireReview: Bool = false) async -> [ExecApprovalExecutableSnapshot]?
+        requireReview: Bool = false,
+        check: ExecApprovalExecutableSnapshot.Check = .content) async -> [ExecApprovalExecutableSnapshot]?
     {
         guard !command.isEmpty, let indices = self.wrappedProgramIndices(command) else { return nil }
-        var evidence = (reviewed?.executables ?? [])[...]
+        var evidence = reviewed?.executables ?? []
         var snapshots: [ExecApprovalExecutableSnapshot] = []
         let program = indices.last ?? 0
         let arguments = command.dropFirst(program + 1)
+        let name = ExecCommandToken.basenameLower(command[program])
+        var selected = indices.map { ($0, command[$0]) }
+        if selected.isEmpty, !evidence.isEmpty { selected.append((0, command[0])) }
         if requireReview || reviewed != nil {
-            let name = ExecCommandToken.basenameLower(command[program])
             if name == "cat", reviewed == nil,
                arguments.contains(where: { !$0.hasPrefix("/") && !$0.hasPrefix("-") }) { return nil }
-            if ExecShellWrapperParser.isShellWrapperExecutable(name),
-               let first = arguments.first, !first.hasPrefix("-"), reviewed?.script?.argvIndex != arguments.startIndex
-            { return nil }
+            let operand = ExecInlineCommandParser.reviewedOperand(Array(command[program...]))
+            if let index = operand.script, reviewed?.script?.argvIndex != program + index { return nil }
+            selected += Self.payloadPrograms(operand.command).map { (program, $0) }
         }
         if let script = reviewed?.script {
-            guard arguments.indices.contains(script.argvIndex),
-                  let snapshot = ExecCommandResolution.approvalScript(command[script.argvIndex], cwd: cwd),
+            guard arguments.indices.contains(script.argvIndex) else { return nil }
+            let token = command[script.argvIndex]
+            let operand = Self.programOperand(token, name: name)
+            guard let snapshot = ExecCommandResolution.approvalScript(operand, cwd: cwd),
                   script.matches(snapshot)
             else { return nil }
             snapshots.append(snapshot)
         }
-        let selected = indices.isEmpty && !evidence.isEmpty ? [0] : indices
-        let requiresEvidence = reviewed != nil || (requireReview && indices.contains {
-            ["time", "flock"].contains(ExecCommandToken.basenameLower(command[$0]))
-        })
-        for index in selected {
+        for (index, token) in selected {
             guard !Task.isCancelled,
-                  let resolution = ExecCommandResolution.resolve(command: [command[index]], cwd: cwd, env: env),
+                  let resolution = ExecCommandResolution.resolve(command: [token], cwd: cwd, env: env),
                   let path = resolution.resolvedPath,
-                  let snapshot = ExecCommandResolution.approvalExecutable(resolution, check: .content)
+                  let snapshot = ExecCommandResolution.approvalExecutable(
+                      resolution, check: reviewed == nil ? check : .content)
             else { return nil }
-            if requiresEvidence,
+            if requireReview || reviewed != nil,
                !["/bin", "/usr/bin", "/sbin", "/usr/sbin"].contains((path as NSString).deletingLastPathComponent)
             {
-                guard let expected = evidence.popFirst(),
-                      expected.argvIndex == index,
-                      expected.matches(snapshot)
+                guard let match = evidence.firstIndex(where: { $0.argvIndex == index && $0.matches(snapshot) })
                 else { return nil }
+                evidence.remove(at: match)
             }
             snapshots.append(snapshot)
         }
         return evidence.isEmpty ? snapshots : nil
     }
 
-    private nonisolated static func wrappedProgramIndices(_ command: [String]) -> [Int]? {
+    private nonisolated static func programOperand(_ token: String, name: String) -> String {
+        let prefix: String
+        switch name {
+        case "sed", "gsed": prefix = #"^(?:-[EHabnrsuz]*f|--file=)"#
+        case "awk", "gawk", "mawk", "nawk": prefix = #"^(?:-[fE]|--(?:file|exec|include)=)"#
+        default: return token
+        }
+        guard let range = token.range(of: prefix, options: .regularExpression) else { return token }
+        return String(token[range.upperBound...])
+    }
+
+    private nonisolated static func payloadPrograms(_ payload: String?, depth: Int = 0) -> [String] {
+        guard depth < ExecEnvInvocationUnwrapper.maxWrapperDepth,
+              let payload,
+              let segments = ExecCommandResolution.literalCommands(payload)
+        else { return [] }
+        return segments.flatMap { segment -> [String] in
+            guard let indices = Self.wrappedProgramIndices(segment, nested: true),
+                  let program = indices.last else { return [] }
+            let selected = indices.map { segment[$0] }.filter { $0.contains("/") }
+            let inner = ExecInlineCommandParser.reviewedOperand(Array(segment[program...]))
+            return selected + Self.payloadPrograms(inner.command, depth: depth + 1)
+        }
+    }
+
+    private nonisolated static func wrappedProgramIndices(_ command: [String], nested: Bool = false) -> [Int]? {
         var current = command[...]
         var indices: [Int] = []
-        var wrapped = false
+        var wrapped = nested
         for _ in 0...32 {
             guard let selector = current.first else { return wrapped ? indices : [] }
             indices.append(current.startIndex)
@@ -275,7 +303,8 @@ enum ExecHostExecutor {
             case "arch", "caffeinate", "nice", "nohup", "sandbox-exec", "script", "stdbuf", "xcrun":
                 break
             default:
-                return wrapped ? indices : []
+                let shell = indices.count > 1 && ExecShellWrapperParser.isShellWrapperExecutable(selector)
+                return wrapped || shell ? indices : []
             }
             current = current.dropFirst()
             while let option = current.first, option.hasPrefix("-"), option != "-" {

@@ -59,6 +59,24 @@ const XCRUN_FLAG_OPTIONS = new Set([
   "-v",
   "--verbose",
 ]);
+
+function isXcrunSdkQuery(argv: string[]) {
+  let index = 1;
+  while (argv[index] === "--sdk" || argv[index] === "--toolchain") {
+    const value = argv[index + 1];
+    if (!value || value.startsWith("-")) {
+      return false;
+    }
+    index += 2;
+  }
+  return (
+    index === argv.length - 1 &&
+    /^--show-sdk-(?:path|version|build-version|platform-path|platform-version)$/u.test(
+      argv[index] ?? "",
+    )
+  );
+}
+
 function isKnownArchSelectorToken(token: string): boolean {
   return (
     token === "-arm64" ||
@@ -300,12 +318,7 @@ export function inspectDispatchInvocation(
   if (wrapper === "time") {
     return { wrapper, ...inspectTimeInvocation(argv) };
   }
-  if (
-    wrapper === "xcrun" &&
-    (argv[1] === "--find" ||
-      argv[1] === "-f" ||
-      (argv.length === 2 && argv[1] === "--show-sdk-path"))
-  ) {
+  if (wrapper === "xcrun" && (argv[1] === "--find" || argv[1] === "-f" || isXcrunSdkQuery(argv))) {
     return { wrapper, command: null };
   }
   if (

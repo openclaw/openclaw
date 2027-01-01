@@ -273,40 +273,50 @@ const LOGIN_CWD_DENIED =
   "SYSTEM_RUN_DENIED: interactive startup or login can change the approved directory. Run the script directly without startup options.";
 
 const inputFlags = {
-  cp: /^-(?:[afHilLnPpRrTvx]+|-(?:archive|force|interactive|no-clobber|recursive|verbose|no-target-directory))$/u,
+  cp: /^-(?:[afHilLnPpRrTuvx]+|-(?:archive|force|interactive|no-clobber|recursive|update|verbose|no-target-directory))$/u,
+  mv: /^-(?:[finTuv]+|-(?:force|interactive|no-clobber|no-target-directory|update|verbose))$/u,
+  mkdir: /^-(?:[pv]+|-(?:parents|verbose))$/u,
+  rm: /^-(?:[dfiIrRv]+|-(?:dir|force|interactive|recursive|verbose))$/u,
   cat: /^-(?:[AbeElnstTuv]+|-(?:number(?:-nonblank)?|show-(?:all|ends|tabs|nonprinting)|squeeze-blank))$/u,
   ls: /^-(?:[1AaBbCcdFfgHhikLlmnopqRrSstUuvx]+|-(?:all|almost-all|directory|human-readable|reverse|size|color(?:=always|=auto|=never)?))$/u,
   touch: /^-(?:[acfmh]+|-(?:no-create|no-dereference))$/u,
-  grep: /^-(?:[abcEFGHiIhLlnosqsvwx]+|-(?:quiet|silent|ignore-case|fixed-strings|extended-regexp|line-number|invert-match|word-regexp|line-regexp))$/u,
+  grep: /^-(?:[abcEFGHiIhLlnosqrRsvwx]+|-(?:quiet|silent|ignore-case|fixed-strings|extended-regexp|line-number|invert-match|word-regexp|line-regexp|(?:dereference-)?recursive|colou?r(?:=always|=auto|=never)?))$/u,
   ln: /^-(?:[FfhinrsvLPT]+|-(?:relative|symbolic|force|no-dereference|logical|physical|verbose|no-target-directory))$/u,
 };
 
-function grepValueOption(
-  token: Extract<ReturnType<typeof parseExecArgvToken>, { kind: "option" }>,
-) {
-  const flags = token.style === "long" ? [token.flag] : token.flags;
+function hasInputFlags(name: string): name is keyof typeof inputFlags {
+  return Object.hasOwn(inputFlags, name);
+}
+
+function grepOption(token: Extract<ReturnType<typeof parseExecArgvToken>, { kind: "option" }>) {
+  const flags = token.style === "long" ? [token.raw] : token.flags;
+  let recursive = false;
   for (const [index, flag] of flags.entries()) {
     if (inputFlags.grep.test(flag)) {
+      recursive ||= flag === "-r" || flag === "-R" || flag.endsWith("recursive");
       continue;
     }
-    const patternFile = flag === "-f" || flag === "--file";
-    const file = patternFile || flag === "--exclude-from";
-    if (!file && !SAFE_BIN_PROFILES.grep?.allowedValueFlags?.has(flag)) {
+    const key = token.style === "long" ? token.flag : flag;
+    const patternFile = key === "-f" || key === "--file";
+    const file = patternFile || key === "--exclude-from";
+    if (!file && !SAFE_BIN_PROFILES.grep?.allowedValueFlags?.has(key)) {
       return null;
     }
     return {
+      recursive,
       file,
-      pattern: patternFile || flag === "-e" || flag === "--regexp",
+      pattern: patternFile || key === "-e" || key === "--regexp",
       value:
         token.style === "long" ? token.inlineValue : token.cluster.slice(index + 1) || undefined,
     };
   }
-  return null;
+  return { recursive };
 }
 
 function hasOnlyAbsoluteInputs(name: keyof typeof inputFlags, args: string[]) {
   let options = true;
   let needsPattern = name === "grep";
+  let implicitDirectory = false;
   let inputs = 0;
   for (let index = 0; index < args.length; index++) {
     const arg = args[index] ?? "";
@@ -314,12 +324,19 @@ function hasOnlyAbsoluteInputs(name: keyof typeof inputFlags, args: string[]) {
     if (options && token.kind === "terminator") {
       options = false;
     } else if (options && token.kind === "option") {
-      if (inputFlags[name].test(arg)) {
+      if (name !== "grep") {
+        if (!inputFlags[name].test(arg)) {
+          return false;
+        }
         continue;
       }
-      const option = name === "grep" && grepValueOption(token);
+      const option = grepOption(token);
       if (!option) {
         return false;
+      }
+      implicitDirectory ||= option.recursive;
+      if (!("value" in option)) {
+        continue;
       }
       const value = option.value ?? args[++index];
       if (value === undefined || (option.file && !path.isAbsolute(value))) {
@@ -341,10 +358,12 @@ function hasOnlyAbsoluteInputs(name: keyof typeof inputFlags, args: string[]) {
       }
     }
   }
-  if (name === "cp") {
+  if (name === "cp" || name === "mv") {
     return inputs >= 2;
   }
-  return name === "ln" ? inputs === 2 : name === "cat" || name === "grep" || inputs > 0;
+  return name === "ln"
+    ? inputs === 2
+    : name === "cat" || (name === "grep" && !implicitDirectory) || inputs > 0;
 }
 
 function isDirectoryIndependentTest(args: string[]) {
@@ -443,14 +462,7 @@ async function hasRelativeInput(
   if (dynamic) {
     return true;
   }
-  if (
-    name === "cat" ||
-    name === "ls" ||
-    name === "ln" ||
-    name === "touch" ||
-    name === "grep" ||
-    name === "cp"
-  ) {
+  if (hasInputFlags(name)) {
     return !hasOnlyAbsoluteInputs(name, argv.slice(1));
   }
   const profile = SAFE_BIN_PROFILES[name];
@@ -824,16 +836,41 @@ export async function resolveSystemRunFiles(params: {
     !direct &&
     (operand.snapshot || params.reviewed || params.relativeScriptSegments?.has(0)) &&
     usesRelativeScript(shell);
-  if (direct && (!bound || !fileWrapper)) {
-    if (!bound || !params.delegated) {
+  const stat = params.approvedCwdSnapshot?.stat;
+  const bindDirectory = (file: SystemRunApprovalFileOperand) =>
+    stat
+      ? {
+          ...file,
+          sha256: sha256Hex(JSON.stringify([file, params.cwd, String(stat.dev), String(stat.ino)])),
+        }
+      : file;
+  if (direct && (!fileWrapper || (!bound && !params.delegated))) {
+    if (!params.bindOperand && !params.delegated) {
       return operand;
     }
     const program = await resolveExternalLauncher(unwrapped.argv, lookup);
+    const reviewedDirectory =
+      hasRelativeSelector(program) || (await hasRelativeInput(program, params.cwd));
+    const file =
+      reviewedDirectory &&
+      stat &&
+      params.bindOperand &&
+      !operand.snapshot &&
+      program.resolvedRealPath
+        ? await snapshotFileOperandAtPath({
+            argvIndex: unwrapped.baseIndex,
+            filePath: program.resolvedRealPath,
+          })
+        : operand;
+    if (!file.ok) {
+      return file;
+    }
     return {
-      ...operand,
+      ok: true,
+      snapshot: reviewedDirectory && file.snapshot ? bindDirectory(file.snapshot) : file.snapshot,
+      shellBound: file !== operand,
       reviewedScript,
-      reviewedDirectory:
-        hasRelativeSelector(program) || (await hasRelativeInput(program, params.cwd)),
+      reviewedDirectory,
     };
   }
   if (!direct && !transport && !operand.snapshot && !directScript && !scriptStartup) {
@@ -872,7 +909,6 @@ export async function resolveSystemRunFiles(params: {
   const files: { argvIndex: number; resolvedPath: string; reviewed?: boolean }[] = [];
   const needsReview = (resolvedPath: string) =>
     params.delegated &&
-    fileWrapper &&
     !["/bin", "/usr/bin", "/sbin", "/usr/sbin"].includes(path.dirname(resolvedPath));
   let boundArgv: string[] | undefined;
   const bindProgram = (index: number, resolvedPath: string, pin = params.delegated) => {
@@ -941,7 +977,8 @@ export async function resolveSystemRunFiles(params: {
       receiver &&
       (hasRelativeSelector(outerLauncher) || (await hasRelativeInput(outerLauncher, params.cwd)))
     ) {
-      receiver.requiresDirectory = true;
+      receiver.requiresDirectory = terminal?.wrapper !== "timeout";
+      receiver.relativeOperand ||= !receiver.requiresDirectory;
       directoryInput = true;
     }
     if (params.bindOperand || (params.delegated && fileWrapper)) {
@@ -1174,12 +1211,13 @@ export async function resolveSystemRunFiles(params: {
           lookupName = rawExecutable;
         }
         if (
-          params.bindOperand &&
-          resolvedPath !== operand.snapshot?.path &&
-          ((pinLookup && !path.isAbsolute(rawExecutable)) ||
-            (await pathLooksMutableForShellPayload(resolvedPath)))
+          needsReview(resolvedPath) ||
+          (params.bindOperand &&
+            resolvedPath !== operand.snapshot?.path &&
+            ((pinLookup && !path.isAbsolute(rawExecutable)) ||
+              (await pathLooksMutableForShellPayload(resolvedPath))))
         ) {
-          files.push({ argvIndex, resolvedPath });
+          bindProgram(argvIndex, resolvedPath, false);
         }
         if (pin) {
           if (!step) {
@@ -1267,7 +1305,7 @@ export async function resolveSystemRunFiles(params: {
       }
       pins.push({ step: launch.step, argv: execution.argv, resolvedPath });
     }
-    files.push({ argvIndex, resolvedPath });
+    bindProgram(argvIndex, resolvedPath, false);
   }
   if (pins.length && shellCommand) {
     const rendered = renderBoundShellLaunchers(shellCommand, pins, scopes);
@@ -1317,12 +1355,8 @@ export async function resolveSystemRunFiles(params: {
       ),
     };
   }
-  const stat = params.approvedCwdSnapshot?.stat;
-  if (snapshot && stat && (directoryInput || isPosixScriptShell(name))) {
-    snapshot = {
-      ...snapshot,
-      sha256: sha256Hex(JSON.stringify([snapshot, params.cwd, String(stat.dev), String(stat.ino)])),
-    };
+  if (snapshot && (directoryInput || isPosixScriptShell(name))) {
+    snapshot = bindDirectory(snapshot);
   }
   return {
     ok: true,

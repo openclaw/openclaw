@@ -255,13 +255,13 @@ struct ExecCommandResolution {
                 return []
             }
             guard let shellCommand = shell.command,
-                  let segments = splitShellCommandChain(shellCommand)
+                  let segments = self.literalCommands(shellCommand)
             else {
                 // Fail closed: if we cannot safely parse a shell wrapper payload,
                 // treat this as an allowlist miss and require approval.
                 return []
             }
-            commands = segments.map(self.tokenizeShellWords)
+            commands = segments
             if command.first.map(ExecCommandToken.basenameLower) == "sh" {
                 guard var launcher = self.resolveInvocation(command, cwd: cwd, env: env) else { return [] }
                 if launcher.resolvedRealPath != "/bin/sh" {
@@ -657,13 +657,13 @@ struct ExecCommandResolution {
                 return
             }
             guard let shellCommand = shell.command,
-                  let segments = splitShellCommandChain(shellCommand) else { return }
+                  let segments = self.literalCommands(shellCommand) else { return }
             if command.first.map(ExecCommandToken.basenameLower) == "sh",
                self.resolveInvocation(command, cwd: cwd, env: env)?.resolvedRealPath != "/bin/sh"
             {
                 return
             }
-            children = segments.map(self.tokenizeShellWords)
+            children = segments
             childRawCommand = nil
         }
 
@@ -756,6 +756,10 @@ struct ExecCommandResolution {
         "xcrun",
         "yarn",
     ])
+
+    static func literalCommands(_ command: String) -> [[String]]? {
+        self.splitShellCommandChain(command)?.map(self.tokenizeShellWords)
+    }
 
     private static func tokenizeShellWords(_ command: String) -> [String] {
         let trimmed = self.trimmingShellWordSeparators(command)

@@ -1191,22 +1191,26 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       expect(await prepareCwd([...timed, "jump/../report"], cwd)).toMatchObject({ ok: false });
       requireApprovalPlan(await prepareCwd([...timed, "nested/../report"], cwd));
       const args = ["a", "", "c"];
-      const delegated = await runMac({
-        command: [...prefix, "report", ...args],
-        cwd,
-        approved: true,
-        security: "allowlist",
-        runViaResponse: macSuccess(),
-      });
-      const request = readMacCall(delegated.requestExecHost).request;
-      expect(request?.command).toEqual([...prefix, report, ...args]);
-      expect(request?.reviewedFiles?.executables).toEqual([
-        {
-          argvIndex: prefix.length,
-          path: fs.realpathSync(report),
-          sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
-        },
-      ]);
+      const timeout = executable(cwd, "timeout");
+      for (const launcher of [prefix, [timeout, "5"]]) {
+        const delegated = await runMac({
+          command: [...launcher, "report", ...args],
+          cwd,
+          approved: true,
+          security: "allowlist",
+          runViaResponse: macSuccess(),
+        });
+        const request = readMacCall(delegated.requestExecHost).request;
+        expect(request?.command).toEqual([...launcher, report, ...args]);
+        const expected = launcher[0] === timeout ? [timeout, report] : [report];
+        expect(request?.reviewedFiles?.executables).toEqual(
+          expected.map((file) => ({
+            argvIndex: file === timeout ? 0 : launcher.length,
+            path: fs.realpathSync(file),
+            sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+          })),
+        );
+      }
       const changedLookup = [...prefix, "-P", "/usr/bin"];
       expect(await prepareCwd([...changedLookup, "report"], cwd)).toMatchObject({
         ok: false,
@@ -1345,10 +1349,17 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         "/bin/ls --reverse /etc",
         "/usr/bin/grep -q WORK /etc/hosts",
         "/usr/bin/grep -m 1 WORK /etc/hosts",
+        "/usr/bin/grep --color=never WORK /etc/hosts",
+        "/usr/bin/grep -er",
+        "/usr/bin/grep -r WORK /etc/hosts",
         "/usr/bin/grep -im1 WORK /etc/hosts",
         "/usr/bin/grep --max-count=1 WORK /etc/hosts",
         "/usr/bin/grep -f /etc/hosts /etc/hosts",
         "/bin/cp -p /etc/hosts /tmp/output",
+        "/bin/cp -u /etc/hosts /tmp/output",
+        "/bin/mv -n /tmp/source /tmp/output",
+        "/bin/mkdir -p /tmp/output",
+        "/bin/rm -r /tmp/output",
         "/usr/bin/grep -e pattern -- /etc/hosts",
       ]) {
         requireApprovalPlan(await prepare(input));
@@ -1363,6 +1374,11 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         "/usr/bin/grep -q WORK missing",
         "/usr/bin/grep -m 1 WORK missing",
         "/usr/bin/grep -ifmissing /etc/hosts",
+        "/usr/bin/grep --color=never -r WORK",
+        "/bin/mv /tmp/source output",
+        "/bin/mkdir -p build",
+        "/bin/rm -r build",
+        "/bin/cp -u /etc/hosts output",
         "/bin/cp /etc/hosts output",
         "/usr/bin/grep -f pattern /etc/hosts",
         "/bin/ln /tmp/input",
@@ -1789,6 +1805,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const script = path.join(root, "job.sh");
       fs.writeFileSync(script, "/bin/cat note.txt\n");
       for (const command of [
+        ["/bin/cat", "note.txt"],
         ["/bin/sh", "-c", "/bin/cat note.txt"],
         ["/bin/sh", "-c", "/bin/ls"],
         ...(process.platform === "linux"
@@ -2273,6 +2290,22 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       expect((await invoke("/bin/date -u", "date")).requestExecHost).not.toHaveBeenCalled();
       const explicit = await invoke("/bin/date -u", fs.realpathSync("/bin/date"));
       expect(readMacCall(explicit.requestExecHost).request).not.toHaveProperty("lookupName");
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", {
+          main: { allowlist: [{ pattern: fs.realpathSync("/bin/cat") }] },
+        }),
+      );
+      const relative = await runMac({
+        command: ["/bin/cat", "note.txt"],
+        cwd,
+        security: "allowlist",
+        runViaResponse: macSuccess(),
+      });
+      const stat = fs.statSync(cwd, { bigint: true });
+      expect(readMacCall(relative.requestExecHost).request?.reviewedFiles).toMatchObject({
+        device: String(stat.dev),
+        inode: String(stat.ino),
+      });
     },
   );
 
@@ -2341,13 +2374,13 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       );
       fs.writeFileSync(executable(bin, "report"), '#!/bin/sh\nprintf "%s" "$1"\n');
       vi.stubEnv("PATH", `${bin}:/usr/bin:/bin`);
-      for (const payload of [
-        `/bin/sh -c 'env /usr/bin/printf "two words"'`,
-        'env report "two words"',
-        'env LANG=C report "two words"',
-        'env -u LANG report "two words"',
-        'report "two words"',
-      ]) {
+      for (const [payload, programs] of [
+        [`/bin/sh -c 'env /usr/bin/printf "two words"'`, ["env"]],
+        ['env report "two words"', ["env", "report"]],
+        ['env LANG=C report "two words"', ["env", "report"]],
+        ['env -u LANG report "two words"', ["env", "report"]],
+        ['report "two words"', ["report"]],
+      ] as const) {
         const run = await runMac({
           command: ["/bin/sh", "-c", payload],
           rawCommand: payload,
@@ -2357,6 +2390,9 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         });
         const { request } = readMacCall(run.requestExecHost);
         const result = await runLocalProcess(request.command, cwd, { PATH: "/usr/bin:/bin" }, 5000);
+        expect(request.reviewedFiles?.executables.map((file) => file.path).toSorted()).toEqual(
+          programs.map((name) => fs.realpathSync(path.join(bin, name))),
+        );
         expect(result.stdout).toBe(
           payload.startsWith("report ") ? "two words" : "prefix:two words",
         );
