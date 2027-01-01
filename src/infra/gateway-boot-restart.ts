@@ -77,14 +77,20 @@ export function takeGatewayStartupDiagnostic(fallbackStartedAtMs: number) {
   let destination: string | undefined;
   let phases: DiagnosticPhaseSnapshot[] | undefined = [];
   let phasesDropped = 0;
+  const selectDestination = () => {
+    const current = getDiagnosticTraceDestinationKey();
+    if (phases && current !== destination) {
+      destination = current;
+      phases.length = 0;
+      phasesDropped = 0;
+    }
+    return current === destination;
+  };
   const record = (phase: DiagnosticPhaseSnapshot) => {
-    if (!hasDiagnosticTracePropagationConsumer()) {
+    if (!hasDiagnosticTracePropagationConsumer() || !selectDestination()) {
       return false;
     }
     if (root) {
-      if (destination !== getDiagnosticTraceDestinationKey()) {
-        return false;
-      }
       emitDiagnosticPhaseCompleted(phase, createChildDiagnosticTraceContext(root));
     } else if (!phases) {
       return false;
@@ -96,6 +102,7 @@ export function takeGatewayStartupDiagnostic(fallbackStartedAtMs: number) {
     return true;
   };
   const finish = (milestone: "sidecars.ready" | "close") => {
+    selectDestination();
     const pending = phases;
     phases = undefined;
     if (
@@ -106,7 +113,6 @@ export function takeGatewayStartupDiagnostic(fallbackStartedAtMs: number) {
       return;
     }
     const endedAt = Date.now();
-    destination = getDiagnosticTraceDestinationKey();
     root = createDiagnosticTraceContext();
     emitTrustedDiagnosticEvent({
       type: "diagnostic.phase.completed",

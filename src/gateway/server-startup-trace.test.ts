@@ -212,6 +212,38 @@ describe("gateway startup trace", () => {
     },
   );
 
+  it("does not replay buffered phases to a different collector before readiness", async () => {
+    const attach = (traceDestinationKey: string) =>
+      registerDiagnosticTracePropagationBridge({
+        traceDestinationKey,
+        prepareEvent: () => {},
+        resolveTraceContext: (trace) => trace,
+      });
+    const startup = createGatewayStartupTrace(createSubsystemLogger("gateway-startup-test"));
+    const first = attach("first");
+    try {
+      await startup.measure("sidecars.total", () => {});
+    } finally {
+      first();
+    }
+    const second = attach("second");
+    const names: string[] = [];
+    const unsubscribe = onOtelPhase((event) => {
+      if (event.type === "diagnostic.phase.completed") {
+        names.push(event.name);
+      }
+    });
+    try {
+      await startup.measure("sidecars.channels", () => {});
+      startup.mark("sidecars.ready");
+      expect(names).toEqual(["gateway.startup", "sidecars.channels"]);
+    } finally {
+      startup.close();
+      unsubscribe();
+      second();
+    }
+  });
+
   it("reports startup phase overflow on the root without creating extra roots", async () => {
     const detach = registerDiagnosticTracePropagationBridge({
       prepareEvent: () => {},
