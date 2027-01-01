@@ -190,11 +190,7 @@ export async function createCapturedChatSession({
             },
           })
         : false;
-    if (
-      !admitted &&
-      state.chatQueue.length === 0 &&
-      (sent === false || (sent === undefined && !command))
-    ) {
+    if (!admitted && (sent === false || (sent === undefined && !command))) {
       if (
         signal.aborted ||
         !isCurrent() ||

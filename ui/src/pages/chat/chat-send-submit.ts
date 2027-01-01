@@ -385,7 +385,7 @@ async function submitChat(
     if (parsed?.command.key === "btw") {
       if (attachments?.some((item) => item.recordedAudio)) {
         setChatError(host, t("chat.composer.recordingMainChatOnly"));
-        return undefined;
+        return false;
       }
       host.chatRunError = null;
       const text = extractCompanionCommandQuestion(userMessage);
@@ -895,6 +895,9 @@ async function submitChat(
         cancelChatDelivery(host, queued, recovery);
       }
       setChatError(host, formatChatQueueAdmissionError(admissionResult, Boolean(inlineEdit)));
+      if (admissionResult === "unverified") {
+        opts.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });
+      }
       return false;
     }
     if (!admittedDurably) {
@@ -908,6 +911,7 @@ async function submitChat(
     retirePrivateChatFailure(host, admission.scope, supersededFailureRunId, inlineFailures);
     setChatError(host, null);
     if (queued.savedRecording) {
+      opts.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });
       return false;
     }
     registerControlUiSendTiming(sendRunId, submitStartedAtMs);

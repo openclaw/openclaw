@@ -30,7 +30,12 @@ describe("handleSendChat browser annotation context", () => {
       ],
     });
 
-    await handleSendChat(host);
+    const onOutboxAdmitted = vi.fn();
+    await handleSendChat(host, undefined, { onOutboxAdmitted });
+    expect(onOutboxAdmitted).toHaveBeenCalledExactlyOnceWith({
+      sessionKey: host.sessionKey,
+      runId: expect.any(String),
+    });
 
     expect(findChatSendPayload(host).message).toBe("First context\n\nSecond context");
   });

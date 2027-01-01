@@ -3158,7 +3158,12 @@ describe("handleSendChat", () => {
         committed = true;
       }
     });
-    await handleSendChat(host);
+    const onOutboxAdmitted = vi.fn();
+    await expect(handleSendChat(host, undefined, { onOutboxAdmitted })).resolves.toBe(false);
+    expect(onOutboxAdmitted).toHaveBeenCalledExactlyOnceWith({
+      sessionKey: host.sessionKey,
+      runId: expect.any(String),
+    });
     expect(committed).toBe(true);
     expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
     expect(host.chatError).toBe(

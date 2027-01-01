@@ -3,13 +3,17 @@ import { createApplicationConfigCapability } from "../../app/config.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
-import { storageTargetForComposer } from "../../lib/chat/outbox-store.ts";
+import {
+  captureChatOutboxAdmission,
+  storageTargetForComposer,
+} from "../../lib/chat/outbox-store.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import { setChatHistoryLoad } from "./chat-history-state.ts";
 import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
+import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { createCapturedChatSession } from "./chat-pane-session-operations.runtime.ts";
 import { consumePaneSessionHandoff } from "./chat-pane-shared.ts";
@@ -35,10 +39,12 @@ function startNewChat({
   newCommandAttachments,
   preservesBoard = true,
   historyLoad,
+  outerNewCommand = false,
 }: {
   newCommandText?: string;
   newCommandAttachments?: ChatAttachment[];
   preservesBoard?: boolean;
+  outerNewCommand?: boolean;
   historyLoad?: "refresh" | "first" | "first-failed";
 } = {}) {
   const state = Object.assign(
@@ -84,24 +90,38 @@ function startNewChat({
   const create = vi.fn(async () => "agent:main:new-chat");
   const onSessionChange = vi.fn(() => true);
   const context = { gateway: createApplicationGateway().gateway } as ApplicationContext;
-  const run = createCapturedChatSession({
-    state: state as unknown as ChatPageHost,
-    context,
-    sessions: { create } as unknown as ApplicationContext["sessions"],
-    paneId: "pane",
-    isCurrent: () => true,
-    onSessionChange,
-    previousSessionKey: boardSessionKey,
-    expiredIncognito: false,
-    preservesBoard,
-    createParams: { agentId: "main" },
-    newCommandText,
-    newCommandAttachments,
-    readCreateAccess: () => ({ allowed: true, requiredScope: "operator.write" }),
-    confirmReset: async () => true,
-    signal: new AbortController().signal,
-  });
-  return { state, run, onSessionChange, context };
+  const capturedNewChat = vi.fn(
+    (capturedText?: string, capturedAttachments?: readonly ChatAttachment[]) =>
+      createCapturedChatSession({
+        state: state as unknown as ChatPageHost,
+        context,
+        sessions: { create } as unknown as ApplicationContext["sessions"],
+        paneId: "pane",
+        isCurrent: () => true,
+        onSessionChange,
+        previousSessionKey: boardSessionKey,
+        expiredIncognito: false,
+        preservesBoard,
+        createParams: { agentId: "main" },
+        newCommandText: capturedText,
+        newCommandAttachments: capturedAttachments,
+        readCreateAccess: () => ({ allowed: true, requiredScope: "operator.write" }),
+        confirmReset: async () => true,
+        signal: new AbortController().signal,
+      }),
+  );
+  state.createChatSession = capturedNewChat;
+  const run = outerNewCommand
+    ? (() => {
+        state.handleChatDraftChange(`/new ${newCommandText}`, []);
+        state.chatAttachments = newCommandAttachments ?? [];
+        state.handleSendChat.mockImplementation((message, options) =>
+          handleSendChat(state, message, options),
+        );
+        return handleSendChat(state);
+      })()
+    : capturedNewChat(newCommandText, newCommandAttachments);
+  return { state, run, onSessionChange, context, capturedNewChat };
 }
 
 describe("createCapturedChatSession on a chat with a board", () => {
@@ -255,6 +275,149 @@ describe("createCapturedChatSession on a chat with a board", () => {
       }
     },
   );
+
+  it("recovers the original when an unrelated newer row is already retained", async () => {
+    const caseId = "unrelated-retained-row";
+    const suffix = "Recover the original captured checklist";
+    const newerDraft = "Keep this newer composer draft";
+    const original = createStagedAttachment("original-with-retained-newer-row");
+    const originalDataUrl = getChatAttachmentDataUrl(original);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ uploadsEnabled: false })),
+    );
+    const uploads = createApplicationConfigCapability({ resourceBasePath: "" });
+    await uploads.refresh();
+    clearChatHistory.mockImplementationOnce(async (host: ChatPageHost) => {
+      host.handleChatDraftChange(newerDraft, []);
+      host.uploadConfig = uploads;
+      const admission = captureChatOutboxAdmission(host, boardSessionKey);
+      const owner = chatOutboxOwner(host);
+      const unrelated = owner.stage(host, admission.scope, {
+        id: "unrelated-newer-row",
+        text: "An unrelated newer retained message",
+        createdAt: 1,
+        sendState: "failed",
+        ...admission.scope,
+      });
+      expect(owner.admit(host, admission, unrelated)).toBe("admitted");
+      return "completed";
+    });
+    const { state, run } = startNewChat({
+      newCommandText: suffix,
+      newCommandAttachments: [original],
+    });
+    const receipts = vi.fn();
+    state.handleSendChat.mockImplementation((message, options) =>
+      handleSendChat(state, message, {
+        ...options,
+        onOutboxAdmitted: (receipt) => {
+          receipts(receipt);
+          options?.onOutboxAdmitted?.(receipt);
+        },
+      }),
+    );
+    await expect(run).resolves.toBe(true);
+    const saved = listStoredChatOutboxes(state).flatMap((outbox) => outbox.queue);
+    const inputs = [
+      { text: state.chatMessage, attachments: state.chatAttachments },
+      ...state.chatQueue,
+      ...saved,
+      ...Object.values(state.chatComposerFallbackByScope).map((draft) => ({
+        text: draft.message,
+        attachments: draft.attachments,
+      })),
+    ];
+    const observation = {
+      caseId,
+      composer: state.chatMessage,
+      originalTextRetained: inputs.some((input) => input.text === suffix),
+      originalFileRetained: inputs.some((input) =>
+        input.attachments?.some((file) => getChatAttachmentDataUrl(file) === originalDataUrl),
+      ),
+      queued: state.chatQueue.map(({ id, text, sendState }) => ({ id, text, sendState })),
+      saved: saved.map(({ id, text, sendState }) => ({ id, text, sendState })),
+      receiptCount: receipts.mock.calls.length,
+      sendCount: requestCalls(state.request, "chat.send").length,
+    };
+    expect(observation.originalTextRetained).toBe(true);
+    expect(observation.originalFileRetained).toBe(true);
+    expect(saved.filter((item) => item.id === "unrelated-newer-row")).toMatchObject([
+      { text: "An unrelated newer retained message", sendState: "failed" },
+    ]);
+    expect(receipts).not.toHaveBeenCalled();
+    expect(observation.sendCount).toBe(0);
+  });
+
+  it("recovers recorded audio after outer /new reaches the /btw refusal", async () => {
+    const caseId = "outer-new-recorded-audio";
+    const suffix = "/btw What is making this sound?";
+    const clip: ChatAttachment = {
+      id: "recorded-reset-clip",
+      fileName: "clip.wav",
+      mimeType: "audio/wav",
+      origin: "file",
+      recordedAudio: true,
+      dataUrl: "data:audio/wav;base64,UklGRg==",
+    };
+    clearChatHistory.mockResolvedValueOnce("completed");
+    const { state, run, capturedNewChat } = startNewChat({
+      newCommandText: suffix,
+      newCommandAttachments: [clip],
+      outerNewCommand: true,
+    });
+    const opening = vi.fn();
+    state.openSessionCompanion = opening;
+    const receipts = vi.fn();
+    state.handleSendChat.mockImplementation((message, options) =>
+      handleSendChat(state, message, {
+        ...options,
+        onOutboxAdmitted: (receipt) => {
+          receipts(receipt);
+          options?.onOutboxAdmitted?.(receipt);
+        },
+      }),
+    );
+    await run;
+    const saved = listStoredChatOutboxes(state).flatMap((outbox) => outbox.queue);
+    const inputs = [
+      { text: state.chatMessage, attachments: state.chatAttachments },
+      ...state.chatQueue,
+      ...saved,
+      ...Object.values(state.chatComposerFallbackByScope).map((draft) => ({
+        text: draft.message,
+        attachments: draft.attachments,
+      })),
+    ];
+    const observation = {
+      caseId,
+      composer: state.chatMessage,
+      originalTextRetained: inputs.some((input) => input.text === suffix),
+      originalFileRetained: inputs.some((input) =>
+        input.attachments?.some(
+          (file) => file.recordedAudio && getChatAttachmentDataUrl(file) === clip.dataUrl,
+        ),
+      ),
+      outerCalls: capturedNewChat.mock.calls.length,
+      resetCalls: clearChatHistory.mock.calls.length,
+      capturedAudio: capturedNewChat.mock.calls[0]?.[1]?.some(
+        (file) => file.recordedAudio && getChatAttachmentDataUrl(file) === clip.dataUrl,
+      ),
+      openingCount: opening.mock.calls.length,
+      receiptCount: receipts.mock.calls.length,
+      sendCount: requestCalls(state.request, "chat.send").length,
+    };
+    expect(observation.outerCalls).toBe(1);
+    expect(observation.resetCalls).toBe(1);
+    expect(observation.capturedAudio).toBe(true);
+    expect(capturedNewChat.mock.calls[0]?.[0]).toBe(suffix);
+    expect(observation.originalTextRetained).toBe(true);
+    expect(observation.originalFileRetained).toBe(true);
+    expect(opening).not.toHaveBeenCalled();
+    expect(receipts).not.toHaveBeenCalled();
+    expect(observation.sendCount).toBe(0);
+    expect(state.lastError).toMatch(/main chat/i);
+  });
 
   it.each(["session", "connection"] as const)(
     "does not recover a failed captured message into a changed %s",
