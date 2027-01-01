@@ -15,6 +15,7 @@ import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "../../state/openclaw-agent-db.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { markCompleteReplyConfig } from "./get-reply-fast-path.test-support.js";
@@ -418,6 +419,72 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
     }
     expect(getReplyPayloadMetadata(result.reply)?.deliverDespiteSourceReplySuppression).toBe(true);
   });
+
+  it.each(["/btw", "/side"])(
+    "keeps the target model and account after %s under a temporary policy",
+    async (alias) => {
+      await withOpenClawTestState({ label: "side-selection" }, async (state) => {
+        const target = "agent:main:main";
+        const fixture = createNativeSlashFixture(
+          path.join(state.sessionsDir(), "sessions.json"),
+          maybeResolveNativeSlashCommandFastReply,
+        );
+        const pins = {
+          sessionId: "side-selection",
+          providerOverride: "anthropic",
+          modelOverride: "claude-fable-5",
+          modelOverrideSource: "user",
+          authProfileOverride: "anthropic:chosen",
+          authProfileOverrideSource: "user",
+        } as const;
+        await state.writeAuthProfiles({
+          version: 1,
+          profiles: {
+            [pins.authProfileOverride]: {
+              type: "api_key",
+              provider: "anthropic",
+              key: "test-only",
+            },
+          },
+        });
+        await fixture.write({ ...pins, updatedAt: Date.now() }, target);
+        expect(fixture.readExact(target)?.entry).toMatchObject(pins);
+        const ask = async (allow: string[]): Promise<unknown> => {
+          handleCommandsMock.mockResolvedValueOnce({
+            shouldContinue: false,
+            reply: { text: "Done" },
+          });
+          const result = await fixture.run({
+            ctx: buildNativeCommandCtx(`${alias} what changed?`, {
+              SessionKey: "telegram:slash:123",
+              CommandTargetSessionKey: target,
+            }),
+            agentDir: state.agentDir(),
+            cfg: fixture.config(
+              {
+                agents: {
+                  defaults: { model: { primary: "openai/gpt-5.5" }, modelPolicy: { allow } },
+                },
+              },
+              { runtimeMode: "full" },
+            ),
+          });
+          expect(result.handled).toBe(true);
+          expect(fixture.readExact(target)?.entry).toMatchObject(pins);
+          return handleCommandsMock.mock.lastCall?.[0];
+        };
+        expect(await ask(["openai/gpt-5.5"])).toMatchObject({
+          provider: "openai",
+          model: "gpt-5.5",
+        });
+        expect(await ask(["openai/gpt-5.5", "anthropic/claude-fable-5"])).toMatchObject({
+          provider: "anthropic",
+          model: pins.modelOverride,
+          sessionEntry: pins,
+        });
+      });
+    },
+  );
 
   it.each([
     ["/context json", "/context json"],

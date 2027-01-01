@@ -169,12 +169,13 @@ export async function resolveReplyDirectives(params: {
     surface: command.surface,
     commandSource: ctx.CommandSource,
   });
+  const sideQuestion = matchSlashCommandToken(command.commandBodyNormalized, "/btw") !== null;
   const canInterpretTextDirectives =
     allowTextCommands &&
     command.isAuthorizedSender &&
     ctx.CommandInterpretationSuppressed !== true &&
-    matchSlashCommandToken(command.commandBodyNormalized, "/followup") === null &&
-    matchSlashCommandToken(command.commandBodyNormalized, "/btw") === null;
+    !sideQuestion &&
+    matchSlashCommandToken(command.commandBodyNormalized, "/followup") === null;
   const aliases = listCommandModelAliases(cfg, agentId, commandText);
   const reservedCommands = aliases.length ? listReservedChatSlashCommandNames() : new Set<string>();
   const isAvailableAlias = (alias: string) =>
@@ -561,18 +562,24 @@ export async function resolveReplyDirectives(params: {
     isFastTestEnv: isFastTestRuntimeEnv(),
   });
 
+  // Selection may clear a temporarily disallowed model and account. Keep both entry
+  // references and the reset notice local to this question, even if the fork is refused.
+  const forkEntry = sideQuestion ? { ...targetSessionEntry } : undefined;
+  const sideQuestionSelection = forkEntry && {
+    sessionEntry: forkEntry,
+    sessionStore: { ...sessionStore, [sessionKey]: forkEntry },
+  };
   let modelState: Awaited<ReturnType<typeof createModelSelectionState>>;
   try {
     modelState = await createModelSelectionState({
       cfg,
       agentId,
       agentCfg,
-      sessionEntry: targetSessionEntry,
-      sessionStore,
+      ...(sideQuestionSelection ?? { sessionEntry: targetSessionEntry, sessionStore }),
       sessionKey,
       parentSessionKey:
         targetSessionEntry.parentSessionKey ?? ctx.ModelParentSessionKey ?? ctx.ParentSessionKey,
-      storePath,
+      storePath: sideQuestionSelection ? undefined : storePath,
       defaultProvider,
       defaultModel,
       primaryProvider,
@@ -595,6 +602,14 @@ export async function resolveReplyDirectives(params: {
     typing.cleanup();
     recordReplyPreRunRejection(resolveReplyOperationRunState(opts), preRunRejection);
     return { kind: "reply" as const, reply };
+  }
+  if (sideQuestionSelection) {
+    modelState = {
+      ...modelState,
+      resetModelOverride: false,
+      resetModelOverrideRef: undefined,
+      resetModelOverrideReason: undefined,
+    };
   }
   ({ provider, model } = modelState);
 
@@ -690,6 +705,7 @@ export async function resolveReplyDirectives(params: {
     result: {
       commandSource: commandText,
       command,
+      sideQuestionSelection,
       allowTextCommands,
       skillCommands,
       directives,
