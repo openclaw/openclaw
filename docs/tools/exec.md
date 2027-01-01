@@ -368,25 +368,22 @@ Wait for a test or build:
 { "tool": "exec", "command": "npm run build", "awaitResults": true, "timeoutSeconds": 120 }
 ```
 
-Follow a command that is still running (`timeout` is at most 30000 ms):
-
-```json
-{"tool":"exec","command":"npm run build"}
-{"tool":"process","action":"poll","sessionId":"<id>","timeout":30000}
-```
-
-Start background work:
+Start a background build:
 
 ```json
 { "tool": "exec", "command": "npm run build", "background": true }
 ```
 
-Send keys. Wait for the first output before you send arrow keys, Home, or End:
+Poll the returned `sessionId` (maximum: 30000 ms):
 
 ```json
-{"tool":"process","action":"send-keys","sessionId":"<id>","keys":["Enter"]}
-{"tool":"process","action":"send-keys","sessionId":"<id>","keys":["C-c"]}
-{"tool":"process","action":"send-keys","sessionId":"<id>","keys":["Up","Up","Enter"]}
+{ "tool": "process", "action": "poll", "sessionId": "<id>", "timeout": 30000 }
+```
+
+Interactive sessions accept `["Enter"]` or `["C-c"]`. Wait for output before sending arrow keys, Home, or End:
+
+```json
+{ "tool": "process", "action": "send-keys", "sessionId": "<id>", "keys": ["Up", "Up", "Enter"] }
 ```
 
 Use `literal` for text and `hex` for exact bytes. They are sent in the order text, bytes, keys:
