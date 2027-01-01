@@ -72,7 +72,7 @@ suite.define(() => {
         ownerRoster([{ ...rosterResponse.sessions[0], label: "Ada notes" }], rosterResponse.owners),
         { match: mineMatch },
       );
-      await expectBrowser(adaRow).toContainText("Ada notes");
+      await expectBrowser(adaRow.filter({ hasText: "Ada notes" })).toBeVisible();
       expect(await sawBob.evaluate((finish) => finish())).toBe(false);
       expect(await bobRow.count()).toBe(0);
       expect(await gateway.getRequests("sessions.list", rosterMatch)).toHaveLength(1);
@@ -85,8 +85,8 @@ suite.define(() => {
       });
       expect(allRoster.params).toMatchObject(rosterParams);
       expect(allRoster.params).not.toHaveProperty("ownerId");
-      await expectBrowser(bobRow).toContainText("Bob operations");
-      await expectBrowser(adaRow).toContainText("Ada research");
+      await expectBrowser(bobRow.filter({ hasText: "Bob operations" })).toBeVisible();
+      await expectBrowser(adaRow.filter({ hasText: "Ada research" })).toBeVisible();
       expect(await gateway.getRequests("sessions.list", rosterMatch)).toHaveLength(2);
       expect(await gateway.getRequests("sessions.list", mineMatch)).toHaveLength(1);
       expect(await gateway.getRequests("sessions.list", { includeGlobal: true })).toHaveLength(3);
