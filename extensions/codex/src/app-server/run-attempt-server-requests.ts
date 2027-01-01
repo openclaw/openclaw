@@ -144,6 +144,11 @@ export function createCodexAttemptServerRequestController(
       if (!call || call.threadId !== resourceState.thread.threadId || call.turnId !== turnId) {
         return undefined;
       }
+      const pauses = call.tool === "sessions_yield";
+      if (pauses) {
+        pauseCallIds.add(call.callId);
+        setExecutionTimeoutMs?.(null);
+      }
       const replayedExecution = openClawDynamicToolExecutions.get(call);
       if (replayedExecution) {
         if (call.tool === "autoreview") {
@@ -218,11 +223,9 @@ export function createCodexAttemptServerRequestController(
         toolBridge,
         parentTimeoutMs: params.timeoutMs,
       });
-      const pauses = call.tool === "sessions_yield";
-      if (pauses) {
-        pauseCallIds.add(call.callId);
+      if (!pauses) {
+        setExecutionTimeoutMs?.(dynamicToolTimeoutMs);
       }
-      setExecutionTimeoutMs?.(pauses ? null : dynamicToolTimeoutMs);
       const toolStartedAt = Date.now();
       const diagnostics = createCodexDynamicToolDiagnostics({
         call,
