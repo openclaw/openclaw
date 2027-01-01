@@ -845,6 +845,17 @@ class ChatOutboxGatewayOwner {
   anyPane(matches: (host: Host) => boolean): boolean {
     return [...this.panes].some(matches);
   }
+  publishEligibility(client: Host["client"], key: string): void {
+    for (const pane of this.panes) {
+      if (pane.client !== client || !pane.chatQueue.length) {
+        continue;
+      }
+      const scope = resolveStoredUiConversationIdentity(pane, pane.sessionKey);
+      if (storedChatOutboxScopeKey(scope) === key) {
+        publishChatOutboxQueue(pane);
+      }
+    }
+  }
   syncSending(host: Host): void {
     if (typeof host.chatSending !== "boolean" || outboxOwnerKey(host) !== this.ownerGatewayKey) {
       return;

@@ -9,6 +9,7 @@ import { createGatewayStoreTestStore } from "../../app/gateway-store.test-suppor
 import { createGatewayHarness } from "../../app/overlays-access.test-support.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
+import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import {
@@ -18,6 +19,8 @@ import {
   resetComposerFixture,
   renderComposerInto,
 } from "./chat-composer.test-support.ts";
+import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
+import { releaseIdleChatOutboxRetry, scheduleChatOutboxRetry } from "./chat-outbox-retry.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { keepVolatileQueuedMessage, removeQueuedMessage } from "./chat-queue.ts";
@@ -419,8 +422,8 @@ function scopedVoice(split?: boolean, pending = false) {
       current.gatewayScope = gatewayPresentationScope(gateway);
       current.userId = gateway.snapshot.selfUser?.identity?.id ?? null;
       Object.assign(host, { sessionKey: current.sessionKey, chatQueue: current.queue });
-      const { outboxAdvancing, pausedQueueIds } = pane.render().layout!.primary.chat;
-      Object.assign(current, { outboxAdvancing, pausedQueueIds });
+      const { outboxAdvancing, pausedQueueIds, queuedEdit } = pane.render().layout!.primary.chat;
+      Object.assign(current, { outboxAdvancing, pausedQueueIds, queuedEdit });
     });
     const talk = () => v.all(`button[aria-label="${copy("realtimeTalkCapability")}"]`).length;
     async function check(wave: number, calls: number, action?: Promise<unknown>) {
@@ -475,9 +478,9 @@ it.each([
   expect(v.host.chatQueue.map((row) => row.sendState)).toEqual([head.sendState, sendState]);
 });
 
-it("offers Talk while another pane edits the first waiting follow-up", async () => {
-  const { props, mount } = scopedVoice();
-  const { state: editor } = createTestChatPane({ client: props.gatewayClient });
+it.each(["this", "another"])("gates Talk while %s pane edits a queued row", async (pane) => {
+  const { host, props, mount } = scopedVoice();
+  const editor = pane === "this" ? host : createTestChatPane({ client: props.gatewayClient }).state;
   const row = keepVolatileQueuedMessage(editor, editor.sessionKey, {
     id: "editing",
     text: "Follow up",
@@ -490,8 +493,33 @@ it("offers Talk while another pane edits the first waiting follow-up", async () 
   });
   expect(beginQueuedMessageEdit(editor, row.id)).toBe("started");
   const v = await mount({ queue: [row, { ...row, id: "next", createdAt: 2 }] });
+  if (pane === "this") {
+    await v.refocus(0, 0);
+    await v.open();
+  }
   await v.check(1, 2);
   expect(editor.chatQueuedEdit?.id).toBe(row.id);
+});
+
+it("offers Talk during outbox backoff without taking over a peer's retry", async () => {
+  const { props, mount } = scopedVoice();
+  const { state: owner } = createTestChatPane({ client: props.gatewayClient });
+  const key = storedChatOutboxScopeKey(owner);
+  const release = () => releaseIdleChatOutboxRetry(props.gatewayClient, key, owner.sessionKey);
+  const v = await mount({
+    queue: [{ id: "waiting", text: "Next", createdAt: 1, sendState: "waiting-idle" }],
+  });
+  await v.refocus(0, 0);
+  onTestFinished(subscribeChatOutboxQueue(v.host, () => v.draw()));
+  scheduleChatOutboxRetry(owner, key, 30_000, vi.fn(), {
+    awaitingIdle: true,
+    matchesSession: (sessionKey) => sessionKey === owner.sessionKey,
+  });
+  onTestFinished(() => void release());
+  await v.check(1, 2);
+  expect(release()).toBe(owner);
+  freeze(30_001);
+  await v.refocus(2);
 });
 
 it("rechecks Talk with only paused follow-ups and leaves them paused", async () => {
