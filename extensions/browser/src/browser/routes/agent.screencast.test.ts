@@ -146,7 +146,13 @@ describe("browser screencast mint route", () => {
   it("mints an expiring token scoped to the resolved target with bounded capture options", async () => {
     const { request } = setup({ emptyListing: true });
     const startedAt = Date.now();
-    const response = await request({ targetId: "t1", maxWidth: 17, maxHeight: 9000, quality: 99 });
+    const response = await request({
+      targetId: "t1",
+      maxWidth: 17,
+      maxHeight: 9000,
+      quality: 99,
+      maxFps: 120,
+    });
     const body = response.body as { token: string; wsPath: string; expiresAtMs: number };
 
     expectResponseContaining(response, {
@@ -163,7 +169,14 @@ describe("browser screencast mint route", () => {
       maxWidth: 320,
       maxHeight: 2000,
       quality: 90,
+      maxFps: 60,
     });
+    const lowFps = await request({ targetId: "t1", maxFps: 1 });
+    expect(consumeBrowserScreencastToken((lowFps.body as { token: string }).token)?.maxFps).toBe(5);
+    const invalidFps = await request({ targetId: "t1", maxFps: "fast" });
+    expect(
+      consumeBrowserScreencastToken((invalidFps.body as { token: string }).token)?.maxFps,
+    ).toBeUndefined();
   });
 
   it("keeps default bounds and checks current navigation policy after config changes", async () => {

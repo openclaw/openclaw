@@ -44,6 +44,12 @@ function clampScreencastOption(value: unknown, min: number, max: number, fallbac
     : fallback;
 }
 
+function clampOptionalScreencastOption(value: unknown, min: number, max: number) {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.max(min, Math.min(max, Math.floor(value)))
+    : undefined;
+}
+
 export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: BrowserRouteContext) {
   const app = withBrowserProfileCapabilities(registrar, ctx);
   registerBrowserBasicRoutes(app, ctx);
@@ -116,6 +122,7 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
         const retainedRequester = req.screencastAuthority?.retainRequester();
         const runInMintingRequest = AsyncLocalStorage.snapshot();
         try {
+          const maxFps = clampOptionalScreencastOption(body.maxFps, 5, 60);
           const { token, expiresAtMs } = mintBrowserScreencastToken({
             profileName,
             observePasskeys:
@@ -126,6 +133,7 @@ export function registerBrowserRoutes(registrar: BrowserRouteRegistrar, ctx: Bro
             maxWidth: clampScreencastOption(body.maxWidth, 320, 2000, 1280),
             maxHeight: clampScreencastOption(body.maxHeight, 320, 2000, 1280),
             quality: clampScreencastOption(body.quality, 30, 90, 70),
+            ...(maxFps !== undefined && { maxFps }),
             profileSignal,
             lifecycleSignal: req.screencastAuthority
               ? AbortSignal.any([lifecycle.controller.signal, req.screencastAuthority.signal])

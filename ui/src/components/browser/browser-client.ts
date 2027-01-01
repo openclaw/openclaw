@@ -402,7 +402,7 @@ export async function navigateBrowser(
 
 export async function requestBrowserScreencast(
   client: BrowserRequestClient,
-  params: { targetId: string; maxWidth: number; maxHeight: number },
+  params: { targetId: string; maxWidth: number; maxHeight: number; maxFps?: number },
   options?: GatewayClientRequestOptions,
 ): Promise<string> {
   const result = asRecord(
