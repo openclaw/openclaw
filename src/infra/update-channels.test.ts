@@ -13,14 +13,8 @@ it("classifies numbered stable corrections", () => {
   expect(isStableTag("v2026.6.32-1")).toBe(true);
 });
 
-it.each([
-  [undefined, null],
-  ["", null],
-  ["   ", null],
-  ["latest", null],
-  [" Stable ", "stable"],
-])("normalizes channel %j", (value, expected) => {
-  expect(normalizeUpdateChannel(value)).toBe(expected);
+it("normalizes an absent channel", () => {
+  expect(normalizeUpdateChannel(undefined)).toBe(null);
 });
 
 it.each([

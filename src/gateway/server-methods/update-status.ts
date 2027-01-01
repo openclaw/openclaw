@@ -16,10 +16,7 @@ import {
 } from "../../infra/ocm-update-client.js";
 import type { RestartSentinelPayload } from "../../infra/restart-sentinel.js";
 import { normalizeUpdateChannel } from "../../infra/update-channels.js";
-import {
-  currentUpdateCheckLifecycle,
-  DirtyGitCheckoutError,
-} from "../../infra/update-check-lifecycle.js";
+import { currentUpdateCheckLifecycle } from "../../infra/update-check-lifecycle.js";
 import { buildUpdateRunDebugReport } from "../../infra/update-run-debug-report.js";
 import {
   getUpdateRunAsync,
@@ -98,10 +95,7 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
           if (params.refreshCheckout === true) {
             respond(false, undefined, {
               code: "UNAVAILABLE",
-              message:
-                err instanceof DirtyGitCheckoutError
-                  ? err.message
-                  : "Could not check the latest update. Try again.",
+              message: "Could not check the latest update. Try again.",
             });
             return;
           }

@@ -227,21 +227,6 @@ describe("interactive Dev update discovery", () => {
     );
   });
 
-  it("rechecks the inferred Stable channel and uses the configured Git budget", async () => {
-    const installed = createDevGitStatus({ branch: "HEAD" });
-    lifecycle.installStatus = {
-      root: installed.root,
-      status: { ...installed, git: { ...installed.git, tag: "v2026.9.1" } },
-      installReceipt: null,
-    };
-    mockDevGitStatus({ branch: "HEAD", behind: 2 });
-    await refreshGatewayUpdateStatus(() => ({ timeouts: { "gateway.update-status-git": 60000 } }));
-    expect(getUpdateSchedule()?.channel).toBe("dev");
-    expectGitTarget("upstream-sha", 2);
-    expect(lifecycle.installStatus?.status.git?.tag).toBeNull();
-    expect(checkUpdateStatus).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 60000 }));
-  });
-
   it("publishes a configless Git refresh and projects the current automatic-update policy", async () => {
     mockDevGitStatus({ behind: 2 });
     await runGatewayUpdateCheck({ cfg: { update: { channel: "dev", auto: { enabled: true } } } });

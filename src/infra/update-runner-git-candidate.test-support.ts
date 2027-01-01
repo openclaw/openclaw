@@ -15,6 +15,7 @@ const { runCommandWithTimeout } = processExec;
 export type GitUpdateFixture = Awaited<ReturnType<typeof createGitFixtureCheckout>> & {
   events: string[];
   runCommand: CommandRunner;
+  advanceRemote: () => Promise<string>;
   writeRuntime: (root?: string, sha?: string, layout?: string) => Promise<void>;
   validateCandidate: (candidateRoot: string) => Promise<void>;
   update: (opts?: GitUpdateOptions) => Promise<UpdateRunResult>;
@@ -52,6 +53,7 @@ export async function createGitUpdateFixture(
     ...checkout,
     events,
     runCommand,
+    advanceRemote: () => advanceFixtureRemote(checkout.remote),
     writeRuntime(
       root = checkout.root,
       sha: string = fixture.beforeSha,
@@ -147,10 +149,7 @@ export async function writeGitFixtureManifest(
   );
 }
 
-export async function createGitFixtureCheckout(
-  directory: string,
-  manifest: Record<string, unknown> = {},
-) {
+async function createGitFixtureCheckout(directory: string, manifest: Record<string, unknown> = {}) {
   isolateGitIdentity();
   const seed = await getOrCreatePromise(gitFixtureSeeds, JSON.stringify(manifest), async () => {
     const seedDirectory = await fs.realpath(gitFixtureDirectories.make("openclaw-git-seed-"));
@@ -160,12 +159,7 @@ export async function createGitFixtureCheckout(
   const root = path.join(directory, "checkout");
   const remote = path.join(directory, "remote");
   await runFixtureGit(root, "remote", "set-url", "origin", remote);
-  return {
-    root,
-    remote,
-    beforeSha: seed.beforeSha,
-    advanceRemote: () => advanceFixtureRemote(remote),
-  };
+  return { root, remote, beforeSha: seed.beforeSha };
 }
 
 const gitFixtureDirectories = useAutoCleanupTempDirTracker(afterAll);
