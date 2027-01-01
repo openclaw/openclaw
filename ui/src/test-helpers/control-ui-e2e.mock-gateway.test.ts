@@ -809,7 +809,14 @@ it.for(["initial", "config.set", "config.apply"] as const)(
     const reloaded = gatewayPage.connect();
     await flushMockTimers();
     expect(await reloaded.request("again", "config.get", {})).toMatchObject({ ...status, raw });
-    const applied = { ...status, raw, appliedConfigHash: "resolved", applyFailed: false };
+    const applied = {
+      ...status,
+      raw,
+      appliedConfigHash: "resolved",
+      applyFailed: false,
+      runtimeConfig: file.config,
+      includedPaths: ["logging.json"],
+    };
     getGateway(gatewayPage.window).setMethodResponse("config.get", applied);
     expect(await reloaded.request("applied", "config.get", {})).toMatchObject(applied);
     gatewayPage.execute(script);
@@ -824,6 +831,7 @@ it.for(["initial", "config.set", "config.apply"] as const)(
     expect(await edited.request("latest", "config.get", {})).toMatchObject({
       hash: next.hash,
       raw: "{}",
+      runtimeConfig: {},
       appliedConfigHash: applied.appliedConfigHash,
     });
   },

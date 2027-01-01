@@ -972,8 +972,13 @@ function installControlUiMockGateway(
         }
         if (!configState) {
           configFixture = current;
-        } else if (index >= 0) {
-          configReadbackIndexes.add(index);
+        } else {
+          if (hasOwn(next, "raw")) {
+            configState = { ...configState, ...next };
+          }
+          if (index >= 0) {
+            configReadbackIndexes.add(index);
+          }
         }
       }
       persistMockConfig();
@@ -1045,7 +1050,13 @@ function installControlUiMockGateway(
       ...(isRecord(snapshot.sourceConfig) ? { sourceConfig: config } : {}),
       ...(isRecord(snapshot.resolved) ? { resolved: config } : {}),
       ...(isRecord(snapshot.runtimeConfig)
-        ? { runtimeConfig: withFixtureDefaults(before, config, fixture.runtimeConfig) }
+        ? {
+            runtimeConfig: withFixtureDefaults(
+              before,
+              config,
+              fixture.runtimeConfig ?? fixture.config,
+            ),
+          }
         : {}),
       valid: true,
       issues: [],
