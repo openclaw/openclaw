@@ -116,15 +116,18 @@ async function capturePendingConversationTurnReplyUnsafe(params: {
     return false;
   }
   const timestamp = normalizeMessageTimestampMs(params.ctx.Timestamp);
-  const parentConversationRef = threadId
-    ? (conversation.parentConversationRef ??
-      buildConversationRef({
-        channel: conversation.channel,
-        accountId: conversation.accountId,
-        kind: conversation.kind,
-        peerId: conversation.peerId,
-      }))
-    : undefined;
+  // An owner's namespace can look like a different peer's conversation.
+  // Only ordinary reply chains can promote an unthreaded send.
+  const parentConversationRef =
+    threadId && !conversation.metadata?.threadOwnerId
+      ? (conversation.parentConversationRef ??
+        buildConversationRef({
+          channel: conversation.channel,
+          accountId: conversation.accountId,
+          kind: conversation.kind,
+          peerId: conversation.peerId,
+        }))
+      : undefined;
   const input: UserTurnInput = {
     text: replyText,
     timestamp,

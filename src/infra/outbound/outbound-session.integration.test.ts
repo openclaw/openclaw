@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { buildConversationIdentity } from "../../config/sessions/conversation-identity.js";
 import {
@@ -20,8 +21,12 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { disposeOpenClawAgentDatabaseByPath } from "../../state/openclaw-agent-db-disposal.js";
-import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  openOpenClawAgentDatabase,
+} from "../../state/openclaw-agent-db.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import {
   deliveryContextFromSession,
@@ -409,6 +414,60 @@ describe("outbound session persistence", () => {
       expect(sessionDeliveryOrigin(persisted)?.threadId).toBeUndefined();
     },
   );
+
+  it("binds an outbound Telegram private topic only to the selected bot's imported address", async () => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    const cfg: OpenClawConfig = {
+      session: { store: storePath, dmScope: "per-account-channel-peer" },
+      channels: {
+        telegram: {
+          botToken: "123456:fixture",
+          accounts: { work: { botToken: "654321:fixture" } },
+        },
+      },
+    };
+    const channel = "telegram";
+    const accountId = "work";
+    const target = "telegram:456:topic:77";
+    const add = (threadOwnerId: string, label: string) =>
+      register({
+        channel,
+        accountId,
+        peerId: target,
+        nativeDirectUserId: "456",
+        deliveryTarget: target,
+        threadId: "77",
+        label,
+        metadata: { threadOwnerId, threadSource: "imported" },
+      });
+    const sibling = await add("123456", "Orders");
+    const selected = await add("654321", "Invoices");
+    const route = await resolveOutboundSessionRoute({
+      cfg,
+      plugin: telegramPlugin,
+      channel,
+      agentId: "main",
+      accountId,
+      target,
+    });
+    if (!route) {
+      throw new Error("Expected a private Telegram topic route");
+    }
+    await bindOutboundSessionEntry({ cfg, channel, accountId, route });
+    await closeOpenClawAgentDatabasesAsync(path.dirname(storePath));
+    expect(await conversation(selected)).toMatchObject({
+      sessionKey: route.sessionKey,
+      role: "primary",
+      threadOwnerId: "654321",
+      label: "Invoices",
+    });
+    expect(await conversation(sibling)).toMatchObject({ label: "Orders", threadOwnerId: "123456" });
+    expect((await conversation(sibling))?.sessionKey).toBeUndefined();
+    expect(await listConversations(mainScope(), { channel })).toHaveLength(2);
+  });
 
   it("persists a group ingress origin without rewriting its native channel target", async () => {
     const channelId = "private-room-123";

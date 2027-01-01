@@ -4,7 +4,7 @@ import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { TelegramThreadControl } from "./action-names.js";
-import { telegramApiEndpointId } from "./api-root.js";
+import { telegramApiEndpointId, telegramTopicOwnerId } from "./api-root.js";
 import {
   hasTelegramDmThreadSession,
   inspectTelegramConversationRouteAsync,
@@ -71,7 +71,7 @@ type TelegramEditForumTopicOpts = TelegramMessageActionOpts & {
 };
 
 async function recordPrivateTopicRename(
-  { cfg, account }: TelegramApiContext,
+  { cfg, account, botUserId }: TelegramApiContext,
   chatId: string,
   id: number,
   name: string,
@@ -90,12 +90,14 @@ async function recordPrivateTopicRename(
     return;
   }
   const sessionKey = resolveTelegramTargetSession(target);
+  const endpoint = telegramApiEndpointId(account.config.apiRoot);
   await recordTelegramPrivateTopicTitle({
     sessionKey,
     storePath: resolveStorePath(cfg.session?.store, { agentId: route.agentId }),
     accountId: account.accountId,
     chatId,
     threadId: id,
+    threadOwnerId: telegramTopicOwnerId("dm", endpoint, botUserId),
     name,
   });
 }

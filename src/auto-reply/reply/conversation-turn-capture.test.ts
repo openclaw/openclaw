@@ -733,6 +733,38 @@ describe("conversation turn capture", () => {
     });
   });
 
+  it("keeps an owned topic separate from a pending turn to its owner ID", async () => {
+    const setup = await setupReefConversation();
+    const root = "reef-shared-id";
+    const pending = await registerCapture(setup, "turn-to-owner", {
+      outboundMessageId: root,
+      timeoutMs: 5_000,
+    });
+    pending.markReady();
+    const reply = (owned: boolean) =>
+      capturePendingConversationTurnReply({
+        cfg: setup.cfg,
+        ctx: inboundReply(setup, root, {
+          MessageThreadId: root,
+          ...(owned
+            ? {
+                ConversationRoutePeerId: "another-peer",
+                ConversationRouteThreadOwnerId: "peer-agent",
+              }
+            : {}),
+        }),
+      });
+    try {
+      await expect(reply(true)).resolves.toBe(false);
+      await expect(reply(false)).resolves.toBe(true);
+      await expect(pending.wait()).resolves.toMatchObject({ replyToId: root });
+      await expect(reply(true)).resolves.toBe(false);
+      await expect(reply(false)).resolves.toBe(true);
+    } finally {
+      pending.cancel();
+    }
+  });
+
   it("consumes duplicate replies that promoted an unthreaded message into a thread", async () => {
     const setup = await setupReefConversation();
     const operationId = "turn-promoted-thread";

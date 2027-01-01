@@ -5,6 +5,7 @@ import {
   registerSessionBindingAdapter,
   testing,
 } from "openclaw/plugin-sdk/conversation-runtime";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import {
   createTestRegistry,
@@ -80,6 +81,71 @@ describe("telegram session route", () => {
       ).toBe(expected);
     },
   );
+
+  it("scopes forum outbound routes to the selected account endpoint only", async () => {
+    const cfg = config({
+      accounts: { work: { apiRoot: "https://PROXY.example:443/api/", tokenFile: "unused" } },
+    });
+    const work = { cfg, accountId: "work" };
+    const address = "-1001:topic:77";
+    expect(await resolveRoute(address, work)).toMatchObject({
+      threadOwnerId: sha256Hex("https://proxy.example/api/").slice(0, 32),
+      threadId: 77,
+    });
+    expect(await resolveRoute(address)).toMatchObject({ threadOwnerId: null });
+    expect(await resolveRoute("-1001:direct-topic:77", work)).not.toHaveProperty("threadOwnerId");
+    expect(await resolveRoute("-1001", work)).not.toHaveProperty("threadOwnerId");
+  });
+
+  it("scopes explicitly addressed private topics to the selected bot and endpoint", async () => {
+    const cfg = config({
+      botToken: "123456:fixture",
+      accounts: {
+        work: { botToken: "654321:fixture", apiRoot: "https://PROXY.example:443/api/" },
+        blocked: { botToken: { source: "file", provider: "vault", id: "/telegram/token" } },
+      },
+    });
+    const target = "456:topic:77";
+    const work = { cfg, accountId: "work" };
+    const owner = `654321.${sha256Hex("https://proxy.example/api/").slice(0, 32)}`;
+    expect(await resolveRoute(target, work)).toMatchObject({ threadOwnerId: owner, threadId: 77 });
+    expect(await resolveRoute("telegram:456:77", { ...work, threadId: "77" })).toMatchObject({
+      threadOwnerId: owner,
+    });
+    expect(await resolveRoute(target, { cfg, accountId: "default" })).toMatchObject({
+      threadOwnerId: "123456",
+    });
+    for (const accountId of ["blocked", "missing"]) {
+      expect(await resolveRoute(target, { cfg, accountId })).not.toHaveProperty("threadOwnerId");
+    }
+    for (const address of ["456", "456:direct-topic:77", "@alice:topic:77"]) {
+      expect(await resolveRoute(address, work)).not.toHaveProperty("threadOwnerId");
+    }
+  });
+
+  it("reads a private topic owner once per explicit route and never for reply IDs or listings", async () => {
+    const cfg = config({ tokenFile: "fixture.bot" }, { session: { dmScope: "per-channel-peer" } });
+    const read = tryReadSecretFileSyncMock.mockClear();
+    const target = "456:topic:77";
+    expect(await resolveRoute("456", { cfg, threadId: 77 })).not.toHaveProperty("threadOwnerId");
+    expect(await resolveRoute(target, { cfg, threadId: 88 })).not.toHaveProperty("threadOwnerId");
+    expect(
+      await resolveRoute("456", {
+        cfg,
+        currentSessionKey: "agent:main:telegram:direct:456:thread:456:77",
+      }),
+    ).not.toHaveProperty("threadOwnerId");
+    await resolveRoute(target, {
+      cfg,
+      resolvedTarget: { to: target, source: "directory", kind: "user" },
+    });
+    expect(read).not.toHaveBeenCalled();
+    for (const id of ["123456", "654321"]) {
+      read.mockReturnValueOnce({ status: "available", value: `${id}:fixture` });
+      expect(await resolveRoute(target, { cfg })).toMatchObject({ threadOwnerId: id });
+    }
+    expect(read).toHaveBeenCalledTimes(2);
+  });
 
   it("aligns isolated direct topic sessions with inbound reply routing", async () => {
     const route = await resolveRoute("104506878:topic:174872", {
@@ -648,6 +714,79 @@ describe("inspectTelegramConversationRouteOwner", () => {
       );
     },
   );
+
+  it("withholds ownerless private records from searches without blocking live routes", async () => {
+    const input = privateRoute(config(tokenConfig));
+    const saved = {
+      ...input,
+      conversation: { ...input.conversation, fromRegistry: true as const },
+    };
+    expect(
+      await inspectTelegramConversationRouteOwners([
+        input,
+        saved,
+        { ...saved, conversation: { ...saved.conversation, threadOwnerId: "123456" } },
+      ]),
+    ).toEqual([mainOwner, null, mainOwner]);
+  });
+
+  it("excludes a saved private thread owned by a different bot from general searches", async () => {
+    const route = privateRoute(config(tokenConfig));
+    const saved = (threadOwnerId: string) => ({
+      ...route,
+      conversation: { ...route.conversation, threadOwnerId },
+    });
+    expect(
+      await inspectTelegramConversationRouteOwners([saved("123456"), saved("654321")]),
+    ).toEqual([mainOwner, null]);
+  });
+
+  it("checks saved forum owners against the endpoint independently of bot identity", async () => {
+    const first = "https://proxy.example/api";
+    const owner = sha256Hex(first + "/").slice(0, 32);
+    const saved = (apiRoot?: string, threadOwnerId?: string) => ({
+      cfg: config({ ...tokenConfig, apiRoot }),
+      accountId: "default",
+      conversation: {
+        kind: "group" as const,
+        peerId: "-100123",
+        target: "-100123:topic:42",
+        threadId: "42",
+        fromRegistry: true as const,
+        threadOwnerId,
+      },
+    });
+    expect(
+      await inspectTelegramConversationRouteOwners([
+        saved("https://PROXY.example:443/api/", owner),
+        saved(first + "/test", owner),
+        saved(first),
+        saved(undefined, owner),
+        saved(),
+      ]),
+    ).toEqual([mainOwner, null, null, null, mainOwner]);
+  });
+
+  it("separates saved private routes by API endpoint even when the bot ID matches", async () => {
+    const owner = "123456." + sha256Hex("https://proxy.example/api/").slice(0, 32);
+    const saved = (apiRoot: string) => {
+      const route = privateRoute(
+        config({ botToken: "123456:renewed", threadBindings: unbound, apiRoot }),
+      );
+      return {
+        ...route,
+        conversation: { ...route.conversation, fromRegistry: true as const, threadOwnerId: owner },
+      };
+    };
+    expect(
+      await inspectTelegramConversationRouteOwners([
+        saved("https://PROXY.example:443/api/"),
+        saved("https://proxy.example/test"),
+        saved("https://proxy.example:8443/api"),
+        saved("https://proxy.example/api"),
+      ]),
+    ).toEqual([mainOwner, null, null, mainOwner]);
+  });
 
   it("distinguishes private topic receipts on different API paths for the same bot", async () => {
     const route = (apiRoot: string) =>

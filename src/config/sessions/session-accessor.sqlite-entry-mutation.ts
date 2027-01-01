@@ -1,7 +1,10 @@
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { assertConversationAuthority } from "./conversation-authority.js";
 import type { SessionEntryPatchOptions } from "./session-accessor.sqlite-contract.js";
-import { resolveConversationInDatabase } from "./session-accessor.sqlite-conversation-read.js";
+import {
+  resolveConversationInDatabase,
+  selectConversationRowsFromDatabase,
+} from "./session-accessor.sqlite-conversation-read.js";
 import {
   assertLifecycleTargetSnapshotUnchanged,
   type SqliteLifecycleTargetSnapshot,
@@ -42,6 +45,18 @@ export function replaceSessionEntryInDatabase(
   const current = new Map(previous);
   current.set(sessionKey, written);
   return { previous, current };
+}
+
+export function readTitlePrimaryInDatabase(
+  database: OpenClawAgentDatabase,
+  row: SqliteLifecycleTargetSnapshot[number] | undefined,
+) {
+  if (!row) {
+    return undefined;
+  }
+  return selectConversationRowsFromDatabase(database, {
+    primarySession: { sessionId: row.entry.sessionId, sessionKey: row.sessionKey },
+  })[0];
 }
 
 export function applySessionEntryPatchInDatabase(
@@ -91,6 +106,7 @@ export function writeSessionEntryPatchInDatabase(
   const selectedPreviousEntry = fresh[0]?.entry ?? params.writeBase;
   const postimages: SessionEntryWritePostimages = new Map();
   const persisted = writeSessionEntry(database, params.sessionKey, params.next, {
+    threadOwnerId: params.threadOwnerId,
     shellCallMutation: params.shellCallMutation,
     authoringPresentationMutation: params.authoringPresentationMutation,
     archiveUndo: params.invalidateArchiveUndo ? { kind: "invalidate" } : undefined,

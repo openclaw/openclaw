@@ -17,6 +17,7 @@ import {
   resolveTelegramEffectiveDmPolicy,
   type NormalizedAllowFrom,
 } from "../bot-access.js";
+import { resolveTelegramBotHasTopicsEnabled } from "../bot-info.js";
 import { getTelegramAdoptedDmThreadId, isTelegramDmTopicMessage } from "../dm-topic-adopt.js";
 import type { TelegramGroupConfigResolver } from "../group-config-helpers.js";
 import { TELEGRAM_GENERAL_TOPIC_ID, type TelegramThreadSpec } from "../thread-spec.js";
@@ -98,15 +99,6 @@ export function shouldUseTelegramDmThreadSession(params: {
   botHasTopicsEnabled?: boolean;
 }): boolean {
   return params.dmThreadId != null && params.botHasTopicsEnabled === true;
-}
-
-export function resolveTelegramBotHasTopicsEnabled(me: unknown): boolean {
-  return (
-    me !== null &&
-    typeof me === "object" &&
-    "has_topics_enabled" in me &&
-    me.has_topics_enabled === true
-  );
 }
 
 // A reply chain can carry the same numeric ID as a topic. Native topic evidence
@@ -409,6 +401,7 @@ export function telegramPrivateTopicRoute(
   accountId: string,
   chatId: number | string,
   thread: TelegramThreadSpec,
+  threadOwnerId?: string | null,
 ) {
   return thread.scope === "dm" && thread.id != null
     ? {
@@ -416,6 +409,7 @@ export function telegramPrivateTopicRoute(
         accountId,
         peerId: String(chatId),
         threadId: thread.id,
+        threadOwnerId,
       }
     : undefined;
 }

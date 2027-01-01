@@ -150,6 +150,8 @@ it("keeps a saved private reply with its owner when a Telegram topic shares the 
         OriginatingChannel: "telegram",
         OriginatingTo: `telegram:${peerId}`,
         ConversationRoutePeerId: peerId,
+        // Only the native topic belongs to the bot, even when a private reply has the same ID.
+        ConversationRouteThreadOwnerId: peerId === "456:topic:77" ? "123456" : undefined,
         MessageThreadId: 77,
       },
     });
@@ -169,6 +171,7 @@ it("keeps a saved private reply with its owner when a Telegram topic shares the 
       return row;
     }),
   );
+  expect(conversations.map((row) => row.threadOwnerId)).toEqual([undefined, "123456"]);
   const owners = (agentId: string) =>
     resolveConversationRouteEligibilitiesForAgent({ config: cfg, agentId, conversations });
   expect(await owners("main")).toEqual(["eligible", "denied"]);

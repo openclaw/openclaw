@@ -20,7 +20,11 @@ import {
   projectSessionMetaPatch,
   type PreparedSessionMetaPatch,
 } from "./metadata-projection.js";
-import { directThreadTitleRef, supportsPrivateThreadTitles } from "./thread-title.js";
+import {
+  directThreadTitleRef,
+  privateTitleRegistryQuery,
+  supportsPrivateThreadTitles,
+} from "./thread-title.js";
 import type { GroupKeyResolution, SessionEntry, SessionOrigin } from "./types.js";
 
 export function deriveSessionOrigin(
@@ -132,6 +136,13 @@ export function prepareSessionMetaPatch(params: {
     params.ctx.OriginatingChannel ?? params.ctx.Surface ?? params.ctx.Provider,
   );
   const caps = params.ctx.GatewayClientCaps;
+  const { ctx } = params;
+  const titleAddress = {
+    channel: sourceChannel,
+    accountId: ctx.AccountId,
+    peerId: ctx.NativeDirectUserId ?? ctx.OriginatingTo ?? ctx.To,
+    threadId: ctx.MessageThreadId,
+  };
   const privateTitle =
     params.ctx.ChatType === "direct" &&
     params.ctx.MessageThreadId != null &&
@@ -140,12 +151,15 @@ export function prepareSessionMetaPatch(params: {
           name: normalizeOptionalString(params.ctx.ThreadLabel),
           source: params.ctx.ThreadLabelSource,
           route: directThreadTitleRef({
-            channel: sourceChannel,
-            accountId: params.ctx.AccountId,
-            peerId: params.ctx.NativeDirectUserId ?? params.ctx.OriginatingTo ?? params.ctx.To,
-            threadId: params.ctx.MessageThreadId,
+            ...titleAddress,
+            threadOwnerId: params.ctx.ConversationRouteThreadOwnerId,
           }),
           matchExisting: params.matchExistingThread || params.keepDeliveryRoute,
+          registryQuery:
+            (params.matchExistingThread || params.keepDeliveryRoute) &&
+            ctx.ThreadLabelSource === "explicit"
+              ? privateTitleRegistryQuery(titleAddress)
+              : undefined,
         }
       : undefined;
   return {

@@ -1,5 +1,6 @@
 import { expectDirectoryIds } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { withEnvAsync } from "openclaw/plugin-sdk/test-env";
 import { describe, expect, it } from "vitest";
 import {
@@ -81,13 +82,14 @@ describe("Telegram directory contract", () => {
     }
     expect(http.requests).toHaveLength(0);
     const query = "topics:-1001";
+    const threadOwnerId = sha256Hex(`${http.cfg.channels.telegram.apiRoot}/`).slice(0, 32);
     http.responseFor = () => ({ id: -1001, type: "supergroup", is_forum: true });
     await expect(listTelegramDirectoryGroupsLive({ ...work, query })).resolves.toEqual([
-      { kind: "group", id: "-1001:topic:23" },
+      { kind: "group", id: "-1001:topic:23", threadOwnerId },
     ]);
     await expect(
       listTelegramDirectoryGroupsLive({ cfg, accountId: "home", query, limit: 1 }),
-    ).resolves.toEqual([{ kind: "group", id: "-1001:topic:66" }]);
+    ).resolves.toEqual([{ kind: "group", id: "-1001:topic:66", threadOwnerId }]);
     http.responseFor = () => ({ id: -1001, type: "supergroup", is_direct_messages: true });
     await expect(listTelegramDirectoryGroupsLive({ ...work, query })).resolves.toEqual([
       { kind: "group", id: "-1001:direct-topic:23" },

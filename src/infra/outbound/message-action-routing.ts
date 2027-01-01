@@ -290,6 +290,9 @@ export async function prepareMessageRoute(params: {
     allowResourceOnly: input.conversationReadOrigin === "direct-operator",
   });
   actionParams = normalized.args;
+  if (input.threadImport && !normalizeOptionalString(actionParams.to)) {
+    throw new Error("Select a parent chat before importing threads.");
+  }
   // A scoped operator read belongs to the Gateway directory. Native action
   // support still governs guild queries and delegated reads.
   const threadDirectoryGateway =
@@ -299,6 +302,20 @@ export async function prepareMessageRoute(params: {
     channelPlugin.directory?.prepareThreadListing
       ? input.gateway
       : undefined;
+  if (input.threadImport) {
+    if (dryRun) {
+      throw new Error("Omit both --apply and --dry-run to preview a thread import.");
+    }
+    if (!input.gateway) {
+      throw new Error("Connect to the Gateway to import threads.");
+    }
+    // The Gateway calls the directory's resolveImport for both preview and apply.
+    if (!threadDirectoryGateway) {
+      throw new Error(
+        "Import requires a Gateway, a supported thread directory and a direct operator request.",
+      );
+    }
+  }
   const pluginOwnedAction = action !== "send" && action !== "poll";
   if (
     !threadDirectoryGateway &&

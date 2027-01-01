@@ -30,6 +30,7 @@ export type SessionEntryWriteOptions = {
   publishConversationBinding?: boolean;
   preserveNodeSuggestions?: boolean;
   previousEntry?: SessionEntry | null;
+  threadOwnerId?: string | null;
   observeConversation?: boolean;
   routeContext?: ConversationRouteContext | null;
 };

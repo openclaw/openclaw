@@ -164,6 +164,7 @@ export const dispatchTelegramMessage = async (
       dispatchContext.route.accountId,
       dispatchContext.chatId,
       dispatchContext.threadSpec,
+      dispatchContext.ctxPayload.ConversationRouteThreadOwnerId,
     ),
   });
   const isRoomEvent = dispatchContext.ctxPayload.InboundEventKind === "room_event";
@@ -663,6 +664,7 @@ export const dispatchTelegramMessage = async (
           accountId: dispatchContext.route.accountId,
           chatId: dispatchContext.chatId,
           threadId: topicThreadId,
+          threadOwnerId: dispatchContext.ctxPayload.ConversationRouteThreadOwnerId,
           name: label,
         });
         logVerbose(`auto-topic-label: renamed topic ${dispatchContext.chatId}/${topicThreadId}`);

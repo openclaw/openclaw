@@ -27,13 +27,81 @@ Choosing `--account` selects the bot. The CLI still lists topics for the current
 openclaw gateway call conversations.list --params '{"agentId":"ops","channel":"telegram","threads":{"accountId":"work","parent":"-1001"}}' --json
 ```
 
-Telegram's [Bot API](https://core.telegram.org/bots/api#forumtopic) does not provide a full list of old topics. If the right agent and bot have never seen a topic, send a command there or add its ID under the chat's `topics` configuration.
+Telegram's [Bot API](https://core.telegram.org/bots/api#forumtopic) does not provide a full list of old topics. If the right agent and bot have never seen a topic, send a command there, [import its ID](#import-missing-topics), or add its ID under the chat's `topics` configuration. Forums also accept topic links. In a channel inbox, check that the bot received a message in the conversation. Inboxes do not support topic imports.
 
 The terminal shows a reminder once per operator, account and chat. Concurrent terminal requests share the same reminder. If the first request stops before the terminal acknowledges it, the reminder becomes available again after one minute. JSON output and dry runs leave it unread. If the terminal cannot save the acknowledgement, it keeps the results and warns that the reminder may appear again. No reminder goes to Telegram.
+
+Forum lookups use the same call budget as messages and edits. If a lookup reports that the group is busy, wait for the indicated delay before trying again.
 
 A successful `--json` listing includes `payload.partial: true`. A dry run skips discovery and returns no page. A separate `payload.hasMore` tells you whether another page of known topics exists. Pass `payload.nextPageToken` to `--page-token` with the same account and chat. `thread.observedAt` is the last known observation time in milliseconds since the Unix epoch, when available. Reading the directory does not refresh it.
 
 The agent's `thread-list` action only describes its current authenticated topic. Cross-topic listings require operator access to `conversations.list`.
+
+## Import missing topics
+
+Use a topic ID or copy a [topic link](https://core.telegram.org/api/links#forum-topic-links)
+from Telegram. Preview the resolved addresses first. Repeat the command with
+`--apply` to add them to this agent's directory.
+
+```bash
+openclaw message thread import --channel telegram --account work --target=-1012345678901 --topic 23 --topic https://t.me/c/12345678901/28
+```
+
+Replace the example chat and topic IDs with your own. For a private chat,
+enable topic mode for the selected bot and use numeric topic IDs. For a
+group, a public link must match the forum's current username. A message
+link with an explicit thread also works.
+Check single-number links carefully. Telegram uses the same format for
+ordinary messages and topic creation messages. The bot can confirm the
+parent chat but cannot verify individual inactive topics.
+
+To add a historical list from a Telegram client you control, save a JSON
+snapshot for one account and chat. Use up to 100 entries per file and keep
+each file under 256 KiB. For a longer history, import additional batches.
+
+```json
+{
+  "channel": "telegram",
+  "accountId": "work",
+  "parent": "-1012345678901",
+  "threads": [{ "id": "23", "name": "Builds" }, { "id": "28" }]
+}
+```
+
+```bash
+openclaw message thread import --channel telegram --account work --target=-1012345678901 --snapshot topics.json
+openclaw message thread import --channel telegram --account work --target=-1012345678901 --snapshot topics.json --apply
+```
+
+The CLI reads the file locally. The Gateway checks the account, parent and
+agent's route for every entry before applying a batch. Existing entries keep
+their labels. Duplicate IDs count once. Conflicting names, disabled topics,
+known deletions and links from other chats need correction before retrying.
+An import never sends a message, creates a session, grants chat access or
+removes topics missing from the file. Listings still report partial coverage.
+
+### Replace an old conversation reference
+
+A private topic belongs to one bot on one Bot API endpoint. A forum topic
+belongs to the forum on that endpoint. Switching bots on the same account
+and endpoint preserves imported forum names. Changing the `apiRoot` path
+starts a separate directory for both kinds of topic.
+
+An older private session can lack a bot ID. OpenClaw keeps the history and
+label but cannot verify the original bot. If a saved `conversationRef` no
+longer works, verify the bot, endpoint, chat and topic in Telegram. List
+the current account's topics with `message thread list --json`. If the
+topic is missing, preview and apply an import for the verified ID.
+
+```bash
+openclaw message thread import --channel telegram --account work --target=456 --topic 77
+openclaw message thread import --channel telegram --account work --target=456 --topic 77 --apply
+openclaw message thread list --channel telegram --account work --target=456 --json
+```
+
+Find the matching `target` in `payload.threads`. Use its `conversationRef`
+in place of the old value in calls to `conversations.send`. Importing a
+topic leaves old references unchanged.
 
 ## Find configured topics
 
@@ -148,7 +216,7 @@ Older bindings can lack an endpoint ID. Private bindings can also lack a bot ID.
 
 If a private topic binding lacks either ID, OpenClaw skips it at startup and logs the affected account. Verify the bot, Bot API endpoint and topic in Telegram, then use the original integration to bind the same session again. Binding a different session leaves the old record inactive.
 
-If a cached private topic name has no bot ID, OpenClaw keeps the old record out of discovery after deletion. When a replacement bot sees the same topic ID, the topic starts without the old name.
+OpenClaw preserves private topic names saved without a bot ID, but leaves them out of topic listings and imports. If the current bot sees the same topic ID, the new activity appears without the old name. You can import a missing topic with a name for the current bot.
 
 If OpenClaw records the deletion but cannot clear the cache or binding, repeat the same command with the same bot to retry local cleanup. Once cleanup finishes, repeating the command leaves local data alone. An unfinished private cleanup skips names and bindings that another bot has replaced. If the warning says OpenClaw could not record the deletion, verify it in Telegram, check local storage and remove stale topic entries from configuration. Do not retry deletion in that case.
 

@@ -15,6 +15,7 @@ import { timestampMsToIsoString } from "openclaw/plugin-sdk/number-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { telegramTopicOwnerId } from "./api-root.js";
 import { normalizeAllowFrom } from "./bot-access.js";
 import type { BuildTelegramInboundContextPayloadParams } from "./bot-message-context.session.types.js";
 import type {
@@ -376,12 +377,22 @@ export async function buildTelegramInboundContextPayload(
   });
   const envelopeOptions = resolveEnvelopeFormatOptions(cfg);
   const scope = { storePath, sessionKey: route.sessionKey };
+  const hasTopicAddress = params.dmTopicId != null || (isForum && threadSpec.id != null);
+  const threadOwnerId =
+    hasTopicAddress && params.botApiEndpointId !== undefined
+      ? telegramTopicOwnerId(threadSpec.scope, params.botApiEndpointId, params.botUserId)
+      : undefined;
   const useSavedTitle = dmThreadHasOwnSession && !msg.forum_topic_edited?.name?.trim();
   const prior = useSavedTitle
     ? await sessionRuntime.getSessionEntryAsync({
         ...scope,
         readConsistency: "latest",
-        threadTitleFor: telegramPrivateTopicRoute(route.accountId, chatId, threadSpec),
+        threadTitleFor: telegramPrivateTopicRoute(
+          route.accountId,
+          chatId,
+          threadSpec,
+          threadOwnerId,
+        ),
       })
     : undefined;
   // An accepted rename may have reached only the account's topic cache.
@@ -654,6 +665,7 @@ export async function buildTelegramInboundContextPayload(
       CommandInterpretationSuppressed: commandInterpretationSuppressed || undefined,
       GroupThread: groupThread,
       BotUsername: primaryCtx.me?.username ?? undefined,
+      ConversationRouteThreadOwnerId: threadOwnerId,
       AmbientTranscriptWatermarkKey: ambientTranscriptWatermarkKey,
       AmbientTranscriptBody: options?.ambientTranscriptBody,
       AmbientTranscriptMessageId: ambientTranscriptWatermarkKey

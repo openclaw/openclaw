@@ -15,8 +15,8 @@ scaffolds they generate.
 ```bash
 openclaw plugins init stock-quotes --name "Stock Quotes"
 cd stock-quotes
-npm run plugin:build
-npm run plugin:validate
+npm install
+npm run validate
 ```
 
 `plugins init` creates a minimal TypeScript tool plugin by default. The first
@@ -26,6 +26,15 @@ ids keep their npm scope: `@author/tools` creates `@author/openclaw-plugin-tools
 Tool scaffolds use
 `defineToolPlugin` and generate `package.json` scripts `plugin:build` and
 `plugin:validate` that build then call `openclaw plugins build`/`validate`.
+
+All three starters include `assets/icon.png` in the npm package file list. Add a PNG
+at that path (up to 512 KiB, preferably 512×512). The generated README shows how
+to check that the archive contains it.
+
+Run `npm run validate` to build the plugin, check tool or feature metadata where
+applicable, and write ClawHub reports to `.clawhub-validation`. The manual ClawHub
+Publish workflow builds and packs the plugin, then sends the archive to ClawHub's
+reusable workflow for validation. It defaults to a dry run.
 
 `plugins build` imports the built entry, reads its static tool metadata, writes
 `openclaw.plugin.json`, and keeps `package.json`'s `openclaw.extensions` aligned.
@@ -64,8 +73,8 @@ TypeScript 7.0.2 and set `rootDir` to `src`, keeping the compiled entry at
 ### Feature scaffold and artifacts
 
 Use `--type feature` for a typed backend operation, agent tool, native page,
-and composer replacement. Run `npm install`, `npm run build`, and
-`npm run validate` in the generated project. Its browser source is declared in
+and composer replacement. Run `npm install` and `npm run validate` in the generated
+project. Its browser source is declared in
 `package.json.openclaw.controlUi`; `plugins build` writes immutable bundled
 assets and their manifest declaration.
 
@@ -104,16 +113,15 @@ with their existing recovery guidance; rejected builds still exit with status `1
 openclaw plugins init acme-models --name "Acme Models" --type provider
 cd acme-models
 npm install
-npm run build
-npm test
 npm run validate
+npm test
 ```
 
 Provider scaffolds create a generic OpenAI-compatible model provider plugin
-with API-key auth plumbing, a `npm run validate` script that runs
-`clawhub package validate`, ClawHub package metadata, and a manually
-dispatched GitHub Actions workflow for future trusted publishing via GitHub
-OIDC. Provider scaffolds do not generate skills and do not use
+with API-key auth plumbing, an `npm run validate` script that builds with
+TypeScript and runs `clawhub package validate`, ClawHub package metadata,
+and a manually dispatched GitHub Actions workflow for future trusted
+publishing via GitHub OIDC. Provider scaffolds do not generate skills and do not use
 `openclaw plugins build`/`validate`; those commands are for the tool
 scaffold's generated-metadata path.
 

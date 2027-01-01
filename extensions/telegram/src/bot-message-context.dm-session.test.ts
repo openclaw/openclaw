@@ -603,6 +603,94 @@ describe("Telegram recorded session destinations", () => {
     },
   );
 
+  it("keeps the first local title with its bot and endpoint across repeated replacements", async () => {
+    const telegram = cfg.channels!.telegram!;
+    telegram.botToken = "123456:first";
+    publishTelegramTestConfig(cfg);
+    const root = telegram.apiRoot;
+    expect(root).toBeDefined();
+    const speak = async (token: string, moved = false) => {
+      telegram.botToken = token;
+      telegram.apiRoot = moved ? `${root}/test` : root;
+      const bot = await createBot(false, true, cfg, true);
+      try {
+        await receive(bot, {
+          ...commandMessage("Review"),
+          chat,
+          message_thread_id: 77,
+          is_topic_message: true,
+        });
+        return harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabel;
+      } finally {
+        await bot.stop();
+      }
+    };
+    const edit = (topicName: string) =>
+      applySessionEntryPatch({ storePath, sessionKey: privateTopicKey, patch: { topicName } });
+    await speak("123456:first");
+    expect(entry(privateTopicKey)?.topicName).toBeUndefined();
+    await edit("Budget");
+    expect(await speak("123456:renewed")).toBe("Budget");
+    for (const token of ["654321:other", "654321:again"]) {
+      expect(await speak(token)).not.toBe("Budget");
+      expect(entry(privateTopicKey)?.topicName).toBeUndefined();
+    }
+    await edit("Travel");
+    expect(await speak("123456:renewed", true)).not.toBe("Budget");
+    expect(entry(privateTopicKey)?.topicName).toBeUndefined();
+    await edit("Books");
+    expect(await speak("123456:restored")).toBe("Budget");
+    expect(await speak("654321:restored")).toBe("Travel");
+    expect(await speak("123456:renewed", true)).toBe("Books");
+  });
+
+  it.each(["bot", "endpoint"])(
+    "keeps the private title with the confirmed %s across replacement",
+    async (change) => {
+      const telegram = cfg.channels!.telegram!;
+      telegram.botToken = "123456:first";
+      publishTelegramTestConfig(cfg);
+      const root = telegram.apiRoot;
+      const speak = async (token: string, moved = false) => {
+        telegram.botToken = token;
+        telegram.apiRoot = moved ? "http://127.0.0.1:8081/test" : root;
+        const bot = await createBot(false, true, cfg, true);
+        await receive(bot, {
+          ...commandMessage("Review"),
+          chat,
+          message_thread_id: 77,
+          is_topic_message: true,
+        });
+        return bot;
+      };
+      const original = await speak("123456:first");
+      await receive(
+        original,
+        serviceMessage({ message_thread_id: 77, forum_topic_edited: { name: "Budget" } }),
+      );
+      expect(entry(privateTopicKey)?.topicName).toBe("Budget");
+      await original.stop();
+      const renewed = await speak("123456:renewed");
+      expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabel).toBe("Budget");
+      await renewed.stop();
+      const replacement = await speak(
+        change === "bot" ? "654321:other" : "123456:renewed",
+        change === "endpoint",
+      );
+      expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabel).not.toBe("Budget");
+      expect(entry(privateTopicKey)?.topicName).not.toBe("Budget");
+      await receive(
+        replacement,
+        serviceMessage({ message_thread_id: 77, forum_topic_edited: { name: "Travel" } }),
+      );
+      expect(entry(privateTopicKey)?.topicName).toBe("Travel");
+      await replacement.stop();
+      await speak("123456:restored");
+      expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabel).toBe("Budget");
+      expect(entry(privateTopicKey)?.topicName).toBe("Budget");
+    },
+  );
+
   it("ignores private title updates from a previous bot after account replacement", async () => {
     const telegram = cfg.channels!.telegram!;
     telegram.botToken = "123456:original";

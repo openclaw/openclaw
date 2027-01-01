@@ -320,7 +320,12 @@ type ChannelThreadDirectoryParams = {
 export type ChannelDirectoryAdapter = {
   prepareThreadListing?: (params: ChannelThreadDirectoryParams & { agentId: string }) => Promise<{
     parent: string;
+    /** Stable non-secret owner of a thread namespace within this account. */
+    threadOwnerId?: string;
     entries: readonly ChannelDirectoryEntry[];
+    resolveImport?: (
+      entries: readonly { id: string; name?: string }[],
+    ) => Promise<ChannelDirectoryEntry[]>;
     resolve: (conversation: { target: string; peerId?: string; threadId?: string }) =>
       | {
           target: string;

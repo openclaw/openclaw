@@ -517,6 +517,22 @@ export async function updateTopicMetadata(
   });
 }
 
+function topicForListing(
+  record: CachedTopic | undefined,
+  scope: TelegramTopicCacheScope,
+  kind?: TelegramThreadSpec["scope"],
+): Readonly<TopicEntry> | undefined {
+  const entry = topicForBot(record, scope);
+  if (!entry || kind !== "dm" || typeof scope === "string" || entry.botUserId === scope.botUserId) {
+    return entry;
+  }
+  // Activity under this bot confirms the address, but cannot attribute a pre-upgrade title.
+  if (entry.observedByBotId === scope.botUserId && entry.observedAt) {
+    return { updatedAt: entry.updatedAt, observedAt: entry.observedAt };
+  }
+  return undefined;
+}
+
 export async function readTelegramSessionTopic(
   chatId: string,
   threadId: number,
@@ -557,7 +573,7 @@ export async function readTelegramSessionTopic(
     logVerbose("telegram: current topic metadata unavailable");
     return undefined;
   }
-  return topicForBot(store.get(key), scope);
+  return topicForListing(store.get(key), scope, kind);
 }
 
 export async function readTelegramTopicSnapshot(
@@ -589,7 +605,7 @@ export async function readTelegramTopicSnapshot(
     if (!Number.isSafeInteger(topicId) || topicId <= 0 || key !== prefix + topicId) {
       continue;
     }
-    const topic = topicForBot(entry, scope);
+    const topic = topicForListing(entry, scope, kind);
     if (topic) {
       entries.set(topicId, { ...topic });
     }
