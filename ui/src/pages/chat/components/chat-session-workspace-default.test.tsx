@@ -289,15 +289,17 @@ it.each(["changed", "read", "artifacts"] as const)(
 it.each([undefined, "desktop"] as const)(
   "restores the visible %s search control after incomplete-search recovery",
   async (presentation) => {
-    const listFiles = vi.fn(async (_key: string, options?: { search?: string; contents?: boolean }) => ({
-      sessionKey: "agent:main:files",
-      files: [file("read.md", "read")],
-      browser: {
-        path: "",
-        entries: [],
-        ...(options?.search ? { search: options.search, truncated: true } : {}),
-      },
-    }));
+    const listFiles = vi.fn(
+      async (_key: string, options?: { search?: string; contents?: boolean }) => ({
+        sessionKey: "agent:main:files",
+        files: [file("read.md", "read")],
+        browser: {
+          path: "",
+          entries: [],
+          ...(options?.search ? { search: options.search, truncated: true } : {}),
+        },
+      }),
+    );
     const state = createSessionWorkspaceHost({
       agentsList: { defaultId: "main", mainKey: "main", scope: "global", agents: [] },
       client: createGatewayBrowserClientFixture({ request: () => ({ artifacts: [] }) }),
