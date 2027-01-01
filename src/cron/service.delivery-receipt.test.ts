@@ -27,11 +27,13 @@ const mocks = vi.hoisted(() => ({
   deliver: vi.fn<typeof import("../infra/outbound/deliver.js").deliverOutboundPayloadsInternal>(),
   prepareMedia: vi.fn(async (params: { payloads: unknown[] }) => params.payloads),
 }));
-vi.mock("../infra/outbound/deliver.js", () => ({
+vi.mock("../infra/outbound/deliver.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/outbound/deliver.js")>()),
   deliverOutboundPayloads: mocks.deliver,
   deliverOutboundPayloadsInternal: mocks.deliver,
 }));
-vi.mock("./isolated-agent/delivery-sandbox-media.runtime.js", () => ({
+vi.mock("./isolated-agent/delivery-sandbox-media.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./isolated-agent/delivery-sandbox-media.runtime.js")>()),
   prepareSandboxAnnouncementMedia: mocks.prepareMedia,
 }));
 
