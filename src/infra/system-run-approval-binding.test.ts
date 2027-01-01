@@ -1211,6 +1211,19 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'node --check ./report.js >lint.txt'", "report.js"],
           ["bash -lc 'node --test ./report.test.js > report.tap'", "report.test.js"],
           [
+            "bash -lc 'node --test --test-isolation=none --test-reporter=spec report.js >out'",
+            "report.js",
+          ],
+          ["bash -lc 'node --test --test-force-exit --test-shard 1/1 report.js >out'", "report.js"],
+          [
+            "bash -lc 'node --experimental-test-isolation process --test --test-reporter=tap --test-reporter-destination stdout report.js >out'",
+            "report.js",
+          ],
+          [
+            "bash -lc 'node --experimental-test-coverage --test --test-coverage-exclude other.js --test-coverage-lines 0 report.js >out'",
+            "report.js",
+          ],
+          [
             "bash -lc 'node --test --test-name-pattern report --test-skip-pattern=slow --test-timeout=2000 --test-concurrency 1 report.js >out'",
             "report.js",
           ],
@@ -2375,6 +2388,16 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'node - < app.js >out'", interpreter],
           ["bash -lc 'node --test >out'", interpreter],
           ["bash -lc 'node --test -- loader.js app.ts >out'", interpreter],
+          ["bash -lc 'node --test --test-force-exit loader.js app.ts >out'", interpreter],
+          ["bash -lc 'node --test --test-shard=1/1 >out'", interpreter],
+          [
+            "bash -lc 'node --test --test-reporter=tap --test-reporter-destination app.ts >out'",
+            interpreter,
+          ],
+          [
+            "bash -lc 'node --test --test-isolation none --test-reporter loader.js app.ts >out'",
+            interpreter,
+          ],
           ["bash -lc 'node --test \"*.js\" >out'", interpreter],
           ["bash -lc 'node --test \"{loader,other}.js\" >out'", interpreter],
           ["bash -lc 'node --test --require loader.js app.ts >out'", interpreter],
