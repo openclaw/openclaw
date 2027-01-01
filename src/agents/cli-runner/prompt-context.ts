@@ -173,6 +173,7 @@ export async function prepareCliTurnPromptContext(
   prompt: string;
   systemPrompt: string;
   admitsModelProfile: boolean;
+  silenceGuidance?: string;
   promptContext?: CliBackendPromptContext;
   promptForHooks?: string;
 }> {
@@ -250,6 +251,7 @@ export async function prepareCliTurnPromptContext(
       prompt: params.prompt,
       systemPrompt,
       admitsModelProfile,
+      silenceGuidance: runtimeFacts?.relocatable.replace(/^Runtime: .*\n?/u, ""),
       promptContext: {
         ...(prependContext ? { prependContext } : {}),
         ...(appendContext ? { appendContext } : {}),

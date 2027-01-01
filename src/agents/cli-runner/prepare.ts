@@ -1700,7 +1700,10 @@ async function prepareCliRunContextWithinReadFence(
       params.transcriptPrompt === undefined
         ? params.prompt
         : params.transcriptPrompt;
-    let promptContext: CliBackendPromptContext | undefined;
+    let silenceGuidance = forkPrompt?.silenceGuidance;
+    let promptContext: CliBackendPromptContext | undefined = silenceGuidance
+      ? { appendContext: silenceGuidance }
+      : undefined;
     let admitsModelProfile = false;
     let promptForHooks: string | undefined;
     let preparedPrompt = prepareCliToolResolvedPrompt(params, messageToolAvailable, preparedSkills);
@@ -1720,6 +1723,7 @@ async function prepareCliRunContextWithinReadFence(
         prompt: preparedPrompt,
         systemPrompt,
         admitsModelProfile,
+        silenceGuidance,
         promptContext,
         promptForHooks,
       } = await prepareCliTurnPromptContext({
@@ -1964,6 +1968,8 @@ async function prepareCliRunContextWithinReadFence(
       providerThinkingLevel,
       contextWindowInfo,
       systemPrompt,
+      silenceGuidance,
+      ...(promptContext ? { promptContext } : {}),
       systemPromptReport,
       toolNames: promptTools.filter(isAgentToolExecutionAvailable).map((tool) => tool.name),
       cliMcpCatalog: cliMcpSchemaHash
@@ -2001,7 +2007,6 @@ async function prepareCliRunContextWithinReadFence(
             ...(managedClaudeLiveSessionGeneration
               ? { requiredClaudeLiveSessionGeneration: managedClaudeLiveSessionGeneration }
               : {}),
-            ...(promptContext ? { promptContext } : {}),
             ...(promptForHooks !== undefined ? { promptForHooks } : {}),
             ...(nodeSkillWorkshop ? { nodeSkillWorkshop } : {}),
             ...historyInput,

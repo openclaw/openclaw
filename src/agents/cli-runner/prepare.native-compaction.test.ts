@@ -266,6 +266,61 @@ it("carries silence guidance once on a chat turn and on a fork without a saved p
   expect(fork?.systemPrompt).not.toContain("Runtime: ");
 });
 
+it.each([
+  ["generic", 1, "or a default NO_REPLY."],
+  ["none", 0, "or a silent placeholder."],
+] as const)(
+  "sends a saved-prompt fork its reply's %s silence guidance on resume and on a fresh retry",
+  async (silentReplyPromptMode, silentSections, completionEnding) => {
+    const config: OpenClawConfig = { plugins: { enabled: false } };
+    setRuntimeConfigSnapshot(config);
+    const chat = { chatType: "direct", messageChannel: "telegram" } as const;
+    await run(config, { ...chat, silentReplyPromptMode });
+    await run(config, {
+      ...chat,
+      silentReplyPromptMode: silentReplyPromptMode === "none" ? "generic" : "none",
+    });
+    const sessionManager = SessionManager.inMemory(fixture.session.dir);
+    await sessionManager.appendMessageAsync(makeUserMessage("Earlier question", 1));
+    await sessionManager.appendMessageAsync(
+      makeAgentAssistantMessage({ content: [{ type: "text", text: "Earlier answer" }] }),
+    );
+    onExecute.mockRejectedValueOnce(
+      new FailoverError("Missing checkpoint", { reason: "session_expired" }),
+    );
+    const context = await fixture.prepare({
+      ...chat,
+      config,
+      sessionKey: fixture.session.sessionTarget.sessionKey,
+      provider: "claude-cli",
+      model: "opus",
+      sessionManager,
+      controlOperation: "fork",
+      cliSessionId: nativeSessionId,
+      cliSessionBinding: { sessionId: nativeSessionId },
+      forkCliSessionOnResume: true,
+      cliSessionResumeAt: "reply-1",
+      runtimeFactsInTurn: true,
+    });
+    try {
+      await runPreparedCliAgent({ ...context, ...captureCliRunStartTime() });
+    } finally {
+      await context.preparedBackend.cleanup?.();
+    }
+    const [selected, , resumed, fresh] = sent;
+    expect(sent.map((input) => input.useResume)).toEqual([true, true, true, false]);
+    expect(fresh?.prompt).toContain("Earlier answer");
+    for (const request of [resumed, fresh]) {
+      expect(request?.systemPrompt).toBe(selected?.systemPrompt);
+      const text = [request?.systemPrompt, request?.promptContext?.appendContext].join("\n");
+      expect(text.split("## Silent Replies")).toHaveLength(silentSections + 1);
+      expect(text.split("- When a completion event asks for an update")).toHaveLength(2);
+      expect(text).toContain(completionEnding);
+      expect(text).not.toContain("\nRuntime: ");
+    }
+  },
+);
+
 it("restores saved screenshots in fresh and retried plugin forks", async ({ onTestFinished }) => {
   const { dir } = fixture.session;
   vi.stubEnv("OPENCLAW_STATE_DIR", dir);
