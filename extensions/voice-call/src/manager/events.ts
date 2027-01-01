@@ -230,15 +230,28 @@ async function processEventInQueue(
       call = ctx.activeCalls.get(retained.callId);
       if (!call) {
         if (
-          event.type === "call.ended" &&
           retained.metadata?.requesterConsult === true &&
           !TerminalStates.has(retained.state) &&
           ctx.pendingCallAdmissions.has(retained.callId) &&
-          retained.providerCallId &&
-          providerCallId === retained.providerCallId
+          providerCallId &&
+          (providerCallId === retained.providerCallId ||
+            (!retained.providerCallId &&
+              retained.provider === ctx.provider?.name &&
+              event.callId === retained.callId &&
+              event.direction !== "inbound" &&
+              !ctx.providerCallIdMap.has(providerCallId)))
         ) {
+          if (event.type !== "call.ended") {
+            if (!retained.providerCallId) {
+              const bound = { ...retained, providerCallId };
+              await persistCallRecord(ctx.storePath, bound, ctx.stateRuntime);
+              ctx.reconcileInterrupted?.(bound);
+            }
+            return { kind: "processed" };
+          }
           const outcome = {
             ...retained,
+            providerCallId,
             state: event.reason,
             endReason: event.reason,
             endedAt: event.timestamp,

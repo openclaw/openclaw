@@ -412,6 +412,32 @@ it("reconciles a transient status failure on the next dial", async () => {
   });
   expect((await store.read("stale-leg"))?.state).toBe("hangup-bot");
 });
+it("holds an unbound recovered call until carrier correlation and keeps the carrier outcome", async () => {
+  const store = await createDelayedStore({ initialize: false });
+  await store.persist("unknown", "unused", {
+    providerCallId: undefined,
+    metadata: { requesterConsult: true },
+  });
+  store.provider.getCallStatusResult = { status: "completed", isTerminal: true };
+  await store.initialize();
+  await expect(store.manager.initiateCall("+15550000002")).resolves.toMatchObject({
+    success: false,
+  });
+  expect((await store.read("unknown"))?.endedAt).toBeUndefined();
+  await store.manager.processEvent({
+    type: "call.answered",
+    callId: "unknown",
+    providerCallId: "late",
+    id: "late-event",
+    timestamp: Date.now(),
+    direction: "outbound",
+  });
+  await vi.waitFor(async () => expect((await store.read("unknown"))?.endReason).toBe("completed"));
+  expect(store.provider.hangupCalls).toHaveLength(0);
+  await expect(store.manager.initiateCall("+15550000002")).resolves.toMatchObject({
+    success: true,
+  });
+});
 it("reserves pending capacity without publishing or dialing an uncommitted call", async () => {
   const { manager, provider, holdNextWrite } = await createDelayedStore();
   const dial = vi.spyOn(provider, "initiateCall");

@@ -26,6 +26,7 @@ export type CallManagerContext = {
   webhookUrl: string | null;
   mutationQueue: KeyedAsyncQueue;
   pendingCallAdmissions: Set<CallId>;
+  reconcileInterrupted?: (call: CallRecord) => void;
   trackCallWork: (work: Promise<unknown>) => void;
   isStopping: () => boolean;
   activeTurnCalls: Set<CallId>;

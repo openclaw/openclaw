@@ -224,7 +224,11 @@ export function createCallDeliveryRuntime(params: {
   const summarize = async (call: CallRecord, model?: string) => {
     assertActive();
     const result = await params.runtime.subagent.complete({
-      agentId: call.agentId ?? resolveVoiceCallAgentId(params.config, params.coreConfig),
+      agentId:
+        call.agentId ??
+        (typeof call.metadata?.callbackAgentId === "string"
+          ? call.metadata.callbackAgentId
+          : resolveVoiceCallAgentId(params.config, params.coreConfig)),
       message: JSON.stringify({
         brief: call.metadata?.brief ?? null,
         callbackOfCallId: call.metadata?.callbackOfCallId ?? null,

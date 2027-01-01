@@ -32,6 +32,7 @@ import {
 import { resolveVoiceCallSecondsTimerDelayMs } from "./manager/timer-delays.js";
 import { resolveCallMaxDurationSeconds, startMaxDurationTimer } from "./manager/timers.js";
 import type { VoiceCallProvider } from "./providers/base.js";
+import { mapProviderStatusToEndReason } from "./providers/shared/call-status.js";
 import { resolveCallAgentId } from "./resolve-call-agent-id.js";
 import type { VoiceCallStateRuntime } from "./runtime-state.js";
 import { resolveDefaultVoiceCallStoreDir } from "./store-path.js";
@@ -45,10 +46,7 @@ import {
 } from "./types.js";
 import { resolveUserPath } from "./utils.js";
 
-function markRestoredCallSkipped(
-  call: CallRecord,
-  endReason: "completed" | "timeout" | "hangup-bot",
-): void {
+function markRestoredCallSkipped(call: CallRecord, endReason: EndReason): void {
   call.endedAt = Date.now();
   call.endReason = endReason;
   call.state = endReason;
@@ -346,11 +344,15 @@ export class CallManager {
     const { callId } = call;
     try {
       const providerCallId = call.providerCallId;
-      if (providerCallId) {
-        const status = await provider.getCallStatus({ providerCallId });
-        if (!status.isTerminal) {
-          await provider.hangupCall({ callId, providerCallId, reason: "hangup-bot" });
-        }
+      if (!providerCallId) {
+        return;
+      }
+      const status = await provider.getCallStatus({ providerCallId });
+      const reason = status.isTerminal
+        ? (mapProviderStatusToEndReason(status.status) ?? "completed")
+        : "hangup-bot";
+      if (!status.isTerminal) {
+        await provider.hangupCall({ callId, providerCallId, reason: "hangup-bot" });
       }
       await this.mutationQueue.enqueue("state", async () => {
         if (!this.pendingCallAdmissions.has(callId)) {
@@ -361,7 +363,7 @@ export class CallManager {
           throw new Error("Missing interrupted call");
         }
         if (!TerminalStates.has(current.state)) {
-          markRestoredCallSkipped(current, "hangup-bot");
+          markRestoredCallSkipped(current, reason);
           await persistCallRecord(this.storePath, current, this.stateRuntime);
           this.pendingCallAdmissions.delete(callId);
           this.publishCallUpdate(current);
@@ -577,6 +579,11 @@ export class CallManager {
     return {
       mutationQueue: this.mutationQueue,
       pendingCallAdmissions: this.pendingCallAdmissions,
+      reconcileInterrupted: (call) => {
+        if (this.provider && !this.closing) {
+          this.trackCallWork(this.settleInterruptedRequester(this.provider, call));
+        }
+      },
       trackCallWork: this.trackCallWork,
       isStopping: () => this.closing,
       notifyHangupTimers: this.notifyHangupTimers,
