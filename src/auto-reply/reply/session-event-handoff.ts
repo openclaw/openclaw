@@ -1049,7 +1049,12 @@ export function enqueueSessionEventForHost(
           pinnedWidgetAuthoring:
             options.source === "restart" && operatorAuthority ? true : undefined,
           onDelivered: async () => {
-            await finishSteeredReplyCompletion(operation);
+            try {
+              await finishSteeredReplyCompletion(operation);
+            } catch (error) {
+              failure ??= error instanceof Error ? error : String(error);
+              throw error;
+            }
             await attachDeliveredMedia();
           },
           prepareInput: async (recorder, sourceSignal) => {
@@ -1269,7 +1274,10 @@ export function enqueueSessionEventForHost(
               }
             }
             if (batch.completion.kind !== "progress") {
-              await finishSteeredReplyCompletion(operation);
+              await finishSteeredReplyCompletion(
+                operation,
+                batch.completion.kind === "completed" ? undefined : batch.completion,
+              );
               await Promise.all(finalizations);
               await attachDeliveredMedia();
             }
