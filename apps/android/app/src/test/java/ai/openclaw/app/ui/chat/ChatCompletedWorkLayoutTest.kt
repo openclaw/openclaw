@@ -14,6 +14,8 @@ import ai.openclaw.app.chat.AndroidClientDatabases
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.drainWithMainLooper
+import ai.openclaw.app.gateway.GatewayRegistryEntry
+import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.verbatimText
 import ai.openclaw.app.ui.design.ClawDesignTheme
@@ -138,6 +140,14 @@ class ChatCompletedWorkLayoutTest {
     }
     Settings.Global.putFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
     val prefs = SecurePrefs(app, app.getSharedPreferences("completed-work-" + UUID.randomUUID(), Context.MODE_PRIVATE))
+    prefs.gatewayRegistry.upsert(
+      GatewayRegistryEntry(
+        AndroidScreenshotFixture.gatewayId,
+        GatewayRegistryEntryKind.MANUAL,
+        "Screenshot fixture",
+      ),
+    )
+    prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
     AndroidScreenshotFixture.configure(AndroidScreenshotScene.Chat)
     runtime = NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture)
     bindNodeRuntimeTestFixture(app, runtime)
@@ -331,7 +341,7 @@ class ChatCompletedWorkLayoutTest {
         """{"sessionKey":"$SESSION","runId":"live-run","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"live-exec","args":{"command":"pnpm test"}}}""",
       )
     }
-    composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.size == 2 } }
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.calls.size == 2 } }
     showToolResults(
       listOf(Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"live-read","name":"read","arguments":{"path":"README.md"}}],"__openclaw":{"id":"running-call"}}""").jsonObject),
       Json.parseToJsonElement("""[{"messageId":"running-call","items":[{"itemId":"tool:live-read","toolCallId":"live-read","kind":"tool","phase":"end","title":"Read","name":"read"}]}]""") as JsonArray,
@@ -365,7 +375,12 @@ class ChatCompletedWorkLayoutTest {
     composeRule.runOnIdle {
       controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:live-read","kind":"tool","phase":"end","title":"Read project","toolCallId":"live-read","name":"read","status":"blocked"}}""")
     }
-    composeRule.waitUntil { composeRule.runOnIdle { model.chatToolActivities.value.any { it.activity?.status == "blocked" } } }
+    composeRule.waitUntil {
+      composeRule.runOnIdle {
+        model.chatToolActivities.value.calls
+          .any { it.activity?.status == "blocked" }
+      }
+    }
     group.performClick()
     group.assert(hasText(nativeString("Blocked")))
     group.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))

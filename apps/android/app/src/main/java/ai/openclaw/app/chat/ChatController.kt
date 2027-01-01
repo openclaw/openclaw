@@ -594,6 +594,13 @@ class ChatController internal constructor(
     val runId: String,
   )
 
+  internal data class ToolActivitySnapshot(
+    val owner: ChatComposerOwner? = null,
+    val calls: List<ChatPendingToolCall> = emptyList(),
+  ) {
+    fun forOwner(selectedOwner: ChatComposerOwner): List<ChatPendingToolCall> = if (owner == selectedOwner) calls else emptyList()
+  }
+
   internal data class StreamingAssistant(
     val owner: ChatRunOwner?,
     val text: String,
@@ -704,8 +711,8 @@ class ChatController internal constructor(
   private val turnToolCallsById = ConcurrentHashMap<Pair<ChatRunOwner?, String>, ChatPendingToolCall>()
   private val _pendingToolCalls = MutableStateFlow<List<ChatPendingToolCall>>(emptyList())
   val pendingToolCalls: StateFlow<List<ChatPendingToolCall>> = _pendingToolCalls.asStateFlow()
-  private val _toolActivities = MutableStateFlow<List<ChatPendingToolCall>>(emptyList())
-  val toolActivities: StateFlow<List<ChatPendingToolCall>> = _toolActivities.asStateFlow()
+  private val toolActivitiesMutable = MutableStateFlow(ToolActivitySnapshot())
+  internal val toolActivities: StateFlow<ToolActivitySnapshot> = toolActivitiesMutable.asStateFlow()
 
   private val _questions = MutableStateFlow<List<ChatQuestionPrompt>>(emptyList())
   val questions: StateFlow<List<ChatQuestionPrompt>> = _questions.asStateFlow()
@@ -3403,6 +3410,7 @@ class ChatController internal constructor(
     val (generation, selectionChanged) =
       synchronized(gatewayScopeApplyLock) {
         val generation = historyLoadGeneration.incrementAndGet()
+        clearLiveRunUi()
         clearHistoryWindow()
         clearSideAnswers()
         val changed = _sessionKey.value != key || _sessionOwnerAgentId.value != owner
@@ -3453,7 +3461,6 @@ class ChatController internal constructor(
         _healthOk.value = false
         liveHistoryMarker = null
         clearPendingRuns()
-        clearLiveRunUi()
         _sessionId.value = null
         if (rememberSelection) rememberSelectedChatSession(key, owner)
         _historyLoading.value = markLoading
@@ -7791,6 +7798,12 @@ class ChatController internal constructor(
 
   private fun handleAgentEvent(payloadJson: String) {
     val payload = json.parseToJsonElement(payloadJson).asObjectOrNull() ?: return
+    synchronized(gatewayScopeApplyLock) {
+      applyAgentEvent(payload)
+    }
+  }
+
+  private fun applyAgentEvent(payload: JsonObject) {
     val sessionKey = payload["sessionKey"].asStringOrNull()?.trim()
     if (!sessionKey.isNullOrEmpty() && sessionKey != _sessionKey.value) return
     val runId = payload.nonBlankString("runId")
@@ -8020,8 +8033,26 @@ class ChatController internal constructor(
 
   private fun publishPendingToolCalls() {
     synchronized(gatewayScopeApplyLock) {
-      val activities = turnToolCallsById.map { (key, call) -> call.copy(runId = key.first?.runId) }.sortedBy { it.startedAtMs }
-      _toolActivities.value = activities
+      val activities =
+        turnToolCallsById
+          .map { (key, call) -> call.copy(runId = key.first?.runId) }
+          .sortedBy { it.startedAtMs }
+
+      val owner =
+        if (activities.isEmpty()) {
+          null
+        } else {
+          toolActivitiesMutable.value.owner
+            ?: turnToolCallsById.keys.firstNotNullOfOrNull { it.first?.owner }
+            ?: resolveChatComposerOwner(
+              gatewayStableId = currentCacheScope()?.gatewayId,
+              gatewayDefaultAgentId = _sessionOwnerAgentId.value ?: effectiveDefaultAgentId(),
+              sessionKey = _sessionKey.value,
+              mainSessionKey = appliedMainSessionKey,
+            )
+        }
+
+      toolActivitiesMutable.value = ToolActivitySnapshot(owner, activities)
       _pendingToolCalls.value = activities.filterNot { it.isComplete }
     }
   }

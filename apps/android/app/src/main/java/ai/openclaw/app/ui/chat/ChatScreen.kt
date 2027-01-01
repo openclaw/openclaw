@@ -457,7 +457,7 @@ internal fun ChatScreen(
   val thinkingLevelSelection by viewModel.chatThinkingLevelSelection.collectAsState()
   val streamingAssistant by viewModel.chatStreamingAssistant.collectAsState()
   val refreshingReplies by viewModel.chatRefreshingReplies.collectAsState()
-  val pendingToolCalls by viewModel.chatToolActivities.collectAsState()
+  val toolActivities by viewModel.chatToolActivities.collectAsState()
   val questions by viewModel.chatQuestions.collectAsState()
   val approvalInbox by viewModel.execApprovalInbox.collectAsState()
   val progressCard by viewModel.chatProgressCard.collectAsState()
@@ -538,6 +538,7 @@ internal fun ChatScreen(
       sessionKey = sessionKey,
       mainSessionKey = mainSessionKey,
     )
+  val pendingToolCalls = toolActivities.forOwner(composerOwner)
   val currentSessionOutboxItems =
     outboxItemsForSession(
       items = outboxItems,
@@ -2051,7 +2052,7 @@ private fun ChatMessageList(
       row = session,
       transcript = transcriptAnchor,
     )
-  val toolBridge = remember(sessionKey) { LiveToolActivityBridge() }
+  val toolBridge = remember(fullMessageOwner, selectionGeneration) { LiveToolActivityBridge() }
   val presentedTools = remember(toolBridge, history.toolScope, pendingToolCalls) { toolBridge.update(history.toolScope, pendingToolCalls) }
   var expandedWorkKeys by rememberSaveable(
     fullMessageOwner,
