@@ -351,6 +351,7 @@ final class ChatModelSignInModel {
     }
 
     func restart() async {
+        guard !self.isRestarting else { return }
         self.isRestarting = true
         defer { self.isRestarting = false }
         await self.cancel()

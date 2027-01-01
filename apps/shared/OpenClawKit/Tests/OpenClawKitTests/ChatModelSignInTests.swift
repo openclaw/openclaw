@@ -308,6 +308,7 @@ struct ChatModelSignInTests {
         var logins = 0
         var statusReads = 0
         var cancelSignIn: () async -> Void = {}
+        var tapAgain: () async -> Void = {}
         let context = OpenClawChatModelSignInContext(agentID: "fixture-agent", request: { method, params in
             switch method {
             case "models.authLogin":
@@ -327,6 +328,7 @@ struct ChatModelSignInTests {
                 "providerCapabilities":[{"provider":"fixture","loginOptions":[{"id":"fixture/device","label":"Sign in"}]}]}
                 """#.utf8)
             case "wizard.cancel":
+                await tapAgain()
                 throw GatewayResponseError(
                     method: method, code: "INVALID_REQUEST", message: "wizard not found",
                     details: ["code": AnyCodable("WIZARD_NOT_FOUND")])
@@ -336,6 +338,7 @@ struct ChatModelSignInTests {
         }, isCurrent: { true })
         let model = ChatModelSignInModel(context: context, retryDelay: .zero, onAuthChanged: {})
         cancelSignIn = { await model.cancel() }
+        tapAgain = { await model.restart() }
         await model.refresh()
         try await model.start(#require(model.authStatus?.loginOptions.first))
         await model.answer()
