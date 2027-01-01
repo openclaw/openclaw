@@ -194,6 +194,7 @@ export async function loadProviderUsageSummary(
           return snapshot
             ? {
                 ...snapshot,
+                updatedAt: snapshot.updatedAt ?? Date.now(),
                 displayName: resolveProviderDisplayName(snapshot.provider, {
                   config,
                   fallbackName: snapshot.displayName,

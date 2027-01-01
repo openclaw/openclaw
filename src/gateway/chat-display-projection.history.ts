@@ -9,6 +9,7 @@ import type { PendingTurnBoundary } from "../config/sessions/session-history-typ
 import {
   isSubagentCoordinationInputProvenance,
   normalizeInputProvenance,
+  readHiddenWakeSource,
   stripInterSessionPromptPrefixForDisplay,
 } from "../sessions/input-provenance.js";
 import { readReplyRecipient } from "../sessions/reply-recipient.js";
@@ -362,11 +363,14 @@ export function projectedHistoryTurnBoundary(message: unknown): PendingTurnBound
   if (!record || isForwardedUserMessage(record) || asRoleContentMessage(record)?.role !== "user") {
     return false;
   }
-  const { kind, sourceTool } = normalizeInputProvenance(record.provenance) ?? {};
-  if (kind === "internal_system" && (sourceTool === "exec" || sourceTool === "restart")) {
-    return sourceTool;
+  const provenance = normalizeInputProvenance(record.provenance);
+  const wake = readHiddenWakeSource(provenance);
+  if (wake) {
+    return wake;
   }
-  return kind === "inter_session" && sourceTool === "subagent_settle" ? "subagent" : false;
+  return provenance?.kind === "inter_session" && provenance.sourceTool === "subagent_settle"
+    ? "subagent"
+    : false;
 }
 
 function canCarryProjectedTurnBoundary(message: RoleContentMessage | null): boolean {

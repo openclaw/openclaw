@@ -16,13 +16,18 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { requireAcpRuntimeBackend } from "../../acp/runtime/registry.js";
+import { buildRunEntryThinking } from "../../auto-reply/reply/agent-runner-utils.js";
+import type { InternalFollowupRun } from "../../auto-reply/reply/queue/types.js";
 import type { ModelCompatConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { projectInFlightRunSnapshot } from "../../gateway/chat-inflight-snapshot.js";
 import { createAgentEventTestHarness } from "../../gateway/server-chat.agent-events.test-harness.js";
 import { subscribeAgentEvents } from "../../gateway/server-chat.agent-events.test-helpers.js";
 import type { AgentEventPayload } from "../../infra/agent-events.js";
-import { upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
+import {
+  getSessionEntryAsync,
+  upsertSessionEntry,
+} from "../../plugin-sdk/session-store-runtime.js";
 import {
   appendSessionTranscriptMessageByIdentityStrict,
   readVisibleSessionTranscriptMessageEntries,
@@ -31,17 +36,24 @@ import {
   onInternalSessionTranscriptUpdate,
   readSessionTranscriptRunId,
 } from "../../sessions/transcript-events.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { projectAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
+import { stageCompiledAcpPlugins } from "../command/acpx-compiled-plugins.test-support.js";
+import { createNativeModelOwnedRuntimeModel } from "../defaults.js";
+import { runEmbeddedAgentEntry } from "../embedded-agent-runner/run-entry.js";
+import { runEmbeddedAgent } from "../embedded-agent-runner/run.js";
 import {
   abortEmbeddedAgentRun,
   isEmbeddedAgentRunHandleActive,
 } from "../embedded-agent-runner/runs.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
+import * as nativeOwnedModel from "../native-owned-model.js";
 import { buildAgentRuntimePlan } from "../runtime-plan/build.js";
 import {
   attemptFor,
@@ -719,7 +731,7 @@ it("switches ACP profile guidance across automatic compaction, cold resume and w
             "message",
             {
               stream: "assistant",
-              data: expect.objectContaining({ text, delta: text, itemId: key }),
+              data: expect.objectContaining({ text, delta: text, itemId: expect.any(String) }),
             },
           ]);
           const peer: { sessionId: string; history: string[]; loadedMcpServers?: unknown } =
@@ -813,10 +825,8 @@ it.for(["complete", "revoke"] as const)(
             const transcript = await readVisibleSessionTranscriptMessageEntries(attempt.target);
             const assistant = transcript.find((row) => row.role === "assistant");
             expect(assistant?.idempotencyKey).toBe(result.assistantTranscriptIdempotencyKey);
-            expect(updates.map((event) => event.data.itemId)).toEqual([
-              assistant?.idempotencyKey,
-              assistant?.idempotencyKey,
-            ]);
+            expect(updates[1]?.data.itemId).toBe(updates[0]?.data.itemId);
+            expect(updates[0]?.data.itemId).toEqual(expect.any(String));
             expect(committedSnapshots).toEqual([""]);
           } else {
             expect(committedSnapshots).toEqual([]);
@@ -1143,3 +1153,276 @@ it.each([
   },
   60000,
 );
+
+async function runAntigravityThinkingEntry(params: {
+  label: string;
+  selection: {
+    provider: string;
+    model: string;
+    fallbacksOverride: string[];
+  };
+  thinking:
+    | Parameters<typeof runEmbeddedAgentEntry>[0]["thinking"]
+    | ((ctx: {
+        target: Parameters<typeof getSessionEntryAsync>[0] & { sessionId: string };
+      }) => Promise<Parameters<typeof runEmbeddedAgentEntry>[0]["thinking"]>);
+  beforeCandidate?: (provider: string) => void;
+  verify: (
+    run: () => ReturnType<typeof runEmbeddedAgentEntry>,
+    peerDirectory: string,
+    target: Parameters<typeof getSessionEntryAsync>[0] & { sessionId: string },
+  ) => Promise<void>;
+}) {
+  await withNativeAttempt(
+    async ({ state, config, native, attempt }) => {
+      const agentDir = state.agentDir();
+      const compiledPlugins = await stageCompiledAcpPlugins(state, ["acpx"]);
+      const peer = path.resolve("test/fixtures/acp/owner-agent.mjs");
+      const entryConfig: OpenClawConfig = {
+        ...config,
+        plugins: {
+          allow: ["acpx"],
+          entries: {
+            acpx: {
+              enabled: true,
+              config: {
+                cwd: state.workspaceDir,
+                stateDir: state.path(`acpx-${params.label}-runtime`),
+                agents: {
+                  antigravity: {
+                    command: process.execPath,
+                    args: [peer, native.peerDirectory, "--model-controls"],
+                  },
+                },
+              },
+            },
+          },
+        },
+      };
+      vi.spyOn(nativeOwnedModel, "resolveNativeOwnedRuntimeModel").mockImplementation(
+        ({ provider, modelId, runtimeId }) =>
+          provider === "acp-antigravity" && modelId === "selected" && runtimeId === provider
+            ? Object.assign(createNativeModelOwnedRuntimeModel({ provider, modelId }), {
+                [nativeOwnedModel.nativeModelCatalogEntry]: {
+                  provider,
+                  id: modelId,
+                  name: modelId,
+                  nativeRuntime: provider,
+                },
+              })
+            : undefined,
+      );
+      const agentId = attempt.input.agentId ?? "main";
+      const entryRunId = `${attempt.input.runId}-${params.label}`;
+      const preparedRunAdmission = prepareSystemAgentRunAdmission(
+        entryConfig,
+        entryRunId,
+        agentId,
+        `${params.label}-thinking-test`,
+      );
+      try {
+        const resolvedThinking =
+          typeof params.thinking === "function"
+            ? await params.thinking({ target: attempt.target })
+            : params.thinking;
+        await params.verify(
+          () =>
+            withEnvAsync(compiledPlugins, () =>
+              runEmbeddedAgentEntry({
+                preparedRunAdmission,
+                selection: {
+                  cfg: entryConfig,
+                  provider: params.selection.provider,
+                  model: params.selection.model,
+                  agentDir,
+                  manifestPlugins: [],
+                  fallbacksOverride: params.selection.fallbacksOverride,
+                  requestedRouteResolution: "resolved",
+                },
+                identity: {
+                  runId: entryRunId,
+                  agentId,
+                  sessionId: attempt.target.sessionId,
+                  sessionKey: attempt.target.sessionKey,
+                  lane: "main",
+                },
+                harness: {
+                  workspaceDir: state.workspaceDir,
+                  sessionKey: attempt.target.sessionKey,
+                  preparation: { kind: "direct" },
+                  resolveRuntimeOverride: (provider) =>
+                    provider === "acp-antigravity" ? provider : undefined,
+                },
+                thinking: resolvedThinking,
+                behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+                sessionOverride: { kind: "preserve" },
+                runCandidate: async (provider, model, runOptions) => {
+                  params.beforeCandidate?.(provider);
+                  return await runEmbeddedAgent({
+                    preparedRunAdmission,
+                    enqueue: (task) => task(),
+                    runId: entryRunId,
+                    sessionId: attempt.target.sessionId,
+                    sessionKey: attempt.target.sessionKey,
+                    sessionTarget: attempt.target,
+                    agentId,
+                    agentDir,
+                    workspaceDir: state.workspaceDir,
+                    config: entryConfig,
+                    prompt: attempt.input.prompt,
+                    provider,
+                    model,
+                    thinkLevel: runOptions.plan.thinkLevel,
+                    requestedThinkLevel: runOptions.plan.requestedThinkLevel,
+                    thinkingExplicit: runOptions.plan.thinkingExplicit,
+                    thinkingTurnExplicit: runOptions.plan.thinkingTurnExplicit,
+                    modelRoutingProvenance: runOptions.modelRoutingProvenance,
+                    agentHarnessRuntimeOverride: runOptions.agentHarnessRuntimeOverride,
+                    userTurnTranscriptRecorder: attempt.input.userTurnTranscriptRecorder,
+                    timeoutMs: 15000,
+                  });
+                },
+              }),
+            ),
+          native.peerDirectory,
+          attempt.target,
+        );
+      } finally {
+        preparedRunAdmission.close();
+      }
+    },
+    {
+      tools: { profile: "full" },
+      agents: {
+        entries: { main: {} },
+        defaults: {
+          models: {
+            "acp-antigravity/selected": {},
+          },
+        },
+      },
+    },
+    {},
+    "antigravity",
+  );
+}
+
+it.each([
+  { label: "fallback-off", level: "off" as const, expected: "low" as const },
+  { label: "fallback-persistent", level: "persistent" as const, expected: "high" as const },
+  { label: "fallback-high", level: "high" as const, expected: "high" as const },
+  { label: "fallback-xhigh", level: "xhigh" as const, expected: "high" as const },
+])(
+  "resolves persisted thinking level $level to $expected when falling back to Antigravity without mutating the saved record",
+  async ({ label, level, expected }) => {
+    await runAntigravityThinkingEntry({
+      label,
+      selection: {
+        provider: "openai",
+        model: "primary",
+        fallbacksOverride: ["acp-antigravity/selected"],
+      },
+      thinking: async ({ target }) => {
+        await upsertSessionEntry({
+          ...target,
+          entry: {
+            sessionId: target.sessionId,
+            updatedAt: Date.now(),
+            thinkingLevel: level,
+          },
+        });
+        const saved = await getSessionEntryAsync(target);
+        return buildRunEntryThinking(
+          {
+            provider: "openai",
+            model: "primary",
+            thinkLevel: level,
+            thinkingExplicit: true,
+          } as InternalFollowupRun["run"],
+          saved?.thinkingLevel,
+        );
+      },
+      beforeCandidate: (provider) => {
+        if (provider === "openai") {
+          throw new Error("Explicit auth order for openai has no usable profiles.");
+        }
+      },
+      verify: async (run, peerDirectory, target) => {
+        const fallbackResult = await run();
+        expect(fallbackResult.provider).toBe("acp-antigravity");
+        expect(fallbackResult.model).toBe("selected");
+        const replyText = fallbackResult.result.payloads?.map((entry) => entry.text).join("") ?? "";
+        expect(JSON.parse(replyText)).toMatchObject({ effort: expected });
+        expect(await peerStates(peerDirectory)).toContainEqual(
+          expect.objectContaining({
+            currentModelId: "selected",
+            effort: expected,
+          }),
+        );
+        expect((await getSessionEntryAsync(target))?.thinkingLevel).toBe(level);
+      },
+    });
+  },
+  60000,
+);
+
+it("clamps a queued per-turn override after model retargeting onto Antigravity", async () => {
+  await runAntigravityThinkingEntry({
+    label: "retargeted",
+    selection: {
+      provider: "acp-antigravity",
+      model: "selected",
+      fallbacksOverride: [],
+    },
+    thinking: buildRunEntryThinking(
+      {
+        provider: "acp-antigravity",
+        model: "selected",
+        thinkLevel: "off",
+        thinkLevelOverride: "off",
+        thinkLevelOverrideTarget: { provider: "openai", model: "primary" },
+        thinkingExplicit: true,
+      } as InternalFollowupRun["run"],
+      "high",
+    ),
+    verify: async (run, peerDirectory) => {
+      const result = await run();
+      expect(result.provider).toBe("acp-antigravity");
+      expect(result.model).toBe("selected");
+      const replyText = result.result.payloads?.map((entry) => entry.text).join("") ?? "";
+      expect(JSON.parse(replyText)).toMatchObject({ effort: "low" });
+      expect(await peerStates(peerDirectory)).toContainEqual(
+        expect.objectContaining({
+          currentModelId: "selected",
+          effort: "low",
+        }),
+      );
+    },
+  });
+}, 60000);
+
+it("keeps rejecting an explicit per-message unsupported thinking level on Antigravity", async () => {
+  await runAntigravityThinkingEntry({
+    label: "explicit",
+    selection: {
+      provider: "acp-antigravity",
+      model: "selected",
+      fallbacksOverride: [],
+    },
+    thinking: {
+      pinnedLevel: "off",
+      selected: {
+        provider: "acp-antigravity",
+        model: "selected",
+        level: "off",
+        explicit: true,
+        turnExplicit: true,
+      },
+    },
+    verify: async (run) => {
+      await expect(run()).rejects.toThrow(
+        "Google Antigravity does not offer thinking level off for this model. Choose one of: low, high. Then retry your message.",
+      );
+    },
+  });
+}, 60000);

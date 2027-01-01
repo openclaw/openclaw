@@ -8,8 +8,9 @@ enum ChatToolOperationCopy {
     enum Outcome {
         case running
         case succeeded
-        /// Failed, blocked, unknown or unrecorded: the row names the action.
+        /// Blocked or skipped: the row names the action.
         case other
+        case unknown
         case failed
     }
 
@@ -27,7 +28,7 @@ enum ChatToolOperationCopy {
         switch outcome {
         case .running: running
         case .succeeded: succeeded
-        case .other, .failed: other
+        case .other, .unknown, .failed: other
         }
     }
 
@@ -318,7 +319,7 @@ enum ChatToolOperationCopy {
         guard labels[operation] != nil else { return nil }
         var qualifier: String?
         var phase = outcome == .running ? "running"
-            : outcome == .succeeded && !(name == "message" && args["dryRun"] as? Bool == true) ? "done" : "action"
+            : outcome == .succeeded && self.confirms(operation, name: name, call: call) ? "done" : "action"
         if media, operation == "generate", phase == "done" {
             phase = self.mediaPhase(call, kind: String(name.dropLast("_generate".count)))
         }
@@ -378,6 +379,32 @@ enum ChatToolOperationCopy {
             ? self.describedNode(args["node"], call) : call.addressedName
         let named = target.flatMap { self.toolCards("namedOperation", ["action": label, "name": $0]) } ?? label
         return qualifier.flatMap { self.toolCards($0, ["action": named]) } ?? named
+    }
+
+    private static func confirms(_ operation: String, name: String, call: Call) -> Bool {
+        if operation != "preview", call.args["dryRun"] as? Bool == true { return false }
+        let checked = [
+            ("dismiss_task", operation),
+            ("session_project", "move"),
+            ("crabbox", "create"),
+            ("crabbox", "stop"),
+        ]
+        guard checked.contains(where: { $0 == (name, operation) }) else { return true }
+        let output = self.unwrappedText(call.resultText) ?? ""
+        let receipt = (self.json(output) ?? [:]).merging(self.structured(call) ?? [:]) { $1 }
+        return switch (name, operation) {
+        case ("dismiss_task", _):
+            receipt["dismissed"] as? Bool == true
+        case ("session_project", "move"):
+            receipt["status"] as? String == "moved"
+        case ("crabbox", "create"):
+            (receipt["reused"] as? Bool).map { !$0 } ?? output.hasPrefix("Created Crabbox ")
+        case ("crabbox", "stop"):
+            (receipt["stopped"] as? Bool == true && receipt["environment"] is [String: Any])
+                || output.range(of: #"^Crabbox \S+ is detached from this conversation\."#, options: .regularExpression)
+                != nil
+        default: true
+        }
     }
 
     private static func messageReceipt(_ call: Call) -> [String: Any]? {
@@ -514,25 +541,32 @@ enum ChatToolOperationCopy {
         }
     }
 
-    /// A message to another chat names the chat and what its receipt proves (web :146-174).
-    static func sessionSend(_ call: Call, showsReceipt: Bool = true) -> String? {
-        var result = call.details ?? [:]
-        result.merge(self.json(self.unwrappedText(call.resultText)) ?? [:]) { $1 }
-        let status = result["status"] as? String
-        var action = call.outcome == .running ? "sending" : "send"
-        if call.outcome == .failed || call.outcome == .succeeded, result["sentBeforeError"] as? Bool == true,
+    static func sessionSendReceipt(details: [String: Any]?, text: String?) -> [String: Any] {
+        (details ?? [:]).merging(self.json(self.unwrappedText(text)) ?? [:]) { $1 }
+    }
+
+    static func sessionSendAction(outcome: Outcome, receipt: [String: Any]) -> String {
+        let status = receipt["status"] as? String
+        if outcome == .failed || outcome == .succeeded, receipt["sentBeforeError"] as? Bool == true,
            status == "timeout" || status == "error"
         {
-            action = status == "timeout" ? "replyTimedOut" : "unconfirmed"
-        } else if call.outcome == .succeeded {
-            action = switch status {
-            case "ok", "no_reply", "accepted": "sent"
-            case "queued": "queued"
-            case "started" where (result["retained"] as? [String: Any])?["acceptance"] as? String == "not_accepted":
-                "deferred"
-            default: "unconfirmed"
-            }
+            return status == "timeout" ? "replyTimedOut" : "unconfirmed"
         }
+        guard outcome == .succeeded || outcome == .unknown else { return outcome == .running ? "sending" : "send" }
+        return switch status {
+        case "ok", "no_reply", "accepted": "sent"
+        case "queued": "queued"
+        case _ where outcome == .unknown: "send"
+        case "started" where (receipt["retained"] as? [String: Any])?["acceptance"] as? String == "not_accepted":
+            "deferred"
+        default: "unconfirmed"
+        }
+    }
+
+    /// A message to another chat names the chat and what its receipt proves (web :146-174).
+    static func sessionSend(_ call: Call, showsReceipt: Bool = true) -> String? {
+        var action = self.sessionSendAction(
+            outcome: call.outcome, receipt: self.sessionSendReceipt(details: call.details, text: call.resultText))
         // The transcript names the action; the sheet keeps the precise receipt. An explicitly
         // deferred or unconfirmed send is not described as having reached the other session.
         if !showsReceipt {

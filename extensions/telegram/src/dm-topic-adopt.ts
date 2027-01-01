@@ -2,6 +2,7 @@ import type { Message } from "grammy/types";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
+import { isTelegramForumTopicTitleUpdate } from "./forum-service-message.js";
 
 const TELEGRAM_DM_TOPIC_ADOPT_WINDOW_SEC = 3;
 const TELEGRAM_DM_TOPIC_ADOPT_MAX_ENTRIES = 512;
@@ -44,6 +45,14 @@ export function getTelegramAdoptedDmThreadId(message: object): number | undefine
   // SAFETY: Only the module-private symbol key is read from the message.
   const carried = (message as AdoptedDmTopicCarrier)[ADOPTED_DM_THREAD_ID];
   return typeof carried === "number" ? carried : adoptedDmThreadIds.get(message);
+}
+
+export function isTelegramDmTopicMessage(message: Message): boolean {
+  return (
+    message.is_topic_message === true ||
+    isTelegramForumTopicTitleUpdate(message) ||
+    getTelegramAdoptedDmThreadId(message) !== undefined
+  );
 }
 
 function resolveTelegramUpdateMessage(update: unknown): object | undefined {

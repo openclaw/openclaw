@@ -98,9 +98,11 @@ Quick start follows this path:
    local AI CLIs, and tool-capable models already loaded in reachable Ollama or
    LM Studio servers on the Gateway host. It never downloads a model. Gemini CLI
    and Antigravity are not detected.
-3. Choose a detected connection or a supported provider. Only that connection is
-   tested with a real completion. If it fails, retry, select another provider,
-   or skip. The default model changes only after a reply passes verification.
+3. Choose a detected connection. If there is none, use your subscription,
+   [start free](/providers/openrouter#start-free), enter an API key, or run a
+   local model. Only that connection is tested with a real completion. If it
+   fails, retry, choose another, or skip. The default model changes only after a
+   reply passes verification.
 4. Choose **More…** to search every provider, including installable official
    plugins. For an unlisted endpoint, choose
    **Custom Provider** (see [Custom or unlisted providers](#custom-or-unlisted-providers)).

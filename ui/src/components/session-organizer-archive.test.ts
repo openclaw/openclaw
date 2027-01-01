@@ -6,13 +6,16 @@ import { t } from "../i18n/index.ts";
 import { sessionsResult } from "../lib/sessions/session-capability.test-support.ts";
 import type { SessionRefreshOptions } from "../lib/sessions/session-capability.ts";
 import { showToast } from "../lib/toast.ts";
+import { createCronJob } from "../test-helpers/cron.ts";
 import {
   answerConfirmDialog,
   createModalDialogTestFixture,
+  nextFrame,
   waitForConfirmDialogActions,
 } from "../test-helpers/modal-dialog.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
 import { isArchiveHeld } from "./session-archive-hold.ts";
+import { reportArchivedAutomations } from "./session-automation-outcome.ts";
 import {
   archiveConfirmedSessionsWithUndo,
   archiveSessionGroupWithUndo,
@@ -25,6 +28,7 @@ import {
   sessionRow,
   sessionTarget,
 } from "./session-organizer-batch-mutations.test-support.ts";
+import { patchSession } from "./session-organizer-patch.runtime.ts";
 
 vi.mock("../lib/toast.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/toast.ts")>()),
@@ -348,6 +352,34 @@ function lastToast() {
 }
 
 describe("held archive Undo window", () => {
+  it("says nothing about automations when a non-admin archives a chat without any", async () => {
+    const harness = createHarness();
+    const row = sessionRow(1);
+    harness.patch.mockImplementationOnce(async (key) => ({
+      ok: true,
+      key,
+      automationPause: { status: "skipped", reason: "requires-admin" },
+    }));
+    await archiveSessionWithUndo(harness.host, row, harness.scope);
+    const held = lastToast();
+    held.onDismiss?.("timeout");
+    await waitForFast(() => expect(harness.finishArchive).toHaveBeenCalledOnce());
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    expect(lastToast()).toBe(held);
+  });
+
+  it("ignores an unconfirmed batch from a stale session scope", async () => {
+    const harness = createHarness({ staleAfterRequest: 1 });
+    const rows = [1, 2].map((index) => sessionRow(index, { hasAutomation: true }));
+    archiveConfirmedSessionsWithUndo(harness.host, rows, harness.scope);
+    const held = lastToast();
+    held.onDismiss?.("timeout");
+    await waitForFast(() => expect(harness.finishArchive).toHaveBeenCalledTimes(2));
+    expect(lastToast()).toBe(held);
+  });
+
   it("hides the session and lets Undo restore it without any Gateway write", async () => {
     const harness = createHarness();
     vi.mocked(showToast).mockClear();
@@ -429,20 +461,69 @@ const cronPage = (...jobs: { id: string; name: string; displayName?: string }[])
   nextOffset: null,
 });
 
-function automationFixture() {
+function automationFixture(scopes = ["operator.admin"]) {
   const modal = createModalDialogTestFixture();
   onTestFinished(() => modal.cleanup());
   const info = vi.spyOn(console, "info").mockImplementation(() => {});
   onTestFinished(() => info.mockRestore());
-  const harness = createHarness();
-  return { modal, harness, info };
+  const harness = createHarness({ scopes });
+  return { modal, harness };
 }
 
 describe("archive confirmation for bound automations", () => {
+  it("does not promise automation changes when the archiver lacks administrator access", async () => {
+    const { modal, harness } = automationFixture(["operator.write"]);
+    withCronList(harness, async () => cronPage({ id: "report", name: "Weekly report" }));
+    const row = sessionRow(1, { hasAutomation: true });
+    const pending = modal.track(archiveSessionWithUndo(harness.host, row, harness.scope));
+    const actions = await waitForConfirmDialogActions();
+    expect(document.body.textContent).toContain("may keep running");
+    answerConfirmDialog(actions, "cancel");
+    await pending;
+  });
+
+  it("stops only temporary jobs from the exact creator session", async () => {
+    const { modal, harness } = automationFixture();
+    const row = { ...sessionRow(1), hasAutomation: true };
+    withCronList(harness, async () => ({
+      jobs: [
+        {
+          id: "owned",
+          name: "Delivery check",
+          lifetime: "temporary",
+          sessionRelation: "source",
+          retirementRetentionMs: 604800000,
+        },
+        { id: "target", name: "Reminder", lifetime: "temporary", sessionRelation: "target" },
+        { id: "lasting", name: "Digest", lifetime: "lasting", sessionRelation: "source" },
+        { id: "legacy", name: "Report", sessionRelation: "source" },
+      ],
+      total: 4,
+    }));
+    const pending = modal.track(archiveSessionWithUndo(harness.host, row, harness.scope));
+    const actions = await waitForConfirmDialogActions();
+    expect(document.body.textContent).toContain(
+      "7 days to recover them in Automations before permanent deletion",
+    );
+    expect(
+      Array.from(
+        document.querySelectorAll(".bound-automation-cards__row"),
+        (item) => item.textContent,
+      ),
+    ).toEqual([
+      "Delivery checkStops now · Temporary",
+      "ReminderPauses",
+      "DigestPauses",
+      "ReportPauses",
+    ]);
+    answerConfirmDialog(actions, "cancel");
+    await pending;
+  });
+
   it.each(["cancel", "confirm"] as const)(
-    "names bound automations before archiving and records the %s",
+    "honors %s before archiving a chat with bound automations",
     async (decision) => {
-      const { modal, harness, info } = automationFixture();
+      const { modal, harness } = automationFixture();
       const cronList = withCronList(harness, async () =>
         cronPage({ id: "job-1", name: "Nightly digest" }),
       );
@@ -452,30 +533,20 @@ describe("archive confirmation for bound automations", () => {
       expect(cronList).toHaveBeenCalledWith(
         expect.objectContaining({
           sessionKey: row.key,
+          sessionId: row.sessionId,
           sessionAgentId: "main",
-          enabled: "enabled",
+          archiveEffects: true,
+          includeDisabled: true,
           compact: true,
         }),
       );
-      expect(document.body.textContent).toContain("Archive “Batch 1”?");
-      expect(document.body.textContent).toContain("This session’s automations will pause.");
-      expect(document.body.textContent?.match(/Batch 1/g)).toHaveLength(1);
-      expect(document.body.textContent).not.toContain("openclaw automations");
       expect(document.body.textContent).toContain("Nightly digest");
-      expect(document.body.textContent).not.toContain("job-1");
-      expect(actions.textContent).toContain("Archive anyway");
       answerConfirmDialog(actions, decision);
       await pending;
       if (decision === "confirm") {
         await endArchiveUndoWindow(harness);
       }
       expect(harness.patch).toHaveBeenCalledTimes(decision === "confirm" ? 1 : 0);
-      expect(info.mock.calls.map(([message]) => message)).toEqual([
-        "[session-automation-confirm] archive shown",
-        decision === "confirm"
-          ? "[session-automation-confirm] archive confirmed"
-          : "[session-automation-confirm] archive cancelled",
-      ]);
     },
   );
 
@@ -506,6 +577,40 @@ describe("archive confirmation for bound automations", () => {
     answerConfirmDialog(actions, "cancel");
     await pending;
     expect(harness.patch).not.toHaveBeenCalled();
+  });
+
+  it("reviews the parent alone before pausing a temporary check created in its child", async () => {
+    const { modal, harness } = automationFixture();
+    const root = gatewayRow(0, { hasAutomation: true });
+    const child = gatewayRow(1, { parentSessionKey: root.key, hasAutomation: true });
+    prepareArchiveTree(harness, [root, child]);
+    withCronList(harness, async ({ sessionKey }) => ({
+      jobs: [
+        {
+          id: "check",
+          name: "Child report",
+          lifetime: "temporary",
+          sessionRelation: sessionKey === child.key ? "source" : "target",
+        },
+      ],
+      total: 1,
+    }));
+    const pending = modal.track(
+      confirmSessionArchive(
+        { ...sessionRow(0), hasArchiveDescendants: true, hasAutomation: true },
+        harness.scope,
+        () => true,
+      ),
+    );
+    const tree = await waitForConfirmDialogActions();
+    expect(document.body.textContent).toContain("Stops now · Temporary");
+    answerConfirmDialog(tree, "alternative");
+    await waitForFast(() =>
+      expect(document.body.textContent).toContain("This session’s automations will pause."),
+    );
+    expect(document.body.textContent).not.toContain("Stops now · Temporary");
+    answerConfirmDialog(await waitForConfirmDialogActions(), "cancel");
+    await expect(pending).resolves.toBeNull();
   });
 
   it("adds bound automations to the nested archive choice", async () => {
@@ -542,4 +647,263 @@ describe("archive confirmation for bound automations", () => {
     answerConfirmDialog(actions, "cancel");
     await expect(pending).resolves.toBeNull();
   });
+});
+
+function restoreFixture() {
+  const { harness } = automationFixture();
+  const row = sessionRow(1, { archived: true });
+  const restored = { ...row, archived: false };
+  harness.patch.mockImplementationOnce(async (key) => ({ ok: true, key, entry: restored }));
+  const review = async () => {
+    await patchSession(harness.host, row, { archived: false }, harness.scope);
+    expect(harness.request).not.toHaveBeenCalled();
+    lastToast().onAction?.();
+  };
+  const open = async () => {
+    await review();
+    const actions = await waitForConfirmDialogActions();
+    const boxes = Array.from(document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
+    expect(boxes.some((box) => box.checked)).toBe(false);
+    return { actions, boxes };
+  };
+  return { row, restored, request: harness.request, review, open };
+}
+
+describe("confirmed automation outcomes", () => {
+  it.each([
+    {
+      name: "off but not updated",
+      enabled: false,
+      failures: { enabled: 0, disabled: 1, unknown: 0 },
+      messages: ["Some automations are off, but couldn’t be updated. Check them in Automations."],
+    },
+    {
+      name: "still on",
+      enabled: true,
+      failures: { enabled: 1, disabled: 1, unknown: 0 },
+      messages: ["Still on: “Nightly check”. Scheduled runs continue."],
+    },
+    { name: "settled", enabled: false, failures: undefined, messages: [] },
+  ])("shows at most one archive notice when a job is $name", async (row) => {
+    const { request, scope } = createHarness();
+    const { key, sessionId } = sessionRow(0);
+    const job = Object.assign(createCronJob("check", "Nightly check", { enabled: row.enabled }), {
+      canManage: true,
+      lifetime: "temporary",
+    });
+    request.mockImplementation(async (method) => {
+      if (method === "sessions.describe") {
+        return { session: { archived: true, sessionId } };
+      }
+      assert(method === "cron.list");
+      return { jobs: [job], total: 1 };
+    });
+    vi.mocked(showToast).mockClear();
+    await reportArchivedAutomations(
+      scope,
+      [{ key, sessionId, hasAutomation: true }],
+      row.failures
+        ? { status: "failed", reason: "update", paused: 0, skipped: 0, failures: row.failures }
+        : { status: "completed", paused: 0, retired: 1 },
+    );
+    expect(vi.mocked(showToast).mock.calls.map(([toast]) => toast.message)).toEqual(row.messages);
+  });
+
+  it.each([
+    { during: "cron.list", writes: [] },
+    { during: "cron.get", writes: ["first"] },
+  ])("stops pausing silently when someone else signs in during $during", async (row) => {
+    const { request, scope } = createHarness();
+    const jobs = ["first", "second"].map((id) =>
+      Object.assign(createCronJob(id, id), { canManage: true, configRevision: "reviewed" }),
+    );
+    const target = sessionTarget(sessionRow(0));
+    const writes: string[] = [];
+    request.mockImplementation(async (method, params) => {
+      if (method === row.during) {
+        Object.assign(scope.gateway, { connectionRevision: 2 });
+      }
+      if (method === "sessions.describe") {
+        return { session: { archived: true, sessionId: sessionRow(0).sessionId } };
+      }
+      if (method === "cron.list") {
+        return { jobs, total: jobs.length };
+      }
+      assert(params && typeof params === "object" && "id" in params);
+      if (method === "cron.update") {
+        writes.push(String(params.id));
+        throw new Error("unavailable");
+      }
+      return jobs.find((job) => job.id === params.id);
+    });
+    vi.mocked(showToast).mockClear();
+    await reportArchivedAutomations(
+      scope,
+      [{ key: target.key, sessionId: sessionRow(0).sessionId, hasAutomation: true }],
+      {
+        status: "failed",
+        reason: "update",
+        paused: 0,
+        skipped: 0,
+        failures: { enabled: 2, disabled: 0, unknown: 0 },
+      },
+      undefined,
+      new Set(["first", "second"]),
+    );
+    expect(writes).toEqual(row.writes);
+    expect(showToast).not.toHaveBeenCalled();
+  });
+
+  it.each([1, 2])("retries the review after a restore when %i reads fail", async (failures) => {
+    const { request, review } = restoreFixture();
+    const job = Object.assign(createCronJob("report", "Weekly report", { enabled: false }), {
+      sessionRelation: "source",
+    });
+    let reads = 0;
+    request.mockImplementation(async (method) => {
+      assert(method === "cron.list");
+      reads++;
+      if (reads <= failures) {
+        throw new Error("connection closed");
+      }
+      return { jobs: [job], total: 1 };
+    });
+    await review();
+    if (failures === 2) {
+      await waitForFast(() =>
+        expect(lastToast()).toMatchObject({
+          severity: "warning",
+          message: "Couldn’t load this chat’s automations.",
+          actionLabel: "Try again",
+        }),
+      );
+      expect(reads).toBe(2);
+      lastToast().onAction?.();
+    }
+    const actions = await waitForConfirmDialogActions();
+    expect(document.body.textContent).toContain("Weekly report");
+    expect(reads).toBe(failures + 1);
+    answerConfirmDialog(actions, "cancel");
+    await nextFrame();
+  });
+
+  it("resumes only selected jobs and retries only a verified failure after a lost reply", async () => {
+    const { request, restored, open } = restoreFixture();
+    const jobs = ["Digest", "Calendar", "Report", "Leave paused"].map((name) =>
+      Object.assign(createCronJob(name, name, { enabled: false }), { sessionRelation: "source" }),
+    );
+    const writes: string[] = [];
+    request.mockImplementation(async (method, params) => {
+      if (method === "sessions.list") {
+        return { sessions: [restored] };
+      }
+      if (method === "cron.list") {
+        return { jobs: structuredClone(jobs), total: jobs.length };
+      }
+      assert(method === "cron.update" && params && typeof params === "object" && "id" in params);
+      const job = jobs.find((item) => item.id === params.id);
+      assert(job);
+      writes.push(job.id);
+      if (job.id === "Report" && writes.length === 3) {
+        throw new Error("busy");
+      }
+      job.enabled = true;
+      if (job.id === "Calendar") {
+        throw new Error("lost acknowledgement");
+      }
+      return job;
+    });
+    const { actions, boxes } = await open();
+    expect(boxes).toHaveLength(4);
+    for (const box of boxes.slice(0, 3)) {
+      box.click();
+    }
+    await waitForFast(() => expect(boxes.filter((box) => box.checked)).toHaveLength(3));
+    expect(writes).toEqual([]);
+    answerConfirmDialog(actions, "confirm");
+    await waitForFast(() => expect(document.body.textContent).toContain("Retry failed"));
+    expect(document.body.textContent).toContain("Digest — Resumed");
+    expect(document.body.textContent).toContain("Calendar — Already enabled");
+    expect(document.body.textContent).toContain("Report — Still paused");
+    answerConfirmDialog(await waitForConfirmDialogActions(), "confirm");
+    await waitForFast(() => expect(writes).toHaveLength(4));
+    expect(writes).toEqual(["Digest", "Calendar", "Report", "Report"]);
+    await waitForFast(() => expect(lastToast().message).toContain("Report — Resumed"));
+    expect(jobs.map((job) => job.enabled)).toEqual([true, true, true, false]);
+  });
+
+  it.each(["cancel", "changed", "reassigned", "transferred", "rearchived", "confirm"])(
+    "requires explicit current consent to resume: %s",
+    async (decision) => {
+      const { request, row, restored, open } = restoreFixture();
+      const job = {
+        ...createCronJob("report", "Weekly report", { enabled: false }),
+        sessionRelation: "source",
+      };
+      const changes = new Map<string, Partial<typeof job>>([
+        ["changed", { configRevision: "changed" }],
+        ["reassigned", { sessionRelation: "target" }],
+        ["transferred", { ownerProfileId: "another-owner" }],
+      ]);
+      let reads = 0;
+      request.mockImplementation(async (method, params) => {
+        if (method === "cron.list") {
+          if (
+            decision === "confirm" &&
+            typeof params === "object" &&
+            params !== null &&
+            "offset" in params &&
+            params.offset === 0
+          ) {
+            return {
+              jobs: [{ ...job, id: "first", sessionRelation: "target" }],
+              total: 4,
+              hasMore: true,
+              nextOffset: 1,
+              snapshotRevision: "same",
+            };
+          }
+          reads++;
+          return {
+            total: decision === "confirm" ? 4 : 3,
+            snapshotRevision: "same",
+            jobs: [
+              reads === 2 ? { ...job, ...changes.get(decision) } : job,
+              { ...job, id: "other", sessionRelation: "target" },
+              { ...job, id: "retired", state: { retiredAtMs: 123 } },
+            ],
+          };
+        }
+        if (method === "sessions.list") {
+          return { sessions: [decision === "rearchived" ? row : restored] };
+        }
+        return { ...job, enabled: true };
+      });
+      const { actions, boxes } = await open();
+      expect(boxes).toHaveLength(1);
+      boxes[0]?.click();
+      await waitForFast(() => expect(boxes[0]?.checked).toBe(true));
+      const before = lastToast();
+      answerConfirmDialog(actions, decision === "cancel" ? "cancel" : "confirm");
+      if (decision === "cancel") {
+        await nextFrame();
+      } else {
+        await waitForFast(() => expect(lastToast()).not.toBe(before));
+      }
+      expect(request.mock.calls.filter(([method]) => method === "cron.update")).toEqual(
+        decision === "confirm"
+          ? [
+              [
+                "cron.update",
+                {
+                  id: job.id,
+                  expectedConfigRevision: job.configRevision,
+                  patch: { enabled: true },
+                },
+              ],
+            ]
+          : [],
+      );
+    },
+  );
 });

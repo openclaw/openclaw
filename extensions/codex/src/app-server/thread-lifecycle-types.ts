@@ -1,3 +1,4 @@
+import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import type { AgentHarnessSessionRuntimeParamsV1 } from "openclaw/plugin-sdk/codex-mcp-projection";
 import type {
   CodexAppServerLiveThreadOwnership,
@@ -99,7 +100,9 @@ export type CodexStartOrResumeThreadParams = Omit<
   pluginThreadConfig?: CodexPluginThreadConfigProvider;
   contextEngineProjection?: CodexContextEngineThreadBootstrapProjection;
   historyBootstrapItems?: JsonValue[] | ((assertCurrent: () => void) => Promise<JsonValue[]>);
-  historyDeltaItems?: JsonValue[];
+  historyDeltaItems?:
+    | JsonValue[]
+    | ((omit: (missed: AgentMessage[]) => Promise<AgentMessage[]>) => Promise<JsonValue[]>);
   signal?: AbortSignal;
   onPrewriteHandoffWait?: (waiting: boolean) => void;
   onPrewriteHandoffCancelled?: () => void;

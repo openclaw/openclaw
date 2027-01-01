@@ -84,6 +84,7 @@ export type RunCliAgentParams = Pick<
   | "disableTrajectory"
   | "progressCardVisibleInChat"
   | "toolBindings"
+  | "onToolResult"
 > & {
   /** The provisional choice travels with the route until the final backend and wire model are known. */
   preparedModelProfile?: import("../model-profile.types.js").PreparedCandidateModelProfile;
@@ -130,7 +131,10 @@ export type RunCliAgentParams = Pick<
   cliSessionResumeAt?: string;
   claimCliSessionFork?: () => Promise<boolean>;
   persistCliSessionForkSuccessor?: (sessionId: string) => Promise<void>;
-  persistStoppedFirstCliSession?: (binding: CliSessionBinding) => Promise<void>;
+  persistStoppedFirstCliSession?: (
+    binding: CliSessionBinding,
+    options?: { replacesInvalidatedSessionId?: string },
+  ) => Promise<void>;
   onBeforeForkedCliSessionRetry?: (params: CliSessionRetryParams) => boolean | Promise<boolean>;
   onSuccessfulAuthBinding?: (binding: AgentExecutionAuthBinding) => void;
   onBeforeFreshCliSessionRetry?: (params: CliSessionRetryParams) => boolean | Promise<boolean>;
@@ -144,6 +148,8 @@ export type RunCliAgentParams = Pick<
   assertCurrent?: SessionSourceAssertion;
   mapOperatorAuthorizationError?: (error: unknown) => Error;
   onExecutionStarted?: () => unknown;
+  onCommandStart?: () => Promise<void>;
+  getFallbackQueueDeadlineAtMs?: () => number | undefined;
   execCompletion?: true;
   beforePrompt?: () => Promise<void>;
   onExecutionPhase?: (info: {

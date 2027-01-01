@@ -44,6 +44,7 @@ import { PROCESS_ACTION_GUIDANCE, PROCESS_TOOL_ACTIONS } from "./bash-tools.proc
 import { ProcessToolOutputSchema } from "./bash-tools.process-schema.js";
 import {
   isProcessObservationAction,
+  prepareProcessArguments,
   PROCESS_OBSERVATION_REPEATABLE,
   processSchema,
 } from "./bash-tools.schemas.js";
@@ -168,6 +169,10 @@ function resetPollRetrySuggestion(sessionId: string): void {
     const sessionState = getDiagnosticSessionState({ sessionId });
     resetCommandPollCount(sessionState, sessionId);
   } catch {}
+}
+
+function processStatus(session: ProcessSession) {
+  return isConfirmedRequestedStop(session) ? "completed" : (session.terminalStatus ?? "running");
 }
 
 function finishedSessionDetails(sessionId: string, finished: ProcessSession) {
@@ -343,6 +348,42 @@ function assertSupportedProcessParams(args: unknown): void {
   }
 }
 
+async function findProcessesByShortId(
+  shortId: string,
+  scope: ReturnType<typeof createProcessToolScope>,
+  agentId: string | undefined,
+  assertCallerCurrent: () => void,
+): Promise<ProcessSession[]> {
+  const named = () =>
+    [...listRunningSessions(), ...listFinishedSessions()]
+      .filter((record) => record.id.startsWith(`${shortId}:`))
+      .toSorted(compareProcessSessionStartOrder);
+  const candidates = named();
+  const own = candidates.filter((record) => scope.isInScope(record));
+  if (
+    !candidates.some(
+      (record) => record.scopeKey && record.agentId === agentId && !own.includes(record),
+    )
+  ) {
+    return own;
+  }
+  try {
+    await scope.resolveAncestorScopes();
+    return named().filter((record) => scope.isInScope(record));
+  } catch {
+    assertCallerCurrent();
+    return own;
+  }
+}
+
+function shortProcessIdMessage(shortId: string, matches: readonly ProcessSession[]): string {
+  const commands = matches.map(
+    (record) =>
+      `${record.id} (${deriveSessionName(record.command) ?? "unnamed command"}), ${processStatus(record)}`,
+  );
+  return `${shortId} is not a full session ID. Matching command${matches.length > 1 ? "s" : ""}: ${commands.join("; ")}. Check that it is the one you mean, then retry with the full ID.`;
+}
+
 export function createProcessTool(
   defaults?: ProcessToolDefaults,
 ): AgentToolWithMeta<typeof processSchema, unknown> {
@@ -379,6 +420,7 @@ export function createProcessTool(
     interruptible: isProcessObservationAction,
     repeatable: PROCESS_OBSERVATION_REPEATABLE,
     outputSchema: ProcessToolOutputSchema,
+    prepareArguments: prepareProcessArguments,
     execute: async (toolCallId, args, signal, _onUpdate): Promise<AgentToolResult<unknown>> => {
       const assertCallerCurrent = () => {
         signal?.throwIfAborted();
@@ -415,7 +457,7 @@ export function createProcessTool(
             Object.assign(
               {
                 sessionId: s.id,
-                status: isConfirmedRequestedStop(s) ? "completed" : (s.terminalStatus ?? "running"),
+                status: processStatus(s),
                 startedAt: s.startedAt,
                 runtimeMs: (s.endedAt ?? Date.now()) - s.startedAt,
                 cwd: s.cwd,
@@ -427,9 +469,7 @@ export function createProcessTool(
               s.endedAt !== undefined
                 ? {
                     ...finishedSessionDetails(s.id, s),
-                    status: isConfirmedRequestedStop(s)
-                      ? "completed"
-                      : (s.terminalStatus ?? "running"),
+                    status: processStatus(s),
                     endedAt: s.endedAt,
                   }
                 : Object.assign({ pid: s.pid ?? undefined }, describeRunningSession(s)),
@@ -466,7 +506,11 @@ export function createProcessTool(
       }
 
       if (!params.sessionId) {
-        return failText("sessionId is required for this action.");
+        return failText(
+          Object.hasOwn(params, "session")
+            ? "Use sessionId instead of session. Pass the full ID returned by exec or process list."
+            : "sessionId is required for this action.",
+        );
       }
 
       const sessionId = params.sessionId;
@@ -485,7 +529,17 @@ export function createProcessTool(
       const selected = session ?? finished;
       if (!selected) {
         resetPollRetrySuggestion(sessionId);
-        return failText(missingProcessMessage(sessionId));
+        const matches = await findProcessesByShortId(
+          sessionId,
+          scope,
+          defaults?.agentId,
+          assertCallerCurrent,
+        );
+        return failText(
+          matches.length > 0
+            ? shortProcessIdMessage(sessionId, matches)
+            : missingProcessMessage(sessionId),
+        );
       }
       if (selected.scopeKey && selected.agentId === defaults?.agentId && !isInScope(selected)) {
         await scope.resolveAncestorScopes();

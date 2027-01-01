@@ -16,7 +16,6 @@ import {
   untrack,
   type Accessor,
 } from "solid-js";
-import { messageSubagentCompletions } from "../../../../../src/shared/subagent-completion.js";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
 import { extractChatSourcePreviews } from "../../../lib/chat/source-previews.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
@@ -25,13 +24,8 @@ import {
   chatItemGroups,
   type AgentRunFrameRenderItem,
 } from "../chat-agent-run-grouping.ts";
-import { readHandoffDisplay } from "../chat-sessions-yield.ts";
+import { agentRunFrameResumes, type PartResume } from "../chat-agent-run-resumes.ts";
 import { rawMessageTimestamp } from "../chat-thread-items.ts";
-import {
-  readProjectedContinuation,
-  type ProjectedContinuationSource,
-} from "../chat-turn-boundary.ts";
-import { collectRenderableActivityGroup } from "./chat-activity-projection.ts";
 import { ChatContinuationActivity } from "./chat-handoff-sessions.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { McpConnectCards } from "./chat-mcp-connect-card.tsx";
@@ -69,11 +63,6 @@ type FrameProps = { frame: AgentRunFrameRenderItem; options: AgentRunFrameOption
 type BodyPart =
   | Exclude<AgentRunFrameRenderItem["parts"][number], { kind: "stream-run" }>
   | StreamGroupPart;
-type PartResume = {
-  elapsed: number;
-  source: ProjectedContinuationSource;
-  receipt?: { key: string; elapsed: number };
-};
 type PartInput = { part: BodyPart; options: AgentRunFrameOptions; resume?: PartResume };
 type PartRange = {
   dependencies: readonly unknown[];
@@ -93,18 +82,23 @@ type FrameBodyProps = {
 function FrameBody(props: FrameBodyProps & { completedFragment: boolean }): JSX.Element {
   return (
     <Show when={props.completedFragment} fallback={<RetainedFrameBody {...props} />}>
-      <For each={props.parts} keyed={(part) => `${part.kind}:${part.key}`}>
-        {(part) =>
-          props.children(() => {
-            const value = part();
-            return {
-              part: value,
-              options: props.options,
-              resume: props.resumes.get(`${value.kind}:${value.key}`),
-            };
-          })
-        }
-      </For>
+      <div class="chat-agent-run-body" style={{ display: "contents" }}>
+        <For
+          each={props.parts}
+          keyed={(part) => (props.parts.length === 1 ? part.kind : `${part.kind}:${part.key}`)}
+        >
+          {(part) =>
+            props.children(() => {
+              const value = part();
+              return {
+                part: value,
+                options: props.options,
+                resume: props.resumes.get(`${value.kind}:${value.key}`),
+              };
+            })
+          }
+        </For>
+      </div>
     </Show>
   );
 }
@@ -291,37 +285,6 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
         sessionPublicOrigin: opts.sessionPublicOrigin,
       })
     : [];
-  const resumes = new Map<string, PartResume>();
-  let stopped: unknown;
-  const runParts = fragment
-    ? fragment.source.parts.flatMap<BodyPart>((part) =>
-        part.kind === "stream-run" ? part.parts : [part],
-      )
-    : bodyParts;
-  for (const part of runParts) {
-    const partGroups = chatItemGroups(part);
-    const firstItem = partGroups[0]?.messages[0];
-    const first = firstItem?.message;
-    const wokenBy = readProjectedContinuation(first);
-    const resumedAt = rawMessageTimestamp(first);
-    const yieldedAt = rawMessageTimestamp(stopped);
-    if (
-      firstItem &&
-      wokenBy &&
-      resumedAt &&
-      yieldedAt &&
-      yieldedAt < resumedAt &&
-      !readHandoffDisplay(stopped)
-    ) {
-      const elapsed = resumedAt - yieldedAt;
-      const receipt =
-        wokenBy === "subagent" && messageSubagentCompletions(first).length > 0
-          ? { key: firstItem.key, elapsed }
-          : undefined;
-      resumes.set(`${part.kind}:${part.key}`, { elapsed, source: wokenBy, receipt });
-    }
-    stopped = partGroups.at(-1)?.messages.at(-1)?.message ?? stopped;
-  }
   return {
     shell,
     actionOwner,
@@ -330,19 +293,15 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
     firstBubbleKey,
     sourcePreviews,
     replyGroups,
-    resumes,
+    resumes: agentRunFrameResumes(source),
   };
 }
 
 function FrameOutcome(props: FrameProps & { state: ReturnType<typeof prepareFrame> }) {
+  const last = () => props.frame.fragment?.last ?? true;
   return (
     <>
-      <Show
-        when={
-          props.frame.outcome.kind !== "active" &&
-          !(props.frame.fragment && !props.frame.fragment.last)
-        }
-      >
+      <Show when={props.frame.outcome.kind !== "active" && last()}>
         <McpConnectCards groups={props.state.replyGroups} />
       </Show>
       <Show when={props.state.sourcePreviews.length > 0}>
@@ -353,7 +312,7 @@ function FrameOutcome(props: FrameProps & { state: ReturnType<typeof prepareFram
           />
         </ChatLazyBoundary>
       </Show>
-      <Show when={props.frame.outcome.kind === "interrupted"}>
+      <Show when={props.frame.outcome.kind === "interrupted" && last()}>
         <div class="chat-tasks-status chat-turn-recap chat-turn-recap--continuation" role="status">
           {t("chat.composer.runInterrupted")}
         </div>
@@ -373,22 +332,10 @@ function PeerReplyFrame(props: FrameProps & { reply: MessageGroupData }) {
       outcome: outcome.kind === "completed" ? { kind: "completed", actionOwner: null } : outcome,
     };
   });
-  const showsWork = createMemo(() =>
-    work().parts.some(
-      (part) =>
-        part.kind !== "activity-run" ||
-        Boolean(
-          collectRenderableActivityGroup(part.groups, {
-            showToolCalls: replyOptions().showToolCalls,
-            showReasoning: false,
-          }),
-        ),
-    ),
-  );
   const frameOutcome = <FrameOutcome frame={props.frame} options={props.options} state={state()} />;
   return (
     <>
-      <Show when={showsWork()}>
+      <Show when={!props.frame.peerReplyOnly && work().parts.length > 0}>
         <RunFrame frame={work()} options={props.options} continues />
       </Show>
       <MessageGroup group={props.reply} options={{ ...replyOptions(), frameOutcome }} />
@@ -566,8 +513,9 @@ function RunFrame(props: FrameProps & { continues?: boolean }) {
         frameContent,
         frameReplyLine: state().frameReplyLine,
         frameActionOwner: state().actionOwner,
-        frameHeader: props.frame.fragment?.first,
+        frameHeader: props.frame.continuesAfterSend ? false : props.frame.fragment?.first,
         frameFooter: props.frame.fragment?.last,
+        frameGap: props.frame.fragment?.gap,
       }}
     />
   );

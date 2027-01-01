@@ -77,15 +77,16 @@ import { stateWorkerRetentionMigration } from "./openclaw-state-db-schema-v39-wo
 import { stateWorkerProvisionSourceMigration } from "./openclaw-state-db-schema-v40-worker-provision-source.js";
 import { stateApprovalProfileMigration } from "./openclaw-state-db-schema-v41-approval-profile.js";
 import { stateWorkerLossRecoveryMigration } from "./openclaw-state-db-schema-v42-worker-loss-recovery.js";
-import { stateIndexRetirementMigration } from "./openclaw-state-db-schema-v43-indexes.js";
 import {
   assertSupportedStateSchemaVersion,
   readStateSchemaContentVersion,
   type StateSchemaVersionFacts,
 } from "./openclaw-state-db-schema-version.js";
+import { withdrawStateSchemaVersion } from "./openclaw-state-db-withdrawn-schema.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 import { assertOpenClawStateWriteAllowed } from "./openclaw-state-ownership.js";
 import {
+  allowWithdrawnStateIndex,
   findMissingLazyStateStartupColumn,
   getOpenClawStateRuntimeSchema,
   OPENCLAW_STATE_MAINTENANCE_SCHEMA_COMPATIBILITY,
@@ -260,7 +261,7 @@ export function assertOpenClawStateDatabaseForMaintenance(
     database,
     options.pathname,
     OPENCLAW_STATE_SCHEMA_SQL,
-    OPENCLAW_STATE_MAINTENANCE_SCHEMA_COMPATIBILITY,
+    allowWithdrawnStateIndex(contentVersion, OPENCLAW_STATE_MAINTENANCE_SCHEMA_COMPATIBILITY),
     readTable,
   );
 }
@@ -522,7 +523,6 @@ export const versionedStateMigrations = [
   stateWorkerProvisionSourceMigration,
   stateApprovalProfileMigration,
   stateWorkerLossRecoveryMigration,
-  stateIndexRetirementMigration,
 ] as const;
 
 export function migrateBoundedStateSchema(
@@ -551,7 +551,6 @@ export function migrateBoundedStateSchema(
     stateWorkerProvisionSourceMigration,
     stateApprovalProfileMigration,
     stateWorkerLossRecoveryMigration,
-    stateIndexRetirementMigration,
   ];
   const pending = migrations.filter(({ version }) => version > previousVersion);
   if (
@@ -581,7 +580,6 @@ export function migrateBoundedStateSchema(
           ...indexes.map((index) => index.name),
           "idx_acp_replay_events_session_seq",
           "idx_skill_usage_key",
-          "idx_meeting_transcript_sessions_id",
         ],
         excludedIndexes: [
           ...(STATE_RUNTIME_SCHEMA_COMPATIBILITY.excludedIndexes ?? []),
@@ -624,6 +622,7 @@ export function runStateSchemaMigrationTransaction<T>(
         db,
         () => {
           prepareSchema?.();
+          withdrawStateSchemaVersion(db);
           const publishedVersion = readSqliteUserVersion(db);
           const blocker =
             publishedVersion < OPENCLAW_STATE_SCHEMA_VERSION
