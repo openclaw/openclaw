@@ -540,6 +540,31 @@ it.for(
   },
 );
 
+it("refreshes the initial apply status after a limited read", async ({ gatewayPage }) => {
+  const file = { raw: "{}", hash: "file", config: {} };
+  const failed = { ...file, applyFailed: true, appliedConfigHash: "previous" };
+  const script = createControlUiMockGatewayInitScript({
+    methodResponses: { "config.get": failed },
+  });
+  gatewayPage.execute(script);
+  const { request } = gatewayPage.connect();
+  await flushMockTimers();
+  const gateway = getGateway(gatewayPage.window);
+  expect(await request("first", "config.get", {})).toMatchObject(failed);
+  const view = { raw: null, parsed: null, config: {}, hash: "older" };
+  gateway.setMethodResponse("config.get", view);
+  expect(await request("limited", "config.get", {})).toEqual(view);
+  const restored = { ...file, appliedConfigHash: file.hash };
+  gateway.setMethodResponse("config.get", restored);
+  const result = await request("current", "config.get", {});
+  expect(result).not.toHaveProperty("applyFailed");
+  expect(result).toMatchObject(restored);
+  gatewayPage.execute(script);
+  const reloaded = gatewayPage.connect();
+  await flushMockTimers();
+  expect(await reloaded.request("again", "config.get", {})).toEqual(result);
+});
+
 it.for(["initial", "config.set", "config.apply"] as const)(
   "matches a parsed apply status against the %s file after reload",
   async (source, { gatewayPage }) => {
@@ -1314,28 +1339,43 @@ it.for([
   },
 );
 
-it("replaces a saved preference with a hashless config across reload", async ({ gatewayPage }) => {
-  const script = createControlUiMockGatewayInitScript({});
-  gatewayPage.execute(script);
-  const { request } = gatewayPage.connect();
-  await flushMockTimers();
-  const raw = JSON.stringify({ ui: { prefs: { themeMode: "dark" } } });
-  const saved = await request("save", "config.patch", { raw });
-  expect(saved.hash).toBe("mock-config-hash-1");
-  const replacement = { config: { logging: { level: "info" } } };
-  getGateway(gatewayPage.window).setMethodResponse("config.get", replacement);
-  expect(await request("read", "config.get", {})).toEqual(replacement);
-  gatewayPage.execute(script);
-  const reloaded = gatewayPage.connect();
-  await flushMockTimers();
-  expect(await reloaded.request("again", "config.get", {})).toEqual(replacement);
-  const next = await reloaded.request("next", "config.patch", { raw });
-  expect(next).toMatchObject({
-    ok: true,
-    hash: "mock-config-hash-2",
-    config: { ...replacement.config, ui: { prefs: { themeMode: "dark" } } },
-  });
-});
+it.for(["config.patch", "config.set", "config.apply"] as const)(
+  "restores a hashless startup override after %s",
+  async (method, { gatewayPage }) => {
+    const file = { raw: "{}", hash: "file", config: {} };
+    const script = createControlUiMockGatewayInitScript(
+      method === "config.patch" ? {} : { methodResponses: { "config.get": file } },
+    );
+    gatewayPage.execute(script);
+    const { request } = gatewayPage.connect();
+    await flushMockTimers();
+    const raw = JSON.stringify({ ui: { prefs: { themeMode: "dark" } } });
+    const saved = await request(
+      "save",
+      method,
+      method === "config.patch" ? { raw } : { raw, baseHash: file.hash },
+    );
+    expect(saved.hash).toBe("mock-config-hash-1");
+    const replacement = { config: { logging: { level: "info" } } };
+    getGateway(gatewayPage.window).setMethodResponse("config.get", replacement);
+    const live = await request("read", "config.get", {});
+    if (method === "config.patch") {
+      expect(live).toEqual(replacement);
+    } else {
+      expect(live).toMatchObject({ raw, hash: saved.hash });
+    }
+    gatewayPage.execute(script);
+    const reloaded = gatewayPage.connect();
+    await flushMockTimers();
+    expect(await reloaded.request("again", "config.get", {})).toEqual(replacement);
+    const next = await reloaded.request("next", "config.patch", { raw });
+    expect(next).toMatchObject({
+      ok: true,
+      hash: "mock-config-hash-2",
+      config: { ...replacement.config, ui: { prefs: { themeMode: "dark" } } },
+    });
+  },
+);
 
 it.for(
   ["config.set", "config.apply"].flatMap((method) =>
