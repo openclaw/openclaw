@@ -40,7 +40,6 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -179,7 +178,7 @@ class ChatMessageMediaLayoutTest {
       width.value = 328.dp
     }
     composeRule.onNodeWithTag("transcript").performScrollToIndex(0)
-    composeRule.onAllNodesWithText("Loading image…", useUnmergedTree = true).assertCountEquals(3)
+    composeRule.onAllNodesWithContentDescription("Loading image…", useUnmergedTree = true).assertCountEquals(3)
     assertEquals("Returning placeholders retain the loaded layout", wide, captionBounds())
 
     composeRule.runOnIdle { width.value = 220.dp }
@@ -194,6 +193,56 @@ class ChatMessageMediaLayoutTest {
     awaitImages(3)
     assertEquals(narrow, captionBounds())
     assertEquals(bytes.keys.toList() + bytes.keys.toList(), requested)
+  }
+
+  @Test
+  fun aNarrowGalleryKeepsTheAccessibleIndicatorInsideThePreview() {
+    val bytes = fixtureImage(480, 320)
+    val strip = fixtureImage(1, 1600)
+    val requests = mutableListOf<String>()
+    val caption = "Use the plan above for the front garden."
+    val images = listOf(image(1), image(2))
+    composeRule.setContent {
+      ClawDesignTheme {
+        LazyColumn(
+          Modifier
+            .fillMaxSize()
+            .background(ClawTheme.colors.canvas)
+            .testTag("transcript")
+            .padding(16.dp),
+        ) {
+          item(key = "plan") {
+            Message(images + ChatMessageContent(text = caption), "assistant") { id ->
+              requests += id
+              if (id == "garden-1") strip else bytes
+            }
+          }
+          items(48) { index ->
+            Message(listOf(ChatMessageContent(text = "Garden notes for plot ${index + 1}")), "assistant") { bytes }
+          }
+        }
+      }
+    }
+
+    fun captionTop() = composeRule.onNodeWithText(caption, useUnmergedTree = true).getUnclippedBoundsInRoot().top
+    awaitImages(images.size)
+    val loaded = captionTop()
+    val preview = bounds("Garden 1")
+    val list = composeRule.onNodeWithTag("transcript")
+    list.performScrollToIndex(36)
+    composeRule.onAllNodesWithContentDescription("Garden 1", useUnmergedTree = true).assertCountEquals(0)
+    list.performScrollToIndex(0)
+    val indicators = composeRule.onAllNodesWithContentDescription("Loading image…", useUnmergedTree = true)
+    indicators.assertCountEquals(images.size)
+    val indicator = indicators[0].assertIsDisplayed().getUnclippedBoundsInRoot()
+    assertTrue(indicator.left >= preview.left && indicator.right <= preview.right)
+    assertTrue(indicator.top >= preview.top && indicator.bottom <= preview.bottom)
+    val loading = captionTop()
+    awaitImages(images.size)
+    assertEquals(images.size * 2, requests.size)
+    assertEquals(2, requests.count { it == "garden-1" })
+    assertEquals(loaded, captionTop())
+    assertEquals(loaded, loading)
   }
 
   @Test

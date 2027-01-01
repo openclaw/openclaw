@@ -698,9 +698,18 @@ internal fun ChatManagedImage(
     }
 
     else -> {
-      val size = if (imageWidth > 0 && imageHeight > 0) Modifier.chatImagePreviewSize(imageWidth, imageHeight, compact) else Modifier
-      Box(size) {
-        ChatImageStatus(nativeString("Loading image…"))
+      val loading = nativeString("Loading image…")
+      if (imageWidth > 0 && imageHeight > 0) {
+        // Even a 48 dp portrait or panorama can fit the indicator at large font scales.
+        Box(Modifier.chatImagePreviewSize(imageWidth, imageHeight, compact), contentAlignment = Alignment.Center) {
+          CircularProgressIndicator(
+            modifier = Modifier.size(20.dp).semantics { contentDescription = loading },
+            color = ClawTheme.colors.primary,
+            strokeWidth = 2.dp,
+          )
+        }
+      } else {
+        ChatImageStatus(loading)
       }
     }
   }
