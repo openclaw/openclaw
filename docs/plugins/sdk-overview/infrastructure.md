@@ -153,7 +153,7 @@ The `SessionEntryCurrentPreparation` and `SessionEntryCurrentCheck` types come f
 For runtime storage, use the owning domain's awaited operations or
 `openOpenClawAgentSqliteWorkerStoreV2`; see
 [native SQLite migration](/plugins/sdk-migration/how-to-migrate#replace-native-sqlite-runtime-writes).
-The callback helper below is deprecated and supported through 2026-12-31.
+The callback helper below is deprecated, with removal pending.
 
 `runSqliteImmediateTransaction(db, prepare, options?)` from
 `openclaw/plugin-sdk/sqlite-runtime` waits for write access without blocking the event

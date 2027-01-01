@@ -96,6 +96,10 @@ describe("createApplicationGateway stored device credential", () => {
       persistSessionToken(gatewayUrl, "persisted-shared-token");
       expect(loadSettings().token).toBe("persisted-shared-token");
       expect(gateway.hasStoredDeviceToken?.()).toBe(true);
+      const swPostMessage = vi.fn();
+      vi.stubGlobal("navigator", {
+        serviceWorker: { controller: { postMessage: swPostMessage } },
+      });
       const clientsBefore = clients.length;
 
       expect(gateway.forgetDeviceToken?.()).toBe(true);
@@ -108,6 +112,10 @@ describe("createApplicationGateway stored device credential", () => {
       expect(localStorage.getItem(IDENTITY_KEY)).not.toBeNull();
       expect(loadSettings().token).toBe("");
       expect(gateway.hasStoredDeviceToken?.()).toBe(false);
+      expect(swPostMessage).toHaveBeenCalledTimes(running ? 0 : 1);
+      if (!running) {
+        expect(swPostMessage).toHaveBeenCalledWith({ type: "openclaw-retire-early-open" }, []);
+      }
       expect(clients.length).toBe(clientsBefore + Number(running));
       if (running) {
         expect(current().testOptions.token).toBeUndefined();

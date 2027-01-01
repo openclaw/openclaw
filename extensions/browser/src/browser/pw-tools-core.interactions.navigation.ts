@@ -36,6 +36,7 @@ export type NavigationTargetOptions = InteractionTargetOptions & BrowserNavigati
 export type GuardedInteractionOptions = NavigationTargetOptions & {
   signal?: AbortSignal;
   defaultTimeoutMs?: number;
+  failOnDeniedSubframe?: boolean;
 };
 export type ElementInteractionOptions = GuardedInteractionOptions & {
   ref?: string;
@@ -143,6 +144,7 @@ export async function runGuardedPageInteraction<T>(
       ...interactionNavigationPolicy(opts),
       targetId: opts.targetId,
       assertCurrent: opts.assertCurrent,
+      failOnDeniedSubframe: opts.failOnDeniedSubframe,
     },
     opts.signal,
     opts.signal,
@@ -177,6 +179,7 @@ export async function runCancellablePageInteraction<T>(
         ...interactionNavigationPolicy(opts),
         targetId: opts.targetId,
         assertCurrent: opts.assertCurrent,
+        failOnDeniedSubframe: opts.failOnDeniedSubframe,
       },
       interruption.signal,
       opts.signal,
@@ -419,6 +422,7 @@ async function awaitNavigationGuardedInteraction<T>(
     page: Page;
     targetId?: string;
     assertCurrent?: InteractionTargetOptions["assertCurrent"];
+    failOnDeniedSubframe?: boolean;
   } & BrowserNavigationPolicyOptions,
   interruptionSignal?: AbortSignal,
   signal?: AbortSignal,
@@ -441,6 +445,7 @@ async function awaitNavigationGuardedInteraction<T>(
     page: opts.page,
     ...navigationPolicy,
     ...(policySignal ? { signal: policySignal } : {}),
+    ...(opts.failOnDeniedSubframe ? { failOnDeniedSubframe: true } : {}),
     onPolicyCheckStarted: (check) => {
       const tracked = check.then<PolicyCheckOutcome, PolicyCheckOutcome>(
         () => ({ state: "allowed" }),
