@@ -68,18 +68,26 @@ type ActiveUpload = {
 
 const activeUploads = new WeakMap<Page, ActiveUpload>();
 
+function resolveDownloadTiming(requested?: number) {
+  const configuredTimeoutMs = resolveTimeoutMs("plugin.browser.download", 0);
+  const timeoutMs = normalizeTimeoutMs(
+    requested,
+    configuredTimeoutMs || DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS,
+  );
+  return { timeoutMs, callerTimeoutMs: requested ? timeoutMs : undefined, configuredTimeoutMs };
+}
+
 function createExplicitDownloadCapture(
-  params: BrowserNavigationPolicyOptions & {
-    page: Page;
-    state: ReturnType<typeof ensurePageState>;
-    timeoutMs: number;
-    callerTimeoutMs?: number;
-    outPath?: string;
-    rootDir?: string;
-    signal?: AbortSignal;
-    beforeSave?: (download: BrowserDownloadCandidate) => Promise<void> | void;
-    pendingDownload?: PendingBrowserDownload;
-  },
+  params: BrowserNavigationPolicyOptions &
+    ReturnType<typeof resolveDownloadTiming> & {
+      page: Page;
+      state: ReturnType<typeof ensurePageState>;
+      outPath?: string;
+      rootDir?: string;
+      signal?: AbortSignal;
+      beforeSave?: (download: BrowserDownloadCandidate) => Promise<void> | void;
+      pendingDownload?: PendingBrowserDownload;
+    },
 ) {
   const pending = params.pendingDownload;
   if (!pending) {
@@ -90,6 +98,7 @@ function createExplicitDownloadCapture(
     mode: "explicit",
     pendingDownload: params.pendingDownload,
     callerTimeoutMs: params.callerTimeoutMs,
+    configuredTimeoutMs: params.configuredTimeoutMs,
     outputPath: params.outPath,
     outputRoot: params.rootDir,
     signal: params.signal,
@@ -324,10 +333,7 @@ export async function waitForDownloadViaPlaywright(
 ): Promise<BrowserDownloadResult> {
   const page = await getPageForTargetId(opts);
   const state = ensurePageState(page);
-  const timeout = normalizeTimeoutMs(
-    opts.timeoutMs,
-    resolveTimeoutMs("plugin.browser.download", 120_000),
-  );
+  const timing = resolveDownloadTiming(opts.timeoutMs);
   const navigationPolicy = interactionNavigationPolicy(opts);
   const policyDenial = new AbortController();
   const signal = opts.signal
@@ -347,8 +353,7 @@ export async function waitForDownloadViaPlaywright(
     const capture = createExplicitDownloadCapture({
       page,
       state,
-      timeoutMs: timeout,
-      callerTimeoutMs: opts.timeoutMs && timeout,
+      ...timing,
       outPath: opts.path,
       rootDir: opts.path?.trim() ? opts.rootDir : (opts.rootDir ?? resolveImplicitDownloadRoot()),
       signal,
@@ -417,10 +422,7 @@ export async function downloadViaPlaywright(
   }
   const state = ensurePageState(page);
   restoreRoleRefsForTarget({ cdpUrl: opts.cdpUrl, targetId: opts.targetId, page });
-  const timeout = normalizeTimeoutMs(
-    opts.timeoutMs,
-    resolveTimeoutMs("plugin.browser.download", 120_000),
-  );
+  const timing = resolveDownloadTiming(opts.timeoutMs);
 
   const ref = requireRef(opts.ref);
   const outPath = readNonBlankString(opts.path);
@@ -431,8 +433,7 @@ export async function downloadViaPlaywright(
   const capture = createExplicitDownloadCapture({
     page,
     state,
-    timeoutMs: timeout,
-    callerTimeoutMs: opts.timeoutMs && timeout,
+    ...timing,
     outPath,
     rootDir: opts.rootDir,
     signal: opts.signal,
@@ -445,7 +446,7 @@ export async function downloadViaPlaywright(
     await runCancellablePageInteraction(
       page,
       { ...opts, failOnDeniedSubframe: true },
-      async (signal) => await locator.click({ timeout, signal }),
+      async (signal) => await locator.click({ timeout: timing.timeoutMs, signal }),
       ref,
     );
   } catch (err) {
@@ -518,15 +519,11 @@ export async function downloadCurrentDocumentViaPlaywright(
       await assertInteractionCurrent(opts);
       assertCurrentDocument();
     }
-    const timeout = normalizeTimeoutMs(
-      opts.timeoutMs,
-      resolveTimeoutMs("plugin.browser.download", DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS),
-    );
+    const timing = resolveDownloadTiming(opts.timeoutMs);
     const capture = createExplicitDownloadCapture({
       page,
       state: ensurePageState(page),
-      timeoutMs: timeout,
-      callerTimeoutMs: opts.timeoutMs && timeout,
+      ...timing,
       rootDir: opts.rootDir ?? resolveImplicitDownloadRoot(),
       signal,
       beforeSave: async (download) => {
@@ -558,7 +555,7 @@ export async function downloadCurrentDocumentViaPlaywright(
           anchor.download = "";
           anchor.click();
         },
-        { expectedUrl, deadline: Date.now() + timeout },
+        { expectedUrl, deadline: Date.now() + timing.timeoutMs },
       );
       await Promise.race([trigger, capture.promise]);
       return await capture.promise;

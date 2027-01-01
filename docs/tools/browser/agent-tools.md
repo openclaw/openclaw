@@ -69,8 +69,10 @@ request, pass `openclaw browser --timeout 600000 waitfordownload report.pdf` or 
 `plugin.browser.proxy.request` to `600000` on both the CLI and the Gateway. The
 browser node must also allow enough time for the download (`plugin.browser.download`).
 
-For sandbox downloads, an explicit operation timeout takes precedence over
-`plugin.browser.download`. With neither set, an explicit download waits up to
+For sandbox downloads, an explicit download timeout takes precedence over
+`plugin.browser.download`. A file read triggered by navigation must fit both the
+navigation deadline and any shorter configured download limit. With neither a
+download setting nor a per-download timeout, an explicit download waits up to
 120 seconds overall, but opening the sandbox file defaults to 5 seconds and each
 read to 30 seconds. Set the download timeout if a single read can take longer.
 

@@ -21,6 +21,7 @@ import { ensurePageState } from "./pw-session-state.js";
 import * as pwSession from "./pw-session.js";
 import { waitForDownloadViaPlaywright } from "./pw-tools-core.downloads.js";
 import { runActionExecution } from "./pw-tools-core.interactions.execution.js";
+import { navigateViaPlaywright } from "./pw-tools-core.snapshot.js";
 
 vi.mock("./pw-session.js", { spy: true });
 vi.mock("./pw-session-cdp-transport.js", { spy: true });
@@ -400,9 +401,11 @@ describe("downloads that finish on the browser's own filesystem", () => {
     [120_000, undefined, true],
     [10_000, 60_000, true],
     [60_000, 10_000, false],
+    [60_000, undefined, true, "admission"],
+    [undefined, undefined, false, "admission"],
   ] as const)(
-    "uses the armed sandbox read budget (configured %s, caller %s)",
-    async (configured, timeoutMs, succeeds) => {
+    "uses one sandbox budget (configured %s, caller %s, succeeds %s, reload %s)",
+    async (configured, timeoutMs, succeeds, reload?: "admission") => {
       const reading = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
       const { state, emit, rootDir, cancel } = await openRemotePage(async () => {
@@ -417,12 +420,25 @@ describe("downloads that finish on the browser's own filesystem", () => {
       onTestFinished(() => clearRuntimeConfigSnapshot());
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       onTestFinished(() => void vi.useRealTimers());
-      const outcome = waitForDownloadViaPlaywright({ ...target, rootDir, timeoutMs }).then(
+      const changeConfig = () => configure(configured === undefined ? 60_000 : undefined);
+      const outcome = waitForDownloadViaPlaywright({
+        ...target,
+        rootDir,
+        timeoutMs,
+        assertCurrent:
+          reload === "admission"
+            ? async () => {
+                changeConfig();
+              }
+            : undefined,
+      }).then(
         async (saved) => await fs.readFile(saved.path),
         (error: unknown) => String(error),
       );
       await vi.waitFor(() => expect(state.downloadWaiterDepth).toBe(1));
-      configure(configured === undefined ? 60_000 : undefined);
+      if (!reload) {
+        changeConfig();
+      }
       emit();
       await reading.promise;
       try {
@@ -440,6 +456,57 @@ describe("downloads that finish on the browser's own filesystem", () => {
         expect(cancel).toHaveBeenCalled();
       }
       expect(state.downloadWaiterDepth).toBe(0);
+    },
+  );
+
+  it.each([undefined, 20_000])(
+    "caps a sandbox read during navigation with timeout %s",
+    async (timeoutMs) => {
+      const reading = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const { emit, cancel } = await openRemotePage(async () => {
+        reading.resolve();
+        await release.promise;
+      });
+      setRuntimeConfigSnapshot({ timeouts: { "plugin.browser.download": 3_000 } });
+      onTestFinished(() => clearRuntimeConfigSnapshot());
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => void vi.useRealTimers());
+      using deadline = vi.spyOn(AbortSignal, "timeout");
+      deadline.mockImplementation((ms) => {
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(new DOMException("read timed out", "TimeoutError")), ms);
+        return controller.signal;
+      });
+      vi.mocked(pwSession.gotoPageWithNavigationGuard).mockImplementationOnce(async () => {
+        emit();
+        throw new Error("Download is starting");
+      });
+      const navigation = navigateViaPlaywright({
+        ...target,
+        url: "https://93.184.216.34/report.bin",
+        timeoutMs,
+      });
+      const outcome = navigation.then(
+        async (row) => {
+          const saved = row.download;
+          if (saved) {
+            await fs.rm(saved.path, { force: true });
+          }
+          return "unexpected success";
+        },
+        (error: unknown) => (error instanceof Error ? error.name : "unexpected error"),
+      );
+      try {
+        await reading.promise;
+        await vi.advanceTimersByTimeAsync(2_999);
+        expect(await pendingOr(outcome)).toBe("pending");
+        await vi.advanceTimersByTimeAsync(1);
+      } finally {
+        release.resolve();
+      }
+      await expect(outcome).resolves.toBe("TimeoutError");
+      expect(cancel).toHaveBeenCalledOnce();
     },
   );
 

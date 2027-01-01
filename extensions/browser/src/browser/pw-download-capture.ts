@@ -48,6 +48,7 @@ export type BrowserDownloadCaptureOptions = {
   claimableLater?: boolean;
   /** The timeout that the caller asked for, unset when it asked for none. */
   callerTimeoutMs?: number;
+  configuredTimeoutMs?: number;
   mode?: "passive" | "explicit";
   outputPath?: string;
   outputRoot?: string;
@@ -202,13 +203,17 @@ async function copyFromBrowser(
 }
 
 function resolveDownloadReadTimeoutMs(opts: BrowserDownloadCaptureOptions) {
-  return opts.callerTimeoutMs || resolveTimeoutMs("plugin.browser.download", 0);
+  const configured = opts.configuredTimeoutMs ?? resolveTimeoutMs("plugin.browser.download", 0);
+  if (opts.mode === "passive" && configured) {
+    return Math.min(configured, opts.callerTimeoutMs || Infinity);
+  }
+  return opts.callerTimeoutMs || configured;
 }
 
 export async function saveBrowserDownload(
   download: Download,
   opts: BrowserDownloadCaptureOptions = {},
-  capture?: { readTimeoutMs: number; onReadyToPublish: () => void },
+  capture?: { timeoutMs: number; readTimeoutMs: number; onReadyToPublish: () => void },
 ): Promise<BrowserDownloadResult> {
   const readTimeoutMs = capture?.readTimeoutMs ?? resolveDownloadReadTimeoutMs(opts);
   const readBrowserPath = opts.pendingDownload?.browserPath ?? download.path?.bind(download);
@@ -268,7 +273,10 @@ export async function saveBrowserDownload(
           throw error;
         }
         browserDownloads.add(download);
-        const deadline = !capture && readTimeoutMs ? AbortSignal.timeout(readTimeoutMs) : undefined;
+        const deadline =
+          readTimeoutMs && (!capture || readTimeoutMs < capture.timeoutMs)
+            ? AbortSignal.timeout(readTimeoutMs)
+            : undefined;
         const readSignal =
           deadline && signal ? AbortSignal.any([deadline, signal]) : (deadline ?? signal);
         const reading = copyFromBrowser(download.page(), file, tempPath, readSignal, readTimeoutMs);
@@ -374,6 +382,7 @@ export function createDownloadCaptureForPage(
         download,
         { ...opts, signal: operation.signal },
         {
+          timeoutMs,
           readTimeoutMs,
           onReadyToPublish: () => {
             opts.signal?.removeEventListener("abort", abort);
