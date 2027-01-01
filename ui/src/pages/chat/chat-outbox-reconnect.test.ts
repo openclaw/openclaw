@@ -2119,7 +2119,9 @@ it.each(["Retry", "Remove", "Steer"] as const)(
       const before = structuredClone(listStoredChatOutboxes(host));
       const set = sessionStorage.setItem.bind(sessionStorage);
       let refused = false;
+      let steerModeSaved = false;
       const fault = vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
+        let savesSteerMode = false;
         if (target === key) {
           const sessions = requireRecord(
             requireRecord(JSON.parse(value), "store").sessions,
@@ -2131,26 +2133,42 @@ it.each(["Retry", "Remove", "Steer"] as const)(
               Array.isArray(queue) &&
               queue.some((queuedValue: unknown) => {
                 const row = requireRecord(queuedValue, "row");
-                return row.id === "first" && row.sendPaused !== true;
+                if (row.id !== "first") {
+                  return false;
+                }
+                savesSteerMode = row.queueMode === "steer";
+                return row.sendPaused !== true;
               })
             );
           });
-          if (releasesFirst) {
+          if (releasesFirst && (action !== "Steer" || steerModeSaved)) {
             refused = true;
             throw new DOMException("Storage full", "QuotaExceededError");
           }
         }
         set(target, value);
+        steerModeSaved ||= savesSteerMode;
       });
       try {
         await act();
         expect(refused).toBe(true);
         expect(messages()).toEqual([]);
+        if (action === "Steer") {
+          for (const { queue } of before) {
+            const selected = queue.find((row) => row.id === "first");
+            if (selected) {
+              selected.queueMode = "steer";
+            }
+          }
+        }
         expect(listStoredChatOutboxes(host)).toEqual(before);
         expect(host.chatError).not.toBeNull();
       } finally {
         fault.mockRestore();
       }
+      await resumeStoredChatOutboxes(host);
+      expect(messages()).toEqual([]);
+      expect(parkedChatQueueRows(host)).toEqual(new Set(["first", "second"]));
       await act();
       if (action === "Steer") {
         expect(requestCalls(host.request, "chat.send")[0]?.[1]).toMatchObject({
