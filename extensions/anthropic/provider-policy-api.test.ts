@@ -110,7 +110,7 @@ describe("anthropic provider policy public artifact", () => {
     vi.resetModules();
     vi.doMock("./model-profiles/api-key-cache.generated.js", async (importOriginal) => ({
       ...(await importOriginal<typeof import("./model-profiles/api-key-cache.generated.js")>()),
-      ANTHROPIC_API_KEY_CACHE_RETENTION: "none",
+      ANTHROPIC_API_KEY_PROFILE_DEFAULTS: { cache: { retention: "none" } },
     }));
     try {
       const { applyConfigDefaults: apply } = await import("./provider-policy-api.js");
