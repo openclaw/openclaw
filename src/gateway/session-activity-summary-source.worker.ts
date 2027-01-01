@@ -95,10 +95,6 @@ export function readActivitySummaryBatch(params: SessionActivitySummaryBatchInpu
             ? (sources ??= resolveGatewaySessionStoreReadSources(discovery).sources)
             : undefined,
       );
-      const covered = params.previous?.coveredMessages ?? 0;
-      const generationMismatch =
-        params.previous !== undefined &&
-        params.previous.generation !== (snapshot.snapshot.generation ?? null);
       const rawSeqAt = (messageIndex: number) => {
         for (const row of iterateVisibleMessageMetadata(
           projection,
@@ -118,12 +114,6 @@ export function readActivitySummaryBatch(params: SessionActivitySummaryBatchInpu
         },
         rewriteHops: params.rewriteHops ?? readTranscriptRewriteHops(params.scope),
         rawSeqAt,
-        coveredRawSeq:
-          generationMismatch && params.previous?.verifiedRawSeq === undefined && covered > 0
-            ? rawSeqAt(covered - 1)
-            : covered > 0
-              ? undefined
-              : 0,
         isOnActivePath: (entryId) => isOnActivePathInProjection(projection, entryId),
         subagentCoordination,
         recoveryRows: (start, end) =>

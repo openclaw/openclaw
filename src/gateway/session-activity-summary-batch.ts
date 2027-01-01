@@ -82,7 +82,6 @@ export function selectActivitySummaryBatch(params: {
   snapshot: Batch["snapshot"];
   watermark: Batch["watermark"];
   rewriteHops?: readonly TranscriptRewriteHop[];
-  coveredRawSeq?: number;
   rawSeqAt?: (messageIndex: number) => number | undefined;
   isOnActivePath: (entryId: string) => boolean;
   subagentCoordination?: SubagentCoordinationDisplayResolver;
@@ -96,6 +95,7 @@ export function selectActivitySummaryBatch(params: {
 }): Batch {
   const { snapshot, watermark } = params;
   let previous = params.previous;
+  const previousBoundary = previous?.verifiedRawSeq ?? previous?.maxSeq ?? undefined;
   if (
     previous &&
     ((previous.generation !== (snapshot.snapshot.generation ?? null) &&
@@ -103,10 +103,7 @@ export function selectActivitySummaryBatch(params: {
         hops: params.rewriteHops ?? [],
         previousGeneration: previous.generation,
         currentGeneration: snapshot.snapshot.generation ?? null,
-        coveredRawSeq:
-          previous.verifiedRawSeq ??
-          params.coveredRawSeq ??
-          (previous.coveredMessages > 0 ? params.rawSeqAt?.(previous.coveredMessages - 1) : 0),
+        coveredRawSeq: previousBoundary,
       })) ||
       previous.coveredMessages > snapshot.totalMessages ||
       (previous.leafEntryId && !params.isOnActivePath(previous.leafEntryId)))
@@ -157,9 +154,11 @@ export function selectActivitySummaryBatch(params: {
   const recovery = createChatHistoryRecoveryProjection(display);
   recovery.append(page.events.flatMap(projectRow));
   const next = covered + page.scannedMessages;
-  let verifiedRawSeq =
+  let verifiedRawSeq = Math.max(
+    previous ? (previousBoundary ?? 0) : 0,
     (next > 0 ? params.rawSeqAt?.(next - 1) : 0) ??
-    page.events.reduce((max, row) => Math.max(max, rowRawSeq(row) ?? 0), 0);
+      page.events.reduce((max, row) => Math.max(max, rowRawSeq(row) ?? 0), 0),
+  );
   if (recovery.pending && next < snapshot.totalMessages) {
     const end = Math.min(snapshot.totalMessages, next + SILENT_CHAT_HISTORY_TAIL_SCAN_MAX_MESSAGES);
     for (const row of params.recoveryRows(next, end)) {

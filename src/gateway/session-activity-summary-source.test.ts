@@ -264,24 +264,21 @@ it("keeps replica and worker recap coverage across later-row generation rotation
     };
     try {
       const hot = seedReplica();
-      const previous = (
-        coveredMessages: number,
-        generation: string | null,
-      ): SessionActivitySummary => ({
+      const beforeProjection = hot.transcript.version.generation;
+      const saved: SessionActivitySummary = {
         version: 1,
         formatRevision: ACTIVITY_SUMMARY_FORMAT_REVISION,
         text: "Earlier work",
         updatedAt: 1,
         sessionId: f.scope.sessionId,
-        generation,
+        generation: beforeProjection,
         maxSeq: hot.transcript.version.rawSeq,
         leafEntryId: "message-69",
-        coveredMessages,
+        coveredMessages: 64,
         totalMessages: 70,
         omittedContent: false,
-      });
-      const saved = previous(64, hot.transcript.version.generation);
-      const beforeProjection = hot.transcript.version.generation;
+        verifiedRawSeq: readActivitySummaryBatch({ scope: f.scope })?.verifiedRawSeq,
+      };
       rewrite("message-68", (message) => ({
         ...message,
         __openclaw: {
@@ -309,18 +306,17 @@ it("keeps replica and worker recap coverage across later-row generation rotation
       const input = { scope: f.scope, previous: saved };
       expect(readActivitySummaryBatchFromReplica(input)?.covered).toBe(64);
       expect(readActivitySummaryBatch(input)?.covered).toBe(64);
+      const legacy = { scope: f.scope, previous: { ...saved, verifiedRawSeq: undefined } };
+      expect(readActivitySummaryBatchFromReplica(legacy)?.covered).toBe(0);
+      expect(readActivitySummaryBatch(legacy)?.covered).toBe(0);
 
       rewrite("message-10", (message) => ({
         ...message,
         content: "Rewritten covered question",
       }));
       seedReplica();
-      const afterCoveredRewrite = {
-        scope: f.scope,
-        previous: previous(64, saved.generation),
-      };
-      expect(readActivitySummaryBatchFromReplica(afterCoveredRewrite)?.covered).toBe(0);
-      expect(readActivitySummaryBatch(afterCoveredRewrite)?.covered).toBe(0);
+      expect(readActivitySummaryBatchFromReplica(input)?.covered).toBe(0);
+      expect(readActivitySummaryBatch(input)?.covered).toBe(0);
     } finally {
       replica.close();
     }

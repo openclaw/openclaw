@@ -158,11 +158,13 @@ it("resumes a saved recap after Active Memory and Codex rewrite a later message"
   expect(readSessionTranscriptWatermark(scope).generation).toBe(currentGeneration);
   expect(previous.generation).not.toBe(currentGeneration);
 
-  const { worker, source } = await readBatches(previous);
-  expect(worker?.covered).toBe(64);
-  expect(worker?.previous?.coveredMessages).toBe(64);
-  expect(source?.covered).toBe(64);
-  expect(source?.previous?.coveredMessages).toBe(64);
+  for (const saved of [previous, { ...previous, verifiedRawSeq: undefined }]) {
+    const { worker, source } = await readBatches(saved);
+    expect(worker?.covered).toBe(64);
+    expect(worker?.previous?.coveredMessages).toBe(64);
+    expect(source?.covered).toBe(64);
+    expect(source?.previous?.coveredMessages).toBe(64);
+  }
 });
 
 it("resumes a partial recap when an uncovered later row is rewritten", async () => {
@@ -215,11 +217,13 @@ it("restarts a saved recap when a recovery-lookahead reply is rewritten", async 
     content: "x".repeat(129 * 1024),
   }));
 
-  const { worker, source } = await readBatches(previous);
-  expect(worker?.covered).toBe(0);
-  expect(worker?.previous).toBeUndefined();
-  expect(source?.covered).toBe(0);
-  expect(source?.previous).toBeUndefined();
+  for (const saved of [previous, { ...previous, verifiedRawSeq: undefined }]) {
+    const { worker, source } = await readBatches(saved);
+    expect(worker?.covered).toBe(0);
+    expect(worker?.previous).toBeUndefined();
+    expect(source?.covered).toBe(0);
+    expect(source?.previous).toBeUndefined();
+  }
 });
 
 it("keeps rewrite receipts across an unrelated agent-runs notification", async () => {

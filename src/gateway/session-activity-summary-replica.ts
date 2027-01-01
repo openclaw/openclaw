@@ -50,10 +50,6 @@ export function readActivitySummaryBatchFromReplica(
       ? undefined
       : { event: row.event, seq: position + 1, rawSeq: row.rawSeq };
   };
-  const covered = params.previous?.coveredMessages ?? 0;
-  const currentGeneration = current.snapshot.transcript.version.generation ?? null;
-  const generationMismatch =
-    params.previous !== undefined && params.previous.generation !== currentGeneration;
   const rawSeqAt = (messageIndex: number) => messages[messageIndex]?.rawSeq;
   return structuredClone(
     selectActivitySummaryBatch({
@@ -66,12 +62,6 @@ export function readActivitySummaryBatchFromReplica(
       watermark: current.snapshot.transcript.watermark,
       rewriteHops: params.rewriteHops ?? readTranscriptRewriteHops(scope),
       rawSeqAt,
-      coveredRawSeq:
-        generationMismatch && params.previous?.verifiedRawSeq === undefined && covered > 0
-          ? rawSeqAt(covered - 1)
-          : covered > 0
-            ? undefined
-            : 0,
       isOnActivePath: (entryId) =>
         current.rows.some(
           ({ event }) => isRecord(event) && event.type !== "session" && event.id === entryId,
