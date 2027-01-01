@@ -13,7 +13,7 @@ import { hasAuthProfileForProvider } from "../agents/tools/model-config.helpers.
 import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { coerceSecretRef } from "../config/types.secrets.js";
+import { coerceSecretRef, isUnresolvedSecretInputError } from "../config/types.secrets.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { prepareBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
@@ -484,7 +484,7 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
           );
         params.signal?.throwIfAborted();
         assertRequestCurrent?.();
-        let resolvingFallbackSecret = false;
+        let unavailableFallbackStoreKey = false;
         try {
           let candidateConfig = config;
           if (allowFallback && candidate !== candidates[0] && config) {
@@ -493,30 +493,38 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
               candidate.getCredentialValue(search);
             const configuredRef = coerceSecretRef(configuredValue, config.secrets?.defaults);
             const fallback =
-              !configuredRef && !normalizeSecretInput(configuredValue)
+              !configuredRef &&
+              !normalizeSecretInput(configuredValue) &&
+              !readWebProviderEnvValue(candidate.envVars)
                 ? candidate.getConfiguredCredentialFallback?.(config)
                 : undefined;
             const ref = configuredRef ?? coerceSecretRef(fallback?.value, config.secrets?.defaults);
             if (ref?.source === "store") {
-              resolvingFallbackSecret = true;
               const { resolveSecretRefString } = await import("../secrets/resolve.js");
               const value = await resolveSecretRefString(ref, {
                 config,
                 assertCurrent: assertRequestCurrent,
+              }).catch((error: unknown) => {
+                if (isTrustedToolExecutionPreflightError(error)) {
+                  throw error;
+                }
+                unavailableFallbackStoreKey = true;
+                return undefined;
               });
               params.signal?.throwIfAborted();
               assertRequestCurrent?.();
-              candidateConfig = cloneConfigWithResolutionFacts(config);
-              if (!fallback && candidate.setConfiguredCredentialValue) {
-                candidate.setConfiguredCredentialValue(candidateConfig, value);
-              } else {
-                setPathExistingStrict(
-                  candidateConfig,
-                  parseDotPath(fallback?.path ?? candidate.credentialPath),
-                  value,
-                );
+              if (value !== undefined) {
+                candidateConfig = cloneConfigWithResolutionFacts(config);
+                if (!fallback && candidate.setConfiguredCredentialValue) {
+                  candidate.setConfiguredCredentialValue(candidateConfig, value);
+                } else {
+                  setPathExistingStrict(
+                    candidateConfig,
+                    parseDotPath(fallback?.path ?? candidate.credentialPath),
+                    value,
+                  );
+                }
               }
-              resolvingFallbackSecret = false;
             }
           }
           const definition = candidate.createTool({
@@ -544,6 +552,11 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
             executed !== null &&
             isMissingCredentialCode(executed.error)
           ) {
+            if (unavailableFallbackStoreKey) {
+              log.warn(
+                `web_search skipped provider "${candidate.id}": its store-backed API key is unavailable.`,
+              );
+            }
             firstFailure ??= new WebSearchProviderError(
               candidate.id,
               new Error(`web_search provider "${candidate.id}" returned ${executed.error}`),
@@ -558,7 +571,7 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
           if (isTrustedToolExecutionPreflightError(error)) {
             throw error;
           }
-          if (resolvingFallbackSecret) {
+          if (unavailableFallbackStoreKey && isUnresolvedSecretInputError(error)) {
             log.warn(
               `web_search skipped provider "${candidate.id}": its store-backed API key is unavailable.`,
             );
