@@ -689,6 +689,99 @@ describe("Agents API native session receipts", () => {
     },
   );
 
+  it("recognizes joined input from a replacement stream while prior history is pending", async () => {
+    const prior = createTurn({ id: "previous" });
+    const joined = createTurn({ status: "in_progress", completed_at: null });
+    savedTurns = [prior, joined];
+    savedItems = [createInput("old", joined.id)];
+    const history = deferred<void>();
+    const { session, result, receipt, onFirstEvent, observed } = await startPendingMessage(
+      () => history.promise,
+    );
+    try {
+      receipt.resolve(Response.json({}));
+      await submitted.promise;
+      const connected = vi.fn();
+      void stream.nextSubscription().then(connected);
+      stream.disconnect();
+      await vi.waitFor(() => expect(connected).toHaveBeenCalledOnce());
+      expect(onFirstEvent).not.toHaveBeenCalled();
+      const input = createInput("new", joined.id);
+      void stream.send({ type: "agent.session.turn.item.added", item: input });
+      await vi.waitFor(() => expect(onFirstEvent).toHaveBeenCalledOnce());
+      expect(observed).toEqual([]);
+      savedItems.push(input);
+      savedTurns = [prior, createTurn()];
+      savedSession = createHostedSession("idle");
+      history.resolve();
+      await expect(result).resolves.toMatchObject({ turn: { id: joined.id } });
+      expect(inputTypes).toEqual(["agent.session.input.message"]);
+      expect(onFirstEvent).toHaveBeenCalledOnce();
+    } finally {
+      history.resolve();
+      await abortSession(session, result);
+    }
+  });
+
+  it.each([false, true])(
+    "uses the admitted successor for progress without a second lookup (buffered=%s)",
+    async (buffered) => {
+      const prior = createTurn({ id: "previous" });
+      const joined = createTurn({ status: "in_progress", completed_at: null });
+      const next = createTurn({ id: "successor", status: "in_progress", completed_at: null });
+      savedTurns = [prior, joined];
+      savedItems = [createInput("old", joined.id)];
+      const history = deferred<void>();
+      const { session, result, receipt, onFirstEvent, observed } = await startPendingMessage(
+        () => history.promise,
+      );
+      try {
+        const event = { type: "agent.session.turn.in_progress", turn_id: next.id };
+        if (buffered) {
+          void stream.send(event);
+          await flushEvents();
+        }
+        receipt.resolve(Response.json({}));
+        await submitted.promise;
+        await flushEvents();
+        expect(onFirstEvent).not.toHaveBeenCalled();
+        if (!buffered) {
+          history.resolve();
+          await flushEvents();
+        }
+        savedTurns.push(next);
+        let lookups = 0;
+        read = (url) => {
+          if (new URL(url).pathname.endsWith("/turns") && ++lookups > 1) {
+            return Response.json({ error: { message: "redundant lookup" } }, { status: 400 });
+          }
+          return savedStateResponse(url);
+        };
+        if (buffered) {
+          history.resolve();
+        } else {
+          void stream.send(event);
+        }
+        await vi.waitFor(() => expect(observed).toEqual([event.type]));
+        expect(onFirstEvent).toHaveBeenCalledOnce();
+        expect(lookups).toBe(1);
+        read = savedStateResponse;
+        savedItems.push(createInput("new", next.id));
+        savedTurns = [prior, createTurn(), createTurn({ id: next.id })];
+        savedSession = createHostedSession("idle");
+        void stream.send({ type: "agent.session.idle" });
+        await expect(result).resolves.toMatchObject({ turn: { id: next.id } });
+        expect(inputTypes).toEqual(["agent.session.input.message"]);
+        expect(onFirstEvent).toHaveBeenCalledOnce();
+      } finally {
+        read = savedStateResponse;
+        history.resolve();
+        receipt.resolve(Response.json({}));
+        await abortSession(session, result);
+      }
+    },
+  );
+
   it.each(["turn", "item", "prior input", "session", "settled root"] as const)(
     "requires new input for %s progress on a joined turn before the receipt",
     async (source) => {

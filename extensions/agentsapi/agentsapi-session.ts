@@ -537,7 +537,7 @@ export function createAgentsApiSession(options: {
             }
             return;
           }
-          if (phase === "history" && (chunk.done || !onFirstEvent)) {
+          if (phase === "history" && !onFirstEvent) {
             break;
           }
           if (chunk.done) {
@@ -604,12 +604,12 @@ export function createAgentsApiSession(options: {
               excludedItemIds.add(itemId);
               return false;
             }
-            return snapshot;
+            return { turnId: itemTurnIds.get(itemId), snapshot };
           }
           if (event.item || event.type === "agent.output.command_execution_output.delta") {
             throw new Error("Agents API output event is missing its turn ID");
           }
-          return true;
+          return { turnId };
         }
         if (excludedTurnIds.has(turnId)) {
           if (itemId) {
@@ -631,7 +631,7 @@ export function createAgentsApiSession(options: {
         if (event.item) {
           rememberItemTurn(event.item.id, turnId);
         }
-        return true;
+        return { turnId };
       };
       try {
         await persistInput();
@@ -711,7 +711,11 @@ export function createAgentsApiSession(options: {
             continue;
           }
           if (onFirstEvent) {
-            if (!joinedTurnId || observedInputItems.size > 0) {
+            if (
+              !joinedTurnId ||
+              (admission.turnId && admission.turnId !== joinedTurnId) ||
+              observedInputItems.size > 0
+            ) {
               markFirstEvent();
             } else if (!buffered) {
               await observeProgress(event, true);
@@ -727,8 +731,8 @@ export function createAgentsApiSession(options: {
               continue;
             }
           }
-          if (admission !== true) {
-            await history.projectSavedState(admission.entries, signal);
+          if (admission.snapshot) {
+            await history.projectSavedState(admission.snapshot.entries, signal);
             assertCurrent();
           }
           await options.onEvent(event);
