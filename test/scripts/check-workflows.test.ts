@@ -559,15 +559,20 @@ describe("check-workflows", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32").each([
-    { extra: 0, hook: false, status: 0 },
-    { extra: 1, hook: false, status: 1 },
-    { extra: 1, hook: "legacy", status: 0 },
-    { extra: 1, hook: "default", status: 0 },
-    { extra: 1, hook: "not-executable", status: 0 },
-    { extra: 1, hook: "root", status: 1 },
-    { extra: 1, hook: "override", status: 0 },
-  ])(
+  it
+    .skipIf(process.platform === "win32")
+    .each([
+      { extra: 0, hook: false, status: 0 },
+      { extra: 1, hook: false, status: 1 },
+      { extra: 1, hook: "legacy", status: 0 },
+      { extra: 1, hook: "default", status: 0 },
+      { extra: 1, hook: "not-executable", status: 0 },
+      ...(zizmorWheel() && process.getuid?.() !== 0
+        ? [{ extra: 1, hook: "unreadable", status: 0 }]
+        : []),
+      { extra: 1, hook: "root", status: 1 },
+      { extra: 1, hook: "override", status: 0 },
+    ])(
     "uses the same zizmor boundary on PATH and in a deep installation ($extra extra byte, completed hook $hook)",
     ({ extra, hook, status }) => {
       const { temp, workflowDir, config, configPath } = workflowFixture();
@@ -620,6 +625,8 @@ describe("check-workflows", () => {
         } finally {
           db.close();
         }
+        mkdirSync(path.join(checkout, ".git"));
+        writeFileSync(path.join(checkout, ".git", "HEAD"), repo.rev + "\n");
         writeCommand(bin, "git", [`echo ${repo.rev}`]);
         writeFileSync(path.join(installed, "..", ".install_state_v2"), "");
       }
@@ -660,6 +667,10 @@ describe("check-workflows", () => {
         writeCommand(dir, "zizmor", tool);
         if (hook === "not-executable") {
           chmodSync(path.join(installed, "zizmor"), 0o644);
+        } else if (hook === "unreadable") {
+          // The preferred environment contributes its path but cannot supply
+          // bytes. The completed generic installation must still be used.
+          chmodSync(path.join(installed, "zizmor"), 0o020);
         } else if (index === 1 && multiple) {
           for (const cached of [installed, generic]) {
             writeCommand(cached, "zizmor", ['echo probe >> "$MARKER"', "exit 1"]);
@@ -669,8 +680,12 @@ describe("check-workflows", () => {
         const result = spawnSync(
           testNodeExecPath,
           [
-            "--import",
-            "data:text/javascript,Object.defineProperty(process,'arch',{value:'s390x'})",
+            ...(hook === "unreadable"
+              ? []
+              : [
+                  "--import",
+                  "data:text/javascript,Object.defineProperty(process,'arch',{value:'s390x'})",
+                ]),
             scriptPath,
           ],
           {
@@ -800,6 +815,17 @@ describe("check-workflows", () => {
         git(["checkout", "--detach", "--quiet", revision]);
         const probe = vi.fn(() => true);
         const shared = tool === "zizmor" ? { hookPath: expected.hookPath } : undefined;
+        for (const entry of [".git", ".git/config", ".git/refs/heads"]) {
+          const metadata = path.join(checkout, entry);
+          const mode = statSync(metadata).mode & 0o777;
+          try {
+            chmodSync(metadata, mode | 0o020);
+            expect(resolveCachedHook(hook, probe)).toEqual(shared);
+            expect(probe).not.toHaveBeenCalled();
+          } finally {
+            chmodSync(metadata, mode);
+          }
+        }
         const mode = statSync(home).mode & 0o777;
         chmodSync(home, 0o775);
         try {

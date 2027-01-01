@@ -367,11 +367,16 @@ For an offline checkout, supply a matching actionlint executable, a previous
 build or a primed Go hook. For zizmor, supply a matching executable, a completed
 hook, a previous build or a pinned upstream wheel in the cache directory. The command
 also recognizes completed pre-commit environments under `PRE_COMMIT_HOME`.
-On POSIX, the current user or administrator must own the cache. The checker runs
-a hook in place only when the owner alone has write access. For a group-writable
-pre-commit store, it can recover zizmor on platforms with a pinned wheel. It checks
-the binary against the published digest, runs a private copy and removes the copy
-after the check. Supply actionlint separately in this case.
+On POSIX, the checker can run hooks directly from a read-only cache owned by
+you or the administrator. The index, checkout, Git metadata and hook must be
+protected from group and other writes. If one environment is unreadable, the
+checker tries the next eligible installation.
+
+For a group-writable store, supply actionlint separately. On a platform with
+a pinned wheel the checker can verify zizmor against the published digest
+without running Git in that checkout. It runs a private copy in the temporary
+directory or, if that volume cannot run executables, in your private tool cache.
+It removes the copy even when lint fails.
 Keep a copied cache at its original
 absolute path because its index records full checkout paths. A busy index
 gets a brief wait. An unreadable index produces a warning and the checker

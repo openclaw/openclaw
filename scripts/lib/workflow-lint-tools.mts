@@ -15,6 +15,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  type Stats,
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -196,24 +197,30 @@ function cacheHome() {
   return process.env.XDG_CACHE_HOME || join(homedir(), ".cache");
 }
 
+function workflowToolCache() {
+  return join(cacheHome(), "openclaw", "check-workflows");
+}
+
 function sha256(bytes: Buffer) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
 type CacheUse = "execute" | "pinned-input";
 
-function cachePathAllowed(file: string, root: string, use: CacheUse = "execute") {
+function cacheEntryAllowed(stat: Stats, use: CacheUse) {
   const forbiddenWrites = use === "execute" ? 0o022 : 0o002;
   const uid = process.getuid?.();
+  return (
+    !stat.isSymbolicLink() &&
+    (uid === undefined ||
+      ((stat.uid === uid || stat.uid === 0) && (stat.mode & forbiddenWrites) === 0))
+  );
+}
+
+function cachePathAllowed(file: string, root: string, use: CacheUse = "execute") {
   for (let current = file; ; current = dirname(current)) {
     const stat = lstatSync(current, { throwIfNoEntry: false });
-    if (!stat || stat.isSymbolicLink()) {
-      return false;
-    }
-    if (
-      uid !== undefined &&
-      ((stat.uid !== uid && stat.uid !== 0) || (stat.mode & forbiddenWrites) !== 0)
-    ) {
+    if (!stat || !cacheEntryAllowed(stat, use)) {
       return false;
     }
     if (current === root) {
@@ -314,9 +321,7 @@ function cacheExecutable<T extends string | undefined>(
 
 function buildPath(tool: "actionlint" | "prek" | "zizmor", version: string) {
   return join(
-    cacheHome(),
-    "openclaw",
-    "check-workflows",
+    workflowToolCache(),
     tool === "actionlint" ? "go" : "cargo",
     process.platform,
     process.arch,
@@ -335,7 +340,7 @@ function stagedBuild(dir: string, destination: string) {
   return built;
 }
 
-function tryActionlintBuild(prepare: () => string | undefined, cached = false) {
+function tryToolInstall(prepare: () => string | undefined, cached = false) {
   try {
     return prepare();
   } catch (error) {
@@ -373,7 +378,7 @@ export function goActionlint<T>(
   const mismatch = `Expected actionlint ${revision} at ${file}`;
   const cached = existsSync(file);
   if (cached) {
-    const installed = tryActionlintBuild(
+    const installed = tryToolInstall(
       () => cacheExecutable(file, mismatch, verify, () => undefined),
       true,
     );
@@ -386,7 +391,7 @@ export function goActionlint<T>(
   }
   let stage: string | undefined;
   try {
-    const temporary = tryActionlintBuild(() => {
+    const temporary = tryToolInstall(() => {
       stage = mkdtempSync(join(tmpdir(), "openclaw-actionlint-"));
       const dir = realpathSync(stage);
       const result = spawnSync(
@@ -415,7 +420,7 @@ export function goActionlint<T>(
     }
     const installed =
       !cached &&
-      tryActionlintBuild(() =>
+      tryToolInstall(() =>
         cacheExecutable(file, mismatch, verify, (dir) => {
           copyFileSync(temporary, join(dir, basename(file)), constants.COPYFILE_EXCL);
           return stagedBuild(dir, file);
@@ -496,6 +501,35 @@ const gitRepositoryLocalVariables = new Set([
   "GIT_COMMON_DIR",
 ]);
 
+// pre-commit materializes standalone checkouts. Git also reads config, refs and
+// the index, so a protected parent alone cannot qualify the metadata it uses.
+function protectedGitMetadata(checkout: string) {
+  const dir = join(checkout, ".git");
+  if (
+    !lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() ||
+    !lstatSync(join(dir, "HEAD"), { throwIfNoEntry: false })?.isFile() ||
+    existsSync(join(dir, "commondir"))
+  ) {
+    return false;
+  }
+  const pending = [dir];
+  while (pending.length > 0) {
+    const file = pending.pop()!;
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (!stat || !cacheEntryAllowed(stat, "execute")) {
+      return false;
+    }
+    if (stat.isDirectory()) {
+      for (const name of readdirSync(file)) {
+        pending.push(join(file, name));
+      }
+    } else if (!stat.isFile()) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function hookGit(checkout: string, args: string[]) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
@@ -562,28 +596,40 @@ function privateZizmorFromPinnedBytes(file: string) {
     return undefined;
   }
   return (lint: (command: string) => void) => {
-    const stage = mkdtempSync(join(tmpdir(), "openclaw-zizmor-"));
-    try {
-      const command = join(stage, basename(file));
-      writeFileSync(command, bytes, { flag: "wx", mode: 0o700 });
-      lint(command);
-    } finally {
-      rmSync(stage, { recursive: true, force: true });
+    // A temporary volume may prohibit execution. Only retry preparation, never a
+    // lint result. Both locations hold a private copy for this invocation only.
+    const toolCache = () => ownCacheDirectory(workflowToolCache());
+    for (const parent of [tmpdir, toolCache]) {
+      let stage: string | undefined;
+      try {
+        const command = tryToolInstall(() => {
+          stage = mkdtempSync(join(parent(), "openclaw-zizmor-"));
+          const exe = join(stage, basename(file));
+          writeFileSync(exe, bytes, { flag: "wx", mode: 0o700 });
+          accessSync(exe, constants.X_OK);
+          return matchesVersion(exe, `zizmor ${ZIZMOR_VERSION}`) ? exe : undefined;
+        });
+        if (command) {
+          lint(command);
+          return;
+        }
+      } finally {
+        if (stage) {
+          rmSync(stage, { recursive: true, force: true });
+        }
+      }
     }
+    throw new Error(
+      "Cannot stage verified zizmor. Set TMPDIR or XDG_CACHE_HOME to a writable, executable directory.",
+    );
   };
 }
 
-function ownedHookCommand(exe: string, checkout: string, revision: string) {
-  const uid = process.getuid?.();
-  if (uid === undefined || (statSync(exe).uid === uid && statSync(checkout).uid === uid)) {
-    return exe;
-  }
-  const bytes = readFileSync(exe);
-  const digest = sha256(bytes);
-  return installExecutable(
-    join(cacheHome(), "openclaw", "check-workflows", revision, digest, basename(exe)),
-    bytes,
-    digest,
+function unreadableCacheEntry(error: unknown) {
+  return (
+    types.isNativeError(error) &&
+    "code" in error &&
+    (error.code === "EACCES" || error.code === "EPERM" || error.code === "ENOTDIR")
   );
 }
 
@@ -596,11 +642,7 @@ export function resolveCachedHook(hook: HookCache, usable?: CheckHook): HookSele
       if ("code" in error && error.code === "ENOENT") {
         return undefined;
       }
-      if (
-        "errcode" in error ||
-        ("code" in error &&
-          (error.code === "EACCES" || error.code === "EPERM" || error.code === "ENOTDIR"))
-      ) {
+      if ("errcode" in error || unreadableCacheEntry(error)) {
         console.warn(`[check-workflows] Ignoring unreadable pre-commit cache for ${hook.tool}.`);
         return undefined;
       }
@@ -667,13 +709,19 @@ function readCachedHook(root: string, hook: HookCache, usable?: CheckHook) {
   if (dirname(checkout) !== root || !cachePathAllowed(checkout, root, mode)) {
     return undefined;
   }
-  const trusted = cachePathAllowed(index, root) && cachePathAllowed(checkout, root);
+  const trusted =
+    cachePathAllowed(index, root) &&
+    cachePathAllowed(checkout, root) &&
+    protectedGitMetadata(checkout);
   if (trusted) {
     const head = hookGit(checkout, ["rev-parse", "--verify", "HEAD"]);
     if (head.status !== 0 || head.stdout.trim() !== revision) {
       return undefined;
     }
   } else {
+    if (tool !== "zizmor") {
+      return undefined;
+    }
     const head = join(checkout, ".git", "HEAD");
     if (
       !cachePathAllowed(head, root, mode) ||
@@ -688,26 +736,33 @@ function readCachedHook(root: string, hook: HookCache, usable?: CheckHook) {
   for (const name of hookEnvironments(checkout, hook)) {
     const dir = join(checkout, name);
     const exe = join(dir, bin, process.platform === "win32" ? tool + ".exe" : tool);
-    if (
-      !completedHook(dir, root, mode) ||
-      !cachePathAllowed(exe, root, mode) ||
-      !lstatSync(exe).isFile()
-    ) {
-      continue;
-    }
-    hookPath ??= exe;
-    if (!usable) {
-      return { hookPath };
-    }
-    if (trusted && cachePathAllowed(exe, root) && completedHook(dir, root, "execute")) {
-      const command = ownedHookCommand(exe, checkout, revision);
-      if (usable(command, checkout)) {
-        return { command, hookPath };
+    try {
+      if (
+        !completedHook(dir, root, mode) ||
+        !cachePathAllowed(exe, root, mode) ||
+        !lstatSync(exe).isFile()
+      ) {
+        continue;
       }
-    } else if (tool === "zizmor") {
-      const runPinnedZizmor = privateZizmorFromPinnedBytes(exe);
-      if (runPinnedZizmor) {
-        return { hookPath, runPinnedZizmor };
+      hookPath ??= exe;
+      if (!usable) {
+        return { hookPath };
+      }
+      if (trusted && cachePathAllowed(exe, root) && completedHook(dir, root, "execute")) {
+        if (usable(exe, checkout)) {
+          return { command: exe, hookPath };
+        }
+      } else if (tool === "zizmor") {
+        const runPinnedZizmor = privateZizmorFromPinnedBytes(exe);
+        if (runPinnedZizmor) {
+          return { hookPath, runPinnedZizmor };
+        }
+      }
+    } catch (error) {
+      // Batch boundaries still use the first completed path, even when only a
+      // later environment can supply the executable.
+      if (!unreadableCacheEntry(error)) {
+        throw error;
       }
     }
   }
@@ -716,7 +771,7 @@ function readCachedHook(root: string, hook: HookCache, usable?: CheckHook) {
 
 export async function stageZizmor(platform: WheelPlatform, downloadTimeoutMs: () => number) {
   const filename = `zizmor-${ZIZMOR_VERSION}-py3-none-${platform}.whl`;
-  const cache = join(cacheHome(), "openclaw", "check-workflows");
+  const cache = workflowToolCache();
   const name = platform.startsWith("win") ? "zizmor.exe" : "zizmor";
   const exe = join(cache, ZIZMOR_VERSION, platform, name);
   const digests = wheels[platform];
