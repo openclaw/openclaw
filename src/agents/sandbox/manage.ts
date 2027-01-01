@@ -1,4 +1,5 @@
 import { getRuntimeConfig } from "../../config/config.js";
+import { isAbortError } from "../../infra/abort-signal.js";
 import { getSandboxBackendManager, usesSandboxRuntimeReservations } from "./backend.js";
 import type { SandboxBackendManager, SandboxBackendRuntimeInfo } from "./backend.types.js";
 import {
@@ -65,13 +66,13 @@ async function listSandboxRuntimes<T extends SandboxRegistryEntry>(
     if (matches && !matches(entry)) {
       continue;
     }
-    const selected = resolveRuntime(entry);
-    if (!selected) {
-      results.push({ ...entry, running: null, imageMatch: null });
-      continue;
-    }
     let runtime: SandboxBackendRuntimeInfo | null;
     try {
+      const selected = resolveRuntime(entry);
+      if (!selected) {
+        results.push({ ...entry, running: null, imageMatch: null });
+        continue;
+      }
       runtime = selected.manager
         ? await selected.manager.describeRuntime({
             entry: selected.entry,
@@ -80,11 +81,14 @@ async function listSandboxRuntimes<T extends SandboxRegistryEntry>(
           })
         : { running: false, configLabelMatch: true };
     } catch (error) {
-      if (
-        requireLiveStatus ||
-        !(error instanceof SandboxContainerEngineNotFoundError) ||
-        error.engineId !== "docker"
-      ) {
+      const remote =
+        entry.sessionKey === "shared" &&
+        (entry.backendId === "ssh" || entry.backendId === "openshell");
+      const missingDocker =
+        !requireLiveStatus &&
+        error instanceof SandboxContainerEngineNotFoundError &&
+        error.engineId === "docker";
+      if (isAbortError(error) || (!remote && !missingDocker)) {
         throw error;
       }
       runtime = null;

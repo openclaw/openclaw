@@ -28,6 +28,173 @@ afterEach(async () => {
   clearRuntimeConfigSnapshot();
 });
 
+it("keeps other runtimes manageable beside an unverifiable shared SSH registration", async () => {
+  const { withOpenClawTestState } = await import("../test-utils/openclaw-test-state.js");
+  const { readRegistryEntry, updateRegistry } = await import("../agents/sandbox/registry.js");
+  const { registerSandboxBackend } = await import("../agents/sandbox/backend.js");
+  const { setRuntimeConfigSnapshot } = await import("../config/config.js");
+  const { sandboxListCommand, sandboxRecreateCommand } = await import("./sandbox.js");
+  const { createThrowingTestRuntime } = await import("./test-runtime-config-helpers.js");
+  await withOpenClawTestState({ label: "legacy-shared-ssh", layout: "state-only" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const legacy = {
+      containerName: "legacy-remote",
+      sessionKey: "shared",
+      backendId: "ssh",
+      image: "old.example",
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+    };
+    const removeRuntime = vi.fn(async () => {});
+    using registrations = new DisposableStack();
+    registrations.defer(
+      registerSandboxBackend("fixture", {
+        factory: async () => {
+          throw new Error("Unexpected allocation");
+        },
+        manager: {
+          describeRuntime: async () => ({ running: true, configLabelMatch: true }),
+          removeRuntime,
+        },
+      }),
+    );
+    await updateRegistry(legacy);
+    const stored = await readRegistryEntry(legacy.containerName);
+    expect(stored).toMatchObject(legacy);
+    await updateRegistry({
+      ...legacy,
+      containerName: "other",
+      backendId: "fixture",
+      sessionKey: "agent:main:main",
+    });
+    const runtime = createThrowingTestRuntime();
+    await sandboxListCommand({ browser: false, json: false }, runtime);
+    expect(runtime.log).toHaveBeenCalledWith(expect.stringMatching(/unknown.*SSH/i));
+    expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("1 running, 1 unknown"));
+    await expect(
+      sandboxRecreateCommand({ browser: false, all: true, force: true }, runtime),
+    ).rejects.toThrow("exit");
+    expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("1 removed, 1 failed"));
+    expect(removeRuntime).toHaveBeenCalledOnce();
+    expect(await readRegistryEntry("other")).toBeNull();
+    expect(await readRegistryEntry(legacy.containerName)).toEqual(stored);
+  });
+});
+
+it.each(["container", "browser"] as const)(
+  "binds a live original shared %s only on an exact offline confirmation",
+  async (kind) => {
+    const { withOpenClawTestState } = await import("../test-utils/openclaw-test-state.js");
+    const { sandboxBindOriginalCommand } = await import("./sandbox.js");
+    const { createThrowingTestRuntime } = await import("./test-runtime-config-helpers.js");
+    const { readSharedSandboxMounts, updateRegistry, updateBrowserRegistry } =
+      await import("../agents/sandbox/registry.js");
+    const commands = await import("../agents/sandbox/container-engine.js");
+    const namespace = await import("../agents/sandbox/docker-mount-source.js");
+    const fs = await import("node:fs/promises");
+    await withOpenClawTestState(
+      {
+        label: "shared-live",
+        layout: "state-only",
+        env: { OPENCLAW_SHELL: undefined, DOCKER_HOST: "unix:///tmp/fixture.sock" },
+      },
+      async (state) => {
+        const browser = kind === "browser";
+        const workspaceDir = state.path("legacy");
+        await fs.mkdir(workspaceDir);
+        const marker = state.path("legacy", "owner.txt");
+        await fs.writeFile(marker, "keep");
+        const entry = {
+          containerName: "old-shared",
+          sessionKey: "shared",
+          workspaceDir,
+          image: "original",
+          configHash: "saved",
+          createdAtMs: 123,
+          lastUsedAtMs: 456,
+        };
+        const put = async (lastUsedAtMs: number) =>
+          browser
+            ? updateBrowserRegistry({ ...entry, cdpPort: 9999, lastUsedAtMs })
+            : updateRegistry({ ...entry, backendId: "docker", lastUsedAtMs });
+        await put(456);
+        const instance = "a".repeat(64);
+        const live = {
+          Id: instance,
+          Name: "/old-shared",
+          State: { Running: true, Paused: false, Pid: 88, Restarting: false },
+          AutoRemove: false,
+          RestartPolicy: { Name: "no" },
+          ExecIDs: [] as string[],
+          Labels: {
+            "openclaw.sandbox": "1",
+            "openclaw.sessionKey": "shared",
+            "openclaw.configHash": "saved",
+            "openclaw.sandboxBrowser": browser ? "1" : "0",
+          },
+          Mounts: [{ Type: "bind", Source: workspaceDir, Destination: "/workspace", RW: true }],
+        };
+        using sourceNamespace = vi
+          .spyOn(namespace, "resolveDockerSourceNamespace")
+          .mockResolvedValue(undefined);
+        using engine = vi
+          .spyOn(commands, "execContainer")
+          .mockImplementation(async (_engine, args) => {
+            if (args[0] !== "info" && args[0] !== "inspect") {
+              throw new Error("Unexpected Docker mutation");
+            }
+            return {
+              code: 0,
+              stdout: args[0] === "info" ? "original" : JSON.stringify(live),
+              stderr: "",
+            };
+          });
+        const run = (daemon = "original") =>
+          sandboxBindOriginalCommand(
+            { runtime: entry.containerName, browser, daemon, instance },
+            createThrowingTestRuntime(),
+          );
+        terminal.mockReturnValue(false);
+        await expect(run()).rejects.toThrow(/terminal/i);
+        terminal.mockReturnValue(true);
+        await expect(run("wrong")).rejects.toThrow(/daemon/i);
+        live.ExecIDs.push("active");
+        await expect(run()).rejects.toThrow(/active|busy|idle/i);
+        live.ExecIDs = [];
+        const phrase = "bind " + kind + " old-shared 123 original " + instance;
+        acknowledge.mockResolvedValueOnce("yes");
+        await expect(run()).rejects.toThrow(/acknowledg/i);
+        acknowledge.mockImplementationOnce(() => {
+          live.Id = "b".repeat(64);
+          return phrase;
+        });
+        await expect(run()).rejects.toThrow(/identity/i);
+        live.Id = instance;
+        acknowledge.mockImplementationOnce(async () => {
+          await put(789);
+          return phrase;
+        });
+        await expect(run()).rejects.toThrow(/changed/i);
+        const stored = async () => (await readSharedSandboxMounts())[0]?.entry;
+        expect((await stored())?.dockerDaemonId).toBeUndefined();
+        acknowledge.mockResolvedValueOnce(phrase);
+        await run();
+        expect(await stored()).toMatchObject({
+          ...entry,
+          lastUsedAtMs: 789,
+          dockerDaemonId: "original",
+          instanceId: instance,
+        });
+        expect(await fs.readFile(marker, "utf8")).toBe("keep");
+        expect(sourceNamespace).toHaveBeenCalled();
+        expect(engine.mock.calls.every(([, args]) => ["info", "inspect"].includes(args[0]!))).toBe(
+          true,
+        );
+      },
+    );
+  },
+);
+
 it.each(["container", "browser"] as const)(
   "retains an orphaned shared %s until the local owner attests to that exact registration",
   async (kind) => {

@@ -92,10 +92,14 @@ function currentFact(
 export function assertSandboxRegistryRetirementCurrent(
   kind: Kind,
   entry: Entry,
-  options: { path?: string; env?: NodeJS.ProcessEnv } = {},
+  options: { path?: string; env?: NodeJS.ProcessEnv; requireUnchangedUse?: boolean } = {},
 ): void {
   const current = currentFact(entry, kind, options);
-  if (!current || !sameSandboxRegistryGeneration(current, entry)) {
+  if (
+    !current ||
+    !sameSandboxRegistryGeneration(current, entry) ||
+    (options.requireUnchangedUse && current.lastUsedAtMs !== entry.lastUsedAtMs)
+  ) {
     throw new Error("Sandbox runtime generation changed during retirement");
   }
 }

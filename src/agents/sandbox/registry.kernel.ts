@@ -42,6 +42,14 @@ export type SandboxRegistryWrite =
   | { operation: "updateBrowser"; entry: SandboxBrowserRegistryEntry }
   | { operation: "removeBrowser"; containerName: string }
   | {
+      operation: "bindShared";
+      binding:
+        | { instanceId: string; dockerDaemonId: string }
+        | { instanceId: string; retainedParent: true };
+      kind: "container" | "browser";
+      entry: SandboxRegistryEntry | SandboxBrowserRegistryEntry;
+    }
+  | {
       operation: "removeGeneration";
       requireUnchangedUse?: boolean;
       kind: "container" | "browser";
@@ -124,7 +132,7 @@ export function beginSandboxRegistryRemovalInDatabase(
   }
   if (entry.sessionKey === "shared") {
     if (!sameSandboxRegistryGeneration(current, entry)) {
-      throw new Error("Shared sandbox runtime generation changed before removal.");
+      throw new Error("Shared sandbox runtime generation changed. Removal canceled.");
     }
     if (
       (current.backendId === "ssh" || current.backendId === "openshell") &&
@@ -257,16 +265,32 @@ export function writeSandboxRegistryInDatabase(
   db: EngineConnection,
   write: SandboxRegistryWrite,
 ): void {
-  if (write.operation === "removeGeneration") {
+  if (write.operation === "removeGeneration" || write.operation === "bindShared") {
     const { kind, entry } = write;
     const row = readSandboxRegistryRowInDatabase(db, kind, entry.containerName);
     const current = row && (kind === "browser" ? rowToBrowserEntry(row) : rowToContainerEntry(row));
     if (
       !current ||
       !sameSandboxRegistryGeneration(current, entry) ||
-      (write.requireUnchangedUse && current.lastUsedAtMs !== entry.lastUsedAtMs)
+      ((write.operation === "bindShared" || write.requireUnchangedUse) &&
+        current.lastUsedAtMs !== entry.lastUsedAtMs)
     ) {
       throw new Error("Sandbox runtime generation changed during retirement");
+    }
+    if (write.operation === "bindShared") {
+      if (
+        current.sessionKey !== "shared" ||
+        (current.instanceId && current.instanceId !== write.binding.instanceId)
+      ) {
+        throw new Error("Shared runtime identity changed.");
+      }
+      insertSandboxRegistryRowInDatabase(
+        db,
+        "cdpPort" in current
+          ? browserEntryToRow({ ...current, ...write.binding })
+          : containerEntryToRow({ ...current, ...write.binding }),
+      );
+      return;
     }
     removeRegistryRowInDatabase(db, kind, entry.containerName);
     return;

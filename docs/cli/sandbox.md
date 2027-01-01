@@ -95,11 +95,32 @@ If you use Docker over TCP or SSH, remove old sandboxes before switching to anot
 
 For browser containers and other backends, stop the Gateway and use `openclaw sandbox recreate`.
 
+### `openclaw sandbox bind-original`
+
+Use this as the host administrator when a shared Docker sandbox or browser still mounts
+the old workspace root and its registration has no recorded Docker origin. This records
+the original daemon and container IDs. It leaves the container and files in place.
+
+1. Finish active work and stop the Gateway. In a local terminal, use `openclaw sandbox list`
+   or `openclaw sandbox list --browser` to identify the registration.
+2. Connect to the original daemon. Check `docker info --format '{{.ID}}'` and
+   `docker inspect --format '{{.Id}}' "<name>"` against your records. A matching name
+   alone cannot identify the original. If unsure, leave the registration unchanged.
+3. Run the command for one exact runtime. Add `--browser` for a browser.
+
+   ```bash
+   openclaw sandbox bind-original --runtime "<name>" --daemon "<daemon-id>" --instance "<full-container-id>"
+   ```
+
+4. Confirm only if the displayed registration and both IDs match. Restart the Gateway and
+   open a chat. OpenClaw checks the runtime again before stopping and keeping it for
+   [file recovery](/gateway/sandboxing/workspace-access#shared-workspaces).
+
 ### `openclaw sandbox retire-orphan`
 
 Use this only as the host administrator when the original shared Docker sandbox or browser
 is permanently gone and its old registration has no recorded Docker origin. If the original
-is available, [recreate it](#openclaw-sandbox-recreate) on its own daemon.
+is available, [bind it](#openclaw-sandbox-bind-original) on its own daemon.
 
 1. Ensure the old runtime can never reach these workspaces again, including after restoring
    the host, daemon, or a backup. A missing name on the current daemon doesn't establish this.

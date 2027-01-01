@@ -1,0 +1,144 @@
+import fs from "node:fs/promises";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
+import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
+import { BROWSER_BRIDGES } from "./browser-bridges.js";
+import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
+import { assertSharedDockerIdentity, containerState } from "./container-inspect.js";
+import { withSandboxContainerLifecycle } from "./container-lifecycle.js";
+import { hasActiveContainerUsage } from "./container-usage.js";
+import {
+  resolveDockerSourceNamespace,
+  translateSandboxMountSources,
+} from "./docker-mount-source.js";
+import { sandboxInspectionSignal, verifyDockerDaemon } from "./docker-persistent-target.js";
+import { hasSandboxPersistentExecCustody } from "./persistent-exec.js";
+import { validateSandboxContainerEngineTarget } from "./podman-runtime.js";
+import { withSandboxRuntimePrune } from "./registry-lifecycle.js";
+import {
+  assertSandboxRegistryRetirementCurrent,
+  bindSharedSandboxRuntime,
+  type readSharedSandboxMounts,
+  withSandboxRegistryEntryLock,
+} from "./registry.js";
+
+type SharedRuntime = Awaited<ReturnType<typeof readSharedSandboxMounts>>[number];
+
+export async function inspectSharedParent(
+  runtime: SharedRuntime,
+  engine: SandboxContainerEngine,
+  signal: AbortSignal,
+  instanceId: string,
+  daemonId = runtime.entry.dockerDaemonId,
+) {
+  const { entry, kind } = runtime;
+  const verify = () =>
+    daemonId
+      ? verifyDockerDaemon(engine, daemonId, signal)
+      : validateSandboxContainerEngineTarget(engine, entry.backendTarget, signal);
+  await verify();
+  const state = await containerState(engine, entry.containerName, {
+    strict: true,
+    retention: true,
+    signal,
+  });
+  assertSharedDockerIdentity(state, entry, kind === "browser");
+  if (!state.exists || state.id !== instanceId || !entry.workspaceDir) {
+    throw new Error("Shared sandbox identity changed. Restore the original runtime.");
+  }
+  if (!state.canRetain) {
+    throw new Error(
+      "Check for active work, a paused runtime, automatic removal or an automatic restart policy. Keep the original sandbox stopped.",
+    );
+  }
+  const dir = await fs.realpath(entry.workspaceDir);
+  const namespace = await resolveDockerSourceNamespace(engine);
+  const source = namespace
+    ? translateSandboxMountSources({
+        source: dir,
+        containerPath: "/workspace",
+        allowedRoots: [dir],
+        mounts: namespace,
+        readOnly: false,
+        shadowedTargets: [],
+      })[0]?.hostPath
+    : dir;
+  if (
+    !source ||
+    !state.mounts.some(
+      (mount) => mount.type === "bind" && mount.writable && mount.source === source,
+    )
+  ) {
+    throw new Error("The shared runtime no longer mounts the recorded workspace root.");
+  }
+  await verify();
+  return state;
+}
+
+export async function retainSharedParent(
+  runtime: SharedRuntime,
+  engine: SandboxContainerEngine,
+  id: string,
+  turn: { signal?: AbortSignal; assertCurrent?: () => void; guard?: WorkspaceStateGuard },
+) {
+  const { entry, kind } = runtime;
+  if (kind === "container" && entry.runtimeState && entry.runtimeState !== "ready") {
+    return false;
+  }
+  let stopped = false;
+  await withSandboxRuntimePrune(entry, (assertIdle) =>
+    withSandboxRegistryEntryLock(entry, () =>
+      withSandboxContainerLifecycle(entry.containerName, undefined, async () => {
+        const binding = { instanceId: id, retainedParent: true } as const;
+        let current = entry;
+        const check = () => {
+          turn.signal?.throwIfAborted();
+          turn.assertCurrent?.();
+          turn.guard?.assertHost?.();
+          assertIdle();
+          assertSandboxRegistryRetirementCurrent(kind, current, { requireUnchangedUse: true });
+          if (
+            hasActiveContainerUsage(entry) ||
+            [...BROWSER_BRIDGES.values()].some(
+              (bridge) => bridge.containerName === entry.containerName,
+            )
+          ) {
+            throw new Error("Shared sandbox has active work.");
+          }
+        };
+        const inspect = async () => {
+          check();
+          const state = await inspectSharedParent(
+            runtime,
+            engine,
+            sandboxInspectionSignal(turn.signal),
+            id,
+          );
+          if (await hasSandboxPersistentExecCustody({ containerName: entry.containerName })) {
+            throw new Error("Shared sandbox has persistent commands.");
+          }
+          check();
+          return state;
+        };
+        let state = await inspect();
+        if (!entry.retainedParent) {
+          await bindSharedSandboxRuntime(runtime, binding, check, turn.guard);
+          current = { ...entry, ...binding };
+          state = await inspect();
+        }
+        if (state.running) {
+          await execContainer(engine, ["stop", id], {
+            signal: AbortSignal.any([
+              ...(turn.signal ? [turn.signal] : []),
+              AbortSignal.timeout(resolveTimeoutMs("sandbox.idle-stop", 30_000)),
+            ]),
+            assertCurrent: check,
+            prepareCurrent: turn.guard?.prepareHost,
+          });
+          state = await inspect();
+        }
+        stopped = state.stopped === true;
+      }),
+    ),
+  );
+  return stopped;
+}

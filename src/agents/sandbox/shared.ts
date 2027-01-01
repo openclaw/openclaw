@@ -30,6 +30,15 @@ export function slugifySessionKey(value: string) {
   return `${base}-${hash}`;
 }
 
+export function sandboxContainerSlug(
+  cfg: Pick<SandboxConfig, "scope" | "workspaceAccess">,
+  scopeKey: string,
+) {
+  return cfg.scope === "shared" && cfg.workspaceAccess === "rw"
+    ? "shared"
+    : slugifySessionKey(scopeKey);
+}
+
 export function buildSandboxContainerName(prefix: string, slug: string): string {
   const maxLength = 63;
   const fullName = `${prefix}${slug}`;

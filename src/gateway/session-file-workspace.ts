@@ -6,6 +6,7 @@ import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js
 import { resolveSandboxSession } from "../agents/sandbox/session-selection.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
 import { resolveSandboxWorkspaceRefusal } from "../agents/sandbox/workspace-layout.js";
+import { listAgentWorkspaceDirs } from "../agents/workspace-dirs.js";
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -32,6 +33,7 @@ export async function prepareSessionFileWorkspace(
   message?: { entryId: string; storePath: string },
 ) {
   const policy = (config: OpenClawConfig, current: Partial<InternalSessionEntry>) => ({
+    config,
     roots: resolveSessionWorkspaceRoots(config, agentId, current),
     runtime: resolveSandboxRuntimeStatus({
       cfg: config,
@@ -54,6 +56,10 @@ export async function prepareSessionFileWorkspace(
     scope: value.sandbox.scope,
     workspaceAccess: value.sandbox.workspaceAccess,
     additionalWorkspaceRoots: value.sandbox.additionalWorkspaceRoots,
+    agentWorkspaces:
+      value.sandbox.scope === "shared" && value.sandbox.workspaceAccess === "none"
+        ? listAgentWorkspaceDirs(value.config)
+        : undefined,
     workspaceRoot: value.sandbox.workspaceRoot,
     workdir: value.sandbox.docker.workdir,
     binds: value.sandbox.docker.binds,

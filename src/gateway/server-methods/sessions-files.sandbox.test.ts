@@ -304,10 +304,16 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         cfg.agents!.entries = originalEntries;
         const nested = path.join(shared.root, "archive");
         const beforeEntries = cfg.agents!.entries;
+        cfg.agents!.entries = { ...beforeEntries, isolated: { workspace: nested } };
+        setRuntimeConfigSnapshot(cfg);
+        await expect(error("list", { sessionKey: adminKey }, admin)).resolves.toMatchObject({
+          code: "FORBIDDEN",
+        });
         cfg.agents!.entries = {
           ...beforeEntries,
           isolated: { sandbox: { scope: "session", workspaceRoot: nested } },
         };
+        setRuntimeConfigSnapshot(cfg);
         await expect(
           error("get", { sessionKey: adminKey, path: "team.txt" }, admin),
         ).resolves.toMatchObject({ code: "FORBIDDEN" });

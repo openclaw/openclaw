@@ -75,7 +75,7 @@ import {
   updateBrowserRegistry,
   withSandboxRegistryEntryLock,
 } from "./registry.js";
-import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
+import { buildSandboxContainerName, sandboxContainerSlug } from "./shared.js";
 import type { SandboxBrowserContext, SandboxConfig } from "./types.js";
 import {
   validateNetworkMode,
@@ -226,7 +226,7 @@ export async function ensureSandboxBrowser(
     );
   }
 
-  const slug = params.cfg.scope === "shared" ? "shared" : slugifySessionKey(params.scopeKey);
+  const slug = sandboxContainerSlug(params.cfg, params.scopeKey);
   const containerName = buildSandboxContainerName(params.cfg.browser.containerPrefix, slug);
 
   let provisioning = true;
@@ -269,6 +269,11 @@ async function ensureSandboxBrowserContainer(
       ? await bindSelectedDockerDaemon(previous?.dockerDaemonId, inspection)
       : undefined;
   if (previous) {
+    if (previous.retainedParent) {
+      throw new Error(
+        "This shared browser is retained for file recovery. Choose another browser prefix.",
+      );
+    }
     const recorded =
       previous.backendTarget && dockerPersistentTargetFromEngineTarget(previous.backendTarget);
     if (
@@ -564,6 +569,11 @@ async function ensureSandboxBrowserContainer(
         if (!/^[0-9a-f]{64}$/u.test(runtimeId)) {
           throw new Error("Docker did not return a shared browser container ID.");
         }
+        await updateBrowserRegistry(
+          { ...registryEntry, instanceId: runtimeId, cdpPort: 0 },
+          params.assertCurrent,
+          params.guard,
+        );
       }
     });
   }

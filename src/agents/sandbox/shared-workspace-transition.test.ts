@@ -1,0 +1,208 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { expect, it, vi } from "vitest";
+import "../../test-utils/prepare-compiled-subprocesses.js";
+import { resolveSandboxConfigForAgent } from "./config.js";
+import * as commands from "./container-engine.js";
+import * as sources from "./docker-mount-source.js";
+import * as target from "./docker-persistent-target.js";
+import * as persistent from "./persistent-exec.js";
+import * as engines from "./podman-runtime.js";
+import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
+import { readSharedSandboxMounts, updateBrowserRegistry, updateRegistry } from "./registry.js";
+import { useSandboxRegistryState } from "./registry.test-support.js";
+import { resolvePreparedSandboxRuntimeStatus } from "./runtime-status.js";
+import { resolveSandboxWorkspaceDir } from "./shared.js";
+import {
+  ensureSandboxWorkspaceLayout,
+  resolveSandboxWorkspaceRefusal,
+} from "./workspace-layout.js";
+
+const state = useSandboxRegistryState("openclaw-shared-upgrade-");
+
+async function original(kind: "docker" | "browser" | "podman") {
+  const root = await fs.realpath(state.root);
+  const workspaceRoot = path.join(root, "sandboxes");
+  const workspaceDir = path.join(root, "agent");
+  await fs.mkdir(workspaceDir);
+  await fs.mkdir(workspaceRoot);
+  const file = path.join(workspaceRoot, "owner.txt");
+  await fs.writeFile(file, "owner");
+  const config = {
+    agents: {
+      defaults: {
+        skipBootstrap: true,
+        sandbox: {
+          mode: "all",
+          scope: "shared",
+          workspaceAccess: "none",
+          workspaceRoot,
+        },
+      },
+    },
+  } as const;
+  const rawSessionKey = "agent:main:main";
+  const cfg = resolveSandboxConfigForAgent(config, "main");
+  const runtime = resolvePreparedSandboxRuntimeStatus({
+    cfg: config,
+    sessionKey: rawSessionKey,
+    preparedSessionEntry: null,
+  });
+  const team = resolveSandboxWorkspaceDir(workspaceRoot, "shared");
+  const id = "a".repeat(64);
+  const entry = {
+    sessionKey: "shared",
+    containerName: "original-shared",
+    image: "fixture",
+    configHash: "original",
+    createdAtMs: 1,
+    lastUsedAtMs: 1,
+    workspaceDir: workspaceRoot,
+    backendTarget:
+      kind === "podman"
+        ? { key: "local", globalArgs: [] }
+        : { key: "docker:original", globalArgs: ["--host", "unix:///tmp/fixture.sock"] },
+  };
+  if (kind === "browser") {
+    await updateBrowserRegistry({ ...entry, cdpPort: 9222 });
+  } else {
+    await updateRegistry({ ...entry, backendId: kind });
+  }
+  vi.spyOn(sources, "resolveDockerSourceNamespace").mockResolvedValue(undefined);
+  vi.spyOn(engines, "validateSandboxContainerEngineTarget").mockResolvedValue();
+  vi.spyOn(target, "assertDockerPersistentTargetCurrent").mockResolvedValue(
+    commands.DOCKER_SANDBOX_ENGINE,
+  );
+  const custody = vi.spyOn(persistent, "hasSandboxPersistentExecCustody").mockResolvedValue(false);
+  const live = {
+    Id: id,
+    Name: kind === "podman" ? entry.containerName : "/" + entry.containerName,
+    ExecIDs: [] as string[],
+    State: { Running: true, Paused: false, Pid: 12, Restarting: false },
+    AutoRemove: false,
+    RestartPolicy: { Name: "no" },
+    Mounts: [{ Type: "bind", Source: workspaceRoot, Destination: "/workspace", RW: true }],
+    Labels: {
+      "openclaw.sandbox": "1",
+      "openclaw.sessionKey": "shared",
+      "openclaw.configHash": "original",
+      "openclaw.sandboxBrowser": kind === "browser" ? "1" : "0",
+    },
+  };
+  const effects: string[][] = [];
+  const inspect = vi.fn();
+  const afterStop = vi.fn();
+  vi.spyOn(commands, "execContainer").mockImplementation(async (_engine, args, options) => {
+    if (args[0] === "inspect") {
+      inspect();
+      return { code: 0, stdout: JSON.stringify(live), stderr: "" };
+    }
+    effects.push(args);
+    if (args[0] !== "stop" || args.at(-1) !== id) {
+      throw new Error("Unexpected runtime mutation");
+    }
+    options?.assertCurrent?.();
+    live.State.Running = false;
+    live.State.Pid = 0;
+    afterStop();
+    return { code: 0, stdout: id, stderr: "" };
+  });
+  const prepare = async (abortSignal?: AbortSignal) => {
+    using lifetime = new DisposableStack();
+    return await ensureSandboxWorkspaceLayout(
+      { config, workspaceDir, abortSignal },
+      { cfg, rawSessionKey, runtime },
+      undefined,
+      lifetime,
+    );
+  };
+  return {
+    id,
+    live,
+    inspect,
+    afterStop,
+    custody,
+    effects,
+    team,
+    prepare,
+    read: () => resolveSandboxWorkspaceRefusal(team, "shared", { config }),
+    file,
+  };
+}
+
+it.each(["docker", "browser", "podman"] as const)(
+  "retains the original %s and opens Files only after a verified stop",
+  async (kind) => {
+    const fixture = await original(kind);
+    const { effects, id, live, team } = fixture;
+    expect(await fixture.read()).toBeTruthy();
+    expect(effects).toEqual([]);
+    expect((await fixture.prepare()).workspaceDir).toBe(team);
+    expect(await fixture.read()).toBeUndefined();
+    expect((await fixture.prepare()).workspaceDir).toBe(team);
+    expect(effects).toEqual([["stop", id]]);
+    expect((await readSharedSandboxMounts())[0]?.entry).toMatchObject({
+      containerName: "original-shared",
+      instanceId: id,
+      workspaceDir: path.dirname(team),
+    });
+    expect(await fs.readFile(fixture.file, "utf8")).toBe("owner");
+    await expect(fs.access(path.join(team, "owner.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    live.State.Running = true;
+    live.State.Pid = 15;
+    expect(await fixture.read()).toBeTruthy();
+    live.Id = "b".repeat(64);
+    await expect(fixture.prepare()).rejects.toThrow(/original-shared/);
+    expect(effects).toHaveLength(1);
+  },
+);
+
+it("leaves the parent untouched while held, under command custody or unsafe to stop", async () => {
+  const { live, prepare, effects, custody, team } = await original("docker");
+  {
+    using active = new DisposableStack();
+    active.use(await acquireSandboxRuntimeUse({ scopeKey: "shared" }));
+    await expect(prepare()).rejects.toThrow(/original-shared/);
+  }
+  custody.mockResolvedValue(true);
+  await expect(prepare()).rejects.toThrow(/original-shared/);
+  custody.mockResolvedValue(false);
+  live.ExecIDs.push("active");
+  await expect(prepare()).rejects.toThrow(/original-shared/);
+  live.ExecIDs = [];
+  live.State.Paused = true;
+  await expect(prepare()).rejects.toThrow(/original-shared/);
+  live.State.Paused = false;
+  live.AutoRemove = true;
+  await expect(prepare()).rejects.toThrow(/original-shared/);
+  live.AutoRemove = false;
+  live.RestartPolicy.Name = "always";
+  await expect(prepare()).rejects.toThrow(/original-shared/);
+  expect(effects).toEqual([]);
+  await expect(fs.access(team)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("rechecks cancellation and the original identity before stopping", async () => {
+  const { live, inspect, prepare, effects } = await original("docker");
+  const cancel = new AbortController();
+  inspect.mockImplementationOnce(() => cancel.abort(new Error("turn ended")));
+  await expect(prepare(cancel.signal)).rejects.toThrow("turn ended");
+  inspect
+    .mockImplementationOnce(() => {})
+    .mockImplementationOnce(() => {
+      live.Id = "b".repeat(64);
+    });
+  await expect(prepare()).rejects.toThrow(/original-shared/);
+  expect(effects).toEqual([]);
+});
+
+it("keeps a retained parent blocked when the daemon still reports a live process", async () => {
+  const fixture = await original("browser");
+  fixture.afterStop.mockImplementation(() => {
+    fixture.live.State.Pid = 22;
+  });
+  await expect(fixture.prepare()).rejects.toThrow(/original-shared/);
+  expect(await fixture.read()).toBeTruthy();
+  expect(fixture.effects).toEqual([["stop", fixture.id]]);
+  await expect(fs.access(fixture.team)).rejects.toMatchObject({ code: "ENOENT" });
+});

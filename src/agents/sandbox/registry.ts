@@ -158,6 +158,19 @@ export async function readSharedSandboxMounts() {
   ];
 }
 
+export async function bindSharedSandboxRuntime(
+  runtime: Awaited<ReturnType<typeof readSharedSandboxMounts>>[number],
+  binding: Extract<SandboxRegistryWrite, { operation: "bindShared" }>["binding"],
+  assertCurrent: () => void,
+  guard?: WorkspaceStateGuard,
+) {
+  await writeRegistry(
+    { operation: "bindShared", kind: runtime.kind, entry: runtime.entry, binding },
+    guard,
+    assertCurrent,
+  );
+}
+
 export async function readRegisteredSandboxRuntimeIds(params: {
   backendId: string;
   scopeKey: string;

@@ -110,6 +110,22 @@ export function registerSandboxCli(program: Command) {
     });
 
   sandbox
+    .command("bind-original")
+    .description("Record the verified original Docker runtime for a legacy shared workspace")
+    .requiredOption("--runtime <name>", "Exact shared Docker runtime name from sandbox list")
+    .requiredOption("--daemon <id>", "Original Docker daemon ID")
+    .requiredOption("--instance <id>", "Full original container ID")
+    .option("--browser", "Select a shared browser registration", false)
+    .action(
+      async (opts: { runtime: string; browser: boolean; daemon: string; instance: string }) => {
+        const { sandboxBindOriginalCommand } = await import("../commands/sandbox.js");
+        await runCommandWithRuntime(defaultRuntime, () =>
+          sandboxBindOriginalCommand(opts, defaultRuntime),
+        );
+      },
+    );
+
+  sandbox
     .command("retire-orphan")
     .description(
       "Acknowledge permanent loss of one legacy shared Docker runtime in a local terminal",

@@ -488,6 +488,40 @@ describe("maybePruneSandboxes", () => {
   );
 });
 
+it.each([true, false])(
+  "keeps expired shared parents before and after the switch (retained=%s)",
+  async (retained) => {
+    const workspaceDir = "/old-root";
+    const original = {
+      sessionKey: "shared",
+      workspaceDir,
+      dockerDaemonId: "original",
+      ...(retained ? { retainedParent: true as const, instanceId: "a".repeat(64) } : {}),
+    };
+    registryMocks.readRegistry.mockResolvedValue({
+      entries: [entry("original", "main", original)],
+    });
+    registryMocks.readBrowserRegistry.mockResolvedValue({
+      entries: [{ ...browserEntry(), ...original }],
+    });
+    const cached = cacheBrowser();
+    await maybePruneSandboxes({
+      agents: {
+        defaults: {
+          sandbox: {
+            workspaceRoot: retained ? "/changed" : workspaceDir,
+            prune: { idleHours: 1, maxAgeDays: 1 },
+          },
+        },
+      },
+    });
+    expectBrowserRetained(cached);
+    expect(backendMocks.removeRuntime).not.toHaveBeenCalled();
+    expect(backendMocks.stopRuntime).not.toHaveBeenCalled();
+    expect(registryMocks.removeRegistryEntry).not.toHaveBeenCalled();
+  },
+);
+
 it("retains a shared browser and its bridge without an original daemon target", async () => {
   const current = { ...browserEntry(), sessionKey: "shared" };
   registryMocks.readRegistry.mockResolvedValue({ entries: [] });

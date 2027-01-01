@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
@@ -10,6 +11,7 @@ import { prepareRemoteSkillConnections } from "../../skills/runtime/remote-skill
 import type { SkillEligibilityContext, SkillSnapshot, SkillUsagePath } from "../../skills/types.js";
 import type { ExecPolicyOverrides } from "../exec-defaults.js";
 import { resolveAgentTimeoutMs } from "../timeout.js";
+import { listAgentWorkspaceDirs } from "../workspace-dirs.js";
 import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { ensureSandboxWorkspace } from "../workspace.js";
@@ -48,7 +50,7 @@ async function sharedMountCoversWorkspace(
   dir: string,
   shared: boolean,
   signal: AbortSignal,
-): Promise<boolean> {
+) {
   const { localWorkspaceRuntimeEngine } = await import("./local-workspace-quiescence.js");
   const { engine, backendTarget, containerName } = await localWorkspaceRuntimeEngine(
     runtime,
@@ -61,14 +63,20 @@ async function sharedMountCoversWorkspace(
     if (
       engine.id === "podman" &&
       backendTarget?.globalArgs.length &&
-      !(await recordedPodmanContainerState(engine, containerName, signal)).exists
+      !(await recordedPodmanContainerState(engine, containerName, signal)).exists &&
+      (!runtime.entry.instanceId ||
+        !(await recordedPodmanContainerState(engine, runtime.entry.instanceId, signal)).exists)
     ) {
       return false;
     }
     throw error;
   }
   signal.throwIfAborted();
-  const state = await containerState(engine, containerName, { strict: true, signal });
+  const state = await containerState(engine, containerName, {
+    strict: true,
+    signal,
+    retention: runtime.entry.retainedParent,
+  });
   if (engine.id === "docker") {
     if (!state.exists) {
       await assertSharedDockerAbsent(engine, runtime.entry.instanceId, signal);
@@ -83,18 +91,34 @@ async function sharedMountCoversWorkspace(
     await validateSandboxContainerEngineTarget(engine, backendTarget, signal);
   }
   if (!state.exists) {
+    if (engine.id === "podman" && runtime.entry.instanceId) {
+      return (await recordedPodmanContainerState(engine, runtime.entry.instanceId, signal)).exists;
+    }
     if (runtime.kind === "container" && engine.id === "docker") {
       const { hasSandboxPersistentExecCustody } = await import("./persistent-exec.js");
       return hasSandboxPersistentExecCustody({ containerName });
     }
     return false;
   }
-  return sharedSourcesOverlapWorkspace(
+  if (runtime.entry.retainedParent) {
+    assertSharedDockerIdentity(state, runtime.entry, runtime.kind === "browser");
+    if (!runtime.entry.instanceId || !state.canRetain) {
+      throw new Error("Cannot verify the retained sandbox.");
+    }
+    if (state.stopped) {
+      return false;
+    }
+  }
+  const covers = await sharedSourcesOverlapWorkspace(
     state.mounts.filter((entry) => entry.type === "bind").map((entry) => entry.source),
     dir,
     shared,
     (await resolveDockerSourceNamespace(engine)) ?? "local",
   );
+  if (covers && runtime.entry.configHash && runtime.entry.workspaceDir === path.dirname(dir)) {
+    return { engine, id: state.id };
+  }
+  return covers;
 }
 
 export async function resolveSandboxWorkspaceRefusal(
@@ -104,11 +128,22 @@ export async function resolveSandboxWorkspaceRefusal(
     config?: OpenClawConfig;
     abortSignal?: AbortSignal;
     additionalWorkspaceRoots?: readonly string[];
+    agentWorkspaceDir?: string;
+    turn?: { assertCurrent?: () => void; guard?: WorkspaceStateGuard };
   } = {},
 ): Promise<string | undefined> {
   options.abortSignal?.throwIfAborted();
   if (await isSandboxWorkspaceLink(dir)) {
     return `The sandbox workspace at ${dir} is a symbolic link. Move the link aside and retry to create a separate workspace.`;
+  }
+  if (scopeKey === "shared") {
+    const [first, ...others] = [
+      ...listAgentWorkspaceDirs(options.config ?? {}),
+      ...(options.agentWorkspaceDir ? [options.agentWorkspaceDir] : []),
+    ];
+    if (first && (await sharedSourcesOverlapWorkspace([dir], first, false, "local", others))) {
+      return "Keep the shared sandbox folder separate from agent workspaces. Choose a different workspaceRoot before retrying.";
+    }
   }
   if (
     scopeKey === "shared" &&
@@ -127,26 +162,51 @@ export async function resolveSandboxWorkspaceRefusal(
     return undefined;
   }
   const seconds = options.config?.agents?.defaults?.timeoutSeconds;
-  const deadline = AbortSignal.timeout(
-    resolveAgentTimeoutMs({
-      overrideSeconds:
-        seconds !== undefined && Number.isSafeInteger(seconds) && seconds >= 0 ? seconds : 5,
-    }),
-  );
-  const signal = options.abortSignal ? AbortSignal.any([options.abortSignal, deadline]) : deadline;
   for (const runtime of runtimes) {
     const label = `shared ${runtime.kind} "${runtime.entry.containerName}"`;
+    const deadline = AbortSignal.timeout(
+      resolveAgentTimeoutMs({
+        overrideSeconds:
+          seconds !== undefined && Number.isSafeInteger(seconds) && seconds >= 0 ? seconds : 5,
+      }),
+    );
+    const signal = options.abortSignal
+      ? AbortSignal.any([options.abortSignal, deadline])
+      : deadline;
     try {
       const covers = await racePromiseWithAbortSignal(
         () => sharedMountCoversWorkspace(runtime, dir, scopeKey === "shared", signal),
         signal,
       );
       assertSandboxRegistryRetirementCurrent(runtime.kind, runtime.entry);
+      if (typeof covers === "object") {
+        if (options.turn) {
+          const { retainSharedParent } = await import("./shared-workspace-transition.js");
+          if (
+            await retainSharedParent(runtime, covers.engine, covers.id, {
+              signal: options.abortSignal,
+              ...options.turn,
+            })
+          ) {
+            continue;
+          }
+        }
+        return `The ${label} still mounts the old workspace root. Finish active work and open a chat to let OpenClaw stop and keep the original runtime before opening Files.`;
+      }
       if (covers) {
         return `The ${label} still mounts a private workspace or its parent. Keep workspaceRoot separate from shared mounts. ${sharedSandboxRecovery(runtime.kind === "browser")}`;
       }
     } catch {
       options.abortSignal?.throwIfAborted();
+      if (runtime.entry.configHash && runtime.entry.workspaceDir === path.dirname(dir)) {
+        const unbound =
+          !runtime.entry.backendTarget &&
+          !runtime.entry.dockerDaemonId &&
+          (runtime.kind === "browser" || runtime.entry.backendId === "docker");
+        return unbound
+          ? `Cannot verify the ${label}. Restore the original Docker connection and use openclaw sandbox bind-original on the original host.`
+          : `Cannot verify the ${label}. Check the original engine, active commands and container restart and removal settings before retrying.`;
+      }
       return `Cannot verify mounts for the ${label}. Check the original container engine connection. ${sharedSandboxRecovery(runtime.kind === "browser")}`;
     }
   }
@@ -193,6 +253,18 @@ export async function ensureSandboxWorkspaceLayout(
     });
 
   assertCurrent?.();
+  if (cfg.workspaceAccess !== "rw") {
+    const refusal = await resolveSandboxWorkspaceRefusal(sandboxWorkspaceDir, scopeKey, {
+      ...params,
+      agentWorkspaceDir,
+      turn: lifetime ? { assertCurrent, guard } : undefined,
+      additionalWorkspaceRoots: cfg.additionalWorkspaceRoots,
+    });
+    assertCurrent?.();
+    if (refusal) {
+      throw new Error(refusal);
+    }
+  }
   if (lifetime) {
     if (localWorkspace) {
       await localWorkspace.protectRuntimeScope(scopeKey);
@@ -202,14 +274,6 @@ export async function ensureSandboxWorkspaceLayout(
     assertCurrent?.();
   }
   if (cfg.workspaceAccess !== "rw") {
-    const refusal = await resolveSandboxWorkspaceRefusal(sandboxWorkspaceDir, scopeKey, {
-      ...params,
-      additionalWorkspaceRoots: cfg.additionalWorkspaceRoots,
-    });
-    assertCurrent?.();
-    if (refusal) {
-      throw new Error(refusal);
-    }
     await ensureSandboxWorkspace(
       sandboxWorkspaceDir,
       agentWorkspaceDir,

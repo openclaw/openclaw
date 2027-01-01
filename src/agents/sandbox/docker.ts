@@ -57,7 +57,7 @@ import {
   updateRegistry,
 } from "./registry.js";
 import { resolveDockerEnvPolicyEpoch } from "./sanitize-env-vars.js";
-import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
+import { buildSandboxContainerName, sandboxContainerSlug } from "./shared.js";
 import type { SandboxConfig } from "./types.js";
 import { validateSandboxBindsBeforeRestart } from "./validate-sandbox-security.js";
 import { SANDBOX_MOUNT_FORMAT_VERSION } from "./workspace-mounts.js";
@@ -134,10 +134,10 @@ type SandboxContainerAllocation = {
 
 export function resolveSandboxContainerName(
   engineId: SandboxContainerEngine["id"],
-  cfg: Pick<EnsureSandboxContainerParams["cfg"], "scope" | "docker">,
+  cfg: Pick<EnsureSandboxContainerParams["cfg"], "scope" | "docker" | "workspaceAccess">,
   scopeKey: string,
 ): string {
-  const slug = cfg.scope === "shared" ? "shared" : slugifySessionKey(scopeKey);
+  const slug = sandboxContainerSlug(cfg, scopeKey);
   const prefix =
     engineId === "podman"
       ? resolvePodmanSandboxContainerPrefix(cfg.docker.containerPrefix)
@@ -195,6 +195,11 @@ async function ensureSandboxContainerLifecycle<T>(
   params.assertCurrent?.();
   phases.mark("attempt.setup.sandbox.backend.registry_read");
   let existingRegistryEntry = await readRegistryEntry(containerName);
+  if (existingRegistryEntry?.retainedParent) {
+    throw new Error(
+      "This shared sandbox is retained for file recovery. Choose another container prefix.",
+    );
+  }
   if (
     engine.id === "docker" &&
     params.scopeKey === "shared" &&
@@ -417,10 +422,11 @@ async function ensureSandboxContainerLifecycle<T>(
           throw new Error(`Sandbox replacement failed; custody retained: ${removed.stderr.trim()}`);
         }
         if (sharedDocker) {
-          if ((await containerState(engine, containerName, { strict: true })).exists) {
+          const signal = sandboxInspectionSignal(params.operatorAuthority?.signal);
+          if ((await containerState(engine, containerName, { strict: true, signal })).exists) {
             throw new Error("Shared Docker sandbox removal is unconfirmed.");
           }
-          await checkDaemon();
+          await checkDaemon(signal);
         }
         releaseSandboxContainerSource(engine, containerName, containerId);
         hasContainer = false;

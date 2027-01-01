@@ -6,6 +6,7 @@ export type SandboxRegistryEntry = {
   backendTarget?: SandboxContainerEngineTarget;
   dockerDaemonId?: string;
   instanceId?: string;
+  retainedParent?: true;
   runtimeLabel?: string;
   sessionKey: string;
   createdAtMs: number;
@@ -27,6 +28,7 @@ export type SandboxBrowserRegistryEntry = {
   backendTarget?: SandboxContainerEngineTarget;
   dockerDaemonId?: string;
   instanceId?: string;
+  retainedParent?: true;
   workspaceDir?: string;
   containerName: string;
   sessionKey: string;

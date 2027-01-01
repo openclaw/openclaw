@@ -420,6 +420,33 @@ it("pins the selected shared browser transport without a persistent exec endpoin
   });
 });
 
+it("retains the allocated shared browser ID if port discovery fails", async () => {
+  using capture = vi
+    .spyOn(await import("./docker-persistent-target.js"), "captureDockerPersistentTarget")
+    .mockResolvedValue({
+      kind: "docker",
+      daemonId: "original",
+      endpoint: "unix:///tmp/fixture.sock",
+    });
+  namespaceMocks.execContainer.mockResolvedValue({ code: 0, stdout: "original", stderr: "" });
+  const child = path.join(testWorkspaceDir, "sandboxes", "shared");
+  mkdirSync(child, { recursive: true });
+  dockerMocks.readDockerPort.mockResolvedValueOnce(null);
+  await expect(
+    ensureTestSandboxBrowser({
+      scopeKey: "shared",
+      cfg: { ...buildConfig(false), scope: "shared", workspaceAccess: "none" },
+      workspaceDir: child,
+    }),
+  ).rejects.toThrow(/CDP port mapping/);
+  expect(capture).toHaveBeenCalledOnce();
+  expect(registryMocks.updateBrowserRegistry.mock.calls.at(-1)?.[0]).toMatchObject({
+    instanceId: "a".repeat(64),
+    backendTarget: { key: "docker:original" },
+    cdpPort: 0,
+  });
+});
+
 it("refuses a covering shared browser mount before creation", async () => {
   using capture = vi
     .spyOn(await import("./docker-persistent-target.js"), "captureDockerPersistentTarget")

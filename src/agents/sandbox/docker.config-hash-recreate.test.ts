@@ -333,6 +333,40 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     },
   );
 
+  it("bounds the confirmation after removing an outdated shared Docker container", async () => {
+    spawnState.labelHash = "old";
+    spawnState.inspectRunning = false;
+    recordContainer(cfg, { configHash: "old" });
+    const inspection = await import("./container-inspect.js");
+    const inspect = inspection.containerState;
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const deadline = new AbortController();
+    using budget = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((ms) =>
+        calls("rm").length && ms === 3210 ? deadline.signal : timeout(ms),
+      );
+    using probe = vi
+      .spyOn(inspection, "containerState")
+      .mockImplementation((engine, name, options) => {
+        if (calls("rm").length && options?.signal) {
+          deadline.abort(new Error("confirmation expired"));
+          options.signal.throwIfAborted();
+        }
+        return inspect(engine, name, options);
+      });
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "sandbox.inspect": 3210 }));
+    try {
+      await expect(ensure()).rejects.toThrow("confirmation expired");
+      expect(budget).toHaveBeenCalledWith(3210);
+      expect(probe.mock.calls.at(-1)?.[2]?.signal?.aborted).toBe(true);
+      expect(calls("rm")).toHaveLength(1);
+      expect(calls("create")).toHaveLength(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("records the shared Docker ID before a post-create daemon outage without setup", async () => {
     prepareCreation(true);
     const target = await import("./docker-persistent-target.js");
@@ -412,7 +446,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
   );
 
   it("preserves the missing primary binding until persistent workspace custody is settled", async () => {
-    const name = "oc-test-shared";
+    const name = "oc-test-shared-a4d26868";
     const entry = {
       containerName: name,
       backendId: "docker",
@@ -457,7 +491,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
         const root = state.workspaceDir;
         const child = path.join(root, "shared");
         fs.mkdirSync(child);
-        const name = "oc-test-shared";
+        const name = "oc-test-shared-a4d26868";
         const entry = {
           containerName: name,
           sessionKey: "shared",
@@ -467,6 +501,14 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
           lastUsedAtMs: 1,
           image: cfg.docker.image,
         };
+        const original = {
+          ...entry,
+          containerName: "oc-test-shared",
+          retainedParent: true as const,
+          instanceId: "a".repeat(64),
+        };
+        await registry.updateRegistry(original);
+        const before = await registry.readRegistryEntry(original.containerName);
         await registry.updateRegistry(entry);
         spawnState.containerExists = false;
         if (changed) {
@@ -492,6 +534,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
           expect(current?.workspaceDir).toBe(child);
           expect(current?.createdAtMs).toBeGreaterThan(1);
         }
+        expect(await registry.readRegistryEntry(original.containerName)).toEqual(before);
       });
     },
   );

@@ -245,14 +245,22 @@ export async function dockerContainerState(
 export async function containerState(
   engine: SandboxContainerEngine,
   name: string,
-  options: { strict?: boolean; includePaused?: boolean; signal?: AbortSignal } = {},
+  options: {
+    strict?: boolean;
+    includePaused?: boolean;
+    retention?: boolean;
+    signal?: AbortSignal;
+  } = {},
 ) {
+  const retention = options.retention
+    ? ',"Name":{{json .Name}},"AutoRemove":{{json .HostConfig.AutoRemove}},"RestartPolicy":{{json .HostConfig.RestartPolicy}},"ExecIDs":{{json .ExecIDs}}'
+    : "";
   const result = await execContainer(
     engine,
     [
       "inspect",
       "-f",
-      '{"Id":{{json .ID}},"State":{{json .State}},"Labels":{{json .Config.Labels}},"ReadonlyRootfs":{{json .HostConfig.ReadonlyRootfs}},"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}}',
+      `{"Id":{{json .ID}},"State":{{json .State}},"Labels":{{json .Config.Labels}},"ReadonlyRootfs":{{json .HostConfig.ReadonlyRootfs}},"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}${retention}}`,
       name,
     ],
     { allowFailure: true, signal: options.signal },
@@ -286,6 +294,19 @@ export async function containerState(
     exists: true as const,
     running: data.State.Running,
     ...(options.includePaused ? { paused: data.State.Paused } : {}),
+    ...(options.retention
+      ? {
+          canRetain:
+            (data.Name === name || data.Name === "/" + name) &&
+            data.AutoRemove === false &&
+            isRecord(data.RestartPolicy) &&
+            (data.RestartPolicy.Name === "no" || data.RestartPolicy.Name === "") &&
+            (data.ExecIDs === null || (Array.isArray(data.ExecIDs) && data.ExecIDs.length === 0)) &&
+            data.State.Restarting === false &&
+            !data.State.Paused,
+          stopped: isStoppedContainerState(data.State),
+        }
+      : {}),
     id: data.Id,
     shared: isRecord(data.Labels) && data.Labels["openclaw.sessionKey"] === "shared",
     sandbox: isRecord(data.Labels) && data.Labels["openclaw.sandbox"] === "1",

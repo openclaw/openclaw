@@ -105,6 +105,26 @@ describe("sandbox workspace preparation", () => {
 
   afterEach(() => vi.unstubAllEnvs());
 
+  it("keeps configured and default checkouts out of an existing team directory", async () => {
+    const { sandbox } = await setup();
+    const team = path.join(sandbox, "shared");
+    const checkout = path.join(team, "checkout");
+    const alias = path.join(path.dirname(sandbox), "other");
+    await fs.mkdir(checkout, { recursive: true });
+    await fs.symlink(checkout, alias, "junction");
+    const refusal = (workspace: string) =>
+      resolveSandboxWorkspaceRefusal(team, "shared", {
+        config: { agents: { entries: { other: { workspace } } } },
+      });
+    await expect(refusal(checkout)).resolves.toMatch(/agent workspace/i);
+    await expect(refusal(alias)).resolves.toMatch(/agent workspace/i);
+    await expect(refusal(path.join(sandbox, "neighbor"))).resolves.toBeUndefined();
+    vi.stubEnv("OPENCLAW_WORKSPACE_DIR", checkout);
+    await expect(resolveSandboxWorkspaceRefusal(team, "shared", { config: {} })).resolves.toMatch(
+      /agent workspace/i,
+    );
+  });
+
   it.each(["configured", "recorded"] as const)(
     "protects a different %s private root at shared allocation",
     async (source) => {

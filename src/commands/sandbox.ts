@@ -17,6 +17,11 @@ import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 
 function unknownStatus(container: SandboxContainerInfo) {
+  if (container.backendId === "ssh" || container.backendId === "openshell") {
+    return container.backendId === "ssh"
+      ? "unknown (check SSH ownership and connection)"
+      : "unknown (check OpenShell ownership and connection)";
+  }
   return container.sessionKey === "shared" && !container.backendTarget && !container.dockerDaemonId
     ? "unknown (original Docker daemon unverified)"
     : "unknown (Docker not found)";
@@ -187,9 +192,29 @@ export async function sandboxRetireOrphanCommand(
   opts: { runtime: string; browser: boolean },
   runtime: RuntimeEnv,
 ): Promise<void> {
+  return manageLegacyDockerRuntime(opts, runtime);
+}
+
+type OriginalDockerIdentity = { daemon: string; instance: string };
+
+export async function sandboxBindOriginalCommand(
+  opts: { runtime: string; browser: boolean } & OriginalDockerIdentity,
+  runtime: RuntimeEnv,
+) {
+  if (!/^[a-f0-9]{64}$/u.test(opts.instance) || !/^[a-zA-Z0-9:_.-]+$/u.test(opts.daemon)) {
+    throw new Error("Specify the original Docker daemon ID and full container ID.");
+  }
+  return manageLegacyDockerRuntime(opts, runtime, opts);
+}
+
+async function manageLegacyDockerRuntime(
+  opts: { runtime: string; browser: boolean },
+  runtime: RuntimeEnv,
+  original?: OriginalDockerIdentity,
+) {
   const name = opts.runtime;
   const kind = opts.browser ? "browser" : "container";
-  const method = "sandbox.retire-orphan";
+  const method = original ? "sandbox.bind-original" : "sandbox.retire-orphan";
   const requireTerminal = () => {
     if (
       !isatty(0) ||
@@ -225,6 +250,7 @@ export async function sandboxRetireOrphanCommand(
         readSharedSandboxMounts,
         withSandboxRegistryEntryLock,
         removeSandboxRegistryGeneration,
+        bindSharedSandboxRuntime,
         assertSandboxRegistryRetirementCurrent,
       } = await import("../agents/sandbox/registry.js");
       const selected = (await readSharedSandboxMounts()).find(
@@ -240,7 +266,7 @@ export async function sandboxRetireOrphanCommand(
         selected.entry.instanceId
       ) {
         throw new Error(
-          "Select an orphaned legacy shared Docker registration without a recorded origin. Use ordinary recreation for a known runtime.",
+          "Select one legacy shared Docker registration without a recorded origin. Use ordinary recreation for a known runtime.",
         );
       }
       const { entry } = selected;
@@ -254,21 +280,42 @@ export async function sandboxRetireOrphanCommand(
       const { sandboxInspectionSignal } =
         await import("../agents/sandbox/docker-persistent-target.js");
       assertOwner();
-      const phrase = `retired ${kind} ${name} ${entry.createdAtMs}`;
+      const inspectOriginal = async (identity: OriginalDockerIdentity) => {
+        const { bindSelectedDockerDaemon } =
+          await import("../agents/sandbox/docker-persistent-target.js");
+        const { inspectSharedParent } =
+          await import("../agents/sandbox/shared-workspace-transition.js");
+        const inspection = sandboxInspectionSignal(signal);
+        const { engine } = await bindSelectedDockerDaemon(identity.daemon, inspection);
+        await inspectSharedParent(selected, engine, inspection, identity.instance, identity.daemon);
+        assertOwner();
+      };
+      if (original) {
+        await inspectOriginal(original);
+      }
+      const target = `${kind} ${name} ${entry.createdAtMs}`;
+      const phrase = original
+        ? `bind ${target} ${original.daemon} ${original.instance}`
+        : `retired ${target}`;
       runtime.log(
         `Shared Docker ${kind} ${name}, created ${new Date(entry.createdAtMs).toISOString()}`,
       );
       runtime.log(
-        "This removes only the local registration. You must ensure the original runtime can never access these workspaces again, even if its host or daemon is restored. Use ordinary recreation if the original is available.",
+        original
+          ? `Only confirm if you know this is the original Docker daemon and container for ${entry.workspaceDir}. OpenClaw will record both IDs. The next chat can stop the idle container and keep its files for recovery.`
+          : "This removes only the local registration. You must ensure the original runtime can never access these workspaces again, even if its host or daemon is restored. Use ordinary recreation if the original is available.",
       );
       const answer = await clackText({
-        message: "To attest that this exact runtime is permanently retired, type " + phrase,
+        message:
+          (original
+            ? "To confirm the original runtime, type "
+            : "To attest that this exact runtime is permanently retired, type ") + phrase,
         signal,
       });
       if (answer !== phrase) {
-        throw new Error("Retirement was not acknowledged. The registration was kept.");
+        throw new Error("The action was not acknowledged. The registration was kept.");
       }
-      let retired = false;
+      let completed = false;
       await withSandboxRuntimePrune(entry, async (assertIdle) => {
         await withSandboxRegistryEntryLock(entry, async () => {
           const check = () => {
@@ -285,8 +332,19 @@ export async function sandboxRetireOrphanCommand(
           check();
           if (await hasSandboxPersistentExecCustody({ containerName: name })) {
             throw new Error(
-              "Finish the persistent sandbox commands before retiring this registration.",
+              "Finish the persistent sandbox commands before changing this registration.",
             );
+          }
+          if (original) {
+            await inspectOriginal(original);
+            check();
+            await bindSharedSandboxRuntime(
+              selected,
+              { instanceId: original.instance, dockerDaemonId: original.daemon },
+              check,
+            );
+            completed = true;
+            return;
           }
           const state = await containerState(DOCKER_SANDBOX_ENGINE, name, {
             strict: true,
@@ -299,14 +357,16 @@ export async function sandboxRetireOrphanCommand(
           }
           check();
           await removeSandboxRegistryGeneration(kind, entry, check, { requireUnchangedUse: true });
-          retired = true;
+          completed = true;
         });
       });
-      if (!retired) {
+      if (!completed) {
         throw new Error("The sandbox has active work. Try again after it finishes.");
       }
       runtime.log(
-        `Retired the local registration for ${name}. Files and Docker containers were left in place.`,
+        original
+          ? `Recorded the original Docker daemon and instance for ${name}. No container was stopped or removed.`
+          : `Retired the local registration for ${name}. Files and Docker containers were left in place.`,
       );
     },
   });

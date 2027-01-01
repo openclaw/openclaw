@@ -41,20 +41,21 @@ under the agent workspace, outside the writable shared folder. Update the source
 destination and `:ro` mode. Files inside a writable shared folder remain writable through
 `/workspace` even if you also mount them read-only at `/team`.
 
-If an old runtime still mounts the root or uses a different workspace, OpenClaw can block access
-until you [recreate that runtime](/cli/sandbox#openclaw-sandbox-recreate).
+Keep agent checkouts outside the shared folder, including paths reached through links.
+When a Docker or Podman sandbox or a Docker browser still mounts the old root, finish any
+active work and open a chat. OpenClaw checks the original runtime and stops it when idle.
+It keeps the old container and starts a separate one for the new folder. Files can open
+the new folder after the check succeeds. Opening Files alone won't stop a container.
 
-1. Save any work stored only in the container or remote workspace. Removing the runtime can delete it.
-2. Stop the Gateway. Find the reported name in `openclaw sandbox list` or `openclaw sandbox list --browser`.
-3. Run `openclaw sandbox recreate --session shared --runtime "<name>"`. For a browser, add
-   `--browser`. Without `--runtime`, the command selects **every** match of that kind. Cancel
-   if you see an unexpected runtime.
-4. Restart the Gateway and open the chat. Leave private folders in place.
+Leave the old container stopped. Restarting it can give it access to private folders.
+Recover container-only files with `docker cp` or `podman cp` from the stopped container.
+Automatic cleanup skips retained containers. [Recreating them](/cli/sandbox#openclaw-sandbox-recreate)
+can delete those files, including when you select `--all`.
 
-For a shared Docker sandbox or browser, restore the original Docker connection. If the
-record predates daemon tracking, select the original daemon while the matching container
-still exists and recreate it by exact name. An unknown status means it may still be running.
-OpenClaw keeps the record if it can't verify the original container or confirm removal.
+If OpenClaw can't verify the original, restore the original connection and check for active
+commands, a paused container, automatic removal or an automatic restart policy. If the
+original Docker sandbox or browser predates daemon tracking, a host administrator can
+[bind the original runtime](/cli/sandbox#openclaw-sandbox-bind-original) without deleting it.
 
 If the original is permanently gone and OpenClaw has no recorded Docker origin, the host
 administrator can [retire that local registration](/cli/sandbox#openclaw-sandbox-retire-orphan)
