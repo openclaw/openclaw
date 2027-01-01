@@ -189,6 +189,7 @@ describe("ttsHandlers", () => {
       makeProvider("openai", "OpenAI", false),
       makeProvider("elevenlabs", "ElevenLabs", false),
     ];
+    mocks.getSpeechProvider.mockImplementation((id) => providers.find((entry) => entry.id === id));
     mocks.getRuntimeConfig.mockReturnValue(cfg);
     mocks.listSpeechProviders.mockReturnValue(providers);
     mocks.resolveTtsSettingsSnapshotAsync.mockResolvedValue({
