@@ -34,7 +34,18 @@ export async function retireUnusedSandboxSkillGenerations(params: {
     params.materializedScopeKey === undefined
       ? { workspaceDir: params.workspaceDir }
       : { scopeKey: params.materializedScopeKey };
-  const { entries } = await readRegistry(filter);
+  const readConsumers = async () => {
+    try {
+      return (await readRegistry(filter)).entries;
+    } catch (error) {
+      const { isTransientSqliteError } = await import("../../infra/unhandled-rejections.js");
+      if (!isTransientSqliteError(error)) {
+        throw error;
+      }
+      return [];
+    }
+  };
+  const entries = await readConsumers();
   assertCurrent();
   if (
     !entries.length ||
@@ -75,12 +86,12 @@ export async function retireUnusedSandboxSkillGenerations(params: {
       retire: async (run) => {
         await params.retire(async (assertUseCurrent) => {
           const { sameSandboxRegistryGeneration } = await import("./registry.kernel.js");
-          const current = await readRegistry(filter);
+          const current = await readConsumers();
           assertCurrent();
           assertUseCurrent();
           if (
-            current.entries.length !== entries.length ||
-            current.entries.some(
+            current.length !== entries.length ||
+            current.some(
               (row, i) =>
                 !sameSandboxRegistryGeneration(row, entries[i]!) ||
                 hasOtherActiveContainerUsage(row, params.setupUse),

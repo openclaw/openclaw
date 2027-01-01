@@ -4,6 +4,7 @@ import { sha256Hex } from "../../infra/crypto-digest.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import { normalizePathPrepend } from "../../infra/path-prepend.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
 import {
@@ -163,6 +164,13 @@ export async function ensureSandboxWorkspaceLayout(
           advertiseExecNode: nodeSkills.canExec,
         }),
       };
+      const pathPrepend = backend
+        ? normalizePathPrepend(
+            (await import("../lazy-exec-tool.js")).resolveExecToolConfig({ cfg: config, agentId })
+              .pathPrepend,
+          )
+        : undefined;
+      assertCurrent?.();
       syncPhases.mark("attempt.setup.sandbox.layout.skills_sync");
       const skillUsagePaths = await syncWorkspaceSkills({
         sourceWorkspaceDir: agentWorkspaceDir,
@@ -178,6 +186,7 @@ export async function ensureSandboxWorkspaceLayout(
           ? {
               sandboxRuntime: {
                 backend,
+                pathPrepend,
                 guestSkillsDir,
                 contextKey,
                 signal: params.abortSignal,

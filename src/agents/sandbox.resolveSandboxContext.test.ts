@@ -260,6 +260,37 @@ describe("resolveSandboxContext", () => {
     },
   );
 
+  it.each([
+    { configured: undefined, expected: ["/opt/global/bin"] },
+    { configured: [" /opt/agent/bin ", "/opt/agent/bin"], expected: ["/opt/agent/bin"] },
+    { configured: [], expected: [] },
+  ])(
+    "applies agent exec PATH settings to helper qualification ($configured)",
+    async ({ configured, expected }) => {
+      const workspaceDir = await createSandboxFixtureDir("skill-path");
+      const backend = createBackend({ id: "docker", runtimeId: "paths", runtimeLabel: "Paths" });
+      using _ = backendFixture("docker", async () => backend);
+      const config = sandboxConfig("docker", {
+        workspaceRoot: path.join(workspaceDir, "sandboxes"),
+      });
+      config.tools = { exec: { pathPrepend: ["/opt/global/bin"] } };
+      config.agents!.entries = { main: { tools: { exec: { pathPrepend: configured } } } };
+      syncSkillsToWorkspaceMock.mockClear().mockImplementationOnce(async ({ sandboxRuntime }) => {
+        sandboxRuntime?.onSelection("qualify");
+        return [];
+      });
+      const context = await resolveSandboxContext(workspaceRequest(config, workspaceDir));
+      try {
+        expect(syncSkillsToWorkspaceMock).toHaveBeenCalledTimes(2);
+        const runtime = syncSkillsToWorkspaceMock.mock.calls[1]![0].sandboxRuntime;
+        expect(runtime?.backend).toBe(context?.backend);
+        expect(runtime?.pathPrepend?.filter((dir) => dir.startsWith("/opt/"))).toEqual(expected);
+      } finally {
+        context?.[Symbol.dispose]?.();
+      }
+    },
+  );
+
   it("rechecks managed SSH skills on the selected target before advertising them", async () => {
     const workspaceDir = await createSandboxFixtureDir("ssh-skills");
     const backend = createBackend({ id: "ssh", runtimeId: "remote", runtimeLabel: "SSH" });

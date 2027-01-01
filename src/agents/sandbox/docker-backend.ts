@@ -374,11 +374,12 @@ async function createContainerSandboxBackend(
         containerId,
         mountPlan,
         containerOnlyMounts,
-        runRuntimeProbe: ({ script, args, ...options }) => {
+        runRuntimeProbe: ({ script, args, pathPrepend, ...options }) => {
           const { containerEnv, scriptPrefix } = containerCommand(
             buildSandboxEnv({
               containerWorkdir: defaultWorkdir,
               sandboxEnv: configuredEnv,
+              pathPrepend,
             }),
           );
           return withContainerEnvFile(containerEnv, (file) =>

@@ -16,7 +16,7 @@ import { resolveSandboxConfigForAgent } from "./config.js";
 import type { SandboxContainerEngineTarget } from "./container-engine.js";
 import { writeFakeSystemdScope } from "./container-engine.scope.test-support.js";
 import { containerState } from "./container-inspect.js";
-import { admitSandboxSkillRuntime } from "./skill-runtime.js";
+import { admitSandboxSkillRuntime, canRunReleasedSkill } from "./skill-runtime.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(restoreMocksAndEnvs);
@@ -98,9 +98,11 @@ async function createDockerExecBackend() {
 
 it.skipIf(process.platform !== "linux").each([
   ["docker", "profile"],
+  ["docker", "configured prefix"],
   ["docker", "image"],
   ["docker", "shadowed image"],
   ["podman", "profile"],
+  ["podman", "configured prefix"],
   ["podman", "image"],
 ] as const)(
   "qualifies %s Node in the exec workdir using the %s and no profile chatter",
@@ -132,7 +134,8 @@ it.skipIf(process.platform !== "linux").each([
     if (origin === "shadowed image") {
       fs.writeFileSync(path.join(profile, "node"), "#!/bin/sh\nexit 3\n", { mode: 0o755 });
     }
-    const image = origin === "profile" ? "/unavailable" : directory;
+    const configured = origin === "configured prefix";
+    const image = origin === "profile" || configured ? "/unavailable" : directory;
     let reject = false;
     const staged: string[] = [];
     mocks.execContainerRaw.mockImplementation(async (_engine, argv: string[]) => {
@@ -175,7 +178,18 @@ it.skipIf(process.platform !== "linux").each([
       backend,
       guestSkillsDir: "/workspace/skills",
       rootIdentity: "fixture",
+      pathPrepend: configured ? [directory] : undefined,
     };
+    if (configured) {
+      fs.writeFileSync(
+        path.join(directory, "python3"),
+        '#!/bin/sh\n[ "$1 $2 $3" = "-I -B -c" ] && printf 1\n',
+        { mode: 0o755 },
+      );
+      expect(await canRunReleasedSkill(backend, undefined, input.pathPrepend)).toBe(true);
+      expect(await canRunReleasedSkill(backend)).toBe(false);
+      expect(cfg.docker.env.PATH).toBe(prefix);
+    }
     const requiredRuntime = {
       kind: "installed",
       family: "node",
@@ -189,7 +203,7 @@ it.skipIf(process.platform !== "linux").each([
     expect(await admitSandboxSkillRuntime({ ...input, requiredRuntime })).toMatchObject({
       kind: "pending",
     });
-    expect(staged).toHaveLength(3);
+    expect(staged).toHaveLength(configured ? 5 : 3);
     for (const file of staged) {
       expect(fs.existsSync(file)).toBe(false);
     }

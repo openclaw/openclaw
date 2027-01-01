@@ -8,6 +8,7 @@ import { withSandboxContainerLifecycle } from "./container-lifecycle.js";
 import { retainSandboxContainerUsage } from "./container-usage.js";
 import * as persistent from "./persistent-exec.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
+import * as registry from "./registry.js";
 import { removeRegistryEntry, updateRegistry, withSandboxRegistryEntryLock } from "./registry.js";
 import { useSandboxRegistryState } from "./registry.test-support.js";
 import { retireUnusedSandboxSkillGenerations } from "./skill-runtime-retirement.js";
@@ -15,9 +16,17 @@ import { retireUnusedSandboxSkillGenerations } from "./skill-runtime-retirement.
 const state = useSandboxRegistryState("sandbox-skill-retirement-");
 
 it.for(
-  (["background", "persistent", "lease", "registry", "lifecycle"] as const).flatMap((kind) =>
-    [false, true].map((legacy) => ({ kind, legacy })),
-  ),
+  (
+    [
+      "background",
+      "persistent",
+      "lease",
+      "registry",
+      "lifecycle",
+      "initial read",
+      "refresh",
+    ] as const
+  ).flatMap((kind) => [false, true].map((legacy) => ({ kind, legacy }))),
 )(
   "preserves old copies while $kind is busy (legacy=$legacy)",
   async ({ kind, legacy }, { signal }) => {
@@ -101,13 +110,14 @@ it.for(
     using lifetime = new DisposableStack();
     const setupUse = lifetime.adopt(retainSandboxContainerUsage("scope"), (release) => release());
     const release = kind === "background" ? retainSandboxContainerUsage("scope") : () => {};
-    const retire = () =>
+    const retire = (options?: { signal?: AbortSignal; assertCurrent?: () => void }) =>
       retireUnusedSandboxSkillGenerations({
         setupUse,
+        signal: options?.signal,
         qualified: [generation("current")],
         workspaceDir,
         targetWorkspaceDir,
-        assertCurrent: () => {},
+        assertCurrent: options?.assertCurrent ?? (() => {}),
         retire: async (run) => {
           await use.retireUnused(run);
         },
@@ -123,6 +133,51 @@ it.for(
         }
         expect(custody).not.toHaveBeenCalled();
         await removeRegistryEntry(peer.containerName);
+      } else if (kind === "initial read" || kind === "refresh") {
+        const manifest = path.join(directory, ".openclaw-sync.json");
+        const before = await fs.readFile(manifest, "utf8");
+        const original = registry.readRegistry;
+        const reads = vi.spyOn(registry, "readRegistry");
+        const unavailable = Object.assign(new Error("disk I/O error"), {
+          code: "ERR_SQLITE_ERROR",
+          errcode: 10,
+        });
+        const failRead = (error: Error, onRead?: () => void) => {
+          if (kind === "refresh") {
+            reads.mockImplementationOnce(original);
+          }
+          reads.mockImplementationOnce(async () => {
+            onRead?.();
+            throw error;
+          });
+        };
+        failRead(unavailable);
+        await retire();
+        expect(reads).toHaveBeenCalledTimes(kind === "refresh" ? 2 : 1);
+        const denied = Object.assign(new Error("lost state owner"), {
+          code: "GATEWAY_STATE_OWNER_REQUIRED",
+        });
+        failRead(denied);
+        await expect(retire()).rejects.toBe(denied);
+        const controller = new AbortController();
+        const reason = new Error("cancelled");
+        failRead(unavailable, () => controller.abort(reason));
+        await expect(retire({ signal: controller.signal })).rejects.toBe(reason);
+        let authorized = true;
+        failRead(unavailable, () => {
+          authorized = false;
+        });
+        await expect(
+          retire({
+            assertCurrent: () => {
+              if (!authorized) {
+                throw denied;
+              }
+            },
+          }),
+        ).rejects.toBe(denied);
+        expect(custody).not.toHaveBeenCalled();
+        expect(await fs.readFile(manifest, "utf8")).toBe(before);
       } else {
         await retire();
       }

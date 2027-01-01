@@ -280,7 +280,7 @@
     {"surface":"operation","key":"infra.native-broker-idle","unit":"ms","fallback":60000,"locations":["src/infra/worker-native-lifecycle.ts:394"]},
     {"surface":"operation","key":"projects.project-checkout-wait","unit":"ms","fallback":30000,"locations":["src/projects/project-checkout.ts:35"]},
     {"surface":"operation","key":"sandbox.mount-inspect","unit":"ms","fallback":5000,"locations":["src/agents/sandbox/mount-plan.ts:39"]},
-    {"surface":"operation","key":"sandbox.skill-runtime-admission","unit":"ms","fallback":30000,"locations":["src/agents/sandbox/skill-runtime.ts:77"]},
+    {"surface":"operation","key":"sandbox.skill-runtime-admission","unit":"ms","fallback":30000,"locations":["src/agents/sandbox/skill-runtime.ts:94"]},
     {"surface":"operation","key":"sandbox.skill-runtime-download","unit":"ms","fallback":120000,"locations":["scripts/package-sandbox-runtime.mts:91"]},
     {"surface":"operation","key":"sandbox.workspace-sync-quiet","unit":"ms","fallback":500,"locations":["src/agents/sandbox/local-workspace.ts:345"]},
     {"surface":"operation","key":"session-search.app-index-catch-up","unit":"ms","fallback":1000,"locations":["src/config/sessions/session-transcript-search.ts:115"]},

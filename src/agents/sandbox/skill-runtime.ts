@@ -16,7 +16,11 @@ import {
   type SandboxSkillRuntimeInvocation,
   type VerifiedSandboxNode,
 } from "../../shared/sandbox-node-runtime.js";
-import type { SandboxBackendHandle } from "./backend-handle.types.js";
+import type {
+  SandboxBackendHandle,
+  SandboxBackendCommandParams,
+  SandboxBackendCommandResult,
+} from "./backend-handle.types.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
 import type { SandboxMountPlan } from "./mount-plan.js";
@@ -29,7 +33,9 @@ type ContainerSkillRuntimeOwner = {
   targetKey: string;
   mountPlan: SandboxMountPlan;
   containerOnlyMounts: readonly string[];
-  runRuntimeProbe: SandboxBackendHandle["runShellCommand"];
+  runRuntimeProbe: (
+    input: SandboxBackendCommandParams & { pathPrepend?: string[] },
+  ) => Promise<SandboxBackendCommandResult>;
   assertCurrent: () => void;
 };
 
@@ -47,6 +53,17 @@ export function bindSandboxSkillRuntimeOwner(
   owner: SandboxSkillRuntimeOwner,
 ): void {
   runtimeOwners.set(backend, owner);
+}
+
+function runtimeOwner(
+  backend: SandboxBackendHandle,
+  pathPrepend?: string[],
+): SandboxSkillRuntimeOwner | undefined {
+  const owner = runtimeOwners.get(backend);
+  if (!owner || !pathPrepend?.length) {
+    return owner;
+  }
+  return { ...owner, runRuntimeProbe: (input) => owner.runRuntimeProbe({ ...input, pathPrepend }) };
 }
 
 export type SandboxSkillRuntimeAdmission =
@@ -181,9 +198,10 @@ async function inspectRuntimeImage(owner: ContainerSkillRuntimeOwner, signal: Ab
 export async function canRunReleasedSkill(
   backend: SandboxBackendHandle,
   parent?: AbortSignal,
+  pathPrepend?: string[],
 ): Promise<boolean> {
   parent?.throwIfAborted();
-  const owner = runtimeOwners.get(backend);
+  const owner = runtimeOwner(backend, pathPrepend);
   if (!owner) {
     return false;
   }
@@ -243,6 +261,7 @@ async function probePackagedNode(
 
 export async function admitSandboxSkillRuntime(params: {
   backend?: SandboxBackendHandle;
+  pathPrepend?: string[];
   guestSkillsDir: string;
   rootIdentity: string;
   signal?: AbortSignal;
@@ -257,7 +276,7 @@ export async function admitSandboxSkillRuntime(params: {
 }): Promise<SandboxSkillRuntimeAdmission> {
   const { backend } = params;
   params.signal?.throwIfAborted();
-  const owner = backend && runtimeOwners.get(backend);
+  const owner = backend && runtimeOwner(backend, params.pathPrepend);
   if (!backend || !owner) {
     return { kind: "pending", reason: RUNTIME_PENDING };
   }
