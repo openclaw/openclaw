@@ -137,6 +137,7 @@ export type EmbeddedRunAttemptInternalParams<
     | "onReplyUsage"
     | "beforeRecoveryCompaction"
   > & {
+    toolRepeatScope?: RunModelWorkState["toolRepeatScope"];
     preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;
     fullAccessConsentSessionId?: string;
     preserveActiveTurn?: true | CompactedTurnRetry;

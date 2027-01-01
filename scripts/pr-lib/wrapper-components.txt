@@ -2618,7 +2618,6 @@ src/utils/directive-tags-stream.ts
 src/utils/directive-tags.ts
 src/utils/fetch-timeout.ts
 src/utils/github-login.ts
-src/utils/inline-reply-tags.ts
 src/utils/message-channel-constants.ts
 src/utils/message-channel-core.ts
 src/utils/parse-json-compat.ts
@@ -2729,6 +2728,7 @@ src/config/sessions/transcript-navigation-fields.ts
 src/config/sessions/transcript-snapshot.ts
 src/config/sessions/transcript-tree.ts
 src/shared/chat-message-content.ts
+src/shared/chat-message-projection.ts
 src/shared/model-fallback-notice.ts
 src/shared/transcript-model-context.ts
 src/shared/transcript-only-openclaw-assistant.ts
@@ -2853,6 +2853,7 @@ packages/ai/src/providers/simple-options.ts
 packages/ai/src/providers/tool-result-text.ts
 packages/ai/src/providers/transform-messages.ts
 packages/ai/src/providers/web-citation-link.ts
+packages/ai/src/post-tool-answer.ts
 packages/ai/src/replay-turn-classification.ts
 packages/ai/src/session-resources.ts
 packages/ai/src/stream.ts
@@ -2900,6 +2901,7 @@ packages/ai/src/utils/sanitize-unicode.ts
 packages/ai/src/utils/stream-first-event-timeout.ts
 packages/ai/src/utils/streaming-byte-guard.ts
 packages/ai/src/utils/system-prompt-cache-boundary.ts
+packages/ai/src/utils/text-signature.ts
 packages/ai/src/utils/usage.ts
 packages/gateway-protocol/src/chat-work-context.ts
 packages/gateway-protocol/src/schema/agent-database-admission.ts
@@ -2937,12 +2939,27 @@ packages/gateway-protocol/src/schema/ui-appearance-typefaces.ts
 packages/gateway-protocol/src/schema/users-background.ts
 packages/gateway-protocol/src/schema/users.ts
 packages/gateway-protocol/src/schema/wizard.ts
+packages/markdown-core/src/assistant-text-transforms.ts
+packages/markdown-core/src/assistant-trace-lines.ts
+packages/markdown-core/src/code-spans.ts
+packages/markdown-core/src/delivery-stages.ts
+packages/markdown-core/src/downgraded-tool-call-text.ts
 packages/markdown-core/src/fences.ts
+packages/markdown-core/src/final-tags.ts
+packages/markdown-core/src/glm-arg-key-payload.ts
+packages/markdown-core/src/inline-reply-tags.ts
 packages/markdown-core/src/markdown-code-regions.ts
+packages/markdown-core/src/model-special-token-transform.ts
 packages/markdown-core/src/reasoning-tag-parser.ts
 packages/markdown-core/src/reasoning-tag-syntax.ts
 packages/markdown-core/src/reasoning-tags-batch.ts
 packages/markdown-core/src/reasoning-tags.ts
+packages/markdown-core/src/reply-blocks.ts
+packages/markdown-core/src/reply-disposition.ts
+packages/markdown-core/src/reply-tokens.ts
+packages/markdown-core/src/tool-call-xml-transform.ts
+packages/markdown-core/src/trim-code-text.ts
+packages/markdown-core/src/xml-tag-at.ts
 packages/media-core/src/base64.ts
 packages/media-core/src/inline-image-data-url.ts
 packages/memory-host-sdk/src/host/session-entry-projection.ts
@@ -3163,7 +3180,6 @@ src/shared/provider-run-failure-shape.ts
 src/shared/session-list-visibility.ts
 src/shared/session-search-text.ts
 src/shared/text/assistant-internal-scaffolding.ts
-src/shared/text/assistant-text-transforms.ts
 src/shared/text/assistant-visible-text.ts
 src/shared/text/code-ranges.ts
 src/shared/text/code-regions.ts
@@ -3171,9 +3187,7 @@ src/shared/text/downgraded-tool-call-text.ts
 src/shared/text/duplicate-paragraphs.ts
 src/shared/text/escape-markdown.ts
 src/shared/text/final-tags.ts
-src/shared/text/glm-arg-key-payload.ts
 src/shared/text/internal-scaffolding-stages.ts
-src/shared/text/model-special-token-transform.ts
 src/shared/text/model-special-tokens.ts
 src/shared/text/native-tool-marker.ts
 src/shared/text/reasoning-tags.ts
@@ -3183,8 +3197,6 @@ src/shared/text/text-projection-types.ts
 src/shared/text/text-projection.ts
 src/shared/text/trim-code-text.ts
 src/shared/text/tool-call-xml.ts
-src/shared/text/tool-call-xml-transform.ts
-src/shared/text/xml-tag-at.ts
 src/shared/widget-theme.ts
 packages/markdown-core/package.json
 src/state/openclaw-agent-db-worker-admission.ts

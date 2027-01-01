@@ -3,6 +3,11 @@ import { createSessionProjection, reduceSessionProjection } from "@openclaw/gate
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { extractText } from "../../ui/src/lib/chat/message-extract.ts";
+import { extractToolCardsCached } from "../../ui/src/lib/chat/tool-cards.ts";
+import { resolveAssistantReplyPhase } from "../../ui/src/pages/chat/chat-assistant-reply.ts";
+import { buildChatItems } from "../../ui/src/pages/chat/chat-thread-build.ts";
+import { SessionManager } from "../agents/sessions/session-manager.js";
 import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
 import { composeTranscriptDisplay } from "../chat/transcript-display-position.js";
 import {
@@ -11,6 +16,11 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { waitForSessionTranscriptProjection } from "../config/sessions/session-transcript-reconcile.js";
+import { applyAssistantDeliveryDirectives } from "../config/sessions/transcript-assistant-delivery.js";
+import {
+  captureBlockedReply,
+  runSplitToolResponse,
+} from "../plugin-sdk/test-helpers/split-tool-response.js";
 import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -30,6 +40,7 @@ import {
 } from "./server-methods/sessions-read-cache.test-support.js";
 import type { GatewayRequestContext } from "./server-methods/shared-types.js";
 import { createTranscriptUpdateBroadcastHandler } from "./server-session-events.js";
+import { readActivitySummarySource } from "./session-activity-summary-source.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 import { installGatewayTestHooks, testState, writeSessionStore } from "./test-helpers.js";
 installGatewayTestHooks({ scope: "suite" });
@@ -405,6 +416,485 @@ describe("chat.history cursor catch-up", () => {
       );
     }
     expect(avatarUrls[1]).not.toBe(avatarUrls[0]);
+  });
+
+  test.each<{
+    text: Parameters<typeof captureBlockedReply>[0];
+    enforce: boolean;
+    replies: string[];
+    followUp?: Parameters<typeof captureBlockedReply>[3];
+    progress?: string;
+    mediaUrls?: string[];
+  }>([
+    ...[false, true].flatMap((enforce) =>
+      [false, true].map((sameItem) => ({
+        text: [
+          enforce ? "<final>\n~~~" : "~~~",
+          "ts\nconst n = 1;\n~~~" + (enforce ? "\n</final>" : ""),
+        ].map((text, index) => ({
+          type: "text" as const,
+          text,
+          textSignature: JSON.stringify({
+            v: 1,
+            phase: "final_answer",
+            id: sameItem ? "code" : "code-" + index,
+          }),
+        })),
+        enforce,
+        replies: [sameItem ? "~~~ts\nconst n = 1;\n~~~" : "~~~\nts\nconst n = 1;\n~~~"],
+      })),
+    ),
+    { text: "<tool_call>", enforce: false, replies: ["Counter B."] },
+    {
+      text: ["~~~sh\necho ready", "~~~\nTool call: lookup\nArguments:", '{"counter":"B"}'].map(
+        (text, index) => ({
+          type: "text" as const,
+          text,
+          textSignature: JSON.stringify({ v: 1, id: "item-" + index, phase: "final_answer" }),
+        }),
+      ),
+      enforce: false,
+      replies: ['~~~sh\necho ready\n~~~\n{"counter":"B"}'],
+    },
+    ...["Tool call: lookup", "Tool call: lookup\nArguments:", "<tool_call>"].map((header) => {
+      const json = '{"counter":"B"}';
+      const progress = "Checking.";
+      return {
+        text: [header, progress, json].map((text, index) => ({
+          type: "text" as const,
+          text,
+          textSignature: JSON.stringify({
+            v: 1,
+            id: "item-" + index,
+            phase: index === 1 ? "commentary" : "final_answer",
+          }),
+        })),
+        enforce: false,
+        progress,
+        replies: [json],
+      };
+    }),
+    { text: "Tool result: <final>Done.</final>", enforce: true, replies: ["Counter B."] },
+    {
+      text: "<final>Done.\nTool result: OK</final>\nOutside the answer.",
+      enforce: true,
+      replies: ["Done."],
+    },
+    {
+      text: "<final>```ts\nconst n=1;\n```\n[[reply_to_current]]\nAfter</final>",
+      enforce: true,
+      replies: ["```ts\nconst n=1;\n```\n\nAfter"],
+    },
+    { text: "", followUp: "Checking again.", enforce: true, replies: [] },
+    ...["alone", "before", "after"].map((order) => {
+      const note = {
+        type: "text" as const,
+        text: "Checking.",
+        textSignature: JSON.stringify({ v: 1, id: "progress", phase: "commentary" }),
+      };
+      const draft = { type: "text" as const, text: "Unconfirmed." };
+      const followUp =
+        order === "alone" ? [note] : order === "before" ? [note, draft] : [draft, note];
+      return { text: "", followUp, enforce: true, progress: note.text, replies: [] };
+    }),
+    { text: "", followUp: "Counter B.", enforce: false, replies: ["Counter B."] },
+    { text: "Checking again. <final>Counter B.</final>", enforce: true, replies: ["Counter B."] },
+    {
+      text: "Checking again. <final>Counter B.</final>",
+      enforce: false,
+      replies: ["Checking again. Counter B."],
+    },
+    { text: ["<fin", "al>Counter B.</final>"], enforce: true, replies: ["Counter B."] },
+    {
+      text: [
+        "NO_",
+        {
+          type: "text" as const,
+          text: "Checking.",
+          textSignature: JSON.stringify({ v: 1, id: "progress", phase: "commentary" }),
+        },
+        "REPLY",
+      ],
+      enforce: false,
+      progress: "Checking.",
+      replies: ["NO_\nREPLY"],
+    },
+    { text: ["NO_REPLY"], enforce: false, replies: [] },
+    {
+      text: [
+        {
+          type: "text" as const,
+          text: "Checking.",
+          textSignature: JSON.stringify({ v: 1, id: "photo", phase: "commentary" }),
+        },
+        "Unconfirmed.",
+      ],
+      mediaUrls: ["https://example.test/counter.png"],
+      enforce: true,
+      progress: "Checking.",
+      replies: [],
+    },
+    ...["before", "after"].map((order) => {
+      const progress = {
+        type: "text" as const,
+        text: "Checking.",
+        textSignature: JSON.stringify({ v: 1, id: "note", phase: "commentary" }),
+      };
+      const tagged = "<final>Counter B.</final>";
+      return {
+        text: order === "before" ? [progress, tagged] : [tagged, progress],
+        enforce: true,
+        progress: progress.text,
+        replies: ["Counter B."],
+      };
+    }),
+    { text: ["<final>Counter B.</fi", "nal>"], enforce: true, replies: ["Counter B."] },
+    {
+      text: "Checking again. <final>NO_REPLY [[reply_to_current]]</final>",
+      enforce: true,
+      replies: [],
+    },
+    { text: "<|im_end|>\n<|im_end|>", enforce: false, replies: ["Counter B."] },
+    {
+      text: '<tool_call>{"example":"<final>Done</final>"}</tool_call>',
+      enforce: true,
+      replies: ["Counter B."],
+    },
+    {
+      text: "",
+      followUp: "Checking again. <final>[[reply_to_current]] NO_REPLY</final>",
+      enforce: true,
+      replies: [],
+    },
+    {
+      text: "Checking again. <final>[[reply_to_current]] NO_REPLY</final>",
+      enforce: true,
+      replies: [],
+    },
+  ])(
+    "reopens a blocked call without publishing control text: $text (enforced=$enforce, follow-up=$followUp)",
+    async ({ text, enforce, replies, followUp, progress, mediaUrls }) => {
+      const { context, storePath } = await createCursorSession([]);
+      const scope = currentScope(storePath);
+      const manager = await SessionManager.openAsync(scope);
+      const { agent, reads, requests } = captureBlockedReply(
+        text,
+        enforce,
+        "Counter B.",
+        followUp,
+        mediaUrls,
+      );
+      agent.subscribe(async (event) => {
+        if (event.type !== "message_end") {
+          return;
+        }
+        const message = event.message;
+        if (message.role === "assistant") {
+          await manager.appendMessageAsync(
+            applyAssistantDeliveryDirectives(structuredClone(message)),
+          );
+        } else if (message.role === "user" || message.role === "toolResult") {
+          await manager.appendMessageAsync(message);
+        }
+      });
+      await agent.prompt("Where is the counter?");
+      expect(reads).toHaveLength(19);
+      if (Array.isArray(text)) {
+        expect(requests).toHaveLength(2);
+      }
+      const saved = (await SessionManager.openAsync(scope)).getBranch();
+      if (Array.isArray(followUp)) {
+        expect(requests).toHaveLength(3);
+        expect(saved).toContainEqual(
+          expect.objectContaining({
+            type: "message",
+            message: expect.objectContaining({
+              role: "assistant",
+              content: followUp,
+              openclawDisplayContent: followUp.filter((part) => part.text === progress),
+            }),
+          }),
+        );
+      }
+      if (progress && enforce && Array.isArray(text)) {
+        const original = text.map((part) =>
+          typeof part === "string" ? { type: "text", text: part } : part,
+        );
+        const projected = mediaUrls
+          ? original.filter((part) => part.text === progress)
+          : original.map((part) =>
+              part.text === progress
+                ? part
+                : {
+                    type: "text",
+                    text: "Counter B.",
+                    textSignature: JSON.stringify({ v: 1, phase: "final_answer" }),
+                  },
+            );
+        if (mediaUrls) {
+          expect(saved.at(-1)).toMatchObject({ message: { openclawDelivery: { mediaUrls } } });
+        }
+        expect(saved).toContainEqual(
+          expect.objectContaining({
+            type: "message",
+            message: expect.objectContaining({
+              role: "assistant",
+              content: original,
+              openclawDisplayContent: projected,
+            }),
+          }),
+        );
+      }
+      if (text === "Checking again. <final>Counter B.</final>") {
+        expect(
+          saved.some(
+            (row) =>
+              row.type === "message" &&
+              row.message.role === "assistant" &&
+              row.message.content.some((block) => block.type === "text" && block.text === text),
+          ),
+        ).toBe(true);
+      }
+      expect(
+        saved.some(
+          (row) =>
+            row.type === "message" &&
+            row.message.role === "toolResult" &&
+            row.message.toolCallId === "blocked" &&
+            row.message.isError,
+        ),
+      ).toBe(true);
+      const history = await callChat<History>(context, "chat.history");
+      expect(history.ok).toBe(true);
+      const messages = history.payload!.messages;
+      const assistants = messages.filter((row) => asOptionalRecord(row)?.role === "assistant");
+      if (progress) {
+        expect(
+          assistants
+            .filter((row) => resolveAssistantReplyPhase(row) === "commentary")
+            .map((row) => extractText(row)),
+        ).toEqual([progress]);
+      }
+      expect(
+        assistants
+          .filter((row) => !progress || resolveAssistantReplyPhase(row) !== "commentary")
+          .flatMap((row) => extractText(row) || []),
+      ).toEqual(replies);
+    },
+  );
+
+  test.each([
+    ["~~~", "ts\nconst n = 1;\n~~~"],
+    ["~~~", "hello\n~~~"],
+    ["~~~", "text\nstatus=ready\n~~~"],
+    ["~~~", "~/bin/check\n~~~"],
+    ["```", "`value`\n```"],
+    ["~~~", "bash\n~~~"],
+    ["```", "hello\nworld\n```"],
+    ["```", "python\n>>> 2 + 2\n4\n```"],
+  ])("preserves code in ordinary saved replies split after %s before %s", async (marker, body) => {
+    const { context } = await createCursorSession(
+      ["unsigned", "same", "distinct"].map((identity, index) =>
+        transcriptEvent(
+          "example-" + index,
+          index ? "example-" + (index - 1) : null,
+          "assistant",
+          [marker, body].map((text, part) => ({
+            type: "text",
+            text,
+            textSignature:
+              identity === "unsigned"
+                ? undefined
+                : JSON.stringify({
+                    v: 1,
+                    phase: "final_answer",
+                    id: identity === "same" ? "code" : "code-" + part,
+                  }),
+          })),
+        ),
+      ),
+    );
+    const history = await callChat<History>(context, "chat.history");
+    expect(history.ok).toBe(true);
+    const expected = marker + "\n" + body;
+    expect(history.payload?.messages.map((row) => extractText(row))).toEqual([
+      expected,
+      expected,
+      expected,
+    ]);
+  });
+
+  test("keeps a literal fence inside a longer saved example across provider items", async () => {
+    const parts = ["````md", "```", "ts\nconst n = 1;\n````"];
+    const { context } = await createCursorSession([
+      transcriptEvent(
+        "example",
+        null,
+        "assistant",
+        parts.map((text, index) => ({
+          type: "text",
+          text,
+          textSignature: JSON.stringify({
+            v: 1,
+            phase: "final_answer",
+            id: index ? "body" : "start",
+          }),
+        })),
+      ),
+    ]);
+    const history = await callChat<History>(context, "chat.history");
+    expect(history.payload?.messages.map((row) => extractText(row))).toEqual([parts.join("\n")]);
+  });
+
+  test.each([true, false])(
+    "reopens held pre-call text as progress (async=%s)",
+    async (asyncCall) => {
+      const { context, storePath } = await createCursorSession([]);
+      const scope = currentScope(storePath);
+      const manager = await SessionManager.openAsync(scope);
+      const requests = await runSplitToolResponse(asyncCall, async (message) => {
+        await manager.appendMessageAsync(message);
+      });
+      expect(requests).toHaveLength(3);
+      const reopened = (await SessionManager.openAsync(scope))
+        .getBranch()
+        .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
+      expect.soft(reopened).toMatchObject([
+        { role: "user" },
+        {
+          role: "assistant",
+          content: [{ text: "Checking the counter." }, { type: "toolCall", id: "lookup_1" }],
+          openclawDisplayContent: [
+            {
+              type: "text",
+              text: "Checking the counter.",
+              textSignature: JSON.stringify({ v: 1, phase: "commentary" }),
+            },
+            { type: "toolCall", id: "lookup_1" },
+          ],
+          stopReason: "toolUse",
+          openclawSplitAnswer: true,
+          usage: { totalTokens: 0 },
+        },
+        { role: "toolResult", toolCallId: "lookup_1" },
+        {
+          role: "assistant",
+          content: [{ text: "The counter might be closed." }],
+          endTurn: false,
+          usage: { totalTokens: 8 },
+        },
+        { role: "assistant", content: [{ text: "Counter B is open." }] },
+        { role: "user", content: expect.anything() },
+        { role: "assistant", content: [{ text: "It is near the entrance." }] },
+      ]);
+      const history = await callChat<History>(context, "chat.history");
+      expect(history.ok).toBe(true);
+      const messages = history.payload!.messages;
+      for (const persistCommentary of [false, true]) {
+        const items = buildChatItems({
+          paneId: "reopened",
+          sessionKey,
+          messages,
+          streamSegments: [],
+          toolMessages: [],
+          stream: null,
+          streamStartedAt: null,
+          showToolCalls: true,
+          persistCommentary,
+        });
+        const groups = items.flatMap((item) => (item.kind === "group" ? [item] : []));
+        const replies = groups
+          .filter((group) => group.role === "assistant")
+          .flatMap((group) => group.messages.map(({ message }) => message));
+        const progress = replies.filter(
+          (message) => resolveAssistantReplyPhase(message) === "commentary",
+        );
+        expect(
+          progress.map(extractText).filter((text) => text === "Checking the counter."),
+        ).toEqual(persistCommentary ? ["Checking the counter."] : []);
+        expect(
+          replies
+            .filter((message) => resolveAssistantReplyPhase(message) !== "commentary")
+            .flatMap((message) => extractText(message) || []),
+        ).toEqual(["Counter B is open.", "It is near the entrance."]);
+        expect(
+          groups.flatMap((group) =>
+            group.messages.flatMap(({ message }) => extractToolCardsCached(message)),
+          ),
+        ).toContainEqual(
+          expect.objectContaining({
+            name: "lookup",
+            callId: "lookup_1",
+            outputText: "lookup result",
+          }),
+        );
+      }
+      expect.soft(messages).toContainEqual(
+        expect.objectContaining({
+          openclawStreamFallback: expect.objectContaining({
+            replacementText: "Checking the counter.",
+          }),
+        }),
+      );
+      expect(messages).toContainEqual(
+        expect.objectContaining({
+          content: [expect.objectContaining({ type: "toolCall", id: "lookup_1" })],
+        }),
+      );
+      expect(messages).toContainEqual(
+        expect.objectContaining({ role: "toolResult", toolCallId: "lookup_1" }),
+      );
+    },
+  );
+
+  test("keeps the recovered answer after a commentary reset and in the recap", async () => {
+    const { context, storePath } = await createCursorSession();
+    const cached = await callChat<History>(context, "chat.history");
+    expect(cached.payload?.deltaCursor).toEqual(expect.any(String));
+    const answer = {
+      type: "text",
+      text: "Use counter B.",
+      textSignature: JSON.stringify({ v: 1, id: "msg_answer" }),
+    };
+    await appendMessage(storePath, "recovered", "cached", {
+      role: "assistant",
+      stopReason: "stop",
+      openclawSplitAnswer: true,
+      content: [
+        {
+          type: "text",
+          text: "Checking.",
+          textSignature: JSON.stringify({ v: 1, id: "msg_note", phase: "commentary" }),
+        },
+        answer,
+      ],
+      timestamp: 2,
+    });
+    const delta = await callChat<Delta>(context, "chat.history", {
+      cursor: cached.payload?.deltaCursor,
+    });
+    expect(delta).toMatchObject({ ok: true, payload: { kind: "reset" } });
+    const reloaded = await callChat<History>(context, "chat.history");
+    expect(reloaded).toMatchObject({
+      ok: true,
+      payload: {
+        deltaCursor: expect.any(String),
+        messages: [
+          { role: "user" },
+          {
+            role: "assistant",
+            content: [{ text: "Checking." }],
+            openclawStreamFallback: { source: "segment", itemId: "msg_note" },
+          },
+          { role: "assistant", content: [answer] },
+        ],
+      },
+    });
+    const recap = await readActivitySummarySource({
+      scope: currentScope(storePath),
+      assertCurrent() {},
+    });
+    expect(recap?.notes).toEqual(["user: cached", "assistant: Use counter B."]);
   });
 
   test.each([

@@ -12,6 +12,7 @@ import {
   truncateSessionRunError,
 } from "../sessions/session-run-error-format.js";
 import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
+import { extractProjectedAssistantPhaseText } from "../shared/chat-message-projection.js";
 import { readRunFailureNotice } from "../shared/run-failure-notice.js";
 import { extractTextFromMessage } from "../tui/tui-formatters.js";
 import { augmentChatHistoryWithCanvasBlocks } from "./chat-display-projection.canvas.js";
@@ -996,6 +997,136 @@ it.each(["length", "stop"])("hides empty %s attempts", (stopReason) => {
     answer,
   ]);
   expect(projectStable([empty], { assistantErrorPending: true })).toEqual([]);
+});
+
+it.each(["before", "after"] as const)("restores a split answer with commentary %s it", (order) => {
+  const note = phasedText("I checked the previous result.", "commentary");
+  const unmarked = {
+    ...text("Use counter B."),
+    textSignature: JSON.stringify({ v: 1, id: "msg_answer" }),
+  };
+  const blocks = order === "before" ? [note, unmarked] : [unmarked, note];
+  const source = assistant(blocks, { stopReason: "stop", openclawSplitAnswer: true });
+  const expected = { ...source, content: [unmarked] };
+  const reloaded = projectStable([source]);
+  expect(reloaded).toEqual([expected]);
+  expect(extractProjectedAssistantPhaseText(reloaded[0])).toBe("Use counter B.");
+  expect(projectChatDisplayMessage(source)).toEqual(expected);
+  expect(projectStable([source], { includeCommentaryFallbacks: true })).toMatchObject([
+    {
+      content: [text(note.text)],
+      openclawStreamFallback: { source: "segment", itemId: "commentary" },
+    },
+    expected,
+  ]);
+  expect(projectStable([assistant(blocks, { stopReason: "stop" })])).toEqual([]);
+});
+
+it("reopens unkeyed provider narration from a settled split only when progress is requested", () => {
+  const note = {
+    ...text("Looking."),
+    textSignature: JSON.stringify({ v: 1, anthropicProgressUpdate: "progress" }),
+  };
+  const reply = text("Found it.");
+  const source = assistant([note, reply], {
+    __openclaw: { id: "stored-reply" },
+    stopReason: "stop",
+    openclawSplitAnswer: true,
+  });
+  expect(projectStable([source])).toMatchObject([{ content: [reply] }]);
+  expect(projectStable([source], { includeCommentaryFallbacks: true })).toMatchObject([
+    {
+      openclawStreamFallback: {
+        source: "segment",
+        itemId: "stored-reply",
+        replacementText: "Looking.",
+      },
+    },
+    { content: [reply] },
+  ]);
+});
+
+it("preserves adjacent example fences and first lines of stored commentary", () => {
+  const example = ["~~~~md\n~~~js\nfirst\n~~~", "~~~\nsecond\n~~~\n~~~~"];
+  const note = ["~~~", "text\nstatus=ready\n~~~"];
+  const source = assistant(
+    [
+      ...note.map((part) => phasedText(part, "commentary")),
+      ...example.map((part) => phasedText(part, "final_answer")),
+    ],
+    { stopReason: "stop" },
+  );
+  const [progress, reply] = projectStable([source], { includeCommentaryFallbacks: true });
+  expect.soft(extractProjectedAssistantPhaseText(reply)).toBe(example.join("\n"));
+  expect(progress).toMatchObject({
+    content: note.map((part) => text(part)),
+    openclawStreamFallback: { replacementText: note.join("\n") },
+  });
+});
+
+it("rejoins a split code opener in an ordinary signed final envelope", () => {
+  const source = assistant(
+    [
+      phasedText("<final>NO_REPLY\n``", "final_answer"),
+      phasedText("`ts\nconst n = 1;\n```\n</final>", "final_answer"),
+    ],
+    { stopReason: "stop" },
+  );
+  const [row] = projectStable([source]);
+  expect(extractProjectedAssistantPhaseText(row)?.trim()).toBe("```ts\nconst n = 1;\n```");
+});
+
+it("keeps an answer boundary across provider narration with and without progress", () => {
+  const note = {
+    ...text("Looking."),
+    textSignature: JSON.stringify({ v: 1, anthropicProgressUpdate: "progress" }),
+  };
+  const first = text("~~~");
+  const last = text("ts\nconst n = 1;\n~~~");
+  const source = assistant([first, note, last], {
+    __openclaw: { id: "stored-example" },
+    stopReason: "stop",
+    openclawSplitAnswer: true,
+  });
+  for (const includeCommentaryFallbacks of [false, true]) {
+    const rows = projectStable([source], { includeCommentaryFallbacks });
+    expect(rows.at(-1)).toMatchObject({ content: [first, last] });
+    expect(rows).toHaveLength(includeCommentaryFallbacks ? 2 : 1);
+  }
+});
+
+it("preserves a media boundary between split reply fragments", () => {
+  const image = { type: "image", url: "/media/proof.png", mimeType: "image/png" };
+  const source = assistant([text("<fin"), image, text("al>Done</final>")], {
+    stopReason: "stop",
+    openclawSplitAnswer: true,
+  });
+  expect(projectStable([source])).toMatchObject([
+    { content: [text("<fin"), { type: "image" }, text("al>Done</final>")] },
+  ]);
+});
+
+it("prefers an explicit final over a draft and keeps silent split answers hidden", () => {
+  const note = phasedText("Checking.", "commentary");
+  const final = phasedText("Use counter B.", "final_answer");
+  const fields = { stopReason: "stop", openclawSplitAnswer: true };
+  expect(projectStable([assistant([text("Draft."), note, final], fields)])).toEqual([
+    assistant([final], fields),
+  ]);
+  const mixed = assistant([note, final], { ...fields, phase: "commentary" });
+  const separated = assistant([text("<fin"), note, text("al>Done</final>")], fields);
+  for (const includeCommentaryFallbacks of [true, false]) {
+    expect(projectStable([separated], { includeCommentaryFallbacks }).at(-1)).toMatchObject({
+      content: [text("<fin"), text("al>Done</final>")],
+    });
+    const rows = projectStable([mixed], { includeCommentaryFallbacks });
+    expect(extractProjectedAssistantPhaseText(rows.at(-1))).toBe(final.text);
+  }
+  expect(
+    projectStable([assistant([note, text("NO_REPLY")], fields)], {
+      includeCommentaryFallbacks: true,
+    }),
+  ).toEqual([]);
 });
 
 it.each(["length", "stop"])("retains keyed commentary from a %s attempt", (stopReason) => {

@@ -5,6 +5,7 @@ import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ResponseInput, ResponseOutputItem } from "openai/resources/responses/responses.js";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
+import { restoreSplitResponses } from "../replay-turn-classification.js";
 import {
   getSessionResourceOwnerId,
   registerSessionResourceCleanup,
@@ -741,29 +742,60 @@ function connectionIdentity(params: HttpContinuationIdentity): string {
   );
 }
 
+function compactedToolRound(recorded: readonly Message[], phase: "record" | "replay") {
+  const last = recorded.findLast((message) => message.role === "assistant");
+  const split = last?.openclawSplitAnswer && last.endTurn === false && !last.openclawToolTurnEnded;
+  const convertedAsync =
+    phase === "replay" &&
+    last?.stopReason === "stop" &&
+    last.endTurn !== true &&
+    !last.openclawToolTurnEnded &&
+    last.content.some((item) => item.type === "toolCall" && item.async);
+  if (!split && !convertedAsync && last?.stopReason !== "toolUse") {
+    return undefined;
+  }
+  const messages = split ? restoreSplitResponses([...recorded]) : recorded;
+  const index = messages.findLastIndex((message) => message.role === "assistant");
+  const response = messages[index];
+  if (
+    response?.role !== "assistant" ||
+    !response.content.some((item) => item.type === "toolCall")
+  ) {
+    return undefined;
+  }
+  return {
+    response,
+    results: messages.slice(index + 1).filter((message) => message.role === "toolResult"),
+  };
+}
+
 function compactedToolBaseline(
   state: ResponsesContinuationState,
   request: ResponsesContinuationRequest,
   messages: readonly Message[],
 ): ResponsesContinuationState | undefined {
-  const index = messages.findLastIndex((message) => message.role === "assistant");
-  const response = messages[index];
+  const round = compactedToolRound(messages, "replay");
   if (
-    response?.role !== "assistant" ||
-    response.stopReason !== "toolUse" ||
-    response.responseId !== state.lastResponseId ||
-    response.model !== request.model
+    !round ||
+    round.response.responseId !== state.lastResponseId ||
+    round.response.model !== request.model
   ) {
     return undefined;
   }
-  const rawCalls = response.content.filter((item) => item.type === "toolCall");
-  const rawResults = messages.slice(index + 1).filter((message) => message.role === "toolResult");
+  const rawCalls = round.response.content.filter((item) => item.type === "toolCall");
+  const rawResults = round.results;
+  const asyncResults =
+    rawCalls.length > 1 && rawCalls.some((call) => call.async)
+      ? new Map(rawResults.map((result) => [result.toolCallId, result]))
+      : undefined;
   if (
     !rawCalls.length ||
     rawCalls.length !== rawResults.length ||
-    rawCalls.some(
-      (call, i) => call.id !== rawResults[i]?.toolCallId || call.name !== rawResults[i]?.toolName,
-    )
+    (asyncResults && asyncResults.size !== rawCalls.length) ||
+    rawCalls.some((call, i) => {
+      const result = asyncResults ? asyncResults.get(call.id) : rawResults[i];
+      return call.id !== result?.toolCallId || call.name !== result.toolName;
+    })
   ) {
     return undefined;
   }
@@ -772,9 +804,15 @@ function compactedToolBaseline(
     return undefined;
   }
   const lastResponseItems = state.lastResponseItems.filter((item) => item.type !== "reasoning");
+  const replayItems = round.response.content.filter(
+    (item) => item.type === "toolCall" || item.type === "text",
+  );
+  if (replayItems.length !== lastResponseItems.length) {
+    return undefined;
+  }
   const calls = responseToolCalls(lastResponseItems);
   const lastCall = input.findLastIndex((item) => item.type === "function_call");
-  const start = lastCall + 1 - lastResponseItems.length;
+  const start = lastCall - replayItems.findLastIndex((item) => item.type === "toolCall");
   if (!calls.length || start < 0) {
     return undefined;
   }
@@ -927,12 +965,65 @@ export class PersistentResponsesTurn {
     return { ...base, input: [...history, update, ...input.slice(start)] };
   }
 
+  preserveCompactedToolInput(request: ResponsesContinuationRequest) {
+    if (!this.#compacted || !this.#previous) {
+      return undefined;
+    }
+    const round = this.#previous.lastResponseItems.filter((item) => item.type !== "reasoning");
+    const callOffset = round.findLastIndex((item) => item.type === "function_call");
+    if (callOffset < 0 || !round.slice(callOffset + 1).some((item) => item.type === "message")) {
+      return undefined;
+    }
+    const activeRound = (payload: ResponsesContinuationRequest) => {
+      const input = payload.input ?? [];
+      const start = input.findLastIndex((item) => item.type === "function_call") - callOffset;
+      if (start < 0) {
+        throw persistentChainLostError();
+      }
+      const items = input
+        .slice(start)
+        .filter(
+          (item) => item.type === "function_call" || ("role" in item && item.role === "assistant"),
+        );
+      return {
+        prefix: input.slice(0, start),
+        items: projectJsonObject(normalizeAssistantReplayInput(items)),
+      };
+    };
+    const original = activeRound(request);
+    return (payload: ResponsesContinuationRequest) => {
+      const current = activeRound(payload);
+      let additions = 0;
+      for (let index = current.prefix.length - 1; index >= -1; index--) {
+        const item = current.prefix[index];
+        const assistant = item && "role" in item && item.role === "assistant";
+        if (!assistant && !additions) {
+          break;
+        }
+        const retained = item
+          ? original.prefix.findLastIndex((prior) => matchesResponsesInputOrigin(item, prior))
+          : -1;
+        if (retained >= 0 || !assistant) {
+          const replaced = original.prefix
+            .slice(retained + 1)
+            .filter((row) => "role" in row && row.role === "assistant");
+          if (additions > replaced.length) {
+            throw persistentChainLostError();
+          }
+          break;
+        }
+        additions++;
+      }
+      if (!projectedJsonEqual(original.items, current.items)) {
+        throw persistentChainLostError();
+      }
+    };
+  }
+
   recordCompaction(messages: readonly Message[]) {
-    const response = messages.findLast((message) => message.role === "assistant");
     this.#compacted = Boolean(
       this.#previous &&
-      response?.stopReason === "toolUse" &&
-      response.responseId === this.#previous.lastResponseId,
+      compactedToolRound(messages, "record")?.response.responseId === this.#previous.lastResponseId,
     );
   }
 

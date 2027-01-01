@@ -1,9 +1,4 @@
 import {
-  createPlainTextToolCallBraceProbe,
-  projectPlainTextToolCallBlocks,
-} from "../../../packages/tool-call-repair/src/payload.js";
-import { escapeRegExp } from "../regexp.js";
-import {
   stripMinimaxToolCallXml,
   stripRelevantMemoriesTags,
   stripAssistantInternalTraceLines,
@@ -11,14 +6,16 @@ import {
   scanLegacyBracketToolCallBlocks,
   plainToolCallTransform,
   stripInvisibleAssistantText,
-  traceLineHeads,
-  INTERNAL_TRACE_LINE_RE,
-} from "./assistant-text-transforms.js";
+  createTraceLineHeads,
+  projectAssistantTraceLines,
+} from "../../../packages/markdown-core/src/assistant-text-transforms.js";
+import { orderDeliveryStages } from "../../../packages/markdown-core/src/delivery-stages.js";
 import {
-  findCodeRegions,
-  isInsideSettledBlockCode,
-  projectLinesOutsideCode,
-} from "./code-regions.js";
+  createPlainTextToolCallBraceProbe,
+  projectPlainTextToolCallBlocks,
+} from "../../../packages/tool-call-repair/src/payload.js";
+import { escapeRegExp } from "../regexp.js";
+import { findCodeRegions, isInsideSettledBlockCode } from "./code-regions.js";
 import { downgradedToolCallTextFilter } from "./downgraded-tool-call-text.js";
 import { orderInternalScaffoldingStages } from "./internal-scaffolding-stages.js";
 import { modelSpecialTokensTextFilter } from "./model-special-tokens.js";
@@ -143,11 +140,11 @@ export function assistantVisibleTextFilters(
     profileFilters.set(key, filters);
     return filters;
   }
-  const filters: TextFilter[] = [
-    minimaxToolCallTextFilter(streaming),
-    modelSpecialTokensTextFilter,
-    memoriesTextFilter,
-    toolCallXmlTextFilter(
+  const filters = orderDeliveryStages<TextFilter>({
+    minimax: minimaxToolCallTextFilter(streaming),
+    modelTokens: modelSpecialTokensTextFilter,
+    memories: memoriesTextFilter,
+    xml: toolCallXmlTextFilter(
       {
         stripFunctionCallsXmlPayloads: profile === "tool-progress",
         stripFunctionResponseAfterPluralToolCalls:
@@ -155,11 +152,11 @@ export function assistantVisibleTextFilters(
       },
       streaming,
     ),
-    ...(profile === "tool-progress" ? [] : [assistantTraceTextFilter]),
-    legacyBracketToolCallTextFilter,
-    plainToolCallTextFilter,
-    downgradedToolCallTextFilter(options),
-  ];
+    trace: profile === "tool-progress" ? undefined : assistantTraceTextFilter,
+    legacy: legacyBracketToolCallTextFilter,
+    plain: plainToolCallTextFilter,
+    downgraded: downgradedToolCallTextFilter(options),
+  });
   filters.push(reasoning);
   filters.push(trimTextFilter(trim, { preserveCodeIndentation }), invisibleTextFilter);
   profileFilters.set(key, filters);
@@ -193,6 +190,8 @@ export const legacyBracketToolCallTextFilter: TextFilter = {
     };
   },
 };
+
+const traceLineHeads = createTraceLineHeads();
 
 export const assistantTraceTextFilter: TextFilter = {
   transform: stripAssistantInternalTraceLines,
@@ -242,12 +241,7 @@ export const assistantTraceTextFilter: TextFilter = {
         }
         return false;
       },
-      (text, retainStart) =>
-        projectLinesOutsideCode(
-          text,
-          (line) => INTERNAL_TRACE_LINE_RE.test(line.trim()),
-          retainStart,
-        ),
+      projectAssistantTraceLines,
     );
   },
 };

@@ -1,12 +1,11 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { leadingDeliveryDirectiveEnd } from "../../../packages/markdown-core/src/inline-reply-tags.js";
 import { copyReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { NormalizeReplyOutcome } from "../../auto-reply/reply/normalize-reply.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
-import { findCodeRegions, isInsideCode } from "../../shared/text/code-ranges.js";
-import { matchDeliveryAudioDirectiveEnd } from "../../utils/directive-tags.js";
-import { createInlineReplyTagReader } from "../../utils/inline-reply-tags.js";
+import { findCodeRegions } from "../../shared/text/code-ranges.js";
 
 type CronChannelTransform = {
   apply: (payload: ReplyPayload) => ReplyPayload | null;
@@ -129,19 +128,7 @@ export function labelCronDeliveryPayloads(
   const payload = payloads[index]!;
   const source = payload.text ?? "";
   const codeRegions = findCodeRegions(source);
-  const readReply = createInlineReplyTagReader(source);
-  let offset = 0;
-  while (offset < source.length) {
-    const start = offset + (source.slice(offset).match(/^\s*/)?.[0].length ?? 0);
-    if (isInsideCode(start, codeRegions) || !source.startsWith("[[", start)) {
-      break;
-    }
-    const end = matchDeliveryAudioDirectiveEnd(source, start) ?? readReply(start)?.end;
-    if (end === undefined) {
-      break;
-    }
-    offset = end;
-  }
+  const offset = leadingDeliveryDirectiveEnd(source, codeRegions);
   const rest = source.slice(offset);
   const restTrimmed = rest.trimStart();
   const contentStart = offset + (rest.length - restTrimmed.length);

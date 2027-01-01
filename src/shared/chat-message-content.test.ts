@@ -3,8 +3,10 @@ import {
   extractAssistantTextForPhase as extract,
   extractAssistantPhaseText as phaseText,
   extractFirstTextBlock as firstText,
+  isSilentAssistantTranscriptMessage,
   parseAssistantTextSignature as signature,
   resolveAssistantMessagePhase as messagePhase,
+  resolveAssistantEventPhase,
 } from "./chat-message-content.js";
 
 function phasedText(text: string, phase: "commentary" | "final_answer", id: string) {
@@ -24,6 +26,168 @@ it("lets explicit blocks override top-level final_answer without reviving unphas
   const message = { phase, content: [{ type: "text", text: "Unphased sibling" }, explicit] };
   expect(extract(message, { phase })).toBeUndefined();
   expect(extract(message, { phase: opposite })).toBe("Selected");
+});
+
+it.each(["The final answer.", "NO_REPLY"])(
+  "does not revive a draft before a split explicit answer: %s",
+  (text) => {
+    const message = {
+      ...assistant([
+        { type: "text", text: "Unsent draft." },
+        phasedText(text, "final_answer", "msg_final"),
+      ]),
+      openclawSplitAnswer: true,
+    };
+    expect(phaseText(message)).toBe(text);
+    expect(isSilentAssistantTranscriptMessage(message)).toBe(text === "NO_REPLY");
+  },
+);
+
+it.each([
+  ["<fi", "nal>Done</final>", false],
+  ["<final>Done</fi", "nal>", false],
+  ["<fi", "nal>NO_REPLY</final>", true],
+  ["<final>NO_REPLY</fi", "nal>", true],
+] as const)("keeps split tag fragments together after %s", (first, second, silent) => {
+  const blocks = [first, second].map((text) => ({ type: "text", text }));
+  const message = { ...assistant(blocks), openclawSplitAnswer: true };
+  expect(phaseText(message)).toBe(first + second);
+  expect(extract(message, { phase: "final_answer" })).toBe(first + second);
+  expect(isSilentAssistantTranscriptMessage(message)).toBe(silent);
+  expect(
+    isSilentAssistantTranscriptMessage({
+      ...message,
+      openclawDelivery: { mediaUrls: ["https://example.test/counter.png"] },
+    }),
+  ).toBe(false);
+});
+
+it.each([true, false])(
+  "joins adjacent silence fragments only within one item (same=%s)",
+  (same) => {
+    const message = {
+      ...assistant([
+        phasedText("NO_", "final_answer", "first"),
+        phasedText("REPLY", "final_answer", same ? "first" : "second"),
+      ]),
+      openclawSplitAnswer: true,
+    };
+    expect(isSilentAssistantTranscriptMessage(message)).toBe(same);
+  },
+);
+
+it.each([commentary, { type: "thinking", thinking: "Checking." }])(
+  "keeps untagged text separate across $type",
+  (middle) => {
+    const message = {
+      ...assistant([{ type: "text", text: "NO_" }, middle, { type: "text", text: "REPLY" }]),
+      openclawSplitAnswer: true,
+    };
+    expect(phaseText(message)).toBe("NO_\nREPLY");
+    expect(isSilentAssistantTranscriptMessage(message)).toBe(false);
+  },
+);
+
+it("does not join a split silence token through a thinking block", () => {
+  const message = {
+    ...assistant([
+      { type: "text", text: "<fin" },
+      { type: "thinking", thinking: "Checking." },
+      { type: "text", text: "al>NO_REPLY</final>" },
+    ]),
+    openclawSplitAnswer: true,
+  };
+  expect.soft(isSilentAssistantTranscriptMessage(message)).toBe(false);
+  expect(phaseText(message)).toBe("<fin\nal>NO_REPLY</final>");
+});
+
+it.each(["commentary", "final_answer"] as const)(
+  "prefers a signed %s block to the settled split row phase",
+  (phase) => {
+    const message = {
+      ...assistant([phasedText("Selected.", phase, "selected")]),
+      openclawSplitAnswer: true,
+      phase: phase === "commentary" ? "final_answer" : "commentary",
+      stopReason: "stop",
+    };
+    expect(extract(message, { phase })).toBe("Selected.");
+    expect(messagePhase(message)).toBe(phase);
+    expect(resolveAssistantEventPhase({ message })).toBe(phase);
+    expect(resolveAssistantEventPhase({ message, phase: message.phase })).toBe(message.phase);
+    expect.soft(resolveAssistantEventPhase(message)).toBe(phase);
+    expect.soft(resolveAssistantEventPhase({ ...message, endTurn: false })).toBe("commentary");
+    expect(resolveAssistantEventPhase({ message: { ...message, endTurn: false } })).toBe(
+      "commentary",
+    );
+    expect(messagePhase({ ...message, endTurn: false })).toBe("commentary");
+  },
+);
+
+it("keeps unsigned split text in the message's explicit commentary phase", () => {
+  const message = {
+    ...assistant([{ type: "text", text: "Checking the counter." }]),
+    openclawSplitAnswer: true,
+    phase: "commentary",
+    stopReason: "stop",
+  };
+  expect(messagePhase(message)).toBe("commentary");
+  expect(extract(message, { phase: "commentary" })).toBe("Checking the counter.");
+  expect(phaseText(message)).toBeUndefined();
+});
+
+it.each([undefined, "commentary"])(
+  "retains a pending tool lead without reviving the unselected draft (phase=%s)",
+  (phase) => {
+    const explicit = phasedText("Selected.", "final_answer", "answer");
+    const message = {
+      ...assistant([
+        { type: "text", text: "Checking." },
+        { type: "toolCall", id: "lookup", name: "lookup", arguments: {} },
+        { type: "text", text: "Unsent draft." },
+        explicit,
+      ]),
+      phase,
+      openclawSplitAnswer: true,
+      stopReason: "toolUse",
+    };
+    expect(extract(message, { phase: "commentary" })).toBe("Checking.\nSelected.");
+    expect(extract(message, { phase: "final_answer" })).toBeUndefined();
+  },
+);
+
+it.each(["The final answer.", "NO_REPLY"])(
+  "keeps signed narration out of an unphased split answer: %s",
+  (text) => {
+    const progress = {
+      type: "text",
+      text: "Checking.",
+      textSignature: JSON.stringify({ v: 1, anthropicProgressUpdate: "narration" }),
+    };
+    const message = { ...assistant([progress, { type: "text", text }]), openclawSplitAnswer: true };
+    expect(phaseText(message)).toBe(text);
+    expect(isSilentAssistantTranscriptMessage(message)).toBe(text === "NO_REPLY");
+    expect(extract(message, { phase: "commentary" })).toBe(progress.text);
+  },
+);
+
+it("retains signed post-call progress beside an explicit pending selection", () => {
+  const progress = {
+    type: "text",
+    text: "Looking.",
+    textSignature: JSON.stringify({ v: 1, anthropicProgressUpdate: "progress" }),
+  };
+  const message = {
+    ...assistant([
+      { type: "toolCall", id: "lookup", name: "lookup", arguments: {} },
+      progress,
+      { type: "text", text: "Unselected." },
+      finalAnswer,
+    ]),
+    openclawSplitAnswer: true,
+    stopReason: "toolUse",
+  };
+  expect(extract(message, { phase: "commentary" })).toBe("Looking.\nActual final answer");
+  expect(phaseText(message)).toBeUndefined();
 });
 
 it("returns plain string content", () => {

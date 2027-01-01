@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AssistantMessage, Model, ModelRequestHeaders, StreamFn } from "@openclaw/llm-core";
+import { isRuntimeContextMessage, type Context } from "@openclaw/llm-core/types";
 import type OpenAI from "openai";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
@@ -18,6 +19,7 @@ import {
 import { resolveAzureDeploymentNameFromMap } from "../providers/azure-deployment-map.js";
 import { resolveOpenAIResponsesCacheRetention } from "../providers/openai-responses-cache-retention.js";
 import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
+import { restoreSplitResponses } from "../replay-turn-classification.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import {
   createFirstStreamEventAbortController,
@@ -123,6 +125,20 @@ import { redactIdentifier } from "./transport-utils.js";
 type ResponsesStreamParams = Parameters<typeof createResponsesStreamWithRecovery>[0] & {
   requestOptions: ReturnType<typeof buildOpenAISdkRequestOptions>;
 };
+
+function resumesToolRound(messages: Context["messages"]): boolean {
+  const index = messages.findLastIndex(
+    (row) =>
+      row.role !== "user" || !row.operatorMessage?.turnScoped || !isRuntimeContextMessage(row),
+  );
+  const tail = messages[index];
+  return (
+    tail?.role === "toolResult" ||
+    (tail?.role === "assistant" &&
+      tail.openclawSplitAnswer === true &&
+      restoreSplitResponses(messages.slice(0, index + 1)).at(-1)?.role === "toolResult")
+  );
+}
 
 function createResponsesTransportExecutor(config: {
   outputApi?: AssistantMessage["api"];
@@ -233,6 +249,9 @@ function createResponsesTransportExecutor(config: {
           request.multi_agent?.enabled !== true;
         const prepareRequest = async (request: ReturnType<typeof config.buildRequest>) => {
           let params = request;
+          const validateToolInput = options?.onPayload
+            ? persistent?.preserveCompactedToolInput(params)
+            : undefined;
           const validatePayload =
             persistent && responsesOptions?.missingCompactedDeadline && options?.onPayload
               ? preserveCompactedTransition(params, "hook")
@@ -245,6 +264,7 @@ function createResponsesTransportExecutor(config: {
             params = nextParams as typeof params;
           }
           validatePayload?.(params);
+          validateToolInput?.(params);
           params = sanitizeOpenAICodexResponsesParams(
             model,
             params as Record<string, unknown>,
@@ -350,7 +370,7 @@ function createResponsesTransportExecutor(config: {
           baseUrl: model.baseUrl,
           headers: httpHeaders,
           request: params,
-          resumingTool: context.messages.at(-1)?.role === "toolResult",
+          resumingTool: resumesToolRound(context.messages),
           missingDeadline: responsesOptions?.missingCompactedDeadline,
           cachePrewarm: responsesOptions?.cachePrewarm,
           messages: context.messages,

@@ -56,6 +56,226 @@ const unfenced = (chunks: string[], marker: string) =>
   chunks.flatMap((chunk) => chunk.split("\n").filter((line) => !line.startsWith(marker))).join("");
 
 describe("fenced block streaming", () => {
+  it.each([true, false])(
+    "checks provider identity for a pending final opener (same=%s)",
+    async (same) => {
+      const { emit, subscription, chunks } = fenceHarness(true);
+      const message = {
+        ...textAssistant(""),
+        content: ["<final", ">Done.</final>"].map((text, i) => ({
+          type: "text" as const,
+          text,
+          textSignature: JSON.stringify({
+            v: 1,
+            phase: "final_answer",
+            id: same ? "one" : "item-" + i,
+          }),
+        })),
+      };
+      emit({ type: "message_start", message: { role: "assistant" } });
+      emit({ type: "message_end", message });
+      await subscription.waitForPendingEvents();
+      expect(chunks().join("").trim()).toBe(same ? "Done." : "");
+    },
+  );
+  it.each([
+    ["<fin", "al>"],
+    ["<final", ">"],
+  ])("does not complete %s and %s across omitted commentary", async (left, right) => {
+    const { emit, subscription, chunks } = fenceHarness(true);
+    const message = {
+      role: "assistant",
+      content: [
+        { type: "text", text: left },
+        {
+          type: "text",
+          text: "Checking.",
+          textSignature: JSON.stringify({ v: 1, id: "note", phase: "commentary" }),
+        },
+        { type: "text", text: right + "Done</final>" },
+      ],
+    };
+    emit({ type: "message_start", message: { role: "assistant" } });
+    emit({ type: "message_end", message: { ...message, openclawSplitAnswer: true } });
+    await subscription.waitForPendingEvents();
+    expect(chunks()).toEqual([]);
+  });
+
+  it.each(
+    ["~~~", "~~~~~", "```", "`````"].flatMap((marker) =>
+      Array.from({ length: marker.length - 1 }, (_, i) => [
+        marker.slice(0, i + 1),
+        marker.slice(i + 1),
+      ]),
+    ),
+  )("closes an adjacent example across %s and %s", async (left, right) => {
+    const { emit, subscription, chunks } = fenceHarness(true);
+    const marker = left.charAt(0).repeat(3);
+    const first = marker + "ts\nfirst\n" + marker;
+    const second = left + right + "\n<final>literal</final>";
+    const message = textAssistant("<final>\n" + first);
+    message.content.push(
+      ...[second, left, right + "\nAfter\n</final>"].map((text) => ({
+        type: "text" as const,
+        text,
+      })),
+    );
+    emit({ type: "message_start", message: { role: "assistant" } });
+    emit({ type: "message_end", message });
+    await subscription.waitForPendingEvents();
+    expect(chunks().join("").trim()).toBe(first + "\n" + second + "\n" + left + right + "\nAfter");
+  });
+
+  it("keeps a literal first command in an ordinary signed code example", async () => {
+    const { emit, subscription, chunks } = fenceHarness();
+    const parts = ["~~~", "pwd\nls [ab]*\n~~~"];
+    const message = {
+      ...textAssistant(""),
+      content: parts.map((text) => ({
+        type: "text" as const,
+        text,
+        textSignature: JSON.stringify({ v: 1, phase: "final_answer", id: "same" }),
+      })),
+    };
+    emit({ type: "message_start", message: { role: "assistant" } });
+    emit({ type: "message_end", message });
+    await subscription.waitForPendingEvents();
+    expect(chunks().join("").trim()).toBe(parts.join("\n"));
+  });
+
+  it.each(
+    [false, true].flatMap((split) =>
+      [
+        ["~~~xml", "<tool_call>{}</tool_call>\n~~~"],
+        ["~~~xml", "[Tool Result for ID lookup]\nexample\n~~~"],
+        ["```", "pwd\nls [ab]*\n```"],
+        ["~~~", "ts\nconst n = 1;\n~~~"],
+      ].map((parts) => ({ parts, split })),
+    ),
+  )(
+    "keeps literal code across signed answer blocks: $parts (split=$split)",
+    async ({ parts, split }) => {
+      const { emit, subscription, chunks } = fenceHarness();
+      const message = {
+        ...textAssistant(""),
+        openclawSplitAnswer: split,
+        content: parts.map((text, index) => ({
+          type: "text" as const,
+          text,
+          textSignature: JSON.stringify({ v: 1, phase: "final_answer", id: String(index) }),
+        })),
+      };
+      emit({ type: "message_start", message: { role: "assistant" } });
+      emit({ type: "message_end", message });
+      await subscription.waitForPendingEvents();
+      expect(chunks().join("").trim()).toBe(parts.join("\n"));
+    },
+  );
+
+  it.each([
+    ["```", "ts", "const n = 1;"],
+    ["~~~", "ts", "const n = 1;"],
+    ["~~~", "xml", "<tool_call>{}</tool_call>"],
+    ["~~~", "sql", "SELECT 1;"],
+    ["~~~", "text", "[Tool Result for ID example]\nliteral output"],
+  ])(
+    "keeps the language on a split %s opener with recovery off: %s",
+    async (marker, language, example) => {
+      const { emit, subscription, chunks } = fenceHarness(true);
+      const split = language === "text" ? 2 : marker.length;
+      const message = textAssistant("<final>\n" + marker.slice(0, split));
+      const body = language + "\n" + example + "\n" + marker;
+      message.content.push({ type: "text", text: marker.slice(split) + body + "\n</final>" });
+      emit({ type: "message_start", message: { role: "assistant" } });
+      emit({ type: "message_end", message });
+      await subscription.waitForPendingEvents();
+      expect(chunks().join("").trim()).toBe(marker + body);
+    },
+  );
+
+  it.each(
+    ["```", "~~~"].flatMap((marker) =>
+      [marker.charAt(0), marker].flatMap((extension) =>
+        ["", "\n\n" + marker + "js\nrun();\n" + marker].map((later) => ({
+          marker,
+          extension,
+          later,
+        })),
+      ),
+    ),
+  )(
+    "keeps a split closing $marker plus $extension on one line with recovery off (later=$later)",
+    async ({ marker, extension, later }) => {
+      const { emit, subscription, chunks } = fenceHarness(true);
+      const code = marker + "ts\nconst n = 1;\n" + marker;
+      const message = textAssistant("<final>\n" + code);
+      message.content.push({ type: "text", text: extension + "\nAfter" + later + "\n</final>" });
+      emit({ type: "message_start", message: { role: "assistant" } });
+      emit({ type: "message_end", message });
+      await subscription.waitForPendingEvents();
+      expect(chunks().join("").trim()).toBe(code + extension + "\nAfter" + later);
+    },
+  );
+
+  it.each(
+    ["```", "~~~"].flatMap((marker) =>
+      [
+        { language: "python", split: false },
+        { language: "", split: false },
+        { language: "", split: true },
+      ].map(({ language, split }) => ({ marker, language, split })),
+    ),
+  )(
+    "separates adjacent $marker examples (language=$language, split=$split)",
+    async ({ marker, language, split }) => {
+      const { emit, subscription, chunks } = fenceHarness(true);
+      const first = marker + "ts\nconst n = 1;\n" + marker;
+      const second = marker + language + "\nn = 1\n" + marker;
+      const message = textAssistant("<final>\n" + first);
+      if (split) {
+        message.content.push(
+          { type: "text", text: second.slice(0, -marker.length - 1) },
+          { type: "text", text: marker + "\n</final>" },
+        );
+      } else {
+        message.content.push({ type: "text", text: second + "\n</final>" });
+      }
+      emit({ type: "message_start", message: { role: "assistant" } });
+      emit({ type: "message_end", message });
+      await subscription.waitForPendingEvents();
+      expect(chunks().join("").trim()).toBe(first + "\n" + second);
+    },
+  );
+
+  it.each([
+    "```literal```",
+    "~~~yaml",
+    "Example\n\n~~~yaml",
+    "Example\n\n```yaml",
+    "<final>literal</final>\n\n~~~~yaml\nvalue",
+  ])("preserves a literal marker line inside the next unlabelled example: %s", async (literal) => {
+    const { emit, subscription, chunks } = fenceHarness(true);
+    const marker = literal.includes("~~~") ? "~~~" : "```";
+    const first = marker + "ts\nconst n = 1;\n" + marker;
+    const second = marker + "\n" + literal + "\n" + marker;
+    const message = textAssistant("<final>\n" + first);
+    message.content.push({ type: "text", text: second + "\n</final>" });
+    emit({ type: "message_start", message: { role: "assistant" } });
+    emit({ type: "message_end", message });
+    await subscription.waitForPendingEvents();
+    expect(chunks().join("").trim()).toBe(first + "\n" + second);
+  });
+
+  it("delivers the final closing fence when its last marker is in a separate block", async () => {
+    const { emit, subscription, chunks } = fenceHarness();
+    const message = textAssistant("```ts\nconst n = 1;\n``");
+    message.content.push({ type: "text", text: "`" });
+    emit({ type: "message_start", message: { role: "assistant" } });
+    emit({ type: "message_end", message });
+    await subscription.waitForPendingEvents();
+    expect(chunks().join("").trim()).toBe("```ts\nconst n = 1;\n```");
+  });
+
   it("preserves an indented held fence boundary across a tool flush", async () => {
     const prefix = "Intro\n\n  ~~~";
     const tail = "xml\n  <final>literal</final>\n  ~~~\n\n<think>private</think>After";

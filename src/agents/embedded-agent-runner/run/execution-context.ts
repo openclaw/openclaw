@@ -8,7 +8,11 @@ import type { SessionSuspensionParams } from "../../session-suspension.js";
 import type { ToolOutcomeObserver } from "../../tool-outcome-observation.js";
 import type { resolveRunWorkspaceDir } from "../../workspace-run.js";
 import type { EmbeddedRunReplayState } from "../replay-state.js";
-import type { RunEmbeddedAgentParamsWithSessionFile, SummaryFallback } from "./internal-params.js";
+import type {
+  EmbeddedRunAttemptInternalParams,
+  RunEmbeddedAgentParamsWithSessionFile,
+  SummaryFallback,
+} from "./internal-params.js";
 import type { createEmbeddedRunLaneController } from "./lane-controller.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 import type { createEmbeddedRunProgressController } from "./progress-controller.js";
@@ -51,6 +55,7 @@ export type PreparedEmbeddedRunInput = {
 };
 
 export type PreparedEmbeddedAttemptDispatchInput = {
+  toolRepeatScope?: EmbeddedRunAttemptInternalParams["toolRepeatScope"];
   runInput: PreparedEmbeddedRunInput;
   preparedRuntime: Awaited<ReturnType<typeof prepareEmbeddedRunRuntime>>;
   contextEngine?: ContextEngine;

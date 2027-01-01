@@ -1,4 +1,11 @@
 import {
+  isToolCallTagPrefix,
+  stripToolCallXmlTagsInternal,
+  TOOL_CALL_QUICK_RE,
+  type ToolCallXmlProjection,
+  type StripToolCallXmlOptions,
+} from "../../../packages/markdown-core/src/tool-call-xml-transform.js";
+import {
   advanceProtectionScanState,
   createProtectionScanState,
 } from "../../../packages/tool-call-repair/src/protection-fast-path.js";
@@ -13,14 +20,7 @@ import {
   type TextFilter,
   type TextProjector,
 } from "./text-projection.js";
-import {
-  isToolCallTagPrefix,
-  stripToolCallXmlTagsInternal,
-  TOOL_CALL_QUICK_RE,
-  type ToolCallXmlProjection,
-  type StripToolCallXmlOptions,
-} from "./tool-call-xml-transform.js";
-export { stripToolCallXmlTags } from "./tool-call-xml-transform.js";
+export { stripToolCallXmlTags } from "../../../packages/markdown-core/src/tool-call-xml-transform.js";
 
 export function toolCallXmlTextFilter(
   options: StripToolCallXmlOptions = {},

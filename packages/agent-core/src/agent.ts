@@ -23,9 +23,14 @@ import { PendingMessageQueue, type SteeringTiming } from "./pending-message-queu
 import { resolveAgentReasoningOption } from "./reasoning.js";
 import { type AgentCoreStreamRuntimeDeps, resolveAgentCoreStreamFn } from "./runtime-deps.js";
 import { ToolInterruptions, type ToolInterruptionResult } from "./tool-interruption.js";
-import { createToolRepeatState, type ToolRepeatState } from "./tool-repeat-guard.js";
+import {
+  createToolRepeatState,
+  toolRepeatGuidanceId,
+  type ToolRepeatState,
+} from "./tool-repeat-guard.js";
 import {
   appendInterruptedTurnMessage,
+  canResumeSplitAnswer,
   createFailureMessage,
   isTurnHandoffAbort,
 } from "./turn-interruption.js";
@@ -86,6 +91,7 @@ export interface AgentOptions {
   getApiKey?: NonNullable<AgentLoopConfig["getApiKey"]>;
   onPayload?: SimpleStreamOptions["onPayload"];
   onResponse?: SimpleStreamOptions["onResponse"];
+  onResponseCompleted?: AgentLoopConfig["onResponseCompleted"];
   beforeToolCall?: NonNullable<AgentLoopConfig["beforeToolCall"]>;
   resolveDeferredTool?: AgentLoopConfig["resolveDeferredTool"];
   afterToolCall?: NonNullable<AgentLoopConfig["afterToolCall"]>;
@@ -114,8 +120,9 @@ export class Agent {
   >();
   private readonly steeringQueue: PendingMessageQueue;
   private readonly followUpQueue: PendingMessageQueue;
-  private toolRepeatState: ToolRepeatState = createToolRepeatState();
+  private toolRepeatState?: ToolRepeatState;
   private readonly toolInterruptions = new ToolInterruptions();
+  private readonly onResponseCompleted?: AgentOptions["onResponseCompleted"];
 
   public convertToLlm: NonNullable<AgentOptions["convertToLlm"]>;
   public transformContext?: NonNullable<AgentOptions["transformContext"]>;
@@ -176,6 +183,7 @@ export class Agent {
     this.getApiKey = options.getApiKey;
     this.onPayload = options.onPayload;
     this.onResponse = options.onResponse;
+    this.onResponseCompleted = options.onResponseCompleted;
     providerToolResultObserver.copy(options, this);
     this.beforeToolCall = options.beforeToolCall;
     this.resolveDeferredTool = options.resolveDeferredTool;
@@ -338,16 +346,22 @@ export class Agent {
       throw new Error("No messages to continue from");
     }
 
-    if (lastMessage.role === "assistant" || lastMessage.role === "toolResult") {
+    const recovery = (this.toolRepeatState ?? getInternalToolRepeatPolicy(this)?.state)?.recovery;
+    if (
+      lastMessage.role === "assistant" ||
+      lastMessage.role === "toolResult" ||
+      toolRepeatGuidanceId(lastMessage) ||
+      (recovery?.pendingGuidance && isOpenClawSystemUpdateMessage(lastMessage))
+    ) {
       const queuedSteering = this.steeringQueue.drain();
       if (queuedSteering.length > 0) {
-        await this.runPromptMessages(queuedSteering, { skipInitialSteeringPoll: true });
+        await this.runPromptMessages(queuedSteering, "steer");
         return;
       }
 
       const queuedFollowUps = this.followUpQueue.drain();
       if (queuedFollowUps.length > 0) {
-        await this.runPromptMessages(queuedFollowUps);
+        await this.runPromptMessages(queuedFollowUps, "followUp");
         return;
       }
     }
@@ -355,7 +369,8 @@ export class Agent {
     if (
       lastMessage.role === "assistant" &&
       lastMessage.stopReason !== "error" &&
-      lastMessage.stopReason !== "aborted"
+      lastMessage.stopReason !== "aborted" &&
+      !canResumeSplitAnswer(lastMessage, this.mutableState.messages)
     ) {
       throw new TranscriptNotContinuableError(lastMessage.role);
     }
@@ -365,7 +380,7 @@ export class Agent {
 
   private async runPromptMessages(
     messages: AgentMessage[],
-    options: { skipInitialSteeringPoll?: boolean } = {},
+    queuedInput?: "steer" | "followUp",
   ): Promise<void> {
     if (this.activeRun) {
       throw new Error("Agent is already processing.");
@@ -396,14 +411,14 @@ export class Agent {
           messages: this.mutableState.messages,
           tools: this.mutableState.tools.slice(),
         },
-        this.createLoopConfig(options),
+        this.createLoopConfig(queuedInput),
         (event) => this.processEvents(event),
         signal,
         this.streamFn,
         this.runtime,
       );
     } catch (error) {
-      if (this.runtime?.isLocalError?.(error)) {
+      if (error instanceof TranscriptNotContinuableError || this.runtime?.isLocalError?.(error)) {
         throw error;
       }
       const aborted = abortController.signal.aborted;
@@ -427,15 +442,13 @@ export class Agent {
     }
   }
 
-  private createLoopConfig(options: { skipInitialSteeringPoll?: boolean } = {}): AgentLoopConfig {
+  private createLoopConfig(queuedInput?: "steer" | "followUp"): AgentLoopConfig {
     const steeringQueue = this.steeringQueue;
     let firstPoll = true;
     const drainSteeringMessages = () => {
       const joiningPrompt = firstPoll;
       firstPoll = false;
-      return joiningPrompt && options.skipInitialSteeringPoll
-        ? []
-        : steeringQueue.drain({ joiningPrompt });
+      return joiningPrompt && queuedInput === "steer" ? [] : steeringQueue.drain({ joiningPrompt });
     };
     const getSteeringMessages = attachInternalSyncSteeringGetter(
       async () => drainSteeringMessages(),
@@ -455,6 +468,9 @@ export class Agent {
         },
       },
     );
+    const repeat = getInternalToolRepeatPolicy(this);
+    const resumeInput = !queuedInput && !this.toolRepeatState && repeat?.resumeInput;
+    this.toolRepeatState ??= repeat?.state ?? createToolRepeatState();
     const config: AgentLoopConfig = {
       toolInterruptions: this.toolInterruptions,
       model: this.mutableState.model,
@@ -467,13 +483,17 @@ export class Agent {
       sessionId: this.sessionId,
       onPayload: this.onPayload,
       onResponse: this.onResponse,
+      onResponseCompleted: this.onResponseCompleted,
       transport: this.transport,
       thinkingBudgets: this.thinkingBudgets,
       maxRetryDelayMs: this.maxRetryDelayMs,
       toolExecution: this.toolExecution,
       beforeToolCall: this.beforeToolCall,
-      toolRepeatGuard: getInternalToolRepeatPolicy(this)?.enabled,
-      onToolRepeat: getInternalToolRepeatPolicy(this)?.onVerdict,
+      toolRepeatGuard: repeat?.enabled,
+      toolRepeatRecoveryAttempts: repeat?.recoveryAttempts,
+      enforceFinalTag: repeat?.enforceFinalTag,
+      resumeToolRepeatInput: resumeInput,
+      onToolRepeat: repeat?.onVerdict,
       completesToolTurn: getInternalToolTurnCompletion(this),
       toolRepeatState: this.toolRepeatState,
       resolveDeferredTool: this.resolveDeferredTool,

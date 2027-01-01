@@ -1,4 +1,5 @@
 import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
+import { createToolRepeatState } from "../../../../packages/agent-core/src/tool-repeat-guard.js";
 import { getOwnedSessionTranscriptReader } from "../../../config/sessions/transcript-write-context.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
@@ -14,7 +15,7 @@ import {
 import { trackSteeredRecording } from "../../../sessions/reply-operation-steered-input.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../../agent-project-settings.js";
-import { isAgentToolRepeatGuardEnabled } from "../../agent-scope.js";
+import { resolveAgentToolRepeatPolicy } from "../../agent-scope.js";
 import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import { resolveUserTimezone } from "../../date-time.js";
 import { bootstrapHarnessContextEngine } from "../../harness/context-engine-lifecycle.js";
@@ -134,6 +135,11 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     ...clientTools,
   });
   const { allCustomTools, sessionToolAllowlist, ...clientToolRuntime } = preparedClientTools;
+  const repeat = resolveAgentToolRepeatPolicy(attempt.config, input.sessionAgentId);
+  const repeatState =
+    repeat.recoveryAttempts && attempt.toolRepeatScope
+      ? (attempt.toolRepeatScope.state ??= createToolRepeatState())
+      : undefined;
   const deferredToolInput = {
     attempt,
     clientTools,
@@ -169,7 +175,12 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
       input.sessionAgentId,
     ),
     toolRepeatPolicy: {
-      enabled: isAgentToolRepeatGuardEnabled(attempt.config, input.sessionAgentId),
+      ...repeat,
+      enforceFinalTag: attempt.enforceFinalTag,
+      state: repeatState,
+      resumeInput: Boolean(
+        repeatState && (attempt.replayCurrentTranscript || attempt.skipPreparedUserTurnMessage),
+      ),
       onVerdict: toolRepeatDiagnostics({ ...attempt, agentId: input.sessionAgentId }),
     },
   });

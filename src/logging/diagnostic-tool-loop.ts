@@ -64,7 +64,7 @@ export function toolRepeatDiagnostics({
       level: stop ? "critical" : "warning",
       action: stop ? "block" : "warn",
       detector: "tool_repeat",
-      message: stop ? "repeat limit reached; turn ended" : "redirect note added",
+      message: stop ? "repeat limit reached; call blocked" : "redirect note added",
     });
   };
 }

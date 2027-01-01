@@ -71,6 +71,10 @@ it.each(["word\u200bbreak", "👩‍💻", "می‌روم"])(
 describe("stripAssistantInternalScaffolding", () => {
   it.each([
     ["Hello\n<relevant-memories>\ninternal-only", "Hello\n"],
+    ["Tool result: <relevant-memories>\nprivate note", ""],
+    ['Tool result: [TOOL_RESULT]\n{"output":"internal"}\n[/TOOL_RESULT]\nDone.', "Done."],
+    ["Tool result: [TOOL_RESULT]\noutput: internal output\n[/TOOL_RESULT]\nDone.", "Done."],
+    ["Tool result: <relevant-memories>\ninternal note\n</relevant-memories>\nDone.", "Done."],
     [
       "<thinking>\nsecret\n</thinking>\n   \n<relevant-memories>\ninternal note\n</relevant-memories>\n  Visible",
       "  Visible",
@@ -193,6 +197,11 @@ describe("sanitizeAssistantVisibleText", () => {
     ['prefix <function_calls><invoke name="find">secret</invoke></function_calls> suffix'],
     ["[Tool Result for ID abc]\nstdout: hello", ""],
     [
+      '[Tool Result for ID lookup]\n{"title":"[Tool Guide]","detail":"hidden"}\n[Tool Call: lookup]\nArguments: {}\nDone.',
+      "Done.",
+    ],
+    ['[Tool Call: lookup]\nArguments: {"query":"[Tool Result for ID old]"}\nDone.', "Done."],
+    [
       [
         '<invoke name="read">payload</invoke></minimax:tool_call>',
         '<tool_result>{"output":"hidden"}</tool_result>',
@@ -212,26 +221,78 @@ describe("sanitizeAssistantVisibleText", () => {
   });
 });
 
+it.each([
+  ["Tool call: read {\nThe total is 42.", "The total is 42."],
+  ['Tool call: read\n\n{"total":42}', '{"total":42}'],
+  ["Tool call: read\r\n \t\r\n[1, 2]", "[1, 2]"],
+  ['Tool call: read\n{"path":"internal"}\nDone.', "Done."],
+  ['Tool call: read arguments:\n\n{"path":"internal"}\nDone.', "Done."],
+  ['Tool result: {"items": [\n  "internal value",\nThe total is 42.', "The total is 42."],
+  ['Tool result: [\n  {"path":"internal.txt"},\nDone.', "Done."],
+  ['Tool result: [\n  "internal value",\nThe total is 42.', "The total is 42."],
+  ['Tool result: [\n  "internal value",', ""],
+  ['Tool result: {\n  "items": [\n "internal value",\nThe total is 42.', "The total is 42."],
+  ['Tool call: read {\n"Result": the total is 42.', '"Result": the total is 42.'],
+  [
+    'Tool call: read {\n"Result": true, but only after closing.',
+    '"Result": true, but only after closing.',
+  ],
+  ['Tool call: read {\n"Result": 42 is the total.', '"Result": 42 is the total.'],
+  [
+    'Tool call: read {\n"Result": [Guide](https://example.test/)',
+    '"Result": [Guide](https://example.test/)',
+  ],
+  ['Tool call: read {\n"Result": {not a JSON object}.', '"Result": {not a JSON object}.'],
+  ['Tool call: read {\n"Result": "42" is the answer.', '"Result": "42" is the answer.'],
+  [
+    "Tool call: read {\nThe total is 42.\nUse `}` to close the example.",
+    "The total is 42.\nUse `}` to close the example.",
+  ],
+  ["Tool result: [1,\n[Guide](https://example.test/)", "[Guide](https://example.test/)"],
+  ['Tool call: read {\n  "items": [1,\n2]\n}\nConfirmed.', "Confirmed."],
+  ["Tool call: read {\n42", "42"],
+  ['Tool call: read {\n"Confirmed."', '"Confirmed."'],
+  ["Tool call: read {\n[Guide](https://example.test/)", "[Guide](https://example.test/)"],
+  ['Tool call: read {\n\n  "path": "internal",\nConfirmed.', "Confirmed."],
+  ['Tool call: read {\n  "path": "internal",\nThe total is 42.', "The total is 42."],
+  ["Tool result: [1,\nThe total is 42.", "The total is 42."],
+  ['Tool call: read {\n  "path": "internal"\n}\nThe total is 42.', "The total is 42."],
+  [
+    "~~~text\nTool call: read {\nThe total is 42.\n~~~",
+    "~~~text\nTool call: read {\nThe total is 42.\n~~~",
+  ],
+])("preserves answer lines outside tool traces: %j", (source, expected) => {
+  expect(stripAssistantInternalScaffolding(source)).toBe(expected);
+  expect(sanitizeAssistantVisibleTextWithProfile(source, "final-answer-delivery")).toBe(expected);
+  for (const size of [1, 4, 17]) {
+    expectChunkedProjection(source, size, expected);
+  }
+});
+
 describe("assistantTraceTextFilter streamed projection", () => {
   const prose = "An ordinary explanation continues with a function call and a tool call.\n";
   const code = 'const value = { label: "example", nested: { count: 42 } };\n';
 
   it.each([
     ["a real trace head", "", prose, "", true],
+    ["an unfinished trace", "", prose, "", true, "Tool call: read {\n"],
     ["a citation paragraph", "See [1] and use `foo`.\n\n", prose, "", true],
     ["an image paragraph", "See ![photo][id] and use `foo`.\n\n", prose, "", true],
     ["fenced payload markers", "```ts\n", code, "```\n", false],
     ["indented fenced payload markers", "   ~~~ts\n", code, "   ~~~\n", false],
     ["a reference before fenced markers", "[id]: /url\n\n```ts\n", code, "```\n", false],
-  ] as const)("bounds canonical work after %s", (_name, prefix, line, closing, trace) => {
-    const expected = prefix + line.repeat(256) + closing + "Done.";
-    expectBoundedWork(
-      trace ? assistantTraceTextFilter : plainToolCallTextFilter,
-      (trace ? "tool call: x\n" : "") + expected,
-      expected,
-      128,
-    );
-  });
+  ] as const)(
+    "bounds canonical work after %s",
+    (_name, prefix, line, closing, trace, header?: string) => {
+      const expected = prefix + line.repeat(256) + closing + "Done.";
+      expectBoundedWork(
+        trace ? assistantTraceTextFilter : plainToolCallTextFilter,
+        (trace ? (header ?? "tool call: x\n") : "") + expected,
+        expected,
+        128,
+      );
+    },
+  );
 
   it.each([" ", "\n"])("bounds trace work for prose separated by %j", (separator) => {
     const source = Array(256)
@@ -257,6 +318,8 @@ describe("assistantTraceTextFilter streamed projection", () => {
       "A\nZ",
     ],
     ['A\ntool call: read {"path":"a.ts"}\nZ', "A\nZ"],
+    ['A\ntool call: read\n  {"path":"a.ts"}\nZ', "A\nZ"],
+    ['A\ntool call: {\n  "path":"a.ts"\n}\nZ', "A\nZ"],
     ["A\n⚠️ 🛠️ Exec failed: `x` (exit 1)\nZ", "A\nZ"],
     ["A\n> 📊 Session Status: ok\nZ", "A\nZ"],
     ["A\n   📊 Session Status: ok\nZ", "A\nZ"],

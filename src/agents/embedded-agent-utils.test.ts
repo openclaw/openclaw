@@ -2,6 +2,7 @@ import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
 import {
   createAssistantVisibleStreamText,
+  extractAssistantCommentaryText,
   extractEmbeddedAssistantText,
   extractAssistantThinking,
   extractAssistantVisibleText,
@@ -345,6 +346,43 @@ describe("stripDowngradedToolCallText", () => {
 });
 
 describe("extractAssistantVisibleText", () => {
+  it("routes a held split tool lead to commentary instead of the answer", () => {
+    const message = {
+      content: [
+        { type: "text", text: "Checking." },
+        { type: "toolCall", id: "lookup", name: "lookup", arguments: {} },
+      ],
+      openclawSplitAnswer: true,
+      stopReason: "toolUse",
+    };
+    expect.soft(extractAssistantCommentaryText(message)).toBe("Checking.");
+    expect(extractAssistantVisibleText(message)).toBe("");
+  });
+
+  it("separates signed narration from a split answer without changing normal display", () => {
+    const progress = {
+      type: "text" as const,
+      text: "Checking.",
+      textSignature: JSON.stringify({ v: 1, anthropicProgressUpdate: "narration" }),
+    };
+    const message = makeAssistantMessage({ content: [progress, { type: "text", text: "Done." }] });
+    expect(extractAssistantVisibleText(message)).toBe("Checking.\nDone.");
+    expect(extractAssistantVisibleText({ ...message, openclawSplitAnswer: true })).toBe("Done.");
+    const signed = {
+      ...message,
+      openclawSplitAnswer: true,
+      content: [
+        progress,
+        {
+          type: "text",
+          text: "Done.",
+          textSignature: JSON.stringify({ v: 1, id: "answer", phase: "final_answer" }),
+        },
+      ],
+    };
+    expect(extractAssistantVisibleText(signed)).toBe("Done.");
+    expect(extractAssistantCommentaryText(signed)).toBe("Checking.");
+  });
   it.each(["Visible prefix <think>private reasoning tail", ""])(
     "captures legacy string content before it changes: %j",
     (content) => {

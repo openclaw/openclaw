@@ -1,9 +1,19 @@
 import { isResponsesOutputLimitToolCallError } from "@openclaw/ai/diagnostics";
-import { prepareSystemPrompt, providerRequestObservation } from "@openclaw/ai/internal/shared";
+import {
+  resolvePostToolReply,
+  splitReplyDisplayContent,
+  hasFinalAnswerAfterToolCalls,
+  hasUnphasedAnswerBesideCommentary,
+  isUnphasedText,
+  prepareSystemPrompt,
+  providerRequestObservation,
+  restoreSplitResponses,
+} from "@openclaw/ai/internal/shared";
 import { createEmptyTransportUsage } from "@openclaw/ai/transports";
 import {
   appendTextDeltaToAssistantMessage,
   DEGENERATE_OUTPUT_ERROR_CODE,
+  isPendingSplitAnswer,
   PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE,
   REPETITIVE_OUTPUT_ERROR_CODE,
 } from "@openclaw/llm-core";
@@ -11,10 +21,12 @@ import type {
   AssistantMessage,
   AssistantMessageEvent,
   Context,
+  TextContent,
   ToolResultMessage,
 } from "@openclaw/llm-core";
 import { AssistantRepetitionGuard } from "./assistant-repetition-guard.js";
 import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "./errors.js";
+import { convertToLlm } from "./harness/messages.js";
 import { uuidv7 } from "./harness/session/uuid.js";
 import {
   copyInternalToolResultState,
@@ -27,10 +39,16 @@ import {
   runAgentCoreStream,
 } from "./runtime-deps.js";
 import { createStreamSteering } from "./stream-steering.js";
-import { mergeToolExecutionFailure } from "./tool-batch-completion.js";
+import { hasTerminalToolOutput, mergeToolExecutionFailure } from "./tool-batch-completion.js";
 import type { FinalizedToolCallOutcome } from "./tool-call-outcome.js";
 import { resolveAgentAssistantTurnId } from "./tool-execution-context.js";
-import type { ToolRepeatVerdict } from "./tool-repeat-guard.js";
+import {
+  toolRepeatGuidanceId,
+  mayBlockNextToolCall,
+  mayBlockPendingToolCalls,
+  type ToolRepeatVerdict,
+} from "./tool-repeat-guard.js";
+import { createFailureMessage } from "./turn-interruption.js";
 import { withToolResultContentSource } from "./turn-taint.js";
 import type {
   AgentContext,
@@ -45,6 +63,7 @@ import type {
 export type AgentEventSink = (event: AgentEvent) => Promise<void> | void;
 
 export type AsyncToolBatchScheduling = {
+  onRepeatDecision?: (blocked: boolean) => Promise<void> | void;
   waitForPrevious: () => Promise<void>;
   onParallelStarted: () => void;
   onTerminalLoop: () => void;
@@ -125,7 +144,8 @@ export async function emitToolResultMessage(
     isError: boolean;
     resultContentSource?: ObservedToolResultContentSource;
   },
-  emit: AgentEventSink,
+  emit: AgentEventSink | undefined,
+  recoveryPending?: boolean,
 ): Promise<ToolResultMessage> {
   const message = copyInternalToolResultState(
     finalized.result,
@@ -134,6 +154,7 @@ export async function emitToolResultMessage(
         role: "toolResult",
         toolCallId: finalized.toolCall.id,
         toolName: finalized.toolCall.name,
+        ...(recoveryPending === undefined ? {} : { openclawRecoveryPending: recoveryPending }),
         content: finalized.result.content ?? [],
         details: finalized.result.details,
         isError: finalized.isError,
@@ -142,10 +163,64 @@ export async function emitToolResultMessage(
       finalized.resultContentSource,
     ),
   );
+  return emit ? publishToolResultMessage(message, emit) : message;
+}
+
+export async function publishToolResultMessage(message: ToolResultMessage, emit: AgentEventSink) {
   await emit({ type: "message_start", message });
   const event = { type: "message_end" as const, message };
   await emit(event);
   return event.message;
+}
+
+export async function settleFailedAnswer(
+  commit: ((answer: AssistantMessage) => Promise<AssistantMessage>) | undefined,
+  message: AssistantMessage,
+  error: unknown,
+): Promise<void> {
+  if (!commit) {
+    return;
+  }
+  try {
+    await commit({ ...message, content: [], stopReason: "error", endTurn: false });
+  } catch (commitError) {
+    throw mergeToolExecutionFailure({ error }, commitError).error;
+  }
+}
+
+function providerReplay(messages: AgentMessage[]): AgentMessage[] {
+  if (
+    !messages.some(
+      (message) =>
+        (message.role === "assistant" && message.openclawSplitAnswer) ||
+        toolRepeatGuidanceId(message),
+    )
+  ) {
+    return messages;
+  }
+  const replay: AgentMessage[] = [];
+  const response: Context["messages"] = [];
+  const flush = () => {
+    if (!response.length) {
+      return;
+    }
+    for (const message of restoreSplitResponses(response)) {
+      replay.push(message);
+    }
+    response.length = 0;
+  };
+  for (const message of messages) {
+    if (message.role === "assistant" || message.role === "toolResult") {
+      response.push(message);
+    } else {
+      flush();
+      replay.push(
+        toolRepeatGuidanceId(message) ? (convertToLlm([message])[0] ?? message) : message,
+      );
+    }
+  }
+  flush();
+  return replay;
 }
 
 export async function streamAgentResponse(
@@ -169,13 +244,14 @@ export async function streamAgentResponse(
   executedIds: Set<string>;
   batches: ExecutedToolCallBatch[];
   continuationRequired: boolean;
+  commitAnswer?: (answer: AssistantMessage) => Promise<AssistantMessage>;
 }> {
-  const sourceMessages = [...context.messages];
+  const sourceMessages = providerReplay([...context.messages]);
   const convertMessages = async (messages: AgentMessage[], projectionSignal = signal) => {
     const transformed = config.transformContext
       ? await config.transformContext(messages, projectionSignal)
       : messages;
-    return config.convertToLlm(
+    const converted = await config.convertToLlm(
       transformed.map<AgentMessage>((message) => {
         if (message.role !== "custom" || message.customType !== "openclaw:turn-aborted") {
           return message;
@@ -190,6 +266,46 @@ export async function streamAgentResponse(
         };
       }),
     );
+    const updates = new Map<number, Extract<AgentMessage, { role: "user" }>[]>();
+    for (const message of messages) {
+      if (
+        message.role === "user" &&
+        message.operatorMessage?.turnScoped &&
+        message.runtimeContext
+      ) {
+        const group = updates.get(message.timestamp) ?? [];
+        group.push(message);
+        updates.set(message.timestamp, group);
+      }
+    }
+    if (!updates.size) {
+      return converted;
+    }
+    const updateContent = (content: Extract<AgentMessage, { role: "user" }>["content"]) =>
+      Array.isArray(content) && content.every((block) => block.type === "text")
+        ? content.map((block) => block.text).join("")
+        : content;
+    let restored: Context["messages"] | undefined;
+    for (const [index, row] of converted.entries()) {
+      if (row.role !== "user" || (row.operatorMessage && row.runtimeContext)) {
+        continue;
+      }
+      const candidates = updates.get(row.timestamp);
+      if (!candidates) {
+        continue;
+      }
+      const content = updateContent(row.content);
+      const original = candidates.find((candidate) => updateContent(candidate.content) === content);
+      if (original) {
+        restored ??= converted.slice();
+        restored[index] = {
+          ...row,
+          operatorMessage: original.operatorMessage,
+          runtimeContext: original.runtimeContext,
+        };
+      }
+    }
+    return restored ?? converted;
   };
   const llmMessages = await convertMessages(sourceMessages);
   let requestPrefix: string | undefined;
@@ -268,6 +384,37 @@ export async function streamAgentResponse(
       }
     }
   };
+  const recoveryEnabled =
+    Boolean(config.toolRepeatRecoveryAttempts) && config.toolRepeatGuard !== false;
+  const recovering = recoveryEnabled && Boolean(config.toolRepeatState?.recovery);
+  const canRecoverToolCalls =
+    recovering ||
+    (recoveryEnabled && Boolean(llmContext.tools?.length || config.resolveDeferredTool));
+  const hasHeldLead = (content: AssistantMessage["content"]) => {
+    if (!canRecoverToolCalls) {
+      return false;
+    }
+    const lastCall = content.findLastIndex((block) => block.type === "toolCall");
+    for (let i = 0; i < lastCall; i++) {
+      if (content[i]?.type === "text") {
+        return true;
+      }
+    }
+    return false;
+  };
+  let classifiedContentCount = 0;
+  let responseHasDenial = false;
+  let pendingHold: boolean | undefined =
+    recoveryEnabled && mayBlockNextToolCall(config.toolRepeatState) ? true : undefined;
+  let unfinishedCalls: Set<number> | undefined;
+  const shouldHoldForSettlement = (
+    content: AssistantMessage["content"],
+    unfinished?: ReadonlySet<number>,
+  ) =>
+    recoveryEnabled &&
+    (responseHasDenial ||
+      mayBlockPendingToolCalls(config, context.tools, content, classifiedContentCount, unfinished));
+  let repeatDecision: Promise<void> | undefined;
   const enqueueTools = (message: AssistantMessage, offset?: number) => {
     if (message.stopReason === "error" || message.stopReason === "aborted") {
       return;
@@ -295,12 +442,12 @@ export async function streamAgentResponse(
     }
     const previousExecutions = executions;
     const previousAdmission = admissions;
-    // SAFETY: Promise construction assigns the admission release synchronously.
-    let releaseAdmission!: () => void;
-    admissions = new Promise<void>((resolve) => {
-      releaseAdmission = resolve;
-    });
-    const execution = previousAdmission
+    const previousDecision = repeatDecision ?? previousAdmission;
+    const decision = recoveryEnabled ? Promise.withResolvers<void>() : undefined;
+    repeatDecision = decision?.promise;
+    const admission = Promise.withResolvers<void>();
+    admissions = admission.promise;
+    const execution = previousDecision
       .then(async () => {
         let batchSignal = executionSignal;
         if (toolRepeatStopped) {
@@ -308,8 +455,17 @@ export async function streamAgentResponse(
           await previousExecutions;
         }
         const batch = await executeAsyncTools(message, calls, batchSignal, emitToolEvent, {
+          onRepeatDecision: decision
+            ? async (blocked) => {
+                responseHasDenial ||= blocked;
+                pendingHold = undefined;
+                classifiedContentCount += message.content.length;
+                decision.resolve();
+                await previousAdmission;
+              }
+            : undefined,
           waitForPrevious: () => previousExecutions,
-          onParallelStarted: releaseAdmission,
+          onParallelStarted: admission.resolve,
           onTerminalLoop,
           hasUnobservedAsyncToolResults,
         });
@@ -322,7 +478,10 @@ export async function streamAgentResponse(
         executionFailure = mergeToolExecutionFailure(executionFailure, error);
         executionAbort.abort(error);
       })
-      .finally(releaseAdmission);
+      .finally(() => {
+        decision?.resolve();
+        admission.resolve();
+      });
     executions = Promise.all([previousExecutions, execution]).then(() => {});
   };
   let responseFailure: ExecutedToolCallBatch["fatal"];
@@ -351,23 +510,177 @@ export async function streamAgentResponse(
         let partialMessage: AssistantMessage | null = null;
         let partialIndex: number | undefined;
         let committedContentCount = 0;
+        let pendingTextEnd:
+          | { update: Extract<AgentEvent, { type: "message_update" }>; index: number }
+          | undefined;
+        let lastHeldIndex = -1;
+        let releasedText: Map<number, TextContent> | undefined;
         let streamedTurnId: string | undefined;
 
         const remainingFragment = (message: AssistantMessage) =>
           committedContentCount === 0
             ? message
             : { ...message, content: message.content.slice(committedContentCount) };
-        const commitFragment = async (message: AssistantMessage) => {
+        const toolPrefix = (
+          message: AssistantMessage,
+          content: AssistantMessage["content"],
+        ): AssistantMessage => {
+          const prefix: AssistantMessage = {
+            ...message,
+            content,
+            stopReason: "toolUse",
+            usage: createEmptyTransportUsage(),
+          };
+          if (recoveryEnabled) {
+            delete prefix.openclawDelivery;
+          }
+          return prefix;
+        };
+        const canHoldAnswer = (message: AssistantMessage) =>
+          lastHeldIndex >= committedContentCount ||
+          canRecoverToolCalls ||
+          message.openclawSplitAnswer;
+        const settleAnswer = (message: AssistantMessage): AssistantMessage => {
+          if (!signal?.aborted || !canHoldAnswer(message)) {
+            if (
+              isPendingSplitAnswer(message) &&
+              !("display" in message) &&
+              !("openclawDisplayContent" in message) &&
+              message.content.some((block) => block.type === "text")
+            ) {
+              return Object.assign({}, message, {
+                openclawDisplayContent: splitReplyDisplayContent(message.content, "commentary"),
+              });
+            }
+            return message;
+          }
+          const content: AssistantMessage["content"] = [];
+          for (const [index, block] of message.content.entries()) {
+            const kept =
+              block.type === "text" ? releasedText?.get(committedContentCount + index) : block;
+            if (kept) {
+              content.push(kept);
+            }
+          }
+          if (content.some((block) => block.type === "toolCall")) {
+            return { ...message, content };
+          }
+          if (!content.length) {
+            content.push({ type: "text", text: "" });
+          }
+          if (message.stopReason === "aborted") {
+            return { ...message, content };
+          }
+          return prepareAssistantMessage({
+            ...createFailureMessage(
+              config.model,
+              signal.reason instanceof Error ? signal.reason : new Error("Agent run aborted"),
+              true,
+            ),
+            content,
+            responseId: message.responseId,
+            turnId: message.turnId,
+            usage: message.usage,
+          });
+        };
+        const startFragment = async (message: AssistantMessage) => {
+          partialIndex = context.messages.push(message) - 1;
+          await emit({ type: "message_start", message: { ...message } });
+          return partialIndex;
+        };
+        const commitFragment = async (
+          source: AssistantMessage,
+          delivery?: "prefix" | "progress",
+        ) => {
+          const fragment: AssistantMessage =
+            delivery &&
+            source.content.some((block) => block.type === "toolCall") &&
+            source.content.some((block) => block.type === "text")
+              ? {
+                  ...source,
+                  openclawSplitAnswer: true,
+                  ...(source.stopReason === "stop" ? { endTurn: false } : {}),
+                }
+              : source;
+          let message = settleAnswer(fragment);
           if (partialIndex === undefined) {
-            context.messages.push(message);
-            await emit({ type: "message_start", message: { ...message } });
+            const index = await startFragment(message);
+            if (signal?.aborted) {
+              message = settleAnswer(fragment);
+              context.messages[index] = message;
+            }
           } else {
             context.messages.splice(partialIndex, 1);
             context.messages.push(message);
           }
+          if (
+            pendingTextEnd &&
+            (delivery !== "prefix" ||
+              pendingTextEnd.index < committedContentCount + message.content.length)
+          ) {
+            const { update, index } = pendingTextEnd;
+            pendingTextEnd = undefined;
+            const event = update.assistantMessageEvent;
+            const contentIndex = index - committedContentCount;
+            const block = message.content[contentIndex];
+            if (event.type === "text_end" && block?.type === "text") {
+              if (
+                !delivery &&
+                !signal?.aborted &&
+                !("display" in message && message.display === false) &&
+                hasFinalAnswerAfterToolCalls(message, config.enforceFinalTag) &&
+                (message.content.length === 1 ||
+                  (resolvePostToolReply(
+                    {
+                      stopReason: message.stopReason,
+                      content: [block],
+                    },
+                    config.enforceFinalTag,
+                  )?.kind === "final_answer" &&
+                    !hasFinalAnswerAfterToolCalls(
+                      {
+                        stopReason: message.stopReason,
+                        content: message.content.filter((_, i) => i !== contentIndex),
+                      },
+                      config.enforceFinalTag,
+                    )))
+              ) {
+                delete update.holdForToolSettlement;
+                (releasedText ??= new Map()).set(index, block);
+              }
+              const committedIndex = context.messages.length - 1;
+              await emit({
+                ...update,
+                message,
+                assistantMessageEvent: {
+                  ...event,
+                  contentIndex,
+                  content: block.text,
+                  partial: message,
+                },
+              });
+              if (signal?.aborted && context.messages[committedIndex] === message) {
+                message = settleAnswer(fragment);
+                context.messages[committedIndex] = message;
+              }
+            }
+          }
           partialIndex = undefined;
           newMessages.push(message);
-          await emit({ type: "message_end", message });
+          await emit({
+            type: "message_end",
+            message,
+            ...(delivery === "prefix" ? { responseContinues: true as const } : {}),
+            ...(delivery ||
+            (canHoldAnswer(message) &&
+              (signal?.aborted ||
+                message.stopReason === "aborted" ||
+                message.stopReason === "error")) ||
+            isPendingSplitAnswer(message)
+              ? { holdForToolSettlement: true as const }
+              : {}),
+          });
+          return message;
         };
 
         function projectEvent(
@@ -390,6 +703,10 @@ export async function streamAgentResponse(
         }
 
         for await (const event of response) {
+          if (pendingTextEnd && event.type !== "done") {
+            await emit(pendingTextEnd.update);
+            pendingTextEnd = undefined;
+          }
           switch (event.type) {
             case "start": {
               if (signal?.aborted) {
@@ -397,9 +714,7 @@ export async function streamAgentResponse(
               }
               const message = event.partial;
               partialMessage = message;
-              partialIndex = context.messages.length;
-              context.messages.push(message);
-              await emit({ type: "message_start", message: { ...message } });
+              await startFragment(message);
               break;
             }
 
@@ -478,9 +793,7 @@ export async function streamAgentResponse(
                 }
                 const fragment = remainingFragment(message);
                 if (partialIndex === undefined) {
-                  partialIndex = context.messages.length;
-                  context.messages.push(fragment);
-                  await emit({ type: "message_start", message: { ...fragment } });
+                  await startFragment(fragment);
                   if (signal?.aborted) {
                     continue;
                   }
@@ -489,14 +802,63 @@ export async function streamAgentResponse(
                 }
                 const completedToolCall = event.type === "toolcall_end";
                 const fragmentEvent = projectEvent(event, fragment, completedToolCall);
-                await emit({
+                if (
+                  recoveryEnabled &&
+                  (event.type === "toolcall_start" || event.type === "toolcall_delta")
+                ) {
+                  (unfinishedCalls ??= new Set()).add(event.contentIndex);
+                  pendingHold = undefined;
+                } else if (completedToolCall) {
+                  unfinishedCalls?.delete(event.contentIndex);
+                  pendingHold = undefined;
+                }
+                const holdForToolSettlement =
+                  (event.type === "text_start" ||
+                    event.type === "text_delta" ||
+                    event.type === "text_end") &&
+                  ((pendingHold ??=
+                    shouldHoldForSettlement(message.content, unfinishedCalls) ||
+                    hasHeldLead(fragment.content)) ||
+                    (canRecoverToolCalls && isUnphasedText(message.content[event.contentIndex])));
+                const deferTextEnd =
+                  canRecoverToolCalls && event.type === "text_end" && !holdForToolSettlement;
+                const held =
+                  holdForToolSettlement ||
+                  deferTextEnd ||
+                  (event.type === "text_delta" &&
+                    canRecoverToolCalls &&
+                    (recovering ||
+                      committedContentCount > 0 ||
+                      message.content.some((item) => item.type === "toolCall")));
+                if (held) {
+                  lastHeldIndex = Math.max(lastHeldIndex, event.contentIndex);
+                } else if (
+                  canRecoverToolCalls &&
+                  (event.type === "text_delta" || event.type === "text_end")
+                ) {
+                  const block = message.content[event.contentIndex];
+                  if (block?.type === "text") {
+                    const text =
+                      event.type === "text_end"
+                        ? event.content
+                        : (releasedText?.get(event.contentIndex)?.text ?? "") + event.delta;
+                    (releasedText ??= new Map()).set(event.contentIndex, { ...block, text });
+                  }
+                }
+                const update: Extract<AgentEvent, { type: "message_update" }> = {
                   type: "message_update",
+                  ...(held ? { holdForToolSettlement: true as const } : {}),
                   assistantMessageEvent: fragmentEvent,
                   message:
                     event.type === "text_delta" && !event.partial
                       ? Object.freeze(fragment)
                       : { ...fragment },
-                });
+                };
+                if (deferTextEnd) {
+                  pendingTextEnd = { update, index: event.contentIndex };
+                } else {
+                  await emit(update);
+                }
                 if (
                   completedToolCall &&
                   event.toolCall.async &&
@@ -505,18 +867,18 @@ export async function streamAgentResponse(
                     .slice(committedContentCount, event.contentIndex)
                     .every((item) => item.type !== "toolCall" || item.async === true)
                 ) {
-                  let prefix = structuredClone({
-                    ...message,
-                    content: message.content.slice(committedContentCount, event.contentIndex + 1),
-                  });
+                  let prefix = structuredClone(
+                    toolPrefix(
+                      message,
+                      message.content.slice(committedContentCount, event.contentIndex + 1),
+                    ),
+                  );
                   if (streamedTurnId) {
                     prefix.turnId = streamedTurnId;
                   }
-                  prefix.stopReason = "toolUse";
-                  prefix.usage = createEmptyTransportUsage();
                   prefix = prepareAssistantMessage(ensureToolTurnIdentity(prefix));
                   streamedTurnId ??= prefix.turnId;
-                  await commitFragment(prefix);
+                  await commitFragment(prefix, recoveryEnabled ? "prefix" : undefined);
                   enqueueTools(prefix, committedContentCount);
                   committedContentCount = event.contentIndex + 1;
                 }
@@ -555,35 +917,145 @@ export async function streamAgentResponse(
           if (outputLimit) {
             await executions;
           }
-          const tail = remainingFragment(result);
-          const finalMessage = prepareAssistantMessage(
+          const remainder = remainingFragment(result);
+          const normalizedToolTail =
+            committedContentCount > 0 &&
+            remainder.stopReason === "toolUse" &&
+            !remainder.content.some((item) => item.type === "toolCall");
+          let finalMessage: AssistantMessage & { display?: boolean } = prepareAssistantMessage(
             ensureToolTurnIdentity(
               removeNonExecutableToolCalls({
-                ...tail,
-                ...(committedContentCount > 0 &&
-                tail.stopReason === "toolUse" &&
-                !tail.content.some((item) => item.type === "toolCall")
-                  ? { stopReason: "stop" as const }
-                  : {}),
+                ...remainder,
+                ...(normalizedToolTail ? { stopReason: "stop" as const } : {}),
                 ...(streamedTurnId ? { turnId: streamedTurnId } : {}),
                 ...(outputLimit && signal?.aborted
                   ? { stopReason: "aborted" }
-                  : outputLimit && batches.length > 0 && batches.every((batch) => batch.terminate)
+                  : outputLimit && hasTerminalToolOutput(batches)
                     ? { errorCode: PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE }
                     : {}),
               }),
             ),
           );
-          await commitFragment(finalMessage);
-          if (executedIds.size > 0) {
-            enqueueTools(finalMessage);
+          let commitAnswer: ((answer: AssistantMessage) => Promise<AssistantMessage>) | undefined;
+          const pendingTools =
+            recoveryEnabled &&
+            finalMessage.content.some(
+              (item) => item.type === "toolCall" && !executedIds.has(item.id),
+            );
+          const successful =
+            finalMessage.stopReason === "stop" || finalMessage.stopReason === "toolUse";
+          const projection =
+            recoveryEnabled && successful
+              ? resolvePostToolReply(finalMessage, config.enforceFinalTag)
+              : undefined;
+          const answer = projection?.kind;
+          const split =
+            recoveryEnabled &&
+            (successful || finalMessage.stopReason === "length") &&
+            (committedContentCount > 0 ||
+              (pendingTools &&
+                (finalMessage.stopReason !== "toolUse" ||
+                  answer !== undefined ||
+                  signal?.aborted)));
+          if (split) {
+            const boundary =
+              finalMessage.content.findLastIndex((item) => item.type === "toolCall") + 1;
+            if (boundary > 0) {
+              const prefix = await commitFragment(
+                toolPrefix(finalMessage, finalMessage.content.slice(0, boundary)),
+                "prefix",
+              );
+              committedContentCount += boundary;
+              enqueueTools(prefix);
+            }
+            finalMessage = {
+              ...finalMessage,
+              content: finalMessage.content.slice(boundary),
+              stopReason: finalMessage.stopReason === "length" ? "length" : "stop",
+              openclawSplitAnswer: true,
+            };
+          }
+          const mixedAnswer = recoveryEnabled && hasUnphasedAnswerBesideCommentary(finalMessage);
+          const settleReply = (message: AssistantMessage & { display?: boolean }) => {
+            if (
+              !projection ||
+              message.endTurn === false ||
+              message.stopReason !== "stop" ||
+              signal?.aborted ||
+              message.display !== undefined ||
+              "openclawDisplayContent" in message
+            ) {
+              return message;
+            }
+            if (answer === "silent") {
+              return { ...message, display: false };
+            }
+            const display =
+              projection.displayContent ??
+              (mixedAnswer && answer === "unphased" ? message.content : undefined);
+            return display
+              ? {
+                  ...message,
+                  openclawDisplayContent: splitReplyDisplayContent(display, "final_answer"),
+                }
+              : message;
+          };
+          if (split) {
+            commitAnswer = (message) => {
+              if (
+                !answer &&
+                message.stopReason === "stop" &&
+                message.endTurn !== false &&
+                message.content.some((block) => block.type === "text" && block.text.trim())
+              ) {
+                return commitFragment({ ...message, endTurn: false, openclawToolTurnEnded: true });
+              }
+              return commitFragment(settleReply(message));
+            };
+            if (partialIndex === undefined && !signal?.aborted && answer && answer !== "silent") {
+              if (repeatDecision && shouldHoldForSettlement(result.content)) {
+                await repeatDecision;
+              }
+              if (!responseHasDenial && !executionFailure && !signal?.aborted) {
+                await startFragment(finalMessage);
+              }
+            }
+          } else {
+            const unfinished = recoveryEnabled && finalMessage.endTurn === false;
+            const progress =
+              pendingTools ||
+              unfinished ||
+              hasHeldLead(finalMessage.content) ||
+              shouldHoldForSettlement(result.content);
+            if ((unfinished && successful) || mixedAnswer) {
+              finalMessage = { ...finalMessage, openclawSplitAnswer: true };
+            }
+            finalMessage = await commitFragment(
+              settleReply(finalMessage),
+              progress && !answer ? "progress" : undefined,
+            );
+            if (executedIds.size > 0) {
+              enqueueTools(finalMessage);
+            }
           }
           await executions;
-          if (executionFailure) {
-            throw executionFailure.error;
+          let continuationRequired: boolean;
+          try {
+            if (executionFailure) {
+              throw executionFailure.error;
+            }
+            continuationRequired = await steering.finish();
+          } catch (error) {
+            await settleFailedAnswer(commitAnswer, finalMessage, error);
+            throw error;
           }
-          const continuationRequired = await steering.finish();
-          return { message: finalMessage, executedIds, batches, continuationRequired };
+          return {
+            message: finalMessage,
+            executedIds,
+            batches,
+            continuationRequired,
+            commitAnswer,
+          };
         }
       },
       runtime,

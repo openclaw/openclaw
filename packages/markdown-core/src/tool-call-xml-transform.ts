@@ -3,10 +3,14 @@ import {
   consumeLineBreak,
   skipHorizontalWhitespace,
   skipWhitespace,
-} from "../../../packages/tool-call-repair/src/grammar.js";
-import { findCodeRegions, isInsideCode } from "./code-ranges.js";
-import type { findCodeOwnership } from "./code-regions.js";
+} from "../../tool-call-repair/src/grammar.js";
+import { isInAssistantTraceLine } from "./assistant-trace-lines.js";
 import { isGlmArgPayload } from "./glm-arg-key-payload.js";
+import {
+  findMarkdownCodeRegions as findCodeRegions,
+  isInsideMarkdownCodeRegion as isInsideCode,
+} from "./markdown-code-regions.js";
+import type { parseMarkdownOwnership } from "./reasoning-tag-parser.js";
 import { createQuotedStringScanner, parseXmlTagAt, type ParsedToolCallTag } from "./xml-tag-at.js";
 
 export const TOOL_CALL_QUICK_RE =
@@ -41,11 +45,12 @@ const TOOL_CALL_XML_PAYLOAD_START_RE =
 const NESTED_JSON_TOOL_CALL_PAYLOAD_START_RE = /^\s*(?:\r?\n\s*)?<(?:function_call|tool_call)\b/i;
 
 type ToolCallPayloadKind = "json" | "xml" | null;
+type CodeOwnership = Omit<ReturnType<typeof parseMarkdownOwnership>, "codeSpans">;
 export type ToolCallXmlProjection = {
   appendSafe: boolean;
-  resolveCodeOwnership: typeof findCodeOwnership;
+  resolveCodeOwnership: (text: string) => CodeOwnership;
   parameterText?: string;
-  parameterOwnership?: ReturnType<typeof findCodeOwnership>;
+  parameterOwnership?: CodeOwnership;
 };
 
 export function isToolCallTagPrefix(text: string, start: number): boolean {
@@ -135,7 +140,12 @@ function isAdjacentToStrippedToolCallBlock(
   return true;
 }
 
-function findMatchingToolCallCloseIndex(text: string, start: number, tagName: string): number {
+function findMatchingToolCallCloseIndex(
+  text: string,
+  start: number,
+  tagName: string,
+  stopAtNextOpen = false,
+): number {
   for (let idx = start; idx < text.length; idx += 1) {
     if (text[idx] !== "<") {
       continue;
@@ -146,6 +156,9 @@ function findMatchingToolCallCloseIndex(text: string, start: number, tagName: st
     }
     if (tag.isClose && tag.tagName === tagName && !tag.isTruncated) {
       return idx;
+    }
+    if (stopAtNextOpen && !tag.isClose && tag.tagName === tagName) {
+      return -1;
     }
     idx = Math.max(idx, tag.end - 1);
   }
@@ -164,7 +177,7 @@ function findAdjacentOpeningToolCallTag(
   return tag;
 }
 
-function parseToolCallTagAt(text: string, start: number): ParsedToolCallTag | null {
+export function parseToolCallTagAt(text: string, start: number): ParsedToolCallTag | null {
   const tag = parseXmlTagAt(text, start);
   return tag && TOOL_CALL_TAG_NAMES.has(tag.tagName) ? tag : null;
 }
@@ -304,6 +317,7 @@ function unwrapStandaloneParameterTags(text: string, projection?: ToolCallXmlPro
 export type StripToolCallXmlOptions = {
   stripFunctionCallsXmlPayloads?: boolean;
   stripFunctionResponseAfterPluralToolCalls?: boolean;
+  preserveUnclosed?: boolean;
 };
 
 export function stripToolCallXmlTags(input: string, options: StripToolCallXmlOptions = {}): string {
@@ -316,6 +330,7 @@ export function stripToolCallXmlTagsInternal(
   streaming: boolean,
   resolveCodeRegions = findCodeRegions,
   projection?: ToolCallXmlProjection,
+  onClosedPayload?: (start: number, end: number) => void,
 ): string {
   if (
     !text ||
@@ -347,11 +362,23 @@ export function stripToolCallXmlTagsInternal(
     if (text[idx] !== "<") {
       continue;
     }
-    if (toolCallBlockTagName === null && isInsideCode(idx, codeRegions)) {
+    if (
+      toolCallBlockTagName === null ? isInsideCode(idx, codeRegions) : isInsidePayloadQuote?.(idx)
+    ) {
       continue;
     }
 
     const tag = parseToolCallTagAt(text, idx);
+    if (
+      tag &&
+      !tag.isClose &&
+      toolCallBlockTagName === null &&
+      isInAssistantTraceLine(text, idx) &&
+      !streaming &&
+      findMatchingToolCallCloseIndex(text, tag.end, tag.tagName, true) < 0
+    ) {
+      continue;
+    }
     if (projection && (tag?.isTruncated || isToolCallTagPrefix(text, idx))) {
       projection.appendSafe = false;
     }
@@ -464,9 +491,9 @@ export function stripToolCallXmlTagsInternal(
     } else if (
       tag.isClose &&
       (tag.tagName === toolCallBlockTagName ||
-        (toolCallBlockTagName === "tool_result" && tag.tagName === "tool_call")) &&
-      !isInsidePayloadQuote?.(idx)
+        (toolCallBlockTagName === "tool_result" && tag.tagName === "tool_call"))
     ) {
+      onClosedPayload?.(toolCallBlockStart, tag.end);
       isInsidePayloadQuote = undefined;
       toolCallBlockTagName = null;
       lastStrippedToolCallBlockEnd = tag.end;
@@ -481,7 +508,7 @@ export function stripToolCallXmlTagsInternal(
   }
   if (toolCallBlockTagName === null) {
     result += text.slice(lastIndex);
-  } else if (toolCallBlockTagName === "function") {
+  } else if (toolCallBlockTagName === "function" || options.preserveUnclosed) {
     result += text.slice(toolCallBlockStart);
   }
 

@@ -1,8 +1,15 @@
+import { stripAssistantInternalTraceLines } from "../../packages/markdown-core/src/assistant-text-transforms.js";
+import { replyBlockSeparator } from "../../packages/markdown-core/src/reply-blocks.js";
+import {
+  prepareDeliveryBlocks,
+  resolveReplyDisposition,
+} from "../../packages/markdown-core/src/reply-disposition.js";
 import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
 import {
   createStreamingDirectiveAccumulator,
   splitTrailingDirective,
 } from "../auto-reply/reply/streaming-directives.js";
+import { isSilentReplyText } from "../auto-reply/tokens.js";
 import type { AssistantHistoryMessage } from "../llm/types.js";
 import {
   assistantVisibleTextFilters,
@@ -62,41 +69,62 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
   const protocol = createStreamingDirectiveAccumulator();
   const blockSources: { text: string; separator: string; finalAnswer: boolean }[] = [];
   const parts: { separator: string; index?: number }[] = [];
-  const renderText = prepareAssistantVisibleText(observedMessage, (part, final, phase, index) => {
-    const separator =
-      protocol.sourceText && !state.pendingTagFragment && !state.pendingFenceFragment ? "\n" : "";
-    const previousIndex = parts.at(-1)?.index;
-    parts.push({ separator, index });
-    rawText += part;
-    const preparedStart = protocol.sourceText.length;
-    protocol.consume(part, { final: final && options?.final !== false });
-    const preparedPart = protocol.sourceText.slice(preparedStart);
-    const preparedFinal = phase === "final_answer" && !ctx.params.enforceFinalTag;
-    const hidden = index !== undefined && nativeToolMarkerBlocks.has(index);
-    const visible = hidden
-      ? ""
-      : preparedFinal
-        ? `${separator}${preparedPart}`
-        : ctx.stripBlockTags(`${separator}${preparedPart}`, state, {
-            final: final && options?.final !== false,
-          });
-    const previous = blockSources.at(-1);
-    if (
-      previous &&
-      previousIndex !== undefined &&
-      index === previousIndex + 1 &&
-      previous.finalAnswer === preparedFinal
-    ) {
-      previous.text += visible;
-    } else {
-      blockSources.push({
-        text: visible.startsWith(separator) ? visible.slice(separator.length) : visible,
-        separator,
-        finalAnswer: preparedFinal,
+  const renderText = prepareAssistantVisibleText(
+    observedMessage,
+    (part, final, phase, index, remaining, original, itemBoundary) => {
+      const previousIndex = parts.at(-1)?.index;
+      const contiguous =
+        previousIndex === undefined || index === undefined || index === previousIndex + 1;
+      if ((!contiguous || itemBoundary) && ctx.params.enforceFinalTag) {
+        state.pendingTagFragment = undefined;
+      }
+      const separator =
+        !contiguous || itemBoundary
+          ? "\n"
+          : protocol.sourceText
+            ? replyBlockSeparator(state, part, remaining)
+            : "";
+      parts.push({ separator, index });
+      rawText += original ?? part;
+      const preparedStart = protocol.sourceText.length;
+      const preparedFinal = phase === "final_answer" && !ctx.params.enforceFinalTag;
+      if (!part && original) {
+        return "";
+      }
+      protocol.consume(part, {
+        final: final && options?.final !== false,
+        textBlock: true,
+        remainingFromLast: remaining,
       });
-    }
-    return hidden ? "" : preparedFinal ? preparedPart : visible;
-  });
+      const preparedPart = protocol.sourceText.slice(preparedStart);
+      const hidden = index !== undefined && nativeToolMarkerBlocks.has(index);
+      const visible = hidden
+        ? ""
+        : preparedFinal
+          ? `${separator}${preparedPart}`
+          : ctx.stripBlockTags(`${separator}${preparedPart}`, state, {
+              final: final && options?.final !== false,
+            });
+      const previous = blockSources.at(-1);
+      if (
+        previous &&
+        contiguous &&
+        previousIndex !== undefined &&
+        index !== undefined &&
+        previous.finalAnswer === preparedFinal
+      ) {
+        previous.text += visible;
+      } else {
+        blockSources.push({
+          text: visible.startsWith(separator) ? visible.slice(separator.length) : visible,
+          separator,
+          finalAnswer: preparedFinal,
+        });
+      }
+      return hidden ? "" : preparedFinal ? preparedPart : visible;
+    },
+    nativeToolMarkerBlocks.size ? undefined : prepareDeliveryBlocks,
+  );
   const visibleBlockSource = blockSources
     .map(({ text, separator, finalAnswer }) => ({
       separator,
@@ -124,10 +152,16 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
   const blockReply = parseReplyDirectives(
     options?.final === false
       ? splitTrailingDirective(visibleBlockSource, { preserveTrailingWhitespace: true }).text
-      : visibleBlockSource,
+      : stripAssistantInternalTraceLines(visibleBlockSource),
     { preserveTrailingWhitespace: true },
   );
-  let text: string | undefined;
+  const silent =
+    options?.final !== false &&
+    (("display" in message && message.display === false) ||
+      (ctx.params.enforceFinalTag &&
+        isSilentReplyText(blockReply.text) &&
+        resolveReplyDisposition(rawText, true).disposition === "silent"));
+  let text: string | undefined = silent ? "" : undefined;
   return {
     get text() {
       return (text ??= renderText());
@@ -135,7 +169,7 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
     rawText,
     state,
     parts,
-    blockText: blockReply.text,
+    blockText: silent ? "" : blockReply.text,
     message: observedMessage,
     nativeToolMarkerBlocks,
   };
@@ -235,6 +269,7 @@ export function reconcileBlockReplySnapshot(
         const padding = boundary.slice(previous.blockText.length);
         if (
           boundary.startsWith(previous.blockText) &&
+          next.blockText.startsWith(boundary) &&
           padding &&
           !padding.trim() &&
           !crossesCode(next, boundary.length)

@@ -1,11 +1,16 @@
 import { readAssistantThinkingAppend } from "@openclaw/ai/internal/shared";
 import { createInlineCodeState } from "../../packages/markdown-core/src/code-spans.js";
+import {
+  joinFenceLookahead,
+  startsReplyItem,
+} from "../../packages/markdown-core/src/reply-blocks.js";
 import type { AssistantHistoryMessage, ThinkingContent } from "../llm/types.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import {
   isAssistantTextContentBlockType,
   normalizeAssistantPhase,
   parseAssistantTextSignature,
+  readAssistantTextBlocksForPhase,
   type AssistantPhase,
 } from "../shared/chat-message-content.js";
 import { assistantVisibleTextFilters } from "../shared/text/assistant-visible-text.js";
@@ -122,6 +127,7 @@ function finalizeAssistantExtraction(errorContext: boolean, extracted: string): 
 
 export type AssistantTextSource = {
   content?: unknown;
+  openclawSplitAnswer?: unknown;
   stopReason?: unknown;
   phase?: unknown;
 };
@@ -130,6 +136,7 @@ function prepareEmbeddedAssistantTextForPhase(
   msg: AssistantTextSource,
   requestedPhase: AssistantPhase,
   prepareText?: Parameters<typeof prepareAssistantVisibleText>[1],
+  prepareBlocks?: Parameters<typeof prepareAssistantVisibleText>[2],
 ): () => string {
   const nativeToolMarkerBlocks =
     requestedPhase === "final_answer" && !prepareText
@@ -158,30 +165,42 @@ function prepareEmbeddedAssistantTextForPhase(
     return () => "";
   }
 
+  const splitBlocks =
+    msg.openclawSplitAnswer === true
+      ? new Set<unknown>(readAssistantTextBlocksForPhase(msg, requestedPhase))
+      : undefined;
   let hasExplicitPhasedTextBlocks = false;
   let hasFinalAnswerText = false;
-  for (const block of msg.content) {
-    if (!block || typeof block !== "object") {
-      continue;
-    }
-    const record = block as { type?: unknown; text?: unknown; textSignature?: unknown };
-    if (!isAssistantTextContentBlockType(record.type)) {
-      continue;
-    }
-    const phase = parseAssistantTextSignature(record)?.phase;
-    hasExplicitPhasedTextBlocks ||= Boolean(phase);
-    hasFinalAnswerText ||= phase === "final_answer" && typeof record.text === "string";
-    if (hasExplicitPhasedTextBlocks && (requestedPhase === "commentary" || hasFinalAnswerText)) {
-      break;
+  if (!splitBlocks) {
+    for (const block of msg.content) {
+      if (!block || typeof block !== "object") {
+        continue;
+      }
+      const record = block as { type?: unknown; text?: unknown; textSignature?: unknown };
+      if (!isAssistantTextContentBlockType(record.type)) {
+        continue;
+      }
+      const phase = parseAssistantTextSignature(record)?.phase;
+      hasExplicitPhasedTextBlocks ||= Boolean(phase);
+      hasFinalAnswerText ||= phase === "final_answer" && typeof record.text === "string";
+      if (hasExplicitPhasedTextBlocks && (requestedPhase === "commentary" || hasFinalAnswerText)) {
+        break;
+      }
     }
   }
   const selectedPhase =
+    !splitBlocks &&
     requestedPhase === "final_answer" &&
     !hasFinalAnswerText &&
     (hasExplicitPhasedTextBlocks || messagePhase !== "final_answer")
       ? undefined
       : requestedPhase;
-  const parts: { text: string; phase?: AssistantPhase; contentIndex: number }[] = [];
+  const parts: {
+    text: string;
+    phase?: AssistantPhase;
+    contentIndex: number;
+    itemId?: string;
+  }[] = [];
   for (const [contentIndex, block] of msg.content.entries()) {
     if (!block || typeof block !== "object") {
       continue;
@@ -190,20 +209,52 @@ function prepareEmbeddedAssistantTextForPhase(
     if (!isAssistantTextContentBlockType(record.type) || typeof record.text !== "string") {
       continue;
     }
+    if (splitBlocks && !splitBlocks.has(block)) {
+      continue;
+    }
     const signature = parseAssistantTextSignature(record);
-    const resolvedPhase =
-      signature?.phase ?? (hasExplicitPhasedTextBlocks ? undefined : messagePhase);
+    const resolvedPhase = splitBlocks
+      ? requestedPhase
+      : (signature?.phase ?? (hasExplicitPhasedTextBlocks ? undefined : messagePhase));
     if (resolvedPhase !== selectedPhase) {
       continue;
     }
     const sanitizerPhase =
       resolvedPhase ??
       (requestedPhase === "final_answer" && signature?.id ? "final_answer" : undefined);
-    parts.push({ text: record.text, phase: sanitizerPhase, contentIndex });
+    parts.push({ text: record.text, phase: sanitizerPhase, contentIndex, itemId: signature?.id });
   }
   if (prepareText) {
+    const startsItem = (at: number) => startsReplyItem(parts, at, (item) => item.itemId);
+    let sources: readonly string[] | undefined;
+    let start = 0;
     for (const [index, part] of parts.entries()) {
-      part.text = prepareText(part.text, index === parts.length - 1, part.phase, part.contentIndex);
+      if (prepareBlocks && (!sources || index === start + sources.length)) {
+        start = index;
+        let end = start + 1;
+        while (
+          end < parts.length &&
+          parts[end]?.phase === part.phase &&
+          parts[end]?.contentIndex === part.contentIndex + end - start
+        ) {
+          end++;
+        }
+        const group = parts.slice(start, end);
+        sources = prepareBlocks(
+          group.map((item) => item.text),
+          (at) => startsItem(start + at),
+          !splitBlocks && part.phase === "final_answer",
+        );
+      }
+      part.text = prepareText(
+        sources?.[index - start] ?? part.text,
+        index === parts.length - 1,
+        part.phase,
+        part.contentIndex,
+        () => joinFenceLookahead(parts.slice(index).map((item) => item.text)),
+        part.text,
+        startsItem(index),
+      );
     }
   }
   const groupedParts: { text: string; phase?: AssistantPhase; contentIndex: number }[] = [];
@@ -241,9 +292,17 @@ export function prepareAssistantVisibleText(
     final: boolean,
     phase?: AssistantPhase,
     contentIndex?: number,
+    remaining?: () => string,
+    original?: string,
+    itemBoundary?: boolean,
   ) => string,
+  prepareBlocks?: (
+    blocks: readonly string[],
+    startsItem: (index: number) => boolean,
+    ordinaryFinal: boolean,
+  ) => readonly string[],
 ): () => string {
-  return prepareEmbeddedAssistantTextForPhase(msg, "final_answer", prepareText);
+  return prepareEmbeddedAssistantTextForPhase(msg, "final_answer", prepareText, prepareBlocks);
 }
 
 export function extractAssistantVisibleText(

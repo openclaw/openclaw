@@ -497,7 +497,7 @@ export function handleMessageUpdate(
     const shouldEmit =
       hasAudio || (replace ? cleanedText !== previousCleaned : hasText && Boolean(replyDelta));
 
-    if (ctx.params.onBlockReply) {
+    if (ctx.params.onBlockReply && !evt.holdForToolSettlement) {
       const sameBlockAppend =
         textDelta &&
         textIsAppend &&
@@ -597,7 +597,7 @@ export function handleMessageUpdate(
     }
   }
 
-  if (suppressReply || ctx.state.blockReplyBreak !== "text_end") {
+  if (evt.holdForToolSettlement || suppressReply || ctx.state.blockReplyBreak !== "text_end") {
     return undefined;
   }
   if (ctx.params.onBlockReply && ctx.blockChunking) {

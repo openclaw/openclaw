@@ -416,6 +416,18 @@ it("keeps match filters and active anchors authoritative across worker payload e
             { type: "text", text: "NO_REPLY" },
           ],
         }),
+        encodedAssistant("split-unsent", "split-silent-run"),
+        encodedAssistant("split-silent-final", "split-silent-run", {
+          openclawSplitAnswer: true,
+          content: [
+            {
+              type: "text",
+              text: "I checked.",
+              textSignature: JSON.stringify({ v: 1, id: "msg_note", phase: "commentary" }),
+            },
+            { type: "text", text: "NO_REPLY" },
+          ],
+        }),
         encodedAssistant("silent", "completed-run", { content: "NO_REPLY" }),
         encodedAssistant("tool-use", "completed-run", { stopReason: "toolUse" }),
         encodedAssistant("tool-call", "completed-run", {
@@ -453,6 +465,7 @@ it("keeps match filters and active anchors authoritative across worker payload e
         [{ kind: "visible-final", runId: "mirror-run" }, finalMirror],
         [{ kind: "visible-final", runId: "absent-run" }],
         [{ kind: "visible-final", runId: "silent-run" }],
+        [{ kind: "visible-final", runId: "split-silent-run" }],
         ...priorAnswerCases.map(({ runId, prior }): [SessionTranscriptEventMatch, unknown] => [
           { kind: "visible-final", runId },
           prior,

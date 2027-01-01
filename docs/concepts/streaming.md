@@ -257,7 +257,9 @@ arrives. Plugins must send streaming media in payload fields such as `mediaUrl` 
 
 Some providers mark which text is commentary and which is the final answer, for example
 OpenAI Responses. Others, including Chat Completions and native Ollama, do not. For those
-providers, visible text streams as it arrives.
+providers, visible text streams as it arrives. With [automatic tool-loop recovery](/tools/loop-detection#automatic-recovery)
+on and tools available, previews still update, but unmarked text waits for the
+response to finish before it becomes a separate channel message.
 
 With block streaming off, the final channel reply is the text after the last tool call.
 Without tool calls, it is all visible text. Text that a preview already showed is not

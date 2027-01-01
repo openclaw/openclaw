@@ -1,5 +1,8 @@
 import type { AssistantMessage, Context, Model, ToolResultMessage } from "@openclaw/llm-core";
-import type { ResponseOutputItem } from "openai/resources/responses/responses.js";
+import type {
+  ResponseInputItem,
+  ResponseOutputItem,
+} from "openai/resources/responses/responses.js";
 import { expect, it } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { transformProviderMessages } from "../provider-transcript-transform.js";
@@ -349,6 +352,97 @@ it.each([
     );
     expectTypes(interrupted, ["message", "function_call", "function_call_output"]);
     expect(interrupted[2]).toMatchObject({ call_id: "call_async", output: "found" });
+  },
+);
+
+it.each([
+  ["provider", convertProviderResponsesMessages],
+  ["transport", convertResponsesMessages],
+] as const)(
+  "%s keeps a synchronous answer before its repeat denial on replay",
+  (_name, convert) => {
+    const call = {
+      type: "toolCall" as const,
+      id: "call_read|fc_read",
+      name: "read",
+      arguments: {},
+    };
+    const prefix = createAssistant(model, [call], {
+      responseId: "resp_block",
+      stopReason: "toolUse",
+    });
+    const result = makeTextToolResult(call.id, call.name, "Not executed", true, 2);
+    const tail = answer("Use counter B.", "resp_block", "msg_answer");
+    tail.openclawSplitAnswer = true;
+    const context: Context = { messages: [user("question"), prefix, result, tail] };
+    const replay = convert(model, context, new Set(["openai"]));
+    expectTypes(replay, ["message", "function_call", "message", "function_call_output"]);
+    expect(replay[1]).not.toHaveProperty("async");
+    expect(replay[3]).toMatchObject({ call_id: "call_read", output: "Not executed" });
+    expect(JSON.stringify(replay)).not.toContain("openclawSplitAnswer");
+    for (const target of [
+      { ...model, id: "different" },
+      { ...model, provider: "other-responses" },
+    ]) {
+      const switched = convert(target, context, new Set(["openai"]));
+      expectTypes(switched, ["message", "function_call", "message", "function_call_output"]);
+      expect(switched[1]).not.toHaveProperty("async");
+    }
+    const earlier = asyncPrefix("resp_block");
+    const firstResult = makeTextToolResult("call_async|fc_async", "lookup", "Blocked", true, 1);
+    const multiple: Context = {
+      messages: [user("question"), earlier, firstResult, prefix, result, tail],
+    };
+    const saved = structuredClone(multiple);
+    for (const target of [model, { ...model, id: "different" }]) {
+      const input = convert(target, multiple, new Set(["openai"]));
+      expectTypes(input, [
+        "message",
+        "function_call",
+        "function_call",
+        "message",
+        "function_call_output",
+        "function_call_output",
+      ]);
+      expect(input.slice(-2)).toMatchObject([
+        { call_id: "call_async", output: "Blocked" },
+        { call_id: "call_read", output: "Not executed" },
+      ]);
+    }
+    expect(multiple).toEqual(saved);
+    const separate = convert(
+      model,
+      { messages: [user("question"), prefix, result, answer("Next", "resp_next")] },
+      new Set(["openai"]),
+    );
+    expectTypes(separate, ["message", "function_call", "function_call_output", "message"]);
+  },
+);
+
+it.each([true, false])(
+  "records only a settled split answer as a completed reply (endTurn=%s)",
+  (endTurn) => {
+    const prefix = asyncPrefix("resp_denied");
+    prefix.content.unshift({
+      type: "text",
+      text: "Checking.",
+      textSignature: encodeTextSignatureV1("msg_progress", "commentary"),
+    });
+    const tail = {
+      ...answer("Done.", "resp_denied", "msg_final"),
+      endTurn,
+      openclawSplitAnswer: true as const,
+    };
+    const result = makeTextToolResult("call_async|fc_async", "lookup", "Blocked", true, 2);
+    const completedReplies = new Map<ResponseInputItem, string>();
+    const input = convertResponsesMessages(
+      model,
+      { messages: [user("question"), prefix, result, tail] },
+      new Set(["openai"]),
+      { completedReplies },
+    );
+    expectTypes(input, ["message", "message", "function_call", "message", "function_call_output"]);
+    expect([...completedReplies.keys()]).toEqual(endTurn ? [input[3]] : []);
   },
 );
 

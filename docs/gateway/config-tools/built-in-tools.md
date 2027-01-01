@@ -76,16 +76,18 @@ See [Delegated setup and repair](/gateway/permission-modes#delegated-setup-and-r
 
 ## `tools.loopDetection`
 
-OpenClaw stops an agent that repeats the same tool call. The third identical call
-gets a warning. The twentieth ends the turn with `tool_repeat_limit`. This is on
-by default. Set it for one agent with `agents.entries.*.tools.loopDetection`. See
-[Tool-loop detection](/tools/loop-detection).
+The repeat guard is on by default. It warns the model on the third identical
+call and blocks the twentieth. Set `recoveryAttempts` to `1` or `2` to let the
+model try to finish without repeating the blocked call (default: `0`). Override
+either field for one agent with `agents.entries.*.tools.loopDetection`. See
+[Tool-loop detection](/tools/loop-detection#automatic-recovery).
 
 ```json5
 {
   tools: {
     loopDetection: {
-      enabled: false, // turn the repeat guard off
+      enabled: true,
+      recoveryAttempts: 2,
     },
   },
 }

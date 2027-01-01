@@ -32,6 +32,36 @@ export function isMarkdownFenceOpener(line: string): boolean {
   return marker !== undefined && trailing !== undefined && canOpenFence(marker, trailing);
 }
 
+export function startsCompleteFence(text: string): boolean {
+  let opener = "";
+  let laterExample: { start: number; marker: string } | undefined;
+  for (const match of text.matchAll(LF_FENCE_LINE_RE)) {
+    const marker = match[2];
+    const trailing = match[3];
+    if (!marker || trailing === undefined) {
+      continue;
+    }
+    if (!opener) {
+      if (match.index !== 0 || match[0].startsWith("\n") || !canOpenFence(marker, trailing)) {
+        return false;
+      }
+      opener = marker;
+    } else if (marker.startsWith(opener)) {
+      if (!trailing.trim()) {
+        return (
+          !laterExample ||
+          !marker.startsWith(laterExample.marker) ||
+          !text.slice(laterExample.start, match.index).trim()
+        );
+      }
+      if (canOpenFence(marker, trailing) && /\r?\n[ \t]*$/.test(text.slice(0, match.index))) {
+        laterExample = { start: match.index + match[0].length, marker };
+      }
+    }
+  }
+  return false;
+}
+
 export function scanFenceSpans(
   buffer: string,
   state?: FenceScanState,

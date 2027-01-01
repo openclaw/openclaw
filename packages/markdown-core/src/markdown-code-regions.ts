@@ -8,6 +8,13 @@ type MarkdownCodeRegion = {
   fence?: { openEnd: number; closeStart?: number };
 };
 
+export function isInsideMarkdownCodeRegion(
+  pos: number,
+  regions: { start: number; end: number }[],
+): boolean {
+  return regions.some((region) => pos >= region.start && pos < region.end);
+}
+
 export function findMarkdownCodeRegions(
   text: string,
   options?: {
@@ -75,6 +82,42 @@ export function findMarkdownCodeRegions(
     }
   }
   return regions;
+}
+
+export function stripLinesOutsideCode(
+  text: string,
+  shouldStrip: (line: string) => boolean,
+  replace?: (line: string, offset: number, regions: MarkdownCodeRegion[]) => string,
+  onStrip?: (offset: number, removed: number) => void,
+): string {
+  let regions: MarkdownCodeRegion[] | undefined;
+  return text.replace(/[^\n]*(?:\n|$)/g, (raw: string, offset: number) => {
+    const line = raw.endsWith("\n") ? raw.slice(0, -1).replace(/\r$/, "") : raw;
+    if (
+      !shouldStrip(line) ||
+      isInsideMarkdownCodeRegion(offset, (regions ??= findMarkdownCodeRegions(text)))
+    ) {
+      return raw;
+    }
+    const replacement = replace?.(line, offset, regions) ?? "";
+    onStrip?.(offset, raw.length - replacement.length);
+    return replacement;
+  });
+}
+
+export function projectLinesOutsideCode(
+  text: string,
+  shouldStrip: (line: string) => boolean,
+  retainStart: number,
+  replace?: (line: string, offset: number, regions: MarkdownCodeRegion[]) => string,
+) {
+  let retainedOutputStart = retainStart;
+  const projected = stripLinesOutsideCode(text, shouldStrip, replace, (offset, removed) => {
+    if (offset < retainStart) {
+      retainedOutputStart -= removed;
+    }
+  });
+  return { text: projected, retainStart, retainedOutputStart };
 }
 
 export function findMarkdownCodeSpans(text: string): Array<[number, number]> {

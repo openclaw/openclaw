@@ -69,6 +69,53 @@ function runtimeContext(messages: Context["messages"], overrides: Partial<Contex
 }
 
 describe("convertMessages assistant text replay", () => {
+  it.each([false, true])(
+    "replays split lookup text with its original call before the result (endTurn=%s)",
+    (endTurn) => {
+      const origin = {
+        api: "openai-responses" as const,
+        provider: "openai",
+        model: "source",
+        responseId: "resp_lookup",
+      };
+      const call = {
+        type: "toolCall" as const,
+        id: "call_lookup|fc_lookup",
+        name: "lookup",
+        arguments: {},
+        async: true as const,
+      };
+      const prefix = assistant([call], origin);
+      const result = makeTextToolResult(call.id, call.name, "found", false, 3);
+      const tail = assistant([text("Checking.")], {
+        ...origin,
+        stopReason: "stop",
+        openclawSplitAnswer: true,
+        endTurn,
+      });
+      const messages = [user("check"), prefix, result, tail];
+      const saved = structuredClone(messages);
+      const input = convert({ messages, tools: tools("lookup") });
+      expect(input.map((item) => item.role)).toEqual(["user", "assistant", "tool"]);
+      expect(input[1]).toMatchObject({
+        content: "Checking.",
+        tool_calls: [{ id: "call_lookup", function: { name: "lookup" } }],
+      });
+      expect(input[2]).toMatchObject({ tool_call_id: "call_lookup", content: "found" });
+      expect(messages).toEqual(saved);
+      const next = assistant([text("Separate.")], {
+        ...origin,
+        responseId: "resp_next",
+        stopReason: "stop",
+      });
+      expect(
+        convert({ messages: [prefix, result, next], tools: tools("lookup") }).map(
+          (item) => item.role,
+        ),
+      ).toEqual(["assistant", "tool", "assistant"]);
+    },
+  );
+
   it("serializes advertised video in ordered Chat Completions user content", () => {
     const videoModel: ProviderModel<"openai-completions"> = {
       ...model,

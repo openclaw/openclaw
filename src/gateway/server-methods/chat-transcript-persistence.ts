@@ -496,25 +496,40 @@ export function buildAssistantDisplayRewrite(params: {
       content.push({ ...block, text: "" });
     }
   }
+  const remaining = prepared.content.filter((block) => !consumedDisplay.has(block));
   appendCaptionUsage(content, captions.usage);
-  for (const block of prepared.content) {
-    if (
-      block.type === "text" &&
-      typeof block.text === "string" &&
-      !seenText.has(block.text) &&
-      !consumedDisplay.has(block)
-    ) {
+  for (const block of remaining) {
+    if (block.type === "text" && typeof block.text === "string" && !seenText.has(block.text)) {
       content.push(block);
     }
+  }
+  let display = mergeAssistantDisplayContent(content, remaining, retainedCommentary);
+  if (
+    retainedCommentary.size &&
+    params.message.stopReason === "stop" &&
+    params.message.endTurn !== false
+  ) {
+    const settled = new Set(prepared.content);
+    let afterProgress = false;
+    let afterMedia = false;
+    display = display.flatMap((block) => {
+      if (isAssistantDisplayTextBlock(block)) {
+        afterProgress = retainedCommentary.has(block);
+        if (afterMedia && !afterProgress && !parseAssistantTextSignature(block)?.phase) {
+          return [{ ...block, textSignature: FINAL_DISPLAY_TEXT_SIGNATURE }];
+        }
+      } else if (afterProgress && settled.has(block)) {
+        afterProgress = false;
+        afterMedia = true;
+        return [{ type: "text", text: "", textSignature: FINAL_DISPLAY_TEXT_SIGNATURE }, block];
+      }
+      return [block];
+    });
   }
   return {
     ...prepared,
     content: params.message.content,
-    [ASSISTANT_DISPLAY_CONTENT_FIELD]: mergeAssistantDisplayContent(
-      content,
-      prepared.content.filter((block) => !consumedDisplay.has(block)),
-      retainedCommentary,
-    ),
+    [ASSISTANT_DISPLAY_CONTENT_FIELD]: display,
   };
 }
 

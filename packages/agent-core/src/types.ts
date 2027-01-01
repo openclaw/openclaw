@@ -1,4 +1,5 @@
 import type {
+  AssistantHistoryMessage,
   AssistantMessage,
   AssistantMessageEvent,
   ImageContent,
@@ -92,6 +93,8 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 
   getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
 
+  onResponseCompleted?: (message: AssistantHistoryMessage) => Promise<void> | void;
+
   shouldStopAfterTurn?: (context: ShouldStopAfterTurnContext) => boolean | Promise<boolean>;
 
   prepareNextTurn?: (
@@ -124,6 +127,9 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
   }) => boolean;
 
   toolRepeatGuard?: boolean;
+  toolRepeatRecoveryAttempts?: number;
+  enforceFinalTag?: boolean;
+  resumeToolRepeatInput?: boolean;
 
   /** @internal Preserves the repeat streak across Agent.continue() retries. */
   toolRepeatState?: ToolRepeatState;
@@ -277,8 +283,14 @@ export type AgentEvent =
       type: "message_update";
       message: AssistantMessage;
       assistantMessageEvent: AssistantMessageEvent;
+      holdForToolSettlement?: true;
     }
-  | { type: "message_end"; message: AgentMessage }
+  | {
+      type: "message_end";
+      message: AgentMessage;
+      responseContinues?: true;
+      holdForToolSettlement?: true;
+    }
   | {
       type: "tool_execution_start";
       toolCallId: string;

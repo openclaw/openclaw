@@ -389,6 +389,20 @@ describe("config schema", () => {
     ).toBeUndefined();
   });
 
+  it("bounds optional tool loop recovery in global and agent scopes", () => {
+    expect(ToolsSchema.parse({ loopDetection: { enabled: true } })?.loopDetection).toEqual({
+      enabled: true,
+    });
+    for (const recoveryAttempts of [0, 1, 2, -1, 0.5, 3, "2"]) {
+      const tools = { loopDetection: { recoveryAttempts } };
+      const valid = [0, 1, 2].some((n) => n === recoveryAttempts);
+      expect(acceptsTools(tools)).toBe(valid);
+      expect(OpenClawSchema.safeParse({ agents: { entries: { main: { tools } } } }).success).toBe(
+        valid,
+      );
+    }
+  });
+
   it("accepts exec reviewer model config in global and agent scopes", () => {
     const reviewer = ToolsSchema.parse(
       reviewerTools({

@@ -1,10 +1,15 @@
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
-import { describe, expect, it } from "vitest";
-import { setInternalToolTurnCompletion } from "../../../../packages/agent-core/src/internal-hooks.js";
+import { describe, expect, it, onTestFinished } from "vitest";
+import {
+  setInternalToolRepeatPolicy,
+  setInternalToolTurnCompletion,
+} from "../../../../packages/agent-core/src/internal-hooks.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { MessagingToolSourceReplyPayload } from "../../embedded-agent-messaging.types.js";
 import { Agent, type AgentTool } from "../../runtime/index.js";
+import { consumeSwarmStructuredOutput } from "../../subagents/swarm/swarm-structured-output.js";
+import { createStructuredOutputTool } from "../../tools/structured-output-tool.js";
 import {
   installSwarmCollectorTerminalHook,
   installToolAuthoredSourceReplyTerminalHook,
@@ -132,6 +137,43 @@ function expectFinal(run: Awaited<ReturnType<typeof runBatch>>) {
 }
 
 describe("swarm collector turn completion", () => {
+  it("does not count a repeat denial as a recorded collector answer", async () => {
+    const runId = "collector-repeat-test";
+    const tool = createStructuredOutputTool({ runId, schema: { type: "number" } });
+    onTestFinished(() => void consumeSwarmStructuredOutput(runId));
+    const invalid = (index: number) =>
+      terminalToolCall("structured_output", "invalid-" + index, { result: "bad" });
+    let requests = 0;
+    const agent = new Agent({
+      initialState: { model, tools: [tool] },
+      streamFn: () => {
+        requests++;
+        if (requests === 1) {
+          return terminalResponse(
+            Array.from({ length: 19 }, (_, i) => invalid(i)),
+            "toolUse",
+          );
+        }
+        if (requests === 2) {
+          return terminalResponse([invalid(19)], "toolUse");
+        }
+        return terminalResponse([{ type: "text", text: "No valid result." }], "stop");
+      },
+    });
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    installSwarmCollectorTerminalHook(agent);
+    await agent.prompt("collect");
+    expect(requests).toBe(3);
+    expect(consumeSwarmStructuredOutput(runId)).toMatchObject({
+      invalidAttempts: 2,
+      structured: undefined,
+    });
+    expect(agent.state.messages.at(-1)).toMatchObject({
+      role: "assistant",
+      content: [{ text: "No valid result." }],
+    });
+  });
+
   it.each([
     ["collector", true, 1],
     ["ordinary agent", false, 2],

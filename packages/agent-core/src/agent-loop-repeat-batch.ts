@@ -26,9 +26,9 @@ export async function guardToolRepeatBatch(
   calls: AgentToolCall[],
   state: ToolRepeatState,
   resolveTool: (batch: ToolBatchContext, call: AgentToolCall) => Promise<ResolvedToolCallOutcome>,
-): Promise<ExecutedToolCallBatch | undefined> {
+): Promise<ReadonlyMap<AgentToolCall, ToolRepeatVerdict> | undefined> {
   const keys: Pick<ToolRepeatState, "key" | "exactKey">[] = [];
-  let stops: Map<string, ToolRepeatVerdict> | undefined;
+  let stops = state.recovery?.blocked;
   for (const call of calls) {
     if (batch.signal?.aborted) {
       break;
@@ -77,18 +77,31 @@ export async function guardToolRepeatBatch(
       blocks.set(call, verdict);
     }
   }
+  if (blocks.size === 0) {
+    return undefined;
+  }
+  const limit = batch.config.toolRepeatRecoveryAttempts;
+  if (limit) {
+    state.recovery ??= { attempts: 0, blocked: stops, limit };
+  }
   if (blocks.size === calls.length) {
-    return completeToolRepeatStopBatch(batch, blocks);
+    if (!state.recovery) {
+      batch.onTerminalLoop?.();
+    }
+    return blocks;
   }
   batch.repeatBlocks = blocks;
   return undefined;
 }
 
-async function completeToolRepeatStopBatch(
+export async function completeToolRepeatStopBatch(
   batch: ToolBatchContext,
   blocks: ReadonlyMap<AgentToolCall, ToolRepeatVerdict>,
+  recovery: ToolRepeatState["recovery"],
 ): Promise<ExecutedToolCallBatch> {
-  batch.onTerminalLoop?.();
+  if (recovery) {
+    batch.onParallelStarted?.();
+  }
   await batch.waitForPrevious?.();
   const messages: ToolResultMessage[] = [];
   for (const [toolCall, verdict] of blocks) {
@@ -98,7 +111,7 @@ async function completeToolRepeatStopBatch(
       batch,
       {
         toolCall,
-        result: createToolRepeatStopResult(verdict),
+        result: createToolRepeatStopResult(verdict, recovery),
         isError: true,
         executionStarted: false,
         ...(hideFromChannelProgress ? { hideFromChannelProgress: true } : {}),
@@ -106,13 +119,20 @@ async function completeToolRepeatStopBatch(
       toolCall.arguments,
     );
     await emitToolExecutionEnd(finalized, batch);
-    messages.push(await emitToolResultMessage(finalized, batch.emit));
+    const defer = recovery && !batch.waitForPrevious && messages.length + 1 === blocks.size;
+    messages.push(
+      await emitToolResultMessage(
+        finalized,
+        defer ? undefined : batch.emit,
+        recovery ? true : undefined,
+      ),
+    );
   }
   return {
     messages,
     steeringMessages: [],
-    terminalToolCallIds: Array.from(blocks.keys(), (call) => call.id),
-    terminate: true,
+    terminalToolCallIds: recovery ? [] : Array.from(blocks.keys(), (call) => call.id),
+    terminate: !recovery,
     repeatStop: blocks.values().next().value,
   };
 }

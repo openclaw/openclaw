@@ -65,6 +65,7 @@ export {
   describeProviderWizardModelPickerContract,
 } from "./test-helpers/provider-wizard-contract-suites.js";
 export { expectPassthroughReplayPolicy } from "./test-helpers/provider-replay-policy.js";
+export { runSplitToolResponse } from "./test-helpers/split-tool-response.js";
 export { createCapturedThinkingConfigStream } from "./test-helpers/stream-hooks.js";
 export {
   expectOpenClawLiveTranscriptMarker,

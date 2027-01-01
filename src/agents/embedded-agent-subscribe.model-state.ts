@@ -226,7 +226,7 @@ export function createEmbeddedModelState(
           const hasFinalUsage = recordPendingUsage(message.usage);
           if (!hasFinalUsage && pending && message.stopReason === "toolUse") {
             const last = message.content.at(-1);
-            if (last?.type === "toolCall" && last.async) {
+            if (evt.responseContinues || (last?.type === "toolCall" && last.async)) {
               pending = undefined;
             }
           }

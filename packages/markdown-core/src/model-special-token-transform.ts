@@ -1,5 +1,5 @@
-import { findCodeRegions } from "./code-ranges.js";
-import type { findCodeOwnership } from "./code-regions.js";
+import { findMarkdownCodeRegions as findCodeRegions } from "./markdown-code-regions.js";
+import type { parseMarkdownOwnership } from "./reasoning-tag-parser.js";
 const MODEL_SPECIAL_TOKEN_RE = /<[|｜][^|｜\s]*[|｜]>/g;
 
 function findLastBlankLine(text: string): number {
@@ -12,7 +12,7 @@ function findLastBlankLine(text: string): number {
 
 export function projectModelSpecialTokens(
   text: string,
-  resolveOwnership?: (text: string) => ReturnType<typeof findCodeOwnership>,
+  resolveOwnership?: (text: string) => Omit<ReturnType<typeof parseMarkdownOwnership>, "codeSpans">,
 ): {
   text: string;
   codeOwnershipPending: boolean;

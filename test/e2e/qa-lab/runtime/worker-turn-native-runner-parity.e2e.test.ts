@@ -26,7 +26,7 @@ import {
 const [providerId, modelId] = MODEL_REF.split("/");
 const TINY_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=";
-const CASES = ["tool", "image"] as const;
+const CASES = ["recovery", "tool", "image"] as const;
 type Case = (typeof CASES)[number];
 type Side = "local" | "paired";
 type ProviderMessage = { role: string; content?: unknown };
@@ -45,6 +45,7 @@ const hasImage = (content: unknown) =>
 
 // One scripted provider serves both hosts, so each sees identical model output.
 function scriptedProvider() {
+  const recoveryPrefixes = new Map<string, ProviderMessage[]>();
   const requests: Array<{ id: string; step: string }> = [];
   const errors: unknown[] = [];
   const server = createNativeProvider(
@@ -73,27 +74,69 @@ function scriptedProvider() {
         requests.push({ id, step: `image:${seen}` });
         return reply(`IMAGE-SEEN=${seen}`);
       }
-      if (toolResults.length === 0) {
-        requests.push({ id, step: "exec" });
+      const recovering = kase === "recovery";
+      if (recovering && toolResults.length === 20) {
+        const redirected =
+          messages
+            .slice(userIndex + 1)
+            .filter((m) => m.role !== "tool" && text(m.content).includes("different approach"))
+            .length === 1;
+        requests.push({ id, step: "recovery:20:" + redirected });
+        if (!redirected) {
+          return reply("NO GUIDANCE");
+        }
+        recoveryPrefixes.set(id, messages);
         return writeNativeCompletion(
           response,
-          `rp-${requests.length}`,
+          "rp-" + requests.length,
           modelId!,
           {
             role: "assistant",
             tool_calls: [
               {
                 index: 0,
-                id: `call-${id}`,
+                id: "call-" + id + "-fresh",
                 type: "function",
                 function: {
                   name: "exec",
-                  arguments: JSON.stringify({
-                    command: "printf 'RUNNER-TOOL-OUT\\n' | tee out.txt",
-                  }),
+                  arguments: JSON.stringify({ command: "cat repeated.txt" }),
                 },
               },
             ],
+          },
+          "tool_calls",
+        );
+      }
+      if (recovering && toolResults.length > 20) {
+        const prefix = recoveryPrefixes.get(id);
+        const stable =
+          prefix && JSON.stringify(messages.slice(0, prefix.length)) === JSON.stringify(prefix);
+        const observed = toolResults.at(-1) === "x".repeat(19);
+        requests.push({ id, step: "fresh:" + observed + ":" + stable });
+        return reply(stable && observed ? "RECOVERED" : "INVALID CONTINUATION");
+      }
+      if (recovering || toolResults.length === 0) {
+        const count = recovering && toolResults.length === 0 ? 19 : 1;
+        requests.push({ id, step: recovering ? `repeat:${count}` : "exec" });
+        return writeNativeCompletion(
+          response,
+          `rp-${requests.length}`,
+          modelId!,
+          {
+            role: "assistant",
+            tool_calls: Array.from({ length: count }, (_, index) => ({
+              index,
+              id: `call-${id}-${toolResults.length + index}`,
+              type: "function",
+              function: {
+                name: "exec",
+                arguments: JSON.stringify({
+                  command: recovering
+                    ? "printf x >> repeated.txt"
+                    : "printf 'RUNNER-TOOL-OUT\\n' | tee out.txt",
+                }),
+              },
+            })),
           },
           "tool_calls",
         );
@@ -109,9 +152,10 @@ function scriptedProvider() {
   return { server, requests, errors };
 }
 
-it.skipIf(process.platform === "win32")(
-  "runs a paired device session through the Gateway runner with the same results as local",
-  async (context) => {
+it.skipIf(process.platform === "win32").for([false, true])(
+  "runs a paired device session with the same results as local (recovery=%s)",
+  { timeout: PROOF_TIMEOUT_MS * 3 },
+  async (recovery, context) => {
     const owner = createQaGatewayChild();
     const provider = scriptedProvider();
     let node: PairedNodeWorkerHost | undefined;
@@ -143,6 +187,9 @@ it.skipIf(process.platform === "win32")(
           },
           mutateConfig: (config) => ({
             ...config,
+            ...(recovery
+              ? { tools: { ...config.tools, loopDetection: { recoveryAttempts: 1 } } }
+              : {}),
             models: {
               ...config.models,
               providers: { ...config.models?.providers, [providerId!]: providerConfig },
@@ -216,7 +263,13 @@ it.skipIf(process.platform === "win32")(
                 { timeoutMs: PROOF_TIMEOUT_MS + 5_000 },
               );
             } while (result.status === "pending");
-            expect.soft(result.status, id).toBe("ok");
+            if (kase === "recovery" && !recovery) {
+              expect
+                .soft((await visible(side)).at(-1), id)
+                .toContain("same arguments 20 times in a row");
+            } else {
+              expect.soft(result.status, id).toBe("ok");
+            }
           }
         }
 
@@ -227,7 +280,21 @@ it.skipIf(process.platform === "win32")(
         expect
           .soft(steps("paired"), "paired provider sequence matches local")
           .toEqual(steps("local"));
-        expect(steps("local")).toEqual(["exec", "final:RUNNER-TOOL-OUT", "image:true"]);
+        expect(steps("local")).toEqual([
+          "repeat:19",
+          "repeat:1",
+          ...(recovery ? ["recovery:20:true", "fresh:true:true"] : []),
+          "exec",
+          "final:RUNNER-TOOL-OUT",
+          "image:true",
+        ]);
+        if (recovery) {
+          expect(before.paired).toContain("assistant: RECOVERED");
+        }
+        expect(before.paired.join("\n")).not.toContain("different approach");
+        for (const dir of [workspaceDir, folder]) {
+          expect(await readFile(path.join(dir, "repeated.txt"), "utf8")).toBe("x".repeat(19));
+        }
         // Each side's tool ran in its own workspace: the paired one on the node's folder.
         expect(await readFile(path.join(workspaceDir, "out.txt"), "utf8")).toBe(
           "RUNNER-TOOL-OUT\n",
@@ -255,7 +322,6 @@ it.skipIf(process.platform === "win32")(
       () => closeNativeProvider(provider.server),
     );
   },
-  PROOF_TIMEOUT_MS * 3,
 );
 
 const runFile = promisify(execFile);

@@ -457,6 +457,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   const attemptBase = {
     ...(preserveActiveTurn && { preserveActiveTurn }),
     modelCallSequence: (runInput.modelCallSequence ??= { value: 0 }),
+    toolRepeatScope: runtime.pluginHarnessOwnsTransport ? undefined : input.toolRepeatScope,
     projectMemoryBudget: runInput.projectMemoryBudget,
     bindWatchdogAttempt: attemptControls.bindWatchdogAttempt,
     providerReviewAcknowledgment: params.providerReviewAcknowledgment,

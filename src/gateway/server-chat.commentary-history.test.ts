@@ -1,7 +1,14 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import { ChatEventSchema } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { extractText } from "../../ui/src/lib/chat/message-extract.ts";
+import {
+  assistantMessageCanOwnTurnActions,
+  hasTerminalRunOutcome,
+  isCompletedAssistantReply,
+  resolveAssistantReplyPhase,
+} from "../../ui/src/pages/chat/chat-assistant-reply.ts";
 import { handleChatGatewayEvent } from "../../ui/src/pages/chat/chat-gateway.ts";
 import {
   activeHistory,
@@ -10,18 +17,310 @@ import {
 } from "../../ui/src/pages/chat/chat-history.inflight.test-support.ts";
 import { loadChatHistory } from "../../ui/src/pages/chat/chat-history.ts";
 import { buildChatItems } from "../../ui/src/pages/chat/chat-thread-build.ts";
+import { buildMessageItems } from "../../ui/src/pages/chat/chat-thread-item-identity.ts";
 import { applySessionMessagePayload } from "../../ui/src/pages/chat/session-message-apply.ts";
 import { handleAgentEvent } from "../../ui/src/pages/chat/tool-stream.ts";
 import { createSubscribedSessionHarness } from "../agents/embedded-agent-subscribe.e2e-harness.js";
 import { emitAgentEvent, type AgentEventPayload } from "../infra/agent-events.js";
 import { resolveTerminalAssistantTranscriptRunId } from "../sessions/transcript-events.js";
+import { projectChatDisplayMessages } from "./chat-display-projection.js";
 import { projectInFlightRunSnapshot } from "./chat-inflight-snapshot.js";
 import {
   createAgentEventTestHarness,
   widgetResult,
 } from "./server-chat.agent-events.test-harness.js";
 import { subscribeAgentEvents } from "./server-chat.agent-events.test-helpers.js";
+import { buildAssistantDisplayRewrite } from "./server-methods/chat-transcript-persistence.js";
 import { projectSessionMessagePayload } from "./session-transcript-message.js";
+
+it("keeps signed narration out of a settled mixed tool answer on reopen", () => {
+  const record = {
+    role: "assistant",
+    stopReason: "stop",
+    openclawSplitAnswer: true,
+    content: [
+      { type: "toolCall", name: "read", id: "lookup", arguments: {} },
+      {
+        type: "text",
+        text: "Checking.",
+        textSignature: JSON.stringify({ v: 1, anthropicProgressUpdate: "checking" }),
+      },
+      { type: "text", text: "Done." },
+    ],
+  };
+  const saved = structuredClone(record);
+  expect(projectChatDisplayMessages([record]).map(extractText)).toEqual(["Done."]);
+  expect(record).toEqual(saved);
+});
+
+it("keeps only the signed final text beside a mixed tool call", () => {
+  const call = { type: "toolCall", id: "lookup", name: "read", arguments: {} };
+  const record = {
+    role: "assistant",
+    stopReason: "stop",
+    openclawSplitAnswer: true,
+    content: [
+      call,
+      { type: "text", text: "Draft." },
+      {
+        type: "text",
+        text: "Confirmed.",
+        textSignature: JSON.stringify({ v: 1, id: "final", phase: "final_answer" }),
+      },
+    ],
+  };
+  const [row] = projectChatDisplayMessages([record]);
+  expect(extractText(row)).toBe("Confirmed.");
+  expect(row?.content).toMatchObject([
+    { type: "toolCall", id: "lookup" },
+    { type: "text", text: "Confirmed." },
+  ]);
+});
+
+it.each(["marked", "unmarked", "unsigned"])(
+  "reopens a pending %s split answer as progress, not a completed reply",
+  (kind) => {
+    const provisional = {
+      type: "text",
+      text: "Checking the other result.",
+      ...(kind === "unsigned"
+        ? {}
+        : {
+            textSignature: JSON.stringify({
+              v: 1,
+              id: "msg_pending",
+              phase: kind === "marked" ? "final_answer" : undefined,
+            }),
+          }),
+    };
+    const pending = {
+      role: "assistant",
+      stopReason: "stop",
+      openclawSplitAnswer: true,
+      endTurn: false,
+      content: [provisional],
+      __openclaw: { id: "pending", runId: "current" },
+    };
+    const saved = structuredClone(pending);
+    const complete = {
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Use counter B." }],
+      __openclaw: { id: "final", runId: "current" },
+    };
+    const options = { includeCommentaryFallbacks: true };
+    const [progress] = projectChatDisplayMessages([pending], options);
+    expect(extractText(progress)).toBe(provisional.text);
+    expect(resolveAssistantReplyPhase(progress)).toBe("commentary");
+    expect(assistantMessageCanOwnTurnActions(progress)).toBe(false);
+    expect(isCompletedAssistantReply(progress, "current")).toBe(false);
+    expect(projectChatDisplayMessages([pending])).toEqual([]);
+    const history = projectChatDisplayMessages([pending, complete], options);
+    expect(
+      history
+        .filter((row) => isCompletedAssistantReply(row, "current"))
+        .map((row) => extractText(row)),
+    ).toEqual(["Use counter B."]);
+    expect(pending).toEqual(saved);
+  },
+);
+
+it.each(["Checking.", ""])("filters saved progress before a lookup (visible=%s)", (visible) => {
+  const pending = {
+    role: "assistant",
+    stopReason: "toolUse",
+    openclawSplitAnswer: true,
+    content: [
+      { type: "text", text: [visible, "Tool result: internal output"].filter(Boolean).join("\n") },
+      { type: "toolCall", id: "lookup-1", name: "lookup", arguments: {} },
+    ],
+    __openclaw: { id: "pending" },
+  };
+  const saved = structuredClone(pending);
+  const rows = projectChatDisplayMessages([pending], { includeCommentaryFallbacks: true });
+  expect(rows.at(-1)?.content).toMatchObject([{ type: "toolCall", id: "lookup-1" }]);
+  expect(rows.slice(0, -1)).toMatchObject(
+    visible
+      ? [
+          {
+            content: [{ type: "text", text: visible }],
+            openclawStreamFallback: { replacementText: visible },
+          },
+        ]
+      : [],
+  );
+  expect(pending).toEqual(saved);
+});
+
+it.each(["image only", "keyed image", "image first", "caption first"])(
+  "keeps a completed image on the reply with hidden commentary (%s)",
+  (order) => {
+    const id = order === "keyed image" ? "progress" : undefined;
+    const progress = {
+      type: "text",
+      text: "Checking.",
+      textSignature: JSON.stringify({ v: 1, id, phase: "commentary" }),
+    };
+    const image = { type: "image", url: "/media/proof.png", mimeType: "image/png" };
+    const source = "https://example.test/proof.png";
+    const caption = { type: "text", text: "Shown." };
+    const captioned = order === "image first" || order === "caption first";
+    const media = "MEDIA:" + source;
+    const authored = order === "image first" ? media + "\nShown." : "Shown.\n" + media;
+    const answer = { type: "text", text: captioned ? authored : "Unconfirmed." };
+    const content = [progress, answer];
+    const saved = buildAssistantDisplayRewrite({
+      message: {
+        role: "assistant",
+        stopReason: "stop",
+        openclawSplitAnswer: true,
+        content,
+        openclawDisplayContent: captioned
+          ? [
+              progress,
+              { ...answer, textSignature: JSON.stringify({ v: 1, phase: "final_answer" }) },
+            ]
+          : [progress],
+        openclawDelivery: { mediaUrls: [source] },
+        __openclaw: { id: "reply" },
+      },
+      displayContent: captioned ? [caption, image] : [image],
+      mediaBySource: new Map([[source, [image]]]),
+    });
+    expect(saved.content).toEqual(content);
+    const messages = projectChatDisplayMessages([saved], { includeCommentaryFallbacks: true });
+    for (const persistCommentary of [false, true]) {
+      const items = buildChatItems({
+        paneId: "reopened",
+        sessionKey: "agent:main:main",
+        messages,
+        streamSegments: [],
+        toolMessages: [],
+        stream: null,
+        streamStartedAt: null,
+        showToolCalls: true,
+        persistCommentary,
+      });
+      const replies = items.flatMap((item) =>
+        item.kind === "group" && item.role === "assistant"
+          ? item.messages.map(({ message }) => message)
+          : [],
+      );
+      expect(replies.flatMap((message) => extractText(message) || [])).toEqual([
+        ...(persistCommentary ? [progress.text] : []),
+        ...(captioned ? [caption.text] : []),
+      ]);
+      const settled = replies.filter(
+        (message) => resolveAssistantReplyPhase(message) !== "commentary",
+      );
+      expect(settled).toMatchObject([
+        { content: expect.arrayContaining([expect.objectContaining(image)]) },
+      ]);
+      if (captioned) {
+        const blocks = settled
+          .flatMap((row) => {
+            const parts = asOptionalRecord(row)?.content;
+            return Array.isArray(parts)
+              ? parts.map((block: unknown) => asOptionalRecord(block))
+              : [];
+          })
+          .filter((block) => block?.type !== "text" || block.text);
+        expect(blocks).toMatchObject(order === "image first" ? [image, caption] : [caption, image]);
+      }
+    }
+  },
+);
+
+it("keeps progress captions around an image when a trace is removed", () => {
+  const image = { type: "image", url: "/media/proof.png", mimeType: "image/png" };
+  const lead = {
+    role: "assistant",
+    stopReason: "toolUse",
+    openclawSplitAnswer: true,
+    content: [
+      { type: "text", text: "Before.\nTool result: internal output" },
+      image,
+      { type: "text", text: "After." },
+      { type: "toolCall", id: "lookup-1", name: "lookup", arguments: {} },
+    ],
+    __openclaw: { id: "progress" },
+  };
+  const [progress] = projectChatDisplayMessages([lead], { includeCommentaryFallbacks: true });
+  expect(progress).toMatchObject({
+    content: [
+      { type: "text", text: "Before." },
+      { type: "image" },
+      { type: "text", text: "After." },
+    ],
+    openclawStreamFallback: { replacementText: "Before.\nAfter." },
+  });
+});
+
+it("filters tool markup split within one saved progress item", () => {
+  const lead = {
+    role: "assistant",
+    stopReason: "toolUse",
+    openclawSplitAnswer: true,
+    content: [
+      { type: "text", text: "Checking.\n<tool_" },
+      { type: "text", text: 'call>{"query":"internal output"}</tool_call>' },
+      { type: "toolCall", id: "lookup-1", name: "lookup", arguments: {} },
+    ],
+    __openclaw: { id: "pending" },
+  };
+  const rows = projectChatDisplayMessages([lead], { includeCommentaryFallbacks: true });
+  expect(rows).toMatchObject([
+    {
+      content: [{ type: "text", text: "Checking." }],
+      openclawStreamFallback: { replacementText: "Checking." },
+    },
+    { content: [{ type: "toolCall", id: "lookup-1" }] },
+  ]);
+});
+
+it.each(["before", "after", "both", "between"] as const)(
+  "keeps progress %s the lookup in saved order",
+  (position) => {
+    const lookup = { type: "toolCall", id: "lookup-1", name: "lookup", arguments: {}, async: true };
+    const before = { type: "text", text: "Checking." };
+    const after = { type: "text", text: "Still checking." };
+    const pending = {
+      role: "assistant",
+      stopReason: "stop",
+      openclawSplitAnswer: true,
+      endTurn: false,
+      content: [
+        ...(position === "before" || position === "both" ? [before] : []),
+        lookup,
+        ...(position !== "before" ? [after] : []),
+        ...(position === "between" ? [{ ...lookup, id: "lookup-2" }] : []),
+      ],
+      __openclaw: { id: "pending", runId: "current" },
+    };
+    const saved = structuredClone(pending);
+    for (const includeCommentaryFallbacks of [true, false]) {
+      const rows = projectChatDisplayMessages([pending], { includeCommentaryFallbacks });
+      if (position === "between" && includeCommentaryFallbacks) {
+        const keys = buildMessageItems(rows).map((item) => item.key);
+        expect(new Set(keys).size).toBe(rows.length);
+        expect(buildMessageItems(structuredClone(rows)).map((item) => item.key)).toEqual(keys);
+      }
+      expect(rows.flatMap((row) => row.content)).toEqual([
+        ...(includeCommentaryFallbacks && (position === "before" || position === "both")
+          ? [before]
+          : []),
+        expect.objectContaining({ type: "toolCall", id: "lookup-1" }),
+        ...(includeCommentaryFallbacks && position !== "before" ? [after] : []),
+        ...(position === "between"
+          ? [expect.objectContaining({ type: "toolCall", id: "lookup-2" })]
+          : []),
+      ]);
+      expect(rows.filter((row) => isCompletedAssistantReply(row, "current"))).toEqual([]);
+      expect(rows.some((row) => hasTerminalRunOutcome(row, "current"))).toBe(false);
+      expect(pending).toEqual(saved);
+    }
+  },
+);
 
 function renderedItems(state: TestState, showActivity = true) {
   return buildChatItems({

@@ -1,3 +1,4 @@
+import { hasFinalAnswerAfterToolCalls } from "@openclaw/ai/internal/shared";
 import type { AssistantMessage } from "@openclaw/llm-core";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import type {
@@ -8,6 +9,7 @@ import type {
 import type { ExecutedToolCallBatch } from "./agent-stream-response.js";
 import { getInternalToolTurnInputScope } from "./internal-hooks.js";
 import type { FinalizedToolCallOutcome } from "./tool-call-outcome.js";
+import { createToolRepeatRecoveryGuidance } from "./tool-repeat-guard.js";
 import type { AgentLoopConfig } from "./types.js";
 
 export function mergeToolExecutionFailure(
@@ -85,8 +87,15 @@ export function resolveToolBatchTermination(finalizedCalls: FinalizedToolCallOut
   };
 }
 
+export function hasTerminalToolOutput(batches: readonly ExecutedToolCallBatch[]): boolean {
+  return (
+    batches.some((batch) => batch.terminate) &&
+    batches.every((batch) => batch.terminate || batch.repeatStop)
+  );
+}
+
 export function combineExecutedToolBatches(
-  config: Pick<AgentLoopConfig, "completesToolTurn">,
+  config: Pick<AgentLoopConfig, "completesToolTurn" | "toolRepeatState" | "enforceFinalTag">,
   message: AssistantMessage,
   batches: readonly ExecutedToolCallBatch[],
 ): ExecutedToolCallBatch {
@@ -111,8 +120,26 @@ export function combineExecutedToolBatches(
   } catch (error) {
     throw mergeToolExecutionFailure(fatal, error).error;
   }
-  const terminate = batches.every((batch) => batch.terminate) || completesToolTurn;
-  const repeatStop = batches.find((batch) => batch.repeatStop)?.repeatStop;
+  const recovery = config.toolRepeatState?.recovery;
+  let repeatStop = batches.find((batch) => batch.repeatStop)?.repeatStop;
+  let terminate = completesToolTurn || hasTerminalToolOutput(batches);
+  if (repeatStop && recovery) {
+    if (!batches.every((batch) => batch.repeatStop)) {
+      repeatStop = undefined;
+    } else if (
+      completesToolTurn ||
+      message.stopReason === "error" ||
+      message.stopReason === "aborted" ||
+      hasFinalAnswerAfterToolCalls(message, config.enforceFinalTag)
+    ) {
+      terminate = true;
+      repeatStop = undefined;
+    } else if (!fatal && recovery.attempts < recovery.limit) {
+      recovery.attempts++;
+      recovery.pendingGuidance = createToolRepeatRecoveryGuidance(recovery.attempts);
+      repeatStop = undefined;
+    }
+  }
   return {
     messages,
     terminalToolCallIds,

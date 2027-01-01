@@ -7,9 +7,9 @@ import { projectChatWorkContextForDisplay } from "../../../../src/chat/work-cont
 import { isRecordedAudioFact, readPersistedMediaFacts } from "../../../../src/media/media-facts.js";
 import { stripEnvelope } from "../../../../src/shared/chat-envelope.js";
 import {
-  extractAssistantPhaseText,
+  extractProjectedAssistantPhaseText,
   isAssistantTextContentBlockType,
-} from "../../../../src/shared/chat-message-content.js";
+} from "../../../../src/shared/chat-message-projection.js";
 import { stripAssistantMessageText } from "./assistant-message-text.ts";
 
 export const isInlineImageSource = (source: string | undefined): source is string =>
@@ -49,7 +49,9 @@ export function extractText(message: unknown): string | null {
   const m = projected as Record<string, unknown>;
   const role = typeof m.role === "string" ? m.role : "";
   const raw =
-    role === "assistant" ? extractAssistantPhaseText(projected) : extractRawText(projected);
+    role === "assistant"
+      ? extractProjectedAssistantPhaseText(projected)
+      : extractRawText(projected);
   if (!raw) {
     return null;
   }

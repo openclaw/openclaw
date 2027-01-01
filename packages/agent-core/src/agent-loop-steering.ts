@@ -10,6 +10,10 @@ import {
 import { isOpenClawSystemUpdateMessage, orderSystemUpdateMessages } from "./operator-messages.js";
 import type { AgentContext, AgentLoopConfig, AgentMessage } from "./types.js";
 
+export function isUserInput(message: AgentMessage): boolean {
+  return message.role === "user" && !message.operatorMessage && !message.synthetic;
+}
+
 export async function commitInputMessages(
   messages: AgentMessage[],
   context: AgentContext,
@@ -17,7 +21,8 @@ export async function commitInputMessages(
   emit: AgentEventSink,
   newMessages: AgentMessage[],
   signal: AbortSignal | undefined,
-  onUserMessage: () => void,
+  onNewInput: () => void,
+  freshCustomPrompt = false,
 ): Promise<boolean> {
   let injectedMessage = false;
   let batchStartedAt: number | undefined;
@@ -41,8 +46,8 @@ export async function commitInputMessages(
     if (config.consumeQueuedMessageCancellation?.(message)) {
       continue;
     }
-    if (message.role === "user") {
-      onUserMessage();
+    if (isUserInput(message) || (freshCustomPrompt && message.role === "custom")) {
+      onNewInput();
     }
     context.messages.push(message);
     newMessages.push(message);

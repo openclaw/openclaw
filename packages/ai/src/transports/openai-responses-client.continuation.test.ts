@@ -22,6 +22,7 @@ import {
   createOpenAIResponsesContextManagementWrapper,
   createOpenAITextVerbosityWrapper,
 } from "../../../../src/llm/providers/stream-wrappers/openai.js";
+import { restoreSplitResponses } from "../../../../src/plugin-sdk/provider-stream-shared.js";
 import {
   freezeJsonSnapshot,
   isDeeplyFrozenPlainData,
@@ -1821,8 +1822,315 @@ describe("native OpenAI Responses SSE continuation", () => {
     }
   });
 
+  it.each(
+    [
+      "original",
+      "replace",
+      "prepend",
+      "append",
+      "remove",
+      "hook",
+      "hook with prefix removal",
+      "hook with prior reply removal",
+      "hook with cloned prior reply removal",
+      "insert older reply and remove historical user",
+      "remove historical user",
+      "rewrite historical reply and remove user",
+      "add developer and remove historical user",
+      "prepend older user and remove historical user",
+      "normalize draft metadata",
+      "lost state",
+      "lost with guidance",
+      "lost with queued context",
+      "lost after abort",
+      "new input",
+    ].flatMap((change) =>
+      [
+        { pathway: "direct", asyncLookup: false },
+        { pathway: "agent", asyncLookup: false },
+        { pathway: "agent-blocks", asyncLookup: false },
+        { pathway: "adapter", asyncLookup: false },
+        { pathway: "direct", asyncLookup: true },
+        { pathway: "adapter", asyncLookup: true },
+        { pathway: "adapter", asyncLookup: true, keepEndTurn: true },
+      ].map(({ pathway, asyncLookup, keepEndTurn = false }) => ({
+        change,
+        pathway,
+        asyncLookup,
+        keepEndTurn,
+      })),
+    ),
+  )(
+    "continues a compacted split tool round only with the original draft ($pathway, async=$asyncLookup, keepEndTurn=$keepEndTurn, change=$change)",
+    async ({ change, pathway, asyncLookup, keepEndTurn }) => {
+      const editHistory =
+        change.endsWith("remove historical user") ||
+        change === "rewrite historical reply and remove user";
+      const requestModel = asyncLookup ? astra : { ...astra, id: "gpt-6.3-astra", reasoning: true };
+      const state: ProviderPromptState = {};
+      const stream = wrapStreamFnWithProviderPromptState({
+        streamFn: createOpenAIResponsesTransportStreamFn(),
+        state,
+        persistent: true,
+        effectiveContextTokenBudget: 272000,
+      });
+      const start = (messages: Context["messages"]) =>
+        stream(
+          requestModel,
+          {
+            messages,
+            tools: asyncLookup
+              ? [functionTool("lookup"), { ...functionTool("sessions_yield"), async: false }]
+              : [functionTool("lookup")],
+          },
+          {
+            apiKey: "synthetic",
+            sessionId: "session-1",
+            asyncToolExecution: asyncLookup,
+            onPayload: (payload) => {
+              if (!isRecord(payload)) {
+                return payload;
+              }
+              if (editHistory && Array.isArray(payload.input) && payload.input.length > 2) {
+                expect(payload.input[1]).toMatchObject({ role: "assistant" });
+                expect(payload.input[2]).toMatchObject({ role: "user" });
+                if (change === "rewrite historical reply and remove user") {
+                  payload.input[1] = wireMessage("msg_previous", "Normalized.");
+                }
+                payload.input.splice(2, 1);
+                if (change === "add developer and remove historical user") {
+                  payload.input.unshift({ role: "developer", content: "Keep it short." });
+                } else if (change === "prepend older user and remove historical user") {
+                  payload.input.unshift({ role: "user", content: "Earlier context." });
+                } else if (change === "insert older reply and remove historical user") {
+                  payload.input.splice(1, 0, wireMessage("msg_earlier", "Earlier reply."));
+                }
+              }
+              if (change === "normalize draft metadata" && Array.isArray(payload.input)) {
+                for (const item of payload.input) {
+                  if (isRecord(item) && item.role === "assistant") {
+                    delete item.id;
+                    if (Array.isArray(item.content)) {
+                      for (const part of item.content) {
+                        if (isRecord(part)) {
+                          delete part.annotations;
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+              if (change.startsWith("hook") && Array.isArray(payload.input)) {
+                const callIndex = payload.input.findIndex(
+                  (item: unknown) => isRecord(item) && item.type === "function_call",
+                );
+                if (callIndex >= 0) {
+                  payload.input.splice(callIndex, 0, wireMessage("msg_inserted", "Extra."));
+                  if (change === "hook with prefix removal") {
+                    payload.input.splice(0, 1);
+                  } else if (change.endsWith("prior reply removal")) {
+                    expect(payload.input[1]).toMatchObject({ role: "assistant" });
+                    payload.input.splice(1, 1);
+                    if (change === "hook with cloned prior reply removal") {
+                      payload.input = structuredClone(payload.input);
+                    }
+                  }
+                }
+              }
+              return { ...payload, store: true };
+            },
+          },
+        );
+      const send = async (messages: Context["messages"]) => (await start(messages)).result();
+      const output = [
+        {
+          ...wireCall("split", "lookup"),
+          status: "completed",
+          ...(asyncLookup ? { async: true } : {}),
+        },
+        wireMessage("msg_draft", "Checking."),
+      ];
+      sseState.outcomes.push(
+        sdkEvents(
+          ...output.map((item, index) => outputItem("done", item, index)),
+          completedResponse("resp_split", output, { store: true }),
+        ),
+        sdkUncitedCompletion("resp_end", "Done."),
+      );
+      const original = await send([userMessage("original task")]);
+      expect(original.stopReason, original.errorMessage).toBe("toolUse");
+      const [call, draft] = original.content;
+      if (call?.type !== "toolCall" || draft?.type !== "text") {
+        throw new Error("Expected a call followed by a draft");
+      }
+      if (asyncLookup) {
+        expect(call.async).toBe(true);
+      }
+      const extra = {
+        ...draft,
+        text: "Extra.",
+        textSignature: JSON.stringify({ v: 1, id: "msg_extra", phase: "final_answer" }),
+      };
+      const prefix: AssistantMessage["content"] = [call];
+      const tail = [draft];
+      if (change === "prepend") {
+        prefix.unshift(extra);
+      } else if (change === "append") {
+        tail.push(extra);
+      } else if (change === "remove") {
+        tail.pop();
+      } else if (change === "replace") {
+        tail[0] = { ...draft, text: "Changed." };
+      }
+      const round: Context["messages"] = [
+        { ...original, content: prefix },
+        {
+          role: "toolResult",
+          toolCallId: call.id,
+          toolName: call.name,
+          content: [{ type: "text", text: "observed" }],
+          isError: false,
+          timestamp: 2,
+        },
+        {
+          ...original,
+          stopReason: "stop",
+          endTurn: false,
+          openclawSplitAnswer: true,
+          content: tail,
+        },
+      ];
+      const snapshot = structuredClone(round);
+      state.persistentReasoning?.recordCompaction(round);
+      const messages: Context["messages"] = [userMessage("checkpoint"), ...round];
+      if (change.endsWith("prior reply removal") || editHistory) {
+        messages.splice(
+          1,
+          0,
+          {
+            ...original,
+            responseId: "resp_previous",
+            stopReason: "stop",
+            content: [{ type: "text", text: "Previous reply." }],
+          },
+          userMessage("Look it up."),
+        );
+      }
+      if (change.startsWith("lost ") || change === "new input") {
+        delete state.persistentReasoning;
+        if (change === "lost with queued context") {
+          messages.push({
+            ...userMessage("Earlier update."),
+            content: [{ type: "text", text: "Earlier update." }],
+            runtimeContext: {},
+            operatorMessage: { turnScoped: true },
+          });
+        }
+        if (change !== "lost state") {
+          messages.push({
+            ...userMessage("Use the existing result."),
+            runtimeContext: {},
+            operatorMessage: { turnScoped: true },
+          });
+        }
+        if (change === "new input") {
+          messages.push(userMessage("Next question"));
+        }
+      }
+      const standardFields = (row: Context["messages"][number]): Context["messages"][number] => {
+        if (pathway.startsWith("agent") && row.role === "user") {
+          const content =
+            pathway !== "agent-blocks"
+              ? row.content
+              : typeof row.content === "string"
+                ? [{ type: "text" as const, text: row.content }]
+                : structuredClone(row.content);
+          return { role: row.role, content, timestamp: row.timestamp };
+        }
+        if (row.role !== "assistant") {
+          return row;
+        }
+        return {
+          role: row.role,
+          content: row.content,
+          responseId: row.responseId,
+          stopReason: row.stopReason,
+          ...(keepEndTurn ? { endTurn: row.endTurn } : {}),
+          api: row.api,
+          provider: row.provider,
+          model: row.model,
+          usage: row.usage,
+          timestamp: row.timestamp,
+        };
+      };
+      const resume = async () => {
+        if (pathway === "direct") {
+          return send(messages);
+        }
+        if (pathway === "adapter") {
+          return send(restoreSplitResponses(messages).map(standardFields));
+        }
+        const agent = new Agent({
+          initialState: {
+            model: requestModel,
+            messages:
+              change === "lost after abort"
+                ? [
+                    {
+                      role: "custom",
+                      customType: "openclaw:turn-aborted",
+                      display: false,
+                      content: "Stopped earlier.",
+                      timestamp: 0,
+                    },
+                    ...messages,
+                  ]
+                : messages,
+          },
+          convertToLlm: (rows) =>
+            rows
+              .filter(
+                (row): row is Context["messages"][number] =>
+                  row.role === "assistant" || row.role === "user" || row.role === "toolResult",
+              )
+              .map(standardFields),
+          streamFn: (_model, context) => start(context.messages),
+        });
+        await agent.continue();
+        const last = agent.state.messages.at(-1);
+        if (last?.role !== "assistant") {
+          throw new Error("Expected a continuation response");
+        }
+        return last;
+      };
+      const answer = await resume();
+      expect(round).toEqual(snapshot);
+      if (change === "new input") {
+        expect(answer.stopReason, answer.errorMessage).toBe("stop");
+        expect(sseState.requests).toHaveLength(2);
+        expect(sseState.requests[1]).not.toHaveProperty("previous_response_id");
+        return;
+      }
+      if (change !== "original" && !editHistory && change !== "normalize draft metadata") {
+        expect(answer.errorMessage).toContain("Persistent lost the response chain");
+        expect(sseState.requests).toHaveLength(1);
+        return;
+      }
+      expect(answer.stopReason, answer.errorMessage).toBe("stop");
+      expect(sseState.requests[1]).toMatchObject({
+        previous_response_id: "resp_split",
+        input: [{ type: "function_call_output", call_id: "call_split", output: "observed" }],
+      });
+    },
+  );
+
   it.each([
     "committed",
+    "edit previous reply",
+    "remove previous reply",
+    "remove previous user",
+    "rewrite previous history",
+    "insert previous reply",
     "unstored",
     "unmarked",
     "other response",
@@ -1830,13 +2138,20 @@ describe("native OpenAI Responses SSE continuation", () => {
     "other result",
     "duplicate",
     "reordered",
+    "async reversed",
+    "mixed reversed",
+    "async duplicate",
     "wrong name",
     "missing",
     "different account",
     "other model",
     "rate limited",
   ])("binds a compacted Persistent tool result to its original response: %s", async (scenario) => {
-    const requestModel = { ...astra, id: "gpt-6.3-astra", reasoning: true };
+    const mixed = scenario === "mixed reversed";
+    const parallel = mixed || scenario.startsWith("async ");
+    const editHistory = scenario.includes("previous ");
+    let editedHistory = false;
+    const requestModel = parallel ? astra : { ...astra, id: "gpt-6.3-astra", reasoning: true };
     const state: ProviderPromptState = {};
     const stream = wrapStreamFnWithProviderPromptState({
       streamFn: createOpenAIResponsesTransportStreamFn(),
@@ -1851,15 +2166,47 @@ describe("native OpenAI Responses SSE continuation", () => {
           { messages, tools },
           {
             apiKey,
+            asyncToolExecution: parallel,
             sessionId: "session-1",
-            onPayload: (payload) =>
-              payload && typeof payload === "object"
-                ? { ...payload, store: scenario !== "unstored" }
-                : payload,
+            onPayload: (payload) => {
+              if (!isRecord(payload)) {
+                return payload;
+              }
+              if (editHistory && Array.isArray(payload.input)) {
+                const index = payload.input.findIndex(
+                  (item: unknown) => isRecord(item) && item.role === "assistant",
+                );
+                if (index >= 0) {
+                  if (
+                    scenario === "remove previous user" ||
+                    scenario === "rewrite previous history"
+                  ) {
+                    expect(payload.input[index + 1]).toMatchObject({ role: "user" });
+                    payload.input.splice(index + 1, 1);
+                  }
+                  if (scenario === "insert previous reply") {
+                    const start = payload.input.findIndex(
+                      (item: unknown) => isRecord(item) && item.type === "function_call",
+                    );
+                    expect(start).toBeGreaterThan(index);
+                    payload.input.splice(start, 0, wireMessage("msg_history", "Earlier reply."));
+                  } else if (scenario === "remove previous reply") {
+                    payload.input.splice(index, 1);
+                  } else if (scenario !== "remove previous user") {
+                    payload.input[index] = wireMessage("msg_previous", "Normalized.");
+                  }
+                  editedHistory = true;
+                }
+              }
+              return { ...payload, store: scenario !== "unstored" };
+            },
           },
         )
       ).result();
-    const tools = [functionTool("lookup")];
+    const tools = [
+      functionTool("lookup"),
+      ...(parallel ? [{ ...functionTool("sessions_yield"), async: false as const }] : []),
+    ];
     const reasoning = {
       type: "reasoning",
       id: "rs_cut",
@@ -1867,8 +2214,12 @@ describe("native OpenAI Responses SSE continuation", () => {
       encrypted_content: "opaque",
     };
     const batch = [
-      { ...wireCall("cut", "lookup"), status: "completed" },
-      { ...wireCall("second", "lookup"), status: "completed" },
+      { ...wireCall("cut", "lookup"), status: "completed", ...(parallel ? { async: true } : {}) },
+      {
+        ...wireCall("second", "lookup"),
+        status: "completed",
+        ...(parallel && !mixed ? { async: true } : {}),
+      },
     ];
     sseState.outcomes.push(
       sdkEvents(
@@ -1886,6 +2237,9 @@ describe("native OpenAI Responses SSE continuation", () => {
     expect(result.stopReason, result.errorMessage).toBe("toolUse");
     const calls = result.content.filter((item) => item.type === "toolCall");
     expect(calls).toHaveLength(2);
+    if (parallel) {
+      expect(calls.map((call) => Boolean(call.async))).toEqual([true, !mixed]);
+    }
     if (!calls[0] || !calls[1]) {
       throw new Error("Incomplete tool batch");
     }
@@ -1899,7 +2253,7 @@ describe("native OpenAI Responses SSE continuation", () => {
       toolCallId:
         scenario === "other result"
           ? "call_other"
-          : scenario === "duplicate"
+          : scenario === "duplicate" || scenario === "async duplicate"
             ? firstCall.id
             : call.id,
       content: [{ type: "text" as const, text: `executed ${i}` }],
@@ -1908,6 +2262,17 @@ describe("native OpenAI Responses SSE continuation", () => {
     }));
     const messages: Context["messages"] = [
       userMessage("checkpoint"),
+      ...(editHistory
+        ? [
+            {
+              ...result,
+              responseId: "resp_previous",
+              stopReason: "stop" as const,
+              content: [{ type: "text" as const, text: "Previous reply." }],
+            },
+            userMessage("Look it up."),
+          ]
+        : []),
       {
         ...result,
         model: scenario === "other model" ? "other" : result.model,
@@ -1917,7 +2282,7 @@ describe("native OpenAI Responses SSE continuation", () => {
             ? [{ ...calls[0], arguments: { changed: true } }, calls[1]]
             : calls,
       },
-      ...(scenario === "reordered"
+      ...(scenario === "reordered" || parallel
         ? results.toReversed()
         : scenario === "missing"
           ? results.slice(1)
@@ -1929,7 +2294,29 @@ describe("native OpenAI Responses SSE continuation", () => {
       expect(sseState.requests.pop()).toHaveProperty("previous_response_id", "resp_cut");
     }
     const answer = await send(messages, scenario === "different account" ? "different" : undefined);
-    if (!["committed", "unstored", "rate limited"].includes(scenario)) {
+    if (editHistory) {
+      expect(editedHistory).toBe(true);
+    }
+    if (scenario === "async reversed" || mixed) {
+      expect(messages.slice(-2)).toMatchObject([
+        { role: "toolResult", toolCallId: calls[1].id, content: [{ text: "executed 1" }] },
+        { role: "toolResult", toolCallId: firstCall.id, content: [{ text: "executed 0" }] },
+      ]);
+    }
+    if (
+      ![
+        "committed",
+        "edit previous reply",
+        "remove previous reply",
+        "remove previous user",
+        "rewrite previous history",
+        "insert previous reply",
+        "unstored",
+        "rate limited",
+        "async reversed",
+        "mixed reversed",
+      ].includes(scenario)
+    ) {
       expect(answer.errorMessage).toContain("Persistent lost the response chain");
       expect(sseState.requests).toHaveLength(1);
       return;

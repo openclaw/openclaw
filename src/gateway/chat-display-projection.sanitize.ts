@@ -1,3 +1,4 @@
+import { isPendingSplitAnswer } from "@openclaw/llm-core/types";
 import { estimateBase64DecodedBytes } from "@openclaw/media-core/base64";
 import {
   asFiniteNumber,
@@ -19,7 +20,8 @@ import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { STATE_CONTENTION_DIAGNOSTIC } from "../sessions/session-run-error-presentation.js";
 import {
   isSilentAssistantTranscriptMessage,
-  parseAssistantTextSignature,
+  assistantBlockPhase,
+  inferSplitAnswerPhase,
   readAssistantTextBlocksForPhase,
   readTerminalSourceReplyDeliveryMirror,
   resolveAssistantMessagePhase,
@@ -262,7 +264,12 @@ export function sanitizeChatHistoryContentBlock(
   return { block: changed ? entry : block, changed, truncated };
 }
 
-function projectAssistantMixedToolContent(content: unknown[], maxChars: number): unknown[] | null {
+function projectAssistantMixedToolContent(
+  content: unknown[],
+  maxChars: number,
+  pending: boolean,
+  inferred: ReturnType<typeof inferSplitAnswerPhase>,
+): unknown[] | null {
   const hasToolHistoryBlock = content.some((block) =>
     isToolHistoryBlockType(readObjectRecord(block)?.type),
   );
@@ -281,7 +288,8 @@ function projectAssistantMixedToolContent(content: unknown[], maxChars: number):
       projectedContent.push(block);
       continue;
     }
-    if (parseAssistantTextSignature(entry)?.phase === "commentary") {
+    const phase = assistantBlockPhase(inferred, entry);
+    if (pending || phase === "commentary" || (inferred === null && phase !== "final_answer")) {
       continue;
     }
     if (typeof entry.text !== "string" || !entry.text.trim()) {
@@ -294,7 +302,7 @@ function projectAssistantMixedToolContent(content: unknown[], maxChars: number):
     }
   }
 
-  return hasVisibleText ? projectedContent : null;
+  return hasVisibleText || pending ? projectedContent : null;
 }
 
 const COST_FIELDS = ["input", "output", "cacheRead", "cacheWrite", "total"] as const;
@@ -402,11 +410,20 @@ export function prepareAssistantHistoryMessage(message: unknown): unknown {
       replacements.set(block, { ...block, text: visible });
     }
   }
+  const content = Array.isArray(entry.content)
+    ? entry.content.map((block) => replacements.get(block) ?? block)
+    : entry.content;
   return {
     ...entry,
-    content: Array.isArray(entry.content)
-      ? entry.content.map((block) => replacements.get(block) ?? block)
-      : entry.content,
+    content:
+      Array.isArray(content) && entry.openclawSplitAnswer !== true
+        ? sanitizeAssistantPhasedContentBlocks(
+            content,
+            entry.openclawSplitAnswer,
+            entry.phase,
+            "envelope",
+          )
+        : content,
     display: true,
   };
 }
@@ -668,16 +685,39 @@ export function sanitizeChatHistoryMessage(
       changed = true;
     }
     if (entry.role === "assistant" && Array.isArray(entry.content)) {
-      const mixedToolContent = projectAssistantMixedToolContent(entry.content, maxChars);
+      const pending = isPendingSplitAnswer(entry);
+      const mixedToolContent = projectAssistantMixedToolContent(
+        entry.content,
+        maxChars,
+        pending,
+        inferSplitAnswerPhase(entry),
+      );
       if (mixedToolContent) {
         entry.content = mixedToolContent;
-        if (entry.phase === "commentary") {
+        if (pending) {
+          entry.stopReason = "toolUse";
+        }
+        if (pending || entry.phase === "commentary") {
           delete entry.phase;
         }
         changed = true;
       } else {
-        const sanitizedPhases = sanitizeAssistantPhasedContentBlocks(entry.content);
+        const sanitizedPhases = sanitizeAssistantPhasedContentBlocks(
+          entry.content,
+          entry.openclawSplitAnswer,
+          entry.phase,
+          entry.display === true ? "display" : "source",
+        );
         if (sanitizedPhases !== entry.content) {
+          if (
+            !pending &&
+            entry.openclawSplitAnswer === true &&
+            sanitizedPhases.length < entry.content.length &&
+            sanitizedPhases.length > 1
+          ) {
+            entry.display ??= !isSilentAssistantTranscriptMessage(entry);
+            delete entry.openclawSplitAnswer;
+          }
           entry.content = sanitizedPhases;
           changed = true;
         }
@@ -698,8 +738,7 @@ export function sanitizeChatHistoryMessage(
   return { message: changed ? entry : message, changed };
 }
 
-function hasAssistantMixedToolVisibleText(message: unknown): boolean {
-  const content = readObjectRecord(message)?.content;
+function hasVisibleAssistantToolActivity(content: unknown, pending: boolean): boolean {
   if (!Array.isArray(content)) {
     return false;
   }
@@ -719,7 +758,7 @@ function hasAssistantMixedToolVisibleText(message: unknown): boolean {
       hasText = true;
     }
   }
-  return hasToolHistoryBlock && hasText;
+  return hasToolHistoryBlock && (hasText || pending);
 }
 
 export function shouldDropAssistantHistoryMessage(message: unknown): boolean {
@@ -737,7 +776,7 @@ export function shouldDropAssistantHistoryMessage(message: unknown): boolean {
     return false;
   }
   return resolveAssistantMessagePhase(message) === "commentary"
-    ? !hasAssistantMixedToolVisibleText(message)
+    ? !hasVisibleAssistantToolActivity(entry.content, isPendingSplitAnswer(entry))
     : isSilentAssistantTranscriptMessage(message);
 }
 
@@ -777,6 +816,8 @@ export function sanitizeChatHistoryMessages(
   const next: unknown[] = [];
   for (const original of messages) {
     let message = original;
+    const start = next.length;
+    const toolsBefore: number[] = [];
     if (opts?.includeCommentaryFallbacks === true) {
       const projection = projectAssistantCommentaryFallbacks(
         message,
@@ -785,7 +826,7 @@ export function sanitizeChatHistoryMessages(
       );
       message = projection.message;
       changed ||= message !== original;
-      for (const commentary of projection.fallbacks) {
+      for (const [index, commentary] of projection.fallbacks.entries()) {
         changed = true;
         const hasMediaFacts = hasTranscriptMediaFacts(readRecord(commentary) ?? {});
         if (!hasMediaFacts && shouldDropAssistantHistoryMessage(commentary)) {
@@ -796,6 +837,7 @@ export function sanitizeChatHistoryMessages(
           maxChars,
           opts?.toolResultMaxChars,
         );
+        toolsBefore.push(projection.toolsBefore[index] ?? 0);
         next.push(projected.message);
       }
     }
@@ -805,7 +847,45 @@ export function sanitizeChatHistoryMessages(
     }
     const res = sanitizeChatHistoryMessage(message, maxChars, opts?.toolResultMaxChars);
     changed ||= res.changed;
-    next.push(res.message);
+    const row = readRecord(res.message);
+    if (!toolsBefore.at(-1) || !row || !Array.isArray(row.content)) {
+      next.push(res.message);
+      continue;
+    }
+    const progress = next.splice(start);
+    const lastTool = row.content.findLastIndex((item) =>
+      isToolHistoryBlockType(readRecord(item)?.type),
+    );
+    let cursor = 0;
+    let tools = 0;
+    for (const [index, fallback] of progress.entries()) {
+      const first = cursor;
+      const count = toolsBefore[index] ?? 0;
+      while (cursor < row.content.length && tools < count) {
+        if (isToolHistoryBlockType(readRecord(row.content[cursor++])?.type)) {
+          tools++;
+        }
+      }
+      if (cursor > first) {
+        if (cursor > lastTool) {
+          next.push(first === 0 ? row : { ...row, content: row.content.slice(first) });
+          cursor = row.content.length;
+        } else {
+          next.push({
+            role: "assistant",
+            stopReason: "toolUse",
+            openclawSplitAnswer: true,
+            content: row.content.slice(first, cursor),
+            timestamp: row.timestamp,
+            __openclaw: row["__openclaw"],
+          });
+        }
+      }
+      next.push(fallback);
+    }
+    if (cursor < row.content.length) {
+      next.push({ ...row, content: row.content.slice(cursor) });
+    }
   }
   return changed ? next : messages;
 }

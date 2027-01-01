@@ -388,6 +388,8 @@ export type AssistantDeliveryTtsFacts = {
 export interface AssistantMessage {
   role: "assistant";
   content: (TextContent | ThinkingContent | ToolCall)[];
+  openclawSplitAnswer?: true;
+  openclawToolTurnEnded?: true;
   openclawDelivery?: {
     audioAsVoice?: true;
     mediaUrls?: string[];
@@ -420,8 +422,22 @@ export interface AssistantMessage {
   timestamp: number;
 }
 
+export function isPendingSplitAnswer(message: {
+  openclawSplitAnswer?: unknown;
+  stopReason?: unknown;
+  endTurn?: unknown;
+}): boolean {
+  return (
+    message.openclawSplitAnswer === true &&
+    (message.stopReason === "toolUse" ||
+      message.stopReason === "length" ||
+      (message.stopReason === "stop" && message.endTurn === false))
+  );
+}
+
 export interface ToolResultMessage<TDetails = unknown> {
   role: "toolResult";
+  openclawRecoveryPending?: boolean;
   toolCallId: string;
   toolName: string;
   content: (TextContent | ImageContent)[];

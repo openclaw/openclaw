@@ -10,6 +10,7 @@ import {
   isReasoningOnlyLengthAssistantTurn,
   projectLegacyRuntimeContextMessage,
   resolveFailedAssistantReplay,
+  restoreSplitResponses,
 } from "@openclaw/ai/internal/shared";
 import { DEFAULT_MISSING_TOOL_RESULT_TEXT } from "@openclaw/llm-core/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -32,11 +33,12 @@ const SYNTHETIC_TOOL_RESULT_APIS = new Set<string>([
 ]);
 
 export function transformTransportMessages(
-  messages: Parameters<AiTransformTransportMessages>[0],
+  recordedMessages: Parameters<AiTransformTransportMessages>[0],
   model: Parameters<AiTransformTransportMessages>[1],
   normalizeToolCallId?: Parameters<AiTransformTransportMessages>[2],
   options?: Parameters<AiTransformTransportMessages>[3],
 ): Context["messages"] {
+  const messages = restoreSplitResponses(recordedMessages);
   const syntheticToolResultText = OPENAI_RESPONSES_APIS.has(model.api)
     ? "aborted"
     : DEFAULT_MISSING_TOOL_RESULT_TEXT;

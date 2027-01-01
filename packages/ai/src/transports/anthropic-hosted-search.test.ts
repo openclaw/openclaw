@@ -145,6 +145,71 @@ it.each(["anthropic-messages", "openclaw-anthropic-messages-transport"])(
     }
   },
 );
+it("replays hosted search and the cited answer across a blocked local call", async () => {
+  const local = {
+    type: "tool_use",
+    id: "toolu_local",
+    name: "read",
+    input: { path: "counter.txt" },
+  };
+  respond([
+    start(0, use),
+    stop(0),
+    start(1, result),
+    stop(1),
+    start(2, local),
+    stop(2),
+    start(3, { type: "text", text: "A fact." }),
+    delta(3, { type: "citations_delta", citation }),
+    stop(3),
+  ]);
+  const { message } = await call([question]);
+  expect(message.content).toMatchObject([
+    { type: "toolCall", id: local.id },
+    { type: "text", text: expect.stringContaining("A fact.") },
+  ]);
+  expect(message.providerReplay).toBeDefined();
+  const prefix = {
+    ...message,
+    stopReason: "toolUse" as const,
+    turnId: "search-turn",
+    content: message.content.slice(0, 1),
+  };
+  const tail = {
+    ...message,
+    stopReason: "stop" as const,
+    turnId: "search-turn",
+    openclawSplitAnswer: true as const,
+    content: message.content.slice(1),
+  };
+  const history: Context["messages"] = [
+    question,
+    prefix,
+    {
+      role: "toolResult",
+      toolCallId: local.id,
+      toolName: local.name,
+      content: [{ type: "text", text: "Blocked" }],
+      isError: true,
+      timestamp: 2,
+    },
+    tail,
+    { ...question, content: "More?" },
+  ];
+  const original = structuredClone(history);
+  await call(history);
+  expect(sentHistory()).toMatchObject([
+    use,
+    result,
+    local,
+    { type: "text", text: "A fact.", citations: [citation] },
+  ]);
+  expect(history).toEqual(original);
+  await call(history, vi.fn(), model.baseUrl, "different");
+  expect(JSON.stringify(sentHistory())).not.toContain("encrypted_index");
+  expect(JSON.stringify(sentHistory())).not.toContain("server_tool_use");
+});
+
 it("retains SDK-streamed search blocks and initial citations for a managed follow-up", async () => {
   const tools = [{ type: "web_search_20250305", name: "web_search" }];
   const events = [
