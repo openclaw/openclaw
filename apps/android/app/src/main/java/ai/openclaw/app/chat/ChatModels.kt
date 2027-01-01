@@ -503,6 +503,7 @@ data class ChatSessionEntry(
   val observerDigest: SessionObserverDigest? = null,
   val hasObserverDigestMetadata: Boolean = observerDigest != null,
   val lastActivityAt: Long? = null,
+  val lastMessagePreview: String? = null,
   val inputTokens: Long? = null,
   val totalTokens: Long? = null,
   val hasTotalTokensMetadata: Boolean = totalTokens != null,

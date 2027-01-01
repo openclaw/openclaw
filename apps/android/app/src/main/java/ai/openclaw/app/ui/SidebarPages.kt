@@ -4,64 +4,50 @@ import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.sanitizeSidebarPageOrder
-import ai.openclaw.app.ui.design.ClawIcons
+import ai.openclaw.app.ui.design.ClawRowIcon
 import ai.openclaw.app.ui.design.ClawTheme
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.flow.map
 import java.util.Collections
 import kotlin.math.sign
 
 internal enum class SidebarDestination(
   val stableId: String,
+  @param:DrawableRes private val symbol: Int,
   val settingsRoute: SettingsRoute? = null,
   val tab: Tab? = null,
-  val icon: ImageVector = checkNotNull(settingsRoute).icon,
 ) {
-  Settings(stableId = "settings", settingsRoute = SettingsRoute.Home),
-  Work(stableId = "work", tab = Tab.Overview, icon = ClawIcons.Overview),
-  Home(stableId = "home", tab = Tab.Chat, icon = ClawIcons.Chat),
-  Skills(stableId = "skills", settingsRoute = SettingsRoute.Skills),
-  Threads(stableId = "threads", tab = Tab.Sessions, icon = ClawIcons.Threads),
-  Agents(stableId = "agents", settingsRoute = SettingsRoute.Agents),
-  Automations(stableId = "automations", settingsRoute = SettingsRoute.CronJobs),
-  Usage(stableId = "usage", settingsRoute = SettingsRoute.Usage),
-  Terminal(stableId = "terminal", settingsRoute = SettingsRoute.Terminal),
-  Desktop(stableId = "desktop", settingsRoute = SettingsRoute.Desktop),
+  Settings(stableId = "settings", symbol = R.drawable.ic_symbol_settings, settingsRoute = SettingsRoute.Home),
+  Work(stableId = "work", symbol = R.drawable.ic_symbol_dashboard, tab = Tab.Overview),
+  Home(stableId = "home", symbol = R.drawable.ic_symbol_home, tab = Tab.Chat),
+  Skills(stableId = "skills", symbol = R.drawable.ic_symbol_book, settingsRoute = SettingsRoute.Skills),
+  Threads(stableId = "threads", symbol = R.drawable.ic_symbol_forum, tab = Tab.Sessions),
+  Agents(stableId = "agents", symbol = R.drawable.ic_symbol_smart_toy, settingsRoute = SettingsRoute.Agents),
+  Automations(stableId = "automations", symbol = R.drawable.ic_symbol_schedule, settingsRoute = SettingsRoute.CronJobs),
+  Usage(stableId = "usage", symbol = R.drawable.ic_symbol_bar_chart, settingsRoute = SettingsRoute.Usage),
+  Terminal(stableId = "terminal", symbol = R.drawable.ic_symbol_terminal, settingsRoute = SettingsRoute.Terminal),
+  Desktop(stableId = "desktop", symbol = R.drawable.ic_symbol_desktop_windows, settingsRoute = SettingsRoute.Desktop),
+  ;
+
+  @Composable
+  fun icon(): ImageVector = ImageVector.vectorResource(symbol)
 }
 
 internal fun SidebarDestination.localizedLabel(): String =
   when (this) {
     SidebarDestination.Work -> nativeString("Overview")
     SidebarDestination.Home -> nativeString("Home")
-    SidebarDestination.Threads -> nativeString("Threads")
+    SidebarDestination.Threads -> nativeString("Sessions")
     else -> checkNotNull(settingsRoute).title.resolveNativeText()
   }
 
@@ -105,14 +91,11 @@ internal fun updateSidebarDestinationVisibility(
 }
 
 @Composable
-internal fun SidebarPagesHeader(
-  expanded: Boolean,
+internal fun SidebarMorePages(
   menuMode: SidebarPagesMenuMode,
   destinations: List<SidebarDestination>,
   visiblePageIds: Set<String>,
   activeDestination: SidebarDestination?,
-  palette: SidebarPalette,
-  onToggleExpanded: () -> Unit,
   onMenuModeChange: (SidebarPagesMenuMode) -> Unit,
   onSelectDestination: (SidebarDestination) -> Unit,
   onVisibilityChange: (SidebarDestination, Boolean) -> Unit,
@@ -120,138 +103,60 @@ internal fun SidebarPagesHeader(
   onReset: () -> Unit,
   onDragActiveChange: (Boolean) -> Unit,
 ) {
-  Row(
-    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Row(
-      modifier =
-        Modifier
-          .weight(1f)
-          .heightIn(min = 44.dp)
-          .clip(RoundedCornerShape(10.dp))
-          .clickable(role = Role.Button, onClick = onToggleExpanded)
-          .padding(horizontal = 8.dp)
-          .semantics {
-            stateDescription = if (expanded) nativeString("Expanded") else nativeString("Collapsed")
-          },
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-      SidebarDisclosureIcon(expanded, palette)
-      Text(
-        text = nativeString("Pages"),
-        style = ClawTheme.type.caption.copy(fontWeight = FontWeight.Medium),
-        color = palette.muted,
-        maxLines = 1,
-      )
+  Box(Modifier.testTag("sidebar-pages-menu")) {
+    SidebarRow(selected = null, onClick = { onMenuModeChange(SidebarPagesMenuMode.Navigate) }) {
+      ClawRowIcon(ImageVector.vectorResource(R.drawable.ic_symbol_grid_view))
+      SidebarRowTitle(nativeString("More"), selected = false)
     }
+    AppDropdownMenu(
+      expanded = menuMode != SidebarPagesMenuMode.Closed,
+      onDismissRequest = { onMenuModeChange(SidebarPagesMenuMode.Closed) },
+      modifier = Modifier.widthIn(min = 210.dp, max = 340.dp),
+      containerColor = ClawTheme.colors.surfaceRaised,
+    ) {
+      when (menuMode) {
+        SidebarPagesMenuMode.Closed -> {}
 
-    Box {
-      IconButton(
-        onClick = { onMenuModeChange(SidebarPagesMenuMode.Navigate) },
-        modifier = Modifier.size(48.dp).testTag("sidebar-pages-menu"),
-      ) {
-        Icon(
-          painter = painterResource(R.drawable.ic_web_pen_line),
-          contentDescription = nativeString("Edit pinned items"),
-          tint = palette.text,
-          modifier = Modifier.size(18.dp),
-        )
-      }
+        SidebarPagesMenuMode.Navigate -> {
+          destinations.forEach { destination ->
+            SidebarRow(
+              selected = destination == activeDestination,
+              onClick = {
+                onMenuModeChange(SidebarPagesMenuMode.Closed)
+                onSelectDestination(destination)
+              },
+            ) {
+              ClawRowIcon(destination.icon())
+              SidebarRowTitle(destination.localizedLabel(), selected = destination == activeDestination)
+            }
+          }
+          HorizontalDivider(color = ClawTheme.colors.border)
+          SidebarRow(selected = null, onClick = { onMenuModeChange(SidebarPagesMenuMode.Edit) }) {
+            ClawRowIcon(ImageVector.vectorResource(R.drawable.ic_symbol_edit))
+            SidebarRowTitle(nativeString("Edit pinned items"), selected = false)
+          }
+        }
 
-      AppDropdownMenu(
-        expanded = menuMode != SidebarPagesMenuMode.Closed,
-        onDismissRequest = { onMenuModeChange(SidebarPagesMenuMode.Closed) },
-        modifier = Modifier.widthIn(min = 210.dp, max = 340.dp),
-        containerColor = palette.elevated,
-      ) {
-        when (menuMode) {
-          SidebarPagesMenuMode.Closed -> {}
-
-          SidebarPagesMenuMode.Navigate -> {
-            destinations.forEach { destination ->
-              DropdownMenuItem(
-                text = { Text(destination.localizedLabel(), maxLines = 1) },
-                leadingIcon = {
-                  Icon(
-                    imageVector = destination.icon,
-                    contentDescription = null,
-                    tint = palette.text,
-                    modifier = Modifier.size(18.dp),
-                  )
-                },
-                trailingIcon = {
-                  if (destination == activeDestination) {
-                    Icon(
-                      painter = painterResource(R.drawable.ic_web_check),
-                      contentDescription = nativeString("Selected"),
-                      tint = palette.text,
-                      modifier = Modifier.size(18.dp),
-                    )
-                  }
-                },
-                onClick = {
-                  onMenuModeChange(SidebarPagesMenuMode.Closed)
-                  onSelectDestination(destination)
-                },
+        SidebarPagesMenuMode.Edit -> {
+          destinations.forEachIndexed { index, destination ->
+            key(destination.stableId) {
+              val visible = destination.stableId in visiblePageIds
+              SidebarNavigationRow(
+                destination = destination,
+                selected = false,
+                pinned = visible,
+                onClick = { onVisibilityChange(destination, !visible) },
+                canMoveUp = index > 0,
+                canMoveDown = index < destinations.lastIndex,
+                onMove = { direction -> onMove(destination, direction) },
+                onDragActiveChange = onDragActiveChange,
               )
             }
-            HorizontalDivider(color = palette.hairline)
-            DropdownMenuItem(
-              text = { Text(nativeString("Edit pinned items"), maxLines = 1) },
-              leadingIcon = {
-                Icon(
-                  painter = painterResource(R.drawable.ic_web_pen_line),
-                  contentDescription = null,
-                  tint = palette.text,
-                  modifier = Modifier.size(18.dp),
-                )
-              },
-              onClick = { onMenuModeChange(SidebarPagesMenuMode.Edit) },
-            )
           }
-
-          SidebarPagesMenuMode.Edit -> {
-            Text(
-              text = nativeString("EDIT PINNED ITEMS"),
-              style =
-                ClawTheme.type.caption.copy(
-                  fontWeight = FontWeight.SemiBold,
-                  letterSpacing = 0.8.sp,
-                ),
-              color = palette.muted,
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            )
-            destinations.forEachIndexed { index, destination ->
-              key(destination.stableId) {
-                val visible = destination.stableId in visiblePageIds
-                SidebarNavigationRow(
-                  destination = destination,
-                  selected = false,
-                  pinned = visible,
-                  palette = palette,
-                  onClick = { onVisibilityChange(destination, !visible) },
-                  canMoveUp = index > 0,
-                  canMoveDown = index < destinations.lastIndex,
-                  onMove = { direction -> onMove(destination, direction) },
-                  onDragActiveChange = onDragActiveChange,
-                )
-              }
-            }
-            HorizontalDivider(color = palette.hairline)
-            DropdownMenuItem(
-              text = { Text(nativeString("Reset pinned items"), maxLines = 1) },
-              leadingIcon = {
-                Icon(
-                  painter = painterResource(R.drawable.ic_web_refresh),
-                  contentDescription = null,
-                  tint = palette.text,
-                  modifier = Modifier.size(18.dp),
-                )
-              },
-              onClick = onReset,
-            )
+          HorizontalDivider(color = ClawTheme.colors.border)
+          SidebarRow(selected = null, onClick = onReset) {
+            ClawRowIcon(ImageVector.vectorResource(R.drawable.ic_symbol_refresh))
+            SidebarRowTitle(nativeString("Reset pinned items"), selected = false)
           }
         }
       }
