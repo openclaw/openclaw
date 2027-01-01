@@ -57,6 +57,14 @@ export const RUNNER_OFFLINE_PRESENTATION = {
   recoveries: ["retry"],
 } satisfies RunFailurePresentation;
 
+export const CLI_LIVE_SESSION_BUSY_PRESENTATION = {
+  title: "All CLI sessions are busy.",
+  description: "Try again after another conversation finishes.",
+  recoveries: ["retry"],
+} satisfies RunFailurePresentation;
+
+export const CLI_LIVE_SESSION_BUSY_TEXT = `⚠️ ${formatRunFailurePresentationText(CLI_LIVE_SESSION_BUSY_PRESENTATION)}`;
+
 export const HISTORY_SUMMARY_FAILED_PRESENTATION = {
   title: "OpenClaw couldn't summarize this chat's older messages.",
   description:

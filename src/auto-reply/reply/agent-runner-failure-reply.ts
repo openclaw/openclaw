@@ -78,7 +78,10 @@ import {
   resolveSettledProviderRefusalNotice,
 } from "../../shared/assistant-error-format.js";
 import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
-import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../shared/run-failure-notice.js";
+import {
+  CLI_LIVE_SESSION_BUSY_TEXT,
+  HISTORY_SUMMARY_FAILED_MESSAGE,
+} from "../../shared/run-failure-notice.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
 import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
 import {
@@ -144,7 +147,8 @@ export function resolveReplyFailureSummary(params: {
             rawError: failoverError?.rawError ?? params.message,
           })
         : kind === "overloaded"
-          ? (code !== AUTH_PROFILE_COOLDOWN_ERROR_CODE && renderFailoverCodeUserCopy(code)) ||
+          ? (code !== AUTH_PROFILE_COOLDOWN_ERROR_CODE &&
+              renderFailoverCodeUserCopy(code, kind, params.error)) ||
             facts.requestFailureText ||
             renderRateLimitOrOverloadedCopy({ reason: kind, raw: params.message })
           : renderRateLimitReplyCopy({
@@ -362,10 +366,14 @@ export function buildExternalRunFailureReply(
     resolveReplyFailoverFacts(error ?? normalizedMessage, normalizedMessage);
   const failoverCodeCopy =
     options?.failureSummary?.kind !== "billing" && failoverFacts.rateLimitResetAt === undefined
-      ? renderFailoverCodeUserCopy(failoverFacts.code, failoverFacts.reason)
+      ? renderFailoverCodeUserCopy(failoverFacts.code, failoverFacts.reason, error)
       : undefined;
   if (failoverCodeCopy) {
-    return { text: failoverCodeCopy, isGenericRunnerFailure: false };
+    return {
+      text: failoverCodeCopy,
+      isGenericRunnerFailure: false,
+      ...(failoverCodeCopy === CLI_LIVE_SESSION_BUSY_TEXT && { summaryAsTitle: true }),
+    };
   }
   const runtimeCoordinationFailure =
     failoverFacts.code && isNonProviderRuntimeCoordinationError(error)

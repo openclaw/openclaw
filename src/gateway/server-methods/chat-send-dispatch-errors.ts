@@ -207,7 +207,7 @@ function resolveDesktopChatSendErrorNotice(error: unknown): string | undefined {
         ? "The request was interrupted because OpenClaw storage is busy."
         : (resolveChatSendStorageErrorMessage(error) ??
           renderAgentHarnessPreflightUserMessage(error, { audience: "desktop" }) ??
-          renderFailoverCodeUserCopy(failover.code, failover.reason));
+          renderFailoverCodeUserCopy(failover.code, failover.reason, error));
   return notice?.split(/(?<=[.!?])\s+|\r?\n/u, 1)[0];
 }
 
@@ -223,7 +223,7 @@ function formatChatSendError(error: unknown): string {
     resolveStateContentionPresentation(error)?.errorMessage ??
     resolveChatSendStorageErrorMessage(error) ??
     renderAgentHarnessPreflightUserMessage(error) ??
-    renderFailoverCodeUserCopy(failover.code, failover.reason) ??
+    renderFailoverCodeUserCopy(failover.code, failover.reason, error) ??
     String(error)
   );
 }

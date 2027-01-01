@@ -1,7 +1,11 @@
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { resolveReplyFailureSummary } from "../../auto-reply/reply/agent-runner-failure-reply.js";
+import {
+  buildExternalRunFailureReply,
+  resolveReplyFailureSummary,
+} from "../../auto-reply/reply/agent-runner-failure-reply.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import * as resourceProfile from "../../infra/gateway-resource-profile.js";
 import { withScheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { createDiagnosticEmbeddedRunOwner } from "../../logging/diagnostic-run-activity.js";
@@ -12,6 +16,7 @@ import type {
   CliBackendToolPermissionResult,
 } from "../../plugins/cli-backend.types.js";
 import { createSessionControllerWatchdog } from "../../sessions/session-controller.watchdog.js";
+import { projectSessionRunFailurePresentation } from "../../sessions/session-run-error-presentation.js";
 import { hasModelFallbackStop } from "../failover-error.js";
 import {
   CLI_LIVE_SESSION_CLEANUP_TIMEOUT_ERROR_CODE,
@@ -20,6 +25,7 @@ import {
 import { resolveReplyFailoverFacts } from "../failover/request-error-facts.js";
 import { callGatewayTool } from "../tools/gateway.js";
 import {
+  assertCliLiveSessionCapacity,
   closeCliLiveSession,
   createCliLiveSessionCapability,
   disposeAllCliLiveSessions,
@@ -410,6 +416,28 @@ describe("plugin-owned CLI execution host boundary", () => {
           expect(refused).toHaveBeenCalledExactlyOnceWith(
             expect.objectContaining({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE }),
           );
+          const error: unknown = refused.mock.calls[0]?.[0];
+          const message = String(error);
+          const facts = resolveReplyFailoverFacts(error, message);
+          const failureSummary = resolveReplyFailureSummary({ error, message, facts });
+          const text =
+            "⚠️ All CLI sessions are busy. Try again after another conversation finishes.";
+          expect(failureSummary?.text).toBe(text);
+          const reply = buildExternalRunFailureReply(
+            { error, message },
+            { failoverFacts: facts, failureSummary, shouldSurfaceToControlUi: true },
+          );
+          expect(reply).toMatchObject({ text, summaryAsTitle: true });
+          expect(
+            projectSessionRunFailurePresentation({
+              summary: reply.text,
+              summaryAsTitle: reply.summaryAsTitle,
+            }),
+          ).toEqual({
+            title: "All CLI sessions are busy.",
+            description: "Try again after another conversation finishes.",
+            recoveries: ["retry"],
+          });
         } else {
           expect(refused).not.toHaveBeenCalled();
         }
@@ -422,7 +450,42 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
+  it.each([
+    { before: 2, after: 1 },
+    { before: 1, after: 2 },
+    { before: 1, after: undefined },
+  ])("applies a cap change from $before to $after to queued starts", async ({ before, after }) => {
+    vi.useFakeTimers();
+    const { context: owner } = await createExecution();
+    const busy = await fillLiveSessions(owner, before);
+    const { context } = await createExecution({
+      config: { agents: { defaults: { cliLiveSessionMax: before } } },
+    });
+    context.params.trigger = "user";
+    const launched = vi.fn(() => "answer");
+    const pending = runTurn(context, launched, { liveSession: true });
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(launched).not.toHaveBeenCalled();
+      setRuntimeConfigSnapshot(
+        after === undefined ? {} : { agents: { defaults: { cliLiveSessionMax: after } } },
+      );
+      if (before === 2) {
+        busy[0]!.handle.close("abort");
+      }
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(launched).toHaveBeenCalledTimes(after === 1 ? 0 : 1);
+      expect(busy.at(-1)?.close).not.toHaveBeenCalled();
+    } finally {
+      busy.at(-1)?.handle.close("abort");
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+    }
+    await expect(pending).resolves.toBe("answer");
+  });
+
   it("reuses the current session and evicts idle sessions with fail-fast enabled", async () => {
+    vi.useFakeTimers();
     const config = { agents: { defaults: { cliLiveSessionMax: 1, cliLiveSessionFailFast: true } } };
     const { context } = await createExecution({ config });
     const owner = await registerOwnerSession(context, "warm");
@@ -433,8 +496,46 @@ describe("plugin-owned CLI execution host boundary", () => {
     );
     expect(owner.close).not.toHaveBeenCalled();
     context.params.sessionId = "another";
-    await expect(runTurn(context, () => "answer", { liveSession: true })).resolves.toBe("answer");
-    expect(owner.close).toHaveBeenCalledWith("idle");
+    const exit = createDeferred();
+    vi.spyOn(owner.handle, "waitForExit").mockReturnValue(exit.promise);
+    const launched = vi.fn(() => "answer");
+    const pending = runTurn(context, launched, { liveSession: true }).catch(
+      (error: unknown) => error,
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(1_250);
+      expect(owner.close).toHaveBeenCalledWith("idle");
+      expect(launched).not.toHaveBeenCalled();
+    } finally {
+      exit.resolve();
+    }
+    await expect(pending).resolves.toBe("answer");
+  });
+
+  it("uses the busy notice for a precheck and a warm slot lost before registration", async () => {
+    const config = { agents: { defaults: { cliLiveSessionMax: 1, cliLiveSessionFailFast: true } } };
+    const { context } = await createExecution({ config });
+    context.preparedBackend.backend.liveSession = "claude-stdio";
+    context.executionTarget = { kind: "plugin", execute: vi.fn<CliBackendExecuteV2>() };
+    const warm = await registerOwnerSession(context, "warm");
+    const next = createCliLiveSessionCapability({
+      context,
+      argv: [],
+      env: {},
+      beginCapture: () => {},
+      abortSignal: new AbortController().signal,
+    });
+    await closeCliLiveSession(context, "restart");
+    const { context: other } = await createExecution({ config });
+    await fillLiveSessions(other, 1);
+    const busy = expect.objectContaining({
+      code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+      userMessage: expect.stringContaining("CLI sessions are busy"),
+    });
+    expect.soft(() => assertCliLiveSessionCapacity(context)).toThrow(busy);
+    expect
+      .soft(() => next.register({ ...warm.handle, fingerprint: next.fingerprint }))
+      .toThrow(busy);
   });
 
   it("fails fast without evicting an idle session when busy work fills a lowered cap", async () => {
@@ -474,6 +575,7 @@ describe("plugin-owned CLI execution host boundary", () => {
     };
     const refused = vi.fn();
     const started = vi.fn();
+    setRuntimeConfigSnapshot(context.params.config);
     const pending = runTurn(context, started, { liveSession: true, forceNewSession: true }).catch(
       refused,
     );
@@ -650,7 +752,15 @@ describe("plugin-owned CLI execution host boundary", () => {
     await vi.advanceTimersByTimeAsync(waitMs - 1);
     expect(settled).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    expect(await result).toMatchObject({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE });
+    const expired = await result;
+    expect(expired).toMatchObject({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE });
+    expect(
+      resolveReplyFailureSummary({
+        error: expired,
+        message: String(expired),
+        facts: resolveReplyFailoverFacts(expired, String(expired)),
+      })?.text,
+    ).toContain("No session slot opened in time");
     hostMemory.availableBytes.mockReturnValue(3 * 1024 ** 3);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(launched).not.toHaveBeenCalled();

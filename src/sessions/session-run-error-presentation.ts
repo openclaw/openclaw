@@ -11,6 +11,8 @@ import {
   refusedProviderRoutePresentation,
 } from "../shared/provider-run-failure-presentation.js";
 import {
+  CLI_LIVE_SESSION_BUSY_PRESENTATION,
+  CLI_LIVE_SESSION_BUSY_TEXT,
   formatRunFailurePresentationText,
   HARNESS_UPDATE_REQUIRED_CODE,
   HISTORY_SUMMARY_FAILED_MESSAGE,
@@ -117,6 +119,9 @@ export function projectSessionRunFailurePresentation(params: {
         !stored.recoveries &&
         !stored.details))
   ) {
+    if (params.summary === CLI_LIVE_SESSION_BUSY_TEXT) {
+      return CLI_LIVE_SESSION_BUSY_PRESENTATION;
+    }
     const temporary = readTemporaryAuthorizationPresentation(params.summary);
     if (temporary) {
       return temporary;

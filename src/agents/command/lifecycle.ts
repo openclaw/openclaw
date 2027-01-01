@@ -35,6 +35,7 @@ const formatLifecycleError = (error: unknown): string => {
         renderFailoverCodeUserCopy(
           getFailoverErrorCode(error),
           isFailoverError(error) ? error.reason : undefined,
+          error,
         ),
       );
 };

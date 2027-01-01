@@ -232,6 +232,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
         renderFailoverCodeUserCopy(
           getFailoverErrorCode(terminalValue),
           isFailoverError(terminalValue) ? terminalValue.reason : undefined,
+          terminalValue,
         ) ??
         (oauthFailure?.summary ? `⚠️ ${oauthFailure.summary}` : undefined) ??
         formatErrorMessage(terminalValue);
