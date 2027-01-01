@@ -431,7 +431,10 @@ export async function migrateLegacyAgentDir(
     try {
       sourceRoot = fs.realpathSync(legacyDir);
       retainedRoot = sourceRoot;
-      if (!fs.lstatSync(legacyDir).isDirectory() || !isPathInside(boundaryRoot, sourceRoot)) {
+      if (
+        !fs.lstatSync(legacyDir).isDirectory() ||
+        !isPathInside(boundaryRoot, fs.realpathSync.native(sourceRoot))
+      ) {
         return {
           changes,
           ...(sqliteFamilies.length > 0 ? { sqliteFamilies } : {}),

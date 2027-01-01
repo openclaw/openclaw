@@ -454,6 +454,23 @@ it.each(["OPENCLAW_STATE_DIR", "OPENCLAW_HOME"])(
     }, "split"),
 );
 
+it("migrates a legacy agent through another case spelling of the state directory", ({ skip }) =>
+  withAgentState(async (state) => {
+    const { canonicalDir } = await standaloneAgent(state);
+    const alias = path.join(
+      path.dirname(state.stateDir),
+      path.basename(state.stateDir).toUpperCase(),
+    );
+    if (!fsSync.existsSync(alias)) {
+      skip("The volume distinguishes upper and lower case.");
+      return;
+    }
+    const detected = await detectAgentState({ env: { ...state.env, OPENCLAW_STATE_DIR: alias } });
+    const migrated = await migrateLegacyAgentDir(detected, () => 1234);
+    expect(migrated.warnings).toEqual([]);
+    expect(await fs.readFile(path.join(canonicalDir, "bin", "fd"), "utf8")).toBe("legacy binary");
+  }, "home"));
+
 it("switches standalone state only after migration, reporting recreated state", () =>
   withAgentState(async (state) => {
     const { legacyDir, canonicalDir, receipt: expectedReceipt } = await standaloneAgent(state);
