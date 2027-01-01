@@ -328,6 +328,16 @@ export function ModelProviders(props: ModelProvidersViewProps) {
       onDiscover={() => props.onBrowseProviders("local")}
     />
   );
+  const startOptions = () => (
+    <>
+      <Show when={findingAi()}>
+        <div class="model-providers__loading">
+          <SettingsLoadingSkeleton rows={2} />
+        </div>
+      </Show>
+      <Show when={canAskHowToStart()}>{howToStart()}</Show>
+    </>
+  );
   const providerDetails = () => (
     <>
       <Show when={props.loading && first() === false}>
@@ -347,7 +357,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     <>
       <SettingsPage carapace>
         {props.accountRecovery}
-        {props.firstRunSetup?.(findingAi)}
+        {props.firstRunSetup?.summary}
         <Show when={signedInNoModels()}>
           <InlineAlert tone="warning" role="status" data-model-readiness="no-models">
             {t("modelProviders.readiness.signedInNoModels")}
@@ -364,13 +374,9 @@ export function ModelProviders(props: ModelProvidersViewProps) {
             </div>
           }
         >
-          <Show when={findingAi()}>
-            <div class="model-providers__loading">
-              <SettingsLoadingSkeleton rows={2} />
-            </div>
-          </Show>
-          <Show when={canAskHowToStart()}>{howToStart()}</Show>
-          {providerDetails()}
+          {props.firstRunSetup?.resultsBelow
+            ? [providerDetails(), startOptions()]
+            : [startOptions(), providerDetails()]}
           {props.providerUsageStalled ? (
             <InlineAlert tone="warning" role="status">
               {t("usage.providerUsage.stalled")}

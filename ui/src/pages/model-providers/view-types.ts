@@ -32,7 +32,7 @@ export type ModelProvidersViewProps = SharedModelProvidersProps & {
   installedAgents: JSX.Element | typeof undefined;
   modelPull?: JSX.Element | typeof undefined;
   accountRecovery?: JSX.Element | typeof undefined;
-  firstRunSetup?: (findingAi: () => boolean) => JSX.Element;
+  firstRunSetup?: { summary: JSX.Element; resultsBelow: boolean };
   firstRunUnresolved?: boolean;
   providerQuery?: string;
   canConnect: (card: ModelProviderCard) => boolean;

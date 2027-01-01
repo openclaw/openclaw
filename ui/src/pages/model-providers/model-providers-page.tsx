@@ -217,7 +217,11 @@ export function ModelProvidersContent(props: {
           logoutSaving={props.controller.logoutSaving()}
           providerDetailsReady={showProviderDetails()}
           accountRecovery={<Recovery />}
-          firstRunSetup={page.summary ? () => page.summary : undefined}
+          firstRunSetup={
+            page.summary
+              ? { summary: page.summary, resultsBelow: resultsBelow() === true }
+              : undefined
+          }
           firstRunUnresolved={firstRunState().unresolved}
           installedAgents={current().installedAgentsAvailable ? installedAgents : undefined}
           modelPull={modelPull}
