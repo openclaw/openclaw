@@ -10,6 +10,8 @@ import { listen } from "./listener.ts";
 type ReferenceComposerFeature =
   typeof import("../../pages/chat/components/composer-editor-references.ts");
 
+const webScheme = /https?:\/\//iu;
+
 export function createReferenceComposerBinding(
   getMentions: () => readonly HumanMention[],
   avatarUrls?: ReadonlyMap<string, string>,
@@ -23,6 +25,7 @@ export function createReferenceComposerBinding(
       | import("../../pages/chat/components/composer-editor-mentions.tsx").ComposerMentionSnapshot
       | undefined;
     let previousInput: typeof entryHistory;
+    let pendingPaste: typeof entryHistory;
     const loader = createIdleImport(
       () => import("../../pages/chat/components/composer-editor-references.ts"),
     );
@@ -48,7 +51,7 @@ export function createReferenceComposerBinding(
           avatarUrls,
           reason,
           editing,
-          previousInput,
+          pendingPaste ?? previousInput,
         );
         if (editor) {
           entryHistory = previousInput = undefined;
@@ -64,7 +67,10 @@ export function createReferenceComposerBinding(
     async function activate(reason?: "transfer") {
       try {
         mount(await loader.load(), reason);
-      } catch {}
+      } catch {
+      } finally {
+        pendingPaste = undefined;
+      }
     }
     const snapshot = () => ({
       value: node.value,
@@ -99,6 +105,9 @@ export function createReferenceComposerBinding(
                 ? { kind: "delete", value: node.value }
                 : undefined;
           previousInput = entryHistory;
+          if (event.inputType === "insertFromPaste" && webScheme.test(node.value)) {
+            pendingPaste = entryHistory;
+          }
           if (!skillProbe?.hasReferences()) {
             entryHistory = snapshot();
           }
@@ -115,7 +124,7 @@ export function createReferenceComposerBinding(
         if (
           mentions().length ||
           node.value.includes("/chat?session=") ||
-          /https?:\/\//iu.test(node.value) ||
+          webScheme.test(node.value) ||
           (skillProbe && slashSkill) ||
           skillProbe?.hasReferences(editing?.kind === "type" ? editing.value : undefined)
         ) {

@@ -97,6 +97,68 @@ it.each(["positional edit", "controlled rewrite"] as const)(
 describe.each(["chat", "new-session"] as const)(
   "%s rich composer controller integration",
   (kind) => {
+    it("sends a pasted URL ending in a skill name instead of completing it", async () => {
+      const initial = "https://example.net/ ";
+      const raw = "https://example.org/?ref=$clawhub";
+      const f = composerFixture(kind, initial, []);
+      const skill = {
+        name: "clawhub",
+        description: "Find skills",
+        source: "skill" as const,
+        skillReferenceable: true,
+      };
+      f.setCommands([{ ...skill, acceptsArgs: true, scope: "both", textAliases: ["/clawhub"] }]);
+      replaceSlashCommands([{ ...skill, key: skill.name }]);
+      onTestFinished(() => replaceSlashCommands(buildFallbackSlashCommands()));
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      await expect.poll(() => readComposerEditor(input)).toBeDefined();
+      focusComposerInput(input);
+      selectComposerInput(input, initial.length, initial.length);
+      await userEvent.keyboard("$cla");
+      await expect.poll(() => f.options().length).toBe(1);
+      await userEvent.keyboard("{Escape}{Backspace}{Backspace}{Backspace}{Backspace}");
+      f.expectValue(initial);
+      const data = new DataTransfer();
+      data.setData("text/plain", raw);
+      readComposerEditor(input)!.focusElement.dispatchEvent(
+        new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }),
+      );
+      f.expectValue(initial + raw);
+      await vi.dynamicImportSettled();
+      expect.soft(f.options().length).toBe(0);
+      await userEvent.keyboard("{Enter}");
+      expect.soft(f.value().draft).toBe(initial + raw);
+      expect(f.send).toHaveBeenCalledWith({ draft: initial + raw, mentions: [] });
+    });
+
+    it("retains the pre-paste selection when typing before the editor loads", async () => {
+      const initial = "Review the draft today";
+      const f = composerFixture(kind, initial, []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      const raw = "https://example.org/notes";
+      const at = 7 + raw.length;
+      f.edit(`Review ${raw} today`, {
+        start: 7,
+        end: 16,
+        caret: at,
+        inputType: "insertFromPaste",
+        data: raw,
+      });
+      expect(readComposerEditor(input)).toBeUndefined();
+      f.edit(`Review ${raw}  today`, { start: at, caret: at + 1, data: " " });
+      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+      await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      if (input.value === `Review ${raw} today`) {
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+      }
+      f.refresh();
+      f.expectValue(initial);
+      expect([input.selectionStart, input.selectionEnd]).toEqual([7, 16]);
+    });
+
     it("undoes a first URL paste over selected prose with the original selection", async () => {
       const initial = "Review the draft today";
       const f = composerFixture(kind, initial, []);

@@ -37,7 +37,7 @@ class WebLinkChip extends WidgetType {
   }
 }
 
-export function webLinkDecorations(text: string, editingAt?: number) {
+export function webLinkDecorations(text: string, editingAt?: number, interiorOnly = false) {
   if (!webScheme.test(text)) {
     return null;
   }
@@ -51,7 +51,7 @@ export function webLinkDecorations(text: string, editingAt?: number) {
       if (
         editingAt !== undefined &&
         editingAt > from &&
-        (editingAt <= to || !/\s/u.test(text.slice(to, editingAt)))
+        (editingAt < to || (!interiorOnly && !/\s/u.test(text.slice(to, editingAt))))
       ) {
         editing = { from, to: Math.max(to, editingAt) };
         return [];
@@ -125,7 +125,8 @@ export const composerWebLinkExtension = StateField.define<ReturnType<typeof webL
       (tr.isUserEvent("input.paste") &&
         previous?.editing &&
         tr.startState.selection.main.from > previous.editing.from);
-    return webLinkDecorations(tr.newDoc.toString(), editing ? head : undefined);
+    const history = tr.isUserEvent("undo") || tr.isUserEvent("redo");
+    return webLinkDecorations(tr.newDoc.toString(), editing || history ? head : undefined, history);
   },
   provide: (field) =>
     EditorView.decorations.compute([field, EditorState.readOnly], (state) =>

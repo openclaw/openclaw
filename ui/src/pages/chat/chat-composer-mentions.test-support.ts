@@ -1,4 +1,4 @@
-import type { UsersMentionableResult } from "@openclaw/gateway-protocol";
+import type { CommandEntry, UsersMentionableResult } from "@openclaw/gateway-protocol";
 import { expect, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
@@ -61,8 +61,9 @@ export function composerFixture(
   let native: ReturnType<typeof mountNewSessionComposer> | undefined;
   let nativeOptions: NewSessionComposerOptions;
   const request = createGatewayRequestMock().mockResolvedValue(people);
+  let commands: CommandEntry[] = [];
   const client = createTestGatewayClient((method, params, options) =>
-    method === "commands.list" ? { commands: [] } : request(method, params, options),
+    method === "commands.list" ? { commands } : request(method, params, options),
   );
   const composerTextarea = createNewSessionComposerTextarea();
   composerTextareas.push(composerTextarea);
@@ -197,6 +198,10 @@ export function composerFixture(
   };
   return {
     container,
+    setCommands: (catalog: CommandEntry[]) => {
+      commands = catalog;
+      vi.spyOn(client, "hello", "get").mockReturnValue(gatewayHelloForMethods(["commands.list"]));
+    },
     request,
     defer: () => {
       const response = createDeferred<UsersMentionableResult>();

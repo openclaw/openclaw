@@ -132,6 +132,13 @@ it("keeps a URL revealed across paste while the caret is inside it", async () =>
   );
   expect(f.input.value).toBe("https://example.org/stable/releases");
   expect(chip()).toBeNull();
+  expect(undo(f.view())).toBe(true);
+  expect(f.input.value).toBe(raw);
+  expect(f.view().state.selection.main.head).toBe(at);
+  expect(chip()).toBeNull();
+  expect(redo(f.view())).toBe(true);
+  expect(f.view().state.selection.main.head).toBe(at + "stable/".length);
+  expect(chip()).toBeNull();
   await userEvent.keyboard("v2/");
   expect(f.input.value).toBe("https://example.org/stable/v2/releases");
 });
