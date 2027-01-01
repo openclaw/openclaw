@@ -645,6 +645,31 @@ it.each([
   ).toEqual(custody === "matching" ? { ...marker, operatorSource: recordedRestartSource } : marker);
 });
 
+it.each([
+  ["its own run", "child", true],
+  ["an unnamed run", undefined, true],
+  ["another run", "other", false],
+])("keeps a helper's tool list for a saved turn of %s", (_label, sourceRunId, limited) => {
+  const marker = {
+    sourceRunId,
+    operatorSource: recordedRestartSource,
+    sourcePolicy: { sender: { senderId: "111" }, toolsAllow: ["exec"] },
+  };
+  const { marker: resolved } = resolveStartupRestartMarker(
+    { sessionId: "child-session", updatedAt: 1, status: "killed", resumeAfterRestart: marker },
+    true,
+    {
+      retained: createSubagentRunRecord({ runId: "child", toolsAllow: [] }),
+      parked: undefined,
+      skip: "subagent",
+      windows: undefined,
+    },
+  );
+  expect(resolved).toEqual(
+    limited ? { ...marker, sourcePolicy: { sender: { senderId: "111" }, toolsAllow: [] } } : marker,
+  );
+});
+
 it("records one refusal and ends a yielded run whose requester was not saved", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg = restartConfig();

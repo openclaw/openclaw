@@ -633,7 +633,17 @@ export async function configureOllamaNonInteractive(params: {
     return model;
   };
 
-  if (!findAvailableOllamaModelName(defaultModelId, availableModelNames)) {
+  const needsUsableFallback =
+    !params.opts.reset &&
+    (pulledRequestedModel === false ||
+      (!explicitModel &&
+        availableDefaultModelId !== undefined &&
+        !isUsableOllamaChatModel(
+          params.nextConfig,
+          baseUrl,
+          await inspectAvailableModel(defaultModelId),
+        )));
+  if (!findAvailableOllamaModelName(defaultModelId, availableModelNames) || needsUsableFallback) {
     const fallbackModels = explicitModel
       ? await filterSignedOutOllamaCloudModels(baseUrl, models)
       : models;
@@ -649,11 +659,7 @@ export async function configureOllamaNonInteractive(params: {
       if (isOllamaNonChatModel(model)) {
         continue;
       }
-      if (
-        params.opts.reset ||
-        pulledRequestedModel !== false ||
-        isUsableOllamaChatModel(params.nextConfig, baseUrl, model)
-      ) {
+      if (!needsUsableFallback || isUsableOllamaChatModel(params.nextConfig, baseUrl, model)) {
         fallbackModelId = availableName;
         break;
       }
@@ -680,7 +686,7 @@ export async function configureOllamaNonInteractive(params: {
 
     defaultModelId = fallbackModelId;
     params.runtime.log(
-      `Ollama model ${requestedDefaultModelId} was not available; using ${defaultModelId} instead.`,
+      `Ollama model ${requestedDefaultModelId} ${availableDefaultModelId ? "cannot be used" : "was not available"}; using ${defaultModelId} instead.`,
     );
   }
 
