@@ -9,8 +9,9 @@ import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 const archiveName = "openclaw-aot-js-darwin-arm64-macos27-only";
 
 function smoke(root, binary, timeout) {
-  const home = path.join(root, "smoke-home");
-  fs.mkdirSync(home);
+  // A retry must start clean even if a previous run was interrupted.
+  // Remove only the home created for this attempt.
+  const home = fs.mkdtempSync(path.join(root, "smoke-home-"));
   const env = {
     HOME: home,
     PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
@@ -20,8 +21,9 @@ function smoke(root, binary, timeout) {
     OPENCLAW_NO_RESPAWN: "1",
   };
   const options = ["--version", "--help"];
-  const log = fs.openSync(path.join(root, "evidence/smoke.log"), "w");
+  let log;
   try {
+    log = fs.openSync(path.join(root, "evidence/smoke.log"), "w");
     for (const option of options) {
       execFileSync(binary, [option], {
         cwd: home,
@@ -32,7 +34,11 @@ function smoke(root, binary, timeout) {
       });
     }
   } finally {
-    fs.closeSync(log);
+    try {
+      if (log !== undefined) fs.closeSync(log);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   }
   return options;
 }

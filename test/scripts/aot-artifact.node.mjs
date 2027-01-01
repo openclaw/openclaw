@@ -81,6 +81,7 @@ await test(
     };
     const save = (value) => fs.writeFileSync(join("output/manifest.json"), JSON.stringify(value));
     const archive = join(stem + ".tar.gz");
+    const smokeHomes = () => fs.readdirSync(root).filter((name) => name.startsWith("smoke-home"));
     for (const change of [
       { mode: "jit" },
       { openclaw: { commit: "e".repeat(40) } },
@@ -94,14 +95,14 @@ await test(
       assert.equal(result.status, 1, result.stderr);
       assert.match(result.stderr, /\[aot-artifact\] FAILED \(exit 1\)/u);
       assert.equal(fs.existsSync(archive), false);
-      assert.equal(fs.existsSync(join("smoke-home")), false);
+      assert.deepEqual(smokeHomes(), []);
     }
     save(manifest);
     for (const invalid of ["0", "1s", "2147483648"]) {
       const result = launch("--timeout-ms", invalid);
       assert.equal(result.status, 1);
       assert.match(result.stderr, /--timeout-ms/u);
-      assert.equal(fs.existsSync(join("smoke-home")), false);
+      assert.deepEqual(smokeHomes(), []);
     }
     fs.writeFileSync(join("delay"), "");
     const slow = launch("--timeout-ms", "80");
@@ -109,13 +110,13 @@ await test(
     assert.match(slow.stderr, /ETIMEDOUT/u);
     assert.equal(fs.existsSync(archive), false);
     fs.unlinkSync(join("delay"));
-    fs.rmdirSync(join("smoke-home"));
+    assert.deepEqual(smokeHomes(), []);
     const longer = launch("--timeout-ms", "150000");
     assert.equal(longer.status, 0, longer.stderr);
-    fs.rmdirSync(join("smoke-home"));
-    fs.unlinkSync(archive);
+    assert.deepEqual(smokeHomes(), []);
     const result = launch();
     assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(smokeHomes(), []);
     assert.equal(fs.readFileSync(join("evidence/smoke.log"), "utf8"), "--version\n--help\n");
     execFileSync("/usr/bin/tar", ["-xzf", archive, "-C", join("unpacked")]);
     const out = join("unpacked", stem);
