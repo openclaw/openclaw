@@ -1,3 +1,4 @@
+import { checkPluginRuntimeRefreshPending } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   buildEmbeddedForegroundPromptContext,
   embeddedAgentLog,
@@ -135,7 +136,9 @@ export async function finalizeCodexAttempt(
     const result = activeProjector.buildResult(toolBridge.telemetry, {
       yieldDetected: toolState.yieldDetected,
       readRetainedNativeCommands,
-      steeringMessages: params.pluginRuntimeRefreshPending?.() ? steeringMessages : undefined,
+      steeringMessages: checkPluginRuntimeRefreshPending(params.pluginRuntimeRefreshPending, false)
+        ? steeringMessages
+        : undefined,
     });
     result.cyberAccessProgram = requestRuntime.cyberAccessProgram;
     result.cyberAccessProgramFallback = requestRuntime.cyberAccessProgramFallback;
@@ -333,7 +336,10 @@ export async function finalizeCodexAttempt(
     };
     const beforeMirror = projectTerminalOutcome();
     if (beforeMirror.turnSucceeded) {
-      state.pluginRefreshAtCompletion = Boolean(params.pluginRuntimeRefreshPending?.());
+      state.pluginRefreshAtCompletion = checkPluginRuntimeRefreshPending(
+        params.pluginRuntimeRefreshPending,
+        false,
+      );
     }
     const provisionalAnswer =
       state.pluginRefreshAtCompletion &&
@@ -428,7 +434,7 @@ export async function finalizeCodexAttempt(
       const succeeded =
         !runAbortController.signal.aborted && projectTerminalOutcome().turnSucceeded;
       state.pluginRefreshAtCompletion =
-        succeeded && Boolean(params.pluginRuntimeRefreshPending?.());
+        succeeded && checkPluginRuntimeRefreshPending(params.pluginRuntimeRefreshPending, false);
       const canSettleAnswer = () =>
         isSettlementActive() &&
         !runAbortController.signal.aborted &&

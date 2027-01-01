@@ -28,6 +28,7 @@ import {
   attachInternalToolResultAcknowledgement,
   attachInternalToolResultProvenance,
   getInternalToolResultProvenance,
+  setInternalBeforeNextModel,
 } from "./internal-hooks.js";
 import type { AssistantMessage, Context, Message } from "./llm.js";
 import { getAgentToolExecutionContext } from "./tool-execution-context.js";
@@ -70,6 +71,67 @@ function captureTools(
 }
 
 describe("Agent lifecycle and continuation", () => {
+  it.each(["terminal", "text-continuation", "tool", "delivered"])(
+    "checks handover only when the loop continues: %s",
+    async (kind) => {
+      const message = makeAssistantMessage(
+        kind === "tool" || kind === "delivered"
+          ? [makeCall("read")]
+          : [{ type: "text", text: "answer" }],
+      );
+      message.endTurn = kind !== "text-continuation";
+      const stream = createAssistantMessageEventStream();
+      finishMessageStream(stream, message);
+      const streamFn = vi.fn(() => stream);
+      const agent = new Agent({
+        initialState: { model, tools: [makeTool("read")] },
+        streamFn,
+        afterToolCall: () => Promise.resolve({ terminate: kind === "delivered" }),
+      });
+      const stop = vi.fn(() => true);
+      setInternalBeforeNextModel(agent, stop);
+      await agent.prompt("answer");
+      expect(agent.state.errorMessage).toBeUndefined();
+      expect(streamFn).toHaveBeenCalledOnce();
+      expect(stop).toHaveBeenCalledTimes(kind === "terminal" || kind === "delivered" ? 0 : 1);
+    },
+  );
+
+  it.each(["getSteeringMessages", "getFollowUpMessages"] as const)(
+    "does not hand over for withdrawn input from %s",
+    async (queue) => {
+      const queued = user("withdrawn");
+      const take = vi.fn((): AgentMessage[] => []);
+      let cancelled = false;
+      const options = {
+        ...config,
+        [queue]: take,
+        consumeQueuedMessageCancellation: () => cancelled,
+      };
+      const stop = vi.fn(() => true);
+      setInternalBeforeNextModel(options, stop);
+      const streamFn = vi.fn(createTurnSequenceStream([[{ type: "text", text: "done" }]]));
+      const messages = await runAgentLoop(
+        [user()],
+        { systemPrompt: "", messages: [], tools: [] },
+        options,
+        (event) => {
+          if (event.type === "turn_end") {
+            take.mockReturnValueOnce([queued]);
+          }
+          if (event.type === "message_start" && event.message === queued) {
+            cancelled = true;
+          }
+        },
+        undefined,
+        streamFn,
+      );
+      expect(streamFn).toHaveBeenCalledOnce();
+      expect(stop).not.toHaveBeenCalled();
+      expect(messages).not.toContain(queued);
+    },
+  );
+
   it("persists and replays interruption guidance after Agent aborts a rejected run", async () => {
     const started = createDeferred();
     const agent = new Agent({
