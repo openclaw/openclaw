@@ -168,19 +168,20 @@ export function createModelProviderLogin(options: {
   function recoveryView() {
     view.read();
     const missing = selection().missing;
+    if (!missing) {
+      return null;
+    }
     const providers = options
       .getScope()
       .authStatus?.providerCapabilities?.filter(
-        (capability) => canonicalModelAuthProviderId(capability.provider) === missing?.provider,
+        (capability) => canonicalModelAuthProviderId(capability.provider) === missing.provider,
       )
       .map((capability) => capability.provider);
-    return missing
-      ? {
-          model: missing.model,
-          disabled: !options.canStart() || busy(),
-          onChoose: () => void open(providers),
-        }
-      : null;
+    return {
+      model: missing.model,
+      disabled: !options.canStart() || busy(),
+      onChoose: () => void open(providers),
+    };
   }
 
   async function activateSavedProfile(profileId: string, modelRef: string): Promise<void> {

@@ -13,16 +13,19 @@ import { ModelSetupWizard } from "../model-setup/wizard-view-solid.tsx";
 import { modelCatalogRef } from "./data.ts";
 import type { HowToStartAnswer } from "./how-to-start.tsx";
 import { buildLoginProviders, findFreeStart } from "./login-providers.ts";
-import { ModelProviderAccountRecovery, ModelProviderLoginView } from "./login-view.tsx";
 import { createModelProviders, type ModelProvidersOwner } from "./model-providers-controller.ts";
 import type { ModelProvidersRouteData } from "./route.ts";
 import { isProviderUsable, providerSignInRejected } from "./view-status.tsx";
 import {
-  AddProvider,
+  ModelProviderAccountRecovery,
   ModelProviders,
   renderModelProvidersPageShell as ModelProvidersPageShell,
 } from "./view.tsx";
 
+const ModelProviderLoginView = lazy(() => import("./login-view.tsx"), {
+  export: "ModelProviderLoginView",
+});
+const AddProvider = lazy(() => import("./login-view.tsx"), { export: "AddProvider" });
 const ProviderCatalog = lazy(() => import("./provider-catalog.tsx"), { export: "ProviderCatalog" });
 const FirstRunProviderSetup = lazy(() => import("../model-setup/view.tsx"), {
   export: "FirstRunProviderSetup",
@@ -116,58 +119,33 @@ export function ModelProvidersContent(props: {
     { lazy: true },
   );
   const Catalog = (data: { setup: ModelSetupViewProps | undefined; retrySetup?: () => void }) => (
-    <Errored
-      fallback={(_, retry) => (
-        <div class="oc-dialog model-setup-wizard" role="alert">
-          <div class="oc-dialog__body">{t("modelProviders.requestFailed")}</div>
-          <openclaw-modal-actions class="oc-dialog__footer">
-            <button class="btn" onClick={() => props.controller.discovery.close()}>
-              {t("common.close")}
-            </button>
-            <button
-              class="btn primary"
-              aria-label={t("modelProviders.actionNamed", {
-                action: t("common.retry"),
-                name: t("modelProviders.catalog.title"),
-              })}
-              onClick={() => retry()}
-            >
-              {t("common.retry")}
-            </button>
-          </openclaw-modal-actions>
-        </div>
-      )}
-    >
-      <Loading fallback={<p role="status">{t("common.loading")}</p>}>
-        <ProviderCatalog
-          providers={catalogProviders()}
-          connected={connectedProviders()}
-          method={catalogMethod()}
-          inventory={current().props}
-          onBack={catalogMethod() ? () => props.controller.discovery.close() : undefined}
-          agentLabel={discoveryData().agentLabel}
-          setup={data.setup}
-          retrySetup={current().discovery.browseOnly ? undefined : data.retrySetup}
-          active={!props.controller.login.busy && !current().props.addProviderOpen}
-          disabled={!current().props.canMutate || firstRunState().unresolved}
-          providerQuery={current().props.providerQuery}
-          searchRef={(element) => {
-            catalogSearch = element;
-            current().props.catalogSearchRef(element);
-          }}
-          onClose={() => props.controller.discovery.close()}
-          onConnect={(group, trigger) => {
-            const { login } = props.controller;
-            if (canConnect()) {
-              login.setReturnFocusTarget(trigger);
-              if (!login.enter(group)) {
-                void login.open(group.authProviders, { select: group.id, returnTarget: trigger });
-              }
-            }
-          }}
-        />
-      </Loading>
-    </Errored>
+    <ProviderCatalog
+      providers={catalogProviders()}
+      connected={connectedProviders()}
+      method={catalogMethod()}
+      inventory={current().props}
+      onBack={catalogMethod() ? () => props.controller.discovery.close() : undefined}
+      agentLabel={discoveryData().agentLabel}
+      setup={data.setup}
+      retrySetup={current().discovery.browseOnly ? undefined : data.retrySetup}
+      active={!props.controller.login.busy && !current().props.addProviderOpen}
+      disabled={!current().props.canMutate || firstRunState().unresolved}
+      providerQuery={current().props.providerQuery}
+      searchRef={(element) => {
+        catalogSearch = element;
+        current().props.catalogSearchRef(element);
+      }}
+      onClose={() => props.controller.discovery.close()}
+      onConnect={(group, trigger) => {
+        const { login } = props.controller;
+        if (canConnect()) {
+          login.setReturnFocusTarget(trigger);
+          if (!login.enter(group)) {
+            void login.open(group.authProviders, { select: group.id, returnTarget: trigger });
+          }
+        }
+      }}
+    />
   );
   const Discovery = () =>
     props.controller.discovery.render(discoveryData, (setup, retrySetup) => (
@@ -324,55 +302,91 @@ export function ModelProvidersContent(props: {
             }
           }}
         >
-          <Login />
-          <Show when={page.setup} fallback={<Discovery />}>
-            {(setup) => (
-              <>
-                <Show when={props.controller.discovery.busy}>
-                  <Catalog setup={setup()()} />
-                </Show>
-                {page.dialogs?.()}
-              </>
+          <Errored
+            fallback={(_, retry) => (
+              <div class="oc-dialog model-setup-wizard" role="alert">
+                <div class="oc-dialog__body">{t("modelProviders.requestFailed")}</div>
+                <openclaw-modal-actions class="oc-dialog__footer">
+                  <button
+                    class="btn"
+                    onClick={() => {
+                      if (props.controller.discovery.busy) {
+                        props.controller.discovery.close();
+                      } else if (current().props.addProviderOpen) {
+                        current().props.onAddProviderToggle();
+                      } else {
+                        props.controller.login.reset();
+                      }
+                    }}
+                  >
+                    {t("common.close")}
+                  </button>
+                  <button
+                    class="btn primary"
+                    aria-label={t("modelProviders.actionNamed", {
+                      action: t("common.retry"),
+                      name: t("modelProviders.catalog.title"),
+                    })}
+                    onClick={() => retry()}
+                  >
+                    {t("common.retry")}
+                  </button>
+                </openclaw-modal-actions>
+              </div>
             )}
-          </Show>
-          <Show
-            when={!current().props.addProviderOpen || keyWizard().state.phase === "idle"}
-            fallback={
-              <ModelSetupWizard
-                {...keyWizard()}
-                onBack={keyWizard().onCancel}
-                cancellationNotice={t("modelProviders.catalog.checkingSavedKey")}
-              />
-            }
           >
-            <AddProvider
-              {...current().props}
-              onNewFirstKey={() => {
-                const view = current().props;
-                const setup = page.setup?.() ?? props.controller.discovery.setup;
-                if (
-                  view.canMutate &&
-                  props.controller.discovery.busy &&
-                  setup?.page.phase === "ready" &&
-                  setup.page.result.manualProviders.some(
-                    (option) =>
-                      option.id === view.addProviderId &&
-                      option.modelTarget !== "utility" &&
-                      !setup.credentialChoices?.includes(option.id),
-                  )
-                ) {
-                  const provider = view.addProviderId;
-                  const key = view.addProviderKey;
-                  view.onAddProviderToggle();
-                  setup.onManualProviderChange(provider);
-                  setup.onManualApiKeyChange(key);
-                  setup.onManualConnect();
-                  return;
+            <Loading fallback={<p role="status">{t("common.loading")}</p>}>
+              <Login />
+              <Show when={page.setup} fallback={<Discovery />}>
+                {(setup) => (
+                  <>
+                    <Show when={props.controller.discovery.busy}>
+                      <Catalog setup={setup()()} />
+                    </Show>
+                    {page.dialogs?.()}
+                  </>
+                )}
+              </Show>
+              <Show
+                when={!current().props.addProviderOpen || keyWizard().state.phase === "idle"}
+                fallback={
+                  <ModelSetupWizard
+                    {...keyWizard()}
+                    onBack={keyWizard().onCancel}
+                    cancellationNotice={t("modelProviders.catalog.checkingSavedKey")}
+                  />
                 }
-                view.onAddProvider(true);
-              }}
-            />
-          </Show>
+              >
+                <AddProvider
+                  {...current().props}
+                  onNewFirstKey={() => {
+                    const view = current().props;
+                    const setup = page.setup?.() ?? props.controller.discovery.setup;
+                    if (
+                      view.canMutate &&
+                      props.controller.discovery.busy &&
+                      setup?.page.phase === "ready" &&
+                      setup.page.result.manualProviders.some(
+                        (option) =>
+                          option.id === view.addProviderId &&
+                          option.modelTarget !== "utility" &&
+                          !setup.credentialChoices?.includes(option.id),
+                      )
+                    ) {
+                      const provider = view.addProviderId;
+                      const key = view.addProviderKey;
+                      view.onAddProviderToggle();
+                      setup.onManualProviderChange(provider);
+                      setup.onManualApiKeyChange(key);
+                      setup.onManualConnect();
+                      return;
+                    }
+                    view.onAddProvider(true);
+                  }}
+                />
+              </Show>
+            </Loading>
+          </Errored>
         </ModelDialogHost>
       }
     />

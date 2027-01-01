@@ -2,8 +2,9 @@ import { createSignal } from "solid-js";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import type { ModelProviderCard } from "./data.ts";
+import { AddProvider } from "./login-view.tsx";
 import type { ModelProvidersViewProps } from "./view-types.ts";
-import { AddProvider, ModelProviders } from "./view.tsx";
+import { ModelProviders } from "./view.tsx";
 
 const mountedViews = new WeakMap<HTMLElement, (props: ModelProvidersViewProps) => void>();
 

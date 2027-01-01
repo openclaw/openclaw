@@ -324,8 +324,14 @@ suite.define(() => {
         const catalogModule = controlUiE2eBuiltModuleRequest(
           "ui/src/pages/model-providers/provider-catalog.tsx",
         );
+        const loginModule = controlUiE2eBuiltModuleRequest(
+          "ui/src/pages/model-providers/login-view.tsx",
+        );
         const fetched: string[] = [];
         page.on("request", (request) => {
+          if (loginModule.test(request.url())) {
+            fetched.push("login");
+          }
           if (catalogModule.test(request.url())) {
             fetched.push("catalog");
           }
@@ -360,7 +366,7 @@ suite.define(() => {
         await account.waitFor();
         await settleCatalog(page);
         expect(await account.isEnabled()).toBe(true);
-        await expect.poll(() => fetched.toSorted()).toEqual(["catalog", "setup"]);
+        await expect.poll(() => fetched.toSorted()).toEqual(["catalog", "login", "setup"]);
         const beforeFailure = await account.boundingBox();
         expect(beforeFailure).not.toBeNull();
         failSetup.resolve();

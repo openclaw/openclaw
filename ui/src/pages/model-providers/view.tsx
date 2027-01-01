@@ -1,7 +1,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { pathForRoute } from "../../app-route-paths.ts";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
-import { IconButton } from "../../components/solid/icon-button.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { RefreshButton } from "../../components/solid/refresh-button.tsx";
 import {
@@ -18,25 +17,15 @@ import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subti
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { formatTimeMs } from "../../lib/format.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
-import {
-  ModelProviderIcon,
-  useProviderDisplayLabel,
-} from "../../lib/reactive/provider-presentation.tsx";
 import { createSettingsTargetId } from "../../lib/reactive/settings-target-arrival.ts";
 import type { JSX } from "../../types/solid-elements.js";
 import { MODEL_SETTINGS_TARGET_IDS } from "../config/route-data.ts";
 import "../../styles/model-providers.css";
-import { ModelDialog } from "../model-setup/model-dialog.tsx";
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
 import { DefaultModels } from "./default-models-view.tsx";
 import { HowToStart } from "./how-to-start.tsx";
-import {
-  ApiKeyInput,
-  configMutationDisabled,
-  createKeyReplacement,
-  ProviderRow,
-  UnconnectedProviderRow,
-} from "./provider-row.tsx";
+import type { ModelProviderLogin } from "./login-controller.ts";
+import { configMutationDisabled, ProviderRow, UnconnectedProviderRow } from "./provider-row.tsx";
 import {
   hasVerifiedProvider,
   isProviderUsable,
@@ -48,188 +37,23 @@ import type { ModelProvidersViewProps } from "./view-types.ts";
 registerEnglishCatalog(registerSettingsEnglish);
 registerRouteSubtitlesEnglish();
 
-export function AddProvider(
-  props: Pick<
-    ModelProvidersViewProps,
-    | "addProviderOpen"
-    | "busy"
-    | "unconfiguredProviders"
-    | "addProviderProfileId"
-    | "authStatus"
-    | "addProviderId"
-    | "addProviderKey"
-    | "addStartChat"
-    | "credentialAgentLabel"
-    | "onAddProviderToggle"
-    | "onAddProviderKeyChange"
-    | "messages"
-    | "onAddProvider"
-    | "onRetryAddedKey"
-    | "modelRequired"
-    | "onAddStartChat"
-    | "canViewProfiles"
-    | "canMutate"
-    | "configBusy"
-    | "connected"
-  > & { onNewFirstKey?: () => void },
-) {
-  let keyInput: HTMLInputElement | undefined;
-  let retryButton: HTMLButtonElement | undefined;
-  const displayLabel = useProviderDisplayLabel();
-  const busy = () => Boolean(props.busy.add);
-  const close = () => {
-    if (!busy()) {
-      props.onAddProviderToggle();
-    }
-  };
-  const disabled = () => configMutationDisabled(props) || busy();
-  const replacement = createKeyReplacement(
-    props,
-    () =>
-      props.addProviderOpen && !props.addStartChat && !props.onRetryAddedKey
-        ? props.addProviderId
-        : "",
-    () => props.addProviderProfileId,
-  );
-  const provider = () =>
-    props.unconfiguredProviders.find((entry) => entry.id === props.addProviderId);
-  const description = () => {
-    const label = replacement.label();
-    const shared = replacement.shared();
-    const agent = props.credentialAgentLabel;
-    if (
-      props.addStartChat ||
-      props.onRetryAddedKey ||
-      replacement.needsChoice() ||
-      shared === undefined
-    ) {
-      return label ?? t("modelProviders.credentials.label", { agent });
-    }
-    const scope = shared
-      ? t("modelProviders.apiKey.shared")
-      : t("modelProviders.apiKey.agentOnly", { agent });
-    return label ? `${label} · ${scope}` : scope;
-  };
+export function ModelProviderAccountRecovery(props: { controller: ModelProviderLogin }) {
+  const recovery = createMemo(() => props.controller.recoveryView());
   return (
-    <Show when={props.addProviderOpen}>
-      <ModelDialog
-        label={t(
-          props.addProviderProfileId
-            ? "modelProviders.apiKey.replaceNamed"
-            : "modelProviders.add.title",
-        )}
-        initialFocus={() => (props.onRetryAddedKey ? retryButton : keyInput) ?? null}
-        onBack={close}
-        onCancel={(event: Event) => {
-          event.preventDefault();
-          close();
-        }}
-      >
-        <div class="oc-dialog model-setup-wizard" data-models-key-dialog>
-          <div class="oc-dialog__header">
-            <h2 class="oc-dialog__title">
-              <ModelProviderIcon provider={props.addProviderId} class="model-providers__icon" />{" "}
-              {provider()?.displayName ?? displayLabel(props.addProviderId)}
-            </h2>
-            <IconButton
-              size={28}
-              class="oc-dialog__close"
-              icon="x"
-              label={t("common.close")}
-              tooltip={false}
-              disabled={busy()}
-              onClick={() => props.onAddProviderToggle()}
-            />
-            <div class="oc-dialog__description">
-              <p>{description()}</p>
-              <Show
-                when={props.modelRequired && !props.addProviderProfileId && !props.addStartChat}
-              >
-                <p>
-                  {t(
-                    props.onRetryAddedKey
-                      ? "modelSetup.discovery.useForAgent"
-                      : "modelProviders.catalog.firstKey",
-                  )}
-                </p>
-              </Show>
-            </div>
-          </div>
-          <div class="oc-dialog__body model-setup-wizard__body">
-            <Show when={!props.addStartChat && !props.onRetryAddedKey}>
-              {replacement.picker(disabled())}
-              <ApiKeyInput
-                value={props.addProviderKey}
-                disabled={disabled()}
-                labelOnly
-                inputRef={(element) => {
-                  keyInput = element;
-                }}
-                onInput={props.onAddProviderKeyChange}
-              />
-            </Show>
-            {renderMutationMessage(props.messages.add)}
-          </div>
-          <openclaw-modal-actions class="oc-dialog__footer model-setup-wizard__footer">
-            <button class="btn" disabled={busy()} onClick={() => props.onAddProviderToggle()}>
-              {t(props.addStartChat || props.onRetryAddedKey ? "common.close" : "common.cancel")}
-            </button>
-            <Show
-              when={props.addStartChat}
-              fallback={
-                <button
-                  ref={(button) => {
-                    retryButton = button;
-                  }}
-                  class="btn primary"
-                  disabled={
-                    disabled() ||
-                    (!props.onRetryAddedKey &&
-                      (replacement.needsChoice() ||
-                        !props.addProviderId ||
-                        !props.addProviderKey.trim()))
-                  }
-                  onClick={() => {
-                    if (props.onRetryAddedKey) {
-                      void props.onRetryAddedKey(props.modelRequired);
-                    } else if (
-                      props.modelRequired &&
-                      !replacement.hasTarget() &&
-                      props.onNewFirstKey
-                    ) {
-                      props.onNewFirstKey();
-                    } else {
-                      props.onAddProvider(props.modelRequired, replacement.profileId());
-                    }
-                  }}
-                >
-                  {props.busy["check:add"] || (busy() && props.onRetryAddedKey)
-                    ? t("modelProviders.apiKey.checking")
-                    : busy()
-                      ? t("modelProviders.saving")
-                      : props.onRetryAddedKey
-                        ? t("modelProviders.probe.test")
-                        : t(
-                            replacement.label()
-                              ? "modelProviders.apiKey.replaceNamed"
-                              : "modelProviders.add.save",
-                          )}
-                </button>
-              }
-            >
-              {(model) => (
-                <button
-                  class="btn primary"
-                  disabled={busy()}
-                  onClick={() => props.onAddStartChat()}
-                >
-                  {t("modelProviders.login.startChat", { model: model().name })}
-                </button>
-              )}
-            </Show>
-          </openclaw-modal-actions>
-        </div>
-      </ModelDialog>
+    <Show when={recovery()}>
+      {(current) => (
+        <InlineAlert tone="warning" role="status" data-models-account-recovery>
+          <p>{t("modelProviders.login.missingSelection", { model: current().model })}</p>
+          <button
+            class="btn"
+            data-models-recover-account
+            disabled={current().disabled}
+            onClick={() => current().onChoose()}
+          >
+            {t("modelProviders.login.chooseAccount")}
+          </button>
+        </InlineAlert>
+      )}
     </Show>
   );
 }
