@@ -7,8 +7,6 @@ import { createCommandFixture, type CommandFixture } from "../helpers/command-fi
 
 export type MacScriptFixture = CommandFixture;
 
-// On Linux, hdiutil fixtures supply decoded images. Run the same selection
-// code without requiring macOS Foundation or changing the restricted PATH.
 export function installDiskImageRuntime(bin: string) {
   if (process.platform === "darwin") {
     return;
