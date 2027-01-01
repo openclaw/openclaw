@@ -10,6 +10,7 @@ import {
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import { MISSING_REPLY_NOTICE_TEXT } from "../../agents/reply-completion.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../shared/provider-refusal-notice.test-support.js";
 import {
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
@@ -232,7 +233,7 @@ it.each([
           )
         : kind === "provider-refusal"
           ? {
-              text: "The provider refused this request (category: cyber). Revise the request and try again.",
+              text: PROVIDER_REFUSAL_NOTICE,
               isError: true,
             }
           : { text: "⚠️ Bash blocked", isError: true };

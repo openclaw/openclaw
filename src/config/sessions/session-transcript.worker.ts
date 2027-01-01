@@ -10,6 +10,7 @@ import type {
   UsageCostWorkerInput,
   UsageCostWorkerReply,
 } from "../../infra/session-cost-usage-worker.types.js";
+import { sqliteErrorCode, sqlitePrimaryResultCode } from "../../infra/sqlite-error-diagnostics.js";
 import type { PostgresOperationTrace } from "../../infra/sqlite-reader-lifecycle.js";
 import { serveOwnedWorkerTasks } from "../../infra/worker-task-server.js";
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
@@ -31,6 +32,14 @@ import type {
 } from "./session-transcript-worker.types.js";
 
 type TranscriptReply = SessionTranscriptWorkerReply<keyof SessionTranscriptWorkerValues>;
+
+function isSessionReadProtocolRace(error: unknown): boolean {
+  const code = sqliteErrorCode(error);
+  return (
+    code === "SQLITE_PROTOCOL" ||
+    (code === "ERR_SQLITE_ERROR" && sqlitePrimaryResultCode(error) === 15)
+  );
+}
 
 const diagnosticMaintenanceOperations = new Set<SessionTranscriptMaintenanceRead["operation"]>([
   "code-mode-store",
@@ -141,7 +150,7 @@ export const startHostedWorker = serveOwnedWorkerTasks(
     > => {
       if (request.kind === "transcript-search") {
         if (!channel) {
-          throw new Error("Transcript search requires its host status channel");
+          throw new Error("Transcript search requires its host channel");
         }
         const { searchSessionTranscriptsReadOnlySync, searchSessionTranscriptsFiltered } =
           await import("./session-transcript-search.worker.js");
@@ -149,24 +158,12 @@ export const startHostedWorker = serveOwnedWorkerTasks(
           ...request.database,
           env: cloneEnvWithPlatformSemantics(request.params.env ?? process.env),
         };
-        const { found, ...result } = request.params.filterCandidates
+        const result = request.params.filterCandidates
           ? await searchSessionTranscriptsFiltered(request.params, options, channel, () =>
               control.throwIfCancelled(),
             )
           : searchSessionTranscriptsReadOnlySync(request.params, options);
-        let indexing = false;
-        if (found) {
-          const status = await channel.request("transcript-index-status");
-          try {
-            if (typeof status.input !== "boolean") {
-              throw new Error("Invalid transcript search index status");
-            }
-            indexing = status.input;
-          } finally {
-            status.consumed();
-          }
-        }
-        return { kind: request.kind, result: { ...result, indexing } };
+        return { kind: request.kind, result };
       }
       if (isSessionHistoryReadOperation(request)) {
         const { prepareSessionHistoryReadOperation } =
@@ -723,43 +720,57 @@ export const startHostedWorker = serveOwnedWorkerTasks(
         },
       );
     };
-    try {
-      return stampReply(
-        "database" in request
-          ? await withHistoryDatabase(
-              request.database,
-              request.kind === "history-page"
-                ? request.request.kind === "summary"
-                  ? `history.${request.request.params.query.kind}`
-                  : `history.${request.request.kind}`
-                : request.kind === "transcript-hydration"
-                  ? `transcript-hydration.${request.caller ?? "session-manager"}`
-                  : request.kind,
-              () => withSessionTranscriptProjectionReceipt(request.projectionReceipt, readRequest),
-              request.validation,
-              request.kind === "transcript-match"
-                ? request.request.diagnostics
-                : request.kind === "transcript-maintenance" &&
-                    diagnosticMaintenanceOperations.has(request.request.operation)
-                  ? { maintenanceOperation: request.request.operation }
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return stampReply(
+          "database" in request
+            ? await withHistoryDatabase(
+                request.database,
+                request.kind === "history-page"
+                  ? request.request.kind === "summary"
+                    ? `history.${request.request.params.query.kind}`
+                    : `history.${request.request.kind}`
+                  : request.kind === "transcript-hydration"
+                    ? `transcript-hydration.${request.caller ?? "session-manager"}`
+                    : request.kind,
+                () =>
+                  withSessionTranscriptProjectionReceipt(request.projectionReceipt, readRequest),
+                request.validation,
+                request.kind === "transcript-match"
+                  ? request.request.diagnostics
+                  : request.kind === "transcript-maintenance" &&
+                      diagnosticMaintenanceOperations.has(request.request.operation)
+                    ? { maintenanceOperation: request.request.operation }
+                    : undefined,
+                request.readCustody,
+                request.creationClaim
+                  ? {
+                      witness: request.creationClaim,
+                      assertCurrent: () => control.throwIfCancelled(),
+                    }
                   : undefined,
-              request.readCustody,
-              request.creationClaim
-                ? {
-                    witness: request.creationClaim,
-                    assertCurrent: () => control.throwIfCancelled(),
-                  }
-                : undefined,
-              postgres,
-            )
-          : { ok: true, value: await readRequest() },
-      );
-    } catch (error) {
-      const encoded = encodeSessionTranscriptRequestError(error, request);
-      if (encoded) {
-        return stampReply({ ok: false, error: encoded });
+                postgres,
+              )
+            : { ok: true, value: await readRequest() },
+        );
+      } catch (error) {
+        // SQLite can lose the WAL lock race when a read snapshot starts. Re-enter the
+        // database scope once so admission and source checks run again on the same task.
+        if (
+          attempt === 0 &&
+          (request.kind === "session-entry-list" ||
+            (request.kind === "session-exact-entries" && !request.preserveSourceArtifacts)) &&
+          isSessionReadProtocolRace(error)
+        ) {
+          control.throwIfCancelled();
+          continue;
+        }
+        const encoded = encodeSessionTranscriptRequestError(error, request);
+        if (encoded) {
+          return stampReply({ ok: false, error: encoded });
+        }
+        throw error;
       }
-      throw error;
     }
   },
   {

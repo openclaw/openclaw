@@ -24,6 +24,7 @@ import {
   type ChatHistoryRecovery,
   captureChatHistoryRun,
   chatHistoryRequestParams,
+  readStartupCommands,
   requestSharedHistory,
 } from "./chat-history-request.ts";
 import {
@@ -77,7 +78,8 @@ import {
   reduceChatSessionProjection,
   publishChatSessionProjection,
 } from "./history-merge.ts";
-import { applySessionMessagePayload } from "./session-message-apply.ts";
+import { restoreSavedRecordings } from "./saved-recordings.ts";
+import { applyHistoryDeltaMessages } from "./session-message-apply.ts";
 import { readChatHistoryCursor, readChatHistoryState } from "./session-message-cache.ts";
 import {
   isLiveTerminalForRun,
@@ -415,12 +417,14 @@ export async function hydrateChatHistory(
             inputRunIds,
             undefined,
             compactOpening,
+            receipt.commandRevision,
           ),
         )
     );
   };
   const request = async (cursor?: string, compactOpening = false) => {
-    const requestedCursor = matchesOpeningReceipt(compactOpening) ? undefined : cursor;
+    const matchesReceipt = matchesOpeningReceipt(compactOpening);
+    const requestedCursor = matchesReceipt ? undefined : cursor;
     const initialHistory = requests.initialHistory;
     delete requests.initialHistory;
     const historyState = readChatHistoryState(state, requestedCursor);
@@ -459,6 +463,11 @@ export async function hydrateChatHistory(
       initialHistory,
       compactOpening,
       fresh,
+      matchesReceipt
+        ? initialHistory?.commandRevision
+        : method === "chat.startup"
+          ? readStartupCommands(state)?.revision
+          : undefined,
     );
     retainedHistory = undefined;
     return response;
@@ -723,6 +732,16 @@ export async function hydrateChatHistory(
     const previousMessages = state.chatMessages;
     const previousDisplayedLeafEntryId = state.chatDisplayedLeafEntryId;
     const previousHistoryState = readChatHistoryState(state, readChatHistoryCursor(state));
+    if (
+      response.metadata &&
+      response.metadata.commands === undefined &&
+      response.stateRevision?.commands
+    ) {
+      const retained = readStartupCommands(state);
+      if (retained?.revision === response.stateRevision.commands) {
+        response.metadata = { ...response.metadata, commands: retained.commands };
+      }
+    }
     const historyState = response.stateRevision
       ? {
           stateRevision: {
@@ -786,6 +805,9 @@ export async function hydrateChatHistory(
         );
       }
       state.currentSessionId = sessionId;
+      if (startup || !requests.acceptedHistory || sessionId !== previousSessionId) {
+        void restoreSavedRecordings(state, response).catch(() => {});
+      }
     };
     const applyInputs = () => {
       state.chatQueueModeOverride = response.sessionInfo?.queueMode;
@@ -809,10 +831,7 @@ export async function hydrateChatHistory(
         throw new Error("chat history delta omitted uncached session metadata");
       }
       const runActive = isSessionRunStateActive(response.sessionInfo);
-      for (const payload of response.messages) {
-        applySessionMessagePayload(state, payload, runActive, { kind: "history-delta" });
-      }
-      const historyProjection = getChatSessionProjection(state);
+      const historyProjection = applyHistoryDeltaMessages(state, response.messages, runActive);
       if (Object.hasOwn(response.sessionInfo, "activeLeafEntryId")) {
         state.chatDisplayedLeafEntryId = response.sessionInfo.activeLeafEntryId?.trim() || null;
       }
@@ -831,6 +850,7 @@ export async function hydrateChatHistory(
       return {
         messages: state.chatMessages,
         deltaCursor: response.deltaCursor,
+        stateRevision: response.stateRevision,
         pendingInputs: response.pendingInputs,
         inputReceipts: response.inputReceipts,
         sessionInfo: response.sessionInfo,

@@ -61,21 +61,21 @@ type SessionBindingAdapterCapabilities = {
   unbindSupported?: boolean;
 };
 
-/** @deprecated Implement SessionBindingAdapterV2; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Implement SessionBindingAdapterV2; removal is pending until published plugins have migrated. */
 export type SessionBindingAdapter = {
   channel: string;
   accountId: string;
   capabilities?: SessionBindingAdapterCapabilities;
   bind?: (input: SessionBindingBindInput) => Promise<SessionBindingRecord | null>;
-  /** @deprecated Use listBySessionAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use listBySessionAsync; removal is pending until published plugins have migrated. */
   listBySession: (targetSessionKey: string) => SessionBindingRecord[];
-  /** @deprecated Use resolveByConversationAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use resolveByConversationAsync; removal is pending until published plugins have migrated. */
   resolveByConversation: (ref: ConversationRef) => SessionBindingRecord | null;
-  /** @deprecated Use inspectByConversationAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use inspectByConversationAsync; removal is pending until published plugins have migrated. */
   inspectByConversation?: (ref: ConversationRef) => SessionBindingRecord | null;
   inspectByConversationAsync?: (ref: ConversationRef) => Promise<SessionBindingRecord | null>;
   resolveByConversationAsync?: (ref: ConversationRef) => Promise<SessionBindingRecord | null>;
-  /** @deprecated Use touchAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use touchAsync; removal is pending until published plugins have migrated. */
   touch?: (bindingId: string, at?: number) => void;
   touchAsync?: (bindingId: string, at?: number) => Promise<void>;
   unbind?: (input: SessionBindingUnbindInput) => Promise<SessionBindingRecord[]>;

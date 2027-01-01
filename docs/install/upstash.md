@@ -1,108 +1,73 @@
 ---
-summary: "Host OpenClaw on Upstash Box with keep-alive and SSH tunnel access"
-read_when:
-  - Deploying OpenClaw to Upstash Box
-  - You want a managed Linux environment for OpenClaw with SSH-tunneled dashboard access
-title: "Upstash Box"
+summary: "Reconnect to and maintain an existing Upstash Box Gateway"
+title: "Maintain an existing Upstash Box"
+hidden: true
 ---
 
-Run a persistent OpenClaw Gateway on Upstash Box, a managed Linux environment
-with keep-alive lifecycle support.
+<a id="prerequisites" /><a id="create-a-box" />
 
-Use an SSH tunnel for dashboard access. Do not expose the Gateway port directly
-to the public internet.
-
-## Prerequisites
-
-- Upstash account
-- Keep-alive Upstash Box
-- SSH client on your local machine
-
-## Create a Box
-
-Create a keep-alive Box in the Upstash Console. Note the Box ID (for example
-`right-flamingo-14486`) and your Box API key.
-
-Upstash maintains its current OpenClaw Box walkthrough at
-[OpenClaw Setup](https://upstash.com/docs/box/guides/openclaw-setup).
+This page is for an existing Upstash Box deployment. See Upstash's maintained
+[OpenClaw Box walkthrough](https://upstash.com/docs/box/guides/openclaw-setup)
+for current Box details, or [Linux server](/vps) for a new self-managed setup.
 
 ## Connect with an SSH tunnel
 
-Forward the OpenClaw dashboard port to your local machine. Use your Box API key
-as the SSH password when prompted:
+Find the Box ID and regional SSH host in the Upstash Console. Substitute them
+below; the original guide used `us-east-1.box.upstash.com` for a US East Box.
+Use the Box API key as the SSH password when prompted, and keep it private.
+Both examples use local port `18790` so a Gateway already using `18789` on
+your computer can keep running. The examples assume the Box uses the default
+Gateway port, `18789`.
 
 ```bash
-ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 18789:127.0.0.1:18789 <box-id>@us-east-1.box.upstash.com
+ssh -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:18790:127.0.0.1:18789 '<box-id>@<box-host>'
 ```
 
-## Install OpenClaw
+With the tunnel active, open `http://127.0.0.1:18790/` and [sign in and pair
+your browser](/web/control-ui#open-it). If you choose another free local port,
+replace `18790` in both SSH commands and the browser URL. The last port is the
+Gateway port on the Box. If you configured a different one, replace the final
+`18789` in both commands with that port, not the local port.
 
-Check the Box's runtime versions first, because the install command depends on
-the npm version:
-
-```bash
-node -v
-npm -v
-```
-
-Inside the Box, use the following command on npm 12 or npm 11.16+. On npm 11.15
-and earlier, omit `--allow-scripts=openclaw`.
-
-```bash
-sudo npm install -g openclaw --allow-scripts=openclaw
-```
-
-## Run onboarding
-
-```bash
-openclaw onboard --no-install-daemon
-```
-
-Follow the prompts. Copy the dashboard URL and token when onboarding finishes.
+<a id="install-openclaw" /><a id="run-onboarding" />
 
 ## Start the Gateway
 
-Keep the Gateway on loopback for the SSH tunnel, then start one unsupervised
-process in the background:
+In the Box, run `openclaw gateway health` to check the Gateway. If it is not
+healthy, check the Box init script and logs first; a failed health check alone
+does not prove the process has stopped. If no Gateway is running and no
+supervisor will restart it, start it in the background:
 
 ```bash
-openclaw config set gateway.bind loopback
-nohup openclaw gateway run > gateway.log 2>&1 &
-openclaw doctor --json
+nohup openclaw gateway run </dev/null >"$HOME/gateway.log" 2>&1 &
 ```
 
-With the SSH tunnel active, open the dashboard URL locally:
-
-```text
-http://127.0.0.1:18789/#token=<your-token>
-```
+After startup, run `openclaw gateway health` again. If it fails, inspect
+`$HOME/gateway.log` before starting another process.
 
 ## Auto-restart
 
-Set this command as the Box init script so the Gateway restarts when the Box
-starts:
-
-```bash
-nohup openclaw gateway run > gateway.log 2>&1 &
-```
+For automatic restart when the Box starts, check the init script in the Upstash
+Console; the [provider walkthrough](https://upstash.com/docs/box/guides/openclaw-setup)
+explains where to set it. Verify Gateway health after a restart. Do not launch a
+second Gateway while one is already running.
 
 ## Troubleshooting
 
-If SSH freezes during onboarding, reconnect with a clean SSH config and
-keepalives:
+If SSH freezes, reconnect with a clean SSH configuration and keepalives. Use the
+same Box ID, regional host, local port, and Box Gateway port as above:
 
 ```bash
-ssh -F /dev/null -o ControlMaster=no -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 18789:127.0.0.1:18789 <box-id>@us-east-1.box.upstash.com
+ssh -F /dev/null -o ControlMaster=no -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:18790:127.0.0.1:18789 '<box-id>@<box-host>'
 ```
 
 ## Next steps
 
-- Set up messaging channels: [Channels](/channels)
-- Configure the Gateway: [Gateway configuration](/gateway/configuration)
-- Compare hosting options: [Linux server](/vps)
+[Back up OpenClaw](/install/backups#full-archives) before changing the Box or
+moving its state. See [updating](/install/updating) and [migration](/install/migrating#move-openclaw-to-a-new-machine).
 
 ## Related
 
 - [Remote access](/gateway/remote)
 - [Gateway security](/gateway/security)
-- [Updating OpenClaw](/install/updating)
+- [Channels](/channels)

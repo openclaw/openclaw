@@ -41,12 +41,12 @@ export function mergeImportedChatHistoryMessages(
   index: CliHistoryIndex = new CliSessionHistoryIndex(),
 ): unknown[] {
   try {
-    index.appendLocal(
-      params.localMessages.map((message, position) => ({ message, seq: position + 1 })),
-    );
     for (const message of params.importedMessages) {
       index.appendImported(message);
     }
+    index.appendLocal(
+      params.localMessages.map((message, position) => ({ message, seq: position + 1 })),
+    );
     index.finish();
     return Array.from(index.rows(0, index.count), (row) => {
       const message =

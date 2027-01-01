@@ -66,7 +66,7 @@ describe("waitForAbortSignal", () => {
     const task = wait.then(() => {
       resolved = true;
     });
-    await Promise.resolve();
+    await nextEventLoopTurn();
     expect(resolved).toBe(false);
 
     abort.abort();
@@ -202,10 +202,30 @@ describe("racePromiseWithAbortSignal", () => {
     expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
   });
 
+  it.each(["fulfilled", "rejected"] as const)(
+    "releases listeners when the source is %s before its signal aborts",
+    async (outcome) => {
+      const controller = new AbortController();
+      const failure = new Error("source failed");
+      try {
+        const source = outcome === "fulfilled" ? Promise.resolve("done") : Promise.reject(failure);
+        const raced = racePromiseWithAbortSignal(source, controller.signal);
+        if (outcome === "fulfilled") {
+          await expect(raced).resolves.toBe("done");
+        } else {
+          await expect(raced).rejects.toBe(failure);
+        }
+        expect(controller.signal.aborted).toBe(false);
+        expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+      } finally {
+        controller.abort();
+      }
+    },
+  );
+
   it("returns the source unchanged when no signal is supplied", async () => {
     const source = Promise.resolve("done");
     expect(racePromiseWithAbortSignal(source)).toBe(source);
-    await expect(source).resolves.toBe("done");
     const failure = new Error("source failed");
     await expect(racePromiseWithAbortSignal(Promise.reject(failure))).rejects.toBe(failure);
   });

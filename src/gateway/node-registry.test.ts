@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { WebSocket } from "ws";
 import { GATEWAY_CLIENT_IDS } from "../../packages/gateway-protocol/src/client-info.js";
 import { createDeferred } from "../../test/helpers/promise.js";
@@ -12,6 +12,11 @@ import {
   setActiveNodeContexts,
 } from "../infra/active-node-context.js";
 import { onDiagnosticEvent, resetDiagnosticEventsForTest } from "../infra/diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import {
   NODE_WORKER_ENVIRONMENT_STOP_COMMAND,
   NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
@@ -386,6 +391,38 @@ function computerUseDescriptor() {
 }
 
 describe("gateway/node-registry", () => {
+  it("uses only the connected recipient's trace budget, including after reconnect", async () => {
+    const registry = createNodeRegistry();
+    const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({ resolveTraceContext: (trace) => trace }),
+    );
+    for (const [connId, budget] of [
+      ["opted-in", 4096],
+      ["small", 128],
+      ["legacy", undefined],
+    ] as const) {
+      const frames: string[] = [];
+      const client = makeClient(connId, "node-1", frames, {
+        clientId: GATEWAY_CLIENT_IDS.NODE_HOST,
+      });
+      client.connect.nodeInvokeTraceparentMaxBytes = budget;
+      registerNodeSession(registry, client);
+      const invoked = runWithDiagnosticTraceContext(
+        createDiagnosticTraceContext({ traceparent }),
+        () => registry.invoke({ nodeId: "node-1", command: "device.info", timeoutMs: 0 }),
+      );
+      const request = readRequest(frames);
+      if (connId === "opted-in") {
+        expect(request).toHaveProperty("traceparent", traceparent);
+      } else {
+        expect(request).not.toHaveProperty("traceparent");
+      }
+      registry.handleInvokeResult({ connId, nodeId: "node-1", id: request.id, ok: true });
+      await expect(invoked).resolves.toMatchObject({ ok: true });
+    }
+  });
+
   it("rejects registration without an authenticated pairing identity", () => {
     const registry = createNodeRegistry();
     const client = makeClient("conn-unbound", "node-unbound");

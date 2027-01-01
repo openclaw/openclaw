@@ -5,13 +5,15 @@ import type {
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
+import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
-import { copyToClipboard } from "../../lib/clipboard.ts";
+import { writeClipboardText } from "../../lib/clipboard.ts";
 import {
   resolveStoredUiConversationIdentity,
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
+import { showToast } from "../../lib/toast.ts";
 import type { ChatHistoryResult, ChatHistoryDeltaResult } from "./chat-history-snapshot.ts";
 import {
   cancelledInputFromReceipt,
@@ -24,11 +26,13 @@ import {
   createPendingInputView,
   publishPendingInputs,
   getChatPendingInputs,
+  isRevokedUserInput,
   readChatInputRunIds,
   reconcilePendingInputPage,
   reconcileQueuedInputs,
   recordPendingInputUpdate,
   requestPendingInputPage,
+  setQueuedInputs,
 } from "./chat-pending-inputs.ts";
 import type {
   ChatPendingInputAction,
@@ -44,6 +48,7 @@ import {
 import { surfaceChatDeliveryFailure } from "./chat-send-support.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 
+registerChatMessageMetadataEnglish();
 registerChatSessionEnglish();
 
 export async function executePendingInputAction(
@@ -70,8 +75,15 @@ export async function executePendingInputAction(
       ...scope,
       inputId: action.inputId,
     });
-    if (current() && result.text !== null) {
-      await copyToClipboard(result.text, current);
+    if (!current()) {
+      return;
+    }
+    if (result.text === null) {
+      showToast({ severity: "error", message: t("chat.messages.replyOriginalUnavailable") });
+    } else if (result.text === "") {
+      showToast({ severity: "info", message: t("chat.pendingInputs.untitledInput") });
+    } else if (!(await writeClipboardText(result.text, current)) && current()) {
+      showToast({ severity: "error", message: t("common.copyFailed") });
     }
     return;
   }
@@ -82,9 +94,7 @@ export async function executePendingInputAction(
     }
     return;
   }
-  if (
-    view.page.items.some((input) => input.id === action.inputId && input.endCause === "revoked")
-  ) {
+  if (view.page.items.some((input) => input.id === action.inputId && isRevokedUserInput(input))) {
     const result = await client.request<{ pendingInputs: ChatPendingInputsPage }>(
       "chat.pendingInputs.own",
       { ...scope, inputIds: [action.inputId] },
@@ -277,7 +287,7 @@ function mergePendingInputs(
     displayPage,
     receipts,
     undefined,
-    true,
+    "delta",
   );
   const unchanged = !page && queuedInputs.length === previous.length;
   const selected = view?.page;
@@ -309,7 +319,7 @@ function mergePendingInputs(
       page?.queuedCount ?? view.queuedCount - view.queuedInputs.length + queuedInputs.length,
     );
     view.queueBefore = page?.nextBefore ?? view.queueBefore;
-    view.queuedInputs = queuedInputs;
+    setQueuedInputs(view, queuedInputs, page, "delta");
   }
   publishPendingInputs(state, view ?? createPendingInputView(state, displayPage, queuedInputs));
 }
@@ -427,7 +437,7 @@ function settleCancelledChips(
   );
   const removed = view.queuedInputs.length - kept.length;
   if (removed) {
-    view.queuedInputs = kept;
+    setQueuedInputs(view, kept);
     view.queuedCount = Math.max(kept.length, view.queuedCount - removed);
   }
 }
@@ -437,8 +447,7 @@ function observeRevokedInputs(
   observed: ObservedPendingInputs,
 ) {
   const items =
-    view?.page.items.filter((row) => row.endCause === "revoked" && !view.dismissed?.has(row.id)) ??
-    [];
+    view?.page.items.filter((row) => isRevokedUserInput(row) && !view.dismissed?.has(row.id)) ?? [];
   if (items.length) {
     observePendingInputs({ page: { items, total: items.length } }, observed);
   }
@@ -535,6 +544,7 @@ export async function fetchPendingInputPage(
       toolResultMaxChars: 2_000,
       agentId: view.agentId,
       limit: 20,
+      maxBytes: 8 * 1024,
       ...(inputRunIds.length ? { inputRunIds } : {}),
       ...(request.before === undefined ? {} : { pendingBefore: request.before }),
     });
@@ -555,13 +565,14 @@ export async function fetchPendingInputPage(
     const { receipts } = update;
     const page = reconcilePendingInputPage(state, update.page, receipts, inputRunIds);
     if (view.queuedInputs === queuedAtRequest) {
-      view.queuedInputs = reconcileQueuedInputs(
+      const queuedInputs = reconcileQueuedInputs(
         state,
         view.queuedInputs,
         page,
         receipts,
         inputRunIds,
       );
+      setQueuedInputs(view, queuedInputs, page, request.before);
       view.queuedCount = page.queuedCount ?? view.queuedCount;
       recordPendingInputUpdate(state, view, inputRunIds);
       if (request.kind === "discovery" || request.before === undefined) {

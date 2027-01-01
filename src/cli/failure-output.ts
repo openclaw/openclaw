@@ -19,6 +19,7 @@ import {
   type UpdateSchemaRefusalDatabase,
 } from "../state/openclaw-update-schema-refusal.js";
 import { formatCliCommand } from "./command-format.js";
+import { readCommandSecretFailure } from "./command-secret-failure.js";
 import type { CronCliJobMatch } from "./cron-cli/cron-cli-error.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 import { getCliFailureContext, installProcessFailureListener } from "./failure-context.js";
@@ -141,6 +142,7 @@ const EXPECTED_CLI_ERROR_NAMES = new Set([
   "LocalStateOwnerError",
   "CompletionCacheMissingError",
   "CompletionProfileEncodingError",
+  "WorktreeSourceInspectionTimeoutError",
 ]);
 
 export function isExpectedCliError(error: unknown): error is Error {
@@ -340,6 +342,7 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
     if (extractErrorCode(options.error) === "CONFIG_READ_FAILED") {
       return [`[openclaw] ${options.title}`, reason(options.error)];
     }
+    const secretFailure = errors.map(readCommandSecretFailure).find(Boolean);
     const showReason = isInvalidConfigError(options.error)
       ? !options.error.diagnosticEmitted
       : isUpdateCommand ||
@@ -359,7 +362,11 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
     }
     return [
       `[openclaw] ${options.title}`,
-      ...(showReason ? [reason(options.error)] : []),
+      ...(secretFailure
+        ? [reason(secretFailure.reason)]
+        : showReason
+          ? [reason(options.error)]
+          : []),
       nextStep,
     ];
   }

@@ -3,6 +3,7 @@ import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db
 import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly-open.js";
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import type { SessionHistoryReadOperationRequest } from "./session-history-read-operation-kind.js";
+import type { SessionForkPlan } from "./session-parent-fork.types.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import type { SessionTranscriptWorkerValues } from "./session-transcript-worker.types.js";
 
@@ -125,16 +126,49 @@ async function prepareHistoryRead(
       );
       return () => ({ kind: request.kind, result: read() });
     }
-    case "transcript-raw-delta": {
-      const { readTranscriptRawDeltaInDatabase } =
-        await import("./session-accessor.sqlite-delta.js");
+    case "session-fork-plan": {
+      const { plan } = request;
+      const { readSharedMessageCutPath, readSharedParentFork } =
+        await import("./session-shared-fork-plan.js");
       const read = await prepareDatabaseRead(
-        { ...request.database, env: request.scope.env },
-        (database) => readTranscriptRawDeltaInDatabase(database, request.resolved, request.limits),
-        () => ({ kind: "missing" as const }),
-        { snapshot: true, admission: request.admission },
+        { ...request.database, env: request.env },
+        (database): SessionForkPlan =>
+          "parent" in plan
+            ? { parent: readSharedParentFork(database, plan.parent) }
+            : { message: readSharedMessageCutPath(database, plan.message) },
+        (): SessionForkPlan => ({}),
+        { snapshot: true },
       );
       return () => ({ kind: request.kind, result: read() });
+    }
+    case "transcript-raw-delta": {
+      const [{ readWorkerTranscriptRawDelta }, { retainOpenClawAgentDatabaseReadOnly }] =
+        await Promise.all([
+          import("./session-accessor.sqlite-delta.js"),
+          import("../../state/openclaw-agent-db-readonly.js"),
+        ]);
+      return () =>
+        runWithSessionTranscriptReadFence(request.admission, () => {
+          const retained = retainOpenClawAgentDatabaseReadOnly({
+            ...request.database,
+            env: request.scope.env,
+          });
+          if (!retained.found) {
+            return { kind: request.kind, result: { kind: "missing" as const } };
+          }
+          try {
+            return {
+              kind: request.kind,
+              result: readWorkerTranscriptRawDelta(
+                retained.database,
+                request.resolved,
+                request.limits,
+              ),
+            };
+          } finally {
+            retained.claim.release();
+          }
+        });
     }
     case "transcript-replay-groups": {
       const { readSessionTranscriptReplayGroupsCore } =
@@ -163,17 +197,17 @@ async function prepareHistoryRead(
     case "board-widget-document": {
       const [
         { withScopedOpenClawAgentDatabaseReadOnly },
-        { runSqliteReadSnapshotSync },
+        { runOwnedReadSnapshotSync },
         { readBoardSnapshotWithHtmlViewMetadata, readBoardWidgetDocument },
       ] = await Promise.all([
         import("../../state/openclaw-agent-db-readonly-scope.js"),
-        import("../../infra/sqlite-transaction.js"),
+        import("../../infra/database-engine/owned-read-snapshot.js"),
         import("../../boards/sqlite-board-store.kernel.js"),
       ]);
       return () => {
         const read = withScopedOpenClawAgentDatabaseReadOnly(
           (database) =>
-            runSqliteReadSnapshotSync(database.db, () =>
+            runOwnedReadSnapshotSync(database.db, () =>
               request.kind === "board-snapshot"
                 ? {
                     kind: request.kind,

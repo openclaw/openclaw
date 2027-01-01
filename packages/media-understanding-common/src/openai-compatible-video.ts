@@ -18,13 +18,13 @@ export function resolveMediaUnderstandingString(
 export function coerceOpenAiCompatibleVideoText(
   payload: OpenAiCompatibleVideoPayload,
 ): string | null {
-  const message = payload.choices?.[0]?.message;
+  const message = payload?.choices?.[0]?.message;
   if (!message) {
     return null;
   }
   const text = Array.isArray(message.content)
     ? message.content
-        .map((part) => part.text?.trim() ?? "")
+        .map((part) => (typeof part?.text === "string" ? part.text.trim() : ""))
         .filter(Boolean)
         .join("\n")
     : message.content;

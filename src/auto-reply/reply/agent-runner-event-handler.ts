@@ -79,12 +79,14 @@ export function createAgentRunEventHandler(params: {
         : phase === "retrying"
           ? reason === "timeout"
             ? "Connection dropped, retrying…"
-            : reason === "rate_limit" || reason === "overloaded" || reason === "server_error"
-              ? "Model busy, retrying…"
-              : "Still working. Retrying…"
+            : reason === "offline"
+              ? "Waiting for network"
+              : reason === "rate_limit" || reason === "overloaded" || reason === "server_error"
+                ? "Model busy, retrying…"
+                : "Still working. Retrying…"
           : phase === "waiting_for_model"
             ? reason === "slot"
-              ? "Waiting for a free model slot"
+              ? "Waiting for a model slot. Your request will continue automatically."
               : "Waiting for the local model to respond"
             : undefined;
       const modelResumed = status

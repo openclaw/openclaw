@@ -371,7 +371,11 @@ it("continues the Goal parked behind an acknowledged native result", () =>
       agentHarnessId: "codex",
     });
     const goalId = (await createSessionGoal({ ...target, objective: "Verify both changes" })).id;
-    const sessionEntry = (await announcement.loadRequesterSessionEntry(sessionKey, "main")).entry!;
+    const loaded = await announcement.loadRequesterSessionEntry(sessionKey, "main");
+    const sessionEntry = loaded.entry!;
+    const physical = loaded.physicalStorePath!;
+    expect(physical).toBeTruthy();
+    expect(physical).not.toBe(storePath);
     const custody = (await capture())!;
     const registered = vi
       .spyOn(registry, "getRegisteredAgentHarness")
@@ -384,11 +388,13 @@ it("continues the Goal parked behind an acknowledged native result", () =>
         "no waiting turn",
         "direct",
         "handled failure",
+        "physical",
         "revoked",
         "replay",
         "failed delivery",
         "cancelled",
       ]) {
+        const parkedStore = ending === "physical" ? physical : storePath;
         const operation = createReplyOperation({
           sessionKey,
           sessionId,
@@ -396,7 +402,7 @@ it("continues the Goal parked behind an acknowledged native result", () =>
           target: captureSessionTarget({
             sessionKey,
             agentId: "main",
-            storeScope: storePath,
+            storeScope: parkedStore,
             incarnation: sessionId,
           }),
         });
@@ -417,30 +423,47 @@ it("continues the Goal parked behind an acknowledged native result", () =>
           }).deliver,
         };
         enqueue.mockClear();
+        const park = async () => {
+          await enqueueTurnSuccessor({
+            base,
+            goalActive: true,
+            result: ending === "physical" ? { meta: { ...result.meta, yielded: true } } : result,
+            operation,
+            sessionKey,
+            storePath: parkedStore,
+            queueKey: sessionKey,
+            settings: { mode: "followup" },
+            expectedSession: sessionEntry,
+            runFollowup: async () => {},
+            sourceRunId: "foreground",
+          });
+          expect(enqueue).not.toHaveBeenCalled();
+        };
+        if (ending === "physical") {
+          await park();
+          operation.complete();
+          await operation.ownerSettlement;
+        }
         let deliveredRunId = "";
         announce.mockImplementation(async ({ directIdempotencyKey: runId, controllerInput }) => {
           deliveredRunId = runId;
           const waiting = claimSessionControllerTask(controllerInput!, () => {});
-          if (ending !== "no waiting turn") {
-            await enqueueTurnSuccessor({
-              base,
-              goalActive: true,
-              result,
-              operation,
-              sessionKey,
-              storePath,
-              queueKey: sessionKey,
-              settings: { mode: "followup" },
-              expectedSession: sessionEntry,
-              runFollowup: async () => {},
-              sourceRunId: "foreground",
-            });
-            expect(enqueue).not.toHaveBeenCalled();
+          if (ending !== "physical") {
+            if (ending !== "no waiting turn") {
+              await park();
+            }
+            operation.complete();
           }
-          operation.complete();
           releaseSessionControllerClaim(await waiting);
           if (ending !== "replay") {
-            recordGoalCommandSettlement({ runId, sessionKey, result, succeeded: true });
+            recordGoalCommandSettlement({
+              runId,
+              sessionKey,
+              result,
+              succeeded: true,
+              agentId: "main",
+              storePath,
+            });
           }
           if (ending === "revoked") {
             caller.abort();
@@ -466,7 +489,8 @@ it("continues the Goal parked behind an acknowledged native result", () =>
           if (ending === "cancelled") {
             await resumeParkedGoal(sessionKey, deliveredRunId);
           }
-          const resumes = ending === "direct" || ending === "handled failure";
+          const resumes =
+            ending === "direct" || ending === "physical" || ending === "handled failure";
           expect(enqueue, ending).toHaveBeenCalledTimes(Number(resumes));
           if (resumes) {
             const queued = enqueue.mock.calls[0]![1];
