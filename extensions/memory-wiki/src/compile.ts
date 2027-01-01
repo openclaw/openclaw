@@ -439,10 +439,15 @@ async function resolveMarkdownPathCase(
   signal?: AbortSignal,
 ) {
   const exact = new Set(pages.map((page) => page.relativePath));
-  const folded = new Map<string, string | null>();
+  const folded = new Map<string, string[]>();
   for (const file of exact) {
     const key = file.toLowerCase();
-    folded.set(key, folded.has(key) ? null : file);
+    const candidates = folded.get(key);
+    if (candidates) {
+      candidates.push(file);
+    } else {
+      folded.set(key, [file]);
+    }
   }
   const resolved = new Map<string, string>();
   let vault: Awaited<ReturnType<typeof fsRoot>> | undefined;
@@ -456,8 +461,8 @@ async function resolveMarkdownPathCase(
       if (!target || exact.has(target)) {
         continue;
       }
-      const candidate = folded.get(target.toLowerCase());
-      if (!candidate) {
+      const candidates = folded.get(target.toLowerCase());
+      if (!candidates) {
         continue;
       }
       let match = resolved.get(target);
@@ -465,11 +470,17 @@ async function resolveMarkdownPathCase(
         signal?.throwIfAborted();
         vault ??= await fsRoot(rootDir);
         const actual = (await readWikiPageStat(vault, target))?.exactIdentity;
-        const expected = actual && (await readWikiPageStat(vault, candidate))?.exactIdentity;
-        match =
-          actual && expected && actual.dev === expected.dev && actual.ino === expected.ino
-            ? candidate
-            : target;
+        match = target;
+        if (actual) {
+          for (const candidate of candidates) {
+            signal?.throwIfAborted();
+            const expected = (await readWikiPageStat(vault, candidate))?.exactIdentity;
+            if (expected && actual.dev === expected.dev && actual.ino === expected.ino) {
+              match = candidate;
+              break;
+            }
+          }
+        }
         resolved.set(target, match);
       }
       page.linkTargets[i] = match;

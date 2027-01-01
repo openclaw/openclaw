@@ -12,6 +12,7 @@ import {
 } from "./markdown.js";
 import { writeMemoryWikiSourceSyncState } from "./source-sync-state.js";
 import { createMemoryWikiTestHarness } from "./test-helpers.js";
+import * as vaultFiles from "./vault-page-write.js";
 
 vi.mock("openclaw/plugin-sdk/security-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/security-runtime")>();
@@ -493,6 +494,41 @@ describe("lintMemoryWikiVault", () => {
     await lintMemoryWikiVault(config);
     expect(await read("entities/c-language.md")).toContain("Indexer");
     expect(await read("entities/csharp-language.md")).not.toContain("Indexer");
+  });
+
+  it("checks which case-distinct folder a Markdown link opens", async ({ skip }) => {
+    const { config, page, read, rootDir } = await createLintVault();
+    const target = "entities/Notes/Plan.md";
+    const sibling = "entities/notes/Plan.md";
+    await page(target, { pageType: "entity", id: "entity.plan", title: "Schedule" });
+    if (
+      await fs.stat(path.join(rootDir, sibling)).then(
+        () => true,
+        () => false,
+      )
+    ) {
+      skip("The vault must support case-distinct sibling folders");
+    }
+    await page(sibling, { pageType: "entity", id: "entity.other", title: "Other" });
+    await page(
+      "sources/indexer.md",
+      { pageType: "source", id: "source.indexer", title: "Indexer" },
+      "# Indexer\n\n[Plan](../entities/Notes/Plan.MD)\n",
+    );
+    const stat = vaultFiles.readWikiPageStat;
+    const spy = vi
+      .spyOn(vaultFiles, "readWikiPageStat")
+      .mockImplementation((vault, file) =>
+        stat(vault, file === "entities/Notes/Plan.MD" ? target : file),
+      );
+    try {
+      const result = await lintMemoryWikiVault(config);
+      expect(issueCodesForPath(result, "sources/indexer.md")).not.toContain("broken-wikilink");
+      expect(await read(target)).toContain("Indexer");
+      expect(await read(sibling)).not.toContain("Indexer");
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("uses vault case sensitivity for the Markdown extension", async () => {
