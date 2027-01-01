@@ -31,7 +31,11 @@ import { CodexUsageProjection } from "./event-projector-usage.js";
 import { readCodexProviderRefusal, type CodexProviderRefusal } from "./event-projector-values.js";
 import type { CodexTurn, JsonValue } from "./protocol.js";
 import { CodexTranscriptCheckpoint } from "./transcript-checkpoint.js";
-import { attachCodexAssistantItemIds } from "./upstream-prompt-provenance.js";
+import {
+  attachCodexAssistantItemIds,
+  takeCodexAssistantItemIds,
+  attachCodexMirrorIdentity,
+} from "./upstream-prompt-provenance.js";
 import { resolveCodexPromptError } from "./usage-limit-error.js";
 
 const TERMINAL_REPLY_SNAPSHOT_MAX_CHARS = 4_096;
@@ -144,14 +148,12 @@ export abstract class CodexTurnProjection {
     }
     this.nativeToolLifecycleProjector.finalizeActive(undefined, retainedCommands);
     const finalSourceReplyDelivered = toolTelemetry.finalSourceReplyDelivered === true;
-    const rawAssistantTexts = finalSourceReplyDelivered
-      ? []
-      : this.assistantProjection.collectAssistantTexts();
+    const replies = finalSourceReplyDelivered ? [] : this.assistantProjection.collectReplies();
     const hasDeliverableAssistantOnCompletedTurn =
       this.completedTurn?.status === "completed" &&
       (finalSourceReplyDelivered ||
-        rawAssistantTexts.some(
-          (text) =>
+        replies.some(
+          ({ text }) =>
             prepareAgentRunTerminalReply({ rawText: text }).terminalReply.disposition === "visible",
         ));
     const synthesized = this.toolTranscriptProjection.synthesizeMissingToolResults({
@@ -262,6 +264,31 @@ export abstract class CodexTurnProjection {
     );
   }
 
+  saveAnswers(steering = false, later?: ReadonlySet<string>): void {
+    for (const { itemId, message, release, draft } of this.assistantProjection.takeUnsavedMessages(
+      steering,
+      later,
+    )) {
+      const identity = `${this.turnId}:assistant:${itemId}`;
+      const row = attachCodexMirrorIdentity(message, identity);
+      this.transcriptCheckpoint.enqueue({
+        read: () => row,
+        saved: () => {
+          if (this.transcriptCheckpoint.omittedMirrorIdentities.has(identity)) {
+            release();
+          } else {
+            takeCodexAssistantItemIds(message);
+          }
+        },
+        refused: draft ? release : undefined,
+      });
+    }
+  }
+
+  acceptSteer(): void {
+    this.assistantProjection.acceptSteer();
+  }
+
   protected get projectionClosed(): boolean {
     return this.projectionController.signal.aborted;
   }
@@ -296,11 +323,11 @@ export abstract class CodexTurnProjection {
     const completedItemCount = this.completedItemIds.size;
     const guardianReviewCount = this.eventProjection.guardianReviewCount;
     const yieldDetected = options?.yieldDetected;
-    const rawAssistantTexts = toolTelemetry.finalSourceReplyDelivered
+    const replies = toolTelemetry.finalSourceReplyDelivered
       ? []
-      : this.assistantProjection.collectAssistantTexts();
-    const preparedReplies = rawAssistantTexts.map((rawText) =>
-      prepareAgentRunTerminalReply({ rawText }),
+      : this.assistantProjection.collectReplies();
+    const preparedReplies = replies.map(({ text }) =>
+      prepareAgentRunTerminalReply({ rawText: text }),
     );
     const visibleReplies = preparedReplies.filter(
       (reply) => reply.terminalReply.disposition === "visible",
@@ -327,11 +354,14 @@ export abstract class CodexTurnProjection {
           },
         }
       : (preparedReplies.at(-1) ?? prepareAgentRunTerminalReply({}));
-    const rawTranscriptTexts = visibleReplies.length
-      ? rawAssistantTexts.filter(
+    const transcriptReplies = visibleReplies.length
+      ? replies.filter(
           (_, index) => preparedReplies[index]?.terminalReply.disposition === "visible",
         )
-      : rawAssistantTexts;
+      : replies;
+    const unsavedTexts = transcriptReplies.flatMap(({ unsaved }) =>
+      unsaved.trim() ? [unsaved] : [],
+    );
     const asyncMessages = this.assistantProjection.collectAsyncMessages();
     const commentaryMessages = this.assistantProjection.collectCommentaryMessages();
     const reasoningText = this.reasoningProjection.reasoningText();
@@ -349,9 +379,9 @@ export abstract class CodexTurnProjection {
     };
     const lastAssistant = providerRefusal
       ? this.assistantProjection.createAssistantMessage("", assistantMessageOptions)
-      : rawTranscriptTexts.length || (yieldDetected && projectedUsage?.total !== undefined)
+      : transcriptReplies.length || (yieldDetected && projectedUsage?.total !== undefined)
         ? this.assistantProjection.createAssistantMessage(
-            rawTranscriptTexts.join("\n\n"),
+            transcriptReplies.map(({ text }) => text).join("\n\n"),
             assistantMessageOptions,
           )
         : undefined;
@@ -381,11 +411,21 @@ export abstract class CodexTurnProjection {
       reasoningMessages: this.reasoningProjection.collectMessages(),
       asyncMessages,
       commentaryMessages,
+      assistantMessages: this.assistantProjection.savedMessages,
       toolMessages: this.toolTranscriptProjection.transcriptMessages,
       steeringMessages: options?.steeringMessages,
       lastAssistant: lastAssistant
         ? attachCodexAssistantItemIds(
-            lastAssistant,
+            providerRefusal || !transcriptReplies.length
+              ? lastAssistant
+              : unsavedTexts.length
+                ? Object.assign({}, lastAssistant, {
+                    content: [{ type: "text" as const, text: unsavedTexts.join("\n\n") }],
+                  })
+                : Object.assign({}, lastAssistant, {
+                    openclawDisplayContent: [],
+                    excludeFromContext: true,
+                  }),
             this.assistantProjection.collectTerminalAssistantItemIds(),
           )
         : undefined,
