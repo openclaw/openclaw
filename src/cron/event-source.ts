@@ -61,7 +61,7 @@ export function cronEventPayload(job: CronJob, input: CronEventInput): CronPaylo
     ...job.payload,
     message:
       job.payload.message +
-      "\n\nEvent data:\n" +
+      "\n\n" +
       sanitizeModelSpecialTokens(
         JSON.stringify({
           eventId: input.eventId,
