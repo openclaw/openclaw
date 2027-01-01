@@ -15,12 +15,16 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { ModelProviderIcon } from "../../lib/reactive/provider-presentation.tsx";
 import { candidateStatus, visibleModelCandidates } from "../model-setup/candidate-models.tsx";
-import { ActivationNotices, ConfiguredUtilityModel } from "../model-setup/configured-model.tsx";
+import {
+  ActivationNotices,
+  ConfiguredUtilityModel,
+  ManualModelProvider,
+} from "../model-setup/configured-model.tsx";
 import { ModelDialog } from "../model-setup/model-dialog.tsx";
 import { renderProviderIcon } from "../model-setup/model-setup-icon-loader.tsx";
 import { formatModelSetupError } from "../model-setup/model-setup-task-result.ts";
 import { listModelSetupPrepareOptions } from "../model-setup/prepare-options.ts";
-import { manualProviderName, ManualModelProvider } from "../model-setup/provider-picker.tsx";
+import { manualProviderName } from "../model-setup/provider-picker.tsx";
 import type { ModelSetupViewProps } from "../model-setup/view-types.ts";
 import type { HowToStartAnswer } from "./how-to-start.tsx";
 import { directEntry, filterLoginProviders, type LoginProvider } from "./login-providers.ts";

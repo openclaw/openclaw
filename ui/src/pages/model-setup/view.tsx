@@ -24,13 +24,16 @@ import { t } from "../../lib/reactive/i18n.ts";
 import "../../styles/model-setup.css";
 import type { JSX } from "../../types/solid-elements.js";
 import { CandidateRows } from "./candidate-models.tsx";
-import { ActivationNotices, ConfiguredUtilityModel } from "./configured-model.tsx";
+import {
+  ActivationNotices,
+  ConfiguredUtilityModel,
+  ManualModelProvider,
+} from "./configured-model.tsx";
 import { ModelDialog } from "./model-dialog.tsx";
 import { renderProviderIcon } from "./model-setup-icon-loader.tsx";
 import { createModelSetup, type ModelSetupPageProps } from "./model-setup-owner.ts";
 import { formatModelSetupError } from "./model-setup-task-result.ts";
 import { listModelSetupPrepareOptions, type ModelSetupPrepareOption } from "./prepare-options.ts";
-import { ManualModelProvider } from "./provider-picker.tsx";
 import { ModelSetupSuccessDialog } from "./success-dialog.tsx";
 import type { ModelSetupViewProps } from "./view-types.ts";
 import { ModelSetupWizard } from "./wizard-view-solid.tsx";

@@ -1,15 +1,12 @@
-import { createMemo, createUniqueId, Show } from "solid-js";
+import { createMemo, createUniqueId } from "solid-js";
 import type {
   SystemAgentSetupActivateParams,
   SystemAgentSetupDetectResult,
 } from "../../api/types.ts";
 import { Icon } from "../../components/solid/icon.tsx";
-import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { Menu, type MenuHandle } from "../../components/solid/menu.tsx";
-import { SettingsSectionHeader } from "../../components/solid/settings-ui.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
 import { renderProviderIcon } from "./model-setup-icon-loader.tsx";
-import type { ModelSetupViewProps } from "./view-types.ts";
 
 type ManualProvider = SystemAgentSetupDetectResult["manualProviders"][number];
 
@@ -37,96 +34,6 @@ export function manualProviderName(provider: ManualProvider): string {
 function manualProviderMethod(provider: ManualProvider): string | undefined {
   const method = provider.label.trim();
   return method === manualProviderName(provider) ? undefined : method;
-}
-
-export function ManualModelProvider(
-  props: ModelSetupViewProps & {
-    detected: SystemAgentSetupDetectResult;
-    inputRef?: (element: HTMLInputElement) => void;
-  },
-) {
-  let input: HTMLInputElement | undefined;
-  const manualProviders = createMemo(() =>
-    props.detected.manualProviders.filter(
-      (provider) => !props.credentialChoices?.includes(provider.id),
-    ),
-  );
-  const provider = createMemo(() =>
-    manualProviders().find((entry) => entry.id === props.manualProviderId),
-  );
-  const targetId = () => `manual:${props.manualProviderId}`;
-  const testing = () =>
-    props.activation.phase === "testing" && props.activation.targetId === targetId();
-  return (
-    <Show when={manualProviders().length > 0}>
-      <section class="settings-section">
-        <SettingsSectionHeader title={t("modelSetup.manual.title")} />
-        <div class="model-setup__manual">
-          <div class="field">
-            <span>{t("modelSetup.manual.provider")}</span>
-            <ManualProviderPicker
-              {...props}
-              result={{ manualProviders: manualProviders() }}
-              provider={provider()}
-              nextTabTarget={() => input}
-            />
-          </div>
-          <label class="field">
-            <span>
-              {provider()
-                ? t("modelSetup.manual.accessValueFor", {
-                    provider: manualProviderName(provider()!),
-                  })
-                : t("modelSetup.manual.accessValue")}
-            </span>
-            <input
-              class="input"
-              ref={(element) => {
-                input = element;
-                props.inputRef?.(element);
-              }}
-              type="password"
-              autocomplete="off"
-              required
-              aria-invalid={props.manualError ? "true" : undefined}
-              aria-describedby={`model-discovery-manual-help${props.manualError ? " model-discovery-manual-error" : ""}`}
-              value={props.manualApiKey}
-              disabled={props.actionsDisabled}
-              placeholder={t("modelSetup.manual.accessValuePlaceholder")}
-              onInput={(event) => props.onManualApiKeyChange(event.currentTarget.value)}
-            />
-          </label>
-          <div id="model-discovery-manual-help" class="model-setup__manual-help">
-            <Icon name="shieldCheck" />
-            <span>{t("modelSetup.manual.verifyHint")}</span>
-          </div>
-          {props.manualError ? (
-            <InlineAlert tone="danger" id="model-discovery-manual-error" role="alert">
-              {props.manualError}
-            </InlineAlert>
-          ) : undefined}
-          <button
-            type="button"
-            class="btn primary"
-            disabled={props.actionsDisabled || !props.manualProviderId}
-            onClick={() => props.onManualConnect()}
-          >
-            {t(
-              testing()
-                ? "modelSetup.candidates.testingButton"
-                : provider()?.modelTarget === "utility"
-                  ? props.detected.configuredModel
-                    ? "modelSetup.utility.useUtility"
-                    : "modelSetup.utility.useSetup"
-                  : props.embedded
-                    ? "modelSetup.discovery.useForAgent"
-                    : "modelSetup.manual.connectAndVerify",
-            )}
-          </button>
-        </div>
-      </section>
-    </Show>
-  );
 }
 
 type ManualProviderPickerProps = Parameters<typeof renderProviderIcon>[0] & {
