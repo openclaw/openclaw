@@ -154,22 +154,39 @@ it.each(["hidden", "closed"])("cancels a running check when the chat is %s", asy
   expect(gateway.checks).toBe(1);
 });
 
-it("restores live updates that fail after the chat has loaded", async () => {
-  const { gateway, pane } = await mountFailedPane();
-  gateway.recover();
-  await vi.advanceTimersByTimeAsync(11_000);
-  expect(getChatHistoryLoadState(pane.state).phase).toBe("committed");
-  gateway.subscribe = () => {
-    throw failure(true);
-  };
-  void syncSelectedSessionMessageSubscription(pane.state, { force: true });
-  await vi.advanceTimersByTimeAsync(65_000);
-  expect(getChatHistoryLoadState(pane.state).phase).toBe("failed");
-  gateway.recover();
-  await vi.advanceTimersByTimeAsync(301_000);
-  expect(getChatHistoryLoadState(pane.state).phase).toBe("committed");
-  expect(pane.state.chatMessages).toMatchObject([older, newer]);
-});
+it.each([true, false])(
+  "restores live updates that fail after the chat has loaded (earlier failure retryable=%s)",
+  async (retryable) => {
+    const { gateway, pane } = await mountFailedPane();
+    gateway.recover();
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(getChatHistoryLoadState(pane.state).phase).toBe("committed");
+    if (!retryable) {
+      gateway.subscribe = () => {
+        throw failure(false);
+      };
+      void syncSelectedSessionMessageSubscription(pane.state, { force: true });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(getChatHistoryLoadState(pane.state)).toMatchObject({
+        phase: "failed",
+        retryable: false,
+      });
+    }
+    gateway.subscribe = () => {
+      throw failure(true);
+    };
+    void syncSelectedSessionMessageSubscription(pane.state, { force: true });
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(getChatHistoryLoadState(pane.state)).toMatchObject({ phase: "failed", retryable: true });
+    const missed = { role: "assistant", content: "Missed message" };
+    const loaded = gateway.load;
+    gateway.recover();
+    gateway.load = () => ({ ...asOptionalRecord(loaded()), messages: [older, newer, missed] });
+    await vi.advanceTimersByTimeAsync(301_000);
+    expect(getChatHistoryLoadState(pane.state).phase).toBe("committed");
+    expect(pane.state.chatMessages).toMatchObject([older, newer, missed]);
+  },
+);
 
 it("starts with the short pause again when the chat is shown again", async () => {
   const { gateway, pane, visibility } = await mountFailedPane();
