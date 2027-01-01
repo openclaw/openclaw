@@ -141,6 +141,7 @@ function unwrapDashOptionInvocation(
     onFlag?: (flag: string, token: string, index: number) => WrapperScanDirective;
     flagOptions?: ReadonlySet<string>;
     optionsWithValue?: ReadonlySet<string>;
+    attachedValues?: boolean;
     caseSensitive?: boolean;
     allowDoubleDash?: boolean;
     adjustCommandIndex?: (commandIndex: number, argv: string[]) => number | null;
@@ -162,6 +163,9 @@ function unwrapDashOptionInvocation(
       }
       if (params.optionsWithValue?.has(flag)) {
         return comparableToken.includes("=") ? "continue" : "consume-next";
+      }
+      if (params.attachedValues && params.optionsWithValue?.has(token.slice(0, 2))) {
+        return "continue";
       }
       return "invalid";
     },
@@ -297,6 +301,13 @@ export function inspectDispatchInvocation(
     return { wrapper, ...inspectTimeInvocation(argv) };
   }
   if (wrapper === "xcrun" && (argv[1] === "--find" || argv[1] === "-f")) {
+    return { wrapper, command: null };
+  }
+  if (
+    argv.length === 2 &&
+    (argv[1] === "--help" || argv[1] === "--version") &&
+    (wrapper === "nice" || wrapper === "stdbuf" || wrapper === "flock")
+  ) {
     return { wrapper, command: null };
   }
   if (wrapper === "timeout") {
@@ -568,7 +579,12 @@ function scanDispatchInvocation(
     return { kind: "not-wrapper" };
   }
   const unwrapped = spec.dashOptions
-    ? unwrapDashOptionInvocation(argv, spec.dashOptions)
+    ? unwrapDashOptionInvocation(
+        argv,
+        inspection && wrapper === "stdbuf"
+          ? { ...spec.dashOptions, attachedValues: true, caseSensitive: true }
+          : spec.dashOptions,
+      )
     : spec.unwrap?.(argv, platform);
   if (typeof unwrapped === "string") {
     return unwrapped === "ambiguous" || inspection

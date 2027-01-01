@@ -207,19 +207,28 @@ struct ExecAllowlistTests {
         #expect(!matches())
     }
 
-    @Test func `forwarded time snapshots follow the child through env and ignore output paths`() throws {
+    @Test func `forwarded timing snapshots follow launchers and ignore output and data arguments`() throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try manager.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? manager.removeItem(at: root) }
         let link = root.appendingPathComponent("report").path
-        try manager.createSymbolicLink(atPath: link, withDestinationPath: "/bin/ls")
-        let command = ["/usr/bin/time", "-o", "/bin/cat", "/usr/bin/env", "-i", link, "/bin/date"]
+        let target = root.appendingPathComponent("tool")
+        let original = Data("first".utf8)
+        try original.write(to: target)
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: target.path)
+        try manager.createSymbolicLink(atPath: link, withDestinationPath: target.path)
+        let nice = ["/usr/bin/nice", "-n", "1"]
+        let command = nice + ["/usr/bin/time", "-o", "/bin/cat", "/usr/bin/env", "-i"] + nice + [link, "/bin/date"]
         let snapshots = try #require(ExecHostExecutor.wrappedExecutables(command, cwd: root.path, env: [:]))
-        #expect(snapshots.map(\.rawExecutable) == ["/usr/bin/env", link])
+        #expect(snapshots.map(\.rawExecutable) == ["/usr/bin/time", "/usr/bin/env", "/usr/bin/nice", link])
         func current() -> Bool {
             snapshots.allSatisfy { ExecCommandResolution.revalidateApprovalExecutable($0, cwd: root.path, env: [:]) }
         }
+        #expect(current())
+        try Data("other".utf8).write(to: target)
+        #expect(!current())
+        try original.write(to: target)
         #expect(current())
         try manager.removeItem(atPath: link)
         try manager.createSymbolicLink(atPath: link, withDestinationPath: "/bin/cat")

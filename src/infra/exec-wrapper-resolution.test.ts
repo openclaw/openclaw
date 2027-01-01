@@ -153,6 +153,7 @@ describe("unwrapKnownDispatchWrapperInvocation", () => {
     ["timeout", "-k1", "5"],
     ["timeout", "-vsTERM", "5"],
     ["flock", "--fcntl", "--start", "1", "--length=2", "lock"],
+    ["stdbuf", "-oL", "-e0"],
   ])("inspects the child after %s options without granting reuse", (...prefix) => {
     const argv = [...prefix, "env", "A=B", "true"];
     expect(inspectDispatchEnvironment(argv)).toEqual({ assignmentKeys: ["A"], incomplete: false });
@@ -163,11 +164,15 @@ describe("unwrapKnownDispatchWrapperInvocation", () => {
     for (const prefix of [
       ["timeout", "--unknown", "1"],
       ["flock", "--unknown"],
+      ["stdbuf", "--unknown"],
+      ["nice", "--unknown"],
       Array(64).fill("env"),
     ]) {
       expect(inspectDispatchEnvironment([...prefix, "true"]).incomplete).toBe(true);
     }
     expect(inspectDispatchEnvironment(["time", "--version"]).incomplete).toBe(false);
+    expect(inspectDispatchEnvironment(["nice", "--version"]).incomplete).toBe(false);
+    expect(inspectDispatchEnvironment(["stdbuf", "--help"]).incomplete).toBe(false);
   });
 
   test.each(["-lp", "-pl"])("retains the child after grouped time flags %s", (flags) => {

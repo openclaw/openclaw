@@ -11,6 +11,7 @@ import {
   inspectDispatchInvocation,
 } from "../infra/dispatch-wrapper-resolution.js";
 import { maskExecApprovalCommand } from "../infra/exec-approval-command-display.js";
+import { hasExactCommandDurableExecApproval } from "../infra/exec-approvals-allow-always.js";
 import {
   hasStableExecutableLookup,
   resolveLiteralWindowsFileDispatch,
@@ -340,11 +341,14 @@ function isDirectoryIndependentShellTest(argv: string[], step: Launch["step"]) {
 }
 
 function hasDirectoryIndependentInput(program: string, args: string[]) {
+  const name = path.basename(program);
+  if (name === "sleep") {
+    return true;
+  }
   const dir = path.dirname(program);
   if (dir !== "/usr/bin" && dir !== "/bin") {
     return false;
   }
-  const name = path.basename(program);
   if (name === "test") {
     return isDirectoryIndependentTest(args);
   }
@@ -401,8 +405,16 @@ const SCRIPT_DIRECTORY_DENIED =
 async function hasRelativeInput(program: SystemRunReceiver["execution"], cwd: string | undefined) {
   const { argv, rawExecutable, resolvedPath } = program;
   const name = normalizeExecutableToken(rawExecutable);
-  if (name === "ln" || (name === "ls" && argv.length === 1)) {
-    return true;
+  if (name === "cat" || name === "ls" || name === "ln") {
+    return !hasOnlyAbsoluteInputs(name, argv.slice(1));
+  }
+  const profile = SAFE_BIN_PROFILES[name];
+  if (profile?.maxPositional === 0 && DEFAULT_SAFE_BINS.some((bin) => bin === name)) {
+    let end = argv.length;
+    while (end > 1 && path.isAbsolute(argv[end - 1] ?? "")) {
+      end--;
+    }
+    return !validateSafeBinArgv(argv.slice(1, end), profile, { binName: name });
   }
   const system = resolvedPath && /^\/(?:usr\/)?bin\//u.test(resolvedPath);
   for (const arg of argv.slice(1)) {
@@ -686,6 +698,17 @@ async function resolvePayloadInvocation(
   return { launchers };
 }
 
+export function matchExactShellCommand(
+  commandText: string,
+  allowlist: readonly ExecAllowlistEntry[],
+) {
+  return allowlist.find(
+    (entry) =>
+      entry.pattern.startsWith("=command:") &&
+      hasExactCommandDurableExecApproval({ allowlist: [entry], commandText }),
+  );
+}
+
 export async function resolveSystemRunFiles(params: {
   argv: string[];
   env?: NodeJS.ProcessEnv;
@@ -696,6 +719,7 @@ export async function resolveSystemRunFiles(params: {
   approvedCwdSnapshot?: ApprovedCwdSnapshot;
   reviewed?: boolean;
   preparingAllowlist?: readonly ExecAllowlistEntry[];
+  exactCommand?: ExecAllowlistEntry;
   segmentAllowlistEntries?: readonly (ExecAllowlistEntry | null)[];
   cwdBoundSegments?: ReadonlySet<number>;
   relativeScriptSegments?: ReadonlySet<number>;
@@ -923,7 +947,7 @@ export async function resolveSystemRunFiles(params: {
         changedDirectory,
         loginPath,
         wholeLookup,
-        pin: pinLookup && !wholeLookup,
+        pin: pinLookup && !wholeLookup && (params.delegated || !params.exactCommand),
         dynamicArguments: !hasLiteralShellWords(segment),
       };
       const {
@@ -1421,6 +1445,10 @@ export async function buildSystemRunApprovalPlan(
         bindOperand: true,
         bindLaunchDirectory: Boolean(cwd) || params.ask === "always" || params.ask === "on-miss",
         preparingAllowlist: allowlist,
+        exactCommand:
+          command.shellPayload && allowlist
+            ? matchExactShellCommand(commandText, allowlist)
+            : undefined,
         approvedCwdSnapshot: hardening.approvedCwdSnapshot,
         delegated: preferMacAppExecHost,
         argv: hardening.argv,

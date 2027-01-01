@@ -109,6 +109,15 @@ export function unwrapArgvForMutableOperand(argv: string[]) {
     let next: string[] | null;
     const dispatch = inspectDispatchInvocation(current, depth);
     if (dispatch) {
+      const prelude = dispatch.env?.prelude;
+      if (
+        prelude?.splitArgv &&
+        (prelude.splitArgv.length > current.length - prelude.commandIndex ||
+          prelude.splitArgv.some((arg, i, split) => arg !== current.at(i - split.length)))
+      ) {
+        ambiguousUtility = true;
+        break;
+      }
       dispatches.push({
         wrapper: dispatch.wrapper,
         index: baseIndex,

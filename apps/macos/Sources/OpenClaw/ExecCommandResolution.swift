@@ -133,7 +133,7 @@ struct ExecCommandResolution {
         return false
     }
 
-    private static func approvalExecutable(
+    static func approvalExecutable(
         _ resolution: ExecCommandResolution,
         check: ExecApprovalExecutableSnapshot.Check) -> ExecApprovalExecutableSnapshot?
     {

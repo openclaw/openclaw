@@ -23,7 +23,6 @@ import {
   createExecApprovalPolicySnapshot,
   execApprovalRenewalHint,
   hasDurableExecApproval,
-  hasExactCommandDurableExecApproval,
   isExecApprovalPolicySnapshotCurrent,
   readExecApprovalsSnapshotAsync,
   maxAsk,
@@ -102,6 +101,7 @@ import {
   buildEnvOverrideRejectionMessage,
   getEnvAssignmentError,
   hardenApprovedExecutionPaths,
+  matchExactShellCommand,
   type SystemRunReceiver,
   matchSystemRunLaunchers,
   resolveSystemRunFiles,
@@ -375,17 +375,10 @@ async function evaluateNodeCommand(
     skillBins: bins,
     autoAllowSkills,
   });
-  const commandText =
+  const exactCommand =
     security === "allowlist" && parsed.shellPayload && !evaluation.uncertainCwd
-      ? formatExecCommand(parsed.argv)
+      ? matchExactShellCommand(formatExecCommand(parsed.argv), approvals.allowlist)
       : undefined;
-  const exactCommand = commandText
-    ? approvals.allowlist.find(
-        (entry) =>
-          entry.pattern.startsWith("=command:") &&
-          hasExactCommandDurableExecApproval({ allowlist: [entry], commandText }),
-      )
-    : undefined;
   return { ...evaluation, exactCommand };
 }
 
@@ -661,7 +654,7 @@ async function evaluateSystemRunPolicyPhase(
     !policy.approvedByAsk &&
     (!policy.analysisOk ||
       !policy.allowlistSatisfied ||
-      Boolean(exactCommand && allowlistMatches.length));
+      Boolean(exactCommand && segmentSatisfiedBy.some((basis) => basis !== "safeBuiltins")));
   const durableApprovalRequirement = resolveDurableExecApprovalRequirement({
     durableApprovalRequired,
     allowlist: approvals.allowlist,
@@ -782,6 +775,7 @@ async function revalidateSystemRunApprovedPathBindings(
   }
   const files = await resolveSystemRunFiles({
     delegated: phase.delegated,
+    exactCommand: phase.exactCommand,
     argv: phase.argv,
     cwd: phase.cwd,
     shellCommand: phase.shellPayload,
@@ -842,6 +836,7 @@ async function resolveLauncherAccess(
       argv,
       shellCommand: command.shellPayload && extractShellWrapperInlineCommand(argv),
       cwdBoundSegments: command.cwdBoundSegments,
+      exactCommand: command.exactCommand,
       relativeScriptSegments: command.relativeScriptSegments,
       segmentAllowlistEntries: command.segmentAllowlistEntries,
       cwd: command.cwd,

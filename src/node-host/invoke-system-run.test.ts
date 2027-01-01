@@ -44,7 +44,7 @@ import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withMockedPlatform, withRestoredMocks } from "../test-utils/vitest-spies.js";
 import { runCommand as runLocalProcess } from "./invoke-run-command.js";
-import { buildSystemRunApprovalPlan } from "./invoke-system-run-plan.js";
+import { buildSystemRunApprovalPlan, resolveSystemRunFiles } from "./invoke-system-run-plan.js";
 import { handleSystemRunInvoke } from "./invoke-system-run.js";
 import {
   expectOk,
@@ -1141,6 +1141,10 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       fs.symlinkSync(path.join(cwd, "nested", "sub"), path.join(cwd, "jump"));
       executable(path.join(cwd, "nested"), "report");
       const timed = ["/usr/bin/time", "-o", "/tmp/elapsed"];
+      const split = [...timed, "/usr/bin/env", "-u", "date", "-S"];
+      fs.writeFileSync(path.join(cwd, "date"), "unused");
+      expect(await prepareCwd([...split, "./report a b"], cwd)).toMatchObject({ ok: false });
+      requireApprovalPlan(await prepareCwd([...split, "X=1", "./report", "a", "b"], cwd));
       expect(await prepareCwd([...timed, "jump/../report"], cwd)).toMatchObject({ ok: false });
       requireApprovalPlan(await prepareCwd([...timed, "nested/../report"], cwd));
       const args = ["a", "", "c"];
@@ -5171,6 +5175,58 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         expect(entries?.filter((entry) => entry.lastUsedAt).map((entry) => entry.pattern)).toEqual([
           exact.pattern,
         ]);
+        expect(entries?.[0]?.lastUsedCommand).toBeUndefined();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps the approved directory for missing reader inputs",
+    async () => {
+      const cwd = fixtureDir("reader-");
+      const shell = executable(cwd, "sh");
+      const check = (text: string) =>
+        resolveSystemRunFiles({
+          argv: [shell, "-c", text],
+          cwd,
+          shellCommand: text,
+          reviewed: true,
+          bindOperand: false,
+        });
+      for (const [name, flags] of [
+        ["cat", ""],
+        ["head", "-n 1 "],
+        ["cut", "-c 1 "],
+      ] as const) {
+        const reader = executable(cwd, name);
+        expect(await check(`${reader} ${flags}note`)).toMatchObject({ ok: false });
+        expect(await check(`${reader} ${flags}/dev/null`)).toMatchObject({ ok: true });
+      }
+      if (fs.existsSync("/usr/bin/sleep")) {
+        requireApprovalPlan(await prepareCwd([shell, "-c", "/usr/bin/sleep 1"], cwd));
+      }
+    },
+  );
+
+  it.runIf(fs.existsSync("/bin/bash"))(
+    "preserves exact shell text and credits its wildcard owner",
+    async () => {
+      const command = ["/bin/bash", "-c", "date -u"];
+      const prepared = await prepareCwd(command, fixtureDir("saved-date-"));
+      requireApprovalPlan(prepared);
+      const pattern = createExactCommandPattern(prepared.plan.commandText);
+      for (const agentId of ["main", ""]) {
+        approvalsStore.saveExecApprovals(
+          policy("allowlist", "off", "deny", {
+            "*": { allowlist: [{ pattern, source: "allow-always" }] },
+          }),
+        );
+        const result = await runLocal({ command, agentId, security: "allowlist", ask: "off" });
+        expect(runArgv(result.runCommand)).toEqual(command);
+        const agents = loadExecApprovals().agents;
+        expect(agents?.["*"]?.allowlist?.[0]?.lastUsedAt).toBeDefined();
+        expect(agents?.["*"]?.allowlist?.[0]?.lastUsedCommand).toBeUndefined();
+        expect(agents?.main).toBeUndefined();
       }
     },
   );

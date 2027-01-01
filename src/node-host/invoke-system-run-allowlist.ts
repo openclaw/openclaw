@@ -190,6 +190,7 @@ export async function resolvePlannedAllowlistArgv(params: {
 }
 
 export async function resolveSystemRunExecArgv(params: {
+  exactCommand?: ExecApprovalsResolved["allowlist"][number];
   plannedAllowlistArgv: string[] | undefined;
   argv: string[];
   security: ExecSecurity;
@@ -215,6 +216,9 @@ export async function resolveSystemRunExecArgv(params: {
     isLiteralWindowsDispatch(params.shellCommand, segment, params.argv)
   ) {
     return resolvePlannedSegmentArgv(segment);
+  }
+  if (params.exactCommand) {
+    return params.argv;
   }
   if (
     params.security !== "allowlist" ||

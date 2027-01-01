@@ -146,7 +146,12 @@ function applyRecordedAllowlistMetadata(params: {
   if (keys.size === 0) {
     return null;
   }
-  if (!params.agentId) {
+  const wildcardCommand =
+    params.authorization.requireExactCommandApproval &&
+    params.authorization.nodeReceiverKeys !== undefined &&
+    params.matches.every((entry) => classifyExecAllowlistScope(entry) === "command text");
+  const target = params.agentId || (wildcardCommand ? "*" : undefined);
+  if (!target) {
     throw new Error("Exec allowlist metadata update requires an explicit agent id.");
   }
   const matchedPaths = new Map(
@@ -154,7 +159,6 @@ function applyRecordedAllowlistMetadata(params: {
       .filter((match) => match.resolvedPath !== undefined)
       .map((match) => [buildAllowlistEntryMatchKey(match), match.resolvedPath]),
   );
-  const target = params.agentId;
   const agents = params.file.agents ?? {};
   let changed = false;
   const nextAgents = { ...agents };
@@ -174,7 +178,11 @@ function applyRecordedAllowlistMetadata(params: {
       return Object.assign({}, entry, {
         id: entry.id ?? crypto.randomUUID(),
         lastUsedAt: Date.now(),
-        lastUsedCommand: isGeneratedHashedArgPattern(entry.argPattern) ? undefined : params.command,
+        lastUsedCommand:
+          isGeneratedHashedArgPattern(entry.argPattern) ||
+          classifyExecAllowlistScope(entry) === "command text"
+            ? undefined
+            : params.command,
         lastResolvedPath: matchedPaths.get(matchKey) ?? params.resolvedPath,
       });
     });
