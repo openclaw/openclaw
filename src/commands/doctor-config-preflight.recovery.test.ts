@@ -7,6 +7,8 @@ import {
 } from "../config/io.health-state.js";
 import { createConfigIO } from "../config/io.js";
 import { createConfigHealthFingerprint } from "../config/io.observe-state.js";
+import * as configSnapshot from "../config/io.snapshot.js";
+import { CORE_HEALTH_CHECKS } from "../flows/doctor-core-checks.js";
 import {
   readDeferredPluginMigrations,
   recordDeferredPluginMigrations,
@@ -720,3 +722,60 @@ it.for([
   );
   await expectFiles({ [configPath]: small, [goodCopy]: healthy });
 });
+
+it.for([".last-good", ".bak", "lint", "no backup", "read error"] as const)(
+  "advises on a config without gateway.mode (%s)",
+  async (scenario, { configPath }) => {
+    vi.stubEnv("DOCTOR_HINT_ENV", undefined);
+    const healthy = '{"gateway":{"mode":"local"},"plugins":{"enabled":false}}\n';
+    const lost = '{"env":{"vars":{"DOCTOR_HINT_ENV":"from-config"}}}\n';
+    const goodCopy = `${configPath}.last-good`;
+    await fs.writeFile(configPath, healthy);
+    const io = createConfigIO({ configPath });
+    expect(await io.promoteConfigSnapshotToLastKnownGood(await io.readConfigFileSnapshot())).toBe(
+      true,
+    );
+    await fs.writeFile(configPath, lost);
+    if (scenario === "no backup") {
+      await fs.rm(goodCopy);
+    }
+    if (scenario === ".last-good") {
+      await fs.mkdir(`${configPath}.bak`);
+    }
+    if (scenario === ".bak") {
+      await fs.rename(goodCopy, `${configPath}.bak`);
+      await fs.mkdir(goodCopy);
+    }
+    using readSnapshot = vi.spyOn(configSnapshot, "readConfigFileSnapshotFromContext");
+    if (scenario === "read error") {
+      readSnapshot.mockRejectedValueOnce(new Error("config read failed"));
+    }
+
+    const env = { ...process.env, OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined };
+    const check = CORE_HEALTH_CHECKS.find(({ id }) => id === "core/doctor/gateway-config")!;
+    const [finding] = await check.detect({
+      mode: scenario === "lint" ? "lint" : "doctor",
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      cfg: {},
+      configPath,
+      env,
+    });
+
+    await expectFiles({ [configPath]: lost });
+    expect(readSnapshot.mock.calls.length > 0).toBe(scenario !== "lint");
+    expect(env).not.toHaveProperty("DOCTOR_HINT_ENV");
+    expect(process.env).not.toHaveProperty("DOCTOR_HINT_ENV");
+    if (!scenario.startsWith(".")) {
+      expect(finding?.fixHint).toBe(
+        "Run `openclaw --profile work configure` and set Gateway mode (local/remote), or `openclaw --profile work config set gateway.mode local`.",
+      );
+      return;
+    }
+    expect(finding?.fixHint).toContain(
+      `run \`openclaw --profile work doctor --fix\` before changing the config. It can restore it from ${configPath}${scenario}.`,
+    );
+    expect(finding?.fixHint).not.toContain("config set");
+    await runDoctorConfigPreflight(repairOptions);
+    await expectFiles({ [configPath]: healthy });
+  },
+);

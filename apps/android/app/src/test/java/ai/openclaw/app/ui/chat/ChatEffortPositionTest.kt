@@ -15,9 +15,8 @@ class ChatEffortPositionTest {
     }
 
   @Test
-  fun advertisedLevelsShareOneEvenSliderAndNeedleScale() {
+  fun advertisedLevelsShareOneEvenSliderScale() {
     val expectedFractions = listOf(0f, 0.25f, 0.5f, 0.75f, 1f)
-    val expectedAngles = listOf(180f, 210f, 240f, 270f, 300f)
 
     options.forEachIndexed { index, option ->
       val position = resolveChatEffortPosition(option.id, options)
@@ -25,18 +24,16 @@ class ChatEffortPositionTest {
       assertTrue(position.anchored)
       assertEquals(index, position.optionIndex)
       assertEquals(expectedFractions[index], position.fraction)
-      assertEquals(expectedAngles[index], chatEffortNeedleAngle(position))
     }
   }
 
   @Test
-  fun unadvertisedLevelHasNoNeedlePosition() {
+  fun unadvertisedLevelHasNoSliderPosition() {
     val position = resolveChatEffortPosition("future-effort", options)
 
     assertFalse(position.anchored)
     assertEquals(-1, position.optionIndex)
     assertNull(position.fraction)
-    assertNull(chatEffortNeedleAngle(position))
   }
 
   @Test

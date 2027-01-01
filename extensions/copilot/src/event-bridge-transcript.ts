@@ -40,7 +40,7 @@ export interface AttemptTranscriptJournalProjection {
   recordSdkUser(input: {
     autopilotContinuation: boolean;
     eventId: string;
-    message: Extract<AgentMessage, { role: "user" }>;
+    message: Extract<AgentMessage, { role: "user" }> & { idempotencyKey: string };
     replayIncomplete?: boolean;
   }): void;
   recordToolResult(input: {

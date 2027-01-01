@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
 import type { AgentHarness } from "../agents/harness/types.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as history from "../config/sessions/session-transcript-worker-runtime.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { cronTestJob } from "../cron/service.fixture-builders.test-support.js";
 import type { CronJob } from "../cron/types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -46,6 +48,37 @@ function installHarness(
   plugins.setActivePluginRegistry(registry);
   return { [Symbol.dispose]: () => plugins.restoreActivePluginRegistrySnapshot(previous) };
 }
+
+it("prepares fresh selection metadata after consecutive config reloads", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    let current: OpenClawConfig = cfg;
+    setRuntimeConfigSnapshot(current);
+    rowFixture.seedRow("agent:main:reload", { sessionId: "reload", updatedAt: 1 });
+    using _ = rowFixture.holdForeground();
+    using projection = await rowFixture.createTestProjection({
+      cfg: current,
+      getConfig: () => current,
+      modelCatalog: [],
+    });
+    await listProjectedSessions({ projection, opts: {} });
+    const selection = { metadataOnly: true, scope: { agentId: "main" } };
+    for (const reasoningDefault of ["on", "off"] as const) {
+      current = { agents: { entries: { main: { reasoningDefault } } } };
+      setRuntimeConfigSnapshot(current);
+      await projection.withPreparedExactRows(
+        () => [],
+        () => undefined,
+      );
+      expect(projection.needsSelectionPreparation(selection)).toBe(true);
+      await projection.prepareSelection(selection);
+      expect(projection.needsSelectionPreparation(selection)).toBe(false);
+      const listed = await listProjectedSessions({ projection, opts: {} });
+      expect(listed.sessions.find((row) => row.key === "agent:main:reload")).toMatchObject({
+        reasoningDefault,
+      });
+    }
+  });
+});
 
 const visibleKey = "agent:main:visible",
   offPageKey = "agent:main:off-page";

@@ -170,7 +170,7 @@ openclaw automations edit <jobId> --clear-agent
 
 An automation created from a conversation cannot run in another conversation's workspace or worktree. If its named destination gains one, switch the destination back to the creating conversation or to **Its own session** (`openclaw automations edit <jobId> --session isolated`). To use the other workspace, create the automation there.
 
-Before archiving, review linked jobs in the conversation's [**Details**](/web/control-ui/chat#session-details). With administrator access, [temporary jobs](/automation/cron-jobs/schedules#job-lifetime) created here stop and their recovery period starts. Other linked jobs pause. If warned or `automationPause.status` is `skipped` or `failed`, ask an admin to check `openclaw automations list --all`. Restoring offers a review, never automatic restart. Main sessions cannot be archived.
+Before archiving, review linked jobs in the conversation's [**Details**](/web/control-ui/chat#session-details). With administrator access, [temporary jobs](/automation/cron-jobs/schedules#job-lifetime) created here stop and their recovery period starts. Other linked jobs pause. If one stays on, choose **Pause** or ask an admin. If `automationPause.status` is `skipped` or `failed`, check `openclaw automations list --all`. Restoring offers a review, never automatic restart. Main sessions cannot be archived.
 
 ### Run timing and one-shots
 
@@ -197,7 +197,9 @@ Search matches summaries, task names, and errors. **Retry** on a failed history 
 
 A scheduled run can read its own history with the automations tool: `action: "runs"`, its own `jobId`, and optional `limit`, `offset`, or `runId`. Results include `deliveryStatus`, the channel and target, and `delivery.receipts` message IDs. The current run's own delivery is visible only to later runs.
 
-Gateway clients read a run's conversation with `cron.history`, a job `id`, and an exact `runId` or `runAtMs`; the response has `messages`, optional `activity`, and `nextCursor`. Isolated runs have their own conversation; custom sessions share history across runs.
+`automations runs` returns records, not conversations. Temporary `sessionKey` lookups can fail. Removing `:run:…` can open a newer conversation.
+
+Gateway `cron.history` (job `id` plus recorded `runId` or `runAtMs`) returns `messages`, optional `activity`, and `nextCursor`. Access and retention apply. Custom sessions share history.
 
 The agent `automations` tool's `list` returns compact summaries (`id`, `name`, `enabled`, `effectiveAgentId`, `nextRunAt`, `nextRunAtMs`, `scheduleKind`, `lastRunAt`, `lastRunStatus`), plus `schedule` for time-based jobs. Use `automations(action: "get", jobId: "...")` for a full definition. Direct callers can pass `compact: true` to `cron.list`. `cron.add` returns a delivery preview with the resolved route or rejection reason.
 

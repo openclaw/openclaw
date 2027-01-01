@@ -13,7 +13,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.SubcomposeLayout
@@ -26,9 +31,20 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.round
 import androidx.window.layout.DisplayFeature
+
+private data class TranscriptClip(
+  val dockGap: Dp,
+) : Shape {
+  override fun createOutline(
+    size: Size,
+    layoutDirection: LayoutDirection,
+    density: Density,
+  ): Outline = Outline.Rectangle(Rect(0f, 0f, size.width, size.height + with(density) { dockGap.toPx() }))
+}
 
 @Composable
 internal fun ChatPaneLayout(
@@ -40,13 +56,13 @@ internal fun ChatPaneLayout(
   touchTarget: Dp,
   modifier: Modifier = Modifier,
   header: @Composable (compact: Boolean, tabletop: Boolean) -> Unit,
-  transcript: @Composable () -> Unit,
+  transcript: @Composable (dockGap: Dp) -> Unit,
   status: @Composable () -> Unit,
   composer: @Composable (compact: Boolean, tabletop: Boolean) -> Unit,
 ) {
   val keyboard = LocalSoftwareKeyboardController.current
   val transcriptModifier =
-    Modifier.recalculateWindowInsets().clipToBounds().pointerInput(keyboard) {
+    Modifier.pointerInput(keyboard) {
       awaitEachGesture {
         val down = awaitFirstDown()
         val up = waitForUpOrCancellation() ?: return@awaitEachGesture
@@ -58,6 +74,8 @@ internal fun ChatPaneLayout(
     val height = constraints.maxHeight
     val padding = 10.dp.roundToPx()
     val gap = 8.dp.roundToPx()
+    val composerPadding = 6.dp.roundToPx()
+    val composerGap = 4.dp.roundToPx()
     val inputFloor = minimumInputHeight.roundToPx()
     val headerFloor = minimumHeaderHeight.roundToPx()
     val readerFloor = minimumReaderHeight.roundToPx()
@@ -78,15 +96,25 @@ internal fun ChatPaneLayout(
       val upperBounds = (if (tabletop) checkNotNull(upper) else fallback).translate(-origin)
       val lowerBounds = (if (tabletop) checkNotNull(lower) else fallback).translate(-origin)
       val lowerHeight = lowerBounds.height - if (tabletop) padding * 2 else 0
-      val compact = lowerHeight < inputFloor + statusFloor * 2 + padding * 2 + gap * 2
+      val compact = lowerHeight < inputFloor + statusFloor * 2 + padding + gap + if (tabletop) padding + gap else composerPadding + composerGap
       val inset = if (tabletop || !compact) padding else 0
       val spacing = if (tabletop || !compact) gap else 0
+      val composerInset =
+        if (tabletop) {
+          padding
+        } else if (compact) {
+          0
+        } else {
+          composerPadding
+        }
+      val composerSpacing = if (tabletop || compact) 0 else composerGap
+      val dockGap = composerSpacing.toDp()
       subcompose(Unit) {
         Layout(
           content = {
             Box { header(compact, tabletop) }
-            Box(transcriptModifier) {
-              Box(Modifier.chatReadingColumn(tabletop)) { transcript() }
+            Box(Modifier.recalculateWindowInsets().clip(TranscriptClip(dockGap)).then(transcriptModifier)) {
+              Box(Modifier.chatReadingColumn(tabletop)) { transcript(dockGap) }
             }
             Box(Modifier.clipToBounds().verticalScroll(rememberScrollState())) {
               if (tabletop) Column { status() }
@@ -95,14 +123,14 @@ internal fun ChatPaneLayout(
           },
         ) { measurables, _ ->
           val upperHeight = (upperBounds.height - inset * 2).coerceAtLeast(0)
-          val lowerAvailable = (lowerBounds.height - inset * 2).coerceAtLeast(0)
-          val headerLimit = if (tabletop) headerFloor else (upperHeight - inputFloor).coerceAtLeast(0)
+          val lowerAvailable = (lowerBounds.height - inset - composerInset).coerceAtLeast(0)
+          val headerLimit = if (tabletop) headerFloor else (lowerAvailable - inputFloor).coerceAtLeast(0)
           val headerPlaceable =
             measurables[0].measure(Constraints(minWidth = upperBounds.width, maxWidth = upperBounds.width, maxHeight = headerLimit))
           val headerGap = if (headerPlaceable.height > 0) spacing else 0
           // The input gets its real remaining height before transcript or auxiliary content.
           val composerLimit =
-            if (tabletop) lowerAvailable else (lowerAvailable - headerPlaceable.height - headerGap - spacing).coerceAtLeast(0)
+            if (tabletop) lowerAvailable else (lowerAvailable - headerPlaceable.height - headerGap - composerSpacing).coerceAtLeast(0)
           val composerWidth = chatComposerWidth(lowerBounds.width)
           val composerPlaceable =
             measurables[3].measure(Constraints(minWidth = composerWidth, maxWidth = composerWidth, maxHeight = composerLimit))
@@ -113,15 +141,15 @@ internal fun ChatPaneLayout(
           val statusGap = if (statusPlaceable.height > 0) spacing else 0
           val readerHeight =
             (
-              upperHeight - headerPlaceable.height - headerGap - statusPlaceable.height - statusGap -
-                if (tabletop) 0 else composerPlaceable.height + spacing
+              (if (tabletop) upperHeight else lowerAvailable) - headerPlaceable.height - headerGap - statusPlaceable.height - statusGap -
+                if (tabletop) 0 else composerPlaceable.height + composerSpacing
             ).coerceAtLeast(0)
           val readerPlaceable = measurables[1].measure(Constraints.fixed(upperBounds.width, readerHeight))
           layout(width, height) {
             headerPlaceable.place(upperBounds.left, upperBounds.top + inset)
             readerPlaceable.place(upperBounds.left, upperBounds.top + inset + headerPlaceable.height + headerGap)
             statusPlaceable.place(upperBounds.left, upperBounds.bottom - inset - statusPlaceable.height)
-            composerPlaceable.place(lowerBounds.left + (lowerBounds.width - composerWidth) / 2, lowerBounds.bottom - inset - composerPlaceable.height)
+            composerPlaceable.place(lowerBounds.left + (lowerBounds.width - composerWidth) / 2, lowerBounds.bottom - composerInset - composerPlaceable.height)
           }
         }
       }.single().measure(Constraints.fixed(width, height)).place(0, 0)
