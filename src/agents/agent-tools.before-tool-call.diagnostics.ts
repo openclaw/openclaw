@@ -391,28 +391,31 @@ export function findSkillUsageMatch(params: {
     const snapshot = params.ctx?.skillsSnapshot;
     const skills = snapshot?.discoverySkills ?? snapshot?.resolvedSkills ?? [];
     const selected = getSkillReadIdentity(params.result);
-    const skill = selected
-      ? skills.find(
-          (entry) =>
-            entry.name === selected.name &&
-            entry.filePath === selected.filePath &&
-            !entry.disableModelInvocation,
-        )
-      : resolveSkillReadEntry(skills, name.trim());
-    if (!skill) {
+    const fallback = selected ? undefined : resolveSkillReadEntry(skills, name.trim());
+    const read = selected ?? fallback;
+    if (!read) {
       return undefined;
     }
     const usage = params.ctx?.skillUsagePaths?.find(
-      (entry) => entry.skillName === skill.name && entry.readPath === skill.filePath,
+      (entry) => entry.skillName === read.name && entry.readPath === read.filePath,
     );
-    return usage
-      ? {
-          skillFile: usage.skillFile,
-          skillName: usage.skillName,
-          skillSource: usage.skillSource,
-          activation: "read",
-        }
-      : resolvedSkillUsageMatch({ activation: "read", skill });
+    if (usage) {
+      return {
+        skillFile: usage.skillFile,
+        skillName: usage.skillName,
+        skillSource: usage.skillSource,
+        activation: "read",
+      };
+    }
+    const skill =
+      fallback ??
+      skills.find(
+        (entry) =>
+          entry.name === read.name &&
+          entry.filePath === read.filePath &&
+          !entry.disableModelInvocation,
+      );
+    return skill ? resolvedSkillUsageMatch({ activation: "read", skill }) : undefined;
   }
   return params.toolName === "read" &&
     isPlainObject(params.toolParams) &&

@@ -15,16 +15,21 @@ import { wrapToolWithBeforeToolCallHook } from "../agent-tools.before-tool-call.
 import { wrapReadToolWithSkillContent } from "../agent-tools.read.js";
 import { createInstalledSkillTools } from "./installed-skill-tools.js";
 
-it.each(["Guide", "GUIDE"])(
-  "credits the skill actually read for %s when discovery includes a filtered case variant",
-  async (name) => {
+it.each([
+  { name: "Guide", snapshot: "sandbox" },
+  { name: "GUIDE", snapshot: "sandbox" },
+  { name: "guide", snapshot: "host" },
+  { name: "GUIDE", snapshot: "host" },
+])(
+  "credits the delivered skill for $name with a filtered case variant in the $snapshot snapshot",
+  async ({ name, snapshot }) => {
     const skillFile = "/host/skills/guide/SKILL.md";
     const readPath = "/sandbox/skills/guide/SKILL.md";
     const skill = createCanonicalFixtureSkill({
       name: "guide",
       description: "Guide",
-      filePath: readPath,
-      baseDir: "/sandbox/skills/guide",
+      filePath: snapshot === "host" ? skillFile : readPath,
+      baseDir: `/${snapshot}/skills/guide`,
       source: "workspace",
     });
     const excluded = createCanonicalFixtureSkill({
@@ -42,7 +47,7 @@ it.each(["Guide", "GUIDE"])(
         source: { filePath: readPath, readContent: "Whole instructions" },
       },
     ]);
-    const runId = `installed-skill-usage-${name}`;
+    const runId = `installed-skill-usage-${snapshot}-${name}`;
     const tool = wrapToolWithBeforeToolCallHook(tools[1]!, {
       runId,
       agentId: "main",
