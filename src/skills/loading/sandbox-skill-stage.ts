@@ -21,7 +21,7 @@ export async function createSandboxSkillStage(target: Root, assertCurrent: () =>
         assertBeforeMutation: () =>
           assertDirectoryIdentitySync(workspace.dir, workspace.exactIdentity),
       }),
-    async cleanup() {
+    cleanup: async () => {
       if ((await workspace.cleanup()) !== "removed") {
         throw new Error("Sandbox staging cleanup could not verify its private directory.");
       }
