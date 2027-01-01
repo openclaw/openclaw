@@ -36,7 +36,6 @@ export function projectSubagentCorrelation(params: {
   ) {
     return undefined;
   }
-  // A partial batch would imply a different set of completions.
   const visibleBatch = (ids?: string[]) =>
     ids?.includes(run.runId) && ids.every((id) => visible.has(id)) ? ids.slice() : undefined;
   const wake = run.requesterSettleWake;
