@@ -305,7 +305,24 @@ export async function persistCallRecord(
     const stores = createCallRecordStateStores(storePath, stateRuntime);
     const order = nextCallRecordOrder();
     const eventKey = `event:${order.persistedAt.toString(36)}:${String(order.sequence).padStart(6, "0")}:${randomUUID()}`;
-    const encoded = encodeCallRecordEvent(call);
+    const nonResumable =
+      call.direction === "outbound" &&
+      call.metadata?.requesterConsult === true &&
+      !TerminalStates.has(call.state);
+    const encoded = encodeCallRecordEvent(
+      nonResumable
+        ? {
+            ...call,
+            agentId: undefined,
+            sessionKey: undefined,
+            metadata: {
+              ...call.metadata,
+              requesterSessionKey: undefined,
+              originRequesterSessionKey: undefined,
+            },
+          }
+        : call,
+    );
     for (let index = 0; index < encoded.meta.chunkCount; index += 1) {
       await stores.chunks.register(buildChunkKey(eventKey, index), encoded.chunk(index));
     }

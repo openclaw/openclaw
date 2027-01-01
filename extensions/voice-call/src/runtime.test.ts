@@ -611,7 +611,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
     ).resolves.toContain("cannot consult");
   });
 
-  it.each(["original", "replaced", "disabled", "recovered", "reset"] as const)(
+  it.each(["original", "replaced", "disabled", "recovered", "reset", "hangup"] as const)(
     "consults only the outbound tool's captured session (%s)",
     async (scenario) => {
       const key = "agent:main:project";
@@ -625,7 +625,12 @@ describe("createVoiceCallRuntime lifecycle", () => {
           sessionKey: key,
           sessionId: "original",
           lifecycleRevision: null,
-          run: async (work) => work(),
+          run: async (work) => {
+            if (scenario === "hangup") {
+              mocks.managerGetCall.mockReturnValue(undefined);
+            }
+            return work();
+          },
         });
       }
       const run = answeringAgent("Answer.");
@@ -644,13 +649,12 @@ describe("createVoiceCallRuntime lifecycle", () => {
         runtime,
       );
       const pending = handler({ question: "Status?" }, "call-1", {});
-      if (scenario === "reset") {
-        await expect(pending).rejects.toThrow(/replaced/);
-        expect(runtime.session.prepareSessionEntryPatch).not.toHaveBeenCalled();
-        expect(run).not.toHaveBeenCalled();
-        return;
-      }
       const result = await pending;
+      if (scenario === "reset" || scenario === "hangup") {
+        expect(result).toEqual({
+          error: "The requesting chat is unavailable. Continue the call without it.",
+        });
+      }
       if (scenario === "original") {
         expect(result).toEqual({ text: "Answer." });
         expect(consultParamsFrom(run)).toMatchObject({

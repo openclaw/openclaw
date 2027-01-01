@@ -265,6 +265,25 @@ it.each(["partial", "speech-start"] as const)(
   },
 );
 
+it("restores an ordinary active call but not a live requester grant", async () => {
+  const store = await createDelayedStore({ initialize: false });
+  const requesterSessionKey = "agent:main:project";
+  await store.persist("ordinary", "prov-ordinary", { metadata: { requesterSessionKey } });
+  await store.persist("pinned", "prov-pinned", {
+    sessionKey: "agent:main:phone",
+    metadata: { requesterSessionKey, requesterConsult: true },
+  });
+  const saved = await store.read("pinned");
+  expect(saved?.metadata?.requesterConsult).toBe(true);
+  expect(saved?.metadata?.requesterSessionKey).toBeUndefined();
+  expect(saved?.agentId).toBeUndefined();
+  await store.initialize();
+  expect(store.manager.getCall("ordinary")?.metadata?.requesterSessionKey).toBe(
+    requesterSessionKey,
+  );
+  expect(store.manager.getCall("pinned")).toBeUndefined();
+});
+
 it("reserves pending capacity without publishing or dialing an uncommitted call", async () => {
   const { manager, provider, holdNextWrite } = await createDelayedStore();
   const dial = vi.spyOn(provider, "initiateCall");

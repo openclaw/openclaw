@@ -11,6 +11,7 @@ import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { captureAmbientGatewayOperatorAuthority } from "./operator-invocation-authority.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
+import { voiceConsultScope } from "./voice-consult-scope.js";
 
 type Target = { agentId: string; sessionKey: string; sessionId: string; storePath: string };
 const unavailable = () =>
@@ -79,7 +80,10 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
           throw unavailable();
         }
         assertAdmittedRunOperatorAuthority(admitted.authority);
-        const result = await work();
+        const result = await voiceConsultScope.run(
+          { agentId, sessionKey, sessionId, authority: admitted.authority },
+          work,
+        );
         assertAdmittedRunOperatorAuthority(admitted.authority);
         return result;
       } finally {

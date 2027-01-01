@@ -36,6 +36,7 @@ import {
   mintMessageActionTurnCapability,
   revokeMessageActionTurnCapability,
 } from "../../gateway/message-action-turn-capability.js";
+import { voiceConsultScope } from "../../gateway/voice-consult-scope.js";
 import {
   getSessionEntryAsync,
   getSessionEntryByIdAsync,
@@ -382,12 +383,27 @@ export function createRuntimeAgent(
                     toolPolicyCeilingSessionKey,
                   )
                 : undefined;
+              const voiceConsult = voiceConsultScope.getStore();
+              if (
+                voiceConsult &&
+                (opts.agentId !== voiceConsult.agentId ||
+                  opts.sessionId !== voiceConsult.sessionId ||
+                  opts.sessionKey !== voiceConsult.sessionKey ||
+                  opts.messageProvider !== "voice" ||
+                  opts.senderIsOwner !== false ||
+                  opts.deliver !== false)
+              ) {
+                throw new Error(
+                  "Voice consultation no longer matches its authorized guest session.",
+                );
+              }
               const execute = () =>
                 command.agentCommandFromGatewayIngress(
                   {
                     ...identity.sanitizePublicAgentCommandIngressOpts(ingressOpts),
                     ...read?.command,
                     toolPolicyCeilingOrigin,
+                    operatorAuthority: voiceConsult?.authority,
                     senderIsOwner: cfg
                       ? admission.readIngressSenderAdmission(cfg, {
                           ...opts,
@@ -409,7 +425,7 @@ export function createRuntimeAgent(
                 );
               const result = memoryImport
                 ? await memoryImportResult.run(memoryImport.onResult, execute)
-                : await execute();
+                : await voiceConsultScope.exit(execute);
               if (cfg && voice) {
                 const { resolveDiscordVoiceReply } = await import("./discord-voice-reply.js");
                 return resolveDiscordVoiceReply(result, cfg, opts.accountId);

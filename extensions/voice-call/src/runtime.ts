@@ -507,7 +507,17 @@ export async function createVoiceCallRuntime(params: {
                 expectedLifecycleRevision: pin?.lifecycleRevision,
               }),
             );
-          return pin ? pin.run(consult) : consult();
+          if (!pin) {
+            return consult();
+          }
+          try {
+            return await pin.run(() => {
+              assertCallCurrent();
+              return consult();
+            });
+          } catch {
+            return { error: "The requesting chat is unavailable. Continue the call without it." };
+          }
         },
       );
     }
