@@ -741,6 +741,7 @@ describe("Muse native MSP harness", () => {
     ["crash", "fixture: provider process crashed", 0],
     ["loggedout", "Muse Code is not signed in on the Gateway host", 401],
     ["quota", "resets at 2030-01-02T03:04:00.000Z", 429],
+    ["quota-invalid", "Muse usage limit reached (tierLimit).", 429],
   ])("surfaces %s failures without hanging", async (prompt, expected, status) => {
     const { params, sessionStore } = setup();
     const warn = vi.fn();
@@ -750,6 +751,15 @@ describe("Muse native MSP harness", () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining(expected));
     if (status) {
       expect(terminal(result)).toMatchObject({ error: { cause: { status } } });
+    }
+    if (prompt === "quota") {
+      expect(terminal(result)).toMatchObject({
+        error: { cause: { status: 429, rateLimitResetAt: Date.UTC(2030, 0, 2, 3, 4) } },
+      });
+    } else {
+      expect(terminal(result)).not.toMatchObject({
+        error: { cause: { rateLimitResetAt: expect.anything() } },
+      });
     }
     expect(result.replayMetadata?.replaySafe).toBe(false);
   });

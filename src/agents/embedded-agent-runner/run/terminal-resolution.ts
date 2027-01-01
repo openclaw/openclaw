@@ -39,7 +39,7 @@ import {
   classifyAssistantFailoverReason,
 } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../embedded-agent-helpers/user-facing-text.js";
-import { isFailoverError, resolveFailoverReasonFromError } from "../../failover-error.js";
+import { describeFailoverError, resolveFailoverReasonFromError } from "../../failover-error.js";
 import {
   renderAssistantRequestFailureCopy,
   renderStorageFailureSummary,
@@ -505,8 +505,7 @@ async function completeEmbeddedRun(
           : undefined));
   const errorRateLimitResetAt =
     errorReason === "rate_limit"
-      ? ((isFailoverError(promptError) ? promptError.rateLimitResetAt : undefined) ??
-        providerFailure?.rateLimitResetAt)
+      ? (describeFailoverError(promptError).rateLimitResetAt ?? providerFailure?.rateLimitResetAt)
       : undefined;
   const error =
     input.incompleteTurnText !== undefined || terminalFailed
