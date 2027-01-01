@@ -205,6 +205,26 @@ it("retries display-only input after its receipt is retired without accepting ch
   ).rejects.toThrow("conflicts with the committed input");
 });
 
+it("retries input whose turn already recorded its model prompt without accepting changed text", async () => {
+  const runId = "started-retry";
+  const source = await stage(runId);
+  await source.run(() =>
+    persistSessionTranscriptTurn(scope(), { messages: [{ message: source.message }] }),
+  );
+  await finish(source);
+  const projection = { modelPromptProjection: { version: 1, text: "sent prompt" } };
+  const recorded = query(
+    "UPDATE transcript_events SET event_json = json_set(event_json, '$.message.__openclaw', json(?)) WHERE json_extract(event_json, '$.message.role') = 'user'",
+  ).run(JSON.stringify(projection));
+  expect(recorded.changes).toBe(1);
+  const retry = await stage(runId, { trackCompletion: true });
+  expect(retry.message).toMatchObject({ __openclaw: projection });
+  await finish(retry);
+  await expect(
+    request(runId, { trackCompletion: true, message: message(runId, "changed text") }),
+  ).rejects.toThrow("conflicts with the committed input");
+});
+
 it.each([false, true])(
   "permits exact persistence after custody closes (collected: %s)",
   async (collected) => {

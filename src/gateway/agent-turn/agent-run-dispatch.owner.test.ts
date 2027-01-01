@@ -339,6 +339,23 @@ describe("Gateway dispatch run ownership", () => {
     },
   );
 
+  it("starts no runtime and loads no media for input the chat already holds", async () => {
+    const { params } = createDispatch();
+    const loadMedia = vi.fn();
+    await dispatchAgentRunFromGateway({
+      ...params,
+      loadMedia,
+      validateCommittedInput: async () => {
+        throw new Error("conflicts with the committed input");
+      },
+    });
+    expectCalls(0, mocks.agentCommand, loadMedia);
+    expect(params.io.emitFinal).toHaveBeenCalledWith(
+      expect.arrayContaining([false, expect.objectContaining({ status: "error" })]),
+      expect.anything(),
+    );
+  });
+
   it("keeps rejected pre-dispatch results with their admitted registration", async () => {
     const { runId, sessionKey, entry, params } = createDispatch();
     const successor = createSuccessor(entry, runId, {
