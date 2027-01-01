@@ -355,6 +355,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.agentId = normalizedAgentId;
       this.metadataClient = undefined;
       this.metadataState = createEmptyDraftModelMetadata();
+      this.reconciledPreference = undefined;
     }
     this.metadataIdentityId = snapshot?.selfUser?.id;
     this.metadataHello = snapshot?.hello;
@@ -533,10 +534,20 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   private get draftPreference() {
-    const { pendingPreference, reconciledPreference } = this;
-    return reconciledPreference && reconciledPreference.source === pendingPreference
-      ? reconciledPreference.applied
-      : pendingPreference;
+    const { pendingPreference: pending, reconciledPreference } = this;
+    if (!pending || !reconciledPreference) {
+      return pending;
+    }
+    const { source, applied } = reconciledPreference;
+    return source.model === pending.model &&
+      source.agentRuntime === pending.agentRuntime &&
+      source.thinkingLevel === pending.thinkingLevel
+      ? {
+          ...pending,
+          ...applied,
+          fastMode: source.fastMode === pending.fastMode ? applied.fastMode : pending.fastMode,
+        }
+      : pending;
   }
 
   private restorePreference() {
@@ -565,7 +576,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.reconciledPreference = {
         source: this.pendingPreference,
         applied: {
-          ...this.pendingPreference,
           model: this.selected || undefined,
           agentRuntime: this.agentRuntime,
           thinkingLevel: this.thinkingLevel || undefined,

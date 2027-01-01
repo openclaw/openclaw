@@ -1486,6 +1486,45 @@ it("drops the runtime with the remembered model before a failed refresh", async 
   expect(control.agentRuntime).toBeUndefined();
 });
 
+it.each([
+  { name: "keeps a cleared level when the same preference arrives", next: "off", expected: "" },
+  {
+    name: "keeps a cleared level and the picked Speed when the same preference arrives",
+    next: "off",
+    expected: "",
+    speed: true,
+  },
+  { name: "takes a different preference that arrives", next: "high", expected: "high" },
+  {
+    name: "does not reuse the result of another agent",
+    next: "off",
+    expected: "off",
+    agentId: "other",
+  },
+])("$name during a failing refresh", async ({ next, expected, agentId = "main", speed }) => {
+  const { control, state } = setupRecovered({ thinkingLevel: "off" });
+  await control.metadataRead;
+  expect(control.thinkingLevel).toBe("");
+  const refresh = deferred<never>();
+  state.request.mockImplementation(() => refresh.promise);
+  state.emitCatalogChanged();
+  await waitForFast(() => expect(state.request).toHaveBeenCalledTimes(2));
+  if (speed) {
+    control
+      .renderProps({ context: state.context, agent: startupRoster, agentId, sending: false })
+      .onFastModeSelect?.("on", "");
+  }
+  control.load(state.context, agentId, true, {
+    agent: { ...startupRoster, id: agentId },
+    preference: { thinkingLevel: next },
+  });
+  expect(control.isRestoringPreference()).toBe(true);
+  refresh.reject(new Error("refresh failed"));
+  await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+  expect(control.thinkingLevel).toBe(expected);
+  expect(control.fastMode).toBe(speed);
+});
+
 it("does not replay a cleared speed after a failed refresh", async () => {
   const state = contextWith([{ provider: "example", id: "default", name: "Default" }]);
   state.context.config.current.newSessionModelDefaults = "last-used";
