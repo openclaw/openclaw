@@ -100,6 +100,7 @@ export async function readExecHostApprovalFormats(
   reviewedFiles: boolean;
   callerAllowlist: boolean;
   lookupName: boolean;
+  timedOut?: boolean;
 } | null> {
   const remainingMs = Math.floor((deadline?.at ?? Infinity) - performance.now());
   const reservedMs = deadline && run ? reservedExecTimeMs(deadline.timeoutMs, run) : 0;
@@ -108,8 +109,18 @@ export async function readExecHostApprovalFormats(
     Math.floor(remainingMs / 2),
     remainingMs - reservedMs,
   );
-  if (!socketPath || !token || timeoutMs <= 0) {
+  if (!socketPath || !token) {
     return null;
+  }
+  const timedOut = {
+    timedOut: true,
+    cwdArgvV2: false,
+    reviewedFiles: false,
+    callerAllowlist: false,
+    lookupName: false,
+  };
+  if (timeoutMs <= 0) {
+    return timedOut;
   }
   const query = signedExecHostMessage("exec-approval-format", token, JSON.stringify(CWD_ARG_V2));
   const supported = await requestJsonlSocket({
@@ -117,6 +128,7 @@ export async function readExecHostApprovalFormats(
     requestLine: JSON.stringify(query),
     timeoutMs,
     signal,
+    onTimeout: () => timedOut,
     accept: (value) =>
       isRecord(value) && value.type === "exec-approval-format-res" && value.id === query.id
         ? {
@@ -127,7 +139,7 @@ export async function readExecHostApprovalFormats(
           }
         : null,
   });
-  return !deadline || performance.now() < deadline.at - reservedMs ? supported : null;
+  return !deadline || performance.now() < deadline.at - reservedMs ? supported : timedOut;
 }
 
 export async function requestExecHostViaSocket(params: {

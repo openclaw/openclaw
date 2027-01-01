@@ -549,6 +549,20 @@ describe("sanitizeSystemRunParamsForForwarding", () => {
     });
   });
 
+  test("preserves the untimed reserve when only the prepared node checks a saved name", async () => {
+    const result = await sanitizeSystemRunParamsForForwarding({
+      client,
+      rawParams: {
+        command: ["/bin/sh", "-c", "date -u"],
+        systemRunPlan: { argv: ["/bin/sh", "-c", "date -u"], commandText: "date -u" },
+        timeoutMs: 0,
+        companionInvokeReserveMs: 65_000,
+      },
+    });
+    expect(result).toMatchObject({ ok: true, params: { companionInvokeReserveMs: 65_000 } });
+    expect(result).not.toHaveProperty("params.requireNodeAllowlist");
+  });
+
   test.each([
     [true, 0, 65_000, 65_000],
     [true, 0, 1.5, undefined],

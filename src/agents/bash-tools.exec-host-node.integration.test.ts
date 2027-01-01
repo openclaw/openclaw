@@ -55,7 +55,13 @@ import {
 import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 import { createOperationalRunInstanceRef } from "./admitted-run-context.js";
 import { projectAgentToolsExecPolicy } from "./agent-tools.execution-policy.js";
-import { analyzeNodeApprovalRequirement } from "./bash-tools.exec-host-node-phases.js";
+import {
+  analyzeNodeApprovalRequirement,
+  buildNodeSystemRunInvoke,
+  dispatchNodeSystemRun,
+  prepareNodeSystemRun,
+  resolveNodeExecutionTarget,
+} from "./bash-tools.exec-host-node-phases.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import { resolvePreparedExecEnvironment } from "./bash-tools.exec-request-preparation.js";
@@ -1024,6 +1030,73 @@ it.each([
 );
 
 const companionFormats = { cwdArgvV2: true, reviewedFiles: true, callerAllowlist: true };
+
+it.skipIf(process.platform === "win32").each([
+  { timeoutSec: 60, delayMs: 6_000 },
+  { timeoutSec: 0, delayMs: 6_000 },
+  { timeoutSec: 60, delayMs: 11_000 },
+])(
+  "checks a saved Mac name after $delayMs ms with timeout $timeoutSec",
+  async ({ timeoutSec, delayMs }) => {
+    nodeHost.app = true;
+    onTestCleanup(() => {
+      nodeHost.app = false;
+    });
+    vi.stubEnv("PATH", "/usr/bin:/bin");
+    setRuntimeConfigSnapshot({ timeouts: { "exec.companion-probe": 10_000 } });
+    saveRules([{ pattern: "date" }], { security: "allowlist", ask: "off" });
+    using probe = vi
+      .spyOn(jsonlSocket, "requestJsonlSocket")
+      .mockImplementation(async ({ timeoutMs, onTimeout }) =>
+        invokeCount && delayMs > timeoutMs
+          ? (onTimeout?.() ?? null)
+          : { ...companionFormats, lookupName: true },
+      );
+    using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
+      ok: true,
+      payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
+    });
+    const caller = {
+      ...request,
+      command: "date -u",
+      timeoutSec,
+      defaultTimeoutSec: 60,
+    };
+    const target = await resolveNodeExecutionTarget(caller);
+    const prepared = await prepareNodeSystemRun({ request: caller, target });
+    const invocation = buildNodeSystemRunInvoke({
+      request: caller,
+      target,
+      prepared,
+      requireNodeAllowlist: false,
+    });
+    const result = await dispatchNodeSystemRun({
+      request: caller,
+      target,
+      ...invocation,
+    });
+    expect(calledRpc("exec.approval.request")).toBe(false);
+    expect(probe).toHaveBeenCalledTimes(2);
+    if (delayMs > 10_000) {
+      expect(result.details).toMatchObject({
+        status: "failed",
+        aggregated: expect.stringContaining("timed out"),
+      });
+      expect(result.details).not.toMatchObject({ aggregated: expect.stringContaining("Update") });
+      expect(companion).not.toHaveBeenCalled();
+      return;
+    }
+    expect(result.details.status).toBe("completed");
+    expect(companion).toHaveBeenCalledOnce();
+    expect(companion.mock.calls[0]?.[0].request).toMatchObject({
+      lookupName: "date",
+      timeoutMs: timeoutSec * 1000,
+    });
+    const run = rpc.mock.calls.find((call) => call[2]?.command === "system.run");
+    expect(run?.[2].timeoutMs).toBe(timeoutSec ? 100_000 : 80_000);
+    expect(run?.[2].params.companionInvokeReserveMs).toBe(timeoutSec ? undefined : 65_000);
+  },
+);
 
 it("requires independent caller allowlist support at the Mac handoff", async () => {
   nodeHost.app = true;

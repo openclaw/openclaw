@@ -470,12 +470,14 @@ export function buildNodeSystemRunInvoke(params: {
   suppressNotifyOnExit?: boolean;
 }): Pick<Parameters<typeof invokeNodeSystemRun>[0], "invoke" | "invokeWaitMs"> {
   const { prepared, request } = params;
+  const mayCheckSavedName =
+    !params.approvalDecision && prepared.execPolicy?.security === "allowlist";
   const { runTimeoutMs, invokeDeadlineMs, invokeWaitMs, companionInvokeReserveMs } =
     resolveNodeExecTimeouts(
       request.timeoutSec,
       request.defaultTimeoutSec,
       prepared.execHost,
-      params.requireNodeAllowlist || params.approvalDecision === "allow-always"
+      params.requireNodeAllowlist || params.approvalDecision === "allow-always" || mayCheckSavedName
         ? prepared.companionProbeMs
         : undefined,
     );

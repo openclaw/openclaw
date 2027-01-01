@@ -172,9 +172,14 @@ function normalizeAllowAlwaysCoverage(raw: unknown): NodeAllowAlwaysCoverage | n
 
 function matchesLegacyWorkdir(requested: string, prepared: string, windows: boolean): boolean {
   if (windows) {
+    const parts = requested.split(/[\\/]/u);
+    const unc =
+      parts[0] === "" &&
+      parts[1] === "" &&
+      [parts[2], parts[3]].every((part) => part && part !== "." && !/[<>:"|?*]/u.test(part));
     return (
-      /^[A-Za-z]:[\\/]/u.test(requested) &&
-      !requested.split(/[\\/]/u).includes("..") &&
+      (unc || /^[A-Za-z]:[\\/]/u.test(requested)) &&
+      !parts.includes("..") &&
       path.win32.resolve(requested) === prepared
     );
   }

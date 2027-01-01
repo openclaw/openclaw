@@ -1116,9 +1116,13 @@ async function executeSystemRunPhase(
             opts.params,
           )
         : null;
+    const probeTimeout = formats?.timedOut
+      ? "SYSTEM_RUN_DENIED: The macOS companion app check timed out before launch. Check that the app is responding and retry."
+      : undefined;
     if (phase.requireNodeAllowlist && !formats?.callerAllowlist) {
       await phase.deny(
-        "SYSTEM_RUN_DENIED: could not verify caller allowlist support. Update the macOS companion app and prepare the command again.",
+        probeTimeout ??
+          "SYSTEM_RUN_DENIED: could not verify caller allowlist support. Update the macOS companion app and prepare the command again.",
         "approval-required",
       );
       return;
@@ -1135,14 +1139,16 @@ async function executeSystemRunPhase(
       )
     ) {
       await phase.deny(
-        "SYSTEM_RUN_DENIED: could not verify the saved command name against the selected executable. Update the macOS companion app and prepare the command again.",
+        probeTimeout ??
+          "SYSTEM_RUN_DENIED: could not verify the saved command name against the selected executable. Update the macOS companion app and prepare the command again.",
         "approval-required",
       );
       return;
     }
     if (macApprovalDecision === "allow-always" && !formats?.cwdArgvV2) {
       await phase.deny(
-        "SYSTEM_RUN_DENIED: could not verify permanent approval support. Update the macOS companion app or retry with Allow once.",
+        probeTimeout ??
+          "SYSTEM_RUN_DENIED: could not verify permanent approval support. Update the macOS companion app or retry with Allow once.",
         "approval-required",
       );
       return;

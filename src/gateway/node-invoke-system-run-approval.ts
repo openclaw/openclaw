@@ -277,7 +277,7 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
         details: cmdTextResolution.details,
       };
     }
-    return { ok: true, params: paramsForDispatch(requireAllowlist) };
+    return { ok: true, params: paramsForDispatch(requireAllowlist || plan !== null) };
   }
 
   const runId = normalizeNullableString(p.runId);
