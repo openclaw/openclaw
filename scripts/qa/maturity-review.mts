@@ -129,7 +129,9 @@ export function evidenceConfidence(
     if (passing > 0) {
       labels.push(passing === ids.length && !labels.length ? "Verified" : "Partially verified");
     }
-    confidence.set(surface.id, labels.join("; ") || "Not evaluated");
+    if (labels.length) {
+      confidence.set(surface.id, labels.join("; "));
+    }
   }
   return confidence;
 }

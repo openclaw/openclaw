@@ -852,14 +852,25 @@ describe("maturity docs renderer CLI", () => {
     );
   });
 
-  it("attributes setup diagnostics to dedicated and grouped channel surfaces", () => {
+  it("shows release setup outcomes even when only the channel framework has category rows", () => {
+    const scorecard = allProfileScorecardFixture(3);
+    scorecard.categoryReports = scorecard.categoryReports.filter(
+      (row) => row.surfaceId === "channels",
+    );
+    const idCount = scorecard.categoryReports.reduce((sum, row) => sum + row.coverageIds.total, 0);
     const { outputDir, evidenceDir, evidencePath, evidence } = evidenceFixture({
+      profile: "release",
       entries: [
         { id: "msteams", status: "fail" },
         { id: "irc", status: "blocked" },
         { id: "voice-call", status: "fail" },
       ],
-      scorecard: allProfileScorecardFixture(3),
+      scorecard: {
+        ...scorecard,
+        categories: partialCounts(scorecard.categoryReports.length),
+        features: partialCounts(idCount),
+        coverageIds: missingCounts(idCount),
+      },
     });
     const entries = evidence.entries.map((entry) => ({
       ...entry,
@@ -877,7 +888,7 @@ describe("maturity docs renderer CLI", () => {
     const result = renderEvidence(outputDir, evidenceDir, "--allow-failures", "--strict-inputs");
     expect(result.status, result.stderr).toBe(0);
     const md = readRenderedDoc(path.join(outputDir, "maturity/scorecard.md"));
-    expect(md).toMatch(/\| Microsoft Teams \| .*Failed checks \(channel only\) \|/u);
+    expect(md).toContain("| Microsoft Teams | — | — | — | — | — | Failed checks (channel only) |");
     expect(md).toMatch(/\| Voice Call channel \| .*Failed checks \(channel only\) \|/u);
     expect(md).toMatch(/\| Community channel cohort \| .*Blocked checks \(channel only\) \|/u);
   });

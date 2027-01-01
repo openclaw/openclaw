@@ -958,28 +958,44 @@ function renderEvidenceSection(
   lines.push("");
 
   const categoryRows = selected?.scorecard?.categoryReports ?? [];
-  if (selected && categoryRows.length > 0) {
+  if (selected) {
     const surfaceNames = new Map(surfaces.map((surface) => [surface.id, surface.name]));
     const confidence = evidenceConfidence(surfaces, selected.evidence);
     const grouped = new Map<string, typeof categoryRows>();
     for (const row of categoryRows) {
       grouped.set(row.surfaceId, [...(grouped.get(row.surfaceId) ?? []), row]);
     }
+    for (const id of confidence.keys()) {
+      if (!grouped.has(id)) {
+        grouped.set(id, []);
+      }
+    }
+    if (!grouped.size) {
+      return lines;
+    }
     lines.push(
       "### Readiness by area",
       "",
-      "The selected current check set determines confidence. Gaps count IDs without passing evidence. Failed and blocked checks use primary coverage IDs. Checks without IDs are shown by channel when recorded, even if setup never completed. A failed check does not establish a product regression.",
+      "The selected current check set determines confidence. Gaps count IDs without passing evidence. Failed and blocked checks use primary coverage IDs. Checks without IDs are shown by channel when recorded, even if setup never completed. Dashes mean this profile supplied no category counts for the surface. A failed check does not establish a product regression.",
       "",
       `| Surface | Areas | ${READINESS_STATUSES.map(([, label]) => label).join(" | ")} | Capability gaps | Confidence |`,
       `| --- | --- | ${READINESS_STATUSES.map(() => "---").join(" | ")} | --- | --- |`,
     );
     for (const [surfaceId, rows] of grouped) {
+      const name = markdownEscape(surfaceNames.get(surfaceId) ?? familyTitle(surfaceId));
+      const outcome = confidence.get(surfaceId) ?? "Not evaluated";
+      if (!rows.length) {
+        lines.push(
+          `| ${name} | — | ${READINESS_STATUSES.map(() => "—").join(" | ")} | — | ${outcome} |`,
+        );
+        continue;
+      }
       const statusCounts = READINESS_STATUSES.map(
         ([status]) => rows.filter((row) => row.status === status).length,
       );
       const gaps = rows.reduce((count, row) => count + row.missingCoverageIds.length, 0);
       lines.push(
-        `| ${markdownEscape(surfaceNames.get(surfaceId) ?? familyTitle(surfaceId))} | ${rows.length} | ${statusCounts.join(" | ")} | ${gaps} | ${confidence.get(surfaceId) ?? "Not evaluated"} |`,
+        `| ${name} | ${rows.length} | ${statusCounts.join(" | ")} | ${gaps} | ${outcome} |`,
       );
     }
     lines.push("");
