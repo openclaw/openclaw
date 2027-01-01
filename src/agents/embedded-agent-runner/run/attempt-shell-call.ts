@@ -132,7 +132,7 @@ export function createShellCallAdmission(
     }
     return {
       channel,
-      to: source.originatingTo,
+      to: source.originatingDeliveryTo ?? source.originatingTo,
       accountId: source.originatingAccountId,
       threadId: source.originatingThreadId,
       replyToId: restart ? restart.replyToId : resolveFollowupReplyAnchor(source),
