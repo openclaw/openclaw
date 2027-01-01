@@ -2314,6 +2314,20 @@ class GatewayBootstrapAuthTest {
     }
 
   @Test
+  fun unavailableNotificationResumesForegroundReconnectToSavedGateway() {
+    val (runtime, prefs) = createNeutralizedRuntime()
+    armSavedActiveManualGateway(prefs)
+    val target = ConversationNotificationTarget("bonjour-missing", "main", "agent:main:main", "run")
+    prefs.gatewayRegistry.upsert(GatewayRegistryEntry(target.gatewayStableId, GatewayRegistryEntryKind.DISCOVERED, "Missing gateway"))
+    val opening = checkNotNull(runtime.beginGatewayConnectionOperation { true })
+    runtime.setForeground(true)
+    assertEquals(GatewayTargetSelection.Unavailable, runBlocking { runtime.openConversationNotificationTarget(target, opening) })
+    runtime.finishGatewayConnectionOperation(opening, unlessHandedOff = true)
+    val desired = waitForDesiredConnection(runtime, "nodeSession")
+    assertEquals(gatewayEndpoint().stableId, readField<GatewayEndpoint>(desired, "endpoint").stableId)
+  }
+
+  @Test
   fun switchToUndiscoveredGatewayKeepsCurrentConnectionAndActiveGateway() {
     val (_, prefs, runtime) = gatewayFixture()
     neutralizeColdStartAutoConnect(runtime)
