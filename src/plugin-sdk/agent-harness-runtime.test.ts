@@ -262,6 +262,8 @@ describe("agent harness runtime SDK facade", () => {
 
   it("keeps the deprecated turn callback optional for V2 and V3 harnesses", () => {
     type LegacyCallback = { isTurnTainted?: () => boolean };
+    expectTypeOf<Pick<AttemptV2, "isTurnTainted">>().toEqualTypeOf<LegacyCallback>();
+    expectTypeOf<Pick<AttemptV3, "isTurnTainted">>().toEqualTypeOf<LegacyCallback>();
     expectTypeOf<Pick<EmbeddedAttemptV2, "isTurnTainted">>().toEqualTypeOf<LegacyCallback>();
     expectTypeOf<Pick<EmbeddedAttemptV3, "isTurnTainted">>().toEqualTypeOf<LegacyCallback>();
   });
