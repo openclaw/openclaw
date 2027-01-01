@@ -547,6 +547,7 @@ async function submitChat(
             inlineFailures,
           );
           recordHistory();
+          const composer = clearComposer("all");
           const queued = enqueueChatMessage(
             host,
             message,
@@ -561,12 +562,9 @@ async function submitChat(
           queued.supersededFailureRunId = supersededFailureRunId;
           queued.sendState = reconnectSafeQueuedSendState(host);
           const result = chatOutboxOwner(host).admit(host, admission, queued);
-          if (result === "admitted" || result === "unverified") {
-            clearComposer("all");
-          }
           if (result !== "admitted") {
             if (result !== "unverified") {
-              chatOutboxOwner(host).remove(host, queued.id);
+              cancelChatDelivery(host, queued, composer);
             }
             setChatError(host, formatChatQueueAdmissionError(result, false));
             return;
