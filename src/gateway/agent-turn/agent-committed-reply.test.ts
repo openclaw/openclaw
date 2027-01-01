@@ -1,5 +1,9 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import {
+  readAgentRunTerminalError,
+  readAgentRunTerminalOutcome,
+} from "../../channels/turn/agent-run-terminal-outcome.js";
+import {
   transcriptMessage,
   useTranscriptFixture,
 } from "../session-transcript-fixtures.test-support.js";
@@ -63,6 +67,7 @@ it.each([
     ["mine"],
   ],
   ["a silent turn", [sent, answer("NO_REPLY", "run-1")], []],
+  ["an existing length stop", [sent, answer("mine", "run-1", "length")], ["mine"]],
   [
     "a turn that delivered its reply and then ended silently",
     [
@@ -101,6 +106,23 @@ it.each([
 ])("returns the saved reply of %s", async (_label, messages, texts) => {
   const result = await readReply(messages);
   expect(result.payloads?.map((payload) => payload.text)).toEqual(texts);
+  expect(readAgentRunTerminalOutcome(result)).not.toBe("failed");
+});
+
+it("returns a saved cutoff fragment without turning it into a success", async () => {
+  const result = await readReply([
+    sent,
+    {
+      ...answer("Partial answer", "run-1", "length"),
+      errorMessage: "The agent reached its output limit, so the answer was cut off.",
+    },
+  ]);
+  expect(result.payloads?.map((payload) => payload.text)).toEqual(["Partial answer"]);
+  expect(readAgentRunTerminalOutcome(result)).toBe("failed");
+  expect(readAgentRunTerminalError(result)).toBe(
+    "The agent reached its output limit, so the answer was cut off.",
+  );
+  expect(result.meta?.stopReason).toBe("max_tokens");
 });
 
 it.each([
