@@ -1,7 +1,6 @@
 import type { NormalizedMessage, ToolCard } from "./chat-types.ts";
 
 type MessageDerivations = {
-  revision: string | undefined;
   normalized: NormalizedMessage | undefined;
   toolCards: ToolCard[] | undefined;
   automationActivity?: boolean;
@@ -19,7 +18,6 @@ export function getMessageDerivations(message: object): MessageDerivations {
   let facts = messageDerivations.get(message);
   if (!facts) {
     facts = {
-      revision: undefined,
       normalized: undefined,
       toolCards: undefined,
     };

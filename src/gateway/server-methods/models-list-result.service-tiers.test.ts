@@ -139,6 +139,97 @@ it.each(["codex", "openclaw"])(
   },
 );
 
+it.each([
+  { name: "matching observations", nativeTiers: advertisedTiers, expected: advertisedTiers },
+  { name: "bundled Fast only", nativeTiers: ["priority"], expected: ["priority"] },
+  { name: "no native observation", nativeTiers: undefined, expected: undefined },
+  {
+    name: "another profile",
+    nativeTiers: advertisedTiers,
+    nativeProfile: "openai:other",
+    expected: undefined,
+  },
+  {
+    name: "another upstream",
+    nativeTiers: advertisedTiers,
+    nativeUrl: "https://example.test/v1",
+    expected: undefined,
+  },
+  {
+    name: "no account observation",
+    nativeTiers: advertisedTiers,
+    noAccount: true,
+    expected: undefined,
+  },
+])(
+  "offers Codex API-key speeds only where both sources agree ($name)",
+  async ({ nativeTiers, nativeProfile, nativeUrl, noAccount, expected }) => {
+    const profileId = "openai:api-fixture";
+    const model = catalogModel("synthetic-sol");
+    const pluginRegistry = createEmptyPluginRegistry();
+    pluginRegistry.agentHarnesses.push({
+      pluginId: "codex",
+      source: "test",
+      harness: {
+        id: "codex",
+        label: "Codex",
+        supports: () => ({ supported: true }),
+        runAttempt: vi.fn(),
+      },
+    });
+    const observation = {
+      modelId: model.id,
+      api: platformRoute.api,
+      baseUrl: platformRoute.baseUrl,
+    };
+    const context = createModelsListTestContext({
+      cfg: modelConfig([model.id], "codex"),
+      catalog: [
+        model,
+        { id: model.id, provider: model.provider, name: model.name, nativeRuntime: "codex" },
+      ],
+      preparedAuthStore: { version: 1, profiles: { [profileId]: apiCredential } },
+      pluginRegistry,
+      catalogDiagnostics: {
+        providerOutcomes: noAccount
+          ? []
+          : [
+              {
+                provider: "openai",
+                profileId,
+                status: "ready",
+                modelServiceTiers: [
+                  { ...observation, runtimeId: "openclaw", serviceTiers: advertisedTiers },
+                ],
+              },
+            ],
+        nativeProviderOutcomes: nativeTiers
+          ? {
+              codex: [
+                {
+                  provider: "openai",
+                  profileId: nativeProfile ?? profileId,
+                  status: "ready",
+                  modelServiceTiers: [
+                    {
+                      ...observation,
+                      baseUrl: nativeUrl ?? observation.baseUrl,
+                      runtimeId: "codex",
+                      serviceTiers: nativeTiers,
+                    },
+                  ],
+                },
+              ],
+            }
+          : undefined,
+      },
+    });
+    const row = readModel(await preparePublic(context), model.id);
+    expect(row).toMatchObject({ available: true, agentRuntime: { id: "codex" } });
+    expect(row?.serviceTiers).toEqual(expected);
+  },
+);
+
 it.each(["profile", "direct"] as const)(
   "keeps %s API-key tiers selectable and projects transient fulfillment without discovery",
   async (source) => {

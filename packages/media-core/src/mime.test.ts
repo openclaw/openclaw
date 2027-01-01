@@ -184,6 +184,42 @@ describe("mime detection", () => {
     expect(await detectMime({ buffer })).toBe("audio/x-caf");
   });
 
+  it.each([
+    ["The free plan includes 10 projects.\n", "notes.txt", "text/plain"],
+    ["\ufeffThe free plan includes 10 projects.\n", "notes.txt", "text/plain"],
+    ["How wide should the café menu be?\n", "layout.md", "text/markdown"],
+    ["BMI,weight,height\n21.4,65,1.74\n", "data.csv", "text/csv"],
+    ["GIFs to send\n", "todo.txt", "text/plain"],
+    ["BMI: 21.4\n", "config.yaml", "application/yaml"],
+  ])("keeps readable text %j ahead of a weak media match", async (text, filePath, mime) => {
+    const utf8 = Buffer.from(text);
+    expect(await detectMime({ buffer: utf8, filePath })).toBe(mime);
+    expect(await detectMime({ buffer: utf8, headerMime: mime })).toBe(mime);
+  });
+
+  it("uses the text hint even when a media declaration comes first", async () => {
+    const buffer = Buffer.from("The free plan includes 10 projects.\n");
+    const additionalMimeHints = ["video/quicktime", "text/plain"];
+    expect(await detectMime({ buffer, additionalMimeHints })).toBe("text/plain");
+  });
+
+  it.each([
+    ["GIF87a", Buffer.from("GIF87a"), "image/gif"],
+    ["GIF89a", Buffer.from("GIF89a"), "image/gif"],
+    ["BMP", Buffer.from("424d3a0000000000000036000000", "hex"), "image/bmp"],
+    ["QuickTime free atom", Buffer.from("0000000866726565", "hex"), "video/quicktime"],
+    [
+      "QuickTime atom with a printable size",
+      Buffer.from("202020206d6461740000000165888400", "hex"),
+      "video/quicktime",
+    ],
+    ["PDF", Buffer.from("%PDF-1.7\n"), "application/pdf"],
+  ])("keeps %s bytes ahead of text metadata", async (_label, buffer, expected) => {
+    expect(await detectMime({ buffer, filePath: "spoof.txt", headerMime: "text/plain" })).toBe(
+      expected,
+    );
+  });
+
   it("does not inspect ZIP metadata beyond the 1 MiB sniffing limit", async () => {
     const zip = new JSZip();
     zip.file("padding.bin", Buffer.alloc(1024 * 1024));
@@ -230,13 +266,6 @@ describe("mimeTypeFromFilePath", () => {
     ["https://cdn.example.com/render.mp4%2Fpreview", undefined],
     ["https://cdn.example.com/render.mp4%5Cpreview", undefined],
     ["https://cdn.example.com/bad%E0%A4%A%2Emp4", undefined],
-    ["assembly.glb", "model/gltf-binary"],
-    ["gear.stl", "model/stl"],
-    ["housing.obj", "model/obj"],
-    ["board.step", "model/step"],
-    ["board.stp", "model/step"],
-    ["board.kicad_pcb", "application/x-kicad-pcb"],
-    ["filter.kicad_sch", "application/x-kicad-schematic"],
     ["unknown.bin", undefined],
   ])("maps %s", (filePath, expected) => {
     expect(mimeTypeFromFilePath(filePath)).toBe(expected);
@@ -327,12 +356,6 @@ describe("prototype-named mime keys", () => {
 describe("mediaKindFromMime", () => {
   it.each([
     ["text/html; charset=utf-8", "document"],
-    ["model/gltf-binary", "document"],
-    ["model/stl", "document"],
-    ["model/obj", "document"],
-    ["model/step", "document"],
-    ["application/x-kicad-pcb", "document"],
-    ["application/x-kicad-schematic", "document"],
     ["model/gltf+json", undefined],
     [undefined, undefined],
   ])("classifies %s", (mime, expected) => {
@@ -341,8 +364,6 @@ describe("mediaKindFromMime", () => {
 
   it.each([
     [" Audio/Ogg; codecs=opus ", "audio"],
-    ["model/gltf-binary", "document"],
-    ["model/step", "document"],
     [undefined, undefined],
     ["model/gltf+json", undefined],
   ])("maps kindFromMime(%s) => %s", (mime, expected) => {

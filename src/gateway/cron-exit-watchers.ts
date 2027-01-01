@@ -2,6 +2,7 @@ import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { CronHostRefusalError } from "../cron/host-refusal.js";
 import { assertCronHumanOwner, CronHumanOwnerUnavailableError } from "../cron/human-owner.js";
+import { resolvedFailure } from "../cron/service/failure-alert-state.js";
 import { hasCanonicalCronDeliveryMode } from "../cron/store/delivery-codec.js";
 import type { CronJob, CronStoredJob } from "../cron/types.js";
 import { waitForAbortSignal } from "../infra/abort-signal.js";
@@ -14,6 +15,7 @@ import type { ManagedRun, ProcessSupervisor } from "../process/supervisor/index.
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveExitWatchShell } from "./cron-exit-watch-shell.js";
+import { isOwnerAccessMissing, readOperatorRefusalCause } from "./operator-refusal.js";
 
 const ON_EXIT_WATCH_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const ON_EXIT_WATCH_RETRY_BACKOFF_MS = [1_000, 5_000, 30_000, 5 * 60_000] as const;
@@ -57,7 +59,7 @@ export type CronExitWatcherHandlers = {
   ) => Promise<void>;
   updateWatcherState?: (
     job: OnExitCronJob,
-    patch: Pick<CronJob["state"], "lastError" | "consecutiveErrors">,
+    patch: Partial<CronJob["state"]>,
     senderNotOwner?: boolean,
   ) => Promise<CronJob | void>;
   logger: Logger;
@@ -189,7 +191,7 @@ export function createCronExitWatchers(
     active.set(job.id, slot);
     const owns = () => active.get(job.id) === slot;
     const persistWatcherState = async (
-      patch: Pick<CronJob["state"], "lastError" | "consecutiveErrors">,
+      patch: Partial<CronJob["state"]>,
       senderNotOwner = false,
     ) => {
       const owner = handlers;
@@ -232,10 +234,11 @@ export function createCronExitWatchers(
         return;
       }
       slot.consecutiveFailures += 1;
-      const errorText = `${phase} failed: ${String(error)}`;
       await persistWatcherState(
         {
-          lastError: `cron on-exit watcher ${errorText}`,
+          lastError: isOwnerAccessMissing(error)
+            ? error.message
+            : `cron on-exit watcher ${phase} failed: ${String(error)}`,
           consecutiveErrors: slot.consecutiveFailures,
         },
         error instanceof CronHostRefusalError && error.senderNotOwner,
@@ -317,6 +320,11 @@ export function createCronExitWatchers(
                 );
               }
               armed.resolve();
+              const { consecutiveErrors, lastError } = slot.job.state;
+              if (consecutiveErrors && readOperatorRefusalCause(lastError)) {
+                slot.consecutiveFailures = 0;
+                await persistWatcherState(resolvedFailure);
+              }
               return await run.wait();
             } finally {
               await closeScope();
@@ -339,10 +347,11 @@ export function createCronExitWatchers(
         } catch (err) {
           await closeScope();
           if (
-            (err instanceof CronHostRefusalError &&
+            !isOwnerAccessMissing(err) &&
+            ((err instanceof CronHostRefusalError &&
               !err.senderNotOwner &&
               !isOperatorAuthorityUnavailable(err)) ||
-            (err instanceof CronHumanOwnerUnavailableError && !err.retryable)
+              (err instanceof CronHumanOwnerUnavailableError && !err.retryable))
           ) {
             if (owns() && !slot.cancelled) {
               handlers.logger.warn(

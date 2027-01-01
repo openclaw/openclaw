@@ -143,10 +143,11 @@ export function createSessionWorkspaceProps(
     },
     onRetry: () => {
       clearWorkspaceTimer(workspace);
-      loadSessionWorkspace(state, workspace, true);
+      loadSessionWorkspace(state, workspace, "retry");
     },
     onBrowsePath: (path: string) => {
       clearWorkspaceTimer(workspace);
+      workspace.pendingReveal = undefined;
       if (mobile) {
         mobile.locations[workspace.browserPath] = {
           search: workspace.browserSearch,
