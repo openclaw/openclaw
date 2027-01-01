@@ -761,6 +761,7 @@ private func waitForMainActorWork(
 @MainActor
 @Observable
 private final class MockWatchMessagingService: @preconcurrency WatchMessagingServicing, @unchecked Sendable {
+    var chatChanges: [OpenClawWatchChatDeliveryContext] = []
     var currentStatus = WatchMessagingStatus(
         supported: true,
         paired: true,
@@ -1014,6 +1015,10 @@ final class WatchDeliveryFixture {
     let context: OpenClawWatchChatDeliveryContext
     let gateway = GatewayNodeSession()
     fileprivate let messaging = MockWatchMessagingService()
+    var chatChanges: [OpenClawWatchChatDeliveryContext] {
+        self.messaging.chatChanges
+    }
+
     let coordinator: WatchReplyCoordinator
 
     init(legacy: OpenClawWatchMessageLegacyImport = .init(messages: [], recentMessageIDs: [])) async throws {
@@ -1043,7 +1048,8 @@ final class WatchDeliveryFixture {
             messaging: self.messaging,
             reportStorageWarning: { message in
                 if message != nil { Issue.record("unexpected journal failure") }
-            })
+            },
+            chatChanged: { [messaging = self.messaging] in messaging.chatChanges.append($0) })
     }
 
     func command(
@@ -8121,7 +8127,8 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                         storageWarnings.append(message)
                         warningEvents.continuation.yield(message)
                     }
-                })
+                },
+                chatChanged: { _ in })
             @MainActor func stopCoordinator() async {
                 gate.release()
                 await coordinator.stopAndWait()
@@ -8563,6 +8570,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             let stored = try #require(try await fixture.journal.entries(owner: owner).first)
             #expect(stored.receipt?.terminal?.outcome == expected)
             #expect(stored.receipt?.terminal?.isSideAnswer == (scenario == "side"))
+            #expect(fixture.chatChanges == [fixture.context])
             #expect(stored.attemptVersion == claim.attemptVersion)
         }
     }
@@ -8593,7 +8601,8 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                 messaging: fixture.messaging,
                 reportStorageWarning: { message in
                     if message != nil { Issue.record("unexpected recovery storage failure") }
-                })
+                },
+                chatChanged: { _ in })
 
             let socket = GatewayTestWebSocketTask(sendHook: { _, _, index in
                 if index > 0 { throw URLError(.unsupportedURL) }
@@ -8748,6 +8757,36 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         }
         #expect(retried)
         #expect(try await journal.pendingReceipts(owner: route.owner).first?.receipt == receipt)
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `a Watch message refreshes the Watch only while its chat is open`(isOpen: Bool) async throws {
+        let (messaging, model) = makeWatchModel()
+        let gatewayID = "watch-open-chat-\(UUID().uuidString)"
+        let databases = try OpenClawClientDatabases(directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
+        defer {
+            try? databases.removeGatewayData(gatewayID: gatewayID)
+            try? databases.close()
+            model.disconnectGateway()
+        }
+        let cache = databases.store(gatewayID: gatewayID)
+        try await cache.storeSessionRoutingIdentity(#require(OpenClawChatSessionRoutingIdentity(
+            scope: "per-sender", mainSessionKey: "main", defaultAgentID: "main")))
+        await cache.retire()
+        configureMockApprovalRoute(model, stableID: gatewayID)
+        model.gatewayDefaultAgentId = "main"
+        await model.syncWatchAppSnapshot(reason: "test")
+        let open = try #require(messaging.lastSentAppSnapshot?.chatDeliveryContext)
+        messaging.lastSentAppSnapshot = nil
+        let other = OpenClawWatchChatDeliveryContext(
+            gatewayStableID: open.gatewayStableID,
+            routeGeneration: open.routeGeneration,
+            agentId: open.agentId,
+            sessionKey: "agent:main:other",
+            deliverySessionKey: "agent:main:other",
+            sessionRoutingContract: open.sessionRoutingContract)
+        await model.syncWatchAppSnapshot(reason: "test", onlyFor: isOpen ? open : other)
+        #expect(messaging.lastSentAppSnapshot?.chatDeliveryContext == (isOpen ? open : nil))
     }
 
     @Test(arguments: [

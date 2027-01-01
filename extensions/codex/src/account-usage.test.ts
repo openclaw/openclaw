@@ -92,7 +92,14 @@ describe("codex.accountUsage", () => {
           providers: [
             expect.objectContaining({
               provider: "openai",
-              windows: [{ label: "5h", usedPercent, resetAt: 1_800_000_000_000 }],
+              windows: [
+                {
+                  label: "5h",
+                  usedPercent,
+                  resetAt: 1_800_000_000_000,
+                  durationMs: 18_000_000,
+                },
+              ],
             }),
           ],
         }),
@@ -117,6 +124,7 @@ describe("codex.accountUsage", () => {
         ordinaryUsageAllowed: null,
         rateLimitUpsell: null,
       },
+      updatedAt: 1_799_990_000_000,
     });
     const respond = await request({ agentId: "work", profileId: "openai:alex" });
     expect(respond).toHaveBeenCalledWith(
@@ -125,12 +133,11 @@ describe("codex.accountUsage", () => {
         providers: [
           expect.objectContaining({
             summary: expect.stringContaining("Ordinary Luna does not use this reserve"),
-            windows: expect.arrayContaining([
-              expect.objectContaining({
-                groupLabel: "Luna Reserve (separate route)",
-                usedPercent: 0,
-              }),
-            ]),
+            updatedAt: 1_799_990_000_000,
+            windows: [
+              expect.objectContaining({ label: "5h", durationMs: 18_000_000 }),
+              expect.not.objectContaining({ durationMs: expect.any(Number) }),
+            ],
           }),
         ],
       }),

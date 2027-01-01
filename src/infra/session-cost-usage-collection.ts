@@ -37,6 +37,12 @@ type UsageArchiveScope = {
   includePrimaryAliases: boolean;
 };
 
+export type UsageCostSqliteStats = (
+  | SessionTranscriptStats
+  | { maxSeq: number; lastMutationAtMs: number; eventCount: undefined; sizeBytes: undefined }
+) &
+  Pick<UsageCostTranscriptFile, "generation" | "cold" | "rewriteUpdatedAtMs">;
+
 export type UsageCostCollectionAccess = {
   archiveScope?: UsageArchiveScope;
   deferredArchives?: ReadonlyMap<string, string>;
@@ -57,13 +63,7 @@ export type UsageCostCollectionAccess = {
   >;
   readSqliteStats: (
     markers: readonly SqliteSessionFileMarker[],
-  ) => Promise<
-    Array<
-      | (SessionTranscriptStats &
-          Pick<UsageCostTranscriptFile, "generation" | "cold" | "rewriteUpdatedAtMs">)
-      | undefined
-    >
-  >;
+  ) => Promise<Array<UsageCostSqliteStats | undefined>>;
 };
 
 type UsageCostJsonlSource = {
