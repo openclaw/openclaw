@@ -22,6 +22,12 @@ Set the callback's `ownsCompletion(channel)` predicate so matching replies go to
 this callback instead of a new outbound message. Leave it unset for ordinary
 channel replies.
 
+The callback can return `{ visibleReplySent: boolean }` after settlement. For a
+reply joined to a running session event, this receipt determines whether the
+event confirms delivery. Return `{ visibleReplySent: false }` when storage declines
+the result or the channel accepts no visible reply. Callbacks returning nothing
+remain supported.
+
 ## Channel namespaces
 
 <AccordionGroup>

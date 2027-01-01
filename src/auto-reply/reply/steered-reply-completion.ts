@@ -37,6 +37,16 @@ type Owner = ReplyOperation & {
   };
 };
 
+async function waitForSteeredDeliveries<T>(deliveries: Promise<T>[]): Promise<T[]> {
+  const results = await Promise.allSettled(deliveries);
+  return results.map((result) => {
+    if (result.status === "rejected") {
+      throw result.reason;
+    }
+    return result.value;
+  });
+}
+
 function read(operation: ReplyOperation | undefined) {
   const owner: Owner | undefined = operation;
   return owner?.[steeredReplyCompletion];
@@ -203,9 +213,9 @@ export function captureSteeredReplyPayloads(
     if (state?.retained) {
       return pending;
     }
-    const finalization = Promise.all(sources.map((source) => source.delivered.promise)).then(
-      (delivered) => (delivered.every(Boolean) ? { visibleReplySent: true } : pending),
-    );
+    const finalization = waitForSteeredDeliveries(
+      sources.map((source) => source.delivered.promise),
+    ).then((delivered) => (delivered.every(Boolean) ? { visibleReplySent: true } : pending));
     void finalization.catch(() => {});
     return { visibleReplySent: false, finalization };
   };
@@ -230,18 +240,18 @@ export async function finishSteeredReplyCompletion(
         : (state.completion ?? { kind: "aborted" as const }));
   const sources = state.sources.filter((entry) => !source || entry.run === source);
   state.sources = state.sources.filter((entry) => source && entry.run !== source);
-  await Promise.all(
+  await waitForSteeredDeliveries(
     sources.map(async ({ delivery, run, payloads, release, delivered }) => {
       const visible = terminal.kind === "completed" && delivery.sendPolicy !== "deny";
       try {
-        await delivery.deliver({
+        const receipt = await delivery.deliver({
           kind: "queued-followup",
           runId: state.runId,
           originatingChannel: run.originatingChannel,
           payloads: visible ? payloads : [],
           completion: terminal,
         });
-        delivered.resolve(visible && payloads.length > 0);
+        delivered.resolve(visible && (receipt?.visibleReplySent ?? payloads.length > 0));
       } catch (error) {
         delivered.reject(error);
         throw error;
