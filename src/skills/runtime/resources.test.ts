@@ -491,7 +491,7 @@ it("delivers admitted instructions without a folder and bounds optional metadata
 });
 
 it.each(["flat", "directory"])(
-  "skips invalid automatic %s skills but rejects explicit selections",
+  "preserves automatic and explicit worker limits for %s skills",
   async (layout) => {
     releases.push(() => closeSkillsWatchers(true));
     const directory = path.join(workspace, "agents");
@@ -519,25 +519,40 @@ it.each(["flat", "directory"])(
       const config = {
         skills: { limits: { maxSkillsInPrompt, maxSkillFileBytes: 2 * 1024 * 1024 } },
       };
-      const snapshot = await buildSkillSnapshot(workspace, {
-        entries: loadSkillRootRecords({
-          dir: directory,
-          source: "openclaw-extra",
-          markdownFiles: layout === "flat",
-          config,
-        }),
+      const entries = loadSkillRootRecords({
+        dir: directory,
+        source: "openclaw-extra",
+        markdownFiles: layout === "flat",
         config,
-        watch: false,
       });
-      expect(snapshot.discoverySkills).toHaveLength(3);
-      expect(snapshot.resolvedSkills).toHaveLength(maxSkillsInPrompt === 0 ? 0 : 3);
-      expect((await prepare(snapshot))?.skills.map((skill) => skill.name)).toEqual(["healthy"]);
-      await expect(prepare(snapshot, [selections[1]!])).rejects.toMatchObject(
-        invalidBundle(/Required skill name is unsupported by the worker/),
-      );
-      await expect(prepare(snapshot, [selections[2]!])).rejects.toMatchObject(
-        invalidBundle(layout === "flat" ? /Skill bundle exceeds file/ : /too-large/),
-      );
+      for (const selection of selections.slice(1)) {
+        const snapshot = await buildSkillSnapshot(workspace, {
+          entries: entries.filter(
+            ({ skill }) => skill.name === "healthy" || skill.name === selection.name,
+          ),
+          config,
+          watch: false,
+        });
+        expect(snapshot.discoverySkills).toHaveLength(2);
+        expect(snapshot.resolvedSkills).toHaveLength(maxSkillsInPrompt === 0 ? 0 : 2);
+        const nameLimit = selection.name === oversizedName;
+        if (layout === "flat") {
+          expect((await prepare(snapshot))?.skills.map((skill) => skill.name)).toEqual(["healthy"]);
+        } else {
+          await expect(prepare(snapshot)).rejects.toThrow(
+            nameLimit ? /worker resource contract/ : /too-large/,
+          );
+        }
+        await expect(prepare(snapshot, [selection])).rejects.toThrow(
+          nameLimit
+            ? layout === "flat"
+              ? /Required skill name is unsupported by the worker/
+              : /worker resource contract/
+            : layout === "flat"
+              ? /Skill bundle exceeds file/
+              : /too-large/,
+        );
+      }
     }
   },
 );
