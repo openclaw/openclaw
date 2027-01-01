@@ -70,10 +70,26 @@ jobs:
           permission-members: read
           permission-metadata: read
           permission-pull-requests: write
+      - name: Reserve PR label slots for triage
+        if: ${{ github.event.action != 'edited' || github.event.changes.base }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          github-token: ${{ steps.app-token.outputs.token || steps.app-token-fallback.outputs.token }}
+          script: |
+            const fs = require("node:fs");
+            const labels = await github.paginate(github.rest.issues.listLabelsOnIssue, {
+              ...context.repo,
+              issue_number: context.payload.pull_request.number,
+              per_page: 100,
+            });
+            const reserved = ["size", "maintainer", "beta-blocker", "active PR limit", "priority", "impact"];
+            const limit = Math.max(0, 100 - reserved.length - labels.length);
+            const rules = fs.readFileSync(".github/labeler.yml", "utf8");
+            fs.writeFileSync(`${process.env.RUNNER_TEMP}/labeler.yml`, `changed-files-labels-limit: ${limit}\n${rules}`);
       - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
         if: ${{ github.event.action != 'edited' || github.event.changes.base }}
         with:
-          configuration-path: .github/labeler.yml
+          configuration-path: ${{ runner.temp }}/labeler.yml
           repo-token: ${{ steps.app-token.outputs.token || steps.app-token-fallback.outputs.token }}
           sync-labels: true
       - name: Apply PR size label
