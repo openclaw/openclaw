@@ -1560,12 +1560,10 @@ const canUseStampedGatewayClientDist = (deps: RunNodeDeps) => {
   }).shouldSync;
 };
 
-const qaSourceReports = {
-  "parity-report": { script: "qa-parity-report.ts", name: "parity report" },
-  coverage: { script: "qa-coverage-report.ts", name: "coverage report" },
-  discover: { script: "qa/discover-native-e2e.mjs", name: "discovery" },
-} as const;
-type QaReportScript = (typeof qaSourceReports)[keyof typeof qaSourceReports]["script"];
+type QaReportScript =
+  | "qa-parity-report.ts"
+  | "qa-coverage-report.ts"
+  | "qa/discover-native-e2e.mjs";
 
 const resolveQaReportSourceScript = (deps: RunNodeDeps, buildRequirement: BuildRequirement) => {
   const sourceEntrypoint = path.join(deps.cwd, "extensions", "qa-lab", "src", "cli.runtime.ts");
@@ -1577,10 +1575,11 @@ const resolveQaReportSourceScript = (deps: RunNodeDeps, buildRequirement: BuildR
   ) {
     return null;
   }
-  const command = deps.args[1];
-  return command && Object.hasOwn(qaSourceReports, command)
-    ? qaSourceReports[command as keyof typeof qaSourceReports]
-    : null;
+  return deps.args[1] === "parity-report"
+    ? "qa-parity-report.ts"
+    : deps.args[1] === "coverage"
+      ? "qa-coverage-report.ts"
+      : null;
 };
 
 const runQaReportFromSource = (deps: RunNodeDeps, script: QaReportScript) => {
@@ -1691,6 +1690,14 @@ export async function runNodeMain(params: RunNodeMainParams = {}): Promise<RunNo
   try {
     releaseCleanup = await acquireManagedCleanup(deps.cancellation.signal);
     let exitCode: RunNodeExit = 1;
+    // Inventory reads checkout files only, even when an older build is serving a Gateway.
+    if (
+      deps.args[0] === "qa" &&
+      deps.args[1] === "discover" &&
+      deps.env.OPENCLAW_FORCE_BUILD !== "1"
+    ) {
+      return await finishRun(await runQaReportFromSource(deps, "qa/discover-native-e2e.mjs"));
+    }
     if (shouldFastPathExistingDist(deps)) {
       exitCode = await runOpenClaw(deps);
       return await finishRun(exitCode);
@@ -1708,11 +1715,12 @@ export async function runNodeMain(params: RunNodeMainParams = {}): Promise<RunNo
     }
     const qaReportScript = resolveQaReportSourceScript(deps, buildRequirement);
     if (qaReportScript) {
+      const reportName = qaReportScript === "qa-parity-report.ts" ? "parity" : "coverage";
       logRunner(
-        `Running QA ${qaReportScript.name} from source without rebuilding private QA dist.`,
+        `Running QA ${reportName} report from source without rebuilding private QA dist.`,
         deps,
       );
-      exitCode = await runQaReportFromSource(deps, qaReportScript.script);
+      exitCode = await runQaReportFromSource(deps, qaReportScript);
       return await finishRun(exitCode);
     }
     if (!buildRequirement.shouldBuild) {

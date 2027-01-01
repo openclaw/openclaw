@@ -138,6 +138,35 @@ describe("run-node live Gateway dist fence", () => {
     expect(spawnCalls).toEqual([]);
   });
 
+  it("runs QA discovery from source when complete private QA dist is stale", async ({ tmp }) => {
+    await setupStampedProject(tmp, {
+      files: {
+        "extensions/qa-lab/src/cli.runtime.ts": "export {};\n",
+        "dist/plugin-sdk/qa-lab.js": "export {};\n",
+        "dist/plugin-sdk/qa-runtime.js": "export {};\n",
+      },
+    });
+    const fence = refuseFence();
+    const { spawnCalls, spawn, spawnSync } = createCurrentGitSpawnRecorder({ gitHead: "def456\n" });
+    const exitCode = await runNodeCommand(tmp, {
+      args: ["qa", "discover", "--e2e", "--json"],
+      spawn,
+      spawnSync,
+    });
+    expect(exitCode).toBe(0);
+    expect(fence).not.toHaveBeenCalled();
+    expect(spawnCalls).toEqual([
+      [
+        process.execPath,
+        "--import",
+        "tsx",
+        path.join(tmp, "scripts/qa/discover-native-e2e.mjs"),
+        "--e2e",
+        "--json",
+      ],
+    ]);
+  });
+
   it.for([
     {
       command: "parity-report",
