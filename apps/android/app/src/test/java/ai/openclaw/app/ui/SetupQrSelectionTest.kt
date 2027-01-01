@@ -122,6 +122,7 @@ import org.robolectric.shadows.ShadowToast
 import org.robolectric.util.ReflectionHelpers
 import java.io.File
 import java.io.IOException
+import java.time.Duration
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
 import ai.openclaw.app.gateway.gatewayProxyDestination as canonicalDestination
@@ -191,7 +192,8 @@ class SetupQrSelectionTest {
   @Test
   @androidx.annotation.OptIn(ExperimentalGetImage::class)
   fun cameraIgnoresUnsuitableFramesThenDeliversTheFirstValidCandidateOnlyOnce() {
-    val accepted = mutableListOf<String>()
+    val accepted = mutableListOf<String?>()
+    val otherCode = SteadyOtherCode()
     val processing = AtomicBoolean(false)
     val handled = AtomicBoolean(false)
     val active = AtomicBoolean(true)
@@ -200,7 +202,7 @@ class SetupQrSelectionTest {
     // requiring camera hardware. Native image conversion and ML Kit are external boundaries.
     val analyze =
       Class
-        .forName("ai.openclaw.app.ui.SetupScanScreenKt")
+        .forName("ai.openclaw.app.ui.GatewaySetupScannerKt")
         .getDeclaredMethod(
           "analyzeSetupQrFrame",
           ImageProxy::class.java,
@@ -208,6 +210,7 @@ class SetupQrSelectionTest {
           AtomicBoolean::class.java,
           AtomicBoolean::class.java,
           AtomicBoolean::class.java,
+          SteadyOtherCode::class.java,
           Function1::class.java,
         ).apply { isAccessible = true }
     ImageReader.newInstance(2, 2, PixelFormat.RGBA_8888, 1).use { reader ->
@@ -230,8 +233,8 @@ class SetupQrSelectionTest {
                 closed++
               }
             }
-          val callback: (String) -> Unit = { accepted += it }
-          analyze.invoke(null, proxy, scanner, processing, handled, active, callback)
+          val callback: (GatewayScannedSetupCodeResult) -> Unit = { accepted += it.setupCode }
+          analyze.invoke(null, proxy, scanner, processing, handled, active, otherCode, callback)
           result.setResult(rawValues.map(::barcode))
           shadowOf(Looper.getMainLooper()).idle()
           // Releasing every frame is necessary for CameraX to offer the next candidate.
@@ -247,6 +250,13 @@ class SetupQrSelectionTest {
         assertEquals(listOf(valid), accepted)
         frame(valid)
         assertEquals("A successful scan must be delivered only once", listOf(valid), accepted)
+
+        handled.set(false)
+        frame("https://unrelated.invalid/menu")
+        assertEquals(listOf<String?>(valid), accepted)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        frame("https://unrelated.invalid/menu")
+        assertEquals("Another code held in the frame is explained", listOf(valid, null), accepted)
       }
     }
   }
@@ -268,10 +278,10 @@ class SetupQrSelectionTest {
     val manualHost = model.manualHost.value
 
     chooseImage(null, " ")
-    composeRule.onNodeWithText("No QR code found in the selected image.").assertIsDisplayed()
+    composeRule.onNodeWithText("No setup code found").assertIsDisplayed()
     composeRule.onNodeWithTag("gateway-add-connect").assertDoesNotExist()
-    chooseImage("https://unrelated.invalid/menu")
-    composeRule.onNodeWithText("QR code did not contain a valid setup code.").assertIsDisplayed()
+    chooseImage("https://unrelated.invalid/menu", action = "Choose another image", scroll = false)
+    composeRule.onNodeWithText("Not an OpenClaw code").assertIsDisplayed()
     capture("gallery-invalid-only")
     composeRule.onNodeWithTag("gateway-add-connect").assertDoesNotExist()
 
@@ -283,6 +293,8 @@ class SetupQrSelectionTest {
       setupCode("ws://insecure.invalid:18789"),
       """{"setupCode":"$valid"}""",
       setupCode("wss://other.invalid"),
+      action = "Choose another image",
+      scroll = false,
     )
     // Capture before the assertion so an unchanged base also exports the incorrect error UI.
     capture("gallery-mixed-candidates")
@@ -309,11 +321,12 @@ class SetupQrSelectionTest {
       }
     }
     composeRule.onNodeWithText("Continue").performClick()
-    composeRule.onNodeWithText("Scan QR or setup code").performClick()
-    chooseImage("https://unrelated.invalid/menu", scroll = false)
-    composeRule.onNodeWithText("QR code not accepted").assertIsDisplayed()
+    chooseImage(setupCode("ws://insecure.example.com:18789"))
+    composeRule.onNodeWithText("Code not accepted").assertIsDisplayed()
+    chooseImage("https://unrelated.invalid/menu", action = "Choose another image", scroll = false)
+    composeRule.onNodeWithText("Not an OpenClaw code").assertIsDisplayed()
     composeRule.onNodeWithText("Choose another image").assertIsEnabled()
-    composeRule.onNode(hasText("Enter setup code") and hasAnyAncestor(isDialog())).assertIsEnabled()
+    composeRule.onNodeWithText("Enter setup code").assertIsEnabled()
     assertFalse(tlsAttempt.isCompleted)
     capture("onboarding-invalid-only")
 
@@ -323,9 +336,9 @@ class SetupQrSelectionTest {
       setupCode("wss://onboarding.invalid/openclaw"),
       setupCode("wss://other.invalid"),
       action = "Choose another image",
+      scroll = false,
     )
     capture("onboarding-mixed-candidates")
-    composeRule.onNodeWithText("QR code not accepted").assertDoesNotExist()
     composeRule.onNodeWithText("Connect to this Gateway?").assertIsDisplayed()
     assertFalse(tlsAttempt.isCompleted)
     composeRule.onNodeWithText("Connect").performClick()
@@ -715,8 +728,8 @@ class SetupQrSelectionTest {
       }
       val setup = Base64.getUrlEncoder().withoutPadding().encodeToString("""{"url":"wss://gateway.example.test/team","bootstrapToken":"synthetic-setup"}""".toByteArray())
       composeRule.onNodeWithText("Enter setup code").performScrollTo().performClick()
-      composeRule.onNodeWithTag("gateway-add-code").performTextReplacement(setup)
-      composeRule.onNodeWithText("Continue").performScrollTo().performClick()
+      composeRule.onNodeWithTag("setup-code").performTextReplacement(setup)
+      composeRule.onNodeWithText("Continue").performClick()
       composeRule.onNodeWithText("Browser sign-in").performScrollTo().performClick()
       val draftOwner = model.captureChatShareOwner()
       val acquisition = requireNotNull(model.chatComposerState.beginMediaAcquisition(draftOwner))
@@ -820,9 +833,8 @@ class SetupQrSelectionTest {
       }
     }
     composeRule.onNodeWithText("Continue").performClick()
-    composeRule.onNodeWithText("Scan QR or setup code").performClick()
     val setup = Base64.getUrlEncoder().withoutPadding().encodeToString("""{"url":"wss://gateway.invalid","bootstrapToken":"replacement-setup"}""".toByteArray())
-    chooseImage(setup, scroll = false)
+    chooseImage(setup)
     composeRule.onNodeWithText("HTTP Basic").performClick()
     composeRule.onNodeWithTag("proxy-username").performTextReplacement("alice")
     composeRule.onNodeWithTag("proxy-password").performTextReplacement("discarded")
@@ -882,7 +894,7 @@ class SetupQrSelectionTest {
     composeRule.onNodeWithText("Close").performClick()
     capture("onboarding-proxy-identity-recovery")
     composeRule.onNodeWithText("Use authenticated setup code").performClick()
-    composeRule.onNodeWithText("Enter setup code").assertIsDisplayed()
+    composeRule.onNodeWithTag("setup-code").assertIsDisplayed()
     assertEquals(original, prefs.loadGatewayCredentials(endpoint.stableId))
     assertFalse(model.onboardingCompleted.value)
   }
@@ -912,7 +924,7 @@ class SetupQrSelectionTest {
 
   private fun chooseImage(
     vararg rawValues: String?,
-    action: String = "Choose from gallery",
+    action: String = "Choose an image",
     scroll: Boolean = true,
   ) {
     val result = TaskCompletionSource<List<Barcode>>()
@@ -940,7 +952,6 @@ class SetupQrSelectionTest {
     dialogAction: String? = null,
   ) {
     val directory = System.getenv("OPENCLAW_QR_PROOF_DIR") ?: return
-    if (name.startsWith("gallery-")) composeRule.onNodeWithText("Add Gateway").performScrollTo()
     val target = File(directory, "$name.png")
     requireNotNull(target.parentFile).mkdirs()
     target.outputStream().use { output ->

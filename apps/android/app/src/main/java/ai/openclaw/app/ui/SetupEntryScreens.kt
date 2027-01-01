@@ -1,82 +1,292 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
-import ai.openclaw.app.i18n.nativeText
-import ai.openclaw.app.ui.design.ClawIconBadge
-import ai.openclaw.app.ui.design.ClawPanel
+import ai.openclaw.app.i18n.resolveNativeText
+import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawPrimaryButton
-import ai.openclaw.app.ui.design.ClawScaffold
+import ai.openclaw.app.ui.design.ClawRow
+import ai.openclaw.app.ui.design.ClawRowIcon
 import ai.openclaw.app.ui.design.ClawSecondaryButton
-import ai.openclaw.app.ui.design.ClawTextField
+import ai.openclaw.app.ui.design.ClawStatus
+import ai.openclaw.app.ui.design.ClawStatusStrip
+import ai.openclaw.app.ui.design.ClawTextButton
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.MascotMood
 import ai.openclaw.app.ui.design.OpenClawMascot
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.QrCode2
-import androidx.compose.material.icons.filled.Security
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
-import com.google.mlkit.vision.barcode.BarcodeScanner
+
+private val clawMark: ImageVector by lazy {
+  ImageVector
+    .Builder("Claw", 24.dp, 24.dp, 24f, 24f)
+    .apply {
+      listOf(
+        "M3 15.2a5.2 5.2 0 1 0 10.4 0a5.2 5.2 0 1 0-10.4 0Z",
+        "M10.2 20C14.5 20.8 19 18.6 22.3 13.2C21 12.9 19.7 12.7 18.4 12.8L17.5 14.6 16 12.9 14.3 14.5 13.5 13 11.5 14.2Z",
+        "M5.6 12.2C5.2 5.6 10.4 1.4 15.6 2C19.4 2.6 21.8 5.2 22.6 8.2C20.9 7.7 19.2 7.6 17.6 7.9L16.9 6.3 15.2 8.5C13.6 9.4 12.2 10.9 11.6 12.4L6.8 13Z",
+      ).forEach { addPath(pathData = PathParser().parsePathString(it).toNodes(), fill = SolidColor(Color.Black)) }
+    }.build()
+}
 
 @Composable
 internal fun WelcomeScreen(
-  mascotMood: MascotMood,
-  onConnect: () -> Unit,
+  onContinue: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  OnboardingIntroScreen(
-    title = nativeString("Welcome to OpenClaw"),
-    subtitle = nativeString("Turn this device into a secure OpenClaw node for chat, voice, camera, and device tools."),
-    mark = { WelcomeLogo(mood = mascotMood, announceLogo = true) },
+  ConnectPage(
+    title = null,
     modifier = modifier,
-    actions = {
-      ClawPrimaryButton(text = nativeString("Continue"), onClick = onConnect, modifier = Modifier.onboardingActionButton())
+    centered = true,
+    primary = { fill -> ClawPrimaryButton(text = nativeString("Continue"), onClick = onContinue, modifier = fill) },
+  ) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+      val paneWidth = maxWidth + 16.dp
+      Column(
+        Modifier.fillMaxWidth().padding(start = 12.dp, top = 32.dp, end = 12.dp, bottom = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+      ) {
+        Icon(clawMark, contentDescription = null, modifier = Modifier.size(56.dp), tint = ClawTheme.colors.accent)
+        val nameSize = with(LocalDensity.current) { min(38.sp.toDp(), paneWidth * 0.14f).toSp() }
+        Text(
+          text = "OpenClaw",
+          modifier = Modifier.padding(top = 18.dp).semantics { heading() },
+          style = ClawTheme.type.display.copy(fontSize = nameSize, lineHeight = 1.16.em, fontWeight = FontWeight.Bold, letterSpacing = (-0.04).em),
+          color = ClawTheme.colors.text,
+          maxLines = 1,
+        )
+        Text(
+          text = nativeString("Chat, talk and approve actions."),
+          modifier = Modifier.padding(top = 12.dp),
+          style = ClawTheme.type.body.copy(fontSize = 18.sp, lineHeight = 27.sp),
+          color = ClawTheme.colors.textMuted,
+          textAlign = TextAlign.Center,
+        )
+        Column(Modifier.fillMaxWidth().padding(top = (paneWidth * 0.12f).coerceIn(24.dp, 56.dp))) {
+          WelcomeFact(R.drawable.ic_symbol_computer, nativeString("Your Gateway"), nativeString("You’ll need the computer running OpenClaw for setup."))
+          WelcomeFact(
+            R.drawable.ic_symbol_verified_user,
+            nativeString("Device access"),
+            nativeString("Your agent can use the features you enable. Only connect to a Gateway and agent you trust."),
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun WelcomeFact(
+  icon: Int,
+  title: String,
+  body: String,
+) {
+  Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+    ClawRowIcon(ImageVector.vectorResource(icon), Modifier.padding(top = 2.dp))
+    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+      Text(title, style = ClawTheme.type.body.copy(fontWeight = FontWeight.SemiBold), color = ClawTheme.colors.text)
+      Text(body, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+    }
+  }
+}
+
+@Composable
+internal fun SetupMethodsScreen(
+  reading: Boolean,
+  onBack: () -> Unit,
+  onGuide: () -> Unit,
+  onScan: () -> Unit,
+  onChooseImage: () -> Unit,
+  onEnterCode: () -> Unit,
+  onManual: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  ConnectPage(
+    title = nativeString("Connect Gateway"),
+    onBack = onBack,
+    modifier = modifier,
+    maxWidth = 800.dp,
+    actions = { ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_help), nativeString("Setup guide"), onGuide) },
+  ) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+      val paneWidth = maxWidth + 16.dp
+      val large = connectUsesLargeText()
+      val gap = if (large) 16.dp else (paneWidth * 0.09f).coerceIn(16.dp, 40.dp)
+      val edge = if (large) 8.dp else 12.dp
+      if (paneWidth >= 700.dp) {
+        Row(Modifier.fillMaxWidth().padding(vertical = edge), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+          SetupMethodsIntro(Modifier.weight(1f))
+          SetupMethodChoices(reading, onScan, onChooseImage, onEnterCode, onManual, Modifier.weight(1f))
+        }
+      } else {
+        Column(Modifier.fillMaxWidth().padding(vertical = edge), verticalArrangement = Arrangement.spacedBy(gap)) {
+          SetupMethodsIntro()
+          SetupMethodChoices(reading, onScan, onChooseImage, onEnterCode, onManual)
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun SetupMethodsIntro(modifier: Modifier = Modifier) {
+  Column(modifier.fillMaxWidth()) {
+    Text(nativeString("On your computer"), Modifier.padding(horizontal = 12.dp).semantics { heading() }, style = connectTitleStyle(), color = ClawTheme.colors.text)
+    Text(
+      nativeString("Run this in a terminal to show the setup code."),
+      Modifier.padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 18.dp),
+      style = ClawTheme.type.body,
+      color = ClawTheme.colors.textMuted,
+    )
+    ConnectCommand("openclaw qr")
+  }
+}
+
+@Composable
+private fun SetupMethodChoices(
+  reading: Boolean,
+  onScan: () -> Unit,
+  onChooseImage: () -> Unit,
+  onEnterCode: () -> Unit,
+  onManual: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Column(modifier.fillMaxWidth()) {
+    ClawPrimaryButton(
+      text = if (reading) nativeString("Reading code") else nativeString("Scan QR code"),
+      onClick = onScan,
+      modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+      icon = ImageVector.vectorResource(R.drawable.ic_symbol_qr_code_scanner),
+      enabled = !reading,
+      loading = reading,
+    )
+    SetupCodeAlternatives(onChooseImage, onEnterCode)
+    HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = ClawTheme.colors.border)
+    ClawRow(nativeString("Set up manually"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_tune), onClick = onManual)
+  }
+}
+
+@Composable
+internal fun SetupGuideScreen(
+  onBack: () -> Unit,
+  onScan: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  ConnectPage(
+    title = nativeString("Setup guide"),
+    onBack = onBack,
+    modifier = modifier,
+    primary = { fill ->
+      ClawPrimaryButton(text = nativeString("Scan QR code"), onClick = onScan, modifier = fill, icon = ImageVector.vectorResource(R.drawable.ic_symbol_qr_code_scanner))
     },
   ) {
-    WelcomeChecklist()
-    Spacer(modifier = Modifier.height(16.dp))
-    SecurityNotice()
+    ConnectNote(nativeString("Use the computer running OpenClaw. Connect your phone to the same network or use a secure remote address."))
+    ConnectLabel(nativeString("Start the Gateway"))
+    ConnectCommand("openclaw gateway")
+    ConnectLabel(nativeString("Show the QR code in a second terminal"))
+    ConnectCommand("openclaw qr")
+    ConnectNote(nativeString("Keep the code private. Scan it on this phone, then approve the request on your computer."))
+  }
+}
+
+@Composable
+internal fun SetupCodeScreen(
+  code: String,
+  rejection: SetupCodeRejection?,
+  onBack: () -> Unit,
+  onCodeChange: (String) -> Unit,
+  onPaste: () -> Unit,
+  onContinue: () -> Unit,
+  onGetNewCode: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  ConnectPage(
+    title = nativeString("Setup code"),
+    onBack = onBack,
+    modifier = modifier,
+    primary = { fill ->
+      if (code.isBlank() || rejection != null) {
+        ClawSecondaryButton(text = nativeString("Continue"), onClick = onContinue, modifier = fill, enabled = false)
+      } else {
+        ClawPrimaryButton(text = nativeString("Continue"), onClick = onContinue, modifier = fill)
+      }
+    },
+  ) {
+    ConnectField(label = nativeString("Text below the QR code"), value = code, onValueChange = onCodeChange, secret = true, modifier = Modifier.testTag("setup-code"))
+    FlowRow {
+      ClawTextButton(text = nativeString("Paste"), onClick = onPaste, icon = ImageVector.vectorResource(R.drawable.ic_symbol_content_paste))
+      if (rejection != null) ClawTextButton(text = nativeString("Get new code"), onClick = onGetNewCode)
+    }
+    rejection?.let {
+      ClawStatusStrip(
+        text = (it.text ?: setupCodeNotAccepted).resolveNativeText(),
+        modifier = SettingsMargin(top = 4.dp, bottom = 4.dp).then(Modifier.padding(horizontal = 8.dp)),
+        icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
+        status = ClawStatus.Danger,
+      )
+    }
+  }
+}
+
+/** The Gateway cannot say whether a code expired, was used or came from another Gateway, so this does not either. */
+@Composable
+internal fun SetupCodeRefusedScreen(
+  gatewayName: String,
+  report: String,
+  onBack: () -> Unit,
+  onScan: () -> Unit,
+  onEnterCode: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  ConnectPage(title = nativeString("Connection issue"), onBack = onBack, modifier = modifier) {
+    ConnectHeading(
+      ImageVector.vectorResource(R.drawable.ic_symbol_schedule),
+      nativeString("Setup code not accepted"),
+      nativeString("Run this on the computer running \$gatewayName to get a new code.", gatewayName),
+    )
+    ConnectCommand("openclaw qr")
+    Column(SettingsMargin(top = 20.dp).then(Modifier.fillMaxWidth())) {
+      ClawPrimaryButton(
+        text = nativeString("Scan new code"),
+        onClick = onScan,
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+        icon = ImageVector.vectorResource(R.drawable.ic_symbol_qr_code_scanner),
+      )
+      EnterSetupCodeRow(onEnterCode)
+    }
+    ConnectDetails(summary = nativeString("The code may have expired or been generated for another Gateway."), report = report)
   }
 }
 
@@ -100,306 +310,6 @@ internal fun WelcomeLogo(
         modifier = Modifier.fillMaxSize(),
         mood = mood,
       )
-    }
-  }
-}
-
-@Composable
-private fun OnboardingIntroScreen(
-  title: String,
-  subtitle: String,
-  mark: @Composable () -> Unit,
-  modifier: Modifier,
-  onBack: (() -> Unit)? = null,
-  actions: @Composable ColumnScope.() -> Unit,
-  content: @Composable ColumnScope.() -> Unit,
-) {
-  ClawScaffold(modifier = modifier, contentPadding = onboardingContentPadding()) {
-    Column(modifier = Modifier.fillMaxSize()) {
-      if (onBack != null) OnboardingHeader(title = nativeText(""), onBack = onBack)
-      // Keep actions outside the scroller so font scaling cannot push them out of reach.
-      Column(
-        modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
-        horizontalAlignment = Alignment.CenterHorizontally,
-      ) {
-        Spacer(modifier = Modifier.height(if (onBack == null) OnboardingHeroTopOffset else OnboardingHeroTopOffsetAfterHeader))
-        Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-          mark()
-          Spacer(modifier = Modifier.height(26.dp))
-          Text(
-            text = title,
-            style = ClawTheme.type.display.copy(fontSize = 31.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold),
-            color = ClawTheme.colors.text,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          Spacer(modifier = Modifier.height(10.dp))
-          Text(
-            text = subtitle,
-            style = ClawTheme.type.body,
-            color = ClawTheme.colors.textMuted,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-          )
-        }
-        Spacer(modifier = Modifier.height(24.dp))
-        content()
-        Spacer(modifier = Modifier.height(24.dp))
-      }
-      OnboardingActions(content = actions)
-    }
-  }
-}
-
-@Composable
-private fun WelcomeChecklist() {
-  ClawPanel(contentPadding = PaddingValues(18.dp), color = ClawTheme.colors.surfaceRaised) {
-    Column(verticalArrangement = Arrangement.spacedBy(13.dp)) {
-      WelcomeChecklistRow(icon = Icons.Default.Link, text = nativeString("Connect to your Gateway"))
-      WelcomeChecklistRow(icon = Icons.Default.Security, text = nativeString("Choose device permissions"))
-      WelcomeChecklistRow(icon = Icons.Default.CheckCircle, text = nativeString("Use OpenClaw from your phone"))
-    }
-  }
-}
-
-@Composable
-private fun WelcomeChecklistRow(
-  icon: ImageVector,
-  text: String,
-) {
-  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-    Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp), tint = ClawTheme.colors.text)
-    Text(text = text, style = ClawTheme.type.section, color = ClawTheme.colors.text)
-  }
-}
-
-@Composable
-private fun SecurityNotice() {
-  ClawPanel(contentPadding = PaddingValues(18.dp), color = ClawTheme.colors.surfaceRaised) {
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
-      Icon(imageVector = Icons.Default.ErrorOutline, contentDescription = null, modifier = Modifier.size(24.dp), tint = ClawTheme.colors.warning)
-      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(text = nativeString("Security notice"), style = ClawTheme.type.section, color = ClawTheme.colors.text)
-        Text(
-          text = nativeString("The connected OpenClaw agent can use device capabilities you enable. Continue only if you trust the Gateway and agent you connect to."),
-          style = ClawTheme.type.body,
-          color = ClawTheme.colors.textMuted,
-        )
-      }
-    }
-  }
-}
-
-@Composable
-internal fun GatewaySetupScreen(
-  onBack: () -> Unit,
-  onSetupCode: () -> Unit,
-  onManualSetup: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  val context = LocalContext.current
-  val uriHandler = LocalUriHandler.current
-  OnboardingIntroScreen(
-    title = nativeString("Connect Gateway"),
-    subtitle = nativeString("Scan a QR code or use the setup code from your OpenClaw Gateway."),
-    mark = { ClawIconBadge(Icons.Default.QrCode2, size = OnboardingHeroMarkSize, iconSize = 40.dp, color = ClawTheme.colors.surfaceRaised) },
-    modifier = modifier,
-    onBack = onBack,
-    actions = {
-      ClawPrimaryButton(
-        text = nativeString("Scan QR or setup code"),
-        icon = Icons.Default.QrCode2,
-        onClick = onSetupCode,
-        modifier = Modifier.onboardingActionButton(),
-      )
-      ClawSecondaryButton(
-        text = nativeString("Set up manually"),
-        icon = Icons.Default.Link,
-        onClick = onManualSetup,
-        modifier = Modifier.onboardingActionButton(),
-      )
-    },
-  ) {
-    GatewayPrerequisites(
-      onOpenSetupGuide = {
-        runCatching {
-          uriHandler.openUri(ANDROID_SETUP_GUIDE_URL)
-        }.onFailure {
-          Toast.makeText(context, nativeString("Could not open setup guide."), Toast.LENGTH_SHORT).show()
-        }
-      },
-    )
-  }
-}
-
-@Composable
-private fun GatewayPrerequisites(onOpenSetupGuide: () -> Unit) {
-  Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-    Text(
-      text = nativeString("Before you start"),
-      style = ClawTheme.type.label,
-      color = ClawTheme.colors.text,
-      modifier = Modifier.fillMaxWidth(),
-    )
-    GatewayPrerequisiteRow(
-      title = nativeString("Access to the Gateway device"),
-      body = nativeString("Have a terminal open on the device running OpenClaw."),
-    )
-    GatewayPrerequisiteRow(
-      title = nativeString("Phone can reach the Gateway"),
-      body = nativeString("Use the same network, or a secure remote Gateway URL."),
-    )
-    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-      TextButton(onClick = onOpenSetupGuide) {
-        Icon(imageVector = Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
-        Spacer(modifier = Modifier.width(7.dp))
-        Text(text = nativeString("Android setup guide"), style = ClawTheme.type.label)
-      }
-    }
-  }
-}
-
-@Composable
-private fun GatewayPrerequisiteRow(
-  title: String,
-  body: String,
-) {
-  Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-    Box(modifier = Modifier.size(10.dp).background(ClawTheme.colors.primary, CircleShape))
-    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-      Text(text = title, style = ClawTheme.type.body.copy(fontWeight = FontWeight.SemiBold), color = ClawTheme.colors.text)
-      Text(text = body, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-    }
-  }
-}
-
-@Composable
-internal fun SetupCodeInstructionsScreen(
-  scannerActive: Boolean,
-  cameraPermissionGranted: Boolean,
-  scanner: BarcodeScanner,
-  onBack: () -> Unit,
-  onScan: () -> Unit,
-  onRequestCameraPermission: () -> Unit,
-  onCodeScanned: (String) -> Unit,
-  onCameraError: () -> Unit,
-  onCloseScanner: () -> Unit,
-  onChooseFromGallery: () -> Unit,
-  onEnterSetupCode: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  ClawScaffold(modifier = modifier, contentPadding = onboardingContentPadding()) {
-    Column(modifier = Modifier.fillMaxSize().imePadding(), verticalArrangement = Arrangement.SpaceBetween) {
-      LazyColumn(
-        modifier = Modifier.weight(1f),
-        contentPadding = PaddingValues(bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-      ) {
-        item {
-          OnboardingHeader(title = nativeText("Setup Gateway"), onBack = onBack)
-        }
-        item {
-          Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-            SetupInstruction(
-              step = nativeString("Step 1"),
-              title = nativeString("Start your Gateway."),
-              body = "openclaw gateway",
-            )
-            SetupInstruction(
-              step = nativeString("Step 2"),
-              title = nativeString("Generate a QR code."),
-              body = "openclaw qr",
-            )
-          }
-        }
-        item {
-          Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            SetupQrScanner(
-              scannerActive = scannerActive,
-              cameraPermissionGranted = cameraPermissionGranted,
-              scanner = scanner,
-              onClick = onScan,
-              onClose = onCloseScanner,
-              onRequestCameraPermission = onRequestCameraPermission,
-              onCodeScanned = onCodeScanned,
-              onCameraError = onCameraError,
-              modifier = Modifier.widthIn(max = OnboardingScannerMaxWidth),
-            )
-          }
-        }
-      }
-      OnboardingActions {
-        ClawSecondaryButton(
-          text = nativeString("Choose from gallery"),
-          icon = Icons.Default.Image,
-          onClick = onChooseFromGallery,
-          modifier = Modifier.onboardingActionButton(),
-        )
-        ClawSecondaryButton(
-          text = nativeString("Enter setup code"),
-          icon = Icons.Default.QrCode2,
-          onClick = onEnterSetupCode,
-          modifier = Modifier.onboardingActionButton(),
-        )
-      }
-    }
-  }
-}
-
-@Composable
-internal fun SetupCodeEntryScreen(
-  setupCode: String,
-  error: String?,
-  mascotMood: MascotMood,
-  onBack: () -> Unit,
-  onSetupCodeChange: (String) -> Unit,
-  onUseSetupCode: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  ClawScaffold(modifier = modifier, contentPadding = onboardingContentPadding()) {
-    Column(modifier = Modifier.fillMaxSize().imePadding(), verticalArrangement = Arrangement.SpaceBetween) {
-      Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        OnboardingHeader(title = nativeText("Enter setup code"), onBack = onBack)
-        if (error != null) {
-          Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            WelcomeLogo(mood = mascotMood)
-          }
-        }
-        LabeledField(label = nativeString("Setup code")) {
-          ClawTextField(
-            value = setupCode,
-            onValueChange = onSetupCodeChange,
-            placeholder = nativeString("Paste setup code"),
-            secret = true,
-          )
-        }
-        error?.let { message ->
-          InlineError(title = nativeString("Setup code was not accepted"), body = message)
-        }
-      }
-      OnboardingActions {
-        ClawPrimaryButton(text = nativeString("Use setup code"), icon = Icons.Default.QrCode2, onClick = onUseSetupCode, modifier = Modifier.onboardingActionButton())
-      }
-    }
-  }
-}
-
-@Composable
-private fun SetupInstruction(
-  step: String,
-  title: String,
-  body: String,
-) {
-  Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-    Text(text = step, style = ClawTheme.type.caption, color = ClawTheme.colors.textSubtle)
-    Text(text = title, style = ClawTheme.type.section, color = ClawTheme.colors.text)
-    Surface(
-      modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
-      shape = RoundedCornerShape(ClawTheme.radii.control),
-      color = ClawTheme.colors.surfaceRaised,
-      border = BorderStroke(1.dp, ClawTheme.colors.border),
-    ) {
-      Text(text = body, modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp), style = ClawTheme.type.mono, color = ClawTheme.colors.text)
     }
   }
 }

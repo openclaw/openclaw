@@ -183,8 +183,8 @@ internal fun GatewaySettingsScreen(
       GatewayNetworkHelp(display)
     }
     SettingsGroup(title = nativeString("Add Gateway")) {
-      SettingsRow(title = nativeString("Scan QR code"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_qr_code_scanner), onClick = { viewModel.openGatewayAddition() })
-      SettingsRow(title = nativeString("Choose an image"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_photo_library), onClick = { viewModel.openGatewayAddition(chooseImage = true) })
+      SettingsRow(title = nativeString("Scan QR code"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_qr_code_scanner), onClick = { viewModel.openGatewayAddition(SetupMethodPage.Scan) })
+      SettingsRow(title = nativeString("Choose an image"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_photo_library), onClick = { viewModel.openGatewayAddition(SetupMethodPage.Image) })
       SettingsRow(title = nativeString("Enter setup code"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_keyboard), onClick = { open(GatewayPage.SetupCode, null) })
       SettingsRow(title = nativeString("Set up manually"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_tune), onClick = { open(GatewayPage.Manual, null) })
       SettingsRow(title = nativeString("Nearby Gateways"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_wifi), onClick = { open(GatewayPage.Nearby, null) })
