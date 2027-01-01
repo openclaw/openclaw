@@ -54,6 +54,7 @@ export function describeGatewayBootRestart(
   };
 }
 
+const MAX_PENDING_STARTUP_PHASES = 512;
 const gatewayLifecycleLog = createSubsystemLogger("gateway/lifecycle");
 let pendingStartup: { restart: GatewayBootRestart; startedAtMs: number } | undefined;
 
@@ -72,6 +73,7 @@ export function takeGatewayStartupDiagnostic(fallbackStartedAtMs: number) {
   const { kind, previousExit, reason } = startup?.restart ?? {};
   let root: DiagnosticTraceContext | undefined;
   let phases: DiagnosticPhaseSnapshot[] | undefined = [];
+  let phasesDropped = 0;
   const record = (phase: DiagnosticPhaseSnapshot) => {
     if (!hasDiagnosticTracePropagationConsumer()) {
       return false;
@@ -82,10 +84,12 @@ export function takeGatewayStartupDiagnostic(fallbackStartedAtMs: number) {
         ...phase,
         trace: createChildDiagnosticTraceContext(root),
       });
-    } else if (phases) {
+    } else if (!phases) {
+      return false;
+    } else if (phases.length < MAX_PENDING_STARTUP_PHASES) {
       phases.push(phase);
     } else {
-      return false;
+      phasesDropped++;
     }
     return true;
   };
@@ -110,6 +114,7 @@ export function takeGatewayStartupDiagnostic(fallbackStartedAtMs: number) {
       durationMs: Math.max(0, endedAt - startedAt),
       details: {
         root: true,
+        ...(phasesDropped ? { phasesDropped } : {}),
         ...(kind ? { restartKind: kind } : {}),
         ...(previousExit ? { previousExit } : {}),
         ...(reason ? { restartReason: reason } : {}),
@@ -119,9 +124,7 @@ export function takeGatewayStartupDiagnostic(fallbackStartedAtMs: number) {
       record(phase);
     }
     const exported = runWithDiagnosticTraceContext(root, getActivePropagatedDiagnosticTraceContext);
-    if (exported?.spanId) {
-      root = exported;
-    }
+    root = exported?.spanId ? exported : undefined;
   };
   return { record, finish };
 }

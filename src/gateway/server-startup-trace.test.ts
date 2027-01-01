@@ -64,7 +64,7 @@ describe("gateway startup trace", () => {
       const detach = tracing
         ? registerDiagnosticTracePropagationBridge({
             prepareEvent: () => {},
-            resolveTraceContext: () => undefined,
+            resolveTraceContext: (trace) => trace,
           })
         : undefined;
       const roots = new Map<string, { spanId: string; kind: string }>();
@@ -153,36 +153,81 @@ describe("gateway startup trace", () => {
     },
   );
 
-  it("keeps the exported startup parent for late work after a tracing service reload", async () => {
-    const exported = { traceId: "1234567890abcdef1234567890abcdef", spanId: "fedcba0987654321" };
-    const first = registerDiagnosticTracePropagationBridge({
+  it.each([true, false])(
+    "only reuses a startup parent exported before reload (exported=%s)",
+    async (active) => {
+      const exported = { traceId: "1234567890abcdef1234567890abcdef", spanId: "fedcba0987654321" };
+      const first = active
+        ? registerDiagnosticTracePropagationBridge({
+            prepareEvent: () => {},
+            resolveTraceContext: () => exported,
+          })
+        : undefined;
+      recordGatewayBootRestart({ kind: "manual" }, Date.now());
+      const startup = createGatewayStartupTrace(createSubsystemLogger("gateway-startup-test"));
+      try {
+        startup.mark("sidecars.ready");
+      } finally {
+        first?.();
+      }
+      const second = registerDiagnosticTracePropagationBridge({
+        prepareEvent: () => {},
+        resolveTraceContext: () => undefined,
+      });
+      const phases = vi.fn();
+      const unsubscribe = onTrustedInternalDiagnosticEvent(phases, {
+        include: ["diagnostic.phase.completed"],
+      });
+      try {
+        await startup.measure("post-ready.startup-maintenance", () => {});
+        expect(phases).toHaveBeenCalledOnce();
+        const [event, metadata] = phases.mock.calls[0]!;
+        expect(metadata.trusted).toBe(active);
+        if (active) {
+          expect(event.trace).toMatchObject({
+            traceId: exported.traceId,
+            parentSpanId: exported.spanId,
+          });
+        } else {
+          expect(event.trace).toBeUndefined();
+        }
+      } finally {
+        startup.close();
+        unsubscribe();
+        second();
+      }
+    },
+  );
+
+  it("reports startup phase overflow on the root without creating extra roots", async () => {
+    const detach = registerDiagnosticTracePropagationBridge({
       prepareEvent: () => {},
-      resolveTraceContext: () => exported,
+      resolveTraceContext: (trace) => trace,
+    });
+    let dropped: unknown;
+    let children = 0;
+    let roots = 0;
+    const unsubscribe = onTrustedInternalDiagnosticEvent((event) => {
+      if (event.type === "diagnostic.phase.completed") {
+        if (event.trace?.parentSpanId) {
+          children++;
+        } else {
+          roots++;
+          dropped = event.details?.phasesDropped;
+        }
+      }
     });
     const startup = createGatewayStartupTrace(createSubsystemLogger("gateway-startup-test"));
     try {
+      for (let i = 0; i < 514; i++) {
+        await startup.measure("sidecars.total", () => {});
+      }
       startup.mark("sidecars.ready");
-    } finally {
-      first();
-    }
-    const second = registerDiagnosticTracePropagationBridge({
-      prepareEvent: () => {},
-      resolveTraceContext: () => undefined,
-    });
-    const phases = vi.fn();
-    const unsubscribe = onTrustedInternalDiagnosticEvent(phases, {
-      include: ["diagnostic.phase.completed"],
-    });
-    try {
-      await startup.measure("post-ready.startup-maintenance", () => {});
-      expect(phases.mock.calls[0]?.[0].trace).toMatchObject({
-        traceId: exported.traceId,
-        parentSpanId: exported.spanId,
-      });
+      expect({ roots, children, dropped }).toEqual({ roots: 1, children: 512, dropped: 2 });
     } finally {
       startup.close();
       unsubscribe();
-      second();
+      detach();
     }
   });
 
