@@ -1319,7 +1319,11 @@ export function enqueueSessionEventForHost(
     if (result.deferredToActiveRun) {
       accept();
     } else {
-      if (startedAtMs === undefined && waitingProvider === undefined) {
+      if (
+        startedAtMs === undefined &&
+        waitingProvider === undefined &&
+        terminalOutcome?.status !== "ok"
+      ) {
         genericFailure ??= result.sessionEventFinalDispatchRefusal
           ? `Session event was not admitted. Final reply dispatch was ${result.sessionEventFinalDispatchRefusal}. Retry against the current session.`
           : "Session event was not admitted; retry against the current session";
