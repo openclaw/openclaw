@@ -318,6 +318,7 @@ export class GatewayBrowserClient {
           if (parts !== this.#replyParts) {
             return;
           }
+          this.#expireDirectHistory(parts.receivingId());
           const frame = parts.receive(raw);
           if (frame === false) {
             this.#lastInboundActivityAt = this.#silentSendAt = watchTime();
@@ -873,10 +874,21 @@ export class GatewayBrowserClient {
     }
     return slept;
   }
+
+  #expireDirectHistory(id: string | undefined) {
+    const request = id ? this.#awaitingReply.get(id) : undefined;
+    const budget = request?.subscriptionGuard;
+    if (id && typeof budget === "number" && elapsedMs(this.#lastPart) >= budget) {
+      this.#retireReplyDeadline(id);
+      request?.expire?.(budget);
+    }
+  }
+
   checkInboundSilence(wake?: boolean): void {
     if (!this.connected || this.#maxInboundSilenceMs === null) {
       return;
     }
+    this.#expireDirectHistory(this.#replyParts?.receivingId());
     if (typeof document !== "undefined" && document.visibilityState !== "visible") {
       this.#shownAt = undefined;
       this.#clearInboundSilenceProbe();
@@ -898,19 +910,12 @@ export class GatewayBrowserClient {
         this.#armFirstReplyTimer();
       }
     }
-    const receiving = this.#replyParts?.receivingId();
-    const subscription = receiving ? this.#awaitingReply.get(receiving) : undefined;
-    const guard = subscription?.subscriptionGuard;
-    if (receiving && typeof guard === "number" && elapsedMs(this.#lastPart, now) >= guard) {
-      subscription?.expire?.(guard);
-      this.#retireReplyDeadline(receiving);
-    }
     if (!this.#firstReplyTimer) {
       for (const [id, sent] of this.#awaitingReply) {
         if (
           (!sent.replyStarted || sent.done) &&
-          (id !== receiving ||
-            (guard === "first-reply" &&
+          (id !== this.#replyParts?.receivingId() ||
+            (sent.subscriptionGuard === "first-reply" &&
               elapsedMs(this.#lastPart, now) >= UNANSWERED_REQUEST_SILENCE_MS)) &&
           elapsedMs(sent, now) >= Math.max(FIRST_REPLY_TIMEOUT_MS, (sent.historyMs ?? 0) * 2)
         ) {

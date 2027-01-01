@@ -936,11 +936,6 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     ["stall", 4, 6000, 26000],
     ["prior ping", 1, 6000, 47000],
     ["cancel", 4, 6000, 57000],
-    ["direct history", 11, 6000, 0],
-    ["direct with ticks", 11, 6000, 0],
-    ["direct history with fast ticks", 11, 6000, 0],
-    ["direct stalled with fast ticks", 9, 6000, 60000],
-    ["direct recent with fast ticks", 10, 5900, 64000],
     ["unconfirmed", 3, 6000, 20000],
     ["absolute", 9, 6000, 60000],
     ["expiry with ticks", 19, 3000, 60000],
@@ -952,39 +947,24 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     ["late reply after timeout", 2, 500, 60500],
   ] as const)("bounds subscription progress: %s", async (scenario, count, interval, deadline) => {
     const onRequestTiming = vi.fn();
-    const history = scenario.startsWith("direct history");
-    const client = createClient({
-      ...webchat,
-      onRequestTiming,
-      chatTimeouts: history ? { idleMs: 33_000, historyMs: 12_000 } : undefined,
-    });
+    const client = createClient({ clientName: "openclaw-control-ui", onRequestTiming });
     const delay = scenario === "stall" || scenario === "absolute" ? 2_400 : 0;
     const ping = scenario === "prior ping" ? 8_000 : 0;
-    const fastTicks = scenario.endsWith("fast ticks");
-    const ws = fastTicks
-      ? await connect(client, 1_000, [cap])
-      : await openChat(client, scenario === "unconfirmed" ? undefined : delay, ping);
+    const ws = await openChat(client, scenario === "unconfirmed" ? undefined : delay, ping);
     const received = vi.fn();
     const abort = new AbortController();
     const late = scenario.startsWith("late");
     const tick = { type: "event", event: "tick" };
-    const fallback =
-      scenario === "direct with ticks" ? 90_000 : scenario.startsWith("direct") ? null : undefined;
-    const timeoutMs = scenario === "expiry with ticks" ? 30_000 : late ? 1000 : fallback;
+    const timeoutMs = scenario === "expiry with ticks" ? 30_000 : late ? 1000 : undefined;
     const retainSentResultOnAbort = scenario === "retained cancel";
     const options = { signal: abort.signal, timeoutMs, retainSentResultOnAbort };
-    const params = { key: "main", ...(history ? openingHistory : {}) };
-    const request = client.request(subscribeMethod, params, options);
+    const request = client.request("sessions.messages.subscribe", { key: "main" }, options);
     const pending = request.then(received, () => {});
     const { id } = JSON.parse(ws.sent.at(-1)!);
     const payload = "x".repeat(scenario.startsWith("late final") ? 9000 : 87_300);
     const text = JSON.stringify(gatewaySuccessFrame(id, payload));
     for (let i = 0; i < count; i++) {
-      if (fastTicks || scenario === "direct with ticks") {
-        await advanceWithTicks(ws, interval, fastTicks ? 1_000 : interval / 2);
-      } else {
-        await vi.advanceTimersByTimeAsync(interval);
-      }
+      await vi.advanceTimersByTimeAsync(interval);
       expect(received).not.toHaveBeenCalled();
       expect(ws.lastClose).toBeNull();
       const offset = scenario === "stall" ? 0 : i * 8192;
@@ -1006,12 +986,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       expect(ws.sent).toHaveLength(2);
     }
     if (deadline) {
-      const remaining = deadline - count * interval - 1;
-      if (fastTicks) {
-        await advanceWithTicks(ws, remaining, 1_000);
-      } else {
-        await vi.advanceTimersByTimeAsync(remaining);
-      }
+      await vi.advanceTimersByTimeAsync(deadline - count * interval - 1);
       expect(ws.lastClose).toBeNull();
       await vi.advanceTimersByTimeAsync(1);
       const reason = deadline >= 60000 ? "gateway first reply" : "inbound silence probe";
@@ -1029,59 +1004,84 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
   });
 
   it.each([
-    ["short history", 12_000, null, 18_000],
-    ["long history", 90_000, undefined, 96_000],
+    ["history", 12_000, null, 0, 11, 0],
+    ["history with fast ticks", 12_000, null, 0, 11, 1_000],
+    ["bare with ticks", undefined, 90_000, 0, 11, 3_000],
+    ["bare stalled", undefined, null, 60_000, 9],
+    ["bare recent", undefined, null, 64_000, 10],
     ["bare", 12_000, null, 60_000],
     ["unconfigured history", undefined, null, 60_000],
     ["invalid history budget", -1, null, 60_000],
     ["explicit timeout", 12_000, 80_000, 80_000],
+    ["short history", 12_000, null, 18_000],
+    ["long history", 90_000, undefined, 96_000],
+    ["late parts", 12_000, null, 18_000],
+    ["hidden tab", 12_000, null, 18_000],
   ] as const)(
-    "bounds a stalled direct subscription: %s",
-    async (name, historyMs, timeoutMs, deadline) => {
-      const client = createClient({
-        ...webchat,
-        chatTimeouts: historyMs === undefined ? undefined : { idleMs: 4_000, historyMs },
-      });
-      const ws = await connect(client, 1_000, [cap]);
-      const params = { key: "main", ...(name === "bare" ? {} : openingHistory) };
+    "bounds direct subscription: %s",
+    async (name, historyMs, timeoutMs, end, count?: number, tick = 1_000) => {
+      const chatTimeouts = historyMs && { idleMs: count ? 33_000 : 4_000, historyMs };
+      const onRequestTiming = vi.fn();
+      const client = createClient({ ...webchat, onRequestTiming, chatTimeouts });
+      const ws = await connect(client, tick === 1_000 ? tick : 30_000, [cap]);
+      const params = { key: "main", ...(name.startsWith("bare") ? {} : openingHistory) };
       const result = client.request(subscribeMethod, params, { timeoutMs }).catch(asError);
-      const settled = vi.fn();
-      void result.then(settled);
       const { id } = JSON.parse(ws.sent.at(-1)!);
-      const text = JSON.stringify(gatewaySuccessFrame(id, "x".repeat(18_000)));
-      for (const offset of [0, 8192, 8192]) {
-        await advanceWithTicks(ws, 3_000, 1_000);
+      const timings = () => onRequestTiming.mock.calls.filter(([t]) => t.id === id);
+      const payload = "x".repeat(count ? 87_300 : name === "late parts" ? 25_000 : 18_000);
+      const text = JSON.stringify(gatewaySuccessFrame(id, payload));
+      const part = (offset: number) =>
         ws.emitMessage([cap, id, offset, text.length, text.slice(offset, offset + 8192)]);
+      const gap = count ? (name === "bare recent" ? 5_900 : 6_000) : 3_000;
+      const offsets = count ? Array.from({ length: count }, (_, i) => i * 8192) : [0, 8192, 8192];
+      const pulse = () => ws.emitMessage({ type: "event", event: "tick" });
+      const ticks = tick ? setInterval(pulse, tick) : undefined;
+      for (const offset of offsets) {
+        await vi.advanceTimersByTimeAsync(gap);
+        expect(timings()).toHaveLength(0);
+        part(offset);
       }
-      await advanceWithTicks(ws, deadline - 9_001, 1_000);
-      expect(settled).not.toHaveBeenCalled();
-      if (name === "short history" || name === "long history") {
-        const other = client.request("sessions.list", {}).catch(asError);
-        const otherId = JSON.parse(ws.sent.at(-1)!).id;
-        await vi.advanceTimersByTimeAsync(1);
-        expect(settled).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({
-            ...sentTimeout,
-            method: subscribeMethod,
-            timeoutMs: historyMs,
-          }),
-        );
-        expect(ws.lastClose).toBeNull();
-        ws.emitMessage(gatewaySuccessFrame(otherId, { sessions: [] }));
-        expect(await other).toEqual({ sessions: [] });
-        await advanceWithTicks(ws, 60_000, 1_000);
-        expect(ws.lastClose).toBeNull();
-        expect(wsInstances).toHaveLength(1);
+      if (end) {
+        await vi.advanceTimersByTimeAsync(end - gap * offsets.length - 1);
+        expect(timings()).toHaveLength(0);
+      }
+      clearInterval(ticks);
+      expect(ws.lastClose).toBeNull();
+      if (!end) {
+        expect(await result).toBe(payload);
+      } else if (end === 60_000 || end === 64_000) {
+        await expectReplacement(ws, "gateway first reply timeout");
+        const message = "gateway closed (4000): gateway first reply timeout";
+        expect(await result).toMatchObject({ message });
       } else if (timeoutMs) {
-        expect(ws.lastClose).toBeNull();
         await vi.advanceTimersByTimeAsync(1);
         expect(await result).toMatchObject({ ...sentTimeout, timeoutMs });
       } else {
-        await expectReplacement(ws, "gateway first reply timeout");
-        expect(await result).toMatchObject({
-          message: "gateway closed (4000): gateway first reply timeout",
-        });
+        const other = client.request("sessions.list", {}).catch(asError);
+        const otherId = JSON.parse(ws.sent.at(-1)!).id;
+        if (name === "hidden tab") {
+          Object.assign(document, { visibilityState: "hidden" });
+          await vi.advanceTimersByTimeAsync(1_001);
+          expect(timings()[0]?.[0].durationMs).toBe(end);
+          part(16_384);
+          Object.assign(document, { visibilityState: "visible" });
+        } else if (name === "late parts") {
+          vi.setSystemTime(Date.now() + 2);
+          part(16_384);
+          part(24_576);
+        } else {
+          await vi.advanceTimersByTimeAsync(1);
+        }
+        const error = { ...sentTimeout, method: subscribeMethod, timeoutMs: historyMs };
+        expect(await result).toMatchObject(error);
+        ws.emitMessage(gatewaySuccessFrame(otherId, { sessions: [] }));
+        expect(await other).toEqual({ sessions: [] });
+        await advanceWithTicks(ws, 60_000);
+        expect(ws.lastClose).toBeNull();
+        expect(wsInstances).toHaveLength(1);
       }
+      expect(timings()).toHaveLength(1);
+      expect(JSON.parse(ws.sent[0]!).params.caps).toContain(cap);
     },
   );
 
@@ -1698,12 +1698,12 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     await pending;
   });
 
-  async function advanceWithTicks(ws: MockWebSocket, ms: number, cadence = 4_000) {
-    for (let elapsed = cadence; elapsed <= ms; elapsed += cadence) {
-      await vi.advanceTimersByTimeAsync(cadence);
+  async function advanceWithTicks(ws: MockWebSocket, ms: number) {
+    for (let elapsed = 4_000; elapsed <= ms; elapsed += 4_000) {
+      await vi.advanceTimersByTimeAsync(4_000);
       ws.emitMessage({ type: "event", event: "tick" });
     }
-    await vi.advanceTimersByTimeAsync(ms % cadence);
+    await vi.advanceTimersByTimeAsync(ms % 4_000);
   }
 
   it.each([
