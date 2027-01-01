@@ -163,13 +163,15 @@ describe("agent exec command composition", () => {
           workspaceRoot: root,
           backend: options.backend ?? "docker",
           docker: {
-            containerPrefix: options.prefix ?? "test-",
             workdir: options.workdir ?? "/workspace",
             binds: options.binds,
             tmpfs: options.tmpfs ?? ["/tmp"],
           },
         },
-        dockerDaemonId: options.daemonId ?? "local",
+        temporaryDocker: {
+          daemonId: options.daemonId ?? "local",
+          resolveContainerName: (key) => (options.prefix ?? "test-") + key,
+        },
         rawSessionKey: "agent:main:exec",
         workspaceDir: options.workspaceDir ?? cwd,
         isolationSubject: options.isolationSubject,

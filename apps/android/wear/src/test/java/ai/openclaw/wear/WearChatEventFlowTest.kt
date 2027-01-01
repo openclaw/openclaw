@@ -1194,6 +1194,37 @@ class WearChatEventFlowTest {
   }
 
   @Test
+  fun offlineNotificationRemainsRecoverableWhenTheStoppedAppReconnects() =
+    withFlow { flow ->
+      flow.observeMainActivity(WearLaunchTarget.Chat)
+      val target = checkNotNull(flow.state.draftTarget)
+      flow.vm.editDraft(target, "Ordinary draft")
+      val manager = flow.replyToNotification(phoneReachable = false)
+      flow.openReply(manager.activeNotifications.single().notification)
+      flow.backgroundApp()
+      flow.changeReachablePhone("phone-a")
+      flow.finishReply()
+      assertEquals(
+        "Ordinary draft",
+        flow.vm.drafts.value[target]
+          ?.text,
+      )
+      assertEquals(1, manager.activeNotifications.size)
+      assertTrue(flow.sentRunIds.isEmpty())
+
+      flow.returnToApp()
+      flow.finishReply()
+      val restored = checkNotNull(flow.vm.drafts.value[target])
+      assertEquals("Ordinary draft\n\nMy reply", restored.text)
+      assertTrue(manager.activeNotifications.isEmpty())
+      assertTrue(flow.vm.sendReply(target, restored.text, restored))
+      flow.finishReply()
+      flow.emit("final")
+      assertEquals(listOf("Ordinary draft\n\nMy reply"), flow.sentMessages)
+      assertNull(flow.vm.drafts.value[target])
+    }
+
+  @Test
   fun offlineNotificationStaysSeparateUntilTheEarlierSendIsConfirmed() =
     withFlow { flow ->
       flow.observeMainActivity(WearLaunchTarget.Chat)
@@ -4689,6 +4720,20 @@ class WearChatEventFlowTest {
       intent: Intent? = null,
     ) {
       checkNotNull(replyObserver).newIntent(intent ?: Intent().putExtra(extraWearLaunchTarget, target.rawValue))
+      settleApp()
+    }
+
+    fun backgroundApp() {
+      checkNotNull(replyObserver).pause().saveInstanceState(Bundle()).stop()
+      idle()
+    }
+
+    fun returnToApp() {
+      checkNotNull(replyObserver)
+        .restart()
+        .start()
+        .resume()
+        .visible()
       settleApp()
     }
 

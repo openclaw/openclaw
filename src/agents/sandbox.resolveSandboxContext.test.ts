@@ -13,6 +13,8 @@ import { registerSandboxBackend, type SandboxBackendHandle } from "./sandbox/bac
 import { resolveSandboxConfigForAgent } from "./sandbox/config.js";
 import { createConfig as createCustodyConfig } from "./sandbox/context-custody.test-support.js";
 import { ensureSandboxWorkspaceForSession, resolveSandboxContext } from "./sandbox/context.js";
+import * as sandboxDocker from "./sandbox/docker.js";
+import { hashTextSha256 } from "./sandbox/hash.js";
 import { isSandboxProvisioningError } from "./sandbox/provisioning-error.js";
 import { resolvePreparedSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
 import { ensureSandboxWorkspaceLayout } from "./sandbox/workspace-layout.js";
@@ -704,6 +706,10 @@ describe("resolveSandboxContext", () => {
   );
 
   it("holds temporary skills through execution and releases the empty mount for retry", async () => {
+    const containerName = "test-authoritative-name";
+    using resolveName = vi
+      .spyOn(sandboxDocker, "resolveSandboxContainerName")
+      .mockReturnValue(containerName);
     const workspaceDir = await createSandboxFixtureDir("exec-workspace");
     const reusableSandboxStateDir = await createSandboxFixtureDir("exec-state");
     const prepare = () => prepareTemporaryLayout(workspaceDir);
@@ -721,6 +727,11 @@ describe("resolveSandboxContext", () => {
     try {
       syncSkillsToWorkspaceMock.mockClear();
       const initial = await prepare();
+      expect(resolveName).toHaveBeenCalledOnce();
+      expect(initial.temporarySkills?.containerName).toBe(containerName);
+      expect(initial.skillsWorkspaceDir).toContain(
+        hashTextSha256(JSON.stringify(["local", containerName])).slice(0, 32),
+      );
       expect(syncSkillsToWorkspaceMock).not.toHaveBeenCalled();
       await initial.temporarySkills!.sync();
       expect(syncSkillsToWorkspaceMock).toHaveBeenCalledOnce();

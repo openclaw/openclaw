@@ -46,10 +46,11 @@ export const prefetchState = (
   ...overrides,
 });
 
-export function prefetchHistoryRequest() {
-  return vi.fn(async (_method: string, params: unknown) =>
-    prefetchHistoryResult(prefetchSessionKeyFromCall([_method, params])),
-  );
+export function prefetchHistoryRequest(onRequest?: () => void) {
+  return vi.fn(async (_method: string, params: unknown) => {
+    onRequest?.();
+    return prefetchHistoryResult(prefetchSessionKeyFromCall([_method, params]));
+  });
 }
 
 export async function advanceSessionPrefetch(milliseconds = 1_000) {

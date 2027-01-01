@@ -400,6 +400,10 @@ export async function prepareToolExecutionEnd(
       ...(hasRichContent ? { hasRichContent: true as const } : {}),
       ...(sourceReplyFinal !== undefined ? { sourceReplyFinal } : {}),
     });
+    const sent = ctx.state.messagingToolSentTargets.at(-1);
+    if (sent?.allMediaDelivered && deliveredToCurrentRoute && !sent.partialDelivery) {
+      ctx.state.currentSourceSentMedia.push(sent);
+    }
     ctx.trimMessagingToolSent();
   }
   const sourceReplyText = deliveredMessageToolSourceReply

@@ -594,7 +594,7 @@ export function createPersonalGitHubOAuthLifecycle() {
       guard(action);
       return result;
     },
-    /** @deprecated Use cancelAuthorizationAsync; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Use cancelAuthorizationAsync; removal is pending until published plugins have migrated. */
     cancelAuthorization(action: PersonalGitHubAction, requestId: string): boolean {
       warnGitHubPublicationDeprecation("personal.cancelAuthorization");
       return cancelUserGitHubAuthorizationSync(action.owner, requestId, () => guard(action));
@@ -610,7 +610,7 @@ export function createPersonalGitHubOAuthLifecycle() {
         ),
       );
     },
-    /** @deprecated Use disconnectAsync; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Use disconnectAsync; removal is pending until published plugins have migrated. */
     disconnect(action: PersonalGitHubAction): void {
       warnGitHubPublicationDeprecation("personal.disconnect");
       disconnectUserGitHubConnectionSync(action.owner, () => guard(action));

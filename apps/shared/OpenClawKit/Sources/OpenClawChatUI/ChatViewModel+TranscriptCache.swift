@@ -211,13 +211,15 @@ extension OpenClawChatViewModel {
 
     func persistTranscriptToCache(
         session: SessionSnapshot,
+        activeEntryID: String? = nil,
         messages: [OpenClawChatMessage],
         canonicalMessageIdempotencyKeys: Set<String>)
     {
         let transcriptCache = self.transcriptCache
         let outbox = self.outbox
         let scope = outbox == nil ? nil : self.outboxBranchScope(for: session)
-        let tip = scope == nil ? nil : Self.transcriptLeafEntryID(in: messages)
+        let tip = scope == nil ? nil : ChatPayloadDecoding.trimmedNonEmptyString(activeEntryID)
+            ?? Self.transcriptLeafEntryID(in: messages)
         guard transcriptCache != nil || tip != nil else { return }
         let branchStateTask: Task<OpenClawChatOutboxBranchState?, Never>? = if let outbox, let scope, tip != nil {
             Task { await outbox.branchState(for: scope) }
@@ -265,13 +267,8 @@ extension OpenClawChatViewModel {
         }
     }
 
-    static func transcriptLeafEntryID(in messages: [OpenClawChatMessage]) -> String? {
-        for message in messages.reversed() {
-            if let entryID = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID) {
-                return entryID
-            }
-        }
-        return nil
+    static func transcriptLeafEntryID(in messages: some BidirectionalCollection<OpenClawChatMessage>) -> String? {
+        messages.reversed().lazy.compactMap(\.branchEntryID).first
     }
 
     func saveFetchedSessions(

@@ -21,6 +21,7 @@ import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { ensureSandboxWorkspace } from "../workspace.js";
 import type { InspectedSandboxMount } from "./docker-mount-source.js";
+import { resolveSandboxContainerName } from "./docker.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import type { SandboxMountPlan, SandboxMountPlanInput } from "./mount-plan.prepare.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
@@ -33,6 +34,7 @@ const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
 );
 
 export type PreparedTemporarySkills = {
+  containerName: string;
   mountPlan: SandboxMountPlan;
   sync: () => Promise<void>;
 };
@@ -130,7 +132,12 @@ export async function ensureSandboxWorkspaceLayout(
   const cfg = localWorkspace ? { ...selected.cfg, workspaceAccess: "rw" as const } : selected.cfg;
   const layout = resolveSandboxWorkspaceLayoutPaths({
     cfg,
-    dockerDaemonId: params.dockerDaemonId,
+    temporaryDocker: params.dockerDaemonId
+      ? {
+          daemonId: params.dockerDaemonId,
+          resolveContainerName: (scopeKey) => resolveSandboxContainerName("docker", cfg, scopeKey),
+        }
+      : undefined,
     dockerNamespace: params.dockerNamespace,
     readOnlyResourceMounts: params.readOnlyResourceMounts,
     rawSessionKey,
@@ -141,7 +148,7 @@ export async function ensureSandboxWorkspaceLayout(
         : runtime.isolationSubject,
     workspaceDir: localWorkspace?.workspaceDir ?? params.workspaceDir,
   });
-  const { agentWorkspaceDir, sandboxWorkspaceDir, scopeKey, workspaceDir, temporarySkillsDir } =
+  const { agentWorkspaceDir, sandboxWorkspaceDir, scopeKey, workspaceDir, temporarySkills } =
     layout;
   let { skillsWorkspaceDir, reusableSkills } = layout;
 
@@ -177,7 +184,7 @@ export async function ensureSandboxWorkspaceLayout(
     prepareSandboxMountSources(mountSources(skillsDir), assertCurrent, guard?.stateOwnerPath);
   const namespace = params.dockerNamespace;
   let mountPlan: SandboxMountPlan | undefined;
-  if (temporarySkillsDir) {
+  if (temporarySkills) {
     const prepareProtectedPlan = async (skillsDir: string) => {
       try {
         await prepareSources(skillsDir);
@@ -216,7 +223,7 @@ export async function ensureSandboxWorkspaceLayout(
     };
     mountPlan = await prepareProtectedPlan(skillsWorkspaceDir);
     if (!mountPlan && reusableSkills) {
-      skillsWorkspaceDir = temporarySkillsDir;
+      skillsWorkspaceDir = temporarySkills.privateSkillsWorkspaceDir;
       reusableSkills = undefined;
       mountPlan = await prepareProtectedPlan(skillsWorkspaceDir);
     }
@@ -303,10 +310,11 @@ export async function ensureSandboxWorkspaceLayout(
       }
     }
   }
-  if (mountPlan) {
+  if (mountPlan && temporarySkills) {
     const owner = reusableSkills;
     const directory = path.join(skillsWorkspaceDir, "skills");
     result.temporarySkills = {
+      containerName: temporarySkills.containerName,
       mountPlan,
       sync: async () => {
         if (owner) {

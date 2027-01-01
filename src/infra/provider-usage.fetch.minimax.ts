@@ -368,7 +368,8 @@ export async function fetchMinimaxUsage(
 
   const baseResp = isRecord(data.base_resp) ? (data.base_resp as MinimaxBaseResp) : undefined;
   if (baseResp && typeof baseResp.status_code === "number" && baseResp.status_code !== 0) {
-    return buildUsageErrorSnapshot("minimax", baseResp.status_msg?.trim() || "API error");
+    const statusMsg = typeof baseResp.status_msg === "string" ? baseResp.status_msg.trim() : "";
+    return buildUsageErrorSnapshot("minimax", statusMsg || "API error");
   }
 
   const payload = isRecord(data.data) ? data.data : data;

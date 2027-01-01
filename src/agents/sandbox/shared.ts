@@ -174,9 +174,9 @@ export function protectsTemporarySkills(
 export function resolveSandboxWorkspaceLayoutPaths(params: {
   cfg: Pick<SandboxConfig, "scope" | "workspaceAccess" | "workspaceRoot"> & {
     backend?: SandboxConfig["backend"];
-    docker?: Pick<SandboxConfig["docker"], "containerPrefix" | "workdir" | "binds" | "tmpfs">;
+    docker?: Pick<SandboxConfig["docker"], "workdir" | "binds" | "tmpfs">;
   };
-  dockerDaemonId?: string;
+  temporaryDocker?: { daemonId: string; resolveContainerName: (scopeKey: string) => string };
   dockerNamespace?: readonly InspectedSandboxMount[];
   readOnlyResourceMounts?: SandboxMountPlanInput["readOnlyResourceMounts"];
   rawSessionKey: string;
@@ -203,7 +203,7 @@ export function resolveSandboxWorkspaceLayoutPaths(params: {
     params.cfg.workspaceAccess === "rw" ? agentWorkspaceDir : sandboxWorkspaceDir;
   const { backend, docker, scope, workspaceAccess } = params.cfg;
   const reusableRoot =
-    params.dockerDaemonId &&
+    params.temporaryDocker?.daemonId &&
     normalizeLowercaseStringOrEmpty(backend) === "docker" &&
     workspaceAccess === "rw" &&
     scope !== "session" &&
@@ -221,10 +221,12 @@ export function resolveSandboxWorkspaceLayoutPaths(params: {
       : sandboxWorkspaceDir;
   let skillsWorkspaceDir = privateSkillsWorkspaceDir;
   let reusableSkills;
-  if (reusableRoot && docker) {
-    const slug = scope === "shared" ? "shared" : slugifySessionKey(scopeKey);
-    const name = buildSandboxContainerName(docker.containerPrefix, slug);
-    const owner = hashTextSha256(JSON.stringify([params.dockerDaemonId, name])).slice(0, 32);
+  let temporarySkills;
+  if (reusableRoot && docker && params.temporaryDocker) {
+    const { daemonId, resolveContainerName } = params.temporaryDocker;
+    const containerName = resolveContainerName(scopeKey);
+    temporarySkills = { containerName, privateSkillsWorkspaceDir };
+    const owner = hashTextSha256(JSON.stringify([daemonId, containerName])).slice(0, 32);
     const state = resolveSandboxHostPathViaExistingAncestor(reusableRoot.stateDir);
     const root = path.join(state, "sandbox", "skills-workspaces", "agent-exec", owner);
     const candidate = resolveMaterializedSandboxSkillsWorkspaceDir(root);
@@ -281,7 +283,7 @@ export function resolveSandboxWorkspaceLayoutPaths(params: {
     scopeKey,
     sandboxWorkspaceDir,
     skillsWorkspaceDir,
-    temporarySkillsDir: reusableRoot ? privateSkillsWorkspaceDir : undefined,
+    temporarySkills,
     reusableSkills,
     workspaceDir,
     workspaceSource: params.cfg.workspaceAccess === "rw" ? "agent" : "sandbox",

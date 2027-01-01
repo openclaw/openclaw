@@ -147,7 +147,9 @@ export async function ensureSandboxContainer<T>(
   prepare?: (allocation: SandboxContainerAllocation) => Promise<T>,
 ) {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.lifecycle_wait");
-  const containerName = resolveSandboxContainerName(params.engine.id, params.cfg, params.scopeKey);
+  const containerName =
+    params.temporarySkills?.containerName ??
+    resolveSandboxContainerName(params.engine.id, params.cfg, params.scopeKey);
 
   return await withSandboxContainerLifecycle(
     containerName,

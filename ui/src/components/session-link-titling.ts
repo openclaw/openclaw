@@ -267,7 +267,7 @@ export class SessionLinkTitler {
     return (cached?.promise ?? this.loadTitle(target)).then(
       (title) => {
         if (this.currentScope() === scope && this.registered.get(entry.element) === entry) {
-          const current = this.cache.get(target.sessionKey) ?? this.cachedOrSeededEntry(target);
+          const current = this.cache.get(this.cacheKey(target)) ?? this.cachedOrSeededEntry(target);
           this.stampAnchor(entry, target, current?.value ?? title);
         }
       },
@@ -458,9 +458,10 @@ export class SessionLinkTitler {
         namespace: reference.namespace,
       };
       const title = readNonBlankString(result.displayName);
-      if (title && this.scope === scope && !this.cache.has(target.sessionKey)) {
+      const cacheKey = this.cacheKey(target);
+      if (title && this.scope === scope && !this.cache.has(cacheKey)) {
         const value = { ...target, title };
-        this.remember(this.cache, target.sessionKey, {
+        this.remember(this.cache, cacheKey, {
           expiresAt: Date.now() + SUCCESS_CACHE_MS,
           promise: Promise.resolve(value),
           value,
@@ -512,18 +513,25 @@ export class SessionLinkTitler {
     return entry.promise;
   }
 
+  private cacheKey({ sessionKey: key, agentId }: SessionTitleTarget): string {
+    return key === "global" || key === "unknown" ? `agent::${agentId}:${key}` : key;
+  }
+
   private cachedOrSeededEntry(target: SessionTitleTarget): CacheEntry | undefined {
     const now = Date.now();
-    const cached = this.cache.get(target.sessionKey);
-    const row = this.context?.sessions.state.result?.sessions.find((candidate) =>
-      areUiSessionKeysEquivalent(candidate.key, target.sessionKey),
+    const cacheKey = this.cacheKey(target);
+    const cached = this.cache.get(cacheKey);
+    const row = this.context?.sessions.state.result?.sessions.find(
+      (candidate) =>
+        areUiSessionKeysEquivalent(candidate.key, target.sessionKey) &&
+        (cacheKey === target.sessionKey || candidate.agentId === target.agentId),
     );
     if (!row) {
       if (cached && (cached.pending || cached.expiresAt > now)) {
-        this.remember(this.cache, target.sessionKey, cached);
+        this.remember(this.cache, cacheKey, cached);
         return cached;
       }
-      this.cache.delete(target.sessionKey);
+      this.cache.delete(cacheKey);
       return undefined;
     }
     const value: SessionTitle = {
@@ -539,11 +547,11 @@ export class SessionLinkTitler {
       cached.value.agentId === value.agentId &&
       cached.value.title === value.title
     ) {
-      this.remember(this.cache, target.sessionKey, cached);
+      this.remember(this.cache, cacheKey, cached);
       return cached;
     }
     const entry = { expiresAt: now + SUCCESS_CACHE_MS, promise: Promise.resolve(value), value };
-    this.remember(this.cache, target.sessionKey, entry);
+    this.remember(this.cache, cacheKey, entry);
     return entry;
   }
 
@@ -553,14 +561,18 @@ export class SessionLinkTitler {
       return Promise.resolve(undefined);
     }
     const scope = this.currentScope();
-    return this.load(this.cache, target.sessionKey, async () => {
+    const cacheKey = this.cacheKey(target);
+    return this.load(this.cache, cacheKey, async () => {
       if (!this.canRead("controlUi.sessionPreview", client, scope)) {
         throw new Error("Session title requires a connected Gateway");
       }
       const value = await client.request<ControlUiSessionPreview>("controlUi.sessionPreview", {
         sessionKey: target.sessionKey,
       });
-      if (value.status !== "ok") {
+      if (
+        value.status !== "ok" ||
+        (cacheKey !== target.sessionKey && value.agentId !== target.agentId)
+      ) {
         throw new Error("Session title unavailable");
       }
       return {

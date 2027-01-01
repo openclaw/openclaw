@@ -731,7 +731,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       workspaceAccess: cfg.workspaceAccess,
       tmpfs: cfg.docker.tmpfs,
     });
-    return { mountPlan, sync };
+    return { containerName: "test-prepared-sandbox", mountPlan, sync };
   }
 
   it("leaves temporary skills intact when Docker cannot inspect the existing container", async () => {
@@ -752,6 +752,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     cfg.docker.tmpfs = ["/tmp:size=32m"];
     const temporarySkills = await prepareTemporarySkills(syncSkills);
     const first = await ensure({ temporarySkills });
+    expect(first.containerName).toBe(temporarySkills.containerName);
     expect(first.mountPlan).toBe(temporarySkills.mountPlan);
     expect(syncSkills).toHaveBeenCalledOnce();
     spawnState.mounts = JSON.stringify([mount(workspaceDir, "/workspace")]);
