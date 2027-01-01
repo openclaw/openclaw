@@ -29,7 +29,7 @@ import { beginDiscordActiveTurnThreadRoute } from "../active-turn-thread-route.j
 import { chunkDiscordTextWithMode } from "../chunk.js";
 import { withDiscordReactionTracking } from "../internal/reaction-tracking.js";
 import { discordTextHasBroadcastMention } from "../mentions.js";
-import { resolveDiscordOutboundSessionRoute } from "../outbound-session-route.js";
+import { buildDiscordDmTranscriptRoute } from "../outbound-session-route.js";
 import { createDiscordHistoryEditWindow, type DiscordHistoryEditWindow } from "./history-edits.js";
 import { resolveDiscordReferencedReplyMessage } from "./message-forwarded.js";
 import { buildDiscordMessageProcessContext } from "./message-handler.context.js";
@@ -436,13 +436,14 @@ async function processDiscordMessageWithHistory(
     const transcriptRoute =
       isDirectMessage &&
       !deliverySession &&
-      !ctx.threadBinding &&
+      ctxPayload.SessionKey &&
       deliverTarget === `channel:${messageChannelId}`
-        ? await resolveDiscordOutboundSessionRoute({
+        ? await buildDiscordDmTranscriptRoute({
             cfg,
             agentId: route.agentId,
             accountId,
-            target: `user:${ctx.author.id}`,
+            userId: ctx.author.id,
+            sessionKey: ctxPayload.SessionKey,
           })
         : undefined;
     const deliveryOptions = {

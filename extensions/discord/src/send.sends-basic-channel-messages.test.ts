@@ -22,6 +22,7 @@ vi.mock("openclaw/plugin-sdk/web-media", () => discordWebMediaMockFactory());
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import { rememberDiscordDirectoryUser } from "./directory-cache.js";
 import { clearDiscordDirectoryCacheForTest } from "./directory-cache.test-support.js";
+import { clearDiscordDmChannelCacheForTest } from "./dm-channel-cache.js";
 import { DiscordError } from "./internal/rest.js";
 import {
   deleteMessageDiscord,
@@ -135,6 +136,7 @@ const DISCORD_MARKDOWN_GOLDENS = [
 beforeEach(() => {
   vi.clearAllMocks();
   clearDiscordDirectoryCacheForTest();
+  clearDiscordDmChannelCacheForTest();
 });
 
 function expectSingleReceiptPart(receipt: unknown, expected: Record<string, unknown>) {
@@ -520,6 +522,12 @@ it("starts DM when recipient is a user", async () => {
   expect(requestPath(postMock, 1)).toBe(Routes.channelMessages("chan1"));
   expect(requestBody(postMock, 1).content).toBe("hiya");
   expect(res.channelId).toBe("chan1");
+
+  queue(postMock, { id: "msg2", channel_id: "chan1" });
+  const second = await send("again", {}, "user:123");
+  expect(postMock).toHaveBeenCalledTimes(3);
+  expect(requestPath(postMock, 2)).toBe(Routes.channelMessages("chan1"));
+  expect(second.channelId).toBe("chan1");
 });
 
 it.each([

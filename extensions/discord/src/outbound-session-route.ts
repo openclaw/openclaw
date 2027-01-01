@@ -3,6 +3,11 @@ import { buildThreadAwareOutboundSessionRoute } from "openclaw/plugin-sdk/channe
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { buildOutboundBaseSessionKey, type RoutePeer } from "openclaw/plugin-sdk/routing";
 import { createDiscordClient } from "./client.js";
+import {
+  lookupDiscordDmRecipient,
+  rememberDiscordDmChannel,
+  type DiscordDmChannelCacheScope,
+} from "./dm-channel-cache.js";
 import { getChannel } from "./internal/api.messages.js";
 import { parseDiscordTarget } from "./target-parsing.js";
 
@@ -11,48 +16,60 @@ export type ResolveDiscordOutboundSessionRouteParams = {
   agentId: string;
   accountId?: string | null;
   target: string;
-  resolvedTarget?: { kind: string };
+  resolvedTarget?: { kind: string; source?: "normalized" | "directory" };
   replyToId?: string | null;
   threadId?: string | number | null;
   assertDirectAdapterHandoff?: () => void;
   fetchChannel?: (channelId: string) => Promise<APIChannel | undefined>;
 };
 
-const dmRecipientByChannel = new Map<string, string | null>();
-const DM_RECIPIENT_CACHE_LIMIT = 1024;
-
 async function resolveDmRecipientId(
   params: ResolveDiscordOutboundSessionRouteParams,
   channelId: string,
 ): Promise<string | null> {
-  const cacheKey = params.fetchChannel
-    ? undefined
-    : `${params.accountId ?? "default"}:${channelId}`;
-  if (cacheKey && dmRecipientByChannel.has(cacheKey)) {
-    return dmRecipientByChannel.get(cacheKey) ?? null;
+  try {
+    params.assertDirectAdapterHandoff?.();
+  } catch {
+    return null;
+  }
+  let scope: DiscordDmChannelCacheScope | undefined;
+  let fetchChannel = params.fetchChannel;
+  if (!fetchChannel) {
+    let client: ReturnType<typeof createDiscordClient>;
+    try {
+      client = createDiscordClient({
+        cfg: params.cfg,
+        accountId: params.accountId ?? undefined,
+      });
+    } catch {
+      return null;
+    }
+    scope = { accountId: client.account.accountId, token: client.token };
+    const cached = lookupDiscordDmRecipient(scope, channelId);
+    if (cached !== undefined) {
+      return cached;
+    }
+    fetchChannel = async (id) => await getChannel(client.rest, id);
   }
   let channel: APIChannel | undefined;
   try {
-    params.assertDirectAdapterHandoff?.();
-    channel = params.fetchChannel
-      ? await params.fetchChannel(channelId)
-      : await getChannel(
-          createDiscordClient({ cfg: params.cfg, accountId: params.accountId ?? undefined }).rest,
-          channelId,
-        );
+    channel = await fetchChannel(channelId);
   } catch {
     return null;
   }
   if (!channel) {
     return null;
   }
-  const recipients = channel.type === ChannelType.DM ? (channel.recipients ?? []) : [];
-  const recipientId = recipients.length === 1 ? (recipients[0]?.id ?? null) : null;
-  if (cacheKey) {
-    if (dmRecipientByChannel.size >= DM_RECIPIENT_CACHE_LIMIT) {
-      dmRecipientByChannel.clear();
-    }
-    dmRecipientByChannel.set(cacheKey, recipientId);
+  const recipients =
+    channel.type === ChannelType.DM && !("guild_id" in channel && channel.guild_id)
+      ? (channel.recipients ?? [])
+      : [];
+  const recipientId =
+    recipients.length === 1 && /^\d+$/.test(recipients[0]?.id ?? "")
+      ? (recipients[0]?.id ?? null)
+      : null;
+  if (scope) {
+    rememberDiscordDmChannel(scope, channelId, recipientId);
   }
   return recipientId;
 }
@@ -69,7 +86,12 @@ export async function resolveDiscordOutboundSessionRoute(
   const explicitThreadId = params.threadId == null ? undefined : String(params.threadId).trim();
   let peerId = explicitThreadId || parsed.id;
   let isDm = parsed.kind === "user" && !explicitThreadId;
-  if (!isDm && !explicitThreadId && /^\d+$/.test(parsed.id)) {
+  if (
+    !isDm &&
+    !explicitThreadId &&
+    params.resolvedTarget?.source !== "directory" &&
+    /^\d+$/.test(parsed.id)
+  ) {
     const recipientId = await resolveDmRecipientId(params, parsed.id);
     if (recipientId) {
       peerId = recipientId;
@@ -117,4 +139,23 @@ function resolveDiscordOutboundTargetKindHint(params: {
   }
 
   return /^(user:|discord:|@|<@!?)/i.test(params.target.trim()) ? "user" : "channel";
+}
+
+export async function buildDiscordDmTranscriptRoute(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  accountId?: string | null;
+  userId: string;
+  sessionKey: string;
+}) {
+  const route = await resolveDiscordOutboundSessionRoute({
+    cfg: params.cfg,
+    agentId: params.agentId,
+    accountId: params.accountId,
+    target: `user:${params.userId}`,
+  });
+  if (!route) {
+    return undefined;
+  }
+  return { ...route, sessionKey: params.sessionKey, baseSessionKey: params.sessionKey };
 }

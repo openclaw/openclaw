@@ -299,7 +299,12 @@ export async function sendVoiceMessageDiscord(
             { cfg, accountId: accountInfo.accountId },
             { defaultKind: "channel" },
           );
-          const resolvedChannelId = (await resolveChannelId(rest, recipient, request)).channelId;
+          const resolvedChannelId = (
+            await resolveChannelId(rest, recipient, request, {
+              accountId: accountInfo.accountId,
+              token,
+            })
+          ).channelId;
           channelId = resolvedChannelId;
 
           ogg = await ensureOggOpus(localInputPath);

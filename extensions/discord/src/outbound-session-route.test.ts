@@ -1,6 +1,9 @@
 import { ChannelType, type APIChannel } from "discord-api-types/v10";
 import { describe, expect, it, vi } from "vitest";
-import { resolveDiscordOutboundSessionRoute } from "./outbound-session-route.js";
+import {
+  buildDiscordDmTranscriptRoute,
+  resolveDiscordOutboundSessionRoute,
+} from "./outbound-session-route.js";
 
 describe("resolveDiscordOutboundSessionRoute", () => {
   it("keeps explicit delivery thread ids without adding a session suffix", async () => {
@@ -175,6 +178,61 @@ describe("resolveDiscordOutboundSessionRoute", () => {
     expect(route).toMatchObject({
       chatType: "channel",
       peer: { kind: "channel", id: "666" },
+    });
+  });
+
+  it("does not look up channel metadata for directory entries", async () => {
+    const fetchChannel = vi.fn(async () => undefined);
+    const route = await resolveDiscordOutboundSessionRoute({
+      cfg: {},
+      agentId: "main",
+      target: "channel:111",
+      resolvedTarget: { kind: "channel", source: "directory" },
+      fetchChannel,
+    });
+
+    expect(fetchChannel).not.toHaveBeenCalled();
+    expect(route).toMatchObject({
+      chatType: "channel",
+      peer: { kind: "channel", id: "111" },
+      sessionKey: "agent:main:discord:channel:111",
+    });
+  });
+
+  it("keeps the channel route when DM metadata carries a guild id", async () => {
+    const route = await resolveDiscordOutboundSessionRoute({
+      cfg: {},
+      agentId: "main",
+      target: "channel:111",
+      fetchChannel: async () =>
+        ({
+          id: "111",
+          type: ChannelType.DM,
+          guild_id: "999",
+          recipients: [{ id: "222" }],
+        }) as unknown as APIChannel,
+    });
+
+    expect(route).toMatchObject({
+      chatType: "channel",
+      peer: { kind: "channel", id: "111" },
+    });
+  });
+
+  it("pins DM replies to the effective session instead of the global dmScope", async () => {
+    const route = await buildDiscordDmTranscriptRoute({
+      cfg: { session: { dmScope: "main" } },
+      agentId: "main",
+      userId: "222",
+      sessionKey: "agent:main:discord:direct:222:isolated-binding",
+    });
+
+    expect(route).toMatchObject({
+      baseSessionKey: "agent:main:discord:direct:222:isolated-binding",
+      chatType: "direct",
+      peer: { kind: "direct", id: "222" },
+      sessionKey: "agent:main:discord:direct:222:isolated-binding",
+      to: "user:222",
     });
   });
 });

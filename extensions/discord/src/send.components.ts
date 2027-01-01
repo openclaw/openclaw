@@ -134,7 +134,10 @@ async function writeDiscordComponentMessage(
     { cfg, accountId: accountInfo.accountId },
     { defaultKind: "channel" },
   );
-  const { channelId } = await resolveChannelId(rest, recipient, request);
+  const { channelId } = await resolveChannelId(rest, recipient, request, {
+    accountId: accountInfo.accountId,
+    token,
+  });
   if (creating) {
     const channel = await resolveDiscordChannel(rest, channelId);
     if (channel && DISCORD_FORUM_LIKE_TYPES.has(channel.type)) {
