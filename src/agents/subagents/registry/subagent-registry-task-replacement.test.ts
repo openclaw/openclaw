@@ -49,6 +49,7 @@ import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js"
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
 import {
   adoptPausedSubagentRunForFollowUp,
+  adoptRestartRetainedSubagentRun,
   registerSubagentRun,
   replaceSubagentRunAfterSteerCore,
 } from "./subagent-registry.js";
@@ -202,6 +203,39 @@ it("keeps the parent's observed CLI tools for a resumed child but not a new task
   expect(replay()).toEqual(tools);
   await register("unrelated", childSessionKey, identity.sessionId, { sessionEntry: identity });
   expect(replay()).toBeUndefined();
+});
+
+it("saves only the tool limit each run of a waiting helper was started with", async () => {
+  const childSessionKey = "agent:main:subagent:tool-limit";
+  const sessionId = "tool-limit-session";
+  const pause = (runId: string) =>
+    updateRun(runId, (row) => {
+      row.pauseReason = "sessions_yield";
+      row.execution = { ...row.execution, status: "terminal", endedAt: 1 };
+    });
+  await writeSession(childSessionKey, sessionId);
+  await register("started", childSessionKey, sessionId, { expectsCompletionMessage: true });
+  await pause("started");
+  await expect(
+    adoptPausedSubagentRunForFollowUp({
+      childSessionKey,
+      sessionEntry: { sessionId },
+      runId: "without-tools",
+      task: "summarize",
+      toolsAllow: [],
+    }),
+  ).resolves.toBe(true);
+  expect(subagentRuns.get("without-tools")?.toolsAllow).toEqual([]);
+
+  await pause("without-tools");
+  await expect(
+    adoptRestartRetainedSubagentRun({ childSessionKey, runId: "restarted" }),
+  ).resolves.toBe(true);
+  expect(subagentRuns.get("restarted")?.toolsAllow).toEqual([]);
+
+  await expect(replaceRun("restarted", "woken")).resolves.toBe(true);
+  expect(subagentRuns.get("woken")).toBeDefined();
+  expect(subagentRuns.get("woken")?.toolsAllow).toBeUndefined();
 });
 
 it("ignores an unregistered emitter instead of rewriting terminal tasks sharing its session", async () => {

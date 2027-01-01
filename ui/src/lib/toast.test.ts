@@ -116,6 +116,7 @@ describe("shared toast", () => {
       expect.stringMatching(/^Pause: “Cookie: .*, Billing token=/),
     ]);
     expect(names.join(" ")).not.toContain("example-secret-123456");
+    expect(names.join(" ")).not.toContain("cleanup");
     showToast({ severity: "warning", message: "Plain", actionLabel: "Undo", onAction: () => {} });
     await settleHost(host);
     expect(host.querySelector(".app-toast__action")?.hasAttribute("aria-label")).toBe(false);
