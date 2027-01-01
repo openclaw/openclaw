@@ -53,17 +53,20 @@ const detection = setup.makeDetection({
 suite.define(() => {
   it.each(
     [false, true].flatMap((retry) =>
-      [false, true].map((verificationFirst) => ({ retry, verificationFirst })),
+      (["cancel first", "verification first", "cancel timeout"] as const).map((order) => ({
+        retry,
+        order,
+      })),
     ),
   )(
-    "cancels first-model verification while the local scan is held (retry: $retry, verification first: $verificationFirst)",
-    async ({ retry, verificationFirst }) => {
+    "cancels first-model verification while the local scan is held (retry: $retry, $order)",
+    async ({ retry, order }) => {
       await suite.withPage(
         { viewport: { width: 820, height: 900 }, reducedMotion: "reduce" },
         async ({ page }) => {
-          const { detect, activate, cancel } = setup.setupRpc;
+          const { detect, activate, cancel, next: wizardNext } = setup.setupRpc;
           const gateway = await installSetupGateway(page, {
-            featureMethods: [detect, activate, cancel, "models.authSetApiKey"],
+            featureMethods: [detect, activate, cancel, wizardNext, "models.authSetApiKey"],
             deferredMethods: [detect, activate],
             methodResponses: {
               "config.get": sourceConfigSnapshot({}, "first-key"),
@@ -147,10 +150,24 @@ suite.define(() => {
               await page.screenshot({ animations: "disabled", caret: "hide" }),
             );
           }
+          if (order === "cancel timeout") {
+            await gateway.deferNext(wizardNext);
+            await gateway.resolveDeferred(activate, { done: false, status: "running", sessionId });
+            expect((await gateway.waitForRequest(wizardNext)).params).toMatchObject({ sessionId });
+          }
           await gateway.deferNext(cancel);
-          await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+          const cancelButton = dialog.getByRole("button", { name: "Cancel", exact: true });
+          await cancelButton.click();
           expect((await gateway.waitForRequest(cancel)).params).toEqual({ sessionId });
-          await gateway.resolveDeferred(verificationFirst ? activate : cancel);
+          if (order === "cancel timeout") {
+            await gateway.rejectDeferred(cancel, { message: "Cancel request timed out." });
+            await dialog.getByText(/Couldn’t confirm cancellation/u).waitFor();
+            await expect.poll(() => cancelButton.isEnabled()).toBe(true);
+            expect(await search.isVisible()).toBe(false);
+            await gateway.resolveDeferred(wizardNext, { done: true, status: "cancelled" });
+          } else {
+            await gateway.resolveDeferred(order === "verification first" ? activate : cancel);
+          }
           await expect.poll(() => search.isVisible()).toBe(true);
           expect(await search.inputValue()).toBe("ollama");
           await expect
@@ -160,13 +177,16 @@ suite.define(() => {
                 .isEnabled(),
             )
             .toBe(true);
-          await gateway.resolveDeferred(verificationFirst ? cancel : activate);
+          if (order !== "cancel timeout") {
+            await gateway.resolveDeferred(order === "verification first" ? cancel : activate);
+          }
           await gateway.resolveDeferred(detect);
           await dialog.locator(".model-provider-catalog__refresh:enabled").waitFor();
           expect(await search.inputValue()).toBe("ollama");
           expect(await dialog.locator("[data-models-key-dialog]").count()).toBe(0);
           await setup.expectRequestCounts(gateway, {
             [activate]: retry ? 2 : 1,
+            [wizardNext]: order === "cancel timeout" ? 1 : 0,
             [cancel]: 1,
             "openclaw.setup.activate": 0,
             "models.authSetApiKey": 1,
