@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { createMountedPanes, refreshPane } from "./chat-pane-mounted.test-support.ts";
 import {
   installTranscriptDomMocks,
@@ -150,5 +151,43 @@ it.each(["hidden", "closed"])("cancels a running check when the chat is %s", asy
   }
   expect(signal?.aborted).toBe(true);
   await vi.advanceTimersByTimeAsync(60_000);
+  expect(gateway.checks).toBe(1);
+});
+
+it("restores live updates that fail after the chat has loaded", async () => {
+  const { gateway, pane } = await mountFailedPane();
+  gateway.recover();
+  await vi.advanceTimersByTimeAsync(11_000);
+  expect(getChatHistoryLoadState(pane.state).phase).toBe("committed");
+  gateway.subscribe = () => {
+    throw failure(true);
+  };
+  void syncSelectedSessionMessageSubscription(pane.state, { force: true });
+  await vi.advanceTimersByTimeAsync(65_000);
+  expect(getChatHistoryLoadState(pane.state).phase).toBe("failed");
+  gateway.recover();
+  await vi.advanceTimersByTimeAsync(301_000);
+  expect(getChatHistoryLoadState(pane.state).phase).toBe("committed");
+  expect(pane.state.chatMessages).toMatchObject([older, newer]);
+});
+
+it("starts with the short pause again when the chat is shown again", async () => {
+  const { gateway, pane, visibility } = await mountFailedPane();
+  gateway.check = () => ({ messages: [newer], sessionId });
+  await vi.advanceTimersByTimeAsync(300_000);
+  visibility.mockReturnValue("hidden");
+  document.dispatchEvent(new Event("visibilitychange"));
+  visibility.mockReturnValue("visible");
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.advanceTimersByTimeAsync(1_000);
+  for (let second = 0; second < 90; second += 1) {
+    if (getChatHistoryLoadState(pane.state).phase === "failed") {
+      break;
+    }
+    await vi.advanceTimersByTimeAsync(1_000);
+  }
+  expect(getChatHistoryLoadState(pane.state).phase).toBe("failed");
+  gateway.checks = 0;
+  await vi.advanceTimersByTimeAsync(11_000);
   expect(gateway.checks).toBe(1);
 });
