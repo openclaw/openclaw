@@ -741,8 +741,8 @@ function isDefaultWorkspaceName(name: string): boolean {
   );
 }
 
-function ignoreLauncherLoop(error: unknown): undefined {
-  if (!hasNodeErrorCode(error, "ELOOP")) {
+function ignoreUnavailableLauncher(error: unknown): undefined {
+  if (!isMissingPathError(error) && !hasNodeErrorCode(error, "ELOOP")) {
     throw error;
   }
 }
@@ -815,7 +815,7 @@ async function resolveStateCleanupWorkspaces(
       OPENCLAW_STATE_DIR: stateDir,
     });
     const installations = await (process.platform === "linux"
-      ? terminal.catch(ignoreLauncherLoop)
+      ? terminal.catch(ignoreUnavailableLauncher)
       : terminal);
     for (const installation of installations ?? []) {
       paths.add(installation);
@@ -828,7 +828,7 @@ async function resolveStateCleanupWorkspaces(
   if (
     path.dirname(prefix) === tools &&
     isOpenClawOwnedPackagePrefix(prefix, stateDir) &&
-    (await lstatIfExists(launcher).catch(ignoreLauncherLoop))?.isFile() &&
+    (await lstatIfExists(launcher).catch(ignoreUnavailableLauncher))?.isFile() &&
     (await readPackageName(path.join(packageReleaseGlobalRoot(prefix), "openclaw"))) === "openclaw"
   ) {
     paths.add(launcher);

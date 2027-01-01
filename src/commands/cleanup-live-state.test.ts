@@ -634,14 +634,22 @@ it.skipIf(process.platform === "win32").for(["reset", "uninstall"] as const)(
   },
 );
 
-it.runIf(process.platform === "linux")("removes state when bin is a symlink loop", async () => {
+it.runIf(process.platform === "linux").for([
+  ["symlink loop", "full uninstall"],
+  ["file", "state-only uninstall"],
+  ["file", "reset"],
+] as const)("removes state with a %s at bin during %s", async ([bin, scope]) => {
   const state = await makeState();
   const runtime = "tools/node-v24.24.0";
   await state.writeJson(`${runtime}/lib/node_modules/openclaw/package.json`, { name: "openclaw" });
   await fs.symlink(state.statePath(runtime), state.statePath("tools/node"));
-  await fs.symlink("bin", state.statePath("bin"));
+  if (bin === "symlink loop") {
+    await fs.symlink("bin", state.statePath("bin"));
+  } else {
+    await state.writeText("bin", "remove");
+  }
 
-  await runCleanup(true, quietRuntime(), true);
+  await runCleanup(scope !== "reset", quietRuntime(), scope === "full uninstall");
 
   await expect(fs.lstat(state.stateDir)).rejects.toMatchObject({ code: "ENOENT" });
 });
