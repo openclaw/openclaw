@@ -40,6 +40,12 @@ import {
   migrateStoredHeartbeatTaskJobs,
 } from "./doctor-heartbeat-task-migration.js";
 
+const cliProfile = vi.hoisted((): { selected?: string } => ({}));
+vi.mock("../cli/profile.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/profile.js")>()),
+  getSelectedCliProfile: () => cliProfile.selected,
+}));
+
 let savedEnv: ReturnType<typeof captureEnv>;
 
 function createTestCronService(storePath: string, cfg: OpenClawConfig, nowMs: number): CronService {
@@ -62,6 +68,7 @@ function createTestCronService(storePath: string, cfg: OpenClawConfig, nowMs: nu
 }
 
 beforeEach(() => {
+  cliProfile.selected = undefined;
   savedEnv = captureEnv(["HOME", "OPENCLAW_STATE_DIR"]);
 });
 
@@ -462,14 +469,19 @@ describe("heartbeat scratch task cron migration", () => {
       OPENCLAW_CONTAINER_HINT: undefined,
     };
     const repairHintCases = [
-      [{}, "openclaw doctor --fix"],
-      [{ OPENCLAW_PROFILE: "work" }, "openclaw --profile work doctor --fix"],
-      [{ OPENCLAW_PROFILE: "default" }, "openclaw --profile default doctor --fix"],
-      [{ OPENCLAW_CONTAINER_HINT: "demo" }, "openclaw --container demo doctor --fix"],
+      [undefined, undefined, "openclaw doctor --fix"],
+      [undefined, "default", "openclaw doctor --fix"],
+      ["work", "work", "openclaw --profile work doctor --fix"],
+      ["default", "default", "openclaw --profile default doctor --fix"],
+      ["default", undefined, "openclaw --profile default doctor --fix"],
     ] as const;
-    for (const [extraEnv, expectedCommand] of repairHintCases) {
+    for (const [selected, inherited, expectedCommand] of repairHintCases) {
+      cliProfile.selected = selected;
       await expect(
-        collectHeartbeatTaskMigrationFindings(fixture.cfg, { ...baseEnv, ...extraEnv }),
+        collectHeartbeatTaskMigrationFindings(fixture.cfg, {
+          ...baseEnv,
+          OPENCLAW_PROFILE: inherited,
+        }),
       ).resolves.toEqual([
         expect.objectContaining({
           checkId: "core/doctor/heartbeat-task-cron-migration",
@@ -479,6 +491,17 @@ describe("heartbeat scratch task cron migration", () => {
         }),
       ]);
     }
+    cliProfile.selected = undefined;
+    await expect(
+      collectHeartbeatTaskMigrationFindings(fixture.cfg, {
+        ...baseEnv,
+        OPENCLAW_CONTAINER_HINT: "demo",
+      }),
+    ).resolves.toEqual([
+      expect.objectContaining({
+        fixHint: expect.stringContaining("openclaw --container demo doctor --fix"),
+      }),
+    ]);
     const preview = await migrate(fixture, { shouldRepair: false });
     expect(preview).toEqual({ changes: [], warnings: [] });
     expect(await readTasks(fixture)).toEqual([]);
