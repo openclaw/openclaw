@@ -456,7 +456,7 @@ it.each([
     name: "the deny of a parent channel with an accent in its name",
     guild: { ...allow, channels: { "*": {}, café: deny, caf: allow } },
     fetchChannel: cafe,
-    expected: deny.tools,
+    expected: bothLimits,
   },
   {
     name: "the deny of a parent channel listed by its short name",

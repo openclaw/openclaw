@@ -201,7 +201,9 @@ describe("discord group policy", () => {
       const combinations = keys.reduce<Array<Record<string, Entry>>>(
         (previous, key) =>
           previous.flatMap((entries) =>
-            choices.map((entry) => (entry ? { ...entries, [key]: entry } : entries)),
+            choices.map((entry) =>
+              entry ? Object.assign({}, entries, { [key]: entry }) : entries,
+            ),
           ),
         [{}],
       );
@@ -248,9 +250,9 @@ describe("discord group policy", () => {
                   (tools) => allows(tools, tool),
                 ),
               );
-              if (actual.join() !== expected.join()) {
+              if (actual.join(", ") !== expected.join(", ")) {
                 wrong.push(
-                  `${link}, ${senderId}, ${JSON.stringify({ server, channels })}: ${actual.join()}`,
+                  `${link}, ${senderId}, ${JSON.stringify({ server, channels })}: ${actual.join(", ")}`,
                 );
               }
               if (actual.some((tool) => !allows(pick(earlier), tool))) {
