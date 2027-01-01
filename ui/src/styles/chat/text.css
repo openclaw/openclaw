@@ -897,7 +897,7 @@
   text-overflow: ellipsis;
 }
 
-.chat-composer-editor .chat-composer-link,
+.chat-composer-editor :is(span, button).chat-composer-link,
 .chat-text a.markdown-session-link,
 .chat-text a.markdown-template-link {
   background: color-mix(in srgb, var(--github-item-bg) 60%, var(--bg));

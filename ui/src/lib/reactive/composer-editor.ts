@@ -156,7 +156,7 @@ export function createReferenceComposerBinding(
           : undefined;
       startsGroup = false;
       const hasUrl = webScheme.test(node.value);
-      if (!hasCompletedSkill()) {
+      if (hasUrl || !hasCompletedSkill()) {
         entryHistory = snapshot();
         if (
           previousInput &&

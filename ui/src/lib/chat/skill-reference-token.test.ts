@@ -42,6 +42,9 @@ it("only admits skills synchronously when they remain outside the loaded URL spa
     '"https://example.org/"',
   ].map((prefix) => `${prefix}$cla`);
   separate.push("[docs](guide-$cla) https://example.org");
+  for (const outer of ["www.example.org", "ftp://example.org", "//example.org"]) {
+    separate.push(`${outer}/redirect?next=(https://example.net/?q=$cla)`);
+  }
   const literal = [
     "https://example.org/a(b)$cla",
     "Use https://example.org/path($cla)",
