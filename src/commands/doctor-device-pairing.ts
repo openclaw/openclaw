@@ -421,7 +421,7 @@ async function collectLocalDeviceAuthFindings(
       const fixHint =
         decoded.gateway === null
           ? `Reconnect with shared gateway auth to refresh it, or rotate with ${rotateCommand}.`
-          : `Refresh the saved sign-in before reconnecting to the local Gateway for ${sanitizeTerminalText(stateDir)}. Learn more: https://docs.openclaw.ai/cli/devices#doctor-pairing-findings.`;
+          : `Follow the saved sign-in recovery steps for the local Gateway for ${sanitizeTerminalText(stateDir)}. Learn more: https://docs.openclaw.ai/cli/devices#doctor-pairing-findings.`;
       findings.push({
         ...finding,
         requirement: "local-scopes-mismatch",
