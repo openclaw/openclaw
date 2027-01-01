@@ -98,7 +98,7 @@ final class WatchReplyCoordinator {
     private let gateway: GatewayNodeSession
     private let messaging: any WatchMessagingServicing
     private let reportStorageWarning: @MainActor (String?) -> Void
-    private let chatChanged: @MainActor () -> Void
+    private let chatChanged: @MainActor (OpenClawWatchChatDeliveryContext) -> Void
     private var tasks: [CommandKey: Task<Void, Never>] = [:]
     private var pendingResumes: Set<CommandKey> = []
     private var receiptTasks: [ReceiptKey: Task<Void, Never>] = [:]
@@ -111,7 +111,7 @@ final class WatchReplyCoordinator {
         gateway: GatewayNodeSession,
         messaging: any WatchMessagingServicing,
         reportStorageWarning: @escaping @MainActor (String?) -> Void,
-        chatChanged: @escaping @MainActor () -> Void)
+        chatChanged: @escaping @MainActor (OpenClawWatchChatDeliveryContext) -> Void)
     {
         self.journal = journal
         self.gateway = gateway
@@ -318,7 +318,7 @@ final class WatchReplyCoordinator {
                       $0.id == entry.id && $0.attemptVersion == claim.attemptVersion
                   })
             else { return false }
-            if command.kind == .chat { self.chatChanged() }
+            if command.kind == .chat { self.chatChanged(command.context) }
             await self.observe(accepted, transport: transport)
         } catch {
             self.storageFailed()
@@ -423,7 +423,7 @@ final class WatchReplyCoordinator {
                 return
             }
             try await self.sendPendingReceipts()
-            self.chatChanged()
+            if let context = entry.command?.context { self.chatChanged(context) }
         } catch {
             self.storageFailed()
         }

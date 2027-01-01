@@ -101,7 +101,7 @@ struct WatchReplyCoordinatorRecoveryTests {
             var entry: OpenClawWatchMessageEntry?
             for _ in 0..<1000 {
                 entry = try await fixture.journal.entries().first
-                if entry?.receipt?.terminal != nil || interruption == .none && fixture.chatChanges > 0 { break }
+                if entry?.receipt?.terminal != nil || interruption == .none && !fixture.chatChanges.isEmpty { break }
                 try await Task.sleep(for: .milliseconds(10))
             }
             let sends = switch interruption {
@@ -112,7 +112,7 @@ struct WatchReplyCoordinatorRecoveryTests {
             #expect(sent.withLock { $0 } == Array(repeating: command.commandId, count: sends))
             #expect(catalogReads.withLock { $0 } == (interruption == .appClosedOnOlderGateway ? 1 : 0))
             switch (sends, entry?.receipt?.terminal?.outcome) {
-            case (1, nil) where interruption == .none: #expect(fixture.chatChanges == 1)
+            case (1, nil) where interruption == .none: #expect(fixture.chatChanges == [fixture.context])
             case (1, .failed("routing_changed", _)) where interruption == .targetChanged: break
             case (1..., .forwarded) where ![.none, .targetChanged].contains(interruption): break
             case (0, .uncertain): break
