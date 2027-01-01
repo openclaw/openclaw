@@ -14,7 +14,6 @@ import {
   restagePendingInputMessageJson,
   type OwedKind,
 } from "../config/sessions/session-pending-input-value.js";
-import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { parseDiagnosticTraceparent } from "../infra/diagnostic-trace-context.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
@@ -22,7 +21,7 @@ import type { ChatRef } from "./chat-ref.js";
 import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
 type OwedOriginFacts = Readonly<{
-  operatorSource?: QueuedOperatorRecoverySource;
+  operatorSource?: unknown;
   sourcePolicy?: unknown;
   sourceRunId?: string;
   mcpTask?: true;

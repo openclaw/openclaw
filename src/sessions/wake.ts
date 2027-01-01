@@ -5,7 +5,6 @@
  * Each requester in a chat has one loop: take what is waiting, start one turn, look at the row
  * again. One requester who cannot start therefore never delays another.
  * A turn that fails before it reads the row changes nothing; the loop tries again later.
- * A turn that fails after that without an answer leaves the result owed again as a new row.
  * Nothing here is saved. After a restart, startup hands the stored rows back to wakeForOwed.
  */
 import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
@@ -106,6 +105,7 @@ type Waiting = Omit<OwedWake, "admit"> & {
   /** The loop is working on it, so only the loop may end it: its row may already hold others. */
   taken?: boolean;
   cancelTurn?: () => boolean;
+  saving?: Promise<void>;
 };
 
 /** The permissions one attempt holds. */
@@ -175,7 +175,10 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
       // Stop saves its decision at once; the loop may be asleep and only tidies up afterwards.
       releaseRequest: holdExecRequestOwners(
         requestOwners,
-        () => withhold(item.owed, stopCause(requestOwners)),
+        async () => {
+          await item.saving?.catch(() => {});
+          await withhold(item.owed, stopCause(requestOwners));
+        },
         gateway,
       ),
     };
@@ -237,6 +240,12 @@ async function wakeUntilEmpty(waiting: Waiting[], gateway: AbortSignal, onEnd: (
   }
 }
 
+async function saveOwed(item: Waiting): Promise<void> {
+  item.saving = owe(item.owed);
+  await item.saving;
+  item.saving = undefined;
+}
+
 function afterFailedTurn(owed: Owed, outcome: SessionEventOutcome): Owed | undefined {
   const retry = Number(FAILED_TURN_RETRY_ID.exec(owed.id)?.[1] ?? 0) + 1;
   if (
@@ -294,8 +303,8 @@ async function wakeOnce(
     const again =
       stopping || unread || isStopped(head) ? undefined : afterFailedTurn(head.owed, outcome);
     if (again) {
-      await owe(again);
       head.owed = again;
+      await saveOwed(head);
       throw new Error(outcome.error ?? "the turn failed");
     }
     if (!unread) {
@@ -335,6 +344,9 @@ async function refresh(waiting: Waiting[], item: Waiting): Promise<boolean> {
   if (isStopped(item)) {
     await end(waiting, item, stopCause(ownersOf(item)));
     return false;
+  }
+  if (item.saving) {
+    await saveOwed(item);
   }
   const stored = await readPendingOwed(item.owed);
   if (!stored) {
