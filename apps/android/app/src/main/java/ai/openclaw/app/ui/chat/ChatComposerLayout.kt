@@ -779,18 +779,19 @@ private fun ChatComposerFrame(
       val middlePart = middleItem.measure(Constraints(maxWidth = between / 3, maxHeight = controls))
       val editorWidth = between - middlePart.width
       val activityPart = activityItem.measure(Constraints(maxWidth = editorWidth))
+      val verticalEdge = ((constraints.maxHeight - controls) / 2).coerceIn(0, edge)
       val room =
-        if (constraints.hasBoundedHeight) (constraints.maxHeight - edge * 2 - activityPart.height).coerceAtLeast(0) else Constraints.Infinity
+        if (constraints.hasBoundedHeight) (constraints.maxHeight - verticalEdge * 2 - activityPart.height).coerceAtLeast(0) else Constraints.Infinity
       val editorPart = editorItem.measure(Constraints.fixedWidth(editorWidth).copy(maxHeight = room))
       val content = editorPart.height + activityPart.height
       val row = maxOf(controls, content)
-      layout(width, row + edge * 2) {
-        val top = edge + (row - content) / 2
+      layout(width, row + verticalEdge * 2) {
+        val top = verticalEdge + (row - content) / 2
         editorPart.placeRelative(edge + startPart.width, top)
         activityPart.placeRelative(edge + startPart.width, top + editorPart.height)
-        middlePart.placeRelative(edge + startPart.width + editorWidth, edge + (row - middlePart.height) / 2)
-        startPart.placeRelative(edge, edge + (row - startPart.height) / 2)
-        endPart.placeRelative(width - edge - endPart.width, edge + (row - endPart.height) / 2)
+        middlePart.placeRelative(edge + startPart.width + editorWidth, verticalEdge + (row - middlePart.height) / 2)
+        startPart.placeRelative(edge, verticalEdge + (row - startPart.height) / 2)
+        endPart.placeRelative(width - edge - endPart.width, verticalEdge + (row - endPart.height) / 2)
       }
     }
   }
