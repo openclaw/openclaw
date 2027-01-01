@@ -15,6 +15,7 @@ import {
   readDatabase,
   recordProcessExitSnapshot,
 } from "./observations.mjs";
+import { writtenSchemas } from "./written-schemas.mjs";
 
 const fixtureName = "cron-owner-fixture.json";
 const prefix = "owner-proof-";
@@ -435,8 +436,9 @@ function assertUpdated(p, observations, packageRoot) {
   assert.equal(update.run.runId, update.runId);
   assert.equal(update.run.status, "succeeded");
   assert.equal(update.run.phase, "finished");
-  const candidateSchema = readJson(path.join(packageRoot, "package.json")).openclaw.schemaVersions
-    .state;
+  const candidateSchema = writtenSchemas(
+    readJson(path.join(packageRoot, "package.json")).openclaw.schemaVersions,
+  ).state;
   const sharedSchema = readDatabase(p.databasePath, (db) => {
     const userVersion = db.prepare("PRAGMA user_version").get().user_version;
     const deferred = db

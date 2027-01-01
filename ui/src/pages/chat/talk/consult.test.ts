@@ -39,6 +39,7 @@ function consultContext(client: object, overrides: Partial<ConsultParams["ctx"]>
 function consultFixture(
   onStart: (events: ReturnType<typeof createChatEvents>) => void,
   wait?: () => unknown,
+  history?: () => unknown,
 ) {
   const events = createChatEvents();
   const submit = vi.fn();
@@ -49,6 +50,9 @@ function consultFixture(
     }
     if (method === "agent.wait" && wait) {
       return wait();
+    }
+    if (method === "chat.history" && history) {
+      return history();
     }
     throw new Error(`unexpected request: ${method}`);
   });
@@ -329,13 +333,20 @@ describe("RealtimeTalkSession consult handoff", () => {
     });
   });
 
-  it("submits the no-text fallback after an empty final and completed Gateway run", async () => {
+  it.each([
+    { terminalReply: undefined, result: "OpenClaw finished with no text." },
+    { terminalReply: { disposition: "silent" }, result: "OpenClaw finished with no text." },
+    {
+      terminalReply: { disposition: "visible", text: "The answer from the run." },
+      result: "The answer from the run.",
+    },
+  ])("submits $result after an empty final (%#)", async ({ terminalReply, result }) => {
     vi.useFakeTimers();
     const { request, submit, start } = consultFixture(
       (events) => {
         window.setTimeout(() => events.final(), 0);
       },
-      () => ({ runId: "run-1", status: "ok" }),
+      () => ({ runId: "run-1", status: "ok", terminalReply }),
     );
 
     const consult = start();
@@ -349,8 +360,166 @@ describe("RealtimeTalkSession consult handoff", () => {
       runId: "run-1",
       timeoutMs: 120_000,
     });
-    expect(submit).toHaveBeenCalledWith("call-1", {
-      result: "OpenClaw finished with no text.",
+    expect(submit).toHaveBeenCalledWith("call-1", { result });
+  });
+
+  describe("when agent.wait cuts a long reply", () => {
+    const answer = `${"The network covers the garden. ".repeat(150)}The key is in the blue box.`;
+    const cut = `${answer.slice(0, 4_095)}…`;
+    const assistant = (id: string, text: string) => ({
+      role: "assistant",
+      content: [{ type: "text", text }],
+      __openclaw: { id, runId: "run-1" },
+    });
+    const transcript = {
+      sessionId: "session-1",
+      hasMore: false,
+      messages: [
+        { role: "user", content: "Check", __openclaw: { idempotencyKey: "run-1:user" } },
+        assistant("m1", "Let me look that up."),
+        assistant("m2", answer),
+      ],
+    };
+    const cutReply = {
+      runId: "run-1",
+      status: "ok",
+      terminalReply: { disposition: "visible", text: cut },
+    };
+
+    it.each([
+      { name: "the whole answer from the transcript", history: () => transcript, result: answer },
+      {
+        name: "the cut reply if the transcript cannot be read",
+        history: () => Promise.reject(new Error("Gateway disconnected")),
+        result: cut,
+      },
+      {
+        name: "the cut reply if the transcript has another answer",
+        history: () => ({
+          ...transcript,
+          messages: [transcript.messages[0], assistant("m2", "Something else.")],
+        }),
+        result: cut,
+      },
+      {
+        name: "only the last message if an earlier one begins with the same words",
+        history: () => ({
+          ...transcript,
+          messages: [
+            transcript.messages[0],
+            assistant("m1", `${answer} I will check again.`),
+            assistant("m2", answer),
+          ],
+        }),
+        result: answer,
+      },
+      {
+        name: "the whole answer if an earlier message cannot be loaded",
+        history: () => ({
+          ...transcript,
+          messages: [
+            transcript.messages[0],
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "Let me look…" }],
+              __openclaw: { id: "m1", runId: "run-1", truncated: true, reason: "oversized" },
+            },
+            assistant("m2", answer),
+          ],
+        }),
+        result: answer,
+      },
+      {
+        name: "only a short answer that itself ends with an ellipsis",
+        reply: "The network…",
+        history: () => ({
+          ...transcript,
+          messages: [
+            transcript.messages[0],
+            assistant("m1", "The network is being checked."),
+            assistant("m2", "The network…"),
+          ],
+        }),
+        result: "The network…",
+      },
+    ])("submits $name", async ({ history, reply = cut, result }) => {
+      vi.useFakeTimers();
+      const { request, submit, start } = consultFixture(
+        (events) => {
+          window.setTimeout(() => events.final(), 0);
+        },
+        () => ({ ...cutReply, terminalReply: { disposition: "visible", text: reply } }),
+        history,
+      );
+
+      const consult = start();
+      await vi.advanceTimersByTimeAsync(500);
+      await consult;
+
+      expect(request).toHaveBeenCalledWith(
+        "chat.history",
+        { sessionKey: "agent:main:main", agentId: "main", limit: 200 },
+        { signal: expect.any(AbortSignal) },
+      );
+      expect(submit).toHaveBeenCalledExactlyOnceWith("call-1", { result });
+    });
+
+    it("still prefers a late chat event while the transcript loads", async () => {
+      vi.useFakeTimers();
+      const { submit, start } = consultFixture(
+        (events) => {
+          window.setTimeout(() => events.final(), 0);
+          window.setTimeout(() => events.reply("The late event."), 2_000);
+        },
+        () => cutReply,
+        () => new Promise(() => {}),
+      );
+
+      const consult = start();
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(submit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await consult;
+
+      expect(submit).toHaveBeenCalledExactlyOnceWith("call-1", { result: "The late event." });
+    });
+
+    it.each([
+      { name: "the cut reply while the transcript loads", text: cut, completedAt: 119_000 },
+      {
+        name: "the whole answer that has just loaded",
+        text: cut,
+        completedAt: 119_700,
+        history: () =>
+          new Promise((resolve) => {
+            window.setTimeout(() => resolve(transcript), 100);
+          }),
+        result: answer,
+      },
+      { name: "a short reply in its grace period", text: "The blue box.", completedAt: 119_800 },
+    ])("submits $name at the deadline", async ({ text, completedAt, history, result = text }) => {
+      vi.useFakeTimers();
+      const { submit, start } = consultFixture(
+        (events) => {
+          window.setTimeout(() => events.final(), 0);
+        },
+        () =>
+          new Promise((resolve) => {
+            window.setTimeout(
+              () => resolve({ ...cutReply, terminalReply: { disposition: "visible", text } }),
+              completedAt,
+            );
+          }),
+        history ?? (() => new Promise(() => {})),
+      );
+
+      const consult = start();
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(submit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await consult;
+
+      expect(submit).toHaveBeenCalledExactlyOnceWith("call-1", { result });
     });
   });
 

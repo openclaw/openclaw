@@ -6,7 +6,7 @@ const enLabs = {
     audioRecordings: {
       title: "Audio recordings",
       description:
-        "Use the microphone in Chat and New Session to send your voice to an audio-capable model instead of dictating text.",
+        "Send mic recordings instead of dictating text in Chat and New Session. Agents can also use the read tool to send accessible WAV or MP3 files by path to the selected audio-capable model. File drops work either way.",
     },
     decisionAssistance: {
       title: "Decision assistance",

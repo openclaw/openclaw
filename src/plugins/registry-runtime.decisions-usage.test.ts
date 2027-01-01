@@ -587,16 +587,109 @@ it.each(["plugin-v1", "plugin-v2"] as const)(
 );
 
 it.each(["core-v1", "registry-v1", "plugin-v1"] as const)(
-  "does not account for lossy V1 output at %s",
+  "returns V1 fields and accounts for native usage at %s",
   async (entry) => {
-    const host = registered(async () => accepted(0));
-    await expect(invoke(entry, host, new AbortController().signal)).resolves.toEqual({
-      status: "unavailable",
-      reason: "unsupported-input",
-    });
-    expect(host.events).toEqual([]);
+    for (const costUsd of [0, 0.0123]) {
+      const outcome = accepted(costUsd);
+      const native = {
+        ...outcome.result,
+        metadata: { request: "synthetic-request" },
+        answers: {
+          q: {
+            type: "boolean" as const,
+            probabilityTrue: 0.8,
+            answer: true,
+            metadata: { source: "fixture" },
+          },
+        },
+        usage: {
+          ...outcome.result.usage,
+          units: { unit: "requests" as const, amount: 1 },
+          raw: { billed: true },
+        },
+      };
+      const evaluate = vi.fn<DecisionProviderV2["evaluate"]>(async () => ({
+        status: "ok",
+        result: native,
+      }));
+      const host = registered(evaluate);
+      const result = await invoke(entry, host, new AbortController().signal);
+      expect(result).toHaveProperty("status", "ok");
+      expect(result).toHaveProperty("result", accepted().result);
+      expect(host.events).toEqual([
+        {
+          trusted: true,
+          hostPluginId: entry === "plugin-v1" ? host.consumer.id : undefined,
+          event: usageEvent(costUsd, "operation-owner"),
+        },
+      ]);
+      expect(host.registry.decisionProviders[0]!.host.inspect(config)).toMatchObject({
+        successCount: 1,
+        activeRequests: 0,
+        usage: { inputTokens: 100, outputTokens: 0 },
+      });
+      expect(evaluate).toHaveBeenCalledOnce();
+      expect(await host.run()).toHaveProperty("result", native);
+      expect(host.events).toHaveLength(2);
+      expect(host.events[1]?.event).toEqual(usageEvent(costUsd));
+    }
   },
 );
+
+it("preserves V1 choice and fractional score values while dropping V2 extras", async () => {
+  const expected = {
+    model: "native",
+    answers: {
+      pick: {
+        type: "choice" as const,
+        choice: "a",
+        probabilities: { a: 0.2, b: 0.8 },
+        confidence: 0.4,
+      },
+      rank: { type: "score" as const, score: 0.3, probabilities: [0.7, 0.3] },
+    },
+  };
+  const native = {
+    ...expected,
+    answers: {
+      pick: { ...expected.answers.pick, probability: 0.2, metadata: { source: "fixture" } },
+      rank: { ...expected.answers.rank, confidence: null },
+    },
+  };
+  const host = registered(async () => ({ status: "ok", result: native }));
+  const result = await host.api.runtime.decisions.evaluate(
+    {
+      state: "evidence",
+      questions: {
+        pick: { type: "choice", criteria: { a: "first", b: "second" } },
+        rank: { type: "score", criteria: ["low", "high"] },
+      },
+    },
+    { ...operationOptions, signal: new AbortController().signal },
+  );
+  expect(result).toHaveProperty("status", "ok");
+  expect(result).toHaveProperty("result", expected);
+});
+
+it.each([
+  { type: "boolean" as const, answer: true },
+  { type: "boolean" as const, answer: null, probabilityTrue: 0.51 },
+])("records native usage for an unrepresentable V1 Boolean answer (%j)", async (answer) => {
+  const host = registered(async () => ({
+    status: "ok",
+    result: { ...accepted(0.0123).result, answers: { q: answer } },
+  }));
+  await expect(invoke("plugin-v1", host, new AbortController().signal)).resolves.toEqual({
+    status: "unavailable",
+    reason: "unsupported-input",
+  });
+  expect(host.events).toHaveLength(1);
+  expect(host.events[0]?.event).toEqual(usageEvent(0.0123, "operation-owner"));
+  expect(host.registry.decisionProviders[0]!.host.inspect(config).usage).toEqual({
+    inputTokens: 100,
+    outputTokens: 0,
+  });
+});
 
 it.each([undefined, { units: { unit: "decision-units" as const, amount: 2 } }])(
   "leaves missing or units-only usage eventless (%j)",

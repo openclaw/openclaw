@@ -377,13 +377,17 @@ export async function resolveSubagentSpawnRequest(
         requestedAgentId: effectiveRequestedAgentId,
         configuredAgentIds,
         readCollector: params.collect
-          ? () => {
+          ? (pendingRunIds) => {
               const runs = swarmGroupId
                 ? listSwarmRunsForGroup(swarmGroupId, requesterInternalKey, requesterAgentId)
                 : [];
+              const unpublished = pendingRunIds
+                ? pendingRunIds.size - runs.filter((run) => pendingRunIds.has(run.runId)).length
+                : 0;
               return {
-                liveChildren: runs.filter((entry) => !entry.collectorCompletion).length,
-                totalChildren: runs.length,
+                liveChildren:
+                  runs.filter((entry) => !entry.collectorCompletion).length + unpublished,
+                totalChildren: runs.length + unpublished,
                 maxChildrenPerGroup: swarmConfig.maxChildrenPerGroup,
                 maxTotalPerGroup: swarmConfig.maxTotalPerGroup,
               };

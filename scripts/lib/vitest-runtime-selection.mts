@@ -7,7 +7,7 @@ import {
   loadPatternListFromEnv,
   matchesVitestCliSelection,
 } from "../../test/vitest/vitest.pattern-file.ts";
-import { boundaryTestFiles } from "../../test/vitest/vitest.unit-paths.mjs";
+import { boundaryTestFiles, e2eSourceTestFiles } from "../../test/vitest/vitest.unit-paths.mjs";
 import {
   includesRuntimeConfig,
   resolveVitestRuntimeConfigScopes,
@@ -113,7 +113,6 @@ const runtimeOnlyUnitFiles = new Set([
   "src/plugins/update.test.ts",
   "src/state/memory-startup-admission.test.ts",
   "src/status/status-text.test.ts",
-  "src/update/prepare-failure.test.ts",
   "test/canonical-descendant.integration.test.ts",
   "test/codex-account-usage.integration.test.ts",
   "test/codex-settled-turn-finalization.integration.test.ts",
@@ -343,6 +342,24 @@ export function shouldUseRuntimeOnlyVitestWorkers(
 }
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
+const e2eSourceFiles = new Set<string>(e2eSourceTestFiles);
+
+export function canRunE2eFromSource(
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  includePatterns?: readonly string[] | null,
+  cwd = root,
+): boolean {
+  const files = selectedFiles(args, env, includePatterns ?? undefined);
+  return (
+    env.OPENCLAW_E2E_SKIP_BUILD !== "1" &&
+    env.OPENCLAW_E2E_USE_PREBUILT_DIST !== "1" &&
+    files.length > 0 &&
+    ["dist", "dist-runtime"].every((output) => !fs.existsSync(path.join(cwd, output))) &&
+    files.every((file) => e2eSourceFiles.has(file))
+  );
+}
+
 const declarationNames = (entries: Record<string, string>) =>
   Object.values(entries).map((source) => path.basename(source).replace(/\.[cm]?ts$/u, ""));
 const runtimeNames = declarationNames(runtimeProcessDeclarationEntries);
@@ -350,6 +367,9 @@ const fixtureNames = declarationNames(vitestWorkerDeclarationEntries).filter(
   (name) => !runtimeNames.includes(name),
 );
 const fixtureImport = new RegExp(`/(?:${fixtureNames.join("|")})\\.`, "u");
+/** Quoted built paths such as "plugins/test-helpers/x.js"; only the full build has them. */
+const builtFixturePath =
+  /["'`](?![./@])[^"'`\s]*(?:test-support|test-helpers\/)[^"'`\s]*\.js["'`]/u;
 const helperImport = /"(\.{1,2}\/[^"]*(?:test|harness|fixture|suite|support)[^"]*\.[cm]?[jt]s)"/gu;
 
 function namesWorkerFixture(file: string, seen: Set<string>): boolean {
@@ -360,6 +380,7 @@ function namesWorkerFixture(file: string, seen: Set<string>): boolean {
   const source = fs.readFileSync(file, "utf8");
   return (
     fixtureImport.test(source) ||
+    builtFixturePath.test(source) ||
     [...source.matchAll(helperImport)].some(([, helper]) =>
       namesWorkerFixture(path.resolve(path.dirname(file), helper!.replace(/js$/u, "ts")), seen),
     )

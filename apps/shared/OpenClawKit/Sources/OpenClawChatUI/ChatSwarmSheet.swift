@@ -73,8 +73,13 @@ struct ChatSwarmSheet: View {
                 VStack(spacing: 0) {
                     Text("Swarm").font(OpenClawChatTypography.headline)
                     if let group {
-                        Text(verbatim: [group.label, group.pill.count].compactMap(\.self).joined(separator: " · "))
-                            .font(OpenClawChatTypography.caption).foregroundStyle(.secondary).lineLimit(1)
+                        HStack(spacing: 4) {
+                            Text(verbatim: group.label)
+                            if let count = group.pill.count {
+                                Text(verbatim: "· \(count)").fixedSize()
+                            }
+                        }
+                        .font(OpenClawChatTypography.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 .accessibilityElement(children: .combine)

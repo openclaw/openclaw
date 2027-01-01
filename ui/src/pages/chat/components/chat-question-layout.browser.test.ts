@@ -24,6 +24,42 @@ afterEach(() => {
   styles.remove();
 });
 
+it("keeps a fenced command and both answers inside the question card at phone width", async () => {
+  await page.viewport(390, 844);
+  const command = `preview --artifact=${"release-candidate-".repeat(8)}`;
+  const panel: QuestionPanelProps = {
+    model: {
+      requestKey: "preview",
+      title: "Preview",
+      questions: [
+        {
+          questionId: "preview",
+          header: "Preview",
+          question: `Review the preview.\n\n\`\`\`text\n${command}\n\`\`\`\n\nPublish this build?`,
+          options: [{ label: "Publish" }, { label: "Cancel" }],
+        },
+      ],
+      collapsed: false,
+      disabled: false,
+      drafts: new Map(),
+    },
+  };
+  mountSolid(() => createComponent(ComposerQuestionDock, { panel }), { container });
+  const host = await questionPanelIn(container);
+  const card = host.querySelector<HTMLElement>('[role="group"]')!;
+  await expect.poll(() => card.querySelector("pre code")?.textContent).toContain(command);
+  const prompt = card.querySelector<HTMLElement>(".chat-question-panel__prompt")!;
+  const answers = card.querySelectorAll('[role="radio"]');
+  expect(answers).toHaveLength(2);
+  const bounds = card.getBoundingClientRect();
+  for (const element of [prompt, ...answers]) {
+    const rect = element.getBoundingClientRect();
+    expect(rect.left).toBeGreaterThanOrEqual(bounds.left);
+    expect(rect.right).toBeLessThanOrEqual(bounds.right);
+  }
+  expect(prompt.scrollWidth).toBeLessThanOrEqual(prompt.clientWidth);
+});
+
 it("keeps keyboard choices and the next question in view in a scrolling dock", async () => {
   await page.viewport(400, 800);
   const options = Array.from({ length: 16 }, (_, index) => ({ label: `Project ${index + 1}` }));

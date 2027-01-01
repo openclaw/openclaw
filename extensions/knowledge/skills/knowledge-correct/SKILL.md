@@ -53,13 +53,14 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
     Keep a passage’s own `attribution` if it differs from the document’s.
     The claim kind and assertion origin carry over by default.
     Supply the saved fields the tool names, using the new values supported by
-    the source. Set `due_at` for a deadline. Only if the source removes it,
-    omit the date and send `clear: ["due_at"]` in the replacement.
+    the source. Set `due_at` only for a commitment's deadline. Only if the source
+    removes it, omit the date and send `clear: ["due_at"]` in the replacement.
   - For a plain statement from the current user, use
     `{kind: "claim", userExcerpt: "..."}` with up to 500 verbatim characters.
     Knowledge verifies the quote and saves it as a direct statement with the
-    same claim kind and subject links. Use a body and evidence for beliefs or
-    structured fields such as an owner or deadline.
+    same claim kind and subject links. A deadline in fact text stays in the
+    quote, without extra fields. Use a body and evidence for beliefs or
+    saved structured fields such as an owner or commitment deadline.
   - For an event date alone, use `{kind: "claim", occurred_at: "YYYY-MM-DD"}`.
     This keeps the text and citations.
   - For other changes, use the same kind's create fields without inner fences.

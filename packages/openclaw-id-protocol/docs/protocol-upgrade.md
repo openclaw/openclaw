@@ -160,11 +160,16 @@ Every state is durable and restart-safe. Local access works throughout.
 - `openclawId.status` adds `protocol: { active, offered }` and
   `upgrade: null | { state, hostname, impact }`. `impact` counts owner devices, members,
   nodes, pending invites and automations that will pause.
-- Local setup actions (`setup_key`, `setup_prepare`, `setup_commit`, `setup_resume`) accept the
-  upgrade: when a v1 link exists, `setup_key` reuses its hostname, and `setup_commit` produces
-  the handover. These stay local-operator only on the same authenticated connection.
+- Setup actions (`setup_key`, `setup_prepare`, `setup_commit`) accept the upgrade: when a v1
+  link exists, `setup_key` reuses its hostname, and `setup_commit` produces
+  the handover. They accept the local operator, or a verified personal sign-in whose current role
+  is admin, on one authenticated connection. The role is checked again right before the switch is
+  saved. Only the account that owns the v1 claw can approve the binding.
+- After an interruption, read `upgrade.state` from `openclawId.status`. The Gateway finishes a
+  recorded switch itself. An attempt that never reached the switch is discarded, so start again
+  with `setup_key`. `setup_resume` is only for unfinished first-time setup; upgrades refuse it.
 - `openclawId.formerPeople` returns the snapshot for the reconnect screen; it is cleared when
-  the owner dismisses it.
+  the owner dismisses it, which only the local operator can do.
 - CLI: `openclaw id status` shows the offered upgrade and its progress. The flow itself runs
   in the Control UI, because saving the kit and confirming the binding need a browser.
 
@@ -175,17 +180,22 @@ One dialog serves first-time setup and upgrade, opened from the account menu and
 
 1. **What changes**: the address stays, the impact counts, and that people reconnect
    afterwards. Continue or Cancel.
-2. **Sign in** with the existing OpenClaw ID popup.
+2. **Sign in** with OpenClaw ID: a popup on the claw's computer, a device code on a personal
+   sign-in.
 3. **Address**: upgrade shows the current hostname, read-only. First-time setup reuses the
    name check from Make reachable.
 4. **Recovery kit**: the Control UI issues the kit in the browser (`issueOwnerKit`, WebCrypto
    ML-DSA-87 and Ed25519). The kit and private keys never reach the Gateway. The owner
    downloads it and ticks "I saved it" before continuing. Browsers without native ML-DSA-87
-   are told which browsers work; nothing is half-created.
+   use this package's pinned libcrux module. If it can't be loaded or verified, the Control
+   UI stops before sign-in; nothing is half-created.
 5. **Confirm** the binding with the comparison code, then **Switch**. Progress shows the
    switch and retirement; a reconnect or Gateway restart resumes on the same step.
 6. **Reconnect people**: owner devices (open the address on that device and approve it here),
-   members (invite again), nodes (pair again), and paused automations (turn back on).
+   members (invite again), nodes (pair again), and paused automations (turn back on). A personal
+   sign-in shows the list and opens the claw's address, where the owner connects with the kit and
+   approves from an enrolled device. An account alone never approves a device. Paused automations are
+   turned back on locally or from an enrolled device.
 
 ## Remote clients
 

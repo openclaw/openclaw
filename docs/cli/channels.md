@@ -96,6 +96,8 @@ Without credential flags, `channels add` starts guided setup. It needs an intera
 
 ### Setup with flags
 
+You can pass the channel ID after the option terminator, as in `openclaw channels add --token <bot-token> -- telegram`. Put all setup flags before `--`.
+
 Each channel has its own flags. List them with:
 
 ```bash
@@ -204,9 +206,9 @@ openclaw channels capabilities --channel discord --target channel:123
 | `--timeout <ms>`   | Timeout per check. Default: `10000`, maximum: `30000`.              |
 | `--json`           | Output JSON.                                                        |
 
-It reports bot identity, intents, scopes, or webhook state, depending on the channel. For a Discord voice channel, it lists missing `ViewChannel`, `Connect`, `Speak`, `SendMessages`, and `ReadMessageHistory` permissions.
+Disabled or unconfigured accounts show status, not a live check. Results vary by channel: bot identity, intents, scopes, or webhook state. Discord voice checks list missing `ViewChannel`, `Connect`, `Speak`, `SendMessages`, and `ReadMessageHistory` permissions.
 
-For a Discord server channel, it also explains which setting allows or blocks the channel and whether a mention is required. Use numeric server and channel IDs. It does not check whether a specific sender is allowed. To test, mention the bot from an allowed account.
+For Discord servers, use numeric server and channel IDs. Checks show which setting allows or blocks the channel and whether mentions are required. Test sender access separately: mention the bot from an allowed account.
 
 ## Resolve names to IDs
 

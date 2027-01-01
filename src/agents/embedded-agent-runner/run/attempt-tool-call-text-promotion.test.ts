@@ -1,8 +1,11 @@
 import { expect, it, vi } from "vitest";
+import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import {
   createAssistantVisibleStreamText,
   sanitizeAssistantVisibleStreamText,
 } from "../../embedded-agent-utils.js";
+import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { wrapStreamFnPromoteStandaloneTextToolCalls } from "./attempt-tool-call-text-promotion.js";
 import {
   assistantMessage,
@@ -185,8 +188,32 @@ it.each([
   );
   const stream = await wrapped({} as never, {} as never, {} as never);
   const result = record(await stream.result(), "result message");
-  expect(onResult.mock.calls).toEqual([[expected ? "read" : undefined]]);
+  expect(onResult.mock.calls[0]?.[0]).toBe(expected ? "read" : undefined);
   if (expected) {
     expect(JSON.stringify(result.content)).not.toContain("notes.txt");
   }
+});
+
+it("reports open calls separately from a scrubbed one", async () => {
+  const text = "<function=read>\n<parameter=path>\nx </parameter> y\n</parameter>\n</function>";
+  const stream = createAssistantMessageEventStream();
+  stream.push({
+    type: "done",
+    reason: "stop",
+    message: makeAgentAssistantMessage({ content: [{ type: "text", text }] }),
+  });
+  const model = makeProviderModelFixture({
+    id: "qwen",
+    provider: "vllm",
+    api: "openai-responses",
+    baseUrl: "https://example.com",
+  });
+  const onResult = vi.fn();
+  const wrapped = wrapStreamFnPromoteStandaloneTextToolCalls(
+    () => stream,
+    new Set(["read"]),
+    onResult,
+  );
+  await (await wrapped(model, { messages: [] })).result();
+  expect(onResult).toHaveBeenCalledExactlyOnceWith(undefined, ["read"]);
 });
