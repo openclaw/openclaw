@@ -120,6 +120,42 @@ async function answerQuestion(page: ModelProvidersPageTestElement, answer: strin
   await page.updateComplete;
 }
 
+it("keeps the initial loading state until the agent's saved model is known", async () => {
+  const { context, request } = startHarness();
+  const config = Promise.withResolvers<void>();
+  const original = request.getMockImplementation()!;
+  request.mockImplementation(async (method, ...args) => {
+    if (method === "config.get") {
+      await config.promise;
+      return {
+        config: { agents: { entries: { writer: { model: { primary: "example/existing" } } } } },
+        hash: "configured",
+        valid: true,
+      };
+    }
+    return original(method, ...args);
+  });
+  const page = appendPage(context);
+  const add = () => page.querySelector<HTMLButtonElement>("[data-models-add-provider]");
+  try {
+    await waitForSolid(() =>
+      expect(page.view.props.authStatus?.providerCapabilities).toHaveLength(2),
+    );
+    await page.updateComplete;
+    expect(page.querySelector(question)).toBeNull();
+    expect(add()).toBeNull();
+    expect(page.querySelector(".model-providers__loading")).not.toBeNull();
+    config.resolve();
+    await waitForSolid(() => expect(add()?.disabled).toBe(false));
+    expect(page.view.props.agentModelRef).toBe("example/existing");
+    expect(page.querySelector(question)).toBeNull();
+    expect(page.querySelector(".model-providers__loading")).toBeNull();
+  } finally {
+    config.resolve();
+    unmountPage(page);
+  }
+});
+
 it("asks how to start before listing providers, and lets the person change the answer", async () => {
   const page = appendPage(startHarness().context);
   try {

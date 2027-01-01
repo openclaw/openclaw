@@ -25,7 +25,7 @@ export function modelProvidersFirstRun(search: string): boolean {
 async function loadModelProvidersRouteData(
   context: Pick<
     ApplicationContext,
-    "gateway" | "agents" | "agentSelection" | "settingsAgentSelection"
+    "gateway" | "agents" | "agentSelection" | "settingsAgentSelection" | "runtimeConfig"
   >,
   options: RouteLoaderOptions,
 ): Promise<ModelProvidersRouteData> {
@@ -70,6 +70,7 @@ async function loadModelProvidersRouteData(
     );
   };
   if (client && isCurrent()) {
+    void context.runtimeConfig.ensureLoaded().catch(() => undefined);
     if (!agentId) {
       await context.agents.ensureList();
       agentId = selection.state.selectedId;

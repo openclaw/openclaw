@@ -791,6 +791,8 @@ export function createModelProviders(
     return {
       props,
       cards,
+      initialConfigLoading:
+        context.runtimeConfig.state.configLoading && !context.runtimeConfig.state.configSnapshot,
       installedAgentsAvailable: installedAgents.available(),
       loginMessage: state.messages.connection ?? login.loginMessage,
       discovery: {
