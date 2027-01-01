@@ -12,7 +12,9 @@ export type ServiceWorkerFetchRequest = Pick<
   Request,
   "url" | "method" | "mode" | "cache" | "headers"
 > &
-  Partial<Pick<Request, "credentials" | "destination" | "redirect">>;
+  Partial<
+    Pick<Request, "credentials" | "destination" | "redirect" | "referrer" | "referrerPolicy">
+  >;
 type CacheRequest = string | ServiceWorkerFetchRequest;
 const importMap = JSON.stringify({
   imports: { "./assets/_app.js": "./assets/app-AbCd1234.js" },
@@ -54,6 +56,7 @@ type ServiceWorkerFetchEventStub = {
   data?: {
     type: string;
     active?: boolean;
+    signedIn?: boolean;
     offlinePrecache?: { saveData?: boolean; effectiveType?: string };
   };
   source?: { id: string; type: string; url: string };
@@ -140,13 +143,14 @@ export function createFetchServiceWorker(
     TextEncoder,
     btoa,
     AbortController,
+    AbortSignal,
     setTimeout,
     clearTimeout,
     console: { info },
     Date,
     caches: {
       match: cacheMatch,
-      open: async () => ({ put: cachePut }),
+      open: async () => ({ put: cachePut, delete: async (url: string) => cache.delete(url) }),
       keys: async () => [...generations.keys()],
       delete: cacheDelete,
     },
@@ -216,13 +220,30 @@ export function createFetchServiceWorker(
       });
       await Promise.all(pendingWrites);
     },
-    probe(offlinePrecache?: { saveData?: boolean; effectiveType?: string }) {
+    probe(
+      offlinePrecache?: { saveData?: boolean; effectiveType?: string },
+      signedIn = true,
+      sourceUrl?: string,
+    ) {
       const start = pendingWrites.length;
       listeners.get("message")?.({
-        data: { type: "sw-version-probe", offlinePrecache },
+        data: { type: "sw-version-probe", signedIn, offlinePrecache },
+        source: sourceUrl ? { ...windowClients[0], url: sourceUrl } : windowClients[0],
         ports: [{ postMessage: probeReply }],
         request: createLifecycleRequest(),
         clientId: "requesting-window",
+        respondWith: vi.fn(),
+        waitUntil,
+      });
+      return Promise.all(pendingWrites.slice(start));
+    },
+    retireEarlyOpen(windowIndex = 0) {
+      const start = pendingWrites.length;
+      listeners.get("message")?.({
+        data: { type: "openclaw-retire-early-open" },
+        source: windowClients[windowIndex],
+        request: createLifecycleRequest(),
+        clientId: "",
         respondWith: vi.fn(),
         waitUntil,
       });
@@ -252,6 +273,8 @@ export function createFetchServiceWorker(
           credentials: requestOptions.credentials,
           destination: requestOptions.destination,
           redirect: requestOptions.redirect,
+          referrer: requestOptions.referrer,
+          referrerPolicy: requestOptions.referrerPolicy,
           get cache() {
             return requestOptions.cache ?? "default";
           },

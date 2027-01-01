@@ -27,7 +27,7 @@ import {
 } from "../plugin-command-schedule.js";
 import { toPublicCronJob } from "../public-job.js";
 import { CRON_CREATOR_CHANNEL_RECOVERY } from "../scheduled-tool-policy.js";
-import { declarativeFields } from "../service/jobs-declarative.js";
+import { declarativeFields, declaredDeliveryFields } from "../service/jobs-declarative.js";
 import {
   applyCronStreamSandboxTarget,
   cloneCronJobForMutation,
@@ -39,6 +39,7 @@ import {
   reconcileCronChannelRequesterAuthority,
   reconcileRuntimeAuthority,
 } from "../service/jobs-tool-policy.js";
+import { assertFailureDestinationSupport } from "../service/jobs-validation.js";
 import { applyDeclarativeJobSpec, applyJobPatch, createJob } from "../service/jobs.js";
 import {
   selectOpenClawIdJobs,
@@ -318,7 +319,7 @@ export function planCronJobMutation(
       if (previousJob) {
         snapshot.checkDeclarationMatch?.(previousJob);
         nextJob = cloneCronJobForMutation(previousJob);
-        applyDeclarativeJobSpec(nextJob, mutation.input, {
+        plan.declaration = applyDeclarativeJobSpec(nextJob, mutation.input, {
           ...validation,
           scheduledToolPolicy: options.scheduledToolPolicy ?? undefined,
           enabledExplicit: options.enabledExplicit === true,
@@ -440,6 +441,27 @@ export function planCronJobMutation(
       }
       applyCronStreamSandboxTarget(nextJob, options.streamSandbox);
       prepareDelivery?.(previousJob, nextJob);
+      if (nextJob.delivery && options.preparedFailureDestination) {
+        nextJob.delivery.failureDestination = options.preparedFailureDestination;
+        assertFailureDestinationSupport(nextJob);
+      }
+      if (
+        previousJob.failureDeliveryIntent &&
+        (patch.delivery?.failureDestination?.to !== undefined ||
+          !isDeepStrictEqual(
+            declaredDeliveryFields(previousJob.delivery),
+            declaredDeliveryFields(nextJob.delivery),
+          ) ||
+          previousJob.agentId !== nextJob.agentId ||
+          previousJob.sessionKey !== nextJob.sessionKey ||
+          previousJob.sessionTarget !== nextJob.sessionTarget ||
+          previousJob.ownerProfileId !== nextJob.ownerProfileId)
+      ) {
+        delete nextJob.failureDeliveryIntent;
+      }
+      if (options.failureDeliveryIntent) {
+        nextJob.failureDeliveryIntent = options.failureDeliveryIntent;
+      }
       finalizeUpdatedJob({
         job: previousJob,
         nextJob,

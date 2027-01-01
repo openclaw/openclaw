@@ -1,26 +1,31 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.R
 import ai.openclaw.app.chat.CHAT_IMAGE_MAX_BASE64_CHARS
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawTheme
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Surface
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,12 +35,24 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -48,7 +65,9 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import org.commonmark.Extension
 import org.commonmark.ext.autolink.AutolinkExtension
@@ -74,6 +93,7 @@ import org.commonmark.node.HtmlBlock
 import org.commonmark.node.HtmlInline
 import org.commonmark.node.IndentedCodeBlock
 import org.commonmark.node.Link
+import org.commonmark.node.ListBlock
 import org.commonmark.node.ListItem
 import org.commonmark.node.Node
 import org.commonmark.node.OrderedList
@@ -118,7 +138,7 @@ fun ChatMarkdown(
   text: String,
   textColor: Color,
   isStreaming: Boolean = false,
-  bodyStyle: TextStyle = ClawTheme.type.body,
+  bodyStyle: TextStyle = ClawTheme.type.body.copy(lineHeight = 25.sp),
   progressBars: Boolean = false,
 ) {
   val blocks = remember(text, isStreaming) { segmentChatMarkdown(text, isStreaming) }
@@ -131,13 +151,14 @@ fun ChatMarkdown(
       baseCallout = bodyStyle,
     )
 
-  val rendering = MarkdownRendering(textColor, inlineStyles, isStreaming, progressBars, if (LocalChatCodeReaderHandoff.current != null) "" else null)
-  Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+  val rendering = MarkdownRendering(textColor, inlineStyles, isStreaming, progressBars)
+  Column {
     for ((index, block) in blocks.withIndex()) {
+      if (index > 0) Spacer(Modifier.height(16.dp))
       when (block) {
         is ChatMarkdownSourceBlock.Markdown -> {
           val documentBlocks = remember(block.source) { parseChatMarkdownBlocks(block.source) }
-          rendering.at(index).RenderMarkdownBlocks(documentBlocks)
+          rendering.RenderMarkdownBlocks(documentBlocks)
         }
 
         is ChatMarkdownSourceBlock.Math -> {
@@ -157,17 +178,20 @@ private data class MarkdownRendering(
   val inlineStyles: InlineStyles,
   val isStreaming: Boolean,
   val progressBars: Boolean,
-  val fencePath: String?,
-) {
-  fun at(index: Int): MarkdownRendering = if (fencePath == null) this else copy(fencePath = "$fencePath/$index")
-}
+  val inDisclosure: Boolean = false,
+  val inList: Boolean = false,
+)
 
 @Composable
-private fun MarkdownRendering.RenderMarkdownBlocks(blocks: List<ChatMarkdownRenderBlock>) {
+private fun MarkdownRendering.RenderMarkdownBlocks(
+  blocks: List<ChatMarkdownRenderBlock>,
+  gap: Dp? = null,
+) {
   for ((index, block) in blocks.withIndex()) {
+    if (index > 0) Spacer(Modifier.height(gap ?: gapBetween(blocks[index - 1], block)))
     when (block) {
       is ChatMarkdownRenderBlock.CommonMark -> {
-        at(index).RenderCommonMarkBlock(block.node)
+        RenderCommonMarkBlock(block.node)
       }
 
       is ChatMarkdownRenderBlock.LiteralHtml -> {
@@ -175,9 +199,27 @@ private fun MarkdownRendering.RenderMarkdownBlocks(blocks: List<ChatMarkdownRend
       }
 
       is ChatMarkdownRenderBlock.Disclosure -> {
-        at(index).RenderMarkdownDisclosure(block)
+        RenderMarkdownDisclosure(block)
       }
     }
+  }
+}
+
+private fun gapBetween(
+  previous: ChatMarkdownRenderBlock,
+  next: ChatMarkdownRenderBlock,
+): Dp {
+  val before = (previous as? ChatMarkdownRenderBlock.CommonMark)?.node
+  val after = (next as? ChatMarkdownRenderBlock.CommonMark)?.node
+  return when {
+    next is ChatMarkdownRenderBlock.Disclosure -> 4.dp
+    after is Heading -> 22.dp
+    after is ThematicBreak -> 20.dp
+    before is ThematicBreak -> 16.dp
+    after is ListBlock || before is ListBlock -> 16.dp
+    after is BlockQuote || before is BlockQuote -> 10.dp
+    after is TableBlock || after is FencedCodeBlock || after is IndentedCodeBlock -> 9.dp
+    else -> 12.dp
   }
 }
 
@@ -198,7 +240,7 @@ private fun MarkdownRendering.RenderCommonMarkBlock(current: Node) {
     is Heading -> {
       val headingText = remember(current, inlineStyles) { buildInlineMarkdown(current.firstChild, inlineStyles) }
       val anchor = rememberChatReaderAnchor()
-      Text(
+      ChatMarkdownText(
         text = headingText,
         style = headingStyle(current.level, inlineStyles.baseCallout),
         color = textColor,
@@ -217,7 +259,6 @@ private fun MarkdownRendering.RenderCommonMarkBlock(current: Node) {
           // Streaming fences remain plain until closed. Finalized messages may validly
           // end at EOF without a closing fence under CommonMark.
           isComplete = !isStreaming || current.closingFenceLength != null,
-          readerState = { rememberFenceScroll(fencePath, current.literal.orEmpty(), current.info, isStreaming) },
         )
       }
     }
@@ -227,28 +268,17 @@ private fun MarkdownRendering.RenderCommonMarkBlock(current: Node) {
     }
 
     is BlockQuote -> {
-      Row(
+      val line = ClawTheme.colors.text.copy(alpha = 0.2f)
+      Column(
         modifier =
           Modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min)
-            .padding(vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.Top,
+            .drawBehind {
+              val x = if (layoutDirection == LayoutDirection.Ltr) 0f else size.width - 2.dp.toPx()
+              drawRect(line, topLeft = Offset(x, 0f), size = Size(2.dp.toPx(), size.height))
+            }.padding(start = 14.dp),
       ) {
-        Box(
-          modifier =
-            Modifier
-              .width(2.dp)
-              .fillMaxHeight()
-              .background(ClawTheme.colors.textMuted.copy(alpha = 0.35f)),
-        )
-        Column(
-          modifier = Modifier.weight(1f),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          RenderMarkdownBlocks(commonMarkBlocks(current.firstChild))
-        }
+        copy(textColor = ClawTheme.colors.textMuted).RenderMarkdownBlocks(commonMarkBlocks(current.firstChild))
       }
     }
 
@@ -266,7 +296,7 @@ private fun MarkdownRendering.RenderCommonMarkBlock(current: Node) {
           Modifier
             .fillMaxWidth()
             .height(1.dp)
-            .background(ClawTheme.colors.textMuted.copy(alpha = 0.25f)),
+            .background(ClawTheme.colors.border),
       )
     }
 
@@ -303,39 +333,34 @@ private fun MarkdownRendering.RenderMarkdownDisclosure(disclosure: ChatMarkdownR
       buildChatInlineMarkdown(summarySource, linkColor = inlineStyles.linkColor)
     }
 
-  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-    Surface(
-      onClick = { isExpanded = !isExpanded },
-      shape = RoundedCornerShape(8.dp),
-      color = ClawTheme.colors.surfaceRaised.copy(alpha = 0.72f),
-      contentColor = ClawTheme.colors.textMuted,
-      border = BorderStroke(1.dp, ClawTheme.colors.border.copy(alpha = 0.6f)),
-    ) {
-      Row(
-        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Text(
-          text = if (isExpanded) "▾" else "▸",
-          style = ClawTheme.type.body.copy(fontWeight = FontWeight.SemiBold),
-        )
-        Text(
-          text = summary,
-          style = ClawTheme.type.body.copy(fontWeight = FontWeight.SemiBold),
-          color = textColor,
-        )
-      }
-    }
+  val state = if (isExpanded) nativeString("Expanded") else nativeString("Collapsed")
 
-    if (isExpanded) {
-      Column(
-        modifier = Modifier.padding(start = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        RenderMarkdownBlocks(disclosure.blocks)
-      }
+  Column {
+    Row(
+      modifier =
+        Modifier
+          .clip(RoundedCornerShape(ClawTheme.radii.control))
+          .clickable(role = Role.Button) { isExpanded = !isExpanded }
+          .semantics { stateDescription = state }
+          .heightIn(min = ClawTheme.spacing.touchTarget)
+          .padding(end = 12.dp),
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(
+        text = summary,
+        modifier = Modifier.weight(1f, fill = false),
+        style = ClawTheme.type.label.copy(fontWeight = FontWeight.Medium),
+        color = ClawTheme.colors.textMuted,
+      )
+      Icon(
+        imageVector = ImageVector.vectorResource(if (isExpanded) R.drawable.ic_symbol_expand_less else R.drawable.ic_symbol_expand_more),
+        contentDescription = null,
+        modifier = Modifier.size(with(LocalDensity.current) { 18.2.sp.toDp() }),
+        tint = ClawTheme.colors.textMuted.copy(alpha = 0.72f),
+      )
     }
+    if (isExpanded) copy(inDisclosure = true).RenderMarkdownBlocks(disclosure.blocks)
   }
 }
 
@@ -344,7 +369,7 @@ private fun MarkdownRendering.RenderParagraph(paragraph: Paragraph) {
   val standaloneImage = remember(paragraph) { standaloneDataImage(paragraph) }
   if (standaloneImage != null) {
     // Render a paragraph that is only a data image as media, not as an inline alt label.
-    InlineBase64Image(base64 = standaloneImage.base64, mimeType = standaloneImage.mimeType)
+    InlineBase64Image(base64 = standaloneImage.base64, mimeType = standaloneImage.mimeType, preview = inDisclosure)
     return
   }
 
@@ -376,7 +401,7 @@ private fun MarkdownRendering.RenderInlineMarkdownRange(
   }
 
   val anchor = rememberChatReaderAnchor()
-  Text(
+  ChatMarkdownText(
     text = annotated,
     style = inlineStyles.baseCallout,
     color = textColor,
@@ -400,19 +425,19 @@ private fun MarkdownRendering.RenderList(list: Node) {
         }
       }
     }
-  val markerStyle = inlineStyles.baseCallout.copy(fontWeight = FontWeight.SemiBold)
+  val markerStyle = inlineStyles.baseCallout
   val textMeasurer = rememberTextMeasurer()
   // One width per list keeps sibling text aligned when numbers or font scaling grow.
   val markerWidth =
     with(LocalDensity.current) {
       (markers.maxOfOrNull { textMeasurer.measure(it, markerStyle, softWrap = false).size.width } ?: 0)
         .toDp()
-        .coerceAtLeast(24.dp)
+        .coerceAtLeast(if (inList) 24.dp else 32.dp)
     }
   // Nested lists already sit inside their parent's content column.
-  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+  Column(verticalArrangement = Arrangement.spacedBy(if ((list as ListBlock).isTight) 0.dp else 12.dp)) {
     items.forEachIndexed { index, item ->
-      at(index).RenderListItem(item, markers[index], markerStyle, markerWidth)
+      copy(inList = true).RenderListItem(item, markers[index], markerStyle, markerWidth)
     }
   }
 }
@@ -437,15 +462,13 @@ private fun MarkdownRendering.RenderListItem(
       style = markerStyle,
       color = textColor,
       modifier = Modifier.width(markerWidth),
+      textAlign = TextAlign.End,
       softWrap = false,
       maxLines = 1,
     )
 
-    Column(
-      modifier = Modifier.weight(1f),
-      verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-      RenderMarkdownBlocks(blocks = commonMarkBlocks(contentStart))
+    Column(modifier = Modifier.weight(1f)) {
+      RenderMarkdownBlocks(blocks = commonMarkBlocks(contentStart), gap = 4.dp)
     }
   }
 }
@@ -453,48 +476,13 @@ private fun MarkdownRendering.RenderListItem(
 @Composable
 private fun MarkdownRendering.RenderTableBlock(table: TableBlock) {
   val rows = remember(table, inlineStyles) { buildTableRows(table, inlineStyles) }
-  if (rows.isEmpty()) return
-
-  val maxCols = rows.maxOf { row -> row.cells.size }.coerceAtLeast(1)
-  val scrollState = rememberScrollState()
-
-  Column(
-    modifier =
-      Modifier
-        .fillMaxWidth()
-        .horizontalScroll(scrollState)
-        .border(1.dp, ClawTheme.colors.textMuted.copy(alpha = 0.25f)),
-  ) {
-    for (row in rows) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        for (index in 0 until maxCols) {
-          val cell = row.cells.getOrNull(index)
-          val anchor = rememberChatReaderAnchor()
-          Text(
-            text = cell?.text ?: AnnotatedString(""),
-            textAlign = cell?.alignment,
-            style = if (row.isHeader) ClawTheme.type.caption.copy(fontWeight = FontWeight.SemiBold) else inlineStyles.baseCallout,
-            color = textColor,
-            onTextLayout = anchor?.onTextLayout ?: {},
-            modifier =
-              Modifier
-                .then(anchor?.modifier ?: Modifier)
-                .border(1.dp, ClawTheme.colors.textMuted.copy(alpha = 0.22f))
-                .padding(horizontal = 8.dp, vertical = 6.dp)
-                .width(160.dp),
-          )
-        }
-      }
-    }
-  }
+  if (rows.isNotEmpty()) ChatMarkdownTable(rows, textColor)
 }
 
 private fun buildTableRows(
   table: TableBlock,
   inlineStyles: InlineStyles,
-): List<TableRenderRow> =
+): List<ChatTableRow> =
   markdownSiblings(table.firstChild)
     .flatMap { section ->
       val rows =
@@ -504,13 +492,13 @@ private fun buildTableRows(
           else -> emptySequence()
         }
       rows.map { row ->
-        TableRenderRow(
+        ChatTableRow(
           isHeader = section is TableHead,
           cells =
             markdownSiblings(row.firstChild)
               .filterIsInstance<TableCell>()
               .map { cell ->
-                TableRenderCell(
+                ChatTableCell(
                   text = buildInlineMarkdown(cell.firstChild, inlineStyles),
                   alignment =
                     when (cell.alignment) {
@@ -551,10 +539,13 @@ private fun AnnotatedString.Builder.appendInlineNode(
       }
 
       is Code -> {
+        val swatch = chatHexColor(current.literal)
+        if (swatch != null) appendInlineContent(current.literal, " ")
         withStyle(
           SpanStyle(
             fontFamily = FontFamily.Monospace,
-            background = styles.inlineCodeBg,
+            fontSize = 0.875.em,
+            background = if (swatch == null) styles.inlineCodeBg else Color.Unspecified,
             color = styles.inlineCodeColor,
           ),
         ) {
@@ -566,7 +557,7 @@ private fun AnnotatedString.Builder.appendInlineNode(
         val style =
           when (current) {
             is Emphasis -> SpanStyle(fontStyle = FontStyle.Italic)
-            is StrongEmphasis -> SpanStyle(fontWeight = FontWeight.SemiBold)
+            is StrongEmphasis -> SpanStyle(fontWeight = FontWeight.Bold)
             else -> SpanStyle(textDecoration = TextDecoration.LineThrough)
           }
         withStyle(style) {
@@ -1024,6 +1015,73 @@ private fun buildPlainText(start: Node?): String {
   return sb.toString()
 }
 
+/** The words of a message on one line, for a short preview of it. */
+internal fun chatMarkdownExcerpt(text: String): String =
+  markdownSiblings(parseChatMarkdown(text.take(1_000)).firstChild)
+    .map(::blockPlainText)
+    .joinToString(" ")
+    .replace(Regex("\\s+"), " ")
+    .trim()
+
+/** The words of a message as the chat shows them, for selecting part of it. Code and line breaks stay as written. */
+internal fun chatMarkdownReadableText(text: String): String = readableBlocks(parseChatMarkdown(text).firstChild, "\n\n")
+
+private fun readableBlocks(
+  start: Node?,
+  separator: String,
+): String = markdownSiblings(start).map(::readableBlock).filter(String::isNotEmpty).joinToString(separator)
+
+private fun readableBlock(node: Node): String =
+  when (node) {
+    is FencedCodeBlock -> {
+      node.literal.orEmpty().trimEnd()
+    }
+
+    is IndentedCodeBlock -> {
+      node.literal.orEmpty().trimEnd()
+    }
+
+    is HtmlBlock -> {
+      node.literal
+        .orEmpty()
+        .replace(Regex("<[^>]*>"), "")
+        .trim()
+    }
+
+    is Paragraph, is Heading, is TableCell -> {
+      buildPlainText(node.firstChild)
+    }
+
+    is OrderedList -> {
+      markdownSiblings(node.firstChild).toList().mapIndexed { index, item -> "${(node.markerStartNumber ?: 1) + index}. ${readableBlock(item)}" }.joinToString("\n")
+    }
+
+    is BulletList -> {
+      markdownSiblings(node.firstChild).joinToString("\n") { "• ${readableBlock(it)}" }
+    }
+
+    is TableRow -> {
+      markdownSiblings(node.firstChild).joinToString("\t", transform = ::readableBlock)
+    }
+
+    is ThematicBreak, is TaskListItemMarker -> {
+      ""
+    }
+
+    else -> {
+      readableBlocks(node.firstChild, "\n")
+    }
+  }
+
+private fun blockPlainText(node: Node): String =
+  when (node) {
+    is FencedCodeBlock -> node.literal.orEmpty()
+    is IndentedCodeBlock -> node.literal.orEmpty()
+    is Paragraph, is Heading, is TableCell -> buildPlainText(node.firstChild)
+    is HtmlBlock, is ThematicBreak, is TaskListItemMarker -> ""
+    else -> markdownSiblings(node.firstChild).joinToString(" ", transform = ::blockPlainText)
+  }
+
 private fun standaloneDataImage(paragraph: Paragraph): ParsedDataImage? {
   val only = paragraph.firstChild as? MarkdownImage ?: return null
   if (only.next != null) return null
@@ -1049,10 +1107,9 @@ private fun headingStyle(
   baseCallout: TextStyle,
 ): TextStyle =
   when (level.coerceIn(1, 6)) {
-    1 -> baseCallout.copy(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold)
-    2 -> baseCallout.copy(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold)
-    3 -> baseCallout.copy(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)
-    4 -> baseCallout.copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
+    1 -> baseCallout.copy(fontSize = 21.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold)
+    2, 3 -> baseCallout.copy(fontSize = 19.sp, lineHeight = 27.5.sp, fontWeight = FontWeight.Bold)
+    4 -> baseCallout.copy(fontWeight = FontWeight.Bold)
     else -> baseCallout.copy(fontWeight = FontWeight.SemiBold)
   }
 
@@ -1063,16 +1120,6 @@ private data class InlineStyles(
   val baseCallout: TextStyle,
 )
 
-private data class TableRenderRow(
-  val isHeader: Boolean,
-  val cells: List<TableRenderCell>,
-)
-
-private data class TableRenderCell(
-  val text: AnnotatedString,
-  val alignment: TextAlign?,
-)
-
 /**
  * Parsed bounded data-image payload for chat markdown rendering.
  */
@@ -1081,21 +1128,75 @@ internal data class ParsedDataImage(
   val base64: String,
 )
 
+/** Inline text with a color sample before each hexadecimal value. */
+@Composable
+internal fun ChatMarkdownText(
+  text: AnnotatedString,
+  style: TextStyle,
+  color: Color,
+  modifier: Modifier = Modifier,
+  textAlign: TextAlign? = null,
+  onTextLayout: (TextLayoutResult) -> Unit = {},
+) {
+  val outline = ClawTheme.colors.border
+  val swatches =
+    remember(text, outline) {
+      text
+        .getStringAnnotations(0, text.length)
+        .mapNotNull { annotation -> chatHexColor(annotation.item)?.let { annotation.item to it } }
+        .toMap()
+        .mapValues { (_, swatch) ->
+          InlineTextContent(Placeholder(width = 1.16.em, height = 0.875.em, placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter)) {
+            Box(
+              Modifier
+                .fillMaxHeight()
+                .aspectRatio(1f)
+                .background(swatch, RoundedCornerShape(4.dp))
+                .border(1.dp, outline, RoundedCornerShape(4.dp)),
+            )
+          }
+        }
+    }
+  ChatLinkText(text = text, style = style, color = color, modifier = modifier, textAlign = textAlign, inlineContent = swatches, onTextLayout = onTextLayout)
+}
+
+private val hexColorRegex = Regex("#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})")
+
+/** Reads #RGB, #RRGGBB and #RRGGBBAA. */
+internal fun chatHexColor(value: String): Color? {
+  if (!hexColorRegex.matches(value)) return null
+  val digits = value.drop(1)
+  val rgb = if (digits.length == 3) digits.map { "$it$it" }.joinToString("") else digits.take(6)
+  val alpha = if (digits.length == 8) digits.takeLast(2) else "ff"
+  return Color("$alpha$rgb".toLong(16))
+}
+
 @Composable
 private fun InlineBase64Image(
   base64: String,
   mimeType: String?,
+  preview: Boolean,
 ) {
   val imageState = rememberBase64ImageState(base64)
   val image = imageState.image
 
   if (image != null) {
     val anchor = rememberChatReaderAnchor(base64)
+    val readers = rememberChatReaders()
     Image(
       bitmap = image,
       contentDescription = mimeType ?: nativeString("Image"),
-      contentScale = ContentScale.Fit,
-      modifier = Modifier.fillMaxWidth().then(anchor?.modifier ?: Modifier),
+      contentScale = if (preview) ContentScale.Crop else ContentScale.Fit,
+      modifier =
+        Modifier
+          .padding(vertical = if (preview) 8.dp else 0.dp)
+          .widthIn(max = if (preview) 380.dp else 540.dp)
+          .fillMaxWidth()
+          .then(if (preview) Modifier.aspectRatio(2f) else Modifier)
+          .clip(RoundedCornerShape(ClawTheme.radii.card))
+          .clickable(role = Role.Button, onClickLabel = nativeString("Open image preview")) {
+            readers.open { onDismiss -> ChatImageViewer(image = image, onDismiss = onDismiss) }
+          }.then(anchor?.modifier ?: Modifier),
     )
   } else if (imageState.failed) {
     Text(

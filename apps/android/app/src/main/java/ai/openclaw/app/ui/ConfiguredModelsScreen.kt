@@ -7,7 +7,6 @@ import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.providerDisplayName
 import ai.openclaw.app.providerQualifiedRef
-import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawScaffold
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTheme
@@ -63,53 +62,55 @@ internal fun ConfiguredModelsScreen(
         onNavigate = onBack,
         actions = { CatalogRefreshButton(nativeString("Refresh models"), enabled = isConnected && !refreshing, onClick = refresh) },
       )
-      LazyColumn(
-        modifier = Modifier.weight(1f).widthIn(max = 696.dp).fillMaxWidth(),
-        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 12.dp),
-      ) {
-        when {
-          !isConnected -> {
-            item { CatalogColumn(Modifier) { CatalogDisconnected(gatewayName, connection, viewModel::refreshGatewayConnection, onOpenConnection = { onOpenRoute(SettingsRoute.Gateway) }) } }
-          }
-
-          entries.isEmpty() && errorText != null -> {
-            item { CatalogColumn(Modifier) { CatalogBlank(ImageVector.vectorResource(R.drawable.ic_symbol_error), nativeString("Couldn’t load models"), nativeString("Try again"), onAction = refresh) } }
-          }
-
-          entries.isEmpty() && refreshing -> {
-            item { CatalogColumn(Modifier) { CatalogBlank(icon = null, title = nativeString("Loading models")) } }
-          }
-
-          entries.isEmpty() -> {
-            item { CatalogColumn(Modifier) { CatalogBlank(ImageVector.vectorResource(R.drawable.ic_symbol_inbox), nativeString("No configured models"), nativeString("Refresh"), onAction = refresh) } }
-          }
-
-          else -> {
-            errorText?.let { message ->
-              item(key = "refresh-failed") {
-                ClawStatusStrip(
-                  text = message,
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                  icon = ImageVector.vectorResource(R.drawable.ic_symbol_sync_problem),
-                  actionLabel = nativeString("Retry"),
-                  onAction = refresh,
-                )
-              }
+      CatalogWidth(modifier = Modifier.weight(1f).widthIn(max = 696.dp).fillMaxWidth()) {
+        LazyColumn(
+          modifier = Modifier.fillMaxSize(),
+          contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 12.dp),
+        ) {
+          when {
+            !isConnected -> {
+              item { CatalogColumn(Modifier) { CatalogDisconnected(gatewayName, connection, viewModel::refreshGatewayConnection, onOpenConnection = { onOpenRoute(SettingsRoute.Gateway) }) } }
             }
-            item(key = "search") {
-              CatalogColumn(Modifier) {
-                CatalogSearchField(query, { query = it }, nativeString("Search models"))
-                if (matches.isEmpty()) {
-                  CatalogBlank(ImageVector.vectorResource(R.drawable.ic_symbol_search_off), nativeString("No models found"), nativeString("Clear search"), onAction = { query = "" })
+
+            entries.isEmpty() && errorText != null -> {
+              item { CatalogColumn(Modifier) { CatalogBlank(ImageVector.vectorResource(R.drawable.ic_symbol_error), nativeString("Couldn’t load models"), nativeString("Try again"), onAction = refresh) } }
+            }
+
+            entries.isEmpty() && refreshing -> {
+              item { CatalogColumn(Modifier) { CatalogBlank(icon = null, title = nativeString("Loading models")) } }
+            }
+
+            entries.isEmpty() -> {
+              item { CatalogColumn(Modifier) { CatalogBlank(ImageVector.vectorResource(R.drawable.ic_symbol_inbox), nativeString("No configured models"), nativeString("Refresh"), onAction = refresh) } }
+            }
+
+            else -> {
+              errorText?.let { message ->
+                item(key = "refresh-failed") {
+                  ClawStatusStrip(
+                    text = message,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    icon = ImageVector.vectorResource(R.drawable.ic_symbol_sync_problem),
+                    actionLabel = nativeString("Retry"),
+                    onAction = refresh,
+                  )
                 }
               }
-            }
-            items(matches, key = { it.key }) { entry ->
-              ConfiguredModelRow(
-                entry = entry,
-                expanded = entry.key in expanded,
-                onToggle = { expanded = if (entry.key in expanded) expanded - entry.key else expanded + entry.key },
-              )
+              item(key = "search") {
+                CatalogColumn(Modifier) {
+                  CatalogSearchField(query, { query = it }, nativeString("Search models"))
+                  if (matches.isEmpty()) {
+                    CatalogBlank(ImageVector.vectorResource(R.drawable.ic_symbol_search_off), nativeString("No models found"), nativeString("Clear search"), onAction = { query = "" })
+                  }
+                }
+              }
+              items(matches, key = { it.key }) { entry ->
+                ConfiguredModelRow(
+                  entry = entry,
+                  expanded = entry.key in expanded,
+                  onToggle = { expanded = if (entry.key in expanded) expanded - entry.key else expanded + entry.key },
+                )
+              }
             }
           }
         }
@@ -125,12 +126,10 @@ private fun ConfiguredModelRow(
   onToggle: () -> Unit,
 ) {
   val state = if (expanded) nativeString("Expanded") else nativeString("Collapsed")
-  ClawRow(
+  CatalogRow(
     title = entry.model.name,
     modifier = Modifier.semantics { stateDescription = state },
     detail = entry.detail,
-    emphasized = true,
-    detailSpacing = 2.dp,
     leading = { ProviderBrandIcon(entry.model.provider, size = 24.dp) },
     trailing = {
       Icon(

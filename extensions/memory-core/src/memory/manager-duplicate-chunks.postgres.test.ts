@@ -51,7 +51,7 @@ describe.each(["sqlite", "postgres"] as const)("%s repeated memory chunks", (eng
   afterEach(() => fixture.run(() => closeAllMemorySearchManagers()));
 
   it.skipIf(fixture.unavailable).each(scenarios)(
-    "indexes repeat.md with 3,200 identical characters through %s sync",
+    "indexes repeat.md with 4,160 identical characters through %s sync",
     async (scenario) =>
       fixture.run(async () => {
         const memory = path.join(fixture.workspace, scenario, "memory");
@@ -78,9 +78,9 @@ describe.each(["sqlite", "postgres"] as const)("%s repeated memory chunks", (eng
           });
           await closeAllMemorySearchManagers();
         }
-        await fs.writeFile(filename, "x".repeat(3200));
+        await fs.writeFile(filename, "x".repeat(4160));
         const manager = await index(scenario === "shadow");
-        expect(await readMemorySearchManagerStatus(manager)).toMatchObject({ files: 1, chunks: 1 });
+        expect(await readMemorySearchManagerStatus(manager)).toMatchObject({ files: 1, chunks: 2 });
         const results = await manager.search("x".repeat(32), { minScore: 0, maxResults: 1 });
         expect(results).toMatchObject([{ path: "memory/repeat.md" }]);
         expect(results[0]?.snippet).toContain("x".repeat(32));

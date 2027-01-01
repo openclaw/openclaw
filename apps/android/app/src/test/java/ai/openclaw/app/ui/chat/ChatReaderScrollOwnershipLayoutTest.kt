@@ -928,7 +928,7 @@ class ChatReaderScrollOwnershipLayoutTest {
       }
 
       // This visible fixture control uses the same provided navigation owner as
-      // View all and Start/End of code; it does not reach into reader implementation state.
+      // View all; it does not reach into reader implementation state.
       click("Read here")
       drainCurrentWork()
       val stopped = viewport()
@@ -1193,7 +1193,6 @@ class ChatReaderScrollOwnershipLayoutTest {
       role = role,
       live = live,
       content = content,
-      timestampMs = null,
       onReplyMessage = {},
       sessionActionsEnabled = false,
       onRewindMessage = {},

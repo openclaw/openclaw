@@ -128,8 +128,7 @@ class ScreenTypographyLayoutTest {
 
   @Test
   fun appearanceOffersWebTextSizeChoices() {
-    show { SettingsDetailScreen(model, SettingsRoute.Appearance, onBack = {}) }
-    composeRule.onNodeWithText("App language").performScrollTo()
+    show { SettingsDetailScreen(model, SettingsRoute.TextSize, onBack = {}) }
     capture("appearance-text-size")
     composeRule.onNodeWithText("Text size").assertIsDisplayed()
     for (percent in listOf(90, 100, 110, 125, 140)) {
@@ -143,6 +142,7 @@ class ScreenTypographyLayoutTest {
     model.requestHomeDestination(HomeDestination.Settings)
     showApp { RootScreen(model) }
     composeRule.onNodeWithText("Appearance").performScrollTo().performClick()
+    composeRule.onNodeWithText("Text size").performScrollTo().performClick()
     for (percent in listOf(90, 110, 125, 140, 100)) {
       composeRule
         .onNodeWithText("$percent%")
@@ -154,9 +154,9 @@ class ScreenTypographyLayoutTest {
       assertEquals(percent, restored.appearanceTextScale.value.percent)
     }
     composeRule.onNodeWithText("140%").performScrollTo().performClick()
-    composeRule.onNodeWithText("App language").performScrollTo()
     composeRule.onNodeWithText("140%").assertIsDisplayed().assertIsSelected()
     capture("appearance-140")
+    composeRule.onNodeWithContentDescription("Back").performClick()
     composeRule.onNodeWithContentDescription("Back").performClick()
     val heading = assertTextStyle("Settings", type.display)
     assertEquals(1.4f, heading.layoutInput.density.fontScale, 0.001f)
@@ -170,8 +170,8 @@ class ScreenTypographyLayoutTest {
   @Config(qualifiers = "w320dp-h800dp-mdpi")
   fun textSizeCombinesWithNonlinearSystemScalingOnNarrowScreens() {
     model.setAppearanceTextScale(AppearanceTextScale.Largest)
-    showApp(fontScale = 2f) { SettingsDetailScreen(model, SettingsRoute.Appearance, onBack = {}) }
-    val heading = assertTextStyle("Appearance", type.display)
+    showApp(fontScale = 2f) { SettingsDetailScreen(model, SettingsRoute.TextSize, onBack = {}) }
+    val heading = assertTextStyle("Text size", type.display)
     assertFalse("Large text must not clip the page title", heading.hasVisualOverflow)
     val density = heading.layoutInput.density
     assertEquals(2.8f, density.fontScale, 0.001f)
@@ -197,7 +197,7 @@ class ScreenTypographyLayoutTest {
     }
     capture("appearance-system-200-app-140")
     composeRule.onNodeWithText("100%").performScrollTo().performClick()
-    val restoredDensity = assertTextStyle("Appearance", type.display).layoutInput.density
+    val restoredDensity = assertTextStyle("Text size", type.display).layoutInput.density
     assertEquals(2f, restoredDensity.fontScale, 0.001f)
     assertTrue("Restoring 100% retains Android nonlinear scaling", with(restoredDensity) { 12.sp.toDp().value / 12 > 32.sp.toDp().value / 32 })
   }
@@ -246,7 +246,7 @@ class ScreenTypographyLayoutTest {
     showApp { OnboardingFlow(model) }
     val layouts = mutableListOf<TextLayoutResult>()
     composeRule
-      .onNodeWithText("Welcome to OpenClaw", useUnmergedTree = true)
+      .onNodeWithText("OpenClaw", useUnmergedTree = true)
       .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
     assertEquals(
       1.25f,
@@ -308,11 +308,11 @@ class ScreenTypographyLayoutTest {
     model.setAppearanceTextScale(AppearanceTextScale.Largest)
     showApp {
       ai.openclaw.app.ui.chat
-        .ChatTextReaderDialog("Reader body", "Native reader scale", "Done", {})
+        .ChatSelectTextSheet("Reader body", {}, {})
     }
     val layouts = mutableListOf<TextLayoutResult>()
     composeRule
-      .onNodeWithText("Native reader scale", useUnmergedTree = true)
+      .onNodeWithText("Select text", useUnmergedTree = true)
       .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
     assertEquals(
       1.4f,
@@ -481,7 +481,7 @@ class ScreenTypographyLayoutTest {
     composeRule.onNodeWithText("Device profile").performClick()
     capture("profile-dark")
     assertTextStyle("Profile", type.display)
-    composeRule.onNodeWithText("Save Profile").assertIsDisplayed()
+    composeRule.onNodeWithText("Save").assertIsDisplayed()
     composeRule.onNodeWithContentDescription("Back").performClick()
     assertTextStyle("Settings", type.display)
   }
@@ -514,8 +514,8 @@ class ScreenTypographyLayoutTest {
     show { SettingsDetailScreen(model, SettingsRoute.Profile, onBack = {}) }
     capture("profile-detail-dark")
     assertTextStyle("Profile", type.display)
-    assertTextStyle("How this phone appears to OpenClaw.", type.label.copy(fontWeight = FontWeight.Medium))
-    composeRule.onNodeWithText("Save Profile").assertIsDisplayed()
+    assertTextStyle("This is the name OpenClaw Gateway sees.", type.label.copy(fontWeight = FontWeight.Medium, lineHeight = 21.sp))
+    composeRule.onNodeWithText("Save").assertIsDisplayed()
   }
 
   @Test
