@@ -84,6 +84,9 @@ data class ChatMessage(
 @Serializable
 data class ChatDeliveryMirror(
   val kind: String,
+  val phase: String? = null,
+  val fromModel: String? = null,
+  val toModel: String? = null,
 )
 
 private val transcriptOnlyOpenClawModels = setOf("delivery-mirror", "gateway-injected")

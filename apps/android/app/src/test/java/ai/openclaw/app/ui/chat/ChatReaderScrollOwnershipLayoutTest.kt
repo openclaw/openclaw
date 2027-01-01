@@ -757,13 +757,14 @@ class ChatReaderScrollOwnershipLayoutTest {
     shortViewport: Boolean = false,
   ) {
     var viewportHeight by mutableStateOf(480.dp)
-    showReader(initialStreamingLines = 5, captionedStream = true, streamGrowthLines = growth, insertPendingToolOnGrowth = insertPendingTool, collapsedUserPrompt = collapsedUserPrompt, viewportHeight = { viewportHeight })
+    if (shortViewport) olderReadingLines = 4
+    showReader(initialStreamingLines = if (shortViewport) 6 else 5, captionedStream = true, streamGrowthLines = growth, insertPendingToolOnGrowth = insertPendingTool, collapsedUserPrompt = collapsedUserPrompt, viewportHeight = { viewportHeight })
     composeRule.waitForIdle()
     val transcript = composeRule.onNode(hasScrollToIndexAction()).assertIsDisplayed()
     val clip = transcript.fetchSemanticsNode().boundsInRoot
     val caption =
       composeRule
-        .onNodeWithText("OpenClaw · Live", useUnmergedTree = true)
+        .onNodeWithText("Stream caption", useUnmergedTree = true)
         .assertIsDisplayed()
         .fetchSemanticsNode()
         .boundsInRoot
@@ -780,7 +781,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     val layout = reader.listState.layoutInfo
     val first = layout.visibleItemsInfo.single { it.index == reader.listState.firstVisibleItemIndex }
     assertEquals("stream", first.key)
-    composeRule.onNodeWithText("OpenClaw · Live", useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onNodeWithText("Stream caption", useUnmergedTree = true).assertIsDisplayed()
     composeRule.onNode(hasText("S001 Synthetic", substring = true), useUnmergedTree = true).assertIsNotDisplayed()
     assertTrue("The real timeline keeps Thinking between stream and older reply", layout.visibleItemsInfo.any { it.key == "thinking" })
     val olderKey = if (collapsedUserPrompt) "message:old user" else "message:assistant 59"
@@ -803,7 +804,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     val beforeStreamHeight = renderedReaderText("S001 Synthetic", requireVisible = false).second.size.height
 
     if (shortViewport) {
-      val reducedHeight = 48.dp
+      val reducedHeight = 120.dp
       val reducedPixels = with(composeRule.density) { reducedHeight.toPx() }
       assertTrue("The caption gap must put the original reading target below the smaller viewport", reading.top - clip.top > reducedPixels)
       assertTrue("The smaller viewport must still fit a full reading glyph", reading.height < reducedPixels)
@@ -1102,7 +1103,10 @@ class ChatReaderScrollOwnershipLayoutTest {
                     is ChatTimelineItem.StreamingAssistant -> {
                       // Unlike the fixed-height fixture siblings, this is the app's genuinely growing renderer.
                       if (captionedStream) {
-                        ReaderFixtureBubble(messageId = null, role = "assistant", live = true, content = listOf(ChatMessageContent(text = item.text)))
+                        Column {
+                          Text("Stream caption")
+                          ReaderFixtureBubble(messageId = null, role = "assistant", live = true, content = listOf(ChatMessageContent(text = item.text)))
+                        }
                       } else {
                         ChatMarkdown(text = item.text, textColor = ClawTheme.colors.text, isStreaming = true, bodyStyle = ClawTheme.type.body)
                       }
@@ -1209,7 +1213,9 @@ class ChatReaderScrollOwnershipLayoutTest {
 
   private fun streamText(lines: Int): String = (1..lines).joinToString("\n") { "S%03d Synthetic reader text describes ordinary objects without tools or provider execution.".format(it) }
 
-  private fun olderReadingText(): String = (1..8).joinToString("\n") { "O%03d Earlier response stays readable while the later reply grows.".format(it) }
+  private var olderReadingLines = 8
+
+  private fun olderReadingText(): String = (1..olderReadingLines).joinToString("\n") { "O%03d Earlier response stays readable while the later reply grows.".format(it) }
 
   private fun renderedStream(): Pair<SemanticsNode, TextLayoutResult> = renderedReaderText("S001 Synthetic")
 

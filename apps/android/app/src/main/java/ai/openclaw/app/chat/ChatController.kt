@@ -9254,7 +9254,12 @@ class ChatController internal constructor(
   private fun parseChatDeliveryMirror(element: JsonElement?): ChatDeliveryMirror? {
     val obj = element.asObjectOrNull() ?: return null
     val kind = obj["kind"].asJsonStringOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    return ChatDeliveryMirror(kind = kind)
+    return ChatDeliveryMirror(
+      kind = kind,
+      phase = obj["phase"].asJsonStringOrNull(),
+      fromModel = obj.nonBlankString("fromModel"),
+      toModel = obj.nonBlankString("toModel"),
+    )
   }
 
   private fun parseChatMessageProvenance(element: JsonElement?): ChatMessageProvenance? {

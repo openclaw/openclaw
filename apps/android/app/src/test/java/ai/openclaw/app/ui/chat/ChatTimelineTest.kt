@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatAgentActivity
+import ai.openclaw.app.chat.ChatDeliveryMirror
 import ai.openclaw.app.chat.ChatDiffStat
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
@@ -12,6 +13,7 @@ import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.ChatTranscriptMarker
 import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
 import ai.openclaw.app.chat.parseChatNodePermission
+import ai.openclaw.app.providerDisplayName
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -497,6 +499,32 @@ class ChatTimelineTest {
       listOf("divider:reset:reset-1", "divider:compaction:checkpoint-1"),
       rebuilt.items.map(::chatTimelineItemKey),
     )
+  }
+
+  @Test
+  fun modelChangesAppearOnceAsDividersInsteadOfReplies() {
+    fun change(
+      id: String,
+      from: String?,
+      to: String?,
+      phase: String? = null,
+    ) = textMessage(id = id, role = "assistant", text = "Model notice $id").copy(entryId = id, deliveryMirror = ChatDeliveryMirror("model-fallback", phase, from, to))
+    val items =
+      prepareChatHistory(
+        listOf(
+          change("model", "openai/gpt-4.1", "anthropic/claude-sonnet-4.5"),
+          change("route", "openai/gpt-4.1", "openrouter/gpt-4.1"),
+          change("back", "anthropic/claude-sonnet-4.5", "openai/gpt-4.1", "restored"),
+          change("speed", null, null, "speed"),
+        ),
+        "agent:main:main",
+        mainSessionKey = "agent:main:main",
+      ).buildTimeline(0, emptyList(), null).items.reversed()
+    assertEquals(
+      listOf("Switched to claude-sonnet-4.5", "Switched to ${providerDisplayName("openrouter")}", "Back to gpt-4.1"),
+      items.filterIsInstance<ChatTimelineItem.SystemDivider>().map { it.label },
+    )
+    assertEquals(listOf("Model notice speed"), items.filterIsInstance<ChatTimelineItem.SystemNotice>().map { it.body })
   }
 
   @Test
