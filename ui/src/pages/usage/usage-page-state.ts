@@ -159,12 +159,10 @@ export function createUsagePage(context: ApplicationContext) {
     ) => {
       refreshPolicy.beginSessionsLoad();
       creatorModels.cancel();
-      const model = creatorModels.model;
       return {
         query,
-        model,
         refreshSessionKey,
-        snapshot: await requestUsageSnapshot(client, query, signal, model),
+        snapshot: await requestUsageSnapshot(client, query, signal),
       };
     },
     onComplete: (value) => {
@@ -178,7 +176,7 @@ export function createUsagePage(context: ApplicationContext) {
           result,
         };
         usageError = null;
-        creatorModels.acceptOverview(value.query, value.model, result);
+        creatorModels.refresh();
         const sessionKey =
           usageSelectedSessions.length === 1 ? usageSelectedSessions[0] : undefined;
         if (sessionKey) {

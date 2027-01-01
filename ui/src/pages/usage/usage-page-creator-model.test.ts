@@ -142,10 +142,7 @@ async function startPendingSearch(entries: SessionUsageEntry[]) {
 }
 
 it("loads the comparison picked during a search when clearing it restores the cached report", async () => {
-  const { page, request, search, clear } = await startPendingSearch([
-    session("Jordan", [["cloud", 20, "Atlas"]]),
-    session("Avery", [["local", 80, "Atlas"]]),
-  ]);
+  const { page, request, search, clear } = await startPendingSearch(atlasRows);
   await search();
   await pick(page.element, "Atlas, cloud");
   const pending = usageCalls(request).length;
@@ -244,7 +241,7 @@ it("clears old rows and lets the active scope settle once across picker, creator
       return { providers: [] };
     }
     if (params?.startDate === "2026-03-01") {
-      return dateRead.promise;
+      return params.creatorModel ? report(params, []) : dateRead.promise;
     }
     if (params?.creatorModel?.provider === "first") {
       return held.promise;
@@ -264,7 +261,8 @@ it("clears old rows and lets the active scope settle once across picker, creator
   const beforeCreator = usageCalls(request).length;
   page.querySelector<HTMLButtonElement>(".usage-creator-select")!.click();
   await waitForSolid(() => expect(cells(page.element)).toEqual(["95"]));
-  expect(usageCalls(request)).toHaveLength(beforeCreator + 1);
+  expect(usageCalls(request)).toHaveLength(beforeCreator + 2);
+  expect(usageCalls(request)[beforeCreator]?.[1]).not.toHaveProperty("creatorModel");
   expect(usageCalls(request).at(-1)?.[1]).toMatchObject({
     creatorKey: "Jordan",
     creatorModel: { provider: "second", model: "shared" },
@@ -275,16 +273,50 @@ it("clears old rows and lets the active scope settle once across picker, creator
   expect(page.querySelector(".usage-creators [role=status]")?.textContent).toContain("Loading");
   dateRead.resolve(report(usageCalls(request).at(-1)?.[1], []));
   await settleUsagePage(page);
-  const status = page.querySelector(".usage-creators [role=status]")!;
-  expect(status.textContent).toContain("No tokens recorded");
-  expect(status.closest("[hidden], [inert]")).toBeNull();
-  expect(usageCalls(request)).toHaveLength(beforeCreator + 2);
+  await waitForSolid(() => {
+    const status = page.querySelector(".usage-creators [role=status]")!;
+    expect(status.textContent).toContain("No tokens recorded");
+    expect(status.closest("[hidden], [inert]")).toBeNull();
+  });
+  expect(usageCalls(request)).toHaveLength(beforeCreator + 4);
+  expect(usageCalls(request)[beforeCreator + 2]?.[1]).not.toHaveProperty("creatorModel");
   await pick(page.element, "All models and providers");
-  expect(usageCalls(request)).toHaveLength(beforeCreator + 2);
+  expect(usageCalls(request)).toHaveLength(beforeCreator + 4);
 });
 
-it("reports a failed breakdown locally and recovers on the regular refresh", async () => {
+const atlasRows = [
+  session("Jordan", [["cloud", 20, "Atlas"]]),
+  session("Avery", [["local", 80, "Atlas"]]),
+];
+
+it("sends the ordinary model-only search unchanged while a comparison is selected", async () => {
+  const request = vi.fn(async (method: string, params?: Params) =>
+    method === "sessions.usage" ? report(params, atlasRows) : { providers: [] },
+  );
+  const { page } = await loadUsagePage(request);
+  const ordinary = usageCalls(request).at(-1)?.[1];
+  expect(ordinary).toMatchObject({ projection: "overview", limit: 50 });
+  expect(ordinary).not.toHaveProperty("creatorModel");
+  await pick(page.element, "Atlas, cloud");
+  await waitForSolid(() => expect(cells(page.element)).toEqual(["20"]));
+  const start = usageCalls(request).length;
+  const { filters } = page.read().callbacks;
+  filters.onQueryDraftChange("model:Atlas");
+  filters.onApplyQuery();
+  await settleUsagePage(page);
+  const search = { ...ordinary, query: "model:Atlas" };
+  expect(usageCalls(request)[start]?.[1]).toStrictEqual(search);
+  await waitForSolid(() => expect(cells(page.element)).toEqual(["20"]));
+  expect(
+    usageCalls(request)
+      .slice(start)
+      .map(([, params]) => params),
+  ).toEqual([search, { ...search, creatorModel: { model: "Atlas", provider: "cloud" } }]);
+});
+
+it("refreshes ordinary Usage even when the selected comparison keeps failing", async () => {
   let outcome: "failed" | "partial" | "complete" = "failed";
+  let refreshed = false;
   const request = vi.fn(async (method: string, params?: Params) => {
     if (method !== "sessions.usage") {
       return { providers: [] };
@@ -298,10 +330,11 @@ it("reports a failed breakdown locally and recovers on the regular refresh", asy
         partial: { reason: "time-budget", message: "Partial results" },
       };
     }
-    return report(params);
+    return report(params, refreshed ? atlasRows : atlasRows.slice(0, 1));
   });
   const { page } = await loadUsagePage(request);
-  await pick(page.element, "shared, first");
+  expect(page.read().data.totals?.totalTokens).toBe(20);
+  await pick(page.element, "Atlas, cloud");
   await waitForSolid(() =>
     expect(page.querySelector(".usage-creators [role=status]")?.textContent).toContain(
       "Couldn’t load",
@@ -309,6 +342,17 @@ it("reports a failed breakdown locally and recovers on the regular refresh", asy
   );
   expect(page.read().data.error).toBeNull();
   expect(cells(page.element)).toEqual([]);
+  refreshed = true;
+  await page.refresh();
+  expect(page.read().data.error).toBeNull();
+  expect(page.read().data.totals?.totalTokens).toBe(100);
+  expect(page.read().data.sessions).toHaveLength(2);
+  await waitForSolid(() =>
+    expect(page.querySelector(".usage-creators [role=status]")?.textContent).toContain(
+      "Couldn’t load",
+    ),
+  );
+  expect(usageCalls(request).filter(([, params]) => params?.creatorModel)).toHaveLength(2);
   outcome = "partial";
   await page.refresh();
   await waitForSolid(() =>
@@ -320,5 +364,5 @@ it("reports a failed breakdown locally and recovers on the regular refresh", asy
   expect(page.querySelector(".usage-creators")?.textContent).not.toContain("No tokens recorded");
   outcome = "complete";
   await page.refresh();
-  await waitForSolid(() => expect(cells(page.element)).toEqual(["81"]));
+  await waitForSolid(() => expect(cells(page.element)).toEqual(["20"]));
 });

@@ -66,9 +66,6 @@ export function createCreatorModelScope(
     return true;
   }
   return {
-    get model() {
-      return model;
-    },
     cancel: request.cancel,
     resume() {
       if (!request.pending && (!report || !isCurrent(report.query))) {
@@ -86,15 +83,9 @@ export function createCreatorModelScope(
         notify();
       }
     },
-    acceptOverview(
-      query: SessionUsageQuery,
-      requested: CreatorModel | undefined,
-      result: SessionsUsageResult,
-    ) {
-      accept(query, result);
-      if (model && !sameCreatorModel(requested, model)) {
-        load();
-      }
+    refresh() {
+      report = undefined;
+      load();
     },
     read() {
       if (!model) {
