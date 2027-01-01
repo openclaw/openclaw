@@ -29,11 +29,18 @@ function releasedJson(payload: unknown, release = vi.fn(async () => {})) {
   return { response: Response.json(payload), release };
 }
 
-function releasedImage(data: BodyInit, release = vi.fn(async () => {})) {
-  return {
-    response: new Response(data, { status: 200, headers: { "content-type": "image/png" } }),
-    release,
-  };
+function releasedImage(data: BodyInit, headers: HeadersInit = { "content-type": "image/png" }) {
+  return { response: new Response(data, { status: 200, headers }), release: vi.fn(async () => {}) };
+}
+
+function mockImageDownload(
+  download: ReturnType<typeof releasedImage>,
+  image: { url: string; content_type?: string } = { url: "https://v3.fal.media/out.png" },
+) {
+  fetchWithSsrFGuardMock
+    .mockResolvedValueOnce(releasedJson({ images: [image] }))
+    .mockResolvedValueOnce(download);
+  return download.release;
 }
 
 function expectFalJsonPost(params: { url: string; body: Record<string, unknown> }) {
@@ -67,21 +74,23 @@ describe("fal image-generation provider", () => {
     return { buffer: Buffer.from(buffer), mimeType, ...(fileName ? { fileName } : {}) };
   }
 
+  function dataUri(data: string, mimeType = "image/png") {
+    return `data:${mimeType};base64,${Buffer.from(data).toString("base64")}`;
+  }
+
+  function generateThroughRuntime(request: Parameters<typeof generateImage>[0]) {
+    return generateImage(request, { getProvider: () => provider, listProviders: () => [provider] });
+  }
+
   function generateFalImage(
     fileName: string,
     imageData: string,
-    request: Omit<ImageGenerationRequest, "provider" | "model" | "cfg"> &
-      Partial<Pick<ImageGenerationRequest, "model" | "cfg">>,
+    request: Partial<ImageGenerationRequest>,
   ) {
-    fetchWithSsrFGuardMock
-      .mockResolvedValueOnce(
-        releasedJson({ images: [{ url: `https://v3.fal.media/files/example/${fileName}` }] }),
-      )
-      .mockResolvedValueOnce(releasedImage(Buffer.from(imageData)));
-    return provider.generateImage({
-      ...defaultRequest,
-      ...request,
+    mockImageDownload(releasedImage(Buffer.from(imageData)), {
+      url: `https://v3.fal.media/files/example/${fileName}`,
     });
+    return provider.generateImage({ ...defaultRequest, ...request });
   }
 
   async function expectImageRequest(
@@ -89,7 +98,7 @@ describe("fal image-generation provider", () => {
     url: string,
     body: Record<string, unknown>,
   ) {
-    await generateFalImage("generated.png", "image", { ...defaultRequest, ...request });
+    await generateFalImage("generated.png", "image", request);
     expectFalJsonPost({
       url,
       body: { prompt: defaultRequest.prompt, num_images: 1, output_format: "png", ...body },
@@ -230,31 +239,23 @@ describe("fal image-generation provider", () => {
   ])("applies geometry for $model (size=$size)", async (testCase) => {
     const image = sourceImage("reference");
     const inputImages = testCase.mode === "generate" ? undefined : [image];
-    fetchWithSsrFGuardMock
-      .mockResolvedValueOnce(releasedJson({ images: [{ url: "https://v3.fal.media/out.png" }] }))
-      .mockResolvedValueOnce(releasedImage(testCase.output ?? Buffer.from("png-data")));
+    mockImageDownload(releasedImage(testCase.output ?? Buffer.from("png-data")));
 
-    const result = await generateImage(
-      {
-        cfg: {
-          agents: {
-            defaults: {
-              mediaModels: { image: { primary: `fal/${testCase.model}` } },
-            },
+    const result = await generateThroughRuntime({
+      cfg: {
+        agents: {
+          defaults: {
+            mediaModels: { image: { primary: `fal/${testCase.model}` } },
           },
         },
-        prompt: "preserve the closest native image shape",
-        aspectRatio: testCase.requested,
-        size: testCase.size,
-        resolution: testCase.resolution,
-        outputFormat: testCase.outputFormat,
-        ...(inputImages ? { inputImages } : {}),
       },
-      {
-        getProvider: () => provider,
-        listProviders: () => [provider],
-      },
-    );
+      prompt: "preserve the closest native image shape",
+      aspectRatio: testCase.requested,
+      size: testCase.size,
+      resolution: testCase.resolution,
+      outputFormat: testCase.outputFormat,
+      ...(inputImages ? { inputImages } : {}),
+    });
 
     const krea = testCase.model.startsWith("krea/");
     const referenceUrl = `data:image/png;base64,${image.buffer.toString("base64")}`;
@@ -288,7 +289,7 @@ describe("fal image-generation provider", () => {
 
   it("generates image buffers from the fal sync API", async () => {
     const releaseRequest = vi.fn(async () => {});
-    const releaseDownload = vi.fn(async () => {});
+    const download = releasedImage(Buffer.from("png-data"));
     fetchWithSsrFGuardMock
       .mockResolvedValueOnce(
         releasedJson(
@@ -304,7 +305,7 @@ describe("fal image-generation provider", () => {
           releaseRequest,
         ),
       )
-      .mockResolvedValueOnce(releasedImage(Buffer.from("png-data"), releaseDownload));
+      .mockResolvedValueOnce(download);
 
     const result = await provider.generateImage({
       ...defaultRequest,
@@ -324,7 +325,7 @@ describe("fal image-generation provider", () => {
     });
     expectFalDownload({ call: 2, url: "https://v3.fal.media/files/example/generated.png" });
     expect(releaseRequest).toHaveBeenCalledTimes(1);
-    expect(releaseDownload).toHaveBeenCalledTimes(1);
+    expect(download.release).toHaveBeenCalledTimes(1);
     expect(result).toEqual({
       images: [
         {
@@ -388,13 +389,7 @@ describe("fal image-generation provider", () => {
     ["text/html", "<html>Sign in</html>"],
     ["image/png", ""],
   ])("rejects invalid generated image downloads (%s, %j)", async (contentType, body) => {
-    const release = vi.fn(async () => {});
-    fetchWithSsrFGuardMock
-      .mockResolvedValueOnce(releasedJson({ images: [{ url: "https://v3.fal.media/out.png" }] }))
-      .mockResolvedValueOnce({
-        response: new Response(body, { headers: { "content-type": contentType } }),
-        release,
-      });
+    const release = mockImageDownload(releasedImage(body, { "content-type": contentType }));
 
     await expect(provider.generateImage(defaultRequest)).rejects.toThrow(
       "fal generated image download: malformed image response",
@@ -418,15 +413,10 @@ describe("fal image-generation provider", () => {
     "names a fal image using the download %s and hint %s",
     async (header, hint, bytes, mimeType, extension) => {
       const buffer = Buffer.from(bytes, "hex");
-      const release = vi.fn(async () => {});
-      fetchWithSsrFGuardMock
-        .mockResolvedValueOnce(
-          releasedJson({ images: [{ url: "https://v3.fal.media/out", content_type: hint }] }),
-        )
-        .mockResolvedValueOnce({
-          response: new Response(buffer, { headers: header ? { "content-type": header } : {} }),
-          release,
-        });
+      const release = mockImageDownload(
+        releasedImage(buffer, header ? { "content-type": header } : {}),
+        { url: "https://v3.fal.media/out", content_type: hint },
+      );
       const result = await provider.generateImage({ ...defaultRequest, outputFormat: "png" });
       expect(result.images).toEqual([{ buffer, mimeType, fileName: `image-1.${extension}` }]);
       expect(release).toHaveBeenCalledTimes(1);
@@ -435,30 +425,23 @@ describe("fal image-generation provider", () => {
 
   it("keeps the image/png fallback for downloads without a content type", async () => {
     const buffer = Buffer.from("png-data");
-    fetchWithSsrFGuardMock
-      .mockResolvedValueOnce(releasedJson({ images: [{ url: "https://v3.fal.media/out.png" }] }))
-      .mockResolvedValueOnce({ response: new Response(buffer), release: vi.fn(async () => {}) });
+    mockImageDownload(releasedImage(buffer, {}));
 
     const result = await provider.generateImage(defaultRequest);
     expect(result.images).toEqual([{ buffer, mimeType: "image/png", fileName: "image-1.png" }]);
   });
 
   it("releases a timed-out generated image download", async () => {
-    const releaseDownload = vi.fn(async () => {});
-    fetchWithSsrFGuardMock
-      .mockResolvedValueOnce(
-        releasedJson({ images: [{ url: "https://v3.fal.media/files/example/slow.png" }] }),
-      )
-      .mockResolvedValueOnce(
-        releasedImage(
-          new ReadableStream({
-            start(controller) {
-              controller.error(new DOMException("timed out", "TimeoutError"));
-            },
-          }),
-          releaseDownload,
-        ),
-      );
+    const releaseDownload = mockImageDownload(
+      releasedImage(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new DOMException("timed out", "TimeoutError"));
+          },
+        }),
+      ),
+      { url: "https://v3.fal.media/files/example/slow.png" },
+    );
 
     await expect(provider.generateImage(defaultRequest)).rejects.toMatchObject({
       name: "TimeoutError",
@@ -467,14 +450,7 @@ describe("fal image-generation provider", () => {
   });
 
   it("keeps generated image downloads above the configured media cap", async () => {
-    fetchWithSsrFGuardMock
-      .mockResolvedValueOnce(
-        releasedJson({ images: [{ url: "https://v3.fal.media/files/example/generated.png" }] }),
-      )
-      .mockResolvedValueOnce(releasedImage(Buffer.from("over-cap")));
-
-    const result = await provider.generateImage({
-      ...defaultRequest,
+    const result = await generateFalImage("generated.png", "over-cap", {
       cfg: { agents: { defaults: { mediaMaxMb: 0.000001 } } },
     });
     expect(result.images[0]?.buffer.toString()).toBe("over-cap");
@@ -497,7 +473,7 @@ describe("fal image-generation provider", () => {
       },
       "https://fal.run/fal-ai/flux/dev/image-to-image",
       {
-        image_url: `data:image/jpeg;base64,${Buffer.from("source-image").toString("base64")}`,
+        image_url: dataUri("source-image", "image/jpeg"),
       },
     );
   });
@@ -511,17 +487,14 @@ describe("fal image-generation provider", () => {
         { resolution: "2K" as const },
       ]) {
         await expect(
-          generateImage(
-            {
-              cfg: {},
-              prompt: "edit",
-              modelOverride: `fal/${model}`,
-              autoProviderFallback: false,
-              inputImages: [sourceImage("source")],
-              ...geometry,
-            },
-            { getProvider: () => provider, listProviders: () => [provider] },
-          ),
+          generateThroughRuntime({
+            cfg: {},
+            prompt: "edit",
+            modelOverride: `fal/${model}`,
+            autoProviderFallback: false,
+            inputImages: [sourceImage("source")],
+            ...geometry,
+          }),
         ).rejects.toThrow("does not support size, aspectRatio, or resolution overrides");
       }
       expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
@@ -529,26 +502,21 @@ describe("fal image-generation provider", () => {
   );
 
   it("does not turn inferred FLUX edit resolution into upstream geometry", async () => {
-    fetchWithSsrFGuardMock
-      .mockResolvedValueOnce(releasedJson({ images: [{ url: "https://v3.fal.media/out.png" }] }))
-      .mockResolvedValueOnce(releasedImage(Buffer.from("png-data")));
-    await generateImage(
-      {
-        cfg: {},
-        prompt: "edit",
-        modelOverride: "fal/fal-ai/flux/dev",
-        inferredResolution: "4K",
-        inputImages: [sourceImage("source")],
-      },
-      { getProvider: () => provider, listProviders: () => [provider] },
-    );
+    mockImageDownload(releasedImage(Buffer.from("png-data")));
+    await generateThroughRuntime({
+      cfg: {},
+      prompt: "edit",
+      modelOverride: "fal/fal-ai/flux/dev",
+      inferredResolution: "4K",
+      inputImages: [sourceImage("source")],
+    });
     expectFalJsonPost({
       url: "https://fal.run/fal-ai/flux/dev/image-to-image",
       body: {
         prompt: "edit",
         num_images: 1,
         output_format: "png",
-        image_url: `data:image/png;base64,${Buffer.from("source").toString("base64")}`,
+        image_url: dataUri("source"),
       },
     });
   });
@@ -591,23 +559,18 @@ describe("fal image-generation provider", () => {
       const inputImages = Array.from({ length: 10 }, (_, index) =>
         sourceImage(`ref-${index}`, index % 2 ? "image/jpeg" : "image/png"),
       );
-      fetchWithSsrFGuardMock
-        .mockResolvedValueOnce(releasedJson({ images: [{ url: "https://v3.fal.media/out.png" }] }))
-        .mockResolvedValueOnce(
-          releasedImage(Buffer.from(encodePngRgba(Buffer.alloc(4 * 4 * 4, 255), 4, 4))),
-        );
-      const result = await generateImage(
-        {
-          cfg: {},
-          modelOverride: `fal/${model}`,
-          prompt: defaultRequest.prompt,
-          aspectRatio,
-          resolution,
-          inferredResolution,
-          inputImages,
-        },
-        { getProvider: () => provider, listProviders: () => [provider] },
+      mockImageDownload(
+        releasedImage(Buffer.from(encodePngRgba(Buffer.alloc(4 * 4 * 4, 255), 4, 4))),
       );
+      const result = await generateThroughRuntime({
+        cfg: {},
+        modelOverride: `fal/${model}`,
+        prompt: defaultRequest.prompt,
+        aspectRatio,
+        resolution,
+        inferredResolution,
+        inputImages,
+      });
       expect(result.appliedResolution).toBe(
         typeof imageSize === "string" ? undefined : (resolution ?? inferredResolution),
       );
@@ -669,10 +632,7 @@ describe("fal image-generation provider", () => {
       {
         aspect_ratio: "9:16",
         ...(resolution ? { resolution } : {}),
-        image_urls: [
-          `data:image/png;base64,${Buffer.from("first").toString("base64")}`,
-          `data:image/png;base64,${Buffer.from("second").toString("base64")}`,
-        ],
+        image_urls: [dataUri("first"), dataUri("second")],
       },
     );
   });
@@ -687,10 +647,7 @@ describe("fal image-generation provider", () => {
       "https://fal.run/google/nano-banana-2-lite/edit",
       {
         aspect_ratio: "3:2",
-        image_urls: [
-          `data:image/png;base64,${Buffer.from("first").toString("base64")}`,
-          `data:image/png;base64,${Buffer.from("second").toString("base64")}`,
-        ],
+        image_urls: [dataUri("first"), dataUri("second")],
       },
     );
   });
@@ -698,61 +655,41 @@ describe("fal image-generation provider", () => {
   it.each([
     {
       label: "GPT Image 2 at 4K",
-      model: "openai/gpt-image-2",
-      aspectRatio: "16:9",
-      resolution: "4K" as const,
+      request: { model: "openai/gpt-image-2", aspectRatio: "16:9", resolution: "4K" as const },
       expectedBody: { image_size: { width: 3840, height: 2160 } },
     },
     {
       label: "GPT Image 2 at 1K",
-      model: "openai/gpt-image-2",
-      aspectRatio: "16:9",
-      resolution: "1K" as const,
+      request: { model: "openai/gpt-image-2", aspectRatio: "16:9", resolution: "1K" as const },
       expectedBody: { image_size: { width: 1024, height: 576 } },
     },
     {
       label: "GPT Image 2 at 2K",
-      model: "openai/gpt-image-2",
-      aspectRatio: "3:2",
-      resolution: "2K" as const,
+      request: { model: "openai/gpt-image-2", aspectRatio: "3:2", resolution: "2K" as const },
       expectedBody: { image_size: { width: 2048, height: 1365 } },
     },
     {
       label: "GPT Image 2 at a wide ratio",
-      model: "openai/gpt-image-2",
-      aspectRatio: "4:1",
-      resolution: "4K" as const,
+      request: { model: "openai/gpt-image-2", aspectRatio: "4:1", resolution: "4K" as const },
       expectedBody: { image_size: { width: 4096, height: 1024 } },
     },
     {
       label: "Nano Banana 2 Lite",
-      model: "google/nano-banana-2-lite",
-      aspectRatio: "3:2",
-      resolution: undefined,
+      request: { model: "google/nano-banana-2-lite", aspectRatio: "3:2", resolution: undefined },
       expectedBody: {
         aspect_ratio: "3:2",
       },
     },
     {
       label: "Grok Imagine",
-      model: "xai/grok-imagine-image",
-      aspectRatio: "16:9",
-      resolution: "2K" as const,
+      request: { model: "xai/grok-imagine-image", aspectRatio: "16:9", resolution: "2K" as const },
       expectedBody: {
         aspect_ratio: "16:9",
         resolution: "2k",
       },
     },
-  ])("keeps $label text-to-image on its base endpoint", async (testCase) => {
-    await expectImageRequest(
-      {
-        model: testCase.model,
-        aspectRatio: testCase.aspectRatio,
-        resolution: testCase.resolution,
-      },
-      `https://fal.run/${testCase.model}`,
-      testCase.expectedBody,
-    );
+  ])("keeps $label text-to-image on its base endpoint", async ({ request, expectedBody }) => {
+    await expectImageRequest(request, `https://fal.run/${request.model}`, expectedBody);
   });
 
   it("routes Grok Imagine edits through /edit with lowercase resolution", async () => {
@@ -761,7 +698,7 @@ describe("fal image-generation provider", () => {
       prompt: "make it more realistic",
       aspectRatio: "16:9",
       resolution: "2K",
-      inputImages: [{ buffer: Buffer.from("source"), mimeType: "image/jpeg" }],
+      inputImages: [sourceImage("source", "image/jpeg")],
     });
 
     expectFalJsonPost({
@@ -772,7 +709,7 @@ describe("fal image-generation provider", () => {
         resolution: "2k",
         num_images: 1,
         output_format: "png",
-        image_urls: [`data:image/jpeg;base64,${Buffer.from("source").toString("base64")}`],
+        image_urls: [dataUri("source", "image/jpeg")],
       },
     });
   });
@@ -781,11 +718,11 @@ describe("fal image-generation provider", () => {
     await expectImageRequest(
       {
         model: "xai/grok-imagine-image/quality/edit",
-        inputImages: [{ buffer: Buffer.from("source"), mimeType: "image/png" }],
+        inputImages: [sourceImage("source")],
       },
       "https://fal.run/xai/grok-imagine-image/quality/edit",
       {
-        image_urls: [`data:image/png;base64,${Buffer.from("source").toString("base64")}`],
+        image_urls: [dataUri("source")],
       },
     );
   });
@@ -794,11 +731,11 @@ describe("fal image-generation provider", () => {
     await expectImageRequest(
       {
         model: "fal-ai/custom/edit",
-        inputImages: [{ buffer: Buffer.from("source-image"), mimeType: "image/png" }],
+        inputImages: [sourceImage("source-image")],
       },
       "https://fal.run/fal-ai/custom/edit",
       {
-        image_url: `data:image/png;base64,${Buffer.from("source-image").toString("base64")}`,
+        image_url: dataUri("source-image"),
       },
     );
   });
@@ -866,8 +803,8 @@ describe("fal image-generation provider", () => {
         creativity: "medium",
         aspect_ratio: "2:3",
         image_style_references: [
-          { image_url: `data:image/png;base64,${Buffer.from("style-a").toString("base64")}` },
-          { image_url: `data:image/jpeg;base64,${Buffer.from("style-b").toString("base64")}` },
+          { image_url: dataUri("style-a") },
+          { image_url: dataUri("style-b", "image/jpeg") },
         ],
       },
     });
@@ -993,11 +930,9 @@ describe("fal image-generation provider", () => {
   });
 
   it("does not auto-whitelist trusted private relay hosts from a configured baseUrl", async () => {
-    fetchWithSsrFGuardMock
-      .mockResolvedValueOnce(
-        releasedJson({ images: [{ url: "http://media.relay.internal/files/generated.png" }] }),
-      )
-      .mockResolvedValueOnce(releasedImage(Buffer.from("png-data")));
+    mockImageDownload(releasedImage(Buffer.from("png-data")), {
+      url: "http://media.relay.internal/files/generated.png",
+    });
 
     await provider.generateImage({
       ...defaultRequest,

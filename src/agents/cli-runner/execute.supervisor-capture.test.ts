@@ -1191,6 +1191,14 @@ it("references the streamed Claude row in history without consuming an equal lat
   const exactBytes =
     Buffer.byteLength(JSON.stringify(messages)) + Buffer.byteLength(JSON.stringify(snapshot));
   expect(page(messages, exactBytes)?.text).toBe(text + "\n\n" + text);
+
+  const savedId = `cli-assistant:${runId}:interim:native:reply`;
+  const stopped = chatRunState.captureStoppedBuffer(runId);
+  expect(stopped().displayText).toBeUndefined();
+  expect(stopped([savedId]).displayText).toBe(text);
+  chatRunState.retireBuffer(runId, [savedId]);
+  expect(chatRunState.captureStoppedBuffer(runId)().displayText).toBe(text);
+  expect(projectInFlightRunSnapshot({ chatRunState, runId }).text).toBe(text + "\n\n" + text);
 });
 
 it.for([false, true])(
