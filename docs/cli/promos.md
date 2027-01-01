@@ -31,11 +31,11 @@ Shows current offers with their models, time remaining, and claim command. `--js
 The command checks that the offer is still live and works with your OpenClaw version. It uses your existing
 provider credentials, or signs you in and shows where to get a free key. Existing model aliases are kept.
 
-| Flag              | Effect                                                                                                                             |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `--api-key <key>` | Provide the key without a prompt. To keep it out of your shell history, set the provider's variable, such as `OPENROUTER_API_KEY`. |
-| `--set-default`   | Make the offer's suggested model your default without asking.                                                                      |
-| `--json`          | Print the claim result as one JSON object. Combine with `--api-key` when provider credentials are not configured.                  |
+| Flag              | Effect                                                                                                                                                                |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--api-key <key>` | Provide the key without a prompt (key-based offers only). To keep it out of your shell history, set the provider's variable, such as `OPENROUTER_API_KEY`.            |
+| `--set-default`   | Make the offer's suggested model your default without asking.                                                                                                         |
+| `--json`          | Print the claim result as one JSON object. Without saved credentials, add `--api-key` for key-based offers, or sign in once without `--json` for sign-in-only offers. |
 
 When the offer ends, the provider stops serving the free models. Your settings and credentials stay. Switch
 models with `openclaw models set <model>`.

@@ -169,7 +169,17 @@ it("sets the suggested model as default with --set-default", async () => {
 
 it("requires credentials instead of starting interactive setup with --json", async () => {
   mocks.auth.mockResolvedValueOnce(false);
-  await rejectClaim(/Pass --api-key/, { json: true });
+  await rejectClaim(/Rerun with --json --api-key/, { json: true });
+});
+
+it("points sign-in-only offers at an interactive claim instead of --api-key", async () => {
+  mocks.auth.mockResolvedValueOnce(false);
+  mocks.choice.mockReturnValue({
+    ...authChoice,
+    choiceId: "openrouter-oauth",
+    optionKey: undefined,
+  });
+  await rejectClaim(/needs an interactive sign-in.*without --json/, { json: true });
 });
 
 it("writes one JSON result after claiming and setting the suggested default", async () => {
@@ -190,8 +200,15 @@ it("keeps interactive confirmation and signup hints off JSON stdout", async () =
   const isTTY = createCliTtyMock([process.stdin]);
   isTTY.set(true);
   try {
-    mocks.applyAuth.mockResolvedValueOnce({ config: {} });
+    mocks.applyAuth.mockImplementationOnce(async ({ prompter }) => {
+      await prompter.note("Plugin is disabled.", "OpenRouter");
+      await expect(prompter.confirm({ message: "Enable it?" })).rejects.toThrow(
+        /run without --json/,
+      );
+      return { config: {} };
+    });
     await runClaim({ apiKey: "sk-test", json: true });
+    expect(runtime.error).toHaveBeenCalledWith("OpenRouter\nPlugin is disabled.");
     expect(mocks.prompt).not.toHaveBeenCalled();
     expect(runtime.writeJson).toHaveBeenCalledOnce();
     expect(runtime.log).not.toHaveBeenCalled();

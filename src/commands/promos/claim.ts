@@ -4,6 +4,7 @@ import { formatCliCommand } from "../../cli/command-format.js";
 import { promptYesNo } from "../../cli/prompt.js";
 import { readConfigFileSnapshotForWrite, replaceConfigFile } from "../../config/config.js";
 import { formatConfigIssueLines } from "../../config/issue-format.js";
+import { resolveAgentModelPrimaryValue } from "../../config/model-input.js";
 import type { AgentModelEntryConfig } from "../../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { ClawHubRequestError } from "../../infra/clawhub-client.js";
@@ -22,6 +23,7 @@ import {
   updateConfig,
   upsertCanonicalModelConfigEntry,
 } from "../models/shared.js";
+import { createNonInteractiveLoggingPrompter } from "../non-interactive-prompter.js";
 import { repairModelSelectionRuntimePlugins } from "../runtime-plugin-install.js";
 
 type PromosClaimOptions = {
@@ -181,7 +183,9 @@ async function ensureProviderAuth(params: {
   }
   if (opts.json && !apiKey) {
     throw new Error(
-      "Pass --api-key with --json when provider credentials are not already configured.",
+      catalogEntry.optionKey
+        ? "Provider credentials are not configured. Rerun with --json --api-key <key>, or set the provider's API key variable."
+        : `Auth choice "${catalogEntry.choiceId}" needs an interactive sign-in. Run ${formatCliCommand(`openclaw promos claim ${promotion.slug}`)} without --json to sign in, then retry with --json.`,
     );
   }
   if (apiKey && !catalogEntry.optionKey) {
@@ -189,11 +193,19 @@ async function ensureProviderAuth(params: {
       `Auth choice "${catalogEntry.choiceId}" does not accept --api-key; run without it to authenticate interactively.`,
     );
   }
+  // JSON mode keeps stdout for the single result document; diagnostics go to stderr.
+  const stderrRuntime: RuntimeEnv = { ...runtime, log: (...args) => runtime.error(...args) };
   const applied = await applyAuthChoiceLoadedPluginProvider({
     authChoice: catalogEntry.choiceId,
     config: structuredClone(snapshot.sourceConfig ?? snapshot.config),
-    prompter: createClackPrompter(),
-    runtime,
+    prompter: opts.json
+      ? createNonInteractiveLoggingPrompter(
+          stderrRuntime,
+          (message) =>
+            `Provider setup needs interactive input (${message}); run without --json to continue.`,
+        )
+      : createClackPrompter(),
+    runtime: opts.json ? stderrRuntime : runtime,
     setDefaultModel: false,
     opts: apiKey && catalogEntry.optionKey ? { [catalogEntry.optionKey]: apiKey } : undefined,
   });
@@ -342,7 +354,13 @@ export async function promosClaimCommand(
       provider,
       models: registered,
       ...(skippedAliases.length ? { skippedAliases } : {}),
-      ...(makeDefault && suggested ? { defaultModel: suggested.modelRef } : {}),
+      ...(invalidAliases.length ? { invalidAliases } : {}),
+      ...(makeDefault && suggested
+        ? {
+            defaultModel:
+              resolveAgentModelPrimaryValue(updated.agents?.defaults?.model) ?? suggested.modelRef,
+          }
+        : {}),
     });
   } else {
     runtime.log(`Claimed "${sanitizeTerminalText(promotion.title)}".`);
