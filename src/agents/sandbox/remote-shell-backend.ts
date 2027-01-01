@@ -57,6 +57,36 @@ export type RemoteShellSandboxBackendOptions = {
   preprovisionedWorkdir?: PreprovisionedRemoteWorkdir;
 };
 
+/** An interrupted create may have reached the guest. Only remove an empty stage carrying this attempt's claim. */
+async function createWorkspaceStage(
+  session: RemoteShellSandboxSession,
+  root: string,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
+  const directory = `${root}.bootstrap-${randomUUID()}`;
+  const claim = path.posix.join(directory, ".claim-" + randomUUID());
+  const command = (script: string) =>
+    buildRemoteCommand(["/bin/sh", "-c", script, "openclaw-sandbox-stage", directory, claim]);
+  try {
+    await session.runCommand({
+      signal,
+      remoteCommand: command(
+        'umask 077 && mkdir -- "$1" && { mkdir -- "$2" || { rmdir -- "$1"; exit 1; }; }',
+      ),
+    });
+  } catch (error) {
+    await session
+      .runCommand({
+        remoteCommand: command('[ ! -L "$1" ] && rmdir -- "$2" && rmdir -- "$1"'),
+        allowFailure: true,
+      })
+      .catch(() => undefined);
+    throw error;
+  }
+  return { directory, claim };
+}
+
 export async function createRemoteShellSandboxBackend(
   params: CreateSandboxBackendParams,
   options: RemoteShellSandboxBackendOptions,
@@ -260,19 +290,14 @@ class RemoteShellSandboxBackendImpl {
       if (exists.stdout.toString("utf8").trim() === "1") {
         return;
       }
-      const candidate = `${this.params.runtimePaths.runtimeRootDir}.bootstrap-${randomUUID()}`;
       this.params.createParams.assertRuntimeCurrent?.();
-      await session.runCommand({
+      const stage = await createWorkspaceStage(
+        session,
+        this.params.runtimePaths.runtimeRootDir,
         signal,
-        remoteCommand: buildRemoteCommand([
-          "/bin/sh",
-          "-c",
-          'umask 077; mkdir -- "$1"',
-          "openclaw-sandbox-stage",
-          candidate,
-        ]),
-      });
-      stagingRoot = candidate;
+      );
+      stagingRoot = stage.directory;
+      signal?.throwIfAborted();
       this.params.createParams.assertRuntimeCurrent?.();
       await session.uploadDirectory({
         signal,
@@ -299,6 +324,11 @@ class RemoteShellSandboxBackendImpl {
       await session.runCommand({
         signal,
         remoteCommand: buildRemoteCommand([
+          "/bin/sh",
+          "-c",
+          'rmdir -- "$1" && shift && exec "$@"',
+          "openclaw-sandbox-publish",
+          stage.claim,
           "python3",
           "-c",
           PUBLISH_REMOTE_WORKSPACE,

@@ -116,8 +116,9 @@ export async function ensureSandboxWorkspaceLayout(
       scopeKey,
       cfg.backend,
       cfg.workspaceAccess,
-      cfg.docker,
-      ...(managedSshSkills ? [cfg.ssh.target, cfg.ssh.workspaceRoot] : []),
+      ...(managedSshSkills
+        ? [cfg.ssh.target, path.posix.normalize(cfg.ssh.workspaceRoot)]
+        : [cfg.docker]),
     ]),
   );
   const guestSkillsDir = path.posix.join(
