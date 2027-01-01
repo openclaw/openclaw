@@ -35,7 +35,8 @@ enum ExecHostExecutor {
             envOverrides: request.env,
             lookupName: request.lookupName,
             agentId: request.agentId,
-            approvedRequest: validatedRequest.approvalSource != nil || request.approvalDecision != nil)
+            approvedRequest: validatedRequest.approvalSource != nil || request.approvalDecision != nil,
+            requireNodeAllowlist: request.requireNodeAllowlist == true)
         guard !Task.isCancelled else { return self.cancelledResponse() }
         if let reason = context.unavailableReason {
             return self.errorResponse(
@@ -81,6 +82,12 @@ enum ExecHostExecutor {
             true
         } else {
             false
+        }
+        if request.requireNodeAllowlist == true, needsPrompt || explicitlyApproved {
+            return self.errorResponse(
+                code: "UNAVAILABLE",
+                message: "SYSTEM_RUN_DENIED: allowlist miss",
+                reason: "allowlist-miss")
         }
         let reusable = !needsPrompt && security == .allowlist && !explicitlyApproved && context
             .authorizationBasis != nil

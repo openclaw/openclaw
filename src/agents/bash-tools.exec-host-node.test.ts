@@ -437,6 +437,7 @@ function nodeInfo(
 ) {
   return {
     nodeId: "node-1",
+    caps: ["system.run.allowlist.v1"],
     commands: ["system.run", "system.run.prepare"],
     connected: true,
     platform: process.platform,
@@ -888,8 +889,7 @@ describe("executeNodeHostCommand", () => {
         await vi.waitFor(() => expect(followupMock).toHaveBeenCalledOnce());
       }
       const runParams = getRunParams();
-      expect(runParams.approvalSource).toBe("ask-fallback");
-      expect(runParams.requireNodeAllowlist).toBe(headless ? undefined : true);
+      expect(runParams.approvalSource).toBe(headless ? "ask-fallback" : "ask-fallback-allowlist");
       if (kind !== "durable") {
         expect(runParams.approved).toBeUndefined();
         expect(runParams.approvalDecision).toBeUndefined();

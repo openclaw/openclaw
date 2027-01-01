@@ -62,7 +62,7 @@ import { resolvePreparedExecEnvironment } from "./bash-tools.exec-request-prepar
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
 
-const nodeHost = vi.hoisted(() => ({ app: false }));
+const nodeHost = vi.hoisted(() => ({ app: false, enforcesAllowlist: true }));
 vi.mock("../node-host/runtime-manifest.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../node-host/runtime-manifest.js")>()),
   get preferMacAppExecHost() {
@@ -84,6 +84,7 @@ let legacyPrepare: boolean;
 let legacyForwarding: boolean;
 let afterPrepare: (payload: {
   plan: { argv: string[]; commandText: string; cwd: string };
+  cwdResolution?: { requested: string; resolved: string };
   allowAlwaysCoverage?: { complete: boolean; patterns: ExecAllowlistEntry[] };
   appSupportsCwdArgvV2?: boolean;
 }) => Promise<void>;
@@ -139,7 +140,10 @@ beforeEach(async ({ onTestFinished }) => {
             nodeId: "node-1",
             connected: true,
             platform: "darwin",
-            caps: nodeHost.app ? ["system"] : ["system.run.execution-context.v1"],
+            caps: [
+              nodeHost.app ? "system" : "system.run.execution-context.v1",
+              ...(nodeHost.enforcesAllowlist ? ["system.run.allowlist.v1"] : []),
+            ],
             commands: ["system.run", "system.run.prepare"],
           },
         ],
@@ -1019,6 +1023,77 @@ it.each([
   },
 );
 
+const companionFormats = { cwdArgvV2: true, reviewedFiles: true, callerAllowlist: true };
+
+it("requires independent caller allowlist support at the Mac handoff", async () => {
+  nodeHost.app = true;
+  onTestCleanup(() => {
+    nodeHost.app = false;
+  });
+  saveRules([{ pattern: printfRealPath }], { security: "full", ask: "off" });
+  using probe = vi.spyOn(jsonlSocket, "requestJsonlSocket").mockResolvedValue({
+    ...companionFormats,
+    callerAllowlist: false,
+  });
+  using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
+    ok: true,
+    payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
+  });
+  const run = () => execute({ security: "allowlist" });
+  await expect(run()).rejects.toThrow("Update the macOS companion");
+  expect(invokeCount).toBe(0);
+  probe.mockResolvedValueOnce(companionFormats);
+  expect((await run()).details).toMatchObject({
+    status: "failed",
+    aggregated: expect.stringContaining("Update the macOS companion"),
+  });
+  expect(companion).not.toHaveBeenCalled();
+  probe.mockResolvedValue(companionFormats);
+  expect((await run()).details.status).toBe("completed");
+  expect(companion.mock.calls[0]?.[0].request.requireNodeAllowlist).toBe(true);
+  const invocation = rpc.mock.calls.find((call) => call[2]?.command === "system.run");
+  const preparation = rpc.mock.calls.find((call) => call[2]?.command === "system.run.prepare");
+  expect(invocation?.[2].timeoutMs).toBe(30_000 + preparation?.[1].timeoutMs);
+  expect(calledRpc("exec.approval.request")).toBe(false);
+});
+
+it.each([false, true])(
+  "checks reviewed directory support before Mac approval (supported=%s)",
+  async (supported) => {
+    nodeHost.app = true;
+    onTestCleanup(() => {
+      nodeHost.app = false;
+    });
+    await fs.writeFile(path.join(request.workdir, "note.txt"), "ONE");
+    saveRules([]);
+    using probe = vi.spyOn(jsonlSocket, "requestJsonlSocket").mockImplementation(
+      async ({ requestLine, accept }) =>
+        accept({
+          type: "exec-approval-format-res",
+          id: JSON.parse(requestLine).id,
+          ok: true,
+          ...(supported ? { reviewedFiles: true } : {}),
+        }) ?? null,
+    );
+    using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
+      ok: true,
+      payload: { exitCode: 0, success: true, timedOut: false, stdout: "ONE", stderr: "" },
+    });
+    resolveDecision({ decision: "allow-once" });
+    const result = executeWithApproval({ command: "/bin/cat note.txt" });
+    if (supported) {
+      expect((await result).details.status).toBe("completed");
+      expect(companion.mock.calls[0]?.[0].request.reviewedFiles).toBeDefined();
+    } else {
+      await expect(result).rejects.toThrow("Update the macOS companion");
+      expect(calledRpc("exec.approval.request")).toBe(false);
+      expect(invokeCount).toBe(0);
+      expect(companion).not.toHaveBeenCalled();
+    }
+    expect(probe).toHaveBeenCalledOnce();
+  },
+);
+
 it.each([
   { version: "older app", prepareMs: 15_000, probeMs: 1_000 },
   { version: "older node", prepareMs: 15_000, probeMs: 1_000 },
@@ -1049,15 +1124,17 @@ it.each([
     saveRules([], version === "updated full" ? { security: "full", ask: "off" } : undefined);
     using capability = vi
       .spyOn(jsonlSocket, "requestJsonlSocket")
-      .mockResolvedValue(version.startsWith("updated") ? true : null);
+      .mockResolvedValue(version.startsWith("updated") ? companionFormats : null);
     if (version === "changed after prepare") {
-      capability.mockResolvedValueOnce(true);
+      capability.mockResolvedValueOnce(companionFormats);
     }
     const slow = version.startsWith("slow");
     if (slow) {
       capability
-        .mockResolvedValueOnce(true)
-        .mockImplementationOnce(async ({ timeoutMs }) => (timeoutMs >= 28_000 ? true : null));
+        .mockResolvedValueOnce(companionFormats)
+        .mockImplementationOnce(async ({ timeoutMs }) =>
+          timeoutMs >= 28_000 ? companionFormats : null,
+        );
     }
     if (version === "older node") {
       afterPrepare = async (payload) => {
@@ -1136,7 +1213,9 @@ it.skipIf(process.platform === "win32").each([
       nodeHost.app = false;
     });
     saveRules([]);
-    using capability = vi.spyOn(jsonlSocket, "requestJsonlSocket").mockResolvedValue(true);
+    using capability = vi
+      .spyOn(jsonlSocket, "requestJsonlSocket")
+      .mockResolvedValue(companionFormats);
     using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
       ok: true,
       payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
@@ -1321,7 +1400,9 @@ it.skipIf(process.platform === "win32").each([
             ],
       );
     }
-    using capability = vi.spyOn(jsonlSocket, "requestJsonlSocket").mockResolvedValue(true);
+    using capability = vi
+      .spyOn(jsonlSocket, "requestJsonlSocket")
+      .mockResolvedValue(companionFormats);
     using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
       ok: true,
       payload: { exitCode: 0, success: true, timedOut: false, stdout: "active", stderr: "" },
@@ -1332,7 +1413,10 @@ it.skipIf(process.platform === "win32").each([
       strictInlineEval,
     });
     expect(result.details.status).toBe("completed");
-    expect(capability).toHaveBeenCalledOnce();
+    expect(capability).toHaveBeenCalledTimes(prompt ? 1 : 2);
+    expect(companion.mock.calls[0]?.[0].request.requireNodeAllowlist).toBe(
+      prompt ? undefined : true,
+    );
     expect(calledRpc("exec.approval.request")).toBe(prompt);
     if (command.startsWith("env ")) {
       expect(companion.mock.calls[0]?.[0].request.command.at(-1)).toContain(
@@ -1394,7 +1478,9 @@ it.skipIf(process.platform === "win32").each(["off", "on-miss", "always"] as con
     });
     vi.stubEnv("PATH", "/usr/bin:/bin");
     savePolicy({ security: "full", ask, askFallback: "full" });
-    using capability = vi.spyOn(jsonlSocket, "requestJsonlSocket").mockResolvedValue(true);
+    using capability = vi
+      .spyOn(jsonlSocket, "requestJsonlSocket")
+      .mockResolvedValue(companionFormats);
     using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
       ok: true,
       payload: { exitCode: 0, success: true, timedOut: false, stdout: "active", stderr: "" },
@@ -1419,7 +1505,9 @@ it.skipIf(process.platform === "win32")(
       nodeHost.app = false;
     });
     saveRules([]);
-    using capability = vi.spyOn(jsonlSocket, "requestJsonlSocket").mockResolvedValue(true);
+    using capability = vi
+      .spyOn(jsonlSocket, "requestJsonlSocket")
+      .mockResolvedValue(companionFormats);
     using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
       ok: true,
       payload: { exitCode: 0, success: true, timedOut: false, stdout: "active", stderr: "" },
@@ -1537,6 +1625,21 @@ it("keeps lookup changes inside the substitution while requiring approval", asyn
   await expect(executeWithApproval({ command })).rejects.toThrow("user-denied");
   expect(calledRpc("exec.approval.request")).toBe(true);
   expect(invokeCount).toBe(0);
+});
+
+it("keeps independent runs and explicit approval on a node without caller enforcement", async () => {
+  nodeHost.enforcesAllowlist = false;
+  onTestCleanup(() => {
+    nodeHost.enforcesAllowlist = true;
+  });
+  saveRules([{ pattern: printfRealPath }], { security: "full", ask: "off" });
+  await expect(execute({ security: "allowlist" })).rejects.toThrow("Update the node");
+  expect(invokeCount).toBe(0);
+  expect((await execute()).details.status).toBe("completed");
+  saveRules([], { security: "full", ask: "off" });
+  resolveDecision({ decision: "allow-once" });
+  expect((await executeWithApproval()).details.status).toBe("completed");
+  expect(invokeCount).toBe(2);
 });
 
 it("denies caller allowlist/off misses before dispatch to a permissive node", async () => {
@@ -2068,24 +2171,50 @@ it("preserves a target deny introduced while approval was pending", async () => 
   ]);
 });
 
-it("executes full/off through a symlink cwd using the prepared canonical directory", async () => {
-  const targetDir = path.join(request.workdir, "target");
-  const otherDir = path.join(request.workdir, "other");
-  const link = path.join(request.workdir, "link");
-  await fs.mkdir(targetDir);
-  await fs.mkdir(otherDir);
-  await fs.symlink(targetDir, link, "dir");
-  afterPrepare = async () => {
-    await fs.unlink(link);
-    await fs.symlink(otherDir, link, "dir");
-  };
-  const result = await execute({
-    command: "/bin/pwd -P",
-    workdir: link,
-  });
-  expect(result.details).toMatchObject({ status: "completed", aggregated: `${targetDir}\n` });
-  expect(calledRpc("exec.approval.request")).toBe(false);
-});
+it.each(["current", "legacy"])(
+  "executes full/off using the %s node's canonical directory",
+  async (node) => {
+    const targetDir = path.join(request.workdir, "target");
+    const otherDir = path.join(request.workdir, "other");
+    const link = path.join(request.workdir, "link");
+    await fs.mkdir(targetDir);
+    await fs.mkdir(otherDir);
+    await fs.symlink(targetDir, link, "dir");
+    afterPrepare = async (payload) => {
+      if (node === "legacy") {
+        delete payload.cwdResolution;
+      }
+      await fs.unlink(link);
+      await fs.symlink(otherDir, link, "dir");
+    };
+    const result = await execute({
+      command: "/bin/pwd -P",
+      workdir: link,
+    });
+    expect(result.details).toMatchObject({ status: "completed", aggregated: `${targetDir}\n` });
+    expect(calledRpc("exec.approval.request")).toBe(false);
+  },
+);
+
+it.each(["caller", "receiver", "inline", "mismatch"] as const)(
+  "rejects an unverified canonical directory for %s before requesting approval",
+  async (cause) => {
+    if (cause === "receiver") {
+      savePolicy({ security: "full", ask: "always" });
+    }
+    afterPrepare = async (payload) => {
+      payload.plan.cwd = await fs.mkdtemp(path.join(request.workdir, "other-"));
+      if (cause === "mismatch") {
+        payload.cwdResolution = { requested: request.workdir, resolved: request.workdir };
+      }
+    };
+    await expect(
+      execute({ ask: cause === "caller" ? "always" : "off", strictInlineEval: cause === "inline" }),
+    ).rejects.toThrow("invalid system.run.prepare response");
+    expect(calledRpc("exec.approval.request")).toBe(false);
+    expect(invokeCount).toBe(0);
+  },
+);
 
 it("does not bind a full/off script to approval-time contents", async () => {
   const script = path.join(request.workdir, "script.cjs");
@@ -2481,6 +2610,7 @@ it.each(["allow-once", "deny", "saved", "full", "changed"])(
           nodeId: "node-1",
           connected: true,
           platform: "win32",
+          caps: ["system.run.allowlist.v1"],
           commands: ["system.run", "system.run.prepare"],
         },
       ],
@@ -2552,6 +2682,7 @@ it("requires both node coverage and the saved Windows script rule for the prepar
             nodeId: "node-1",
             connected: true,
             platform: "win32",
+            caps: ["system.run.allowlist.v1"],
             commands: ["system.run", "system.run.prepare"],
           },
         ],

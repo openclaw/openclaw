@@ -207,6 +207,24 @@ struct ExecAllowlistTests {
         #expect(!matches())
     }
 
+    @Test func `forwarded allowlist dispatch keeps its restriction separate from approval`() throws {
+        func decode(_ input: String) throws -> ExecHostRequest {
+            try JSONDecoder().decode(ExecHostDispatch.self, from: Data(input.utf8)).request
+        }
+        let plain = #"{"command":["/usr/bin/printf","OK"]}"#
+        let limited = #"{"command":["/usr/bin/printf","OK"],"requireNodeAllowlist":true}"#
+        #expect(try decode(plain).requireNodeAllowlist == nil)
+        #expect(try decode(#"{"allowlist":\#(limited)}"#).requireNodeAllowlist == true)
+        for invalid in [
+            limited,
+            #"{"allowlist":\#(plain)}"#,
+            #"{"command":["/bin/pwd"],"allowlist":\#(limited)}"#,
+            #"{"reviewed":\#(plain),"allowlist":\#(limited)}"#,
+        ] {
+            #expect(throws: DecodingError.self) { try decode(invalid) }
+        }
+    }
+
     @Test func `forwarded timing snapshots follow launchers and ignore output and data arguments`() async throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)

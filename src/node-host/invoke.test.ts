@@ -26,9 +26,27 @@ import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 import * as nodeRunCommand from "./invoke-run-command.js";
 import { handleInvoke, type NodeInvokeRequestPayload } from "./invoke.js";
+import { buildNodeHostManifest } from "./runtime-manifest.js";
 import type { SkillBinsProvider } from "./runtime-skill-bins.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+it("advertises caller allowlist enforcement only with system.run", () => {
+  const caps = (command: string) =>
+    buildNodeHostManifest({
+      commandAllowlist: new Set([command]),
+      pluginManifest: { commands: [], caps: [], nodePluginTools: [] },
+      claudeEnabled: false,
+      systemRunPty: false,
+      installedAppsSharingEnabled: false,
+      desktopStreamingEnabled: false,
+      ephemeral: false,
+      selfUpdate: false,
+      pathEnv: "",
+    }).caps;
+  expect(caps("system.run")).toContain("system.run.allowlist.v1");
+  expect(caps("system.run.prepare")).not.toContain("system.run.allowlist.v1");
+});
 
 afterEach(() => {
   clearRuntimeConfigSnapshot();

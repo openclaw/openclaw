@@ -70,6 +70,7 @@ type PreparedRunPayload = {
   plan: SystemRunApprovalPlan;
   execHost?: "app";
   appSupportsCwdArgvV2?: boolean;
+  appSupportsCallerAllowlist?: boolean;
   execPolicy?: PreparedRunExecPolicy;
   allowAlwaysCoverage?: NodeAllowAlwaysCoverage;
 };
@@ -172,7 +173,7 @@ function normalizeAllowAlwaysCoverage(raw: unknown): NodeAllowAlwaysCoverage | n
 export function parsePreparedSystemRunPayload(
   raw: unknown,
   requestedArgv?: readonly string[],
-  requestedCwd?: string,
+  request?: { workdir?: string; security: ExecSecurity; ask: ExecAsk; strictInlineEval?: boolean },
 ): PreparedRunPayload | null {
   if (!isRecord(raw)) {
     return null;
@@ -180,19 +181,33 @@ export function parsePreparedSystemRunPayload(
   const execPolicy = normalizePreparedRunExecPolicy(raw.execPolicy);
   const allowAlwaysCoverage = normalizeAllowAlwaysCoverage(raw.allowAlwaysCoverage);
   const plan = normalizeSystemRunApprovalPlan(raw.plan);
+  if (!plan || allowAlwaysCoverage === null) {
+    return null;
+  }
+  if (request?.workdir && request.workdir !== plan.cwd) {
+    const resolution = raw.cwdResolution;
+    const canonical =
+      plan.cwd &&
+      (resolution === undefined
+        ? request.security === "full" &&
+          request.ask === "off" &&
+          !request.strictInlineEval &&
+          execPolicy?.security === "full" &&
+          execPolicy.ask === "off" &&
+          !plan.mutableFileOperand &&
+          (path.posix.isAbsolute(plan.cwd) || path.win32.isAbsolute(plan.cwd))
+        : isRecord(resolution) &&
+          resolution.requested === request.workdir &&
+          resolution.resolved === plan.cwd);
+    if (!canonical) {
+      return null;
+    }
+  }
   if (
-    !plan ||
-    allowAlwaysCoverage === null ||
-    (requestedCwd &&
-      requestedCwd !== plan.cwd &&
-      (!plan.cwd ||
-        !isRecord(raw.cwdResolution) ||
-        raw.cwdResolution.requested !== requestedCwd ||
-        raw.cwdResolution.resolved !== plan.cwd)) ||
-    (requestedArgv &&
-      (requestedArgv.length !== plan.argv.length ||
-        requestedArgv.some((arg, index) => arg !== plan.argv[index]) ||
-        !resolveSystemRunCommandRequest({ command: plan.argv, rawCommand: plan.commandText }).ok))
+    requestedArgv &&
+    (requestedArgv.length !== plan.argv.length ||
+      requestedArgv.some((arg, index) => arg !== plan.argv[index]) ||
+      !resolveSystemRunCommandRequest({ command: plan.argv, rawCommand: plan.commandText }).ok)
   ) {
     return null;
   }
@@ -202,6 +217,7 @@ export function parsePreparedSystemRunPayload(
       ? {
           execHost: raw.execHost,
           appSupportsCwdArgvV2: raw.appSupportsCwdArgvV2 === true,
+          appSupportsCallerAllowlist: raw.appSupportsCallerAllowlist === true,
         }
       : {}),
     ...(execPolicy ? { execPolicy } : {}),

@@ -55,6 +55,7 @@ import {
   isBlockedShellWrapperCommand,
   resolveShellWrapperTransportArgv,
 } from "../infra/exec-wrapper-resolution.js";
+import { NODE_SYSTEM_RUN_ALLOWLIST_CAPABILITY } from "../infra/node-commands.js";
 import { buildNodeShellCommand, isWindowsNodePlatform } from "../infra/node-shell.js";
 import { buildExecRoutingEnv } from "../infra/openclaw-exec-env.js";
 import {
@@ -94,6 +95,7 @@ type NodeExecutionTarget = {
   env: Record<string, string> | undefined;
   executionContext?: SystemRunExecutionContext;
   supportsSystemRunPrepare: boolean;
+  supportsNodeAllowlist?: boolean;
 };
 
 type PreparedNodeRun = {
@@ -107,6 +109,7 @@ type PreparedNodeRun = {
   allowAlwaysCoverage?: NodeAllowAlwaysCoverage;
   execHost?: "app";
   unverifiedCompanion?: boolean;
+  appSupportsCallerAllowlist?: boolean;
   companionProbeMs?: number;
 };
 
@@ -450,6 +453,7 @@ export async function resolveNodeExecutionTarget(
           : undefined,
     executionContext,
     supportsSystemRunPrepare: nodeInfo.commands?.includes("system.run.prepare") === true,
+    supportsNodeAllowlist: nodeInfo.caps?.includes(NODE_SYSTEM_RUN_ALLOWLIST_CAPABILITY),
   };
 }
 
@@ -470,7 +474,9 @@ export function buildNodeSystemRunInvoke(params: {
       request.timeoutSec,
       request.defaultTimeoutSec,
       prepared.execHost,
-      params.approvalDecision === "allow-always" ? prepared.companionProbeMs : undefined,
+      params.requireNodeAllowlist || params.approvalDecision === "allow-always"
+        ? prepared.companionProbeMs
+        : undefined,
     );
   const machine = params.target.machine;
   if (machine) {
@@ -486,7 +492,20 @@ export function buildNodeSystemRunInvoke(params: {
     return { invoke, invokeWaitMs };
   }
   const runId = params.runId ?? crypto.randomUUID();
-  const restrictPlan = params.requireNodeAllowlist && prepared.plan && !params.approvalSource;
+  if (params.requireNodeAllowlist && !params.target.supportsNodeAllowlist) {
+    throw new Error(
+      "exec denied: Update the node and Gateway to enforce the caller's allowlist, then retry.",
+    );
+  }
+  if (
+    params.requireNodeAllowlist &&
+    prepared.execHost === "app" &&
+    !prepared.appSupportsCallerAllowlist
+  ) {
+    throw new Error(
+      "exec denied: Update the macOS companion app to enforce the caller's allowlist, then prepare the command again.",
+    );
+  }
   const invoke = {
     nodeId: params.target.nodeId,
     command: "system.run",
@@ -494,14 +513,10 @@ export function buildNodeSystemRunInvoke(params: {
     params: {
       command: prepared.argv,
       rawCommand: prepared.rawCommand,
-      ...(prepared.plan
-        ? {
-            systemRunPlan: restrictPlan
-              ? { ...prepared.plan, requireNodeAllowlist: true }
-              : prepared.plan,
-          }
-        : {}),
-      ...(params.requireNodeAllowlist && !restrictPlan ? { requireNodeAllowlist: true } : {}),
+      systemRunPlan:
+        params.requireNodeAllowlist && !params.approvalSource
+          ? { allowlist: prepared.plan }
+          : prepared.plan,
       ...(prepared.cwd != null ? { cwd: prepared.cwd } : {}),
       env: params.target.env,
       executionContext: params.target.executionContext,
@@ -522,7 +537,10 @@ export function buildNodeSystemRunInvoke(params: {
         : {}),
       approved: params.approved,
       approvalDecision: params.approvalDecision ?? undefined,
-      approvalSource: params.approvalSource,
+      approvalSource:
+        params.requireNodeAllowlist && params.approvalSource
+          ? "ask-fallback-allowlist"
+          : params.approvalSource,
       runId,
       suppressNotifyOnExit:
         params.suppressNotifyOnExit === true || request.notifyOnExit === false ? true : undefined,
@@ -658,7 +676,7 @@ export async function prepareNodeSystemRun(params: {
   const prepared = parsePreparedSystemRunPayload(
     prepareRaw?.payload,
     params.target.argv,
-    params.request.workdir,
+    params.request,
   );
   if (!prepared) {
     throw new Error(
@@ -668,7 +686,8 @@ export async function prepareNodeSystemRun(params: {
   return {
     execHost: prepared.execHost,
     unverifiedCompanion: prepared.execHost === "app" && !prepared.appSupportsCwdArgvV2,
-    companionProbeMs: prepared.appSupportsCwdArgvV2 ? prepareTimeoutMs : undefined,
+    appSupportsCallerAllowlist: prepared.appSupportsCallerAllowlist,
+    companionProbeMs: prepared.execHost === "app" ? prepareTimeoutMs : undefined,
     plan: prepared.plan,
     argv: prepared.plan.argv,
     rawCommand: prepared.plan.commandText,

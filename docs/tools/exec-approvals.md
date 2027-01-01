@@ -12,17 +12,13 @@ title: "Exec approvals"
 sidebarTitle: "Exec approvals"
 ---
 
-Exec approvals control which shell commands an agent may run on a real host: the Gateway or a node. A
-command runs only when your policy, the allowlist, and (if needed) your approval agree. Tool policy and
-[elevated mode](/tools/elevated) apply in addition.
-
-For an overview of the modes, see [Permission modes](/tools/permission-modes).
+Agents can run shell commands on the Gateway or a node only when policy, the allowlist,
+and any required approval agree. Tool policy and [elevated mode](/tools/elevated) also apply.
 
 <Note>
-There are two policies: `tools.exec.*` in the OpenClaw config, and the approvals document on the host that
-runs the command. The **stricter** one wins. For example, `ask: "always"` on the host keeps prompting even if
-the config says `ask: "on-miss"`. The one exception is a full-permission Gateway session; see
-[Permission modes](/tools/permission-modes).
+OpenClaw applies the **stricter** of `tools.exec.*` and the host’s approvals policy.
+For example, `ask: "always"` on the host overrides `ask: "on-miss"` in config.
+[Full-permission Gateway sessions](/tools/permission-modes) are the only exception.
 </Note>
 
 ## Who can review session approvals
@@ -34,7 +30,7 @@ approve its own action.
 
 ## Where it applies
 
-The host running the command checks approvals: the Gateway or a node (the macOS app or a headless node).
+The Gateway, macOS app, or headless node running the command checks approvals.
 
 ### Trust model
 
@@ -50,14 +46,13 @@ The host running the command checks approvals: the Gateway or a node (the macOS 
 The macOS app handles approvals and execution for its built-in node. Headless nodes
 run locally unless [`OPENCLAW_NODE_EXEC_HOST=app`](/platforms/mac/xpc) selects the app.
 
-**Update both components.** You can upgrade separately, preferably app first.
-Older nodes can ignore `nice`, leaving priority unchanged. Older apps can reject
-approved wrappers from updated nodes with `allowlist miss`. Unattended jobs may miss runs.
-Keep grants, update the app and verify the wrapper's effect before resuming.
+**Update the app, then the node.** Reviewed files and caller allowlists need both components.
+For relative inputs, select equivalent absolute paths if available.
+Older nodes can ignore `nice`. Older apps can return `allowlist miss`.
+Check unattended jobs and wrapper effects before resuming.
 
-While an approval is pending, the agent cannot click on the approval panel with native computer use. This does not
-cover browser automation or other automation tools, so do not combine ask mode with unrestricted computer use for a
-model that you do not trust.
+Native computer use blocks agent clicks on pending approvals. Browser and other automation
+can still click. Avoid unrestricted computer use with ask mode for untrusted models.
 
 <a id="macos-ipc-flow" />
 
@@ -317,9 +312,10 @@ Commands OpenClaw cannot analyze never match automatically. [Some always fail](/
 
 Replace unrestricted `python3` rules to allow only `python3 safe.py`.
 
-Older components can drop caller-only allowlists on timeout. Keep node allowlists or
-update the node, Gateway and sender. Retest preparation and expiry without changing permissions.
-Update unsupported Mac companions first.
+Keep node allowlists during upgrades. Older senders can omit caller restrictions,
+including changes during approval. Update the node, Gateway and sender in order.
+Updated senders stop commands that require unsupported allowlist checks.
+Retest with unchanged permissions, including timeouts.
 
 - Pause jobs relying solely on generated `cwd-argv:v1` rules marked `renew` by
   `openclaw approvals get` on macOS/Linux (`renew on POSIX` for unknown targets).
@@ -366,7 +362,8 @@ Approve wrappers separately, even around safe bins.
 Verified, unmodified system `env` needs only child approval. On macOS, `full`,
 allowlisting and **Allow once** support execute-only children you can't modify or replace.
 Approve absolute paths and arguments for wrapped Windows shells.
-Unattended private wrappers and interpreters need exact paths, arguments and directories.
+Unattended private launchers and interpreters need exact paths, flags, arguments, and directories.
+Prepare the command again after changes.
 For unverifiable `env`, `nice` or POSIX paths containing `..`, update nodes or use
 authorized absolute paths without `..`. Older Gateways may miss node-only paths.
 
@@ -377,8 +374,7 @@ Shell `nice` or `env` may offer only **Allow once** and **Deny**.
 After `-` or `--`, only the selected script counts.
 `sh - -x report` or blank arguments may require one-time approval.
 
-Approve private launchers separately with flags, arguments and directory.
-Prepare again after changes. Whole-shell permission allows startup directory changes.
+Whole-shell approval allows startup directory changes unless a command or file requires the approved directory.
 
 PowerShell script rules require verified installations, `-NoProfile` and the approved
 directory. Older direct node `-File` approvals on macOS/Linux may omit arguments.

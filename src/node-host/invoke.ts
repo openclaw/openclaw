@@ -43,7 +43,7 @@ import {
   preparedLauncherBinding,
   resolveExecutableRealPath,
 } from "../infra/exec-command-resolution.js";
-import { supportsExecHostApprovalFormat } from "../infra/exec-host.js";
+import { readExecHostApprovalFormats } from "../infra/exec-host.js";
 import { extractShellWrapperCommand } from "../infra/exec-wrapper-resolution.js";
 import { isExecutableFile } from "../infra/executable-path.js";
 import { listHostDirectories } from "../infra/host-directory-listing.js";
@@ -737,6 +737,17 @@ export async function handleInvoke(
                 preferMacAppExecHost,
               )
             : undefined;
+        const formats =
+          preferMacAppExecHost && bindApproval
+            ? await readExecHostApprovalFormats(execPolicy.approvals, runtime.signal, deadline)
+            : null;
+        if (preferMacAppExecHost && prepared.requiresReviewedFiles && !formats?.reviewedFiles) {
+          await response.error(
+            "UNAVAILABLE",
+            "The macOS companion could not confirm support for the reviewed files. Update the macOS companion and prepare the command again. For a relative input, you can also select an equivalent absolute path.",
+          );
+          return;
+        }
         await response.json({
           plan,
           ...(typeof input.cwd === "string" && input.cwd !== plan.cwd
@@ -745,13 +756,8 @@ export async function handleInvoke(
           ...(preferMacAppExecHost
             ? {
                 execHost: "app",
-                appSupportsCwdArgvV2:
-                  bindApproval &&
-                  (await supportsExecHostApprovalFormat(
-                    execPolicy.approvals,
-                    runtime.signal,
-                    deadline,
-                  )),
+                appSupportsCwdArgvV2: formats?.cwdArgvV2 === true,
+                appSupportsCallerAllowlist: formats?.callerAllowlist === true,
               }
             : {}),
           execPolicy: {

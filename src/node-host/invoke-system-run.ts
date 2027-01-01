@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -47,7 +48,7 @@ import {
 } from "../infra/exec-auto-review.js";
 import {
   requestExecHostViaSocket,
-  supportsExecHostApprovalFormat,
+  readExecHostApprovalFormats,
   type ExecHostDeadline,
   type ExecHostRequest,
   type ExecHostRunResult,
@@ -107,6 +108,7 @@ import {
   hardenApprovedExecutionPaths,
   type SystemRunReceiver,
   matchSystemRunLaunchers,
+  requiresReviewedFiles,
   resolveSystemRunFiles,
   shellIdentitySegments,
   revalidateApprovedExecutionPaths,
@@ -127,6 +129,7 @@ const safeBinTrustedDirWarningCache = createDedupeCache({
 });
 const APPROVAL_SCRIPT_OPERAND_BINDING_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval missing script operand binding";
+const APPROVAL_CHANGED_DENIED_MESSAGE = "SYSTEM_RUN_DENIED: exec approval changed before execution";
 const APPROVAL_STATE_WRITE_FAILED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval state could not be persisted";
 
@@ -227,11 +230,13 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
 
   const shellWrapperInvocation = isShellWrapperInvocation(command.argv);
   const commandText = command.commandText;
+  const plan = opts.params.systemRunPlan;
+  const restrictedPlan = isRecord(plan) && "allowlist" in plan;
   const approvalPlan =
-    opts.params.systemRunPlan === undefined
+    plan === undefined
       ? null
-      : normalizeSystemRunApprovalPlan(opts.params.systemRunPlan);
-  if (opts.params.systemRunPlan !== undefined && !approvalPlan) {
+      : normalizeSystemRunApprovalPlan(restrictedPlan ? plan.allowlist : plan);
+  if (plan !== undefined && (!approvalPlan || (restrictedPlan && Object.keys(plan).length !== 1))) {
     return invalid("systemRunPlan invalid");
   }
   const agentId = normalizeOptionalString(opts.params.agentId);
@@ -239,7 +244,8 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
   const sessionKey = requestedSessionKey ?? "node";
   const runId = normalizeOptionalString(opts.params.runId) ?? crypto.randomUUID();
   const suppressNotifyOnExit = opts.params.suppressNotifyOnExit === true;
-  const approvalSource = opts.params.approvalSource;
+  const restrictedFallback = opts.params.approvalSource === "ask-fallback-allowlist";
+  const approvalSource = restrictedFallback ? "ask-fallback" : opts.params.approvalSource;
   if (
     approvalSource != null &&
     approvalSource !== "ask-fallback" &&
@@ -256,6 +262,9 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
     return invalid("approvalSource cannot be combined with explicit approval");
   }
   const explicitApproval = approved || approvalDecision !== null;
+  if (restrictedPlan && (explicitApproval || approvalSource != null)) {
+    return invalid("allowlist plan cannot be combined with approval");
+  }
   const forwardedDelayedApproval = approvalSource === "auto-review" || explicitApproval;
   const requiresExplicitCwd = approvalSource != null || explicitApproval;
   const cwd =
@@ -339,6 +348,11 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
     ): Promise<null> => sendSystemRunDenied(opts, execution, message, reason, permissionDetails),
     approvalDecision,
     approvalSource: validatedApprovalSource,
+    requireNodeAllowlist:
+      restrictedFallback ||
+      restrictedPlan ||
+      opts.params.requireNodeAllowlist === true ||
+      (isRecord(plan) && plan.requireNodeAllowlist === true),
     delayedApprovalPolicySnapshot,
     envOverrides,
     env: { ...env, ...buildExecRoutingEnv(opts.params.executionContext) },
@@ -416,9 +430,7 @@ async function evaluateSystemRunPolicyPhase(
     return parsed.deny("SYSTEM_RUN_DENIED: exec approval policy changed; request approval again");
   }
   const evaluationPolicySnapshot = parsed.delayedApprovalPolicySnapshot ?? currentPolicySnapshot;
-  const requireNodeAllowlist =
-    opts.params.requireNodeAllowlist === true ||
-    opts.params.systemRunPlan?.requireNodeAllowlist === true;
+  const { requireNodeAllowlist } = parsed;
   const baseSecurity = requireNodeAllowlist
     ? minSecurity(effectivePolicy.security, "allowlist")
     : effectivePolicy.security;
@@ -1077,15 +1089,23 @@ async function executeSystemRunPhase(
       : phase.approvalGrantSource === "explicit-approval" && phase.approvalDecision === null
         ? "allow-once"
         : phase.approvalDecision;
-    if (
-      macApprovalDecision === "allow-always" &&
-      !(await supportsExecHostApprovalFormat(
-        phase.approvals,
-        opts.signal,
-        opts.deadline,
-        opts.params,
-      ))
-    ) {
+    const formats =
+      phase.requireNodeAllowlist || macApprovalDecision === "allow-always"
+        ? await readExecHostApprovalFormats(
+            phase.approvals,
+            opts.signal,
+            opts.deadline,
+            opts.params,
+          )
+        : null;
+    if (phase.requireNodeAllowlist && !formats?.callerAllowlist) {
+      await phase.deny(
+        "SYSTEM_RUN_DENIED: could not verify caller allowlist support. Update the macOS companion app and prepare the command again.",
+        "approval-required",
+      );
+      return;
+    }
+    if (macApprovalDecision === "allow-always" && !formats?.cwdArgvV2) {
       await phase.deny(
         "SYSTEM_RUN_DENIED: could not verify permanent approval support. Update the macOS companion app or retry with Allow once.",
         "approval-required",
@@ -1111,9 +1131,7 @@ async function executeSystemRunPhase(
         authorization,
       });
     } catch {
-      await phase.deny(
-        "SYSTEM_RUN_DENIED: exec approval changed before execution. Review the command again.",
-      );
+      await phase.deny(`${APPROVAL_CHANGED_DENIED_MESSAGE}. Review the command again.`);
       return;
     }
     const confirmed = await revalidateSystemRunApprovedPathBindings(phase, files.snapshot);
@@ -1122,9 +1140,7 @@ async function executeSystemRunPhase(
     }
     let reviewedFiles: ExecHostRequest["reviewedFiles"];
     if (
-      files.reviewedExecutables ||
-      files.reviewedScript ||
-      files.reviewedDirectory ||
+      requiresReviewedFiles(files) ||
       phase.cwdBoundSegments?.size ||
       phase.boundScriptSegments?.size
     ) {
@@ -1157,6 +1173,7 @@ async function executeSystemRunPhase(
     });
     const execRequest: ExecHostRequest = {
       command: execArgv,
+      ...(phase.requireNodeAllowlist ? { requireNodeAllowlist: true } : {}),
       ...(reviewedFiles ? { reviewedFiles } : {}),
       ...(Object.keys(requestedExecutables).length
         ? { requestedExecutables }
@@ -1336,13 +1353,13 @@ async function executeSystemRunPhase(
       ...(binding ? [binding] : []),
     );
     if (authorizationDenied) {
-      throw new Error("Exec approval changed before execution");
+      throw new Error(APPROVAL_CHANGED_DENIED_MESSAGE);
     }
   } catch (error) {
     if (!authorizationDenied) {
       throw error;
     }
-    await phase.deny("SYSTEM_RUN_DENIED: exec approval changed before execution");
+    await phase.deny(APPROVAL_CHANGED_DENIED_MESSAGE);
     return;
   }
   if (opts.signal?.aborted) {

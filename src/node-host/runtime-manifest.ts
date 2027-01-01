@@ -7,6 +7,7 @@ import {
   NODE_EXEC_APPROVALS_COMMANDS,
   NODE_FS_LIST_DIR_COMMAND,
   NODE_MCP_TOOLS_CALL_COMMAND,
+  NODE_SYSTEM_RUN_ALLOWLIST_CAPABILITY,
   NODE_SYSTEM_RUN_COMMANDS,
   NODE_SYSTEM_RUN_PTY_CAPABILITY,
   NODE_TERMINAL_UPLOAD_COMMAND,
@@ -47,6 +48,7 @@ export function buildNodeHostManifest(params: {
 }) {
   const { pluginManifest, commandAllowlist } = params;
   const builtins: Array<[string, readonly string[]]> = [
+    [NODE_SYSTEM_RUN_ALLOWLIST_CAPABILITY, ["system.run"]],
     [SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY, preferMacAppExecHost ? [] : ["system.run"]],
     [NODE_SYSTEM_RUN_PTY_CAPABILITY, params.systemRunPty ? ["system.run"] : []],
     [
@@ -88,7 +90,9 @@ export function buildNodeHostManifest(params: {
         )
         .map(([cap]) => cap),
       ...pluginManifest.caps.filter(
-        (cap) => !params.ephemeral || (cap !== "computer" && cap !== "screen"),
+        (cap) =>
+          cap !== NODE_SYSTEM_RUN_ALLOWLIST_CAPABILITY &&
+          (!params.ephemeral || (cap !== "computer" && cap !== "screen")),
       ),
     ]),
   ].toSorted();

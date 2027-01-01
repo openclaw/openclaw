@@ -223,6 +223,7 @@ enum ExecApprovalEvaluator {
         lookupName: String? = nil,
         agentId: String?,
         approvedRequest: Bool = false,
+        requireNodeAllowlist: Bool = false,
         skillBinsCache: SkillBinsCache = .shared) async -> ExecApprovalEvaluation
     {
         let searchPaths = await self.searchPaths.value
@@ -230,7 +231,9 @@ enum ExecApprovalEvaluator {
         let trimmedAgent = agentId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedAgentId = (trimmedAgent?.isEmpty == false) ? trimmedAgent : nil
         let approvals = await ExecApprovalsStore.resolve(agentId: normalizedAgentId)
-        let security = approvals.agent.security
+        let security = requireNodeAllowlist
+            ? ExecSecurity.narrower(approvals.agent.security, .allowlist)
+            : approvals.agent.security
         let ask = approvals.agent.ask
         let shellWrapper = ExecShellWrapperParser.extract(command: command, rawCommand: rawCommand).isWrapper
         let env = HostEnvSanitizer.sanitize(

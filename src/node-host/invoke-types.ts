@@ -15,7 +15,10 @@ export type NodeInvokeRequestPayload = {
 export type SystemRunParams = {
   command: string[];
   rawCommand?: string | null;
-  systemRunPlan?: (SystemRunApprovalPlan & { requireNodeAllowlist?: boolean }) | null;
+  systemRunPlan?:
+    | (SystemRunApprovalPlan & { requireNodeAllowlist?: boolean })
+    | { allowlist: SystemRunApprovalPlan }
+    | null;
   cwd?: string | null;
   env?: Record<string, string>;
   executionContext?: SystemRunExecutionContext;

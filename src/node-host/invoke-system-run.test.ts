@@ -65,7 +65,15 @@ import {
 type InvokeOptions = Parameters<typeof handleSystemRunInvoke>[0];
 const commitExecAuthorizationLocked = execApprovals.commitExecAuthorizationLocked;
 
-vi.mock("../infra/exec-host.js", () => ({ requestExecHostViaSocket: vi.fn() }));
+vi.mock("../infra/exec-host.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/exec-host.js")>()),
+  requestExecHostViaSocket: vi.fn(),
+  readExecHostApprovalFormats: async () => ({
+    cwdArgvV2: true,
+    reviewedFiles: true,
+    callerAllowlist: true,
+  }),
+}));
 
 vi.mock("../logger.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../logger.js")>()),
@@ -2326,6 +2334,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         runViaResponse: macSuccess(),
       });
       const { request } = readMacCall(run.requestExecHost);
+      expect(request.requireNodeAllowlist).toBe(approved ? undefined : true);
       const result = await runLocalProcess(
         request.command,
         cwd,

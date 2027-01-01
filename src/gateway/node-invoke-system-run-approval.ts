@@ -6,7 +6,10 @@ import {
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { ExecApprovalDecision, SystemRunApprovalPlan } from "../infra/exec-approvals.js";
-import { NODE_SYSTEM_RUN_PTY_CAPABILITY } from "../infra/node-commands.js";
+import {
+  NODE_SYSTEM_RUN_ALLOWLIST_CAPABILITY,
+  NODE_SYSTEM_RUN_PTY_CAPABILITY,
+} from "../infra/node-commands.js";
 import {
   buildSystemRunApprovalBinding,
   missingSystemRunApprovalBinding,
@@ -211,10 +214,11 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
   const approved = p.approved === true;
   const requestedDecision = normalizeApprovalDecision(p.approvalDecision);
   const hasApprovalSource = p.approvalSource != null;
-  if (hasApprovalSource && p.approvalSource !== "ask-fallback") {
+  const restrictedFallback = p.approvalSource === "ask-fallback-allowlist";
+  if (hasApprovalSource && !restrictedFallback && p.approvalSource !== "ask-fallback") {
     return systemRunApprovalGuardError("INVALID_APPROVAL_SOURCE", "approval source invalid");
   }
-  const approvalSource = p.approvalSource === "ask-fallback" ? "ask-fallback" : null;
+  const approvalSource = hasApprovalSource ? "ask-fallback" : null;
   if (approvalSource !== null && (p.approved !== undefined || p.approvalDecision !== undefined)) {
     return systemRunApprovalGuardError(
       "APPROVAL_SOURCE_MISMATCH",
@@ -224,6 +228,27 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
   const wantsApprovalOverride = approved || requestedDecision !== null || approvalSource !== null;
 
   const next = pickSystemRunParams(p);
+  const plan = asNullableRecord(p.systemRunPlan);
+  if (plan?.allowlist !== undefined && wantsApprovalOverride) {
+    return systemRunApprovalGuardError(
+      "APPROVAL_SOURCE_MISMATCH",
+      "allowlist plan cannot be combined with approval",
+    );
+  }
+  const requireAllowlist =
+    restrictedFallback ||
+    p.requireNodeAllowlist === true ||
+    plan?.requireNodeAllowlist === true ||
+    plan?.allowlist !== undefined;
+  const supportsAllowlist = opts.caps?.includes(NODE_SYSTEM_RUN_ALLOWLIST_CAPABILITY);
+  const unsupported = () =>
+    systemRunApprovalGuardError(
+      "NODE_ALLOWLIST_REQUIRED",
+      "The connected node cannot enforce the caller's allowlist. Update the node and prepare the command again.",
+    );
+  if (requireAllowlist && !supportsAllowlist) {
+    return unsupported();
+  }
   if (p.requireNodeAllowlist === true) {
     next.requireNodeAllowlist = true;
   }
@@ -461,13 +486,14 @@ export async function sanitizeSystemRunParamsForForwarding(opts: {
         runId,
       );
     }
+    const restricted = requireAllowlist || approvalRequest.security === "allowlist";
+    if (restricted && !supportsAllowlist) {
+      return unsupported();
+    }
     if (typeof manager.consumeAskFallback !== "function" || !manager.consumeAskFallback(runId)) {
       return systemRunApprovalRequired(runId);
     }
-    next.approvalSource = "ask-fallback";
-    if (approvalRequest.security === "allowlist") {
-      next.requireNodeAllowlist = true;
-    }
+    next.approvalSource = restricted ? "ask-fallback-allowlist" : "ask-fallback";
     return {
       ok: true,
       params: next,

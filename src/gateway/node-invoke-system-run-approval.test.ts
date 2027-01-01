@@ -496,23 +496,29 @@ describe("sanitizeSystemRunParamsForForwarding", () => {
         } else {
           expect(await approvalManager.expire(record.id, reason)).toBe(true);
         }
-        const forward = () =>
+        const forward = (caps = ["system.run.allowlist.v1"]) =>
           sanitizeSystemRunParamsForForwarding({
             nodeId: "node-1",
+            caps,
             rawParams: {
               ...fallbackRunParams({ command: echoSafeArgv, runId: record.id }),
-              ...(reason === "no-approval-route" ? { requireNodeAllowlist: true } : {}),
+              ...(reason === "no-approval-route"
+                ? { approvalSource: "ask-fallback-allowlist" }
+                : {}),
             },
             client,
             execApprovalManager: approvalManager,
           });
 
+        expectRejectedForwardingResult(
+          await forward(["system", "system.run.pty.v1"]),
+          "NODE_ALLOWLIST_REQUIRED",
+        );
         expect(await forward()).toMatchObject({
           ok: true,
           params: {
             command: echoSafeArgv,
-            approvalSource: "ask-fallback",
-            requireNodeAllowlist: true,
+            approvalSource: "ask-fallback-allowlist",
           },
         });
         expectRejectedForwardingResult(await forward(), "APPROVAL_REQUIRED");
@@ -523,6 +529,20 @@ describe("sanitizeSystemRunParamsForForwarding", () => {
       }
     },
   );
+
+  test("checks the active node before forwarding a caller-dependent plan", async () => {
+    const rawParams = {
+      command: echoSafeArgv,
+      systemRunPlan: { allowlist: makeTimedOutRecord().request.systemRunPlan },
+    };
+    const forward = (caps: string[]) =>
+      sanitizeSystemRunParamsForForwarding({ client, caps, rawParams });
+    expectRejectedForwardingResult(await forward(["system"]), "NODE_ALLOWLIST_REQUIRED");
+    expect(await forward(["system.run.allowlist.v1"])).toMatchObject({
+      ok: true,
+      params: rawParams,
+    });
+  });
 
   test("rejects timed-out fallback without authenticated provenance", async () => {
     const result = await sanitizeApprovedRun({

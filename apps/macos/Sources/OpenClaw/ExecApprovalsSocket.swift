@@ -104,22 +104,28 @@ struct ExecReviewedFiles: Codable, Sendable {
 
 struct ExecHostDispatch: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case command, reviewed
+        case command, reviewed, allowlist
     }
 
     let request: ExecHostRequest
 
     init(from decoder: Decoder) throws {
         let keys = try decoder.container(keyedBy: CodingKeys.self)
-        let reviewed = keys.contains(.reviewed)
-        self.request = try reviewed
-            ? keys.decode(ExecHostRequest.self, forKey: .reviewed)
-            : ExecHostRequest(from: decoder)
-        guard reviewed != keys.contains(.command),
-              reviewed == (self.request.reviewedFiles != nil)
-        else {
+        guard keys.allKeys.count == 1, let form = keys.allKeys.first else {
             throw DecodingError.dataCorruptedError(
                 forKey: .reviewed, in: keys, debugDescription: "Invalid reviewed execution")
+        }
+        self.request = try form == .command
+            ? ExecHostRequest(from: decoder)
+            : keys.decode(ExecHostRequest.self, forKey: form)
+        let expected: CodingKeys = if self.request.requireNodeAllowlist == true {
+            .allowlist
+        } else {
+            self.request.reviewedFiles == nil ? .command : .reviewed
+        }
+        guard form == expected else {
+            throw DecodingError.dataCorruptedError(
+                forKey: form, in: keys, debugDescription: "Execution restrictions do not match request")
         }
     }
 }
@@ -128,6 +134,7 @@ struct ExecHostRequest: Codable {
     var command: [String]
     var requestedExecutables: [Int: String]?
     var reviewedFiles: ExecReviewedFiles?
+    var requireNodeAllowlist: Bool?
     var lookupName: String?
     var rawCommand: String?
     var cwd: String?
@@ -182,6 +189,8 @@ struct ExecHostResponse: Codable {
     var ok: Bool
     var payload: ExecHostRunResult?
     var error: ExecHostError?
+    var reviewedFiles: Bool?
+    var callerAllowlist: Bool?
 }
 
 func configureSocketTimeouts(_ fd: Int32, timeoutMs: Int) throws {

@@ -1761,6 +1761,14 @@ export function matchSystemRunLaunchers(
   };
 }
 
+export function requiresReviewedFiles(files: {
+  reviewedExecutables?: SystemRunApprovalFileOperand[];
+  reviewedScript?: SystemRunApprovalFileOperand;
+  reviewedDirectory?: boolean;
+}) {
+  return Boolean(files.reviewedExecutables || files.reviewedScript || files.reviewedDirectory);
+}
+
 export async function buildSystemRunApprovalPlan(
   params: {
     ask?: ExecAsk;
@@ -1778,6 +1786,7 @@ export async function buildSystemRunApprovalPlan(
       ok: true;
       plan: SystemRunApprovalPlan;
       env: Record<string, string>;
+      requiresReviewedFiles?: boolean;
       receivers?: SystemRunReceiver[];
       boundArgv?: string[];
       delegatedBuiltin?: boolean;
@@ -1881,6 +1890,7 @@ export async function buildSystemRunApprovalPlan(
     ok: true,
     env: preparedEnv.env,
     receivers: mutableFileOperand.receivers,
+    requiresReviewedFiles: bindApproval && requiresReviewedFiles(mutableFileOperand),
     unguardedLogin: mutableFileOperand.unguardedLogin,
     boundArgv: mutableFileOperand.boundArgv,
     delegatedBuiltin: mutableFileOperand.delegatedBuiltin,

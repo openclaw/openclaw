@@ -233,6 +233,10 @@ async function reviewNodeHostCommand(
       ...buildExecApprovalTurnSourceContext(params),
     });
 
+  const fallbackRequiresAllowlist = (current?: NodeGatewayPolicyCheckpoint) =>
+    hostSecurity === "allowlist" ||
+    current?.hostSecurity === "allowlist" ||
+    current?.askFallback === "allowlist";
   const resolveCurrentTimeoutFallback = async (): Promise<{
     approvedByAsk: boolean;
     deniedReason: string | null;
@@ -584,7 +588,7 @@ async function reviewNodeHostCommand(
                     approvalSource,
                     requireNodeAllowlist:
                       approvalSource === "ask-fallback" &&
-                      currentFallback?.askFallback === "allowlist",
+                      fallbackRequiresAllowlist(currentFallback ?? undefined),
                     runId: approvalId,
                     suppressNotifyOnExit: true,
                   }),
@@ -687,15 +691,14 @@ async function reviewNodeHostCommand(
   let requireNodeAllowlist =
     inlineDispatchAuthority === "current-policy"
       ? hostSecurity === "allowlist"
-      : inlineApprovalSource === "ask-fallback" &&
-        inlineFallbackPolicy?.askFallback === "allowlist";
+      : inlineApprovalSource === "ask-fallback" && fallbackRequiresAllowlist(inlineFallbackPolicy);
   await assertCurrentNodeGatewayPolicyAllowsDispatch({
     machine: target.machine,
     request: params,
     authority: inlineDispatchAuthority,
     fallbackPolicy: inlineFallbackPolicy,
     currentPolicyAllows: (current) => {
-      requireNodeAllowlist = current.hostSecurity === "allowlist";
+      requireNodeAllowlist ||= current.hostSecurity === "allowlist";
       return (
         !requiresExecApproval({
           ask: current.hostAsk,

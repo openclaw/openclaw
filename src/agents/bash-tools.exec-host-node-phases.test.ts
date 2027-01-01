@@ -1,10 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  GatewayProtocolRequestError,
+  retainGatewayResponsePayload,
+} from "../../packages/gateway-client/src/protocol-request.js";
 import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
 import {
   createGatewayTimeoutTransportError,
   createGatewayUnreachableTransportError,
 } from "../gateway/transport-error.js";
 import {
+  formatNodeInvokeFailureFollowup,
   formatNodeInvokeFailureToolResult,
   invokeNodeSystemRun,
 } from "./bash-tools.exec-host-node-failure.js";
@@ -46,11 +51,11 @@ function gatewayNodeInvokeError(params: {
   });
 }
 
-async function invokeFailure(error: unknown) {
+async function invokeFailure(error: unknown, approvalSource?: string) {
   callGatewayToolMock.mockRejectedValueOnce(error);
   const result = await invokeNodeSystemRun({
     invokeWaitMs: 1_000,
-    invoke: { nodeId: "node-1", command: "system.run" },
+    invoke: { nodeId: "node-1", command: "system.run", params: { approvalSource } },
   });
   if (result.ok) {
     throw new Error("expected node invoke failure");
@@ -59,6 +64,48 @@ async function invokeFailure(error: unknown) {
 }
 
 describe("invokeNodeSystemRun failure classification", () => {
+  function refusal(details: Record<string, unknown>, message = "approval source invalid") {
+    const error = new GatewayProtocolRequestError({ code: "INVALID_REQUEST", message, details });
+    retainGatewayResponsePayload(error, undefined);
+    return error;
+  }
+
+  it.each([
+    ["NODE_ALLOWLIST_REQUIRED", "Update the node"],
+    ["INVALID_APPROVAL_SOURCE", "Update the Gateway"],
+  ])("explains %s before dispatch for inline and deferred commands", async (code, recovery) => {
+    const failure = await invokeFailure(refusal({ code }), "ask-fallback-allowlist");
+    expect(failure).toMatchObject({
+      reason: "policy-denied",
+      nodeCommandDispatched: false,
+      retrySafe: false,
+    });
+    const params = { failure, nodeId: "node-1", command: "tool --version" };
+    const inline = formatNodeInvokeFailureToolResult({ ...params, startedAt: 0, cwd: undefined });
+    const deferred = formatNodeInvokeFailureFollowup({ ...params, approvalId: "approval-1" });
+    for (const expected of ["denied before execution on node-1", recovery]) {
+      expect(inline.content).toMatchObject([
+        { type: "text", text: expect.stringContaining(expected) },
+      ]);
+      expect(deferred).toContain(expected);
+    }
+  });
+
+  it("keeps other approval and ambiguous dispatch failures uncertain", async () => {
+    const code = "INVALID_APPROVAL_SOURCE";
+    const restricted = "ask-fallback-allowlist";
+    for (const error of [
+      refusal({ code, runId: "approval-1" }, "approval record source invalid"),
+      refusal({ code }, "other approval error"),
+      refusal({ code, nodeCommandDispatched: true }),
+      refusal({ code, nodeError: { code: "INVALID_REQUEST" } }),
+      new GatewayProtocolRequestError({ code: "INVALID_REQUEST", details: { code } }),
+    ]) {
+      expect((await invokeFailure(error, restricted)).reason).toBe("outcome-unknown");
+    }
+    expect((await invokeFailure(refusal({ code }), "ask-fallback")).reason).toBe("outcome-unknown");
+  });
+
   it("returns a permission card without labeling rejected execution as an unknown outcome", async () => {
     const permissionMissing = {
       nodeId: "mac-node",
