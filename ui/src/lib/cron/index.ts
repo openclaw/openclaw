@@ -38,7 +38,7 @@ import { retireCronJobsRequest } from "./jobs.ts";
 import { buildCronPayload } from "./payload.ts";
 import { cronRunNotStartedMessage, isCronRunNotStartedNotice } from "./run-feedback.ts";
 import { clearCronRunsPage, loadCronRuns, retireCronRunsRequest } from "./runs.ts";
-import type { CronFormState, CronState } from "./types.ts";
+import type { CronDraft, CronFormState, CronState } from "./types.ts";
 export { createInitialCronState } from "./editor-state.ts";
 export { loadCronStatus } from "./editor-status.ts";
 export { loadCronScopeStats } from "./scope.ts";
@@ -549,12 +549,8 @@ async function updateCronJobDefinition(
       if (isCurrent() && ownsEditor()) {
         const edited = state.cronFormEdited;
         replaceEditedCronJob(state, latest);
-        const ownerId = latest.ownerProfileId;
-        const taken = ownerId && ownerId !== job.ownerProfileId;
         if (edited) {
-          state.cronDraftConflict = t(taken ? "cron.saveConflictOwner" : "cron.saveConflict", {
-            name: state.ownerName?.(ownerId) ?? ownerId ?? "",
-          });
+          state.cronDraftConflict = describeDraftConflict(state, job, latest);
         } else {
           reportFeedback(t("cron.changedOnGateway"), "cronNotice");
         }
@@ -566,6 +562,27 @@ async function updateCronJobDefinition(
     }
     return undefined;
   }
+}
+
+function describeDraftConflict(state: CronState, previous: CronJob, latest: CronJob): string {
+  const ownerId = latest.ownerProfileId;
+  const taken = ownerId && ownerId !== previous.ownerProfileId;
+  return t(taken ? "cron.saveConflictOwner" : "cron.saveConflict", {
+    name: state.ownerName?.(ownerId) ?? ownerId ?? "",
+  });
+}
+
+export function resumeCronDraft(state: CronState, draft: CronDraft, job: CronJob) {
+  startCronEdit(state, job);
+  if (JSON.stringify(state.cronForm) === JSON.stringify(draft.form)) {
+    return;
+  }
+  setCronEditState(state, draft.job, draft.form, true);
+  replaceEditedCronJob(state, job);
+  state.cronDraftConflict =
+    draft.job.configRevision === job.configRevision
+      ? draft.conflict
+      : describeDraftConflict(state, draft.job, job);
 }
 
 function replaceEditedCronJob(state: CronState, job: CronJob) {

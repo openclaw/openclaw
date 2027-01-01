@@ -16,6 +16,58 @@ const changedDefinition = () =>
 useMockCleanup({ clearBody: true });
 
 it.each([
+  { leave: "the list", changed: false },
+  { leave: "another page", changed: false },
+  { leave: "the list", changed: true },
+])(
+  "keeps unsaved text after visiting $leave (changed meanwhile: $changed)",
+  async ({ leave, changed }) => {
+    let current = scheduledJob("draft-job", { name: "Saved name", configRevision: "first" });
+    const request = cronRpc({
+      "cron.list": () => harness.cronListResponse([current]),
+      "cron.get": () => current,
+    });
+    const mounted = mountCronPage(createTestGatewayClient(request));
+    let { page } = mounted;
+    const name = () => page.querySelector<HTMLInputElement>("#cron-name")?.value;
+    await harness.editJob(page, current.id);
+    dom.fillInput(page, "#cron-name", "My unsaved name");
+    await page.settle();
+    if (leave === "the list") {
+      page.closePanel();
+      await page.settle();
+      expect(page.cron.cronEditingJob).toBeNull();
+    } else {
+      page.remove();
+      page = harness.createPage(harness.createContext(mounted.gateway), { render: true });
+    }
+    if (changed) {
+      current = { ...current, configRevision: "second" };
+      mounted.gateway.emitRetiredEvent({
+        type: "event",
+        event: "cron.inventory.changed",
+        payload: {},
+      });
+      await harness.waitForCronPage(() =>
+        expect(page.cron.cronJobs[0]?.configRevision).toBe("second"),
+      );
+    }
+    await harness.editJob(page, current.id);
+    await harness.waitForCronPage(() => expect(name()).toBe("My unsaved name"));
+    const warning = "Saving again replaces their change.";
+    expect(page.textContent?.includes(warning)).toBe(changed);
+
+    page.querySelector<HTMLButtonElement>(dom.testId("cron-cancel"))!.click();
+    await page.settle();
+    page.closePanel();
+    await page.settle();
+    await harness.editJob(page, current.id);
+    expect(name()).toBe("Saved name");
+    page.remove();
+  },
+);
+
+it.each([
   { operation: "save", taken: false },
   { operation: "save", taken: true },
   { operation: "toggle", taken: false },

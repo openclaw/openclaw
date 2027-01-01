@@ -1,0 +1,26 @@
+import type { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
+import type { CronDraft, CronState } from "../../lib/cron/types.ts";
+
+type Scope = ReturnType<typeof gatewayPresentationScope>;
+
+const drafts = new WeakMap<Scope, Map<string, CronDraft>>();
+
+export function keepCronDraft(scope: Scope, state: CronState): void {
+  const job = state.cronEditingJob;
+  if (!job) {
+    return;
+  }
+  const kept = drafts.get(scope) ?? new Map<string, CronDraft>();
+  drafts.set(scope, kept);
+  if (state.cronFormEdited) {
+    kept.set(job.id, { job, form: state.cronForm, conflict: state.cronDraftConflict });
+  } else {
+    kept.delete(job.id);
+  }
+}
+
+export function takeCronDraft(scope: Scope, jobId: string): CronDraft | undefined {
+  const draft = drafts.get(scope)?.get(jobId);
+  drafts.get(scope)?.delete(jobId);
+  return draft;
+}
