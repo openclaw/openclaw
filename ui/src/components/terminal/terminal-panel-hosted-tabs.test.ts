@@ -506,11 +506,21 @@ it("keeps folder names stable and marks output until the session is visited", as
 
 it("reconnects a paused shell and warns once about input that may have arrived", async () => {
   localStorage.clear();
-  createGhosttyTerminalMock.mockImplementation(async () => createTerminalController());
+  createGhosttyTerminalMock.mockImplementation(async () => {
+    const controller = createTerminalController();
+    controller.setReadOnly.mockImplementation((readOnly: boolean) => {
+      controller.readOnly = readOnly;
+    });
+    return controller;
+  });
+  const attaching = createDeferred();
   let rejectInput = true;
-  const gateway = eventGateway((method) => {
+  const gateway = eventGateway(async (method) => {
     if (method === "terminal.input" && rejectInput) {
       throw new Error("connection lost");
+    }
+    if (method === "terminal.attach") {
+      await attaching.promise;
     }
     return method === "terminal.open"
       ? terminalOpenResult("session-1")
@@ -543,6 +553,9 @@ it("reconnects a paused shell and warns once about input that may have arrived",
   rejectInput = false;
   panel.gatewayConnected = true;
   await waitForFast(() => expect(gateway.calls("terminal.attach")).toHaveLength(1));
+  type("dropped while reattaching");
+  expect(panel.querySelector(".tp-strip")?.textContent).toBe("Terminal input paused");
+  attaching.resolve();
   await waitForFast(() => expect(panel.querySelector(".tp-strip")).toBeNull());
   expect(panel.textContent).toContain("Input may have reached the Gateway.");
   expect(gateway.calls("terminal.input")).toEqual([{ sessionId: "session-1", data: "deploy" }]);

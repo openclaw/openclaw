@@ -410,6 +410,13 @@ export function TerminalToolbarStatus(props: {
           : t("terminal.uploadPartsFailed", { count: String(progress.completed), file });
     return reason ? `${outcome} ${reason}` : outcome;
   };
+  const inputPaused = () => {
+    const { activeTab, connected, error } = props.state;
+    return (
+      activeTab?.status !== "exited" &&
+      (!connected || (!error && activeTab?.status === "live" && activeTab.controller.readOnly))
+    );
+  };
   return (
     <>
       <Show when={props.state.activeTab?.inputUncertain}>
@@ -419,11 +426,11 @@ export function TerminalToolbarStatus(props: {
           })}
         </p>
       </Show>
-      <Show when={!props.state.connected && props.state.activeTab?.status !== "exited"}>
+      <Show when={inputPaused()}>
         <StatusStrip
           icon="cloud_off"
           text={t("terminal.pausedShort")}
-          action={t("terminal.reconnect")}
+          action={props.state.connected ? undefined : t("terminal.reconnect")}
           onAction={props.state.onReconnect}
         />
       </Show>
