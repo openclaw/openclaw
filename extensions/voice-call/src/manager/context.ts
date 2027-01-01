@@ -25,7 +25,7 @@ export type CallManagerContext = {
   stateRuntime?: VoiceCallStateRuntime["state"];
   webhookUrl: string | null;
   mutationQueue: KeyedAsyncQueue;
-  pendingCallAdmissions: Set<CallId>;
+  pendingCallAdmissions: Map<CallId, CallRecord | null>;
   reconcileInterrupted?: (call: CallRecord) => void;
   trackCallWork: (work: Promise<unknown>) => void;
   isStopping: () => boolean;

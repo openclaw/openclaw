@@ -67,6 +67,7 @@ function createRuntimeStub(callId = "call-1"): VoiceCallRuntime {
       getCallByProviderCallId: vi.fn(() => undefined),
       getCallFromMemoryOrStore: vi.fn(async (id: string) => (id === callId ? call : undefined)),
       getActiveCalls: vi.fn(() => [call]),
+      getPendingRecoveries: vi.fn(() => []),
     } as unknown as VoiceCallRuntime["manager"],
     webhookServer: {
       getRealtimeHandler: vi.fn(() => null),

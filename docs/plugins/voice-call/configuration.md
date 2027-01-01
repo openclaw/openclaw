@@ -246,6 +246,10 @@ the slot. If the carrier cannot find the call or its status is unknown, restore
 the original provider and account. The next dial or restart retries recovery.
 The latest unsettled snapshot stays within the 1,000-record history limit.
 
+Run `openclaw voicecall status --json` against the running Gateway. The
+`pendingRecovery` list shows the provider, call ID and any saved carrier ID
+for interrupted calls holding a slot. They are not active calls.
+
 **Only after verifying with the original carrier that the call never started
 or has ended**, an admin can release the slot. Include the exact saved
 `providerCallId` when present. Omit it only if no carrier ID was recorded:

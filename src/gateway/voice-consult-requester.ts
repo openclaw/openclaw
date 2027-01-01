@@ -86,10 +86,12 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
       return entry;
     };
     const revision = (await read()).lifecycleRevision;
-    async function run<T>(
+    async function admit<T>(
+      assertCurrent: () => void,
       work: (selection: { provider: string; model: string }) => Promise<T>,
       model?: { provider: string; model: string },
     ): Promise<T> {
+      assertCurrent();
       const context = getInProcessGatewayRequestContext(resolve);
       if (!context) {
         throw unavailable();
@@ -189,6 +191,7 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
         const policyKey =
           entry.sandbox === "required" ? sessionKey : `agent:${agentId}:voice:guest:${sessionId}`;
         const tools = ["web_search", "web_fetch", "voice_call"];
+        assertCurrent();
         const result = await voiceConsultScope.run(
           { agentId, sessionKey, sessionId, authority: guest, policyKey, tools },
           () => work(selected),
@@ -199,10 +202,34 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
         admitted.release();
       }
     }
-    await run(async () => {
-      captured.assertInvocationCurrent?.();
-    }, target.responseModel);
-    return { sessionId, sessionKey, lifecycleRevision: revision ?? null, run };
+    await admit(
+      () => captured.assertInvocationCurrent?.(),
+      async () => undefined,
+      target.responseModel,
+    );
+    let isCallCurrent: (() => boolean) | undefined;
+    const assertCallCurrent = () => {
+      if (!isCallCurrent?.()) {
+        throw unavailable();
+      }
+    };
+    return {
+      sessionId,
+      sessionKey,
+      lifecycleRevision: revision ?? null,
+      bindCall(check: () => boolean) {
+        if (isCallCurrent) {
+          throw unavailable();
+        }
+        isCallCurrent = check;
+      },
+      run<T>(
+        work: (selection: { provider: string; model: string }) => Promise<T>,
+        model?: { provider: string; model: string },
+      ) {
+        return admit(assertCallCurrent, work, model);
+      },
+    };
   } finally {
     captured.release?.();
   }

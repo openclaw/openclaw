@@ -622,6 +622,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
       });
       if (scenario !== "recovered") {
         requesterConsults.set(mocks.managerGetCall(), {
+          bindCall: vi.fn(),
           sessionKey: key,
           sessionId: "original",
           lifecycleRevision: null,

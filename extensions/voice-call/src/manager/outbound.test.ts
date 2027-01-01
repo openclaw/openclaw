@@ -52,7 +52,7 @@ function createContext(call?: CallRecord) {
     isStopping: () => false,
     trackCallWork: vi.fn(),
     notifyHangupTimers: new Map(),
-    pendingCallAdmissions: new Set<string>(),
+    pendingCallAdmissions: new Map<string, CallRecord | null>(),
     activeCalls: new Map<string, CallRecord>(call ? [[call.callId, call]] : []),
     providerCallIdMap: new Map<string, string>(
       call?.providerCallId ? [[call.providerCallId, call.callId]] : [],
@@ -129,6 +129,29 @@ beforeEach(() => {
   persist.mockReset().mockResolvedValue(undefined);
 });
 afterEach(() => vi.useRealTimers());
+
+it("binds requester access to one active call in a running manager", async () => {
+  const { ctx, place } = dial({});
+  const bindCall = vi.fn<(check: () => boolean) => void>();
+  const id = expectPlaced(
+    await place({
+      requesterConsult: {
+        sessionId: "original",
+        sessionKey: "agent:main:project",
+        lifecycleRevision: null,
+        bindCall,
+        run: vi.fn(),
+      },
+    }),
+  );
+  const [[isCurrent]] = bindCall.mock.calls;
+  expect(isCurrent()).toBe(true);
+  ctx.isStopping = () => true;
+  expect(isCurrent()).toBe(false);
+  ctx.isStopping = () => false;
+  ctx.activeCalls.set(id, createCall({ callId: id }));
+  expect(isCurrent()).toBe(false);
+});
 
 it("persists the placing sender's non-owner ceiling before dialing", async () => {
   const { place } = dial({});

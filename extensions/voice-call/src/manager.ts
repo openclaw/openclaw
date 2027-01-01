@@ -70,7 +70,7 @@ export class CallManager {
     { playback: symbol; paused?: ReturnType<typeof createDeferred<void>> }
   >();
   private readonly mutationQueue = new KeyedAsyncQueue();
-  private readonly pendingCallAdmissions = new Set<CallId>();
+  private readonly pendingCallAdmissions = new Map<CallId, CallRecord | null>();
   private readonly retrySettlement = new Map<CallId, CallRecord>();
   private readonly pendingWork = new Set<Promise<unknown>>();
   private readonly notifyHangupTimers = new Map<CallId, NodeJS.Timeout>();
@@ -331,7 +331,7 @@ export class CallManager {
 
     for (const call of persisted.activeCalls.values()) {
       if (call.direction === "outbound" && call.metadata?.requesterConsult === true) {
-        this.pendingCallAdmissions.add(call.callId);
+        this.pendingCallAdmissions.set(call.callId, call);
         if (provider.name !== call.provider) {
           console.warn(
             `[voice-call] Interrupted call pending; restore ${call.provider} to reconcile it.`,
@@ -759,6 +759,16 @@ export class CallManager {
       providerCallIdMap: this.providerCallIdMap,
       providerCallId,
     });
+  }
+
+  getPendingRecoveries() {
+    return Array.from(this.pendingCallAdmissions.values())
+      .filter((call) => call !== null)
+      .map(({ callId, provider, providerCallId }) => ({
+        callId,
+        provider,
+        providerCallId,
+      }));
   }
 
   getActiveCalls(): CallRecord[] {

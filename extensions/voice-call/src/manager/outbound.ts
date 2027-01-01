@@ -175,9 +175,10 @@ export async function initiateCall(
   };
 
   if (opts.requesterConsult) {
+    opts.requesterConsult.bindCall(() => !ctx.isStopping() && isCurrentCall(ctx, callRecord));
     requesterConsults.set(callRecord, opts.requesterConsult);
   }
-  ctx.pendingCallAdmissions.add(callId);
+  ctx.pendingCallAdmissions.set(callId, null);
   try {
     const hasOpening = Boolean(initialMessage?.trim());
     if (

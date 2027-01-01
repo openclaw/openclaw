@@ -461,8 +461,12 @@ it.each([
   expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
   expect(await store.manager.confirmEnded("held")).toBe(false);
   expect(await store.manager.confirmEnded("held", "wrong")).toBe(false);
+  expect(store.manager.getPendingRecoveries()).toStrictEqual([
+    { callId: "held", provider: store.provider.name, providerCallId: "leg" },
+  ]);
   expect((await store.read("held"))?.endedAt).toBeUndefined();
   expect(await store.manager.confirmEnded("held", "leg")).toBe(true);
+  expect(store.manager.getPendingRecoveries()).toEqual([]);
   expect(await store.manager.confirmEnded("held", "leg")).toBe(false);
   expect((await store.read("held"))?.endReason).toBe("failed");
   expect((await store.manager.initiateCall("+15550000002")).success).toBe(true);
@@ -490,6 +494,9 @@ it("holds an unbound dial past local deadlines until an operator confirms it end
   });
   await store.initialize();
   expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
+  expect(store.manager.getPendingRecoveries()).toStrictEqual([
+    { callId: "unsubmitted", provider: store.provider.name, providerCallId: undefined },
+  ]);
   expect(await store.manager.confirmEnded("unsubmitted")).toBe(true);
   expect((await store.read("unsubmitted"))?.endReason).toBe("failed");
   expect(await store.manager.confirmEnded("unsubmitted")).toBe(false);

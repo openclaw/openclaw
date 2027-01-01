@@ -232,7 +232,7 @@ async function processEventInQueue(
         if (
           retained.metadata?.requesterConsult === true &&
           !TerminalStates.has(retained.state) &&
-          ctx.pendingCallAdmissions.has(retained.callId) &&
+          ctx.pendingCallAdmissions.get(retained.callId) &&
           retained.provider === ctx.provider?.name &&
           providerCallId &&
           (providerCallId === retained.providerCallId ||
@@ -245,6 +245,7 @@ async function processEventInQueue(
             if (!retained.providerCallId) {
               const bound = { ...retained, providerCallId };
               await persistCallRecord(ctx.storePath, bound, ctx.stateRuntime);
+              ctx.pendingCallAdmissions.set(retained.callId, bound);
               ctx.reconcileInterrupted?.(bound);
             }
             return { kind: "processed" };

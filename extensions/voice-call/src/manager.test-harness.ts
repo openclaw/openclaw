@@ -293,7 +293,7 @@ export function createEventManagerHarness() {
       notifyHangupTimers: new Map(),
       isStopping: () => false,
       mutationQueue: new KeyedAsyncQueue(),
-      pendingCallAdmissions: new Set(),
+      pendingCallAdmissions: new Map(),
       trackCallWork(work) {
         pendingWork.add(work);
         const remove = () => pendingWork.delete(work);
