@@ -126,7 +126,6 @@ async function expandConfiguredModelAlias(
   if (!profile) {
     return `${provider}/${target}`;
   }
-  // The caller's profile replaces one configured on the alias target.
   return `${provider}/${splitTrailingAuthProfile(target).model}@${profile}`;
 }
 
