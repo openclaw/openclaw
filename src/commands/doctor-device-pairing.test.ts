@@ -437,6 +437,44 @@ describe("collectDevicePairingHealthFindings", () => {
 
           await store(["operator.read"]);
           expect(await collect("local")).toEqual([]);
+          const otherGatewayIssuedAtMs = Date.now() + 10_000;
+          {
+            using _ = vi.spyOn(Date, "now").mockReturnValue(otherGatewayIssuedAtMs + 1);
+            await seedDeviceAuthToken({
+              deviceId,
+              role: "operator",
+              token: "other-gateway-token",
+              scopes: ["operator.admin"],
+            });
+          }
+          await withEnvAsync(
+            { OPENCLAW_CONFIG_PATH: state.path("other-gateway", "openclaw.json") },
+            async () => {
+              callGatewayMock.mockResolvedValueOnce({
+                pending: [pendingDevice()],
+                paired: [
+                  pairedDevice({
+                    deviceId,
+                    scopes: ["operator.admin"],
+                    tokens: [
+                      {
+                        role: "operator",
+                        scopes: ["operator.admin"],
+                        createdAtMs: otherGatewayIssuedAtMs,
+                      },
+                    ],
+                  }),
+                ],
+              });
+              expect(
+                await collectDevicePairingHealthFindings({
+                  cfg: { gateway: { mode: "local", port: 18790 } },
+                  healthOk: true,
+                }),
+              ).toEqual([expect.objectContaining({ requirement: "first-time" })]);
+            },
+          );
+          await clearDeviceAuthToken({ deviceId, role: "operator" });
           await store(["operator.admin"]);
           expect(await collect("local")).toEqual([
             expect.objectContaining({

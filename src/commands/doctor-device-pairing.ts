@@ -26,6 +26,7 @@ import {
   type DeviceAuthTokenSummary,
 } from "../infra/device-pairing-tokens.js";
 import {
+  getPairedDevice,
   listApprovedPairedDeviceRoles,
   listDevicePairingReadOnly,
   type DevicePairingPendingRequest,
@@ -317,13 +318,10 @@ async function collectLocalDeviceAuthFindings(
   } catch (error) {
     return [describeLocalDeviceAuthReadFailure("the local device auth token inventory", error)];
   }
-  const paired = snapshot.paired.find((device) => device.deviceId === identity.deviceId);
-  if (!paired) {
-    return [];
-  }
-  const deviceLabel = describeDevice(paired);
+  const routedPaired = snapshot.paired.find((device) => device.deviceId === identity.deviceId);
+  let nativePaired: DoctorPairedDevice | null | undefined =
+    snapshot.source === "local-state" ? (routedPaired ?? null) : undefined;
   const findings: HealthFinding[] = [];
-  const approvedRoles = new Set(listApprovedPairedDeviceRoles(paired));
   const stateDir = normalizePathForComparison(resolveStateDir());
   let nativeHome = process.env.CFFIXED_USER_HOME;
   if (!nativeHome) {
@@ -350,6 +348,16 @@ async function collectLocalDeviceAuthFindings(
     ) {
       continue;
     }
+    if (decoded.gateway !== null && nativePaired === undefined) {
+      const local = await getPairedDevice(identity.deviceId, stateDir);
+      nativePaired = local ? normalizeLocalPairedDevice(local) : null;
+    }
+    const paired = decoded.gateway === null ? routedPaired : nativePaired;
+    if (!paired) {
+      continue;
+    }
+    const deviceLabel = describeDevice(paired);
+    const approvedRoles = new Set(listApprovedPairedDeviceRoles(paired));
     const finding = {
       checkId: DEVICE_PAIRING_CHECK_ID,
       severity: "warning" as const,
@@ -361,9 +369,7 @@ async function collectLocalDeviceAuthFindings(
     const nativeReconnectHint =
       decoded.gateway === null
         ? undefined
-        : snapshot.source === "local-state"
-          ? `Reconnect the affected client to the local Gateway for ${sanitizeTerminalText(stateDir)}. Learn more: https://docs.openclaw.ai/cli/devices#doctor-pairing-findings.`
-          : "Reconnect the affected client to the selected local Gateway. Learn more: https://docs.openclaw.ai/cli/devices#doctor-pairing-findings.";
+        : `Reconnect the affected client to the local Gateway for ${sanitizeTerminalText(stateDir)}. Learn more: https://docs.openclaw.ai/cli/devices#doctor-pairing-findings.`;
     const pairedToken = findTokenSummary(paired, role);
     if (!pairedToken) {
       if (approvedRoles.has(role)) {
