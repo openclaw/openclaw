@@ -123,7 +123,7 @@ export function canSteerSessionTurn(host: ChatHost): boolean {
 export function canJoinSessionTurn(host: ChatHost, mode: string | undefined): boolean {
   return mode === "steer" || mode === "interrupt"
     ? canSteerSessionTurn(host)
-    : hasDirectSessionRun(host);
+    : hasDirectSessionRun(host) || isChatBusy(host) || canSteerSessionTurn(host);
 }
 
 export function waitForQueuedChatHistory(
@@ -206,6 +206,7 @@ export function waitForQueuedChatHistory(
       settled.phase === "committed" ? settled.sessionInfo : getAcceptedChatHistorySession(host);
     const ready =
       current.queueMode &&
+      !current.replacesQueued &&
       current.sendState !== "failed" &&
       !current.sendAttempts &&
       session?.hasActiveRun === false &&

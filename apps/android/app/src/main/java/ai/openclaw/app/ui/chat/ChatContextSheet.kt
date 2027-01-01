@@ -75,6 +75,7 @@ internal fun ChatContextSheet(
   val connection by viewModel.gatewayConnectionDisplay.collectAsState()
   val scopes by viewModel.operatorScopes.collectAsState()
   val runs by viewModel.pendingRunCount.collectAsState()
+  val activeRun by viewModel.chatSelectedActiveRunPresentation.collectAsState()
   val session = sessions.firstOrNull { isActiveSessionChoice(it.key, sessionKey, mainSessionKey) }
   val usage = resolveChatContextUsage(sessionKey, mainSessionKey, sessions)
   val scope = rememberCoroutineScope()
@@ -93,8 +94,9 @@ internal fun ChatContextSheet(
     categories = viewModel.loadChatContextReport(session)?.let { chatContextCategories(it, used) }
     loading = false
   }
+  val canCompact = connection.isConnected && operatorScopesAllowAdmin(scopes) && runs == 0 && activeRun.count == 0 && usage.totalTokens != null
   val compact = {
-    if (!compacting) {
+    if (canCompact && !compacting && viewModel.chatSessionKey.value == sessionKey && operatorScopesAllowAdmin(viewModel.operatorScopes.value)) {
       compacting = true
       compaction = null
       scope.launch {
@@ -110,7 +112,7 @@ internal fun ChatContextSheet(
     onDismissRequest = onDismiss,
     modifier = modifier,
     footer =
-      if (connection.isConnected && operatorScopesAllowAdmin(scopes) && runs == 0 && usage.totalTokens != null) {
+      if (canCompact) {
         { ClawSecondaryButton(nativeString("Compact"), compact, enabled = !compacting, loading = compacting) }
       } else {
         null
@@ -119,7 +121,7 @@ internal fun ChatContextSheet(
     if (compaction == ChatCompaction.NothingToCompact) {
       ClawStatusStrip(nativeString("Nothing to compact yet"), Modifier.padding(horizontal = 8.dp, vertical = 4.dp), icon = ImageVector.vectorResource(R.drawable.ic_symbol_info))
     }
-    if (compaction == ChatCompaction.Failed) {
+    if (canCompact && compaction == ChatCompaction.Failed) {
       ClawStatusStrip(
         nativeString("Couldn’t compact this chat"),
         Modifier.padding(horizontal = 8.dp, vertical = 4.dp),

@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
@@ -154,7 +153,7 @@ internal fun ChatModelSheet(
         routes = chatModelRoutes(chatModelPickerChoices(catalog, emptyList(), recents)),
         favorites = favorites,
         selectedRef = selectedRef,
-        canUseDefault = selectedRef != null && defaultRef != null && selectedRef != defaultRef,
+        canUseDefault = selectedRef != null,
         lockedModel = session?.takeIf { it.modelSelectionLocked == true }?.let { selectedModel?.name ?: selectedRef?.substringAfterLast('/') ?: nativeString("Model") },
         levels = if (chatThinkingSupported(levels, thinkingSupportedForSelection(selectedRef, catalog))) levels.options else emptyList(),
         level = level,

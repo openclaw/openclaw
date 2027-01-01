@@ -320,7 +320,7 @@ it("ignores a delayed list from a previous owner on the same client", async () =
   }
 });
 
-it("retries a failed read and reconciles an uncertain restore without repeating it", async () => {
+it("retries a failed read and settles a lost restore answer without repeating it", async () => {
   const list = vi
     .fn()
     .mockRejectedValueOnce(new Error("unavailable"))
@@ -341,11 +341,43 @@ it("retries a failed read and reconciles an uncertain restore without repeating 
   await shown(confirm);
   click(confirm);
   await waitForSolid(() => {
-    expect(page.textContent).toContain("Couldn’t confirm the result");
-    expect(page.querySelector(review)).toBeNull();
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(page.querySelector(panel)).toBeNull();
   });
+  expect(page.textContent).not.toContain("still paused");
   expect(request.mock.calls.filter(([method]) => method === "cron.reauthorize")).toHaveLength(1);
-  expect(list).toHaveBeenCalledTimes(3);
+});
+
+it("keeps a lost restore answer away from the next profile", async () => {
+  const stale = Promise.withResolvers<{ jobs: typeof jobs }>();
+  const list = vi
+    .fn()
+    .mockResolvedValueOnce({ jobs })
+    .mockReturnValueOnce(stale.promise)
+    .mockResolvedValue({ jobs: jobs.slice(0, 1) });
+  const request = cronRpc({
+    "cron.listSuspended": list,
+    "cron.reauthorize": () => {
+      throw new Error("lost response");
+    },
+  });
+  const { gateway, page } = mountCronPage(request, { render: false });
+  gateway.emitSnapshot({ selfUser: { id: "alice", name: "Alice" } });
+  const owner = automationRecovery(gateway);
+  const stop = owner.subscribe(() => {});
+  try {
+    await vi.waitFor(() => expect(owner.state.jobs).toEqual(jobs));
+    const restoring = owner.restore(async () => true);
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    gateway.emitSnapshot({ selfUser: { id: "bob", name: "Bob" } });
+    await vi.waitFor(() => expect(owner.state.jobs).toEqual(jobs.slice(0, 1)));
+    stale.resolve({ jobs });
+    await restoring;
+    expect(owner.state.error).toBeUndefined();
+  } finally {
+    stop();
+    page.remove();
+  }
 });
 
 it("keeps reset pauses in attention after OpenClaw ID is turned off", async () => {

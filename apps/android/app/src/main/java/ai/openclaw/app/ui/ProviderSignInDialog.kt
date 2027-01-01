@@ -323,7 +323,7 @@ private fun ProviderSignInStepPage(
     footer = {
       ClawTextButton(nativeString("Cancel"), onLeave)
       when {
-        url != null && (!opened || (loopback != null && !browser.attempting)) -> {
+        url != null && (!opened || (gatewayWorks && step["deviceCode"] != null) || (loopback != null && !browser.attempting)) -> {
           ClawPrimaryButton(nativeString("Continue in browser"), open, enabled = !browser.attempting, icon = ImageVector.vectorResource(R.drawable.ic_symbol_open_in_browser))
         }
 

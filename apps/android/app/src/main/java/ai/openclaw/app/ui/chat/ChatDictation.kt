@@ -207,6 +207,11 @@ internal class AndroidChatDictationRecognizer(
   }
 }
 
+internal data class ChatDictationResult(
+  val text: String,
+  val isFinal: Boolean,
+)
+
 internal class ChatDictationController(
   private val recognizer: ChatDictationRecognizer,
   private val requestPermission: suspend () -> Boolean,
@@ -222,11 +227,13 @@ internal class ChatDictationController(
   val inputLevel: StateFlow<Float> = _inputLevel.asStateFlow()
 
   private var pendingPermission: ComposerMicPermission? = null
-  private var completion: CompletableDeferred<String?>? = null
+  private var completion: CompletableDeferred<ChatDictationResult?>? = null
   private var ownsMic = false
   private var generation = 0L
 
-  suspend fun start(): String? {
+  suspend fun start(): String? = startForDraft()?.text
+
+  suspend fun startForDraft(): ChatDictationResult? {
     val permission = ComposerMicPermission()
     val operation =
       synchronized(lock) {
@@ -262,7 +269,7 @@ internal class ChatDictationController(
           return null
         }
         ownsMic = true
-        CompletableDeferred<String?>().also {
+        CompletableDeferred<ChatDictationResult?>().also {
           completion = it
         }
       }
@@ -404,7 +411,7 @@ internal class ChatDictationController(
       }
     if (shouldRelease) releaseMic()
     permission?.cancel()
-    pending?.complete(result?.trim()?.takeIf(String::isNotEmpty))
+    pending?.complete(result?.trim()?.takeIf(String::isNotEmpty)?.let { ChatDictationResult(it, isFinal = !keepPartial) })
   }
 }
 

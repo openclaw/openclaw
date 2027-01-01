@@ -6,6 +6,7 @@ import {
   prepareCustomTranscriptReport,
   prepareTranscriptReportSelection,
 } from "./session-accessor.sqlite-transcript-reports.kernel.js";
+import { startedByAutomationForOwner } from "./session-automation-start.js";
 import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
 import type { PendingInputMutation } from "./session-pending-input-operations.types.js";
 import {
@@ -39,12 +40,11 @@ export function appendLegacyOwedOutputInTransaction(
     );
   }
   const message = parseSessionPendingInputMessage(row.message_json);
+  const requester = asOptionalRecord(asOptionalRecord(message)?.originFacts)?.operatorSource;
   if (
     !isOwedExecOutputForRetirement(message) ||
     typeof message.content !== "string" ||
-    !isMissingOwedExecRequester(
-      asOptionalRecord(asOptionalRecord(message)?.originFacts)?.operatorSource,
-    ) ||
+    !isMissingOwedExecRequester(requester) ||
     row.origin_source_json !== null
   ) {
     throw new SessionPendingInputCustodyError("Pending input is not legacy owed output");
@@ -66,6 +66,10 @@ export function appendLegacyOwedOutputInTransaction(
   if (row.state !== "queued" || row.consumed_event_id !== null) {
     throw new SessionPendingInputCustodyError("Legacy output input was already retired");
   }
+  const automationChat = requester != null && startedByAutomationForOwner(entry);
+  const notice = automationChat
+    ? "No reply was started."
+    : "The agent didn't see this output, and no reply was started.";
   appendSelectedTranscriptReportInTransaction(
     database,
     resolved,
@@ -73,9 +77,9 @@ export function appendLegacyOwedOutputInTransaction(
     prepareCustomTranscriptReport(
       {
         customType,
-        content: `Command output recovered after restart. The agent didn't see this output, and no reply was started.\n\n${message.content}`,
+        content: `Command output recovered after restart. ${notice}\n\n${message.content}`,
         display: true,
-        excludeFromContext: true,
+        excludeFromContext: !automationChat,
         details: { inputId: row.input_id, source: "legacy-exec-output" },
       },
       selection.appendParentId,

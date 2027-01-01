@@ -1404,9 +1404,11 @@ class RoomChatCommandOutbox internal constructor(
 
   private suspend fun PooledConnection.readDeliveryStateLocked(commandId: String): DeliveryState? =
     usePrepared(
-      "SELECT attemptVersion, branchEpoch, parkedWasAccepted, hadUnacknowledgedSend, sent.sessionId, mention.mentions " +
-        "FROM outbox_delivery_state state LEFT JOIN outbox_sent_sessions sent ON sent.commandId = state.commandId " +
-        "LEFT JOIN outbox_mentions mention ON mention.commandId = state.commandId WHERE state.commandId = ?",
+      "SELECT state.attemptVersion, state.branchEpoch, state.parkedWasAccepted, state.hadUnacknowledgedSend, mentions.mentions, sent.sessionId " +
+        "FROM outbox_delivery_state state " +
+        "LEFT JOIN outbox_mentions mentions ON mentions.commandId = state.commandId " +
+        "LEFT JOIN outbox_sent_sessions sent ON sent.commandId = state.commandId " +
+        "WHERE state.commandId = ?",
     ) { statement ->
       statement.bindText(1, commandId)
       if (!statement.step()) return@usePrepared null
@@ -1415,8 +1417,8 @@ class RoomChatCommandOutbox internal constructor(
         branchEpoch = statement.getInt(1),
         parkedWasAccepted = statement.getBoolean(2),
         hadUnacknowledgedSend = statement.getBoolean(3),
-        sentSessionId = if (statement.isNull(4)) null else statement.getText(4),
-        mentions = if (statement.isNull(5)) emptyList() else decodeChatHumanMentions(statement.getText(5)),
+        mentions = if (statement.isNull(4)) emptyList() else decodeChatHumanMentions(statement.getText(4)),
+        sentSessionId = if (statement.isNull(5)) null else statement.getText(5),
       )
     }
 
@@ -1437,8 +1439,7 @@ class RoomChatCommandOutbox internal constructor(
   }
 
   private suspend fun PooledConnection.deleteDeliveryStateLocked(commandId: String) {
-    writeSentSessionLocked(commandId, null)
-    for (table in listOf("outbox_delivery_state", "outbox_mentions")) {
+    for (table in listOf("outbox_delivery_state", "outbox_mentions", "outbox_sent_sessions")) {
       usePrepared("DELETE FROM $table WHERE commandId = ?") { statement ->
         statement.bindText(1, commandId)
         statement.step()

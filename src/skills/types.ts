@@ -21,6 +21,7 @@ export type SkillInstallSpec = {
 };
 
 export type OpenClawSkillMetadata = {
+  sandboxRuntime?: "node";
   always?: boolean;
   skillKey?: string;
   primaryEnv?: string;
@@ -50,6 +51,8 @@ type SkillCommandDispatchSpec = {
 export type SkillTelemetrySource = "bundled" | "unknown" | "workspace";
 
 export type SkillUsagePath = {
+  sourceRevision?: string;
+  sourceArtifact?: string;
   readPath: string;
   sourceReadPath?: string;
   sourceFilePath?: string;
