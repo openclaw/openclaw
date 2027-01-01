@@ -46,6 +46,12 @@ their original relative paths so older chat links can open them. Links tied to a
 container may still fail. With `workspaceAccess: "none"`, open restored files from **Files**.
 With `ro`, **Files** continues to show the agent workspace.
 
+In a shared `none` workspace, an absolute path can match both the host sandbox root and the
+container working directory. For example, with host root `/workspace/sandboxes` and container
+working directory `/workspace`, **Files** opens `/workspace/sandboxes/notes.md` as `notes.md`.
+Sandbox tools open it as `sandboxes/notes.md`. Use workspace-relative paths in chat links and
+tool calls to select the intended file.
+
 Docker and Podman normally derive the container user from the workspace owner and group.
 If the new directory would change that account, shared sandbox turns wait. With `none`,
 **Files** also waits. With `ro`, **Files** can open the agent workspace after the Gateway checks

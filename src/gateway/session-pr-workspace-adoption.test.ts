@@ -22,6 +22,7 @@ import type { PreparedGitHubPublicationIdentity } from "../agents/github-tool-id
 import { execEmptySandboxContainerInventory } from "../agents/sandbox/container-engine.inventory.test-support.js";
 import * as containerEngine from "../agents/sandbox/container-engine.js";
 import * as sandboxContext from "../agents/sandbox/context.js";
+import { mockStoppedWorkspaceContainer } from "../agents/sandbox/mount-plan.test-helpers.js";
 import { createSandboxTestContext } from "../agents/sandbox/test-fixtures.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../agents/test-helpers/assistant-message-fixtures.js";
@@ -93,7 +94,9 @@ async function requestSessionFile(
   return respond.mock.calls[0]!;
 }
 
-it("opens restored files in ordinary and moved chats from the previous shared sandbox root", async () => {
+const hostPathLayouts = process.platform === "win32" ? ["separate"] : ["separate", "overlapping"];
+
+it.each(hostPathLayouts)("restores chat files with %s sandbox paths", async (layout) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     vi.spyOn(containerEngine, "execContainer").mockImplementation(
       execEmptySandboxContainerInventory,
@@ -101,10 +104,17 @@ it("opens restored files in ordinary and moved chats from the previous shared sa
     const root = state.path("sandboxes");
     const shared = path.join(root, "shared-a4d26868");
     const checkout = state.path("checkout");
+    const workdir = layout === "overlapping" ? path.dirname(root) : "/workspace";
     const cfg: OpenClawConfig = {
       agents: {
         defaults: {
-          sandbox: { mode: "all", scope: "shared", workspaceAccess: "none", workspaceRoot: root },
+          sandbox: {
+            mode: "all",
+            scope: "shared",
+            workspaceAccess: "none",
+            workspaceRoot: root,
+            docker: { workdir },
+          },
         },
         entries: { main: { workspace: state.workspaceDir } },
       },
@@ -145,6 +155,18 @@ it("opens restored files in ordinary and moved chats from the previous shared sa
     await fs.writeFile(path.join(root, "notes.md"), "old shared file");
     await fs.writeFile(path.join(shared, "notes.md"), "restored shared file");
     await fs.writeFile(path.join(checkout, "notes.md"), "current project file");
+    if (layout === "overlapping") {
+      await fs.mkdir(path.join(shared, "sandboxes"));
+      await fs.writeFile(path.join(shared, "sandboxes", "notes.md"), "nested shared file");
+      await mockStoppedWorkspaceContainer(shared, workdir);
+      const mockEngine = vi.mocked(containerEngine.execContainer);
+      const inspect = mockEngine.getMockImplementation()!;
+      mockEngine.mockImplementation((engine, args, options) =>
+        args[0] === "inspect"
+          ? inspect(engine, args, options)
+          : execEmptySandboxContainerInventory(engine, args),
+      );
+    }
     const moved = {
       ...entry,
       sessionRoot: checkout,
@@ -192,6 +214,9 @@ it("opens restored files in ordinary and moved chats from the previous shared sa
     ]);
     expect(ordinary[1].file.kind).toBe("modified");
     expect((await read("notes.md"))[1].file.kind).toBe("modified");
+    if (layout === "overlapping") {
+      expect((await read("sandboxes/notes.md"))[1].file.content).toBe("nested shared file");
+    }
     expect((await read(privateFile))[0]).toBe(false);
     await upsertSessionEntryCore(target, moved);
     for (const file of ["notes.md", path.join(root, "notes.md"), path.join(shared, "notes.md")]) {
