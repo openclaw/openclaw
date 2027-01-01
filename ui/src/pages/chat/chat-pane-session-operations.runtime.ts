@@ -1,3 +1,4 @@
+import { captureChatWorkContext } from "../../../../src/chat/work-context.js";
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
@@ -163,6 +164,11 @@ export async function createCapturedChatSession({
     return false;
   }
 
+  const referenceIds = new Set(
+    newCommandAttachments
+      .filter((attachment) => attachment.workContext)
+      .map((attachment) => attachment.id),
+  );
   setChatError(state, null);
   if (clearChatHistory) {
     const resetResult = await clearChatHistory(state);
@@ -181,6 +187,16 @@ export async function createCapturedChatSession({
     }
     if (!parseSlashCommand(newCommandText) && !isChatStopCommand(newCommandText)) {
       const attachments = cloneChatAttachmentsForIndependentOwner(newCommandAttachments);
+      const reference = attachments.find((attachment) => attachment.workContext)?.workContext;
+      const ambient =
+        reference && resetResult === "completed" ? state.getWorkContext?.() : undefined;
+      const context = reference
+        ? captureChatWorkContext({
+            ...(ambient?.selection ? ambient : undefined),
+            ...reference,
+            title: reference.title,
+          })
+        : undefined;
       const recovery = captureChatCommandComposerRecovery(
         state,
         resolveStoredUiConversationIdentity(state, previousSessionKey),
@@ -191,18 +207,34 @@ export async function createCapturedChatSession({
         isCurrent() &&
         submittedCommandScopeIsVisible(state, recovery) &&
         (!recovery.owner || recovery.owner.resolveOwner() === state);
+      const removeSubmittedReferences = () => {
+        if (!referenceIds.size || !canRecover()) {
+          return;
+        }
+        const remaining = state.chatAttachments.filter(
+          (attachment) => !referenceIds.has(attachment.id),
+        );
+        if (remaining.length !== state.chatAttachments.length) {
+          state.chatAttachments = remaining;
+          state.composerDraftChanged?.();
+        }
+      };
       let admitted = false;
       const sent =
         resetResult === "completed"
           ? await state.handleSendChat(newCommandText, {
               attachmentsOverride: attachments,
               replyTargetOverride: null,
+              ...(context ? { workContextOverride: context } : {}),
               onOutboxAdmitted: () => {
                 admitted = true;
+                removeSubmittedReferences();
               },
             })
           : false;
-      if (!admitted && sent !== true) {
+      if (sent === true) {
+        removeSubmittedReferences();
+      } else if (!admitted) {
         if (!canRecover()) {
           releaseChatAttachmentPayloads(attachments);
           return false;
@@ -214,7 +246,8 @@ export async function createCapturedChatSession({
           sendRunId: generateUUID(),
           storageScope: outboxStorageScope(state),
           text: newCommandText,
-          attachments,
+          attachments: attachments.filter((attachment) => !attachment.workContext),
+          ...(context ? { workContext: captureChatWorkContext(context) } : {}),
           createdAt: Date.now(),
           sendState: "failed",
           sendError: state.chatError ?? undefined,
@@ -238,6 +271,7 @@ export async function createCapturedChatSession({
             ? { ...queued, ...payload.update }
             : { ...queued, sendError: queued.sendError ?? outboxPayloadError(payload.reason) };
         queued = owner.stage(state, admission.scope, queued);
+        removeSubmittedReferences();
         if (restoreRejectedChatDelivery(state, queued, recovery.composer)) {
           retireOutboxPayload(queued);
         } else {
@@ -283,7 +317,7 @@ export async function createCapturedChatSession({
   }
   preparePaneSessionHandoff(context, paneId, nextSessionKey, {
     attachments: cloneChatAttachmentsForIndependentOwner([
-      ...state.chatAttachments,
+      ...state.chatAttachments.filter((attachment) => !referenceIds.has(attachment.id)),
       ...newCommandAttachments,
     ]),
     draft: newCommandText ?? state.chatMessage,

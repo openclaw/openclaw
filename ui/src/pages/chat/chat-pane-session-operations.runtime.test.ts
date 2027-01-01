@@ -4,10 +4,13 @@ import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import { setChatHistoryLoad } from "./chat-history-state.ts";
-import { makeChatHost } from "./chat-host.test-support.ts";
+import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
+import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { createCapturedChatSession } from "./chat-pane-session-operations.runtime.ts";
 import { consumePaneSessionHandoff } from "./chat-pane-shared.ts";
+import { handleSendChat } from "./chat-send-submit.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
+import { createChatWorkContextAttachment } from "./components/chat-work-context-attachment.ts";
 import { handleChatDraftChange } from "./input-history.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
@@ -27,18 +30,29 @@ function startNewChat({
   newCommandAttachments,
   preservesBoard = true,
   historyLoad,
+  submitFromComposer = false,
 }: {
   newCommandText?: string;
   newCommandAttachments?: ChatAttachment[];
   preservesBoard?: boolean;
   historyLoad?: "refresh" | "first" | "first-failed";
+  submitFromComposer?: boolean;
 } = {}) {
   const state = Object.assign(
     makeChatHost({
       sessionKey: boardSessionKey,
       currentSessionId: "board-session",
       chatLoading: historyLoad === "refresh" || historyLoad === "first",
-      requestHandlers: {},
+      ...(submitFromComposer
+        ? {
+            chatMessage: "/new " + (newCommandText ?? ""),
+            chatAttachments: newCommandAttachments ?? [],
+          }
+        : {}),
+      requestHandlers: {
+        "chat.history": () => idleChatHistory(boardSessionKey),
+        "chat.send": { status: "ok" },
+      },
     }),
     {
       handleChatDraftChange: vi.fn<ChatPageHost["handleChatDraftChange"]>(),
@@ -71,7 +85,7 @@ function startNewChat({
   const create = vi.fn(async () => "agent:main:new-chat");
   const onSessionChange = vi.fn(() => true);
   const context = { gateway: createApplicationGateway().gateway } as ApplicationContext;
-  const run = createCapturedChatSession({
+  const params: Parameters<typeof createCapturedChatSession>[0] = {
     state: state as unknown as ChatPageHost,
     context,
     sessions: { create } as unknown as ApplicationContext["sessions"],
@@ -87,7 +101,19 @@ function startNewChat({
     readCreateAccess: () => ({ allowed: true, requiredScope: "operator.write" }),
     confirmReset: async () => true,
     signal: new AbortController().signal,
-  });
+  };
+  if (submitFromComposer) {
+    state.createChatSession = (text, attachments) =>
+      createCapturedChatSession({
+        ...params,
+        newCommandText: text,
+        newCommandAttachments: attachments,
+      });
+    state.handleSendChat.mockImplementation((message, options) =>
+      handleSendChat(state, message, options),
+    );
+  }
+  const run = submitFromComposer ? handleSendChat(state) : createCapturedChatSession(params);
   return { state, run, onSessionChange, context };
 }
 
@@ -96,33 +122,32 @@ describe("createCapturedChatSession on a chat with a board", () => {
     clearChatHistory.mockReset();
   });
 
-  it("sends captured text and files without consuming a newer draft", async () => {
-    const newerAttachment = createStagedAttachment("later-file");
+  it("sends captured text, files and references without consuming a newer draft", async () => {
+    const newerAttachment = { ...createStagedAttachment("later-file"), fileName: "later.pdf" };
+    const originalContext = {
+      page: "workboard",
+      title: "Original item",
+      detail: { item: "original" },
+    };
+    const originalReference = createChatWorkContextAttachment(originalContext);
     clearChatHistory.mockImplementationOnce(async (host: ChatPageHost) => {
       host.handleChatDraftChange("Keep this newer draft", []);
-      host.chatAttachments = [newerAttachment];
+      host.chatAttachments = [...host.chatAttachments, newerAttachment];
       return "completed";
     });
     const { state, run } = startNewChat({
       newCommandText: "Write a checklist for moving house",
-      newCommandAttachments: [createStagedAttachment("original-file")],
+      newCommandAttachments: [createStagedAttachment("original-file"), originalReference],
+      submitFromComposer: true,
     });
-    let sentText = "";
-    let sentFiles: readonly ChatAttachment[] = [];
-    state.handleSendChat.mockImplementationOnce(async (message, options) => {
-      sentText = message ?? state.chatMessage;
-      sentFiles = options?.attachmentsOverride ?? state.chatAttachments;
-      return true;
+    await run;
+    const sends = requestCalls(state.request, "chat.send");
+    expect(sends).toHaveLength(1);
+    expect(sends[0]?.[1]).toMatchObject({
+      message: "Write a checklist for moving house",
+      attachments: [{ fileName: "brief.pdf", content: "JVBERi0xLjQK" }],
+      workContext: originalContext,
     });
-
-    await expect(run).resolves.toBe(true);
-    expect(sentText).toBe("Write a checklist for moving house");
-    expect(sentFiles).toEqual([
-      expect.objectContaining({
-        fileName: "brief.pdf",
-        dataUrl: "data:application/pdf;base64,JVBERi0xLjQK",
-      }),
-    ]);
     expect(state.chatMessage).toBe("Keep this newer draft");
     expect(state.chatAttachments).toEqual([newerAttachment]);
   });

@@ -592,6 +592,16 @@ async function submitChat(
         opensChatWithMessage && fromComposer && acceptsChatAmbientContext(parsed.args)
           ? previousReplyTarget
           : null;
+      const commandArgs = newChatReply ? prependReplyQuote(parsed.args, newChatReply) : parsed.args;
+      const newChatReferences =
+        opensChatWithMessage &&
+        acceptsChatAmbientContext(commandArgs.trim()) &&
+        !isChatStopCommand(commandArgs)
+          ? attachmentsToSend.filter((attachment) => attachment.workContext)
+          : [];
+      const newChatAttachments = newChatReferences.length
+        ? [...newChatReferences, ...deliveredAttachments]
+        : deliveredAttachments;
       const exportsSession = key === "export-session";
       const dispatchLocalCommand = async () => {
         if (waitsForPicker && !(await waitForSubmittedRoute(host, submittedSessionKey))) {
@@ -627,8 +637,8 @@ async function submitChat(
         const dispatchResult = await dispatchChatSlashCommand(
           host,
           key,
-          newChatReply ? prependReplyQuote(parsed.args, newChatReply) : parsed.args,
-          isRunCommand || opensChatWithMessage ? deliveredAttachments : undefined,
+          commandArgs,
+          isRunCommand || opensChatWithMessage ? newChatAttachments : undefined,
         );
         const completed = dispatchResult === "completed";
         if (
@@ -674,17 +684,21 @@ async function submitChat(
     replyTarget && !replyToId && !intent ? prependReplyQuote(message, replyTarget) : message;
   const acceptsAmbientContext = !recoveryRunId && acceptsChatAmbientContext(userMessage, intent);
   const attachedContext = draft.attachments.find((item) => item.workContext)?.workContext;
-  const ambientContext = acceptsAmbientContext && !inlineEdit ? host.getWorkContext?.() : undefined;
+  const ambientContext =
+    acceptsAmbientContext && !inlineEdit && !opts.workContextOverride
+      ? host.getWorkContext?.()
+      : undefined;
   const context = acceptsAmbientContext
     ? inlineEdit
       ? inlineEdit.source.workContext
-      : attachedContext
-        ? {
-            ...(ambientContext?.selection ? ambientContext : undefined),
-            ...attachedContext,
-            title: attachedContext.title,
-          }
-        : ambientContext
+      : (opts.workContextOverride ??
+        (attachedContext
+          ? {
+              ...(ambientContext?.selection ? ambientContext : undefined),
+              ...attachedContext,
+              title: attachedContext.title,
+            }
+          : ambientContext))
     : undefined;
   const workContext = context ? captureChatWorkContext(context) : undefined;
   const keepsReference = !(workContext && attachedContext);
