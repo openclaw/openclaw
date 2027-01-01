@@ -709,6 +709,98 @@ describe("confirmed automation outcomes", () => {
     expect(vi.mocked(showToast).mock.calls.map(([toast]) => toast.message)).toEqual(row.messages);
   });
 
+  function failedPause(...ids: string[]) {
+    const { request, scope } = createHarness();
+    const jobs = ids.map((id) =>
+      Object.assign(createCronJob(id, "Nightly check"), {
+        canManage: true,
+        configRevision: "reviewed",
+      }),
+    );
+    const silent = new Set<string>();
+    const edited = new Set<string>();
+    request.mockImplementation(async (method, params) => {
+      if (method === "sessions.describe") {
+        assert(params && typeof params === "object" && "key" in params);
+        const row = [sessionRow(0), sessionRow(1)].find(({ key }) => key === params.key);
+        return { session: { archived: true, sessionId: row?.sessionId } };
+      }
+      if (method === "cron.list") {
+        assert(params && typeof params === "object" && "sessionId" in params);
+        const listed = jobs.filter(
+          ({ id }) => !id.startsWith("session-") || id === params.sessionId,
+        );
+        return { jobs: listed.map((job) => ({ ...job })), total: listed.length };
+      }
+      assert(params && typeof params === "object" && "id" in params);
+      const job = jobs.find(({ id }) => id === params.id);
+      if (!job || silent.has(job.id)) {
+        throw new Error("no answer");
+      }
+      if (method === "cron.update") {
+        expect(params).toMatchObject({ patch: { enabled: false } });
+        if (edited.has(job.id)) {
+          job.configRevision = "edited";
+          throw new Error("changed");
+        }
+        job.enabled = false;
+      }
+      return { ...job };
+    });
+    const archive = (index: number) => {
+      const { key, sessionId } = sessionRow(index);
+      const label = `Chat ${index}`;
+      return reportArchivedAutomations(scope, [{ key, sessionId, label, hasAutomation: true }], {
+        status: "failed",
+        reason: "update",
+        paused: 0,
+        skipped: 0,
+        failures: { enabled: ids.length, disabled: 0, unknown: 0 },
+      });
+    };
+    vi.mocked(showToast).mockClear();
+    return { archive, silent, edited, jobs };
+  }
+
+  it("doesn't claim an automation is on when nobody answered, and pauses it on Try again", async () => {
+    const { archive, silent, edited, jobs } = failedPause("lost", "changed");
+    await archive(0);
+    expect(lastToast()).toMatchObject({ actionLabel: "Pause" });
+    silent.add("lost");
+    edited.add("changed");
+    lastToast().onAction?.();
+    await waitForFast(() => expect(showToast).toHaveBeenCalledTimes(3));
+    const [, unknown, on] = vi.mocked(showToast).mock.calls.map(([toast]) => toast);
+    expect(unknown).toMatchObject({
+      message: "Couldn’t load this chat’s automations.",
+      actionLabel: "Try again",
+    });
+    expect(on).toMatchObject({
+      message: "Still on: “Nightly check”. Scheduled runs continue.",
+      actionLabel: "Pause",
+    });
+    silent.clear();
+    unknown?.onAction?.();
+    await waitForFast(() => expect(lastToast()).toMatchObject({ severity: "success" }));
+    expect(jobs.map(({ enabled }) => enabled)).toEqual([false, true]);
+  });
+
+  it("keeps the notice of each archived chat when their automations share a name", async () => {
+    const ids = [0, 1].map((index) => sessionRow(index).sessionId ?? "");
+    const { archive, jobs } = failedPause(...ids);
+    await archive(0);
+    await archive(1);
+    await archive(1);
+    const [first, second, repeated] = vi.mocked(showToast).mock.calls.map(([toast]) => toast);
+    expect(second?.message).toBe(first?.message);
+    expect([first?.description, second?.description]).toEqual(["Chat 0", "Chat 1"]);
+    expect(second?.dedupeKey).not.toBe(first?.dedupeKey);
+    expect(repeated?.dedupeKey).toBe(second?.dedupeKey);
+    second?.onAction?.();
+    await waitForFast(() => expect(lastToast()).toMatchObject({ severity: "success" }));
+    expect(jobs.map(({ enabled }) => enabled)).toEqual([true, false]);
+  });
+
   it.each([
     { during: "cron.list", writes: [] },
     { during: "cron.get", writes: ["first"] },
