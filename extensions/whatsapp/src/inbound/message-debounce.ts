@@ -4,6 +4,7 @@ import {
 } from "openclaw/plugin-sdk/channel-inbound-debounce";
 import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getIdentityAliasIds, getPrimaryIdentityId, identitiesOverlap } from "../identity.js";
 import { cacheInboundMessageEdit, lookupInboundMessageMetaForTarget } from "../quoted-message.js";
@@ -84,23 +85,27 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     Boolean(msg.event.revision) || (options.shouldDebounce?.(msg) ?? true);
   const shouldBypassAlbum = async (msg: WhatsAppQueuedInboundMessage): Promise<boolean> => {
     const text = msg.payload.commandBody ?? msg.payload.body;
+    if (msg.forwarded || !text.includes("/")) {
+      return false;
+    }
+    const cfg = options.resolveConfig?.() ?? {};
     return Boolean(
-      !msg.forwarded &&
-      text.includes("/") &&
-      (await getWhatsAppChannelRuntime().commands.hasExecutableCommand?.(
-        text,
-        options.resolveConfig?.() ?? {},
-        {
-          channel: "whatsapp",
-          ...(msg.admission.conversation.kind === "group" && {
-            groupContext: {
-              Provider: "whatsapp",
-              ChatType: "group",
-              To: msg.platform.recipientJid,
-            },
-          }),
-        },
-      )),
+      await getWhatsAppChannelRuntime().commands.hasExecutableCommand?.(text, cfg, {
+        channel: "whatsapp",
+        ...(msg.admission.conversation.kind === "group" && {
+          agentId: resolveAgentRoute({
+            cfg,
+            channel: "whatsapp",
+            accountId: msg.admission.accountId,
+            peer: msg.admission.conversation,
+          }).agentId,
+          groupContext: {
+            Provider: "whatsapp",
+            ChatType: "group",
+            To: msg.platform.recipientJid,
+          },
+        }),
+      }),
     );
   };
 

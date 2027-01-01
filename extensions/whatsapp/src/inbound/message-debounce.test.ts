@@ -46,6 +46,7 @@ describe("WhatsApp inbound debounce", () => {
     ["/status", true],
     ["@bot /stop!!!", true],
     ["//fresh", true],
+    ["@Orders /new", true],
   ])("keeps prose behind a pending album but lets commands pass: %s", async (body, command) => {
     const runtime = vi
       .spyOn(whatsappRuntime, "getWhatsAppChannelRuntime")
@@ -57,6 +58,20 @@ describe("WhatsApp inbound debounce", () => {
       resolveConfig: () => ({
         messages: { groupChat: { mentionPatterns: ["@bot"] } },
         session: { resetTriggers: ["//fresh"] },
+        ...(body === "@Orders /new" && {
+          agents: {
+            entries: {
+              main: {},
+              orders: { groupChat: { mentionPatterns: ["@Orders"] } },
+            },
+          },
+          bindings: [
+            {
+              agentId: "orders",
+              match: { channel: "whatsapp", peer: { kind: "group", id: "order-group@g.us" } },
+            },
+          ],
+        }),
       }),
       markRead: async () => {},
       onError: (error) => {
