@@ -10,9 +10,7 @@ export function redactProviderResponseErrorText(
   headers: HeadersInit,
   options?: { sourceTruncated?: boolean; streamed?: boolean },
 ): string {
-  const credentials = collectRequestHeaderSecretValues(headers, {
-    includePrefixedComponents: true,
-  });
+  const credentials = collectRequestHeaderSecretValues(headers);
   const values = new Set(credentials);
   if (options?.streamed) {
     for (const credential of credentials) {

@@ -244,28 +244,31 @@ describe("Gemini embedding provider", () => {
   });
 
   it.each([
-    ["1.500000001s", undefined, 1501],
-    ["21.549315790s", "30", 30_000],
-    ["-1s", undefined, undefined],
-    ["NaNs", undefined, undefined],
-    ["1.0000000001s", undefined, undefined],
-    ["9007199254741s", undefined, undefined],
+    ["1.500000001s", undefined, 1501, false],
+    ["21.549315790s", "30", 30_000, false],
+    ["-1s", undefined, undefined, false],
+    ["NaNs", undefined, undefined, false],
+    ["1.0000000001s", undefined, undefined, false],
+    ["9007199254741s", undefined, undefined, false],
+    ["1.500000001s", undefined, 1501, true],
   ] as const)(
-    "parses raw RetryInfo %s / Retry-After %s => %s",
-    async (delay, retryAfter, expected) => {
-      const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-        expect(new Headers(init?.headers).get("X-Proxy-Auth")).toBe("Key 1");
-        return Response.json(createGeminiRetryInfoPayload(delay), {
+    "parses RetryInfo %s / Retry-After %s => %s (clone failure: %s)",
+    async (delay, retryAfter, expected, cloneFails) => {
+      const fetchMock = vi.fn(async () => {
+        const response = Response.json(createGeminiRetryInfoPayload(delay), {
           status: 429,
           headers: retryAfter ? { "Retry-After": retryAfter } : undefined,
         });
+        if (cloneFails) {
+          response.clone = () => {
+            throw new Error("clone unsupported");
+          };
+        }
+        return response;
       });
       vi.stubGlobal("fetch", fetchMock);
-      const { provider } = await createProvider({
-        model: "gemini-embedding-001",
-        dimensions: undefined,
-        remote: { apiKey: "test-key", headers: { "X-Proxy-Auth": "Key 1" } },
-      });
+      const { provider } = await createLegacyGeminiEmbeddingProvider();
+
       await expect(provider.embed("test query", { inputType: "query" })).rejects.toMatchObject({
         status: 429,
         retryAfterMs: expected,
@@ -299,52 +302,95 @@ describe("Gemini embedding provider", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
-  it("releases the Google error response when its caller cancels a pending read", async () => {
-    const readStarted = createDeferred<void>();
-    const cancellationReleased = createDeferred<void>();
-    const cancel = vi.fn(async () => await cancellationReleased.promise);
-    const response = new Response(
-      new ReadableStream<Uint8Array>(
-        {
-          pull: () => {
-            readStarted.resolve();
-          },
-          cancel,
-        },
-        { highWaterMark: 0 },
-      ),
-      { status: 429, headers: { "Retry-After": "30" } },
-    );
-    const fetchMock = vi.fn(async () => response);
-    vi.stubGlobal("fetch", fetchMock);
-    const { provider } = await createLegacyGeminiEmbeddingProvider();
-    const controller = new AbortController();
-    const reason = new Error("caller stopped memory lookup");
-    const result = provider
-      .embed("test query", { inputType: "query", signal: controller.signal })
-      .then(
-        (value) => value,
-        (error: unknown) => error,
-      );
-    try {
-      await readStarted.promise;
-      expect(response.body?.locked).toBe(true);
-      controller.abort(reason);
-      await expect(
-        withTimeout(result, 1_000, { message: "Google body abort did not settle" }),
-      ).resolves.toBe(reason);
-      expect(cancel).toHaveBeenCalledOnce();
-      expect(response.body?.locked).toBe(false);
-      expect(fetchMock).toHaveBeenCalledOnce();
-    } finally {
-      controller.abort(reason);
-      cancellationReleased.resolve();
-      if (!response.body?.locked) {
-        await response.body?.cancel().catch(() => undefined);
+  it.each(["original normalization", "cloned body read"] as const)(
+    "releases both Google error response branches when cancelled during %s",
+    async (phase) => {
+      const readStarted = createDeferred<void>();
+      const cancellationReleased = createDeferred<void>();
+      const bodyControllerReady = createDeferred<ReadableStreamDefaultController<Uint8Array>>();
+      const cancel = vi.fn(async () => await cancellationReleased.promise);
+      const clones: Response[] = [];
+      class ObservedErrorResponse extends Response {
+        override clone(): Response {
+          const clone = super.clone();
+          clones.push(clone);
+          return clone;
+        }
       }
-      await withTimeout(result, 1_000, { message: "Google body cleanup did not settle" });
-    }
-  });
+      const response = new ObservedErrorResponse(
+        new ReadableStream<Uint8Array>(
+          {
+            start(controller) {
+              bodyControllerReady.resolve(controller);
+            },
+            pull() {
+              readStarted.resolve();
+            },
+            cancel,
+          },
+          { highWaterMark: 0 },
+        ),
+        { status: 429, headers: { "Retry-After": "30" } },
+      );
+      const bodyController = await bodyControllerReady.promise;
+      const fetchMock = vi.fn(async () => response);
+      vi.stubGlobal("fetch", fetchMock);
+      const { provider } = await createLegacyGeminiEmbeddingProvider();
+      const controller = new AbortController();
+      const reason = new Error("caller stopped memory lookup");
+      if (phase === "cloned body read") {
+        vi.useFakeTimers();
+      }
+      const result = provider
+        .embed("test query", { inputType: "query", signal: controller.signal })
+        .then(
+          (value) => value,
+          (error: unknown) => error,
+        );
+
+      try {
+        await readStarted.promise;
+        expect(clones).toHaveLength(1);
+        const clone = clones[0];
+        if (!clone) {
+          throw new Error("expected the provider's response clone");
+        }
+        if (phase === "cloned body read") {
+          await vi.advanceTimersByTimeAsync(10_000);
+          expect(response.body?.locked).toBe(false);
+          expect(clone.body?.locked).toBe(true);
+          vi.useRealTimers();
+        } else {
+          expect(response.body?.locked).toBe(true);
+          expect(clone.bodyUsed).toBe(false);
+        }
+
+        controller.abort(reason);
+
+        await expect(
+          withTimeout(result, 1_000, { message: "Google body abort did not settle" }),
+        ).resolves.toBe(reason);
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(response.body?.locked).toBe(false);
+        expect(clone.body?.locked).toBe(false);
+        expect(clone.bodyUsed).toBe(true);
+        expect(fetchMock).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+        controller.abort(reason);
+        bodyController.error(new Error("Google response fixture disposed"));
+        cancellationReleased.resolve();
+        await Promise.all(
+          [response, ...clones].map(async (branch) => {
+            if (!branch.body?.locked) {
+              await branch.body?.cancel().catch(() => undefined);
+            }
+          }),
+        );
+        await withTimeout(result, 1_000, { message: "Google body cleanup did not settle" });
+      }
+    },
+  );
 
   it.each([
     { label: "empty", values: [] },

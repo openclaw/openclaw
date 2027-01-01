@@ -1,8 +1,4 @@
-import {
-  collectNestedErrorCandidates,
-  PRIVATE_ERROR_CODE,
-  readErrorName,
-} from "@openclaw/normalization-core/error-coercion";
+import { readErrorName } from "@openclaw/normalization-core/error-coercion";
 import {
   asOptionalObjectRecord,
   readStringField,
@@ -108,19 +104,6 @@ export class FailoverError extends Error {
     this.authMode = params.authMode;
     this.status = params.status;
     this.code = params.code;
-    if (
-      collectNestedErrorCandidates(params.cause).some((cause) => {
-        const candidate = asOptionalObjectRecord(cause);
-        return (
-          candidate && candidate.code === this.code && Object.hasOwn(candidate, PRIVATE_ERROR_CODE)
-        );
-      })
-    ) {
-      Object.defineProperties(this, {
-        code: { enumerable: false },
-        [PRIVATE_ERROR_CODE]: { value: true },
-      });
-    }
     this.rawError = params.rawError;
     this.userMessage = params.userMessage;
     this.providerAuthoredUserMessage = params.providerAuthoredUserMessage;

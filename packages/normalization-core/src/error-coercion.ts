@@ -7,7 +7,6 @@ export type FormatErrorMessageOptions = {
 
 const STRUCTURED_ERROR_OWNED_FIELDS = new Set(["cause", "message", "name", "stack"]);
 const STRUCTURED_ERROR_PROTOTYPE_FIELDS = new Set(["__proto__", "constructor", "prototype"]);
-export const PRIVATE_ERROR_CODE = Symbol.for("openclaw.error.privateCode");
 const PROVIDER_AUTH_PERSISTENCE_ERROR_BRAND = Symbol.for(
   "openclaw.provider-auth-persistence-error",
 );
@@ -61,11 +60,8 @@ function isAggregateErrorObject(error: Error): boolean {
   return false;
 }
 
-function readProperty(value: object, key: string, forDisplay = false): unknown {
+function readProperty(value: object, key: string): unknown {
   try {
-    if (forDisplay && key === "code" && Object.hasOwn(value, PRIVATE_ERROR_CODE)) {
-      return undefined;
-    }
     return (value as Record<string, unknown>)[key];
   } catch {
     return undefined;
@@ -87,7 +83,7 @@ function formatStatusAndCode(value: unknown): string | undefined {
     }
   } catch {}
   const statusValue = readProperty(value, "status");
-  const codeValue = readProperty(value, "code", true);
+  const codeValue = readProperty(value, "code");
   if (statusValue === undefined && codeValue === undefined) {
     return undefined;
   }
@@ -156,7 +152,7 @@ export function formatErrorMessage(
       seenMessages.add(message);
     };
     if (options.includeCode) {
-      const code = readProperty(value, "code", true);
+      const code = readProperty(value, "code");
       if (typeof code === "string" || typeof code === "number") {
         appendCauseMessage(String(code));
       }
@@ -170,7 +166,7 @@ export function formatErrorMessage(
         } else {
           appendCauseMessage(message);
         }
-        const code = readProperty(cause, "code", true);
+        const code = readProperty(cause, "code");
         if (typeof code === "string" || typeof code === "number") {
           appendCauseMessage(String(code));
         }

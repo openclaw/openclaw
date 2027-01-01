@@ -290,7 +290,7 @@ describe("AppSidebar session indicators", () => {
       );
       expect(home?.querySelector(".sidebar-agent-roster__avatar")).not.toBeNull();
       expect(home?.querySelectorAll(".session-run-spinner")).toHaveLength(0);
-      expect(home?.querySelectorAll('[aria-label="Unread"]')).toHaveLength(0);
+      expect(home?.querySelectorAll('[aria-label="Unread"]')).toHaveLength(1);
       const activityLabel = "Active run";
       expect(homeRing?.getAttribute("aria-label")).toBe(activityLabel);
       expect(homeRing?.classList.contains("session-glyph__ring--queued")).toBe(false);

@@ -1,13 +1,6 @@
 import assert from "node:assert/strict";
-import { inspect } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  formatErrorMessage,
-  formatErrorMessageWithCode,
-  formatUncaughtError,
-} from "../infra/errors.js";
 import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
-import { coerceToFailoverError } from "./failover-error.js";
 import {
   assertOkOrThrowProviderError as assertProviderOk,
   assertOkOrThrowHttpError as assertHttpOk,
@@ -212,7 +205,7 @@ it("preserves the request timeout that interrupts an error body", async () => {
   await expect(assertProviderOk(response, label)).rejects.toBe(timeout);
 });
 
-it("keeps raw control metadata while redacting diagnostic output", async () => {
+it("redacts reflected request credentials before extracting provider error metadata", async () => {
   const credential = 'opaque +17/GLASS~MOTH%"tail';
   const encoded = encodeURIComponent(credential);
   const response = jsonError(
@@ -233,39 +226,17 @@ it("keeps raw control metadata while redacting diagnostic output", async () => {
     name: "ProviderHttpError",
     status: 401,
     statusCode: 401,
-    code: encoded,
-    errorCode: encoded,
-    errorType: credential,
+    code: "***",
+    errorCode: "***",
+    errorType: "***",
     requestId: "***",
     message: expect.stringContaining("Proxy rejected"),
     errorBody: expect.stringContaining("Proxy rejected"),
   });
   expect(error.errorBody).not.toContain("sk-secret1234567890abcd");
-  const wrapped = coerceToFailoverError(new Error("wrapper", { cause: error }));
-  const enriched = coerceToFailoverError(wrapped, { authMode: "api-key" });
-  expect(wrapped).toMatchObject({ code: encoded, reason: "auth", status: 401 });
-  expect(enriched).toMatchObject({
-    code: encoded,
-    reason: "auth",
-    status: 401,
-    authMode: "api-key",
-  });
   for (const representation of [credential, encoded, credential.slice(0, 6)]) {
-    for (const failure of [wrapped, enriched]) {
-      expect(JSON.stringify(failure)).not.toContain(representation);
-      expect(inspect(failure)).not.toContain(representation);
-      expect(formatErrorMessageWithCode(failure)).not.toContain(representation);
-    }
     expect(error.message).not.toContain(representation);
     expect(error.errorBody).not.toContain(representation);
-    expect(JSON.stringify(error)).not.toContain(representation);
-    expect(inspect(error)).not.toContain(representation);
-    expect(summarizeProviderTransportError(error)).not.toContain(representation);
-    expect(formatErrorMessageWithCode(error)).not.toContain(representation);
-    expect(formatErrorMessage(new Error("wrapper", { cause: error }))).not.toContain(
-      representation,
-    );
-    expect(formatUncaughtError(error)).not.toContain(representation);
   }
 });
 

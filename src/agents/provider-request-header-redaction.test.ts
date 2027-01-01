@@ -29,22 +29,17 @@ describe("provider request header redaction", () => {
     expect(redact("Rejected opaque-credential", headers)).toBe("Rejected ***");
   });
 
-  it("redacts configured header values and bare prefixed credentials", () => {
+  it("redacts configured header values and bare authorization credentials", () => {
     const text =
-      "content-type=application/json reflected=Bearer bearer-credential bearer-credential Basic proxy-credential proxy-credential Key custom-credential custom-credential Key api-credential api-credential metadata=OAuth client 1";
+      "content-type=application/json reflected=Bearer bearer-credential bearer-credential Basic proxy-credential proxy-credential custom-credential";
     const redacted = redact(text, {
       "Content-Type": "application/json",
       Authorization: "Bearer bearer-credential",
       "Proxy-Authorization": "Basic proxy-credential",
-      "X-Proxy-Auth": "Key custom-credential",
-      "X-Api-Key": "Key api-credential",
-      "X-Route": "via OAuth client",
-      "X-Token-Budget": "soft 1",
+      "X-Proxy-Auth": "custom-credential",
     });
 
-    expect(redacted).toBe(
-      "content-type=application/json reflected=*** *** *** *** *** *** *** *** metadata=OAuth client 1",
-    );
+    expect(redacted).toBe("content-type=application/json reflected=*** *** *** *** ***");
   });
 
   it("redacts raw, JSON, URI, and form representations without rewriting unrelated escapes", () => {

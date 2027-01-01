@@ -3,11 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import {
   coerceErrorMessage,
   collectNestedErrorCandidates,
-  extractErrorCode,
   formatErrorMessage,
   formatErrorStackWithMessage,
   mapErrorCauseChain,
-  PRIVATE_ERROR_CODE,
   ProviderAuthPersistenceError,
   stringifyNonErrorCause,
   toErrorObject,
@@ -113,18 +111,6 @@ describe("formatErrorMessage", () => {
     expect(format(outer)).toBe("turn | primary | cleanup | native | EIO | second");
     expect(formatErrorMessage(outer, { includeCode: true })).toBe(
       "turn | REQUEST_FAILED | primary | cleanup | native | EIO | second",
-    );
-    Object.defineProperty(outer, "code", { enumerable: false });
-    Object.defineProperty(native, "code", { enumerable: false });
-    expect(formatErrorMessage(outer, { includeCode: true })).toBe(
-      "turn | REQUEST_FAILED | primary | cleanup | native | EIO | second",
-    );
-    Object.defineProperty(outer, PRIVATE_ERROR_CODE, { value: true });
-    Object.defineProperty(native, PRIVATE_ERROR_CODE, { value: true });
-    expect(extractErrorCode(outer)).toBe("REQUEST_FAILED");
-    expect(extractErrorCode(native)).toBe("EIO");
-    expect(formatErrorMessage(outer, { includeCode: true })).toBe(
-      "turn | primary | cleanup | native | second",
     );
   });
 

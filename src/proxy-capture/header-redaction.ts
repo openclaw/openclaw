@@ -86,25 +86,22 @@ export function prepareCaptureRequestHeaders(
   const sensitiveNames = new Set(
     [...(additionalSensitiveNames ?? [])].map((name) => name.trim().toLowerCase()),
   );
-  const values: string[] = [];
+  const sensitiveHeaders: [string, string][] = [];
   for (const [name, value] of entries) {
     const normalized = name.trim().toLowerCase();
-    const sensitive = sensitiveNames.has(normalized) || isSensitiveCaptureHeaderName(normalized);
-    if (sensitive) {
-      sensitiveNames.add(normalized);
+    if (!sensitiveNames.has(normalized) && !isSensitiveCaptureHeaderName(normalized)) {
+      continue;
     }
+    sensitiveNames.add(normalized);
     if (value !== undefined) {
       for (const item of Array.isArray(value) ? value : [value]) {
-        const credentials = collectRequestHeaderSecretValues([[name, item]], {
-          includeCookieComponents: true,
-          includePrefixedComponents: true,
-        });
-        if (sensitive || credentials.length > 1) {
-          values.push(...credentials);
-        }
+        sensitiveHeaders.push([name, item]);
       }
     }
   }
+  const values = collectRequestHeaderSecretValues(sensitiveHeaders, {
+    includeCookieComponents: true,
+  });
   const redactHeaderValues = values.length ? createExactSecretValueRedactor(values) : undefined;
   return {
     ...redactHeaderEntries(entries, (name) => sensitiveNames.has(name), redactHeaderValues),

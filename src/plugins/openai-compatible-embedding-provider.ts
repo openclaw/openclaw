@@ -2,6 +2,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { isLoopbackIpAddress } from "@openclaw/net-policy/ip";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { extractEmbeddingUsage } from "../../packages/llm-core/src/usage-cost.js";
 import { resolveAzureApiVersionRequestTarget } from "../../packages/memory-host-sdk/src/host/azure-api-version-request.js";
 import { readEmbeddingVectors } from "../../packages/memory-host-sdk/src/host/embedding-vectors.js";
@@ -20,8 +21,10 @@ import type {
   AcquireConfiguredProviderLocalService,
   ConfiguredProviderLocalServiceTarget,
 } from "../agents/provider-local-service-target.js";
+import { redactProviderResponseErrorText } from "../agents/provider-request-header-redaction.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import { normalizeResolvedSecretInputString } from "../config/types.secrets.js";
+import { readResponseTextPrefix } from "../infra/http-body.js";
 import { normalizeHostname } from "../infra/net/hostname.js";
 import { fetchWithRuntimeDispatcher } from "../infra/net/runtime-fetch.js";
 import type { SsrFPolicy } from "../infra/net/ssrf.js";
@@ -42,6 +45,8 @@ import type {
 } from "./embedding-provider-types.js";
 
 const EMBEDDING_ERROR_BODY_MAX_BYTES = 8 * 1024;
+const EMBEDDING_ERROR_BODY_MAX_CHARS = 1_000;
+const EMBEDDING_ERROR_TRUNCATED_SUFFIX = "... [truncated]";
 
 type OpenAICompatibleEmbeddingClient = {
   providerId: string;
@@ -309,11 +314,33 @@ async function createEmbeddingHttpError(
   requestHeaders: HeadersInit,
   errorPrefix: string,
 ): Promise<Error> {
-  const error = await createProviderHttpError(response, errorPrefix, {
-    requestHeaders,
-    maxBodyBytes: EMBEDDING_ERROR_BODY_MAX_BYTES,
-  });
-  error.message = `${errorPrefix}: HTTP ${response.status}${error.errorBody ? `: ${error.errorBody}` : ""}`;
+  const prefix =
+    response.body && !response.bodyUsed
+      ? await readResponseTextPrefix(response, EMBEDDING_ERROR_BODY_MAX_BYTES).catch(
+          () => undefined,
+        )
+      : undefined;
+  const safeBody = prefix?.text
+    ? redactProviderResponseErrorText(prefix.text, requestHeaders, {
+        sourceTruncated: prefix.truncated,
+      })
+    : undefined;
+  const error = await createProviderHttpError(
+    new Response(safeBody, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    }),
+    errorPrefix,
+    { requestHeaders },
+  );
+  let snippet = safeBody;
+  if (snippet && snippet.length > EMBEDDING_ERROR_BODY_MAX_CHARS) {
+    snippet = `${truncateUtf16Safe(snippet, EMBEDDING_ERROR_BODY_MAX_CHARS)}${EMBEDDING_ERROR_TRUNCATED_SUFFIX}`;
+  } else if (snippet && prefix?.truncated) {
+    snippet = `${snippet}${EMBEDDING_ERROR_TRUNCATED_SUFFIX}`;
+  }
+  error.message = `${errorPrefix}: HTTP ${response.status}${snippet ? `: ${snippet}` : ""}`;
   return error;
 }
 

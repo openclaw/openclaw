@@ -1048,7 +1048,6 @@ describe("Google plan grounding", () => {
       "Sign in again",
     ],
     [403, { message: "SERVICE_DISABLED" }, "google_plan_client_disabled", "API key"],
-    [403, { message: "OAuth client is not authorized" }, "google_plan_client_disabled", "API key"],
     [
       403,
       { message: "Propagation of the new permission may take a few minutes." },
@@ -1059,10 +1058,7 @@ describe("Google plan grounding", () => {
     "preserves plan error cause and recovery for HTTP %s (%s)",
     async (status, error, code, text) => {
       installGeminiFetch({ error }, { status });
-      const tool = createGeminiTool(
-        { apiKey: undefined, headers: { "X-Proxy-Auth": "Key OAuth client" } },
-        { cacheTtlMinutes: 0 },
-      );
+      const tool = createGeminiTool({ apiKey: undefined }, { cacheTtlMinutes: 0 });
       await expect(tool?.execute({ query: "Plan error recovery" })).rejects.toMatchObject({
         status,
         code,

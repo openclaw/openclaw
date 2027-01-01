@@ -32,6 +32,7 @@ import {
   createProviderHttpError,
   providerOperationRetryConfig,
   readProviderJsonObjectResponse,
+  readProviderResponseErrorText,
 } from "openclaw/plugin-sdk/provider-http";
 import {
   asOptionalRecord,
@@ -107,12 +108,40 @@ async function fetchGeminiEmbeddingPayload(params: {
         },
         onResponse: async (res) => {
           if (!res.ok) {
-            throw await createProviderHttpError(res, "gemini embeddings failed", {
-              requestHeaders: headers,
-              signal: params.signal,
-              maxBodyBytes: GOOGLE_RETRY_INFO_BODY_LIMIT_BYTES,
-              retryAfterMsFromBody: extractGoogleRetryInfoDelayMs,
-            });
+            let errorBodyClone: Response | undefined;
+            try {
+              errorBodyClone = res.clone();
+            } catch {
+              errorBodyClone = undefined;
+            }
+            try {
+              const error = await createProviderHttpError(res, "gemini embeddings failed", {
+                requestHeaders: headers,
+                signal: params.signal,
+              });
+              let retryInfoSource: unknown = error.errorBody;
+              if (errorBodyClone) {
+                try {
+                  retryInfoSource = await readProviderResponseErrorText(
+                    errorBodyClone,
+                    GOOGLE_RETRY_INFO_BODY_LIMIT_BYTES,
+                    headers,
+                    params.signal,
+                  );
+                } catch {
+                  params.signal?.throwIfAborted();
+                  retryInfoSource = error.errorBody;
+                }
+              }
+              params.signal?.throwIfAborted();
+              const retryAfterMs = extractGoogleRetryInfoDelayMs(retryInfoSource);
+              if (retryAfterMs !== undefined) {
+                error.retryAfterMs = Math.max(retryAfterMs, error.retryAfterMs ?? 0);
+              }
+              throw error;
+            } finally {
+              void errorBodyClone?.body?.cancel().catch(() => undefined);
+            }
           }
           return await readProviderJsonObjectResponse(res, "gemini embeddings failed");
         },

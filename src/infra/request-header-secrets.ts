@@ -2,7 +2,6 @@ import { decodeHtmlEntities } from "../shared/html-entities.js";
 import { escapeRegExp } from "../shared/regexp.js";
 
 const AUTHORIZATION_SECRET_HEADERS = new Set(["authorization", "proxy-authorization"]);
-const AUTH_CREDENTIAL_SCHEME = /^(?:basic|bearer|bot|key|token)$/iu;
 const REDACTED_SECRET = "***";
 const MAX_DECODE_PASSES = 8;
 const MIN_EMBEDDED_MATCH_LENGTH = 6;
@@ -454,7 +453,7 @@ export function createNormalizedSecretRedactor(
 
 export function collectRequestHeaderSecretValues(
   headers: HeadersInit,
-  options?: { includeCookieComponents?: boolean; includePrefixedComponents?: boolean },
+  options?: { includeCookieComponents?: boolean },
 ): string[] {
   const entries =
     headers instanceof Headers
@@ -481,28 +480,16 @@ export function collectRequestHeaderSecretValues(
       }
       return values;
     }
-    if (
-      normalizedHeaderName === "cookie" ||
-      normalizedHeaderName === "set-cookie" ||
-      (!options?.includePrefixedComponents &&
-        !AUTHORIZATION_SECRET_HEADERS.has(normalizedHeaderName))
-    ) {
+    if (!AUTHORIZATION_SECRET_HEADERS.has(normalizedHeaderName)) {
       return [headerValue];
     }
-    const prefixed = /^\s*(\S+)\s+(.+?)\s*$/u.exec(headerValue);
-    const credentialComponent = prefixed?.[2];
-    if (
-      !credentialComponent ||
-      (!AUTHORIZATION_SECRET_HEADERS.has(normalizedHeaderName) &&
-        !AUTH_CREDENTIAL_SCHEME.test(prefixed?.[1] ?? ""))
-    ) {
+    const authorization = /^\s*(\S+)\s+(.+?)\s*$/u.exec(headerValue);
+    const credentialComponent = authorization?.[2];
+    if (!credentialComponent) {
       return [headerValue];
     }
     const values = [headerValue, credentialComponent];
-    if (
-      AUTHORIZATION_SECRET_HEADERS.has(normalizedHeaderName) &&
-      prefixed?.[1]?.toLowerCase() === "basic"
-    ) {
+    if (authorization?.[1]?.toLowerCase() === "basic") {
       const bytes = Buffer.from(credentialComponent, "base64");
       if (
         bytes.toString("base64").replace(/[=]+$/u, "") === credentialComponent.replace(/[=]+$/u, "")
