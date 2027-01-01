@@ -47,6 +47,8 @@ import {
   runOtelBackgroundCompletion,
   runWithDashboardTurnTrace,
   runWithWorkshopTrace,
+  dispatchWithBindingRefresh,
+  sendParallelOtelReplies,
   sendOtelChannelReply,
   sendOtelCronAnnouncement,
   startDiagnosticGatewayHttpSpan,
@@ -874,6 +876,83 @@ test("does not resample attempts after a fractional sampler drops their operatio
   const diet = spans.find((span) => span.name === "openclaw.skill_diet.run");
   expect(spans.filter((span) => span.parentSpanId === diet?.spanId)).toHaveLength(4);
 });
+
+test.each(["root", "remote", "run"] as const)(
+  "keeps parallel group replies under their own queued participant: %s",
+  async (origin) => {
+    await startOtelService({ traces: true });
+    const remote =
+      origin === "remote" ? parseDiagnosticTraceparent(`00-${TRACE_ID}-${SPAN_ID}-01`) : undefined;
+    const run = { ...runBase, trace: createDiagnosticTraceContext() };
+    if (origin === "run") {
+      emit({ type: "run.started", ...run });
+      await waitForDiagnosticEventsDrained();
+    }
+    const delivered = await runWithDiagnosticTraceContext(
+      origin === "run" ? run.trace : remote,
+      sendParallelOtelReplies,
+    );
+    expect(delivered).toEqual([expect.stringContaining("bob"), expect.stringContaining("alice")]);
+    if (origin === "run") {
+      emit({ type: "run.completed", ...run, ...completed });
+      await waitForDiagnosticEventsDrained();
+    }
+    const spans = sdk.exporter.getFinishedSpans();
+    const parent =
+      origin === "run" ? spans.find((s) => s.name === "openclaw.run")?.spanContext() : remote;
+    if (origin !== "root") {
+      expect(parent).toBeDefined();
+    }
+    const turns = spans.filter((s) => s.name === "openclaw.message.processed");
+    const replies = spans.filter((s) => s.name === "openclaw.message.delivery");
+    expect(turns).toHaveLength(2);
+    expect(replies).toHaveLength(2);
+    for (const [i, agent] of ["bob", "alice"].entries()) {
+      const turn = turns.find((s) => s.attributes["openclaw.agent"] === agent);
+      expect(turn, agent).toBeDefined();
+      expect(replies[i]?.parentSpanContext?.spanId, agent).toBe(turn?.spanContext().spanId);
+      expect(replies[i]?.spanContext().traceId, agent).toBe(turn?.spanContext().traceId);
+      expect(turn?.parentSpanContext?.spanId, agent).toBe(parent?.spanId);
+      if (parent) {
+        expect(turn?.spanContext().traceId, agent).toBe(parent.traceId);
+      }
+    }
+  },
+);
+
+test.each(["cancel-after-refresh", "exhausted"] as const)(
+  "settles the queued binding refresh before exporter shutdown: %s",
+  async (mode) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "otel-binding-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    vi.stubEnv("OPENCLAW_STATE_DIR", dir);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    await startOtelService({ traces: true });
+    const turns = () =>
+      sdk.exporter.getFinishedSpans().filter((s) => s.name === "openclaw.message.processed");
+    const finishedAtTouch: number[] = [];
+    const dispatch = dispatchWithBindingRefresh(path.join(dir, "sessions.json"), mode, () =>
+      finishedAtTouch.push(turns().length),
+    );
+    if (mode === "exhausted") {
+      await expect(dispatch).rejects.toThrow(
+        "conversation binding changed while recording activity",
+      );
+    } else {
+      await dispatch;
+    }
+    expect(finishedAtTouch).toEqual([0, 0]);
+    expect(turns()).toHaveLength(1);
+    expect(turns()[0]?.attributes["openclaw.outcome"]).toBe(
+      mode === "exhausted" ? "error" : "skipped",
+    );
+    expect(turns()[0]?.status.code).toBe(
+      mode === "exhausted" ? SpanStatusCode.ERROR : SpanStatusCode.UNSET,
+    );
+  },
+);
 
 test("links early, late and deferred channel deliveries to the exported turn", async () => {
   const receiver = startLocalOtlpReceiver();

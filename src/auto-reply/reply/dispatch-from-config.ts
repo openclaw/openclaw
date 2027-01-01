@@ -63,6 +63,7 @@ async function dispatchReplyFromConfigWithQueuePolicy(
   const params = { ...inputParams, replyOptions: source.options };
   const messageAuditTerminal = createInboundMessageAuditTerminal(params);
   let refreshedSessionSnapshot = false;
+  let finishRefreshFailure: (() => void) | undefined;
   try {
     while (true) {
       try {
@@ -70,6 +71,9 @@ async function dispatchReplyFromConfigWithQueuePolicy(
           params,
           messageAuditTerminal,
           allowActiveQueueResolution,
+          (finish) => {
+            finishRefreshFailure = finish;
+          },
         );
         messageAuditTerminal?.finishSuccess(result);
         return result;
@@ -83,6 +87,9 @@ async function dispatchReplyFromConfigWithQueuePolicy(
         ) {
           refreshedSessionSnapshot = true;
           continue;
+        }
+        if (error instanceof DispatchSessionRefreshRequiredError) {
+          finishRefreshFailure?.();
         }
         messageAuditTerminal?.finishError();
         throw error;
@@ -99,6 +106,7 @@ async function dispatchReplyFromConfigInner(
   params: DispatchFromConfigParams,
   messageAuditTerminal: ReturnType<typeof createInboundMessageAuditTerminal>,
   allowActiveQueueResolution: boolean,
+  onRefresh: (finish: () => void) => void,
 ): Promise<DispatchFromConfigResult> {
   await using runtimeResources = new AsyncDisposableStack();
   const runtime: DispatchRuntimeResources = { stack: runtimeResources };
@@ -193,6 +201,7 @@ async function dispatchReplyFromConfigInner(
         }
       }
       if (err instanceof DispatchSessionRefreshRequiredError) {
+        onRefresh(() => recordProcessed("error", { error: "session refresh failed" }));
         markIdle("session_refresh");
       } else {
         recordAgentDispatchCompleted("error", { error: String(err) });

@@ -210,6 +210,146 @@ export function sendOtelCronAnnouncement() {
   );
 }
 
+export async function sendParallelOtelReplies() {
+  const { dispatchInboundMessageWithBufferedDispatcher } =
+    await import("../../../../src/auto-reply/dispatch.js");
+  const channel = "discord";
+  const ctxPayload = finalizeInboundContext({
+    Provider: channel,
+    Surface: channel,
+    OriginatingChannel: channel,
+    NativeChannelId: "example",
+    ChatType: "group",
+    MessageSid: "parallel",
+    Body: "Synthetic request",
+  });
+  const aliceQueued = Promise.withResolvers<void>();
+  const bobDone = Promise.withResolvers<void>();
+  const delivered: string[] = [];
+  await runPreparedChannelTurn({
+    channel,
+    routeSessionKey: "agent:main:discord:group:example",
+    storePath: ":memory:",
+    ctxPayload,
+    recordInboundSession: async () => {},
+    runDispatch: () =>
+      dispatchInboundMessageWithBufferedDispatcher({
+        ctx: ctxPayload,
+        cfg: {
+          agents: { entries: { alice: {}, bob: {} } },
+          broadcast: { strategy: "parallel", "discord:example": ["alice", "bob"] },
+        },
+        dispatcherOptions: {
+          deliver: async (payload) => {
+            delivered.push(payload.text ?? "");
+            await deliverTestPayload(channel);
+          },
+        },
+        dispatchReplyFromConfig: async ({ ctx, dispatcher }) => {
+          const lifecycle = createDiagnosticMessageLifecycle({
+            enabled: true,
+            channel,
+            agentId: ctx.AgentId,
+            sessionKey: ctx.SessionKey,
+            source: "dispatch",
+            trackSessionState: true,
+          });
+          lifecycle.markProcessing();
+          if (ctx.AgentId === "alice") {
+            aliceQueued.resolve();
+            await bobDone.promise;
+          } else {
+            await aliceQueued.promise;
+          }
+          try {
+            const queuedFinal = dispatcher.sendFinalReply({ text: ctx.AgentId });
+            await dispatcher.waitForIdle();
+            lifecycle.markProcessed("completed");
+            return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+          } finally {
+            lifecycle.markIdle();
+            bobDone.resolve();
+          }
+        },
+      }),
+  });
+  await waitForDiagnosticEventsDrained();
+  return delivered;
+}
+
+export async function dispatchWithBindingRefresh(
+  store: string,
+  mode: "cancel-after-refresh" | "exhausted",
+  touched: () => void,
+) {
+  const { dispatchInboundMessageWithBufferedDispatcher } =
+    await import("../../../../src/auto-reply/dispatch.js");
+  const { registerSessionBindingAdapterV2, unregisterSessionBindingAdapter } =
+    await import("../../../../src/infra/outbound/session-binding-service.js");
+  const { createPluginBindingRecord } =
+    await import("../../../../src/auto-reply/reply/conversation-binding.test-fixtures.js");
+  const conversation = {
+    channel: "discord",
+    accountId: "default",
+    conversationId: "channel:activity",
+  };
+  let attempt = 0;
+  const controller = new AbortController();
+  const resolve = () =>
+    createPluginBindingRecord({
+      conversation,
+      bindingId: "binding-" + Math.min(attempt, mode === "exhausted" ? 2 : 1),
+      targetSessionKey: "plugin-binding:test:activity",
+      pluginId: "test-binding",
+      pluginRoot: "test-plugin",
+    });
+  const adapter = {
+    ...conversation,
+    version: 2 as const,
+    assertCurrent() {},
+    resolveByConversation: resolve,
+    resolveByConversationAsync: async () => resolve(),
+    inspectByConversationAsync: async () => resolve(),
+    inspectByConversationsAsync: async (refs: readonly unknown[]) => ({
+      bindings: refs.map(resolve),
+      assertCurrent() {},
+    }),
+    listBySession: () => [],
+    listBySessionAsync: async () => [],
+    touchAsync: async () => {
+      attempt++;
+      touched();
+      if (attempt === 2 && mode === "cancel-after-refresh") {
+        controller.abort();
+      }
+    },
+  };
+  registerSessionBindingAdapterV2(adapter);
+  try {
+    return await runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
+      dispatchInboundMessageWithBufferedDispatcher({
+        ctx: finalizeInboundContext({
+          Provider: "discord",
+          Surface: "discord",
+          To: "channel:activity",
+          SessionKey: "agent:main:discord:channel:activity",
+          MessageSid: "refresh-" + mode,
+          Body: "hello",
+        }),
+        cfg: { session: { store } },
+        replyOptions: { abortSignal: controller.signal },
+        dispatcherOptions: { deliver: async () => {} },
+        replyResolver: async () => {
+          throw new Error("unexpected resolver");
+        },
+      }),
+    );
+  } finally {
+    unregisterSessionBindingAdapter({ ...conversation, adapter });
+    await waitForDiagnosticEventsDrained();
+  }
+}
+
 export async function sendOtelChannelReply(
   channel: string,
   phase:
