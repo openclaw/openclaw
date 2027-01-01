@@ -1,4 +1,5 @@
 import {
+  isMediaUserMessage,
   providerAudioOmissions,
   type AudioContent,
   type ProviderContext,
@@ -124,8 +125,12 @@ export function projectReadAudio(
   attempt.reservation.limit = budget.remaining;
   let insertions: Map<number, ProviderMessage> | undefined;
   let content: (TextContent | AudioContent)[] = [];
+  const activeUserIndex = context.messages.findLastIndex(isMediaUserMessage);
   for (const [index, message] of context.messages.entries()) {
     if (message.role !== "toolResult") {
+      continue;
+    }
+    if (message.toolName === "video_view" && index < activeUserIndex) {
       continue;
     }
     if (Array.isArray(message.content)) {

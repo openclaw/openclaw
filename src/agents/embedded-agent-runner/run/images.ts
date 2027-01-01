@@ -747,6 +747,7 @@ async function materializePromptMediaMessages(
     const message = messages[index];
     if (
       options.provider &&
+      index > activeUserIndex &&
       options.videoView &&
       options.videoViewOwner &&
       !options.blockVideoFrames &&

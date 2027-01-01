@@ -515,3 +515,109 @@ it.skipIf(!ffmpeg || !ffprobe)(
   },
   60000,
 );
+it.skipIf(!ffmpeg || !ffprobe).each(["frames", "sound"] as const)(
+  "steering contract %s",
+  async (show) => {
+    const { materializeProviderContext } =
+      await import("../../agents/embedded-agent-runner/run/images.js");
+    const { createReadAudioReceiver } = await import("../../agents/read-audio.js");
+    const owner = new AbortController().signal;
+    const tool = createVideoViewTool({
+      owner,
+      onAudio: createReadAudioReceiver(owner, true, true),
+    });
+    const ref = prepareVideoView(owner)!("synthetic", shortAudioVideo).text.match(
+      /source_ref=([0-9a-f]+)/,
+    )![1];
+    const result = await tool.execute("inspect", { source_ref: ref, show, start: 1, end: 2 });
+    const receipt = {
+      role: "toolResult" as const,
+      toolName: "video_view",
+      toolCallId: "inspect",
+      timestamp: 1,
+      isError: false,
+      content: result.content,
+    };
+    const project = async (steer: boolean) => {
+      const messages = [{ role: "user" as const, content: "inspect", timestamp: 0 }, receipt];
+      if (steer) {
+        messages.push({ role: "user", content: "repeat the explanation", timestamp: 2 });
+      }
+      const out = await materializeProviderContext({
+        context: { messages, tools: [tool] },
+        workspaceDir: process.cwd(),
+        supportsNativeAudio: true,
+        videoViewOwner: owner,
+      });
+      expect(JSON.stringify(out.messages)).toContain("video_view");
+      return out.messages.reduce(
+        (total, m) =>
+          total +
+          (Array.isArray(m.content)
+            ? m.content.filter((x) => x.type === "audio" || x.type === "image").length
+            : 0),
+        0,
+      );
+    };
+    const before = await project(false);
+    const after = await project(true);
+    expect([before, after]).toEqual([1, 0]);
+  },
+  60000,
+);
+it.skipIf(!ffmpeg || !ffprobe)(
+  "distinguishes a delayed soundtrack from the requested interval",
+  async () => {
+    await withOpenClawTestState({ label: "delayed-sound" }, async (state) => {
+      const file = path.join(state.root, "delayed.mp4");
+      await promisify(execFile)(ffmpeg!, [
+        "-nostdin",
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=blue:s=96x64:d=20:r=5",
+        "-itsoffset",
+        "4",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=540:duration=5",
+        "-map",
+        "0:v",
+        "-map",
+        "1:a",
+        "-c:v",
+        "mpeg4",
+        "-c:a",
+        "aac",
+        file,
+      ]);
+      const { stdout } = await promisify(execFile)(ffprobe!, [
+        "-v",
+        "error",
+        "-select_streams",
+        "a:0",
+        "-show_entries",
+        "stream=start_time",
+        "-of",
+        "csv=p=0",
+        file,
+      ]);
+      expect(Number(stdout.trim())).toBeCloseTo(4, 1);
+      const data = await fs.readFile(file);
+      const part = await readVideoPart(
+        data,
+        { show: "sound", start: 0, end: 15, fps: 1 },
+        new AbortController().signal,
+      );
+      const duration = (part.sound!.length - 44) / 32000;
+      expect(duration).toBeCloseTo(5, 1);
+      expect(part.summary).not.toMatch(/This is 0s to 5/);
+      expect(part.summary).toContain("Requested from 0s through 15s");
+      expect(part.summary).toMatch(/5(?:\.0)?s of audio/);
+    });
+  },
+  60000,
+);
