@@ -129,11 +129,12 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
   const source = await discoverClaudeSource(ctx.source);
   if (!hasClaudeSource(source)) {
     throw new Error(
-      `Claude state was not found at ${source.root}. Pass --from <path> if it lives elsewhere.`,
+      `Claude state was not found at ${source.root}. If it lives elsewhere, pass its path with --from (openclaw migrate) or --import-source (openclaw onboard).`,
     );
   }
   const targets = resolvePlannedMigrationTargets(ctx);
   const items: MigrationItem[] = [];
+  const skillWarnings: string[] = [];
   const memoryOnly =
     ctx.itemKinds !== undefined &&
     ctx.itemKinds.length > 0 &&
@@ -217,7 +218,14 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
       }
     }
 
-    items.push(...(await buildSkillItems({ source, targets, overwrite: ctx.overwrite })));
+    items.push(
+      ...(await buildSkillItems({
+        source,
+        targets,
+        overwrite: ctx.overwrite,
+        warnings: skillWarnings,
+      })),
+    );
     for (const archivePath of source.archivePaths) {
       addArchiveItem(items, {
         id: archivePath.id,
@@ -250,6 +258,7 @@ export async function buildClaudePlan(ctx: MigrationProviderContext): Promise<Mi
   }
 
   const warnings = [
+    ...skillWarnings,
     ...(items.some((item) => item.status === "conflict")
       ? [
           "Conflicts were found. Re-run with --overwrite to replace conflicting targets after item-level backups.",

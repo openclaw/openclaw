@@ -901,6 +901,7 @@ const rootEntries = [
   "apps/android/app/src/main/assets/live-camera/session.js!",
   // The vendored updater registers this asset through Rust global_api_script_path.
   "apps/linux/src-tauri/updater-plugin/api-iife.js!",
+  "apps/linux/ui/brand.js!",
   "apps/linux/ui/main.js!",
   "apps/linux/ui/provider-rejection-text.generated.js!",
   "apps/linux/ui/quickchat.js!",

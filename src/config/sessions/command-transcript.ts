@@ -16,6 +16,7 @@ import {
 import { waitForSessionRunIdle } from "../../sessions/session-controller.wait.js";
 import { getConfigValueAtPath, parseConfigPath, setConfigValueAtPath } from "../config-paths.js";
 import { REDACTED_SENTINEL } from "../redact-sentinel.js";
+import { canonicalizeMainSessionAlias } from "./main-session.js";
 import { resolveSessionStorePathCore } from "./paths.js";
 import { appendAssistantMessageToSessionTranscript } from "./transcript.js";
 
@@ -190,7 +191,17 @@ async function recordAfterActiveTurnSettles(
   return { ok: false as const, reason: "session stayed busy" };
 }
 
-export async function recordDeliveredCommandExchange(params: CommandExchangeParams) {
+export async function recordDeliveredCommandExchange(exchange: CommandExchangeParams) {
+  const params = exchange.agentId
+    ? {
+        ...exchange,
+        sessionKey: canonicalizeMainSessionAlias({
+          cfg: exchange.config,
+          agentId: exchange.agentId,
+          sessionKey: exchange.sessionKey,
+        }),
+      }
+    : exchange;
   const target = resolveExchangeTarget(params);
   if (shouldDeferUntilActiveTurnSettles(params, target)) {
     void recordAfterActiveTurnSettles(params, target).catch(() => {

@@ -120,7 +120,7 @@ it("reads concurrent deep status without copying a large state database", async 
       expect(await fs.readFile(`${databasePath}-wal`)).toEqual(onlineWal);
     }
     if (phase === "local-fallback") {
-      writer.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+      writer.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`);
       const result = await runStatus();
       writer.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION}`);
       expect(result.code).toBe(1);

@@ -77,6 +77,8 @@ function run(options: {
   tools?: string[];
   summaryTokenBudget?: number;
   fileOps?: CompactionPreparation["fileOps"];
+  unseenImageMessages?: string[];
+  lastingFacts?: boolean;
 }) {
   return runCheckpointCompaction({
     preparation: {
@@ -84,8 +86,13 @@ function run(options: {
       summaryTokenBudget: options.summaryTokenBudget,
       fileOps: options.fileOps ?? preparation.fileOps,
     },
-    source: { messages: options.messages ?? region, previousSummary: options.previousSummary },
+    source: {
+      messages: options.messages ?? region,
+      previousSummary: options.previousSummary,
+      unseenImageMessages: options.unseenImageMessages,
+    },
     toolNames: new Set(options.tools ?? []),
+    lastingFacts: options.lastingFacts,
     ...(options.warm ? { warm: options.warm } : {}),
     cold: options.cold ?? vi.fn<CheckpointRequest>(async () => reply("", "error")),
     signal: options.signal ?? new AbortController().signal,
@@ -217,6 +224,31 @@ describe("checkpoint compaction", () => {
     expect(
       estimateMessageTokenPressure({ role: "user", content: summary, timestamp: 0 }),
     ).toBeLessThanOrEqual(summaryTokenBudget);
+  });
+
+  it("names removed images without a completed reply, without carrying the note into the next summary", async () => {
+    const warm = vi.fn<CheckpointRequest>(async () => reply(checkpointText({})));
+    const ids = Array.from({ length: 12 }, (_, index) => `photo-${index}`);
+
+    const first = await run({ warm, unseenImageMessages: ids });
+    const second = await run({ warm, previousSummary: first.summary });
+
+    expect(first.summary).toContain("[images omitted, 2 earlier messages]");
+    expect(first.summary).not.toContain("message photo-1]");
+    expect(first.summary).toContain("[image omitted, message photo-11]");
+    expect(warm.mock.calls[1]![0]).not.toContain("image omitted");
+    expect(second.summary).not.toContain("image omitted");
+  });
+
+  it.each([
+    ["with", "\n\n## Lasting facts\n- Allergic to peanuts."],
+    ["without", ""],
+  ])("accepts a checkpoint %s the optional lasting facts", async (_name, facts) => {
+    const warm = vi.fn<CheckpointRequest>(async () => reply(`${checkpointText({})}${facts}`));
+    const { summary } = await run({ warm, lastingFacts: true });
+    expect(warm).toHaveBeenCalledOnce();
+    expect(warm.mock.calls[0]![0]).toContain("## Lasting facts");
+    expect(summary.includes("Allergic to peanuts.")).toBe(facts !== "");
   });
 
   it("regenerates once with the concrete structural problem", async () => {
@@ -928,7 +960,9 @@ describe("checkpoint compaction", () => {
           expect(JSON.stringify(context.messages)).not.toContain("superseded rule");
           expect(context.messages[0]).toMatchObject({ content: "Earlier context" });
           expect(context.messages[1]).toMatchObject({
-            content: oversized ? "Review this file" : "Review this file\nDocument fact Q7",
+            content: oversized
+              ? expect.stringMatching(/Document fact Q7.*characters omitted/s)
+              : "Review this file\nDocument fact Q7",
           });
           const stream = createAssistantMessageEventStream();
           const response = {
@@ -1691,6 +1725,25 @@ describe("checkpoint compaction", () => {
     return { cold, billed, sent };
   }
 
+  it("keeps a shortened saved document on a provider-limited cold retry", async () => {
+    const text = "Document fact Q7 " + "body ".repeat(5000) + "end Q7";
+    const doc = prepareModelPromptProjection(
+      { role: "user", content: "Review this file", timestamp: 1 },
+      text,
+    );
+    if (!doc) {
+      throw new Error("Expected document projection");
+    }
+    const { cold, billed, sent } = rejectingCold(4200, { states: true, messages: [doc] });
+    await run({ cold });
+    expect(sent[0]![0]).toMatchObject({ content: text });
+    expect(sent[1]![0]).toMatchObject({
+      content: expect.stringMatching(/^Document fact Q7.*characters omitted.*end Q7$/s),
+    });
+    expect(billed[1]).toBeLessThanOrEqual(4200);
+    expect(doc.content).toBe("Review this file");
+  });
+
   it("fits the next request to the token count a provider reports", async () => {
     const { cold, billed, sent } = rejectingCold(100_000, { density: 2.5, states: true });
 
@@ -1831,6 +1884,20 @@ describe("checkpoint compaction", () => {
           timestamp: 2,
         },
       },
+      {
+        type: "message",
+        id: "e2",
+        parentId: "e1",
+        timestamp: "2026-01-01T00:00:00.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "call-2",
+          toolName: "browser",
+          content: [{ type: "image", mimeType: "image/png", omitted: true }],
+          isError: false,
+          timestamp: 3,
+        },
+      },
     ] as SessionEntry[];
     let sent: AgentMessage[] = [];
     const streamFn: StreamFn = (model, context) => {
@@ -1871,6 +1938,9 @@ describe("checkpoint compaction", () => {
     });
     expect(sent[1]).toMatchObject({
       content: [{ type: "text", text: "[image omitted, message e1]" }],
+    });
+    expect(sent[2]).toMatchObject({
+      content: [{ type: "text", text: "[image omitted, message e2]" }],
     });
   });
 
@@ -2243,7 +2313,7 @@ describe("checkpoint inputs", () => {
         role: "toolResult",
         toolCallId: "call-1",
         toolName: "read",
-        content: [{ type: "text", text: "file body" }],
+        content: [{ type: "text", text: "file body".repeat(1_000) }],
         isError: false,
         timestamp: 1,
       } as AgentMessage,
@@ -2256,6 +2326,19 @@ describe("checkpoint inputs", () => {
     const orphan = fitColdHistory([result, ...later], Number.POSITIVE_INFINITY);
 
     expect(splitTurn).toEqual({ messages: [lead, call.message, result.message], dropped: false });
+    const pairBudget =
+      estimateMessageTokenPressure(call.message) + estimateMessageTokenPressure(result.message);
+    expect(fitColdHistory([call, result], pairBudget)).toMatchObject({
+      messages: [
+        lead,
+        call.message,
+        {
+          toolCallId: "call-1",
+          content: [{ text: expect.stringMatching(/^file body.*characters omitted\]/s) }],
+        },
+      ],
+      dropped: false,
+    });
     expect(midTurn).toEqual({
       messages: [lead, earlier.message, ...later.map(({ message }) => message)],
       dropped: false,

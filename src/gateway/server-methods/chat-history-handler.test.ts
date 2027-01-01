@@ -604,6 +604,33 @@ it.each([false, true])(
     }),
 );
 
+it.each(["chat.history", "chat.startup"] as const)(
+  "%s starts the projection while the first transcript page is still loading",
+  historyCase(async (method) => {
+    const session = await seedSession("parallel-page");
+    await appendText(session, "First turn", 1);
+    let readingPage = false;
+    let overlapped = false;
+    const context = await createHistoryReadContext({
+      readChatStartupProjection: async () => {
+        overlapped = readingPage;
+        return undefined;
+      },
+    });
+    const readPage = historyPages.readChatHistoryPage;
+    using page = vi.spyOn(historyPages, "readChatHistoryPage");
+    page.mockImplementationOnce(async (...args) => {
+      readingPage = true;
+      const result = await readPage(...args);
+      readingPage = false;
+      return result;
+    });
+    const result = await requestHistory(method, { sessionKey: session.sessionKey }, context);
+    expect(expectSuccess(result).messages).toHaveLength(1);
+    expect(overlapped).toBe(true);
+  }),
+);
+
 it("keeps an unreceived command catalog out of an opted-in cursor delta", () =>
   withHistoryState(async () => {
     const session = await seedSession("cursor-catalog");
@@ -1036,6 +1063,8 @@ it.each(["chat.history", "chat.startup"] as const)(
       );
     }
     const context = await createHistoryReadContext();
+    const client = adminClient("history-bytes");
+    client.connect.caps = ["chat-history-unclipped-run"];
     const call = async (params: Record<string, unknown> = {}, wire = false) => {
       let json: string | undefined;
       const respond = vi.fn<RespondFn>();
@@ -1054,7 +1083,7 @@ it.each(["chat.history", "chat.startup"] as const)(
         method,
         { sessionKey: scope.sessionKey, ...params },
         context,
-        null,
+        client,
         respond,
         false,
         undefined,
@@ -1095,8 +1124,10 @@ it.each(["chat.history", "chat.startup"] as const)(
       const bounded = await call({ maxBytes: exactBytes - 1 }, true);
       expect(bounded.messages).toEqual(inactive.messages);
       expect(bounded.inFlightRun).toEqual({ ...expected, text: "" });
+      expect(bounded.inFlightRunUnclipped).toBeUndefined();
       const exact = await call({ maxBytes: exactBytes });
       expect(exact.messages).toEqual(inactive.messages);
+      expect(exact.inFlightRunUnclipped).toBe(method === "chat.history" ? true : undefined);
       expect(exact.inFlightRun).toEqual(expected);
       const stringify = vi.spyOn(JSON, "stringify");
       try {
@@ -1114,6 +1145,7 @@ it.each(["chat.history", "chat.startup"] as const)(
         stringify.mockRestore();
       }
       const delta = await call({ cursor: exact.deltaCursor, maxBytes: exactBytes }, true);
+      expect(delta.inFlightRunUnclipped).toBeUndefined();
       expect(delta).toMatchObject({ kind: "delta", messages: [], inFlightRun: expected });
       await appendText(scope, `${marker}: ${'漢字\n"\\🤖'.repeat(100)}`, 13, "user", "delta-user");
       await sessions.appendTranscriptMessage(scope, {

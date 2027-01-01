@@ -11,6 +11,7 @@ import {
   type ToolPairingMessageFact,
 } from "../session/tool-pairing-facts.js";
 import { collectToolPairingMessageFact } from "../session/tool-result-pairing.js";
+import { releasesEarlierImages } from "../session/transcript-model.js";
 import type { SessionTreeEntry } from "../types.js";
 import {
   formatCompactionUserLabel,
@@ -166,6 +167,7 @@ export type CompactionCutEntryFact = {
   isTurnStart: boolean;
   isBackgroundResultPlacement: boolean;
   hasImageResult: boolean;
+  releasesImages: boolean;
   pairing?: ToolPairingMessageFact;
 };
 
@@ -183,6 +185,7 @@ export function collectCompactionCutEntryFact(
       entry.type === "custom" && entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
     hasImageResult:
       message?.role === "toolResult" && message.content.some((block) => block.type === "image"),
+    releasesImages: message !== undefined && releasesEarlierImages(message),
     pairing: message ? collectToolPairingMessageFact(message) : undefined,
   };
 }
@@ -275,7 +278,7 @@ function findUnseenImageStart(
   endIndex: number,
   resolveCutPoint: (index: number) => number,
 ): number {
-  for (let i = endIndex - 1; i >= startIndex && entries[i]?.pairing?.role !== "assistant"; i--) {
+  for (let i = endIndex - 1; i >= startIndex && !entries[i]?.releasesImages; i--) {
     if (entries[i]?.hasImageResult) {
       return resolveCutPoint(i);
     }

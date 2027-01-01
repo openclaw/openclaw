@@ -205,8 +205,6 @@ type PreparationSource<T, M> = {
   observe?: (entry: T, message: M) => void;
 };
 
-// Keep the entry and its index for cut points and storage accounting, even
-// when replay removes the entire instruction.
 function beforePromptBoundary(entry: SessionTreeEntry): SessionTreeEntry {
   if (getOpenClawSystemUpdateKind(entry) !== "prompt-update") {
     if (entry.type !== "custom_message") {
@@ -316,7 +314,6 @@ export function collectCompactionPreparationEntryFact(
     };
   };
   const messageFact = message ? collect(message) : undefined;
-  // The SQLite reader learns the active branch only after collecting row facts.
   const retained = beforePromptBoundary(entry);
   return {
     ...context,

@@ -130,8 +130,6 @@ describe("createCompactionRequestBudget", () => {
         pendingPrompt: text,
         pendingUserIdempotencyKey: pendingKey,
       });
-      // One 1,000-token body plus request/message framing and the safety margin;
-      // a different pending input adds its own 1,200-token reservation.
       expect(estimateCompactedRequestTokens([message], budget)).toBe(expectedTokens);
       expect(message.content).toBe("Caption");
     },

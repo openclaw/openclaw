@@ -201,6 +201,7 @@ async function executeAgentTurnInternalLoop(
         params.followupRun.run.internalEventExecution?.requesterSteerEligible,
       execSourceRunId: params.followupRun.run.internalEventExecution?.execSourceRunId,
       resumesRunId: params.followupRun.run.internalEventExecution?.resumesRunId,
+      restartTraceparent: params.followupRun.run.internalEventExecution?.restartTraceparent,
       wakeSource: readHiddenWakeSource(params.followupRun.run.inputProvenance),
     });
     bindAgentRunTerminalWriteSettlement(preparedRunAdmission.operationalRunInstance);

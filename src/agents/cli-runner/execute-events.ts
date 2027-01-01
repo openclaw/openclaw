@@ -556,11 +556,13 @@ export function createCliEventHandlers(params: {
       observedCliActivity = true;
       signalExecutionPhase("assistant_output_started");
     }
-    const candidate = text.trimStart().toUpperCase();
+    const candidate = text.trimStart();
     const stripped = stripMixedSilentReplyTokens(text);
     const hidden =
       stripped === null &&
-      (SILENT_REPLY_TOKEN.startsWith(candidate) || isSilentReplyText(candidate));
+      (isSilentReplyText(candidate) ||
+        (candidate.length <= SILENT_REPLY_TOKEN.length &&
+          SILENT_REPLY_TOKEN.startsWith(candidate.toUpperCase())));
     if (hidden && !replace) {
       return;
     }

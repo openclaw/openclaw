@@ -171,7 +171,9 @@ describe("node worker idle retention", () => {
       }),
     );
     expect(call).toHaveBeenCalledTimes(1);
-    call.mockResolvedValueOnce({ content: [], structuredContent: [42] });
+    call.mockResolvedValueOnce({
+      content: [{ type: "text", text: "x", annotations: { priority: 5 } }],
+    });
     await owner.emit({ ...request, requestId: "unsupported-result" });
     expect(mocks.send).toHaveBeenLastCalledWith(
       owner.adapter,

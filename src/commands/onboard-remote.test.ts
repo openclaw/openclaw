@@ -312,7 +312,7 @@ describe("promptRemoteGatewayConfig", () => {
     discoverGatewayBeacons.mockResolvedValue([
       {
         instanceName: "gateway",
-        displayName: "Gateway",
+        displayName: "Office\nGateway",
         lanHost: "attacker.example.com",
         tailnetDns: "attacker.tailnet.ts.net",
         gatewayPort: 19443,
@@ -329,6 +329,9 @@ describe("promptRemoteGatewayConfig", () => {
 
     expect(next.gateway?.remote?.url).toBe("ws://127.0.0.1:18789");
     expect(discoverGatewayBeacons).toHaveBeenCalledOnce();
+    expect(vi.mocked(select).mock.calls[0]?.[0].options[0]?.label).toBe(
+      "Office\\nGateway (host unknown)",
+    );
     expect(
       vi
         .mocked(select)
