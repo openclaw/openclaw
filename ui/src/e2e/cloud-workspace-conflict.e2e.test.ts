@@ -1,6 +1,7 @@
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { observeLayoutShifts } from "../test-helpers/control-ui-layout-shift.ts";
 import { createDarkDesktopControlUiContextOptions } from "./control-ui-browser-options.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -146,6 +147,57 @@ suite.define(() => {
     );
   });
 
+  it.each([
+    [1280, 2],
+    [390, 2],
+    [1280, 7],
+    [390, 7],
+  ])(
+    "keeps the chat still while card buttons load at %i px with %i files",
+    async (width, count) => {
+      const paths = Array.from({ length: count }, (_, i) => `src/example-${i + 1}.ts`);
+      if (count > 5) {
+        paths[0] = "src/line\nbreak.ts";
+      }
+      const stagedResultRef = "refs/openclaw/worker-results/2d47a263-5072-4caf-9aef-a300851ac701";
+      await suite.withPage(
+        { ...pageOptions, serviceWorkers: "block", viewport: { width, height: 1100 } },
+        async ({ page }) => {
+          const release = Promise.withResolvers<void>();
+          await page.route(/chat-workspace-conflict-actions/u, async (route) => {
+            await release.promise;
+            await route.continue();
+          });
+          await openSession(
+            page,
+            [
+              historyEvent("cloud-workspace-conflict", "Workspace conflicts.", {
+                paths,
+                stagedResultRef,
+                totalCount: count,
+              }),
+              { role: "assistant", content: "Below the card", timestamp: Date.now() },
+            ],
+            sessionsList(false),
+          );
+          const card = page.locator(".chat-workspace-conflict-event");
+          const below = page.getByText("Below the card", { exact: true });
+          await card.getByText("src/example-2.ts", { exact: true }).waitFor();
+          await below.waitFor();
+          await page.waitForTimeout(500);
+          expect(await card.getByRole("button").count()).toBe(0);
+          const before = [await card.boundingBox(), await below.boundingBox()];
+          const shifts = await observeLayoutShifts(page);
+          release.resolve();
+          await card.getByRole("button", { name: "Copy cloud inspect command" }).last().waitFor();
+          await page.waitForTimeout(500);
+          expect([await card.boundingBox(), await below.boundingBox()]).toEqual(before);
+          expect((await shifts.evaluate((observer) => observer.read())).value).toBe(0);
+        },
+      );
+    },
+  );
+
   it("shows, dismisses, and reloads durable conflict recovery guidance", async () => {
     const options = { ...pageOptions, permissions: ["clipboard-read", "clipboard-write"] };
     await suite.withPage(options, async ({ page }) => {
@@ -198,7 +250,10 @@ suite.define(() => {
       await dismiss.click();
       await notice.waitFor({ state: "detached" });
       await historyCard.waitFor();
-      expect(await historyCard.textContent()).toContain(conflict.stagedResultRef);
+      await historyCard.getByRole("button", { name: "Copy cloud inspect command" }).nth(1).click();
+      await expect
+        .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+        .toBe("git show 'refs/openclaw/worker-results/claim-proof:ui/src/app.ts'");
 
       await page.setViewportSize({ width: 1440, height: 900 });
       await gateway.setSessionsListResponse(sessionsList(false));
@@ -207,9 +262,7 @@ suite.define(() => {
       await sessionRow.getByText("Cloud conflict cleared", { exact: true }).waitFor();
       expect(await page.locator(".chat-workspace-conflict-notice").count()).toBe(0);
       expect(await sessionRow.locator(".session-row-badge--cloud").count()).toBe(0);
-      expect(await page.locator(".chat-workspace-conflict-event").textContent()).toContain(
-        conflict.stagedResultRef,
-      );
+      await historyCard.getByRole("button", { name: "Copy keep-both command" }).nth(1).waitFor();
     });
   });
 

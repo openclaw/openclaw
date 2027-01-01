@@ -542,9 +542,14 @@ export function createPluginReloadCleanup({
       pendingServiceCleanup && pendingServiceCleanup.error !== error
         ? new AggregateError([pendingServiceCleanup.error, error], "Previous plugin cleanup failed")
         : error,
-    assertResourceHandoff: (pluginIds: ReadonlySet<string>, automatic = false) => {
+    assertResourceHandoff: (
+      pluginIds: ReadonlySet<string>,
+      automatic = false,
+      drainedPluginInstances?: ReadonlySet<PluginInstanceHandle>,
+    ) => {
       const releases: Array<() => void> = [];
-      const heldInstances = new Set(pluginInvocationContext.getStore()?.retainedInstances);
+      const caller = pluginInvocationContext.getStore();
+      const heldInstances = new Set(caller?.retainedInstances);
       const predecessors = pendingPredecessors();
       const instances = [
         ...previousInstances(pluginIds),
@@ -553,7 +558,11 @@ export function createPluginReloadCleanup({
       if (
         automatic &&
         (predecessors.length ||
-          instances.some((instance) => instance.retainedWorkCount || instance.ordinaryCallCount))
+          instances.some((instance) =>
+            drainedPluginInstances?.has(instance) && pluginHandsOverTurns(instance.owner?.record)
+              ? instance.pinnedWorkCount
+              : instance.retainedWorkCount || instance.ordinaryCallCount,
+          ))
       ) {
         throw new PluginAdmittedWorkDeferredError(
           `Plugin ${[...pluginIds].join(", ")} reload is waiting for retained work, calls, or previous-generation cleanup; the previous plugin configuration remains active.`,
@@ -568,7 +577,12 @@ export function createPluginReloadCleanup({
             `Plugin ${instance.pluginId} cannot replace itself from its own active call; retry after the call finishes.`,
           );
         }
-        if (heldInstances.has(instance)) {
+        if (
+          heldInstances.has(instance) &&
+          !(
+            caller?.canYieldPreparedWork?.(instance) && pluginHandsOverTurns(instance.owner?.record)
+          )
+        ) {
           throw new Error(
             `Plugin ${instance.pluginId} cannot replace itself from its own active turn; retry after the turn finishes.`,
           );

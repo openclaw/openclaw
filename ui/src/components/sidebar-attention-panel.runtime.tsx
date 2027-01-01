@@ -33,6 +33,8 @@ import "../styles/sidebar-issues.css";
 import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 import type { SidebarAttentionDismissal } from "./sidebar-attention-dismissals.ts";
 import {
+  inboxEntryIdentity,
+  sidebarInboxEntryDismissals,
   sidebarInboxEntryMatchesTab,
   sidebarInboxTabCounts,
   type SidebarAttentionItem,
@@ -46,7 +48,7 @@ import {
 import "../styles/hub-tabs.css";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
 import { canOpenGatewayHealthChat } from "./sidebar-gateway-health.ts";
-import { createSidebarMentionExit, inboxEntryIdentity } from "./sidebar-inbox-rows.ts";
+import { createSidebarMentionExit } from "./sidebar-inbox-rows.ts";
 import {
   renderSidebarApprovalItem as SidebarApprovalItem,
   SidebarIssueItem,
@@ -95,7 +97,7 @@ export async function openSidebarAttentionItem(
     onNavigate?.(item.action.routeId);
     return;
   }
-  if (item.action.kind === "openClawIdStandby") {
+  if (item.action.kind === "openClawIdStandby" || item.action.kind === "guide") {
     return;
   }
   if (
@@ -197,6 +199,7 @@ export async function openSidebarAttentionItem(
 
 export type SidebarAttentionPanelParams = {
   entries: readonly SidebarInboxEntry[];
+  isNew?: (entry: SidebarInboxEntry) => boolean;
   onClose: () => void;
   onDismiss: (dismissal: SidebarAttentionDismissal) => void;
   onNavigate: ApplicationContext["navigate"];
@@ -265,8 +268,7 @@ function SidebarInboxItem(props: {
   isMentionDismissing: (id: string) => boolean;
 }) {
   const dismiss = () => {
-    const dismissal = props.entry.dismissal;
-    if (dismissal) {
+    for (const dismissal of sidebarInboxEntryDismissals(props.entry)) {
       props.panel.onDismiss(dismissal);
     }
   };
@@ -351,6 +353,7 @@ export function SidebarAttentionPanel(
   mentionSource: MentionsCapability = context.sidebarAttention.activate(SidebarAttentionStoreOwner),
 ) {
   const [selectedTab, setSelectedTab] = createSignal<IssueTab>("all");
+  const isNew = (entry: SidebarInboxEntry) => props.isNew?.(entry) ?? false;
   const [overflowAbove, setOverflowAbove] = createSignal(false);
   const [overflowBelow, setOverflowBelow] = createSignal(false);
   let list: HTMLDivElement | null = null;
@@ -462,9 +465,7 @@ export function SidebarAttentionPanel(
   const visibleEntries = createMemo(() =>
     props.entries.filter((entry) => sidebarInboxEntryMatchesTab(entry, selectedTab())),
   );
-  const visibleDismissals = createMemo(() =>
-    visibleEntries().flatMap((entry) => (entry.dismissal ? [entry.dismissal] : [])),
-  );
+  const visibleDismissals = createMemo(() => visibleEntries().flatMap(sidebarInboxEntryDismissals));
   const visibleMentions = createMemo(() =>
     visibleEntries().flatMap((entry) => (entry.type === "mention" ? [entry.mention.id] : [])),
   );
@@ -704,20 +705,25 @@ export function SidebarAttentionPanel(
               </Show>
               <For each={renderedEntries()} keyed={(row) => row.identity}>
                 {(row) => (
-                  <SidebarInboxItem
-                    entry={row().entry}
-                    panel={props}
-                    approvalPending={approvalDecision.deciding()}
-                    onApprovalDecision={(event, id, decision) =>
-                      void decideApproval(event, id, decision)
-                    }
-                    dismissMentions={dismissMentions}
-                    dismissOpenedMention={mentionSource.dismiss}
-                    readContext={readContext}
-                    isMentionDismissing={(id) =>
-                      exits().has(id) || mentions.read().dismissing.includes(id)
-                    }
-                  />
+                  <div data-inbox-new={isNew(row().entry) ? "" : undefined}>
+                    <Show when={isNew(row().entry)}>
+                      <span class="sr-only">{t("attention.newRow")}</span>
+                    </Show>
+                    <SidebarInboxItem
+                      entry={row().entry}
+                      panel={props}
+                      approvalPending={approvalDecision.deciding()}
+                      onApprovalDecision={(event, id, decision) =>
+                        void decideApproval(event, id, decision)
+                      }
+                      dismissMentions={dismissMentions}
+                      dismissOpenedMention={mentionSource.dismiss}
+                      readContext={readContext}
+                      isMentionDismissing={(id) =>
+                        exits().has(id) || mentions.read().dismissing.includes(id)
+                      }
+                    />
+                  </div>
                 )}
               </For>
             </div>

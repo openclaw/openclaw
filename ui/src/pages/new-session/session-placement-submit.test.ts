@@ -150,6 +150,7 @@ describe("session placement draft advancement", () => {
     expect(setRecoveryPhase).toHaveBeenCalledWith("sending", true, "physical-startup-session");
     expect(readRecovery(newerRecovery.sessionKey)).toEqual({
       ...newerRecovery,
+      savedAt: expect.any(Number),
       mentions: [{ profileId: "profile-alex", start: 0, end: 5 }],
     });
     expect(storedRecovery(newerRecovery.sessionKey).mentions).toEqual([
@@ -250,7 +251,9 @@ describe("session placement draft advancement", () => {
         ),
       ).resolves.toEqual({ status });
       expect(clearRecovery).toHaveBeenCalledWith(retirement);
-      expect(readRecovery(newerRecovery.sessionKey)).toEqual(recoveryOwned ? null : newerRecovery);
+      expect(readRecovery(newerRecovery.sessionKey)).toEqual(
+        recoveryOwned ? null : { ...newerRecovery, savedAt: expect.any(Number) },
+      );
     },
   );
 

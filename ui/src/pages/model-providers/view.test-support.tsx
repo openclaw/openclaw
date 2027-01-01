@@ -49,6 +49,7 @@ export function props(overrides: Partial<ModelProvidersViewProps> = {}): ModelPr
     thinkingOverridden: true,
     fastMode: false,
     fastModeOverridden: true,
+    aiAlreadyFound: false,
     catalogDiscovering: false,
     catalogDiscoveryError: null,
     configBusy: false,

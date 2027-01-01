@@ -213,17 +213,6 @@ run_install_smoke() {
     print_install_audit "fresh install"
 
     echo "==> Verify installed version"
-    if [[ -n "${OPENCLAW_INSTALL_LATEST_OUT:-}" ]]; then
-
-
-      local latest_npm_version
-      latest_npm_version="$(quiet_npm view "$PACKAGE_NAME" version 2>/dev/null || true)"
-      if [[ -n "$latest_npm_version" ]]; then
-        printf "%s" "$latest_npm_version" > "${OPENCLAW_INSTALL_LATEST_OUT:-}"
-      else
-        printf "%s" "$FRESH_VERSION" > "${OPENCLAW_INSTALL_LATEST_OUT:-}"
-      fi
-    fi
     verify_installed_cli "$PACKAGE_NAME" "$FRESH_VERSION"
     verify_candidate_ai_runtime
 
@@ -257,9 +246,6 @@ run_install_smoke() {
   run_installer_pipeline "$INSTALL_URL" --no-prompt
 
   echo "==> Verify installed version"
-  if [[ -n "${OPENCLAW_INSTALL_LATEST_OUT:-}" ]]; then
-    printf "%s" "$LATEST_VERSION" > "${OPENCLAW_INSTALL_LATEST_OUT:-}"
-  fi
   verify_installed_cli "$PACKAGE_NAME" "$LATEST_VERSION"
 
   echo "OK"

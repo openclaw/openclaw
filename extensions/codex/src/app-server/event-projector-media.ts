@@ -3,7 +3,10 @@ import {
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   type MessagingToolSend,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import type { AgentHarnessToolResultTelemetry } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import {
+  createDeliveredMediaContentMatcher,
+  type AgentHarnessToolResultTelemetry,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import type { RemoteWorkspaceFileReader } from "openclaw/plugin-sdk/file-access-runtime";
 import { generatedImageAssetFromBase64 } from "openclaw/plugin-sdk/image-generation";
 import { resolveGeneratedMediaMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
@@ -26,7 +29,14 @@ type GeneratedImageResult = {
 
 export class CodexGeneratedMediaProjection {
   private readonly itemIds = new Set<string>();
-  private readonly mediaByItemId = new Map<string, { mediaUrl?: string; savedPath?: string }>();
+  private readonly mediaByItemId = new Map<
+    string,
+    {
+      mediaUrl?: string;
+      savedPath?: string;
+      deliveredBy?: ReturnType<typeof createDeliveredMediaContentMatcher>;
+    }
+  >();
   private readonly gatewayMaterializedItemIds = new Set<string>();
   private readonly pendingMaterializationsByItemId = new Map<string, Promise<void>>();
 
@@ -181,6 +191,7 @@ export class CodexGeneratedMediaProjection {
       this.mediaByItemId.set(params.itemId, {
         ...this.mediaByItemId.get(params.itemId),
         mediaUrl: saved.path,
+        deliveredBy: createDeliveredMediaContentMatcher(asset.buffer),
       });
     } catch (error) {
       embeddedAgentLog.warn(
@@ -216,10 +227,17 @@ export class CodexGeneratedMediaProjection {
     const sentMediaUrls = new Set(params.messagingToolSentMediaUrls);
     const projectedUrlsByTarget = new Map<MessagingToolSend, Set<string>>();
     for (const delivery of params.confirmedMediaDeliveries ?? []) {
-      for (const sourceUrl of delivery.sourceUrls) {
-        const projectedUrl = projectedUrlBySource.get(
-          normalizeMediaReferenceForComparison(sourceUrl),
-        );
+      const projectedUrls = delivery.sourceUrls.map((sourceUrl) =>
+        projectedUrlBySource.get(normalizeMediaReferenceForComparison(sourceUrl)),
+      );
+      if (delivery.kind === "outbound") {
+        for (const { mediaUrl, deliveredBy } of this.mediaByItemId.values()) {
+          if (deliveredBy?.(delivery.target)) {
+            projectedUrls.push(mediaUrl);
+          }
+        }
+      }
+      for (const projectedUrl of projectedUrls) {
         if (!projectedUrl) {
           continue;
         }

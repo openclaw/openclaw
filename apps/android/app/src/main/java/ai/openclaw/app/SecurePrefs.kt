@@ -94,6 +94,7 @@ class SecurePrefs(
   private val gatewayCredentialRevisions = mutableMapOf<String, Long>()
 
   companion object {
+    private const val noBrowserProfilesKey = "gateway.noBrowserProfiles"
     private const val displayNameKey = "node.displayName"
     private const val locationModeKey = "location.enabledMode"
     private const val plainPrefsName = "openclaw.node"
@@ -534,6 +535,10 @@ class SecurePrefs(
         }
       }.toMap()
 
+  internal fun mayHaveBrowserProfiles(): Boolean = !plainPrefs.contains(noBrowserProfilesKey)
+
+  internal fun recordNoBrowserProfiles() = plainPrefs.edit { putString(noBrowserProfilesKey, "checked") }
+
   internal fun saveBrowserSessionProfile(
     origin: String,
     profileName: String?,
@@ -545,6 +550,7 @@ class SecurePrefs(
     if (directGateways.isNotEmpty() && !commitSecureStrings(directGateways.associate { directGatewayKey(it) to "direct" })) return false
     val updates = mutableMapOf(key to profileName)
     if (pendingSignOut || profileName == null) updates["gateway.browserSignOut.$origin"] = if (pendingSignOut) "pending" else null
+    if (profileName != null) updates[noBrowserProfilesKey] = null
     if (!commitStrings(plainPrefs, updates)) return false
     if (!previous.isNullOrEmpty() && previous != profileName) removeSecureKeys(listOf(browserEpochKey(previous), browserCleanupKey(previous)))
     return true

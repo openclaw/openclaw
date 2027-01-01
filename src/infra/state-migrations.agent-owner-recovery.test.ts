@@ -10,7 +10,12 @@ it.each(["database", "-wal", "-shm", "-journal", "archive"])(
   "preserves a misplaced database with divergent %s bytes",
   async (kind) => {
     await withOpenClawTestState({ label: "owner-recovery-refusal" }, async (state) => {
-      const source = createLegacyDatabaseFixture({ env: state.env, eventsBySession: {} });
+      const source = createLegacyDatabaseFixture({
+        env: state.env,
+        eventsBySession: {
+          old: [{ type: "message", id: "m1", message: { role: "user", content: "hi" } }],
+        },
+      });
       const target = state.statePath("agents", "cleaner", "agent", "openclaw-agent.sqlite");
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.copyFileSync(source, target);
@@ -74,6 +79,32 @@ it.each(["symlink", "hardlink"])(
 
       expect(result.warnings.join("\n")).toContain("duplicate recovery could not be verified");
       expect(fs.lstatSync(target).ino).toBe(before.ino);
+      expect(fs.readdirSync(path.dirname(target)).some((name) => name.includes(".corrupt-"))).toBe(
+        false,
+      );
+    });
+  },
+);
+
+it.each(["database", "-wal", "-shm"])(
+  "skips a second folder without chats and keeps its %s bytes",
+  async (kind) => {
+    await withOpenClawTestState({ label: "owner-recovery-leftover" }, async (state) => {
+      const source = createLegacyDatabaseFixture({ env: state.env, eventsBySession: {} });
+      const target = state.statePath("agents", "cleaner", "agent", "openclaw-agent.sqlite");
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.copyFileSync(source, target);
+      const evidencePath = kind === "database" ? target : `${target}${kind}`;
+      if (kind !== "database") {
+        fs.writeFileSync(evidencePath, "Unverified fixture bytes must survive.");
+      }
+      const before = fs.readFileSync(evidencePath);
+
+      const result = await migrateLegacyMediaPersistence({ env: state.env });
+
+      expect(result.refusedAgentDatabasePaths).toBeUndefined();
+      expect(result.warnings).toEqual([]);
+      expect(fs.readFileSync(evidencePath)).toEqual(before);
       expect(fs.readdirSync(path.dirname(target)).some((name) => name.includes(".corrupt-"))).toBe(
         false,
       );

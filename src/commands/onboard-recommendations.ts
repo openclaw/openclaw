@@ -1,8 +1,5 @@
-import {
-  resolveAgentWorkspaceDir,
-  resolveConfiguredAgentId,
-  resolveDefaultAgentId,
-} from "../agents/agent-scope.js";
+import { resolveAgentOperationAgentId } from "../agents/agent-scope-config.js";
+import { resolveAgentWorkspaceDir, resolveConfiguredAgentId } from "../agents/agent-scope.js";
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
@@ -28,7 +25,12 @@ async function createDefaultOnboardingRecommendationsStore(
     throwExpectedCliError("--agent must not be blank");
   }
   const cfg = await captureRuntimeConfigAsyncReader()();
-  const agentId = requested ? resolveConfiguredAgentId(cfg, requested) : resolveDefaultAgentId(cfg);
+  const agentId = requested
+    ? resolveConfiguredAgentId(cfg, requested)
+    : resolveAgentOperationAgentId(cfg, undefined, {
+        surface: "onboarding recommendations",
+        hint: "Pass --agent <id> or set agents.defaults.systemAgent.agentId.",
+      });
   const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
   return createOnboardingRecommendationsStore({ workspaceDir });
 }

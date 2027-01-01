@@ -3,7 +3,6 @@ import {
   ownsThinkingProfile,
   resolveOpenAIThinkingApi,
 } from "@openclaw/model-catalog-core/model-catalog-types";
-import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { resolveAgentReasoningOption } from "../../../packages/agent-core/src/reasoning.js";
 import { normalizeOpenAIReasoningEffort } from "../../../packages/ai/src/providers/openai-reasoning-effort.js";
 import { resolveOpenAIRequestReasoning } from "../../../packages/ai/src/providers/openai-request-reasoning.js";
@@ -19,7 +18,7 @@ import {
 import type { Model } from "../../llm/types.js";
 import type { ApiRejection } from "../../shared/assistant-error-format.js";
 import { mapThinkingLevel } from "../embedded-agent-runner/utils.js";
-import { readThinkingRejection } from "./thinking-rejection.js";
+import { readSupportedThinkingValues, selectProviderRejection } from "./thinking-rejection.js";
 
 type ThinkingRetryInput = Partial<ApiRejection> & {
   responseApi?: string;
@@ -37,39 +36,35 @@ export function pickFallbackThinkingLevel(params: ThinkingRetryInput): ThinkLeve
 // A rejected body stays rejected even if the offered alternative is unavailable.
 // Another request from the same compaction may still trigger a retry.
 export function resolveThinkingRetry(params: ThinkingRetryInput) {
-  const rejection = readThinkingRejection(params);
-  if (!rejection) {
+  const selection = selectProviderRejection(params);
+  const rejection = selection.kind === "selected" ? selection.thinking : undefined;
+  if (!rejection || rejection.kind === "summary") {
     return undefined;
   }
-  if (rejection.unsupportedParameter) {
+  if (rejection.kind === "unsupported-effort") {
     return { level: undefined };
   }
-  const { raw, requiresReasoning } = rejection;
-  // Stop at explanatory notes, preserving periods inside provider values.
-  const fragment =
-    raw
-      .match(/supported values(?: are)?:\s*([^\r\n]+)/i)?.[1]
-      ?.split(/\.(?=\s|$)|\s+(?:\(|with\s|when\s)/i, 1)[0] ?? "";
-  const quoted = Array.from(fragment.matchAll(/['"]([^'"]+)['"]/g), ([, value]) => value);
-  const supported = normalizeStringEntries(
-    quoted.length > 0
-      ? quoted
-      : fragment
-          .split(/,|\band\b/gi)
-          .map((entry) => entry.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, "")),
-  );
+  const { raw, requiresReasoning, templateLevels } = rejection;
+  const supported = templateLevels ?? readSupportedThinkingValues(raw);
   if (!requiresReasoning && !supported.length && !/not supported/i.test(raw)) {
     // The classifier has confirmed the rejection. No offer means there is
     // no next level here, even if another summary triggers a retry.
     return { level: undefined };
   }
-  return { level: selectAllowedLevel(params, supported, requiresReasoning) };
+  const level = selectAllowedLevel(
+    params,
+    supported,
+    requiresReasoning,
+    templateLevels !== undefined,
+  );
+  return { level };
 }
 
 function selectAllowedLevel(
   params: ThinkingRetryInput,
   supported: readonly string[],
   requiresReasoning: boolean,
+  chatTemplate: boolean,
 ): ThinkLevel | undefined {
   // The managed Completions transport can redirect a tool turn to Responses.
   // Use the API reported by the failed request instead of predicting the route.
@@ -110,12 +105,14 @@ function selectAllowedLevel(
     return normalizeOpenAIReasoningEffort(completions?.projectEffort(value) ?? value);
   };
   const attempted = new Set(Array.from(params.attempted, wireEffort));
-  if (!requiresReasoning && !supported.length) {
-    return !compat?.thinkingRequired &&
-      !attempted.has(wireEffort("off")) &&
-      params.canRetry?.("off") !== false
+  const untriedOff = () =>
+    !compat?.thinkingRequired &&
+    !attempted.has(wireEffort("off")) &&
+    params.canRetry?.("off") !== false
       ? "off"
       : undefined;
+  if (!requiresReasoning && !supported.length) {
+    return untriedOff();
   }
   const candidates = ALL_THINKING_LEVELS.filter(
     (level) => isProviderThinkLevel(level) && params.canRetry?.(level) !== false,
@@ -163,7 +160,7 @@ function selectAllowedLevel(
   if (!requiresReasoning) {
     // Keep provider order and prefer the named level over equivalent aliases.
     for (const entry of advertised) {
-      if (attempted.has(entry)) {
+      if (attempted.has(entry) || (chatTemplate && (entry === "none" || entry === "off"))) {
         continue;
       }
       const value = entry === "none" ? "off" : entry;
@@ -185,7 +182,7 @@ function selectAllowedLevel(
         return match.level;
       }
     }
-    return undefined;
+    return chatTemplate ? untriedOff() : undefined;
   }
   // Mandatory reasoning gets one try at the lowest eligible effort, even
   // when two logical levels encode the same value or reverse their order.

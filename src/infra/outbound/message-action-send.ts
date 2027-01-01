@@ -425,7 +425,8 @@ export async function executeMessageSend(
     responsePrefix &&
     !prefixHasUnresolvedVar &&
     sendPayload.message &&
-    !sendPayload.message.startsWith(responsePrefix)
+    !sendPayload.message.startsWith(responsePrefix) &&
+    !sendPayload.message.startsWith(`${responsePrefix.replace(/^[ \t](?=\S)/u, "")} `)
   ) {
     const prefixedMessage = `${responsePrefix} ${sendPayload.message}`;
     sendPayload = {

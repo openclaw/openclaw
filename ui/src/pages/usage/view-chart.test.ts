@@ -304,6 +304,55 @@ describe("DailyChartCompact", () => {
     expect(container.querySelector(".daily-chart-legend")).toBeNull();
   });
 
+  it("clears All after an end-only edit and restores today's date on reselect", () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-05-14T00:30:00Z") });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { usage } = usageState({ timeZone: "utc" });
+    const view = mountView(() => renderUsage(usage));
+    const all = view.getByRole("button", { name: "All" });
+    const end = view.getByLabelText<HTMLInputElement>("End date");
+    all.click();
+    flush();
+    expect(all.getAttribute("aria-pressed")).toBe("true");
+
+    end.value = "2026-05-13";
+    end.dispatchEvent(new Event("change", { bubbles: true }));
+    flush();
+    expect(view.container.querySelector('.usage-presets [aria-pressed="true"]')).toBeNull();
+
+    all.click();
+    flush();
+    expect(end.value).toBe("2026-05-14");
+    expect(all.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("clears Today at UTC midnight without moving the selected dates", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-05-14T23:59:45.000Z"));
+    const { usage, onDatesChange } = usageState({ timeZone: "utc" });
+    const { container } = mountView(() => renderUsage(usage));
+    try {
+      const today = container.querySelector<HTMLButtonElement>(".usage-presets button")!;
+      today.click();
+      flush();
+      expect(today.getAttribute("aria-pressed")).toBe("true");
+      vi.advanceTimersByTime(60_000);
+      flush();
+      expect(today.getAttribute("aria-pressed")).toBe("false");
+      expect(onDatesChange).toHaveBeenCalledTimes(1);
+      today.click();
+      flush();
+      expect(onDatesChange).toHaveBeenLastCalledWith({
+        startDate: "2026-05-15",
+        endDate: "2026-05-15",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps a range preset focused while applying its dates", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-05-14T12:00:00.000Z"));

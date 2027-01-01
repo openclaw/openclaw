@@ -159,6 +159,7 @@ export async function applyPreparedChannelAccountConfiguration(params: {
   }
   nextConfig = applyAccountConfig({
     cfg: nextConfig,
+    previousCfg: params.cfg,
     accountId: configAccountId,
     input,
   });

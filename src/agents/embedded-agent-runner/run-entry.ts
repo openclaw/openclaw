@@ -15,8 +15,9 @@ import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { modelKey } from "../../shared/model-key.js";
 import { mergeAcceptedSessionSpawnsForRun } from "../accepted-session-spawn.js";
 import {
-  assertOperatorModelAllowed,
+  assertRunModelAllowed,
   readPreparedRunOperatorAuthority,
+  readRunAccessProgramPolicy,
 } from "../admitted-run-context.js";
 import { createAssistantErrorTranscript } from "../assistant-error-transcript.js";
 import { resolveCliBackendConfig } from "../cli-backends.js";
@@ -85,6 +86,7 @@ import type {
   EmbeddedAgentRunEntryParams,
   EmbeddedAgentRunEntryResult,
 } from "./run-entry.types.js";
+import type { RunModelWorkState } from "./run/retry-budget.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "./types.js";
 import { createUsageAccumulator } from "./usage-accumulator.js";
 
@@ -134,9 +136,11 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
   params: EmbeddedAgentRunEntryParams<T>,
 ): Promise<EmbeddedAgentRunEntryResult<T>> {
   const operatorAuthority = readPreparedRunOperatorAuthority(params.preparedRunAdmission);
+  const runAdmission = { preparedRunAdmission: params.preparedRunAdmission };
+  const modelPolicy = readRunAccessProgramPolicy(runAdmission)?.modelPolicy;
   const lifecycleGeneration = captureAgentRunLifecycleGeneration(params.identity.runId);
   const runContext = getAgentRunContext(params.identity.runId);
-  const modelWorkState = { hasModelWork: false };
+  const modelWorkState: RunModelWorkState = { hasModelWork: false };
   const placementRuntime = await resolveSessionPlacementRuntimeOverride(params.identity);
   const assertCurrent = () => {
     params.abortSignal?.throwIfAborted();
@@ -377,6 +381,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         ...selection,
         ...params.identity,
         operatorAuthority,
+        modelPolicy,
         stickyRefusalFallback: cyberFailover.mode === "auto",
         stickySessionFallback,
         abortSignal: params.abortSignal,
@@ -438,6 +443,14 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           }
         },
         prepareAgentHarnessRuntime: prepareHarnessRuntime,
+        startsOver: async () => {
+          if (!(await modelWorkState.offline) || params.abortSignal?.aborted) {
+            return false;
+          }
+          modelWorkState.offline = undefined;
+          modelWorkState.waitsForNetwork = true;
+          return true;
+        },
         onFallbackStep: params.onFallbackStep,
         ...(params.behavior.kind === "maintenance"
           ? {}
@@ -494,7 +507,8 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             ? { provider, modelId: model, fallbacksOverride: [] }
             : hookOwnsFallbacks
               ? { provider, modelId: model, fallbacksOverride: selection.fallbacksOverride }
-              : candidateIndex === 0 && options.modelRoutingProvenance.stage === "initial"
+              : (candidateIndex === 0 || modelWorkState.waitsForNetwork) &&
+                  options.modelRoutingProvenance.stage === "initial"
                 ? hookSelection
                 : undefined;
           candidateIndex += 1;
@@ -596,7 +610,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 fallbacksOverride: [],
                 manifestPlugins: selection.manifestPlugins,
               });
-              assertOperatorModelAllowed(operatorAuthority, redirected);
+              assertRunModelAllowed(runAdmission, redirected);
               if (!redirected) {
                 throw new Error(
                   "The model hook did not select a usable model. Check its provider and model overrides.",
@@ -618,6 +632,8 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 observeMeteredPhase: (phase) => {
                   if (phase === "assistant_output_started" || phase === "tool_execution_started") {
                     modelWorkState.hasModelWork = true;
+                    modelWorkState.offline = undefined;
+                    modelWorkState.waitsForNetwork = undefined;
                   }
                   if (
                     phase === "model_call_started" ||
@@ -789,8 +805,8 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       capturedCyberRefusal &&
       target &&
       params.selection.cyberAccessProgram === undefined &&
-      (!operatorAuthority?.modelPolicy || operatorAuthority.modelPolicy.allows(target)) &&
-      isOperatorAccessProgramAllowed(operatorAuthority, "daybreak_blue") &&
+      modelPolicy?.allows(target) !== false &&
+      isOperatorAccessProgramAllowed(readRunAccessProgramPolicy(runAdmission), "daybreak_blue") &&
       !isFallbackCandidateSkipped({
         sessionId: params.identity.sessionId,
         provider: target.provider,

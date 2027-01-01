@@ -81,7 +81,6 @@ const mockRegistryBrowserTests = [
   "src/pages/chat/chat-pane-frame-updates.browser.test.tsx",
   "src/pages/chat/chat-pane-inline-output.browser.test.tsx",
   "src/pages/chat/components/chat-tool-cards.browser.test.tsx",
-  "src/pages/chat/components/chat-transcript-geometry-updates.browser.test.tsx",
 ].map((file) => resolveUiTypeScriptPath(file, here));
 function resolveChromiumLaunchOptions(): { executablePath: string } | undefined {
   const defaultExecutablePath = chromium.executablePath();
@@ -93,7 +92,9 @@ let chromiumLaunchOptions: ReturnType<typeof resolveChromiumLaunchOptions> | nul
 
 const webkitTestFiles = [
   "src/lib/chat/composer-draft-scan.browser.test.ts",
-  "src/pages/chat/components/chat-transcript-geometry-updates.browser.test.tsx",
+  "src/lib/run-animation-sync.browser.test.ts",
+  "src/styles/spinner-art.browser.test.ts",
+  "src/pages/chat/components/chat-transcript-scroll.browser.test.ts",
   "src/components/markdown-math.browser.test.ts",
   "src/pages/apps/apps-page.browser.test.tsx",
   "src/pages/config/view.config-read.browser.test.tsx",
@@ -173,12 +174,8 @@ export function createUiBrowserVitestConfig(
       : ["src/**/*.browser.test.{ts,tsx}", "../extensions/*/browser/**/*.browser.test.{ts,tsx}"],
     env,
   );
-  const mockRegistryInclude = includeUiTests(
-    browser === "chromium"
-      ? mockRegistryBrowserTests
-      : ["src/pages/chat/components/chat-transcript-geometry-updates.browser.test.tsx"],
-    env,
-  );
+  const mockRegistryInclude =
+    browser === "chromium" ? includeUiTests(mockRegistryBrowserTests, env) : [];
   const outboxQuotaInclude = includeUiTests(
     ["src/lib/chat/outbox-payload-store.browser.test.ts"],
     env,
@@ -291,7 +288,6 @@ export function createUiBrowserVitestConfig(
                   browser,
                   name: `${browser}-mock-registry`,
                   include: mockRegistryInclude,
-                  ...(browser === "webkit" ? { testNamePattern: /parks retained rows/ } : {}),
                   isolate: true,
                 },
               ]

@@ -11,9 +11,10 @@ import { truncateMemoryFlushErrorMessage } from "./memory-flush-errors.js";
 
 const MAX_FLUSH_FAILURES = 3;
 
+/** Notes saved ahead of a compaction leave no success record: they only clear earlier failures. */
 export async function recordMemoryFlushSuccess(
   { sessionKey, storePath }: Pick<MemoryFlushRunParams, "sessionKey" | "storePath">,
-  compactionCount: number,
+  compactionCount: number | undefined,
   initialSessionEntry?: SessionEntry,
 ): Promise<MemoryFlushResult> {
   let sessionEntry = initialSessionEntry;
@@ -21,7 +22,10 @@ export async function recordMemoryFlushSuccess(
     try {
       const updatedEntry = await updateSessionEntry(
         { storePath, sessionKey },
-        async () => ({ memoryFlush: { kind: "succeeded", compactionCount } }),
+        async () => ({
+          memoryFlush:
+            compactionCount === undefined ? undefined : { kind: "succeeded", compactionCount },
+        }),
         { skipMaintenance: true, takeCacheOwnership: true },
       );
       sessionEntry = updatedEntry ?? sessionEntry;
@@ -35,6 +39,7 @@ export async function recordMemoryFlushSuccess(
 export async function recordMemoryFlushFailure(
   error: unknown,
   run: MemoryFlushRunParams,
+  compactionCount: number,
   initialSessionEntry?: SessionEntry,
 ): Promise<MemoryFlushResult> {
   let sessionEntry = initialSessionEntry;
@@ -62,7 +67,7 @@ export async function recordMemoryFlushFailure(
           return {
             memoryFlush:
               failureCount >= MAX_FLUSH_FAILURES
-                ? { kind: "succeeded", compactionCount: currentEntry.compactionCount ?? 0 }
+                ? { kind: "succeeded", compactionCount }
                 : {
                     kind: "failed",
                     ...(currentEntry.memoryFlush?.compactionCount !== undefined
