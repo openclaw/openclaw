@@ -800,7 +800,7 @@ function installControlUiMockGateway(
   };
   let configRevision = 0;
   let configFixture = scenario.methodResponses["config.get"];
-  const ownsFullSaveReceipts = hasRawConfig(configFixture);
+  const rawFileOnLoad = hasRawConfig(configFixture);
   let configState: MockConfigSnapshot | null = null;
   try {
     const raw = window.sessionStorage.getItem(configStateKey);
@@ -831,7 +831,15 @@ function installControlUiMockGateway(
     return isRecord(value) && typeof value.raw === "string";
   }
 
+  function fullSaveFixture(value: unknown) {
+    const versionedConfig = isRecord(value) && isRecord(value.config) && configHash(value) !== null;
+    return readMockSnapshot(value, versionedConfig);
+  }
+
   function selectConfigFixture(next: unknown) {
+    if (rawFileOnLoad && (!configHash(next) || !fullSaveFixture(next))) {
+      return;
+    }
     const nextFileHash = hasRawConfig(next) ? configHash(next) : null;
     const sameConfiguredFile = nextFileHash
       ? hasRawConfig(configFixture) && configHash(configFixture) === nextFileHash
@@ -1441,15 +1449,9 @@ function installControlUiMockGateway(
       return pending;
     }
     if (method === "config.set" || method === "config.apply") {
-      const fileFixture = readMockSnapshot(configFixture);
-      const snapshot =
-        configState ??
-        fileFixture ??
-        (isRecord(configFixture) && isRecord(configFixture.config) && configHash(configFixture)
-          ? readMockSnapshot(configFixture, true)
-          : null);
+      const snapshot = configState ?? fullSaveFixture(configFixture);
       if (snapshot) {
-        const scripted = ownsFullSaveReceipts ? undefined : responseFixtures.select(method, params);
+        const scripted = rawFileOnLoad ? undefined : responseFixtures.select(method, params);
         if (scripted?.found) {
           return scripted.value;
         }
@@ -1488,13 +1490,17 @@ function installControlUiMockGateway(
       if (fixtureRejected(configured.value)) {
         return configured.value;
       }
-      if (configured.found && isConfigScript(scenario.methodResponses[method])) {
-        selectConfigFixture(configured.value);
-        return configState ?? configured.value;
+      if (isConfigScript(scenario.methodResponses[method])) {
+        if (configured.found) {
+          selectConfigFixture(configured.value);
+        }
+        if (!rawFileOnLoad) {
+          return configured.found ? (configState ?? configured.value) : {};
+        }
       }
       const snapshot = configState ?? readMockSnapshot(configFixture);
-      if (snapshot) {
-        return snapshot;
+      if (snapshot || rawFileOnLoad) {
+        return snapshot ?? configFixture;
       }
     }
     if (!configured.found && method === "approval.resolve" && isRecord(params)) {
