@@ -169,25 +169,85 @@ describe.each(["chat", "new-session"] as const)(
       expect(f.send).not.toHaveBeenCalled();
     });
 
+    function withPendingProject() {
+      const { f, input } = withSkill("", "modifier-enter");
+      const refresh = Promise.withResolvers<void>();
+      const project = {
+        name: "project",
+        description: "Project",
+        source: "skill" as const,
+        skillReferenceable: true,
+      };
+      if (kind === "chat") {
+        f.onSlashIntent.mockReturnValue(refresh.promise);
+      } else {
+        f.setCommands(
+          [{ ...project, acceptsArgs: true, scope: "both", textAliases: ["/project"] }],
+          refresh.promise,
+        );
+      }
+      function publish() {
+        if (kind === "chat") {
+          replaceSlashCommands([{ ...project, key: project.name }]);
+        }
+        refresh.resolve();
+      }
+      return { f, input, publish };
+    }
+
+    it.each([false, true])(
+      "honors deferred Enter across skill publication (already mounted=%s)",
+      async (mounted) => {
+        const { f, input, publish } = withPendingProject();
+        const prefix = "https://example.org/ ";
+        const draft = `${prefix}Use $project`;
+        focusComposerInput(input);
+        if (mounted) {
+          f.edit(prefix, { inputType: "insertFromPaste", data: prefix });
+          await vi.dynamicImportSettled();
+          expect(readComposerEditor(input)).toBeDefined();
+          await userEvent.keyboard("Use $project");
+        } else {
+          f.edit(draft, { inputType: "insertFromPaste", data: draft });
+          await Promise.resolve();
+          expect(readComposerEditor(input)).toBeUndefined();
+        }
+        f.expectValue(draft);
+        expect(f.key("Enter").defaultPrevented).toBe(true);
+        await vi.dynamicImportSettled();
+        expect(readComposerEditor(input)?.focusElement).toBe(document.activeElement);
+        publish();
+        await expect.poll(() => f.value().draft).toBe(`${draft} `);
+        expect(f.send).not.toHaveBeenCalled();
+      },
+    );
+
+    it("cancels deferred Enter on leaving the activated editor before publication", async () => {
+      const { f, input, publish } = withPendingProject();
+      const draft = "https://example.org/ Use $project";
+      const previous = document.createElement("button");
+      input.before(previous);
+      focusComposerInput(input);
+      f.edit(draft, { inputType: "insertFromPaste", data: draft });
+      await Promise.resolve();
+      expect(f.key("Enter").defaultPrevented).toBe(true);
+      await vi.dynamicImportSettled();
+      const editor = expectDefined(readComposerEditor(input), "activated editor");
+      expect(document.activeElement).toBe(editor.focusElement);
+      previous.focus();
+      expect(document.activeElement).toBe(previous);
+      editor.focus();
+      expect(document.activeElement).toBe(editor.focusElement);
+      publish();
+      await vi.dynamicImportSettled();
+      f.expectValue(draft);
+      expect(f.send).not.toHaveBeenCalled();
+    });
+
     it.each([false, true])(
       "cancels deferred Enter when Shift+Tab leaves the composer (return=%s)",
       async (back) => {
-        const { f, input } = withSkill("", "modifier-enter");
-        const refresh = Promise.withResolvers<void>();
-        const project = {
-          name: "project",
-          description: "Project",
-          source: "skill" as const,
-          skillReferenceable: true,
-        };
-        if (kind === "chat") {
-          f.onSlashIntent.mockReturnValue(refresh.promise);
-        } else {
-          f.setCommands(
-            [{ ...project, acceptsArgs: true, scope: "both", textAliases: ["/project"] }],
-            refresh.promise,
-          );
-        }
+        const { f, input, publish } = withPendingProject();
         const previous = document.createElement("button");
         input.before(previous);
         focusComposerInput(input);
@@ -201,10 +261,7 @@ describe.each(["chat", "new-session"] as const)(
           expect(document.activeElement).toBe(input);
           expect(input.selectionStart).toBe("Use $project".length);
         }
-        if (kind === "chat") {
-          replaceSlashCommands([{ ...project, key: project.name }]);
-        }
-        refresh.resolve();
+        publish();
         await vi.dynamicImportSettled();
         f.expectValue("Use $project");
         expect(document.activeElement).toBe(back ? input : previous);

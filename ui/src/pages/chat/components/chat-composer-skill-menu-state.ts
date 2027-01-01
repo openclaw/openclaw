@@ -186,7 +186,7 @@ export function createSkillMenu() {
       pendingEnter = undefined;
     }
     let target = value.trimStart().startsWith("/") ? null : findSkillMentionTarget(value, caret);
-    if (target) {
+    if (target && !pendingEnter) {
       const textarea = host.getTextarea();
       if (textarea && readComposerEditor(textarea)?.isAtomicRange(target.start, target.end)) {
         target = null;
@@ -253,8 +253,11 @@ export function createSkillMenu() {
       return open;
     },
     reset: () => setState(resetSkillMenuState),
-    cancelPendingEnter() {
-      pendingEnter = undefined;
+    handleBlur(input: HTMLTextAreaElement) {
+      const activatingEditor = input.hidden && !readComposerEditor(input);
+      if (!activatingEditor) {
+        pendingEnter = undefined;
+      }
     },
     dispose: () => {
       generation += 1;
