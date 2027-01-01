@@ -30,29 +30,20 @@ use different paths.
 
 Use the dashboard or the service shell to [configure a channel](/channels).
 
-## Before replacing the service
-
-The original template builds OpenClaw into its image. An in-container update
-won't survive a redeploy. Before changing production, save the current image or
-build ref, service settings, and mount paths. Test the replacement with separate
-state. For source builds, check both Dockerfile stages against the target
-[Node requirements](/install/node). Changing the [build argument](https://northflank.com/docs/v1/application/build/inject-build-arguments)
-`OPENCLAW_GIT_REF` alone does not update the template's Node 22 images. If you
-use Node 26, install Corepack before `corepack enable` in both stages.
+## Backups and migration
 
 Keep a verified [off-host backup](/install/backups#full-archives). The original
 release lacks `backup restore`. Rehearse [archive recovery](/install/backups#restore-a-full-archive)
 with a newer CLI that supports it on a separate admin machine.
 
-Stop the service before taking [Northflank volume backups](https://northflank.com/docs/v1/application/databases-and-persistence/backup-and-clone-volumes)
-and backing up external data. Never run two Gateways on the same state.
-For rollback, stop the service and leave it stopped during recovery. Northflank
-restores backups to **new volumes**. Detach the upgraded volumes without deleting them, attach
-the restored volumes at the original paths, and restore matching external data.
-Verify the mounts and previous release before restarting.
+[Northflank volume backups](https://northflank.com/docs/v1/application/databases-and-persistence/backup-and-clone-volumes)
+restore to **new volumes**. Keep the service stopped during recovery. Verify
+that the restored volumes are attached at the original paths and match the
+release and external data before restarting.
 
-After deployment, run `openclaw --version` in the service shell and check
-Gateway health before discarding any replaced volumes.
+The template bundles OpenClaw in its image. For updates, test a replacement
+image against separate state rather than relying on an in-container update.
+Never run two Gateways against the same state.
 
 ## Next steps
 

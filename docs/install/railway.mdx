@@ -56,30 +56,16 @@ replacement. The original template's OpenClaw release has no `backup restore`
 command: stage the archive with a newer OpenClaw CLI that supports it on a
 separate admin machine, and rehearse the restore before relying on it.
 
-## Before replacing the service
+[Railway volume backups](https://docs.railway.com/volumes/backups) do not
+restore the application image or external data. Applying a volume restore
+redeploys the service. Before taking production offline, test that you can
+[stage the matching release and restored volumes together](https://docs.railway.com/deployments/staged-changes)
+with separate test data. For offline recovery, [stop the deployment](https://docs.railway.com/deployments/reference#remove),
+not just the Gateway process: the wrapper can restart it on the next request.
 
-The original template builds OpenClaw into its image. An in-container update
-won't survive a redeploy. Before changing production, save the current image or
-build ref, service settings, and mount paths. Test the replacement with separate
-state. For source builds, check both Dockerfile stages against the target
-[Node requirements](/install/node). Changing the [build variable](https://docs.railway.com/builds/dockerfiles#using-variables-at-build-time)
-`OPENCLAW_GIT_REF` alone does not update the template's Node 22 images. If you
-use Node 26, install Corepack before `corepack enable` in both stages.
-
-Before taking [volume backups](https://docs.railway.com/volumes/backups) or
-restoring data, stop the active deployment with [**Remove**](https://docs.railway.com/deployments/reference#remove).
-Keep the service and its volumes. Stopping just the Gateway is not enough:
-the wrapper can restart it on the next request. Keep the deployment stopped until the
-volume and external data backups or restores are complete. Never run two Gateways on the same state.
-
-Applying a Railway volume restore redeploys the service. For rollback, verify
-in [**Details**](https://docs.railway.com/deployments/staged-changes) that the
-previous image or build settings and restored volumes at the original paths
-are staged together. If they are not, leave the deployment stopped. Restore
-matching external data before selecting **Deploy**.
-
-After deployment, run `openclaw --version` in the service shell and check
-Gateway health before discarding any replaced volumes.
+The template bundles OpenClaw in its image. For updates, test a replacement
+image against separate state rather than relying on an in-container update.
+Never run two Gateways against the same state.
 
 ## Next steps
 
