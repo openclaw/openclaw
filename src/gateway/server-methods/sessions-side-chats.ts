@@ -35,7 +35,11 @@ function followMainChat(
   );
 }
 
-export function archiveSideChats(context: GatewayRequestContext, mainChat: MainChat) {
+export function archiveSideChats(
+  context: GatewayRequestContext,
+  mainChat: MainChat,
+  canManageCron: boolean,
+) {
   return followMainChat(context, mainChat, "archive", async (sideChats) => {
     const active = sideChats.filter(({ entry }) => entry.archivedAt === undefined);
     if (active.length === 0) {
@@ -44,6 +48,7 @@ export function archiveSideChats(context: GatewayRequestContext, mainChat: MainC
     const { executeSessionPatchMutations } = await import("./sessions-patch-engine.js");
     const result = await executeSessionPatchMutations({
       client: null,
+      canManageCron,
       context,
       patch: { archived: true },
       targets: active.map(({ target }) => Object.assign({ commitGuard: () => undefined }, target)),
@@ -86,7 +91,8 @@ export function restoreSideChats(
 export function deleteSideChats(
   context: GatewayRequestContext,
   mainChat: MainChat,
-  history: { purge: true } | { deleteTranscript: boolean },
+  constraints: ({ purge: true } | { deleteTranscript: boolean }) & { archivedOnly?: true },
+  canManageCron: boolean,
   assertMainChatCurrent: () => void,
 ): Promise<string[]> {
   return queue.enqueue(queueKey(mainChat), async () => {
@@ -95,8 +101,9 @@ export function deleteSideChats(
     const errors: string[] = [];
     for (const { target } of await listSideChats(context.getRuntimeConfig(), mainChat)) {
       const result = await deleteGatewaySession({
-        params: { ...target, ...history },
+        params: { ...target, ...constraints },
         client: null,
+        canManageCron,
         context,
         assertCurrent: assertMainChatCurrent,
       });

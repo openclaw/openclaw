@@ -129,15 +129,18 @@ export async function restoreArchivedSession(params: {
           workspace?.assertCurrent,
         ]);
       }
+      let accepted = false;
       const updatedEntry = await patchSessionEntryCore(
         scope,
-        (current) =>
-          canRestore(current)
+        (current) => {
+          accepted = canRestore(current);
+          return accepted
             ? { archivedAt: undefined, archivedBy: undefined, archiveReason: undefined }
-            : null,
+            : null;
+        },
         sessionEntryCommitGuardOptions(assertCommitAllowed),
       );
-      unarchived = updatedEntry !== null && updatedEntry.archivedAt === undefined;
+      unarchived = accepted && updatedEntry !== null;
       return updatedEntry ?? undefined;
     },
   });

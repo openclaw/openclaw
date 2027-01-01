@@ -87,6 +87,7 @@ type DeleteGatewaySessionOptions = Pick<
 > & {
   params: SessionsDeleteParams;
   assertCurrent?: () => void;
+  canManageCron?: boolean;
   onDeleted?: (result: SessionsDeleteResult) => void;
 };
 type DeleteGatewaySessionResult =
@@ -119,6 +120,7 @@ async function deleteGatewaySessionInScope(
     sessionMutationAuthorization,
     expectedSessionMutationTarget,
     assertCurrent: assertCallerCurrent,
+    canManageCron = client === null || client?.connect.scopes?.includes(ADMIN_SCOPE) === true,
     onDeleted,
   }: DeleteGatewaySessionOptions,
   memory?: SessionActorStorageBinding,
@@ -511,7 +513,11 @@ async function deleteGatewaySessionInScope(
         const sideChatErrors = await deleteSideChats(
           context,
           mainChat,
-          purge ? { purge } : { deleteTranscript },
+          {
+            ...(purge ? { purge } : { deleteTranscript }),
+            ...(p.archivedOnly === true ? { archivedOnly: true } : {}),
+          },
+          canManageCron,
           memory ? assertCurrent : assertRefreshable,
         );
         if (sideChatErrors.length > 0) {
@@ -641,8 +647,7 @@ async function deleteGatewaySessionInScope(
                   action: "delete",
                   cfg,
                   context,
-                  callerCanManageCron:
-                    client === null || client?.connect.scopes?.includes(ADMIN_SCOPE) === true,
+                  callerCanManageCron: canManageCron,
                   sessions: new Map([
                     [
                       target.canonicalKey,

@@ -761,6 +761,22 @@ test("sessions.delete keeps side chats when their main chat is replaced meanwhil
   expect(loadSessionEntry(target(sideChat))?.sessionId).toBe("side-chat");
 });
 
+test("sessions.delete limited to archived chats keeps an active side chat", async () => {
+  const mainChat = "agent:main:dashboard:main-chat";
+  const sideChat = "agent:main:dashboard:side-chat";
+  const { storePath } = await seedSessions(
+    [mainChat, "main-chat", { archivedAt: 1 }],
+    [sideChat, "side-chat", { parentSessionKey: mainChat, createdSurface: "side-chat" }],
+  );
+  const read = (sessionKey: string) => loadSessionEntry({ agentId: "main", storePath, sessionKey });
+  const refused = await deleteSession({ key: mainChat, archivedOnly: true });
+  expect(refused).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+  expect([read(mainChat)?.sessionId, read(sideChat)?.sessionId]).toEqual([
+    "main-chat",
+    "side-chat",
+  ]);
+});
+
 test("sessions.delete purges side chats with their main chat", async () => {
   const mainChat = "agent:main:dashboard:main-chat";
   const sideChat = "agent:main:dashboard:side-chat";

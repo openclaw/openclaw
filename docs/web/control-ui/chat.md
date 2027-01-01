@@ -396,7 +396,7 @@ Omit `channel` and `target` to reply to the current conversation.
 
 Open with **Panels**, Shift-Command-S (Apple), or Ctrl-Shift-S. `/btw` and `/side` send questions, quotes, and files. Recordings require main chat.
 
-After a skill warning, choose **Cancel reply** and resend. Failed file sends keep your main chat draft. Edit rejected text there.
+After a skill warning, choose **Cancel reply** and resend. Failed file sends keep your main chat draft. Edit rejected text in Side chat.
 
 **Show context** displays the copy. Only busy chats stop at the last completed reply. [Compacted or reset messages](/reference/session-management-compaction/schema#forks) usually stay in the original chat, which keeps its draft and excludes the side exchange.
 

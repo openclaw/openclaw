@@ -88,9 +88,6 @@ async function archiveSubagentEntries(scope: ArchiveScope, children: readonly Ar
   }
   const preservation = await prepareSessionMaintenancePreservation(scope.storePath, {
     env: scope.env,
-    unpinned: new Set(
-      children.filter(({ entry }) => isSideChatEntry(entry)).map(({ sessionKey }) => sessionKey),
-    ),
   });
   const observed = new Map(children.map((child) => [child.sessionKey, child]));
   const unprotected = (entries: SessionEntrySummary[]) => {
@@ -104,15 +101,11 @@ async function archiveSubagentEntries(scope: ArchiveScope, children: readonly Ar
     });
     return entries.filter(
       ({ sessionKey, entry }) =>
-        (entry.pinnedAt === undefined || isSideChatEntry(entry)) &&
+        entry.pinnedAt === undefined &&
         entry.pluginOwnerId === undefined &&
         entry.delivery?.kind !== "external" &&
         listChatRunningSessions({ ...scope, sessionKey }).length === 0 &&
-        !shouldPreserveMaintenanceEntry({
-          key: sessionKey,
-          entry: isSideChatEntry(entry) ? { ...entry, pinnedAt: undefined } : entry,
-          preserveKeys,
-        }),
+        !shouldPreserveMaintenanceEntry({ key: sessionKey, entry, preserveKeys }),
     );
   };
   try {
@@ -140,10 +133,7 @@ async function archiveSubagentEntries(scope: ArchiveScope, children: readonly Ar
             );
             return selected.map(({ sessionKey, entry }) => ({
               sessionKey,
-              entry: mergeSessionEntryPreserveActivity(entry, {
-                archivedAt,
-                ...(isSideChatEntry(entry) ? { pinnedAt: undefined } : {}),
-              }),
+              entry: mergeSessionEntryPreserveActivity(entry, { archivedAt }),
             }));
           },
           assertCommitAllowed() {
@@ -198,6 +188,7 @@ export async function archiveSubagentDescendants(params: {
         const parentKey = archiveParentKey(sessionKey, entry);
         if (
           !parentKey ||
+          isSideChatEntry(entry) ||
           !parents.includes(parentKey) ||
           seen.has(sessionKey) ||
           (!parseAgentSessionKey(parentKey) && store.agentId !== root.agentId)

@@ -109,7 +109,6 @@ enum ChatSideChat {
         return OpenClawChatGatewayRequest(method: fork.method, params: params, timeoutMs: timeoutMs)
     }
 
-    /// Makes a side chat an ordinary session, which its main chat no longer archives or deletes.
     static func moveToTopLevelRequest(_ session: OpenClawChatSessionEntry) -> OpenClawChatGatewayRequest {
         var params = ["key": AnyCodable(session.key), "sidebarRoot": AnyCodable(true)]
         if let sessionID = session.sessionId { params["expectedSessionId"] = AnyCodable(sessionID) }

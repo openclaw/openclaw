@@ -130,7 +130,7 @@ export async function publishSessionPatchEffects(params: {
     if (target.fullPatch.archived === true) {
       archivedSessions.set(target.canonicalKey, item);
       if (entry.archivedAt !== undefined && previouslyArchivedAt === undefined) {
-        void archiveSideChats(params.context, mainChat);
+        void archiveSideChats(params.context, mainChat, params.callerCanManageCron);
         try {
           await archiveSubagentDescendants({
             cfg: params.cfg,

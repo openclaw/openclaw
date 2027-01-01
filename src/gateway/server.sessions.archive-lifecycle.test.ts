@@ -470,6 +470,7 @@ test("reconciliation repairs prior archives without interrupting work or modifyi
   const missing = "agent:main:subagent:missing";
   const unlinked = "agent:main:subagent:unlinked";
   const orphan = "agent:main:dashboard:orphan-side-chat";
+  const pinnedOrphan = "agent:main:dashboard:pinned-orphan";
   await writeSessionStore({
     entries: {
       [parent]: sessionStoreEntry("old-archive", { archivedAt: 1 }),
@@ -489,6 +490,11 @@ test("reconciliation repairs prior archives without interrupting work or modifyi
       [missing]: sessionStoreEntry("missing", { spawnedBy: "agent:main:missing-parent" }),
       [unlinked]: sessionStoreEntry("unlinked"),
       [orphan]: sessionStoreEntry("orphan-side-chat", {
+        createdVia: "operator",
+        createdSurface: "side-chat",
+        parentSessionKey: "agent:main:dashboard:deleted-main",
+      }),
+      [pinnedOrphan]: sessionStoreEntry("pinned-orphan", {
         createdVia: "operator",
         createdSurface: "side-chat",
         parentSessionKey: "agent:main:dashboard:deleted-main",
@@ -515,14 +521,15 @@ test("reconciliation repairs prior archives without interrupting work or modifyi
   try {
     expect(await sweep(true)).toMatchObject({
       archived: 0,
-      unresolved: 3,
-      samples: expect.arrayContaining([missing, orphan, unlinked]),
+      unresolved: 4,
+      samples: expect.arrayContaining([missing, orphan, pinnedOrphan, unlinked]),
     });
     expect(archivedAt(orphan)).toBeUndefined();
     expect(archivedAt(settled)).toBeUndefined();
     expect(await sweep()).toMatchObject({ archived: 2, unresolved: 2 });
     expect(archivedAt(settled)).toEqual(expect.any(Number));
     expect(archivedAt(orphan)).toEqual(expect.any(Number));
+    expect(archivedAt(pinnedOrphan)).toBeUndefined();
     expect(archivedAt(running)).toBeUndefined();
     expect(onInterrupt).not.toHaveBeenCalled();
   } finally {

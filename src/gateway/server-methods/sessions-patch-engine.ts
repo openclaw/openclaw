@@ -760,7 +760,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
     cfg,
     context: params.context,
     callerScopes,
-    callerCanManageCron: callerIsAdmin,
+    callerCanManageCron: params.canManageCron ?? callerIsAdmin,
     readSessionSharing: params.readSessionSharing,
     requesterProfileId: operatorAuthority?.profileId,
     diagnostics: params.diagnostics,
