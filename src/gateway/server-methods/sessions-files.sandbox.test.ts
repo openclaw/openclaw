@@ -6,7 +6,7 @@ import * as engine from "../../agents/sandbox/container-engine.js";
 import * as sourceNamespace from "../../agents/sandbox/docker-mount-source.js";
 import { hashTextSha256 } from "../../agents/sandbox/hash.js";
 import { mockStoppedWorkspaceContainer } from "../../agents/sandbox/mount-plan.test-helpers.js";
-import { removeRegistryEntry } from "../../agents/sandbox/registry.js";
+import { removeRegistryEntry, updateRegistry } from "../../agents/sandbox/registry.js";
 import { resolveSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../../agents/sandbox/shared.js";
 import { resolveSubagentSessionAttachmentRootDir } from "../../agents/subagents/subagent-attachment-paths.js";
@@ -166,6 +166,44 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         await fs.mkdir(layout.workspaceDir, { recursive: true });
         await fs.mkdir(foreign.workspaceDir, { recursive: true });
         await write(layout.workspaceDir, "guest.txt", "guest work");
+        const adminKey = "agent:main:dashboard:admin-files";
+        await save(adminKey, {
+          sessionId: "admin-files-session",
+          updatedAt: 1,
+          visibility: "shared",
+          createdActor: createdBy(admin),
+          sessionRoot: state.workspaceDir,
+        });
+        const sandbox = cfg.agents!.defaults!.sandbox!;
+        sandbox.mode = "all";
+        sandbox.scope = "shared";
+        const shared = await ok("list", { sessionKey: adminKey }, admin);
+        expect(path.dirname(shared.root)).toBe(state.path("sandboxes"));
+        expect(shared.root).not.toBe(layout.workspaceDir);
+        await updateRegistry({
+          sessionKey: "shared",
+          containerName: "previous-shared",
+          image: "test",
+          createdAtMs: 1,
+          lastUsedAtMs: 1,
+          workspaceDir: state.path("sandboxes"),
+        });
+        await expect(error("get", { path: "guest.txt" })).resolves.toMatchObject({
+          code: "FORBIDDEN",
+        });
+        await removeRegistryEntry("previous-shared");
+        await fs.mkdir(state.path("archive"));
+        await fs.symlink(state.path("archive"), shared.root, "junction");
+        await expect(error("list", { sessionKey: adminKey }, admin)).resolves.toMatchObject({
+          code: "FORBIDDEN",
+        });
+        await fs.unlink(shared.root);
+        await fs.mkdir(shared.root, { recursive: true });
+        await write(shared.root, "team.txt", "team work");
+        await expectContent("team.txt", "team work", admin, adminKey);
+        await expectContent("guest.txt", "guest work");
+        sandbox.mode = "off";
+        sandbox.scope = undefined;
         await write(layout.workspaceDir, "index.html", '<link rel="stylesheet" href="style.css">');
         await write(layout.workspaceDir, "style.css", "body { color: blue; }");
         const foreignFile = path.join(foreign.workspaceDir, "foreign.txt");
@@ -378,14 +416,6 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           await expectContent("host-only.txt", "host private bytes");
         }
         cfg.agents!.defaults!.sandbox!.workspaceAccess = "none";
-        const adminKey = "agent:main:dashboard:admin-files";
-        await save(adminKey, {
-          sessionId: "admin-files-session",
-          updatedAt: 1,
-          visibility: "shared",
-          createdActor: createdBy(admin),
-          sessionRoot: state.workspaceDir,
-        });
         await expectContent("host-only.txt", "host private bytes", admin, adminKey);
         await expectSandboxRequired(adminKey, "host-only.txt", [
           "list",

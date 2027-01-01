@@ -37,6 +37,7 @@ const browserProfilesMock = vi.hoisted(() => ({
 // mock-isolation: Keep persistent registry state outside context provisioning tests.
 vi.mock("./sandbox/registry.js", () => ({
   readRegisteredSandboxRuntimeIds: readRegisteredSandboxRuntimeIdsMock,
+  readSharedSandboxMounts: async () => [],
   updateRegistry: vi.fn(),
 }));
 

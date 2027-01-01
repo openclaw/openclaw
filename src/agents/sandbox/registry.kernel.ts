@@ -501,6 +501,30 @@ function readSandboxRegistryRowInDatabase(
 }
 
 export const sandboxRegistryReadOperations = {
+  "sandboxRegistry.sharedMounts": (_input: Record<string, never>, db: EngineConnection) => {
+    const rows = executeSqliteQuerySync(
+      db,
+      getNodeSqliteKysely<SandboxRegistryDatabase>(db)
+        .selectFrom("sandbox_registry_entries")
+        .selectAll()
+        .where("registry_kind", "in", ["container", "browser"])
+        .where("session_key", "=", "shared"),
+    ).rows;
+    const mounts = rows.flatMap((row) => {
+      const browser = row.registry_kind === "browser";
+      if (
+        !browser &&
+        row.backend_id &&
+        row.backend_id !== "docker" &&
+        row.backend_id !== "podman"
+      ) {
+        return [];
+      }
+      const workspaceDir = parseRegistryEntryJson(row)?.workspaceDir;
+      return typeof workspaceDir === "string" && workspaceDir ? [{ browser, workspaceDir }] : [];
+    });
+    return { type: "sandboxRegistry.sharedMounts" as const, mounts };
+  },
   "sandboxRegistry.list": ({ workspaceDir }: { workspaceDir?: string }, db: EngineConnection) => ({
     type: "sandboxRegistry.list" as const,
     entries: readRegistryRows(db, "container")

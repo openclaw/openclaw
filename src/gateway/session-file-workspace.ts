@@ -4,6 +4,7 @@ import { SANDBOX_AGENT_WORKSPACE_MOUNT } from "../agents/sandbox/constants.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { resolveSandboxSession } from "../agents/sandbox/session-selection.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
+import { resolveSandboxWorkspaceRefusal } from "../agents/sandbox/workspace-layout.js";
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -144,6 +145,11 @@ export async function prepareSessionFileWorkspace(
       : selected.sandbox.workspaceAccess) === "none"
   ) {
     const root = layout?.workspaceDir;
+    if (root && (await resolveSandboxWorkspaceRefusal(root))) {
+      throw sessionMutationForbiddenError(
+        "Ask an administrator to check the sandbox workspace folder and shared mounts before opening files.",
+      );
+    }
     roots = { ...roots, root, spawnedCwd: undefined, diffCwd: undefined, readScope: "root" };
   }
   if (historical && roots.root !== prior?.fileRoot) {

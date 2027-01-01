@@ -21,8 +21,13 @@ import {
   DEFAULT_SOUL_FILENAME,
   ensureSandboxWorkspace,
 } from "../workspace.js";
+import { resolveSandboxConfigForAgent } from "./config.js";
+import { updateBrowserRegistry, updateRegistry } from "./registry.js";
 import { acquireSandboxGatewayOwner } from "./registry.test-support.js";
+import { resolvePreparedSandboxRuntimeStatus } from "./runtime-status.js";
+import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 import { captureSandboxStateOwner } from "./state-owner.js";
+import { ensureSandboxWorkspaceLayout } from "./workspace-layout.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -60,6 +65,68 @@ function waitForGate(
 ) {
   return withinTest(awaitGateBeforeSettlement(gate, task, message), signal);
 }
+
+describe("sandbox workspace preparation", () => {
+  async function setup() {
+    const { root, sandbox, seed } = await workspaceFixture();
+    vi.stubEnv("OPENCLAW_STATE_DIR", root);
+    const config = {
+      agents: {
+        defaults: { skipBootstrap: true, sandbox: { mode: "all", workspaceRoot: sandbox } },
+      },
+    } as const;
+    const cfg = resolveSandboxConfigForAgent(config, "main");
+    const rawSessionKey = "agent:main:main";
+    const runtime = resolvePreparedSandboxRuntimeStatus({
+      cfg: config,
+      sessionKey: rawSessionKey,
+      preparedSessionEntry: null,
+    });
+    const layout = resolveSandboxWorkspaceLayoutPaths({ cfg, rawSessionKey, workspaceDir: seed });
+    return {
+      sandbox,
+      dir: layout.workspaceDir,
+      prepare: () =>
+        ensureSandboxWorkspaceLayout(
+          { config, workspaceDir: seed },
+          { cfg, rawSessionKey, runtime },
+        ),
+    };
+  }
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each(["container", "browser"])("waits for a shared %s to release the parent", async (kind) => {
+    const { sandbox, dir, prepare } = await setup();
+    await fs.mkdir(sandbox);
+    const entry = {
+      sessionKey: "shared",
+      containerName: "previous-shared",
+      image: "test",
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+      workspaceDir: sandbox,
+    };
+    if (kind === "browser") {
+      const alias = path.join(sandbox, "alias");
+      await fs.symlink(sandbox, alias, "junction");
+      await updateBrowserRegistry({ ...entry, workspaceDir: alias, cdpPort: 9222 });
+    } else {
+      await updateRegistry(entry);
+    }
+    await expect(prepare()).rejects.toThrow(/recreate.*shared/i);
+    await expect(fs.stat(dir)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("leaves a redirected workspace and its target alone", async () => {
+    const { sandbox, dir, prepare } = await setup();
+    const target = path.join(sandbox, "other");
+    await fs.mkdir(target, { recursive: true });
+    await fs.symlink(target, dir, "junction");
+    await expect(prepare()).rejects.toThrow(/symbolic link/i);
+    expect(await fs.readdir(target)).toEqual([]);
+  });
+});
 
 describe("ensureSandboxWorkspace", () => {
   it("rejects released hosted custody while queued or during worker filesystem observation", async ({

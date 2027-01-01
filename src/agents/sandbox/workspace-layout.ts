@@ -1,6 +1,8 @@
+import path from "node:path";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { hasErrnoCode } from "../../infra/errno.js";
+import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
@@ -13,13 +15,33 @@ import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contra
 import { ensureSandboxWorkspace } from "../workspace.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
+import { readSharedSandboxMounts } from "./registry.js";
 import type { resolveSandboxSession } from "./session-selection.js";
-import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
+import { isSandboxWorkspaceLink, resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 
 const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
   () => import("../../skills/loading/workspace-skill-sync.runtime.js"),
   "syncWorkspaceSkills",
 );
+
+export async function resolveSandboxWorkspaceRefusal(dir: string): Promise<string | undefined> {
+  const root = path.dirname(dir);
+  for (const { browser, workspaceDir } of await readSharedSandboxMounts()) {
+    if (
+      isPathInside(workspaceDir, root) ||
+      isPathInside(
+        await resolveIdentityPathViaExistingAncestor(workspaceDir),
+        await resolveIdentityPathViaExistingAncestor(root),
+      )
+    ) {
+      return `OpenClaw still lists a shared ${browser ? "browser " : ""}container with the sandbox root mounted. Save any files you need from the container before removing it. Stop the Gateway and run openclaw sandbox recreate${browser ? " --browser" : ""} --session shared.`;
+    }
+  }
+  if (await isSandboxWorkspaceLink(dir)) {
+    return `The sandbox workspace at ${dir} is a symbolic link. Move the link aside and retry to create a separate workspace.`;
+  }
+  return undefined;
+}
 
 export async function ensureSandboxWorkspaceLayout(
   params: {
@@ -69,6 +91,11 @@ export async function ensureSandboxWorkspaceLayout(
     assertCurrent?.();
   }
   if (cfg.workspaceAccess !== "rw") {
+    const refusal = await resolveSandboxWorkspaceRefusal(sandboxWorkspaceDir);
+    assertCurrent?.();
+    if (refusal) {
+      throw new Error(refusal);
+    }
     await ensureSandboxWorkspace(
       sandboxWorkspaceDir,
       agentWorkspaceDir,

@@ -23,6 +23,24 @@ change the shared workspace.
 With SSH and OpenShell, `workspaceAccess` alone does not make files read-only for shell commands. That depends on the remote host or the OpenShell policy.
 </Warning>
 
+### Shared workspaces
+
+With `scope: "shared"` and `none` or `ro` access, sessions share one folder under
+`workspaceRoot`. Private workspaces have separate folders. To find the shared folder, check
+`effectiveHostWorkspaceRoot` in `openclaw sandbox explain --session "<session key>"` for a shared chat.
+
+If an older shared sandbox used `workspaceRoot` itself, OpenClaw leaves those files in place.
+Before using that root again, stop the Gateway and check `openclaw sandbox list` and
+`openclaw sandbox list --browser`. Save any files you need from the old containers.
+[Recreating a sandbox](/cli/sandbox#openclaw-sandbox-recreate) removes files stored only in the container.
+
+- For the old shared Docker or Podman container, run `openclaw sandbox recreate --session shared`.
+- For the shared browser container, run `openclaw sandbox recreate --browser --session shared`.
+
+If OpenClaw reports a symbolic link in place of a workspace folder, move the link aside.
+Restart the Gateway and open a shared chat. Copy only the files you intend to share into the
+new folder. Leave private workspace folders in place.
+
 ### Files and Changes
 
 - **Files** shows the session's own workspace, also when you view someone else's shared session. If your role requires a sandbox, you cannot browse a session that runs on the host.

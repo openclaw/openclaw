@@ -1,6 +1,7 @@
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { resolveUserPath } from "../../infra/home-dir.js";
+import { lstatIfExists } from "../../infra/path-existence.js";
 import { normalizeAgentId, resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { DEFAULT_AGENT_WORKSPACE_DIR } from "../workspace-default.js";
 import { SANDBOX_STATE_DIR } from "./constants.js";
@@ -49,6 +50,10 @@ function resolveSandboxWorkspaceDir(root: string, sessionKey: string) {
   const resolvedRoot = resolveUserPath(root);
   const slug = slugifySessionKey(sessionKey);
   return path.join(resolvedRoot, slug);
+}
+
+export async function isSandboxWorkspaceLink(dir: string): Promise<boolean> {
+  return (await lstatIfExists(dir, "ENOENT"))?.isSymbolicLink() ?? false;
 }
 
 const requiredSessionSubject = (sessionKey: string) =>
@@ -115,7 +120,6 @@ export function resolveSandboxWorkspaceLayoutPaths(params: {
   const agentWorkspaceDir = resolveUserPath(
     params.workspaceDir?.trim() || DEFAULT_AGENT_WORKSPACE_DIR,
   );
-  const workspaceRoot = resolveUserPath(params.cfg.workspaceRoot);
   const scopeKey = resolveSandboxScopeKey(
     params.cfg.scope,
     params.rawSessionKey,
@@ -123,10 +127,7 @@ export function resolveSandboxWorkspaceLayoutPaths(params: {
     params.agentId,
     params.isolationSubject,
   );
-  const sandboxWorkspaceDir =
-    params.cfg.scope === "shared" && !params.isolationSubject
-      ? workspaceRoot
-      : resolveSandboxWorkspaceDir(workspaceRoot, scopeKey);
+  const sandboxWorkspaceDir = resolveSandboxWorkspaceDir(params.cfg.workspaceRoot, scopeKey);
   const workspaceDir =
     params.cfg.workspaceAccess === "rw" ? agentWorkspaceDir : sandboxWorkspaceDir;
   const materializedSkillsRoot = resolveSandboxWorkspaceDir(

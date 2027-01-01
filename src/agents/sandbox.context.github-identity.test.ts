@@ -33,8 +33,10 @@ vi.mock("./sandbox/docker-backend.js", () => ({
   dockerSandboxBackendManager: {},
   podmanSandboxBackendManager: {},
 }));
+// mock-isolation: Keep synthetic identity sandboxes out of the persistent runtime registry.
 vi.mock("./sandbox/registry.js", () => ({
   readRegisteredSandboxRuntimeIds: async () => [],
+  readSharedSandboxMounts: async () => [],
   updateRegistry: vi.fn(),
 }));
 vi.mock("../skills/loading/workspace-skill-sync.runtime.js", () => ({

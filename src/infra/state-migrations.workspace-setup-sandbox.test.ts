@@ -246,6 +246,21 @@ it("takes both durable ownership and the default sandbox root from the requested
   await repair(requested, active, protectedPaths);
 });
 
+it("repairs only the shared copy, leaving the parent and linked copies alone", async () => {
+  const context = setup({ scope: "shared" }, { main: {}, other: { sandbox: { scope: "agent" } } });
+  const root = path.join(context.homeDir, "sandboxes");
+  const active = context.marker("agent:main:main", root, "shared");
+  const parent = path.join(root, MARKER);
+  const saved = path.join(context.homeDir, "saved", MARKER);
+  writeMarkers(active, parent, saved);
+  fs.symlinkSync(
+    path.dirname(saved),
+    path.dirname(context.marker("agent:other:main", root, "agent")),
+    "junction",
+  );
+  await repair(context, active, [parent, saved]);
+});
+
 it("repairs sandbox workspace copies beneath the configured OpenClaw home", async () => {
   const context = setup({ scope: "agent" }, undefined, false);
   const effectiveHome = path.join(context.homeDir, "effective-openclaw-home");

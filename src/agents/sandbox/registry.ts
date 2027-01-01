@@ -117,6 +117,14 @@ export async function readRegistryEntry(
   return reply.entry ? install("container", [reply.entry])[0]! : null;
 }
 
+export async function readSharedSandboxMounts() {
+  const reply = await executeExistingOpenClawStateRead(
+    {},
+    { type: "sandboxRegistry.sharedMounts", input: {} },
+  );
+  return reply?.mounts ?? [];
+}
+
 export async function readRegisteredSandboxRuntimeIds(params: {
   backendId: string;
   scopeKey: string;

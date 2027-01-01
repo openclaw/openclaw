@@ -12,6 +12,7 @@ import { buildSandboxFsMounts, resolveSandboxFsPathWithMounts } from "./fs-paths
 import { createRemoteShellSandboxFsBridge } from "./remote-fs-bridge.js";
 import { createLocalRemoteShellScriptRunner } from "./remote-fs-bridge.test-helpers.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
+import type { SandboxIsolationSubject } from "./types.js";
 import {
   ensureReadOnlyWorkspaceSkillMountSources,
   resolveReadOnlyWorkspaceSkillMounts,
@@ -105,6 +106,44 @@ async function expectWriteRejected(
 }
 
 describe("resolveWorkspaceMounts", () => {
+  it.each(["none", "ro"] as const)(
+    "shares only the shared workspace with %s access",
+    (workspaceAccess) => {
+      const workspaceRoot = makeTempWorkspace();
+      const workspaceDir = makeTempWorkspace();
+      const mount = (
+        scope: "shared" | "agent" | "session",
+        rawSessionKey: string,
+        isolationSubject?: SandboxIsolationSubject,
+      ) => {
+        const layout = resolveSandboxWorkspaceLayoutPaths({
+          cfg: { scope, workspaceAccess, workspaceRoot },
+          rawSessionKey,
+          workspaceDir,
+          isolationSubject,
+        });
+        return resolveSandboxMountSelection({
+          ...layout,
+          workspaceAccess,
+          workdir: "/workspace",
+        }).mounts.find((entry) => entry.containerPath === "/workspace")!;
+      };
+      const shared = mount("shared", "agent:one:main");
+      expect(mount("shared", "agent:two:main")).toEqual(shared);
+      expect(shared.readOnly).toBe(workspaceAccess === "ro");
+      const sources = [
+        shared,
+        mount("agent", "agent:three:main"),
+        mount("session", "agent:one:chat"),
+        mount("shared", "agent:one:guest", { kind: "profile", profileId: "guest" }),
+      ].map((entry) => entry.hostPath);
+      expect(new Set(sources).size).toBe(sources.length);
+      for (const source of sources) {
+        expect(path.dirname(source)).toBe(workspaceRoot);
+      }
+    },
+  );
+
   it("mounts only private case output from the business-agent deployment profile", () => {
     const example = JSON5.parse<OpenClawConfig>(
       fs.readFileSync(
