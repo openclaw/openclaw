@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 import { requireNodeTool } from "../helpers/node-toolchain.js";
 import { commit, initGit, write } from "./mobile-release-git.test-support.js";
@@ -125,11 +126,16 @@ function fixture() {
   fs.mkdirSync(staging);
   seedRows(seed, "synthetic-0");
   write(seed, "fixture.json", JSON.stringify({ agents: 1, sourceAgentSchema: 41, walBytes: 1024 }));
-  const run = (status = 0, env: NodeJS.ProcessEnv = {}) => {
+  const run = (status = 0, env: NodeJS.ProcessEnv = {}, disk?: { shim: string; image: string }) => {
     const paths = { baseline, candidate, node, seed, staging, output };
     const result = spawnSync(
       node,
-      [series, ...Object.entries(paths).flatMap(([key, file]) => ["--" + key, file])],
+      [
+        ...(disk ? ["--import", pathToFileURL(disk.shim).href] : []),
+        series,
+        ...Object.entries(paths).flatMap(([key, file]) => ["--" + key, file]),
+        ...(disk ? ["--compact-image", disk.image] : []),
+      ],
       { encoding: "utf8", env: { ...process.env, ...env, GIT_NO_LAZY_FETCH: "1" } },
     );
     expect(result.status, result.stderr).toBe(status);
@@ -141,8 +147,53 @@ function fixture() {
     }
     return result;
   };
-  return { run, output, seed };
+  return { run, output, seed, root };
 }
+
+it.runIf(process.platform === "darwin")(
+  "keeps a validated arm resumable when the staging volume is busy",
+  () => {
+    const { run, root, output } = fixture();
+    const disk = {
+      shim: path.join(root, "disk.mjs"),
+      image: path.join(root, "synthetic.sparseimage"),
+    };
+    fs.writeFileSync(disk.image, "fixture");
+    fs.writeFileSync(
+      disk.shim,
+      String.raw`import child from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+const exec = child.execFileSync;
+const arg = name => process.argv[process.argv.indexOf(name) + 1];
+child.execFileSync = (bin, args, options) => {
+  if (bin !== "/usr/bin/hdiutil") return exec(bin, args, options);
+  if (args[0] === "info") {
+    return Buffer.from(JSON.stringify({images:[{
+      "image-path":arg("--compact-image"),
+      "system-entities":[{"mount-point":arg("--staging")}]
+    }]}));
+  }
+  if (args[0] === "detach") throw new Error("fixture volume busy");
+  throw new Error("unexpected disk operation");
+};
+syncBuiltinESMExports();`,
+    );
+    for (const label of ["AA1", "AA2"]) {
+      const result = run(1, {}, disk);
+      expect(result.stderr).toContain("fixture volume busy");
+      expect(
+        result.stdout
+          .split("\n")
+          .filter((line) => line.startsWith("PREPARE "))
+          .map((line) => line.split(" ")[1]),
+      ).toEqual([label]);
+      for (const suffix of [".json", "-receipt.json"]) {
+        expect(fs.existsSync(path.join(output, label + suffix))).toBe(true);
+      }
+    }
+  },
+  15000,
+);
 
 const labels = [
   "AA1",

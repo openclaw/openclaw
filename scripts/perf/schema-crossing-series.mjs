@@ -400,14 +400,14 @@ async function main() {
     } finally {
       if (cleanup.length) {
         await Promise.all(cleanup.reverse().map(async (remove) => remove()));
-        if (image) {
-          compact(image, staging);
-        }
         console.log("CLEANED", label);
       }
     }
     publish(result, summary);
     console.log("DONE", label, Number((summary.elapsedMs / 1000).toFixed(3)), "seconds");
+    if (image) {
+      compact(image, staging);
+    }
   }
   console.log("COMPLETE");
 }
