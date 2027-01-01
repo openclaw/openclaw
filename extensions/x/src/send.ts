@@ -21,7 +21,7 @@ import { readXReplyOutcome } from "./outcome.js";
 import { resolveXRecipient } from "./recipient.js";
 import { getXRuntime } from "./runtime.js";
 import { XBudgetExceededError } from "./spend.js";
-import { normalizeXReplyTarget } from "./target.js";
+import { isXPostId, resolveXThreadReply } from "./target.js";
 import { findXUrls } from "./urls.js";
 import { resolveXWorkOrigin } from "./work-origin.js";
 
@@ -157,12 +157,20 @@ function rethrowReplyAuthorizationError(cause: unknown): never {
   throw cause;
 }
 
-function xReceipt(postIds: string[], replyToId: string, hasMedia = false) {
+function xReceipt(postIds: string[], mention: XPost, hasMedia = false) {
   const receipt = createMessageReceiptFromOutboundResults({
-    results: postIds.map((messageId) => ({ channel: "x", messageId, conversationId: replyToId })),
+    results: postIds.map((messageId) => ({
+      channel: "x",
+      messageId,
+      target: { kind: "conversation" as const, id: mention.id },
+    })),
     kind: "text",
-    replyToId,
+    threadId: mention.conversation_id,
+    replyToId: mention.id,
   });
+  for (const [index, part] of receipt.parts.entries()) {
+    part.replyToId = postIds[index - 1] ?? mention.id;
+  }
   if (hasMedia && receipt.parts[0]) {
     receipt.parts[0].kind = "media";
   }
@@ -174,6 +182,8 @@ export async function sendXDelivery(
     cfg: OpenClawConfig;
     accountId?: string | null;
     to: string;
+    threadId?: string | number | null;
+    replyToId?: string | null;
     text: string;
     mediaUrl?: string;
     mediaUrls?: readonly string[];
@@ -195,13 +205,11 @@ export async function sendXDelivery(
   const mediaUrls = [
     ...new Set([...(params.mediaUrl ? [params.mediaUrl] : []), ...(params.mediaUrls ?? [])]),
   ];
-  const replyToId = normalizeXReplyTarget(params.to);
-  if (!replyToId) {
-    throw new PlatformMessageNotDispatchedError(
-      "X requires a reply target: x:<postId> or https://x.com/<handle>/status/<postId>.",
-      { cause: undefined, retryable: false },
-    );
-  }
+  const { target: replyToId, threadId } = resolveXThreadReply({
+    target: params.to,
+    threadId: params.threadId,
+    replyTo: params.replyToId,
+  });
   const readConfig = createRuntimeConfigReader(params.cfg);
   const runtime = getXRuntime();
   const origin = params.sessionKey
@@ -251,6 +259,16 @@ export async function sendXDelivery(
       );
     }
     mention = resolvedMention;
+    if (
+      mention.id !== replyToId ||
+      !isXPostId(mention.conversation_id) ||
+      (threadId && threadId !== mention.conversation_id)
+    ) {
+      throw new PlatformMessageNotDispatchedError(
+        "The X post does not match the reply target and conversation. Check the post URL and thread ID.",
+        { cause: undefined, retryable: false },
+      );
+    }
     if (
       origin &&
       (origin.accountId !== account.accountId ||
@@ -455,7 +473,7 @@ export async function sendXDelivery(
   } catch (cause) {
     if (postIds.length) {
       logger.warn(`partial reply posts=${postIds.join(",")}`);
-      const receipt = xReceipt(postIds, replyToId, media.length > 0);
+      const receipt = xReceipt(postIds, mention, media.length > 0);
       await params.onDeliveryResult?.({ channel: "x", messageId: postIds.at(-1) ?? "", receipt });
       throw createChannelPartialDeliveryError(
         new Error("X reply chain failed after one or more posts were sent", { cause }),
@@ -472,7 +490,7 @@ export async function sendXDelivery(
   return {
     channel: "x" as const,
     messageId: postIds.at(-1) ?? "",
-    receipt: xReceipt(postIds, replyToId, media.length > 0),
+    receipt: xReceipt(postIds, mention, media.length > 0),
     content: chunks.join("\n"),
   };
 }

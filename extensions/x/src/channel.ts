@@ -1,12 +1,9 @@
-import {
-  jsonResult,
-  readStringParam,
-  readStringArrayParam,
-} from "openclaw/plugin-sdk/channel-actions";
+import { readStringParam, readStringArrayParam } from "openclaw/plugin-sdk/channel-actions";
 import { buildChannelConfigSchema, type ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import { defineChannelMessageAdapter } from "openclaw/plugin-sdk/channel-outbound";
 import { buildOpenGroupPolicyWarning } from "openclaw/plugin-sdk/channel-policy";
 import { createStaticReplyToModeResolver } from "openclaw/plugin-sdk/conversation-runtime";
+import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { extractToolSend } from "openclaw/plugin-sdk/tool-send";
 import {
   listXAccountIds,
@@ -21,7 +18,7 @@ import { readXReplyOutcome, xReplyOutcomeGuidance } from "./outcome.js";
 import { getXRuntime } from "./runtime.js";
 import { channelSecrets } from "./secret-contract.js";
 import type { sendXDelivery } from "./send.js";
-import { normalizeXReplyTarget } from "./target.js";
+import { normalizeXReplyTarget, resolveXConversationId, resolveXThreadReply } from "./target.js";
 
 const send = async (params: Parameters<typeof sendXDelivery>[0]) =>
   (await import("./send.js")).sendXDelivery(params);
@@ -128,7 +125,21 @@ export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
       hint: "x:<postId> or https://x.com/<handle>/status/<postId>",
     },
   },
-  threading: { resolveReplyToMode: createStaticReplyToModeResolver("all") },
+  threading: {
+    threadAddressing: "address",
+    operations: { reply: { action: "send", resolveTarget: resolveXThreadReply } },
+    // A conversation ID can constrain the reply, but only X can confirm the
+    // post belongs to it. Keep the post itself as the recipient for binding.
+    deliveryThreadIds: { send: ({ threadId }) => resolveXConversationId(threadId) },
+    // The post selects the reply parent. The conversation scopes the receipt
+    // and must not replace that parent when the agent sends implicitly.
+    buildToolContext: ({ context, hasRepliedRef }) => ({
+      currentChannelId: context.To?.trim() || undefined,
+      currentThreadTs: context.MessageThreadId?.toString(),
+      hasRepliedRef,
+    }),
+    resolveReplyToMode: createStaticReplyToModeResolver("all"),
+  },
   actions: {
     describeMessageTool: ({ cfg, accountId }) =>
       (accountId
@@ -142,6 +153,7 @@ export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
     handleAction: async ({
       action,
       params,
+      reply: resolvedReply,
       cfg,
       accountId,
       sessionKey,
@@ -161,6 +173,15 @@ export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
         cfg,
         accountId,
         to: readStringParam(params, "to", { required: true }),
+        threadId: readStringParam(params, "threadId", {
+          required:
+            (Object.hasOwn(params, "threadId") ? params.threadId : params.thread_id) != null,
+        }),
+        replyToId:
+          resolvedReply?.replyToId ??
+          readStringParam(params, "replyTo", {
+            required: (Object.hasOwn(params, "replyTo") ? params.replyTo : params.reply_to) != null,
+          }),
         text: reply.text,
         mediaUrl: readStringParam(params, "media"),
         mediaUrls: readStringArrayParam(params, "mediaUrls"),
@@ -170,7 +191,13 @@ export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
         assertDirectAdapterHandoff,
         sessionKey,
       });
-      return jsonResult({ ok: true, messageId: result.messageId });
+      const summary = {
+        ok: true,
+        messageId: result.messageId,
+        threadId: result.receipt.threadId,
+        replyToId: result.receipt.parts.at(-1)?.replyToId,
+      };
+      return textResult(JSON.stringify(summary), { ...summary, receipt: result.receipt });
     },
   },
   message,

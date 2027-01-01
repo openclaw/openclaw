@@ -377,6 +377,7 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
         conversation: {
           kind: "group",
           id: post.conversation_id,
+          threadId: post.conversation_id,
           label: thread.label,
         },
         route: {
@@ -384,7 +385,7 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
           accountId: route.accountId,
           routeSessionKey: sessionKey,
         },
-        reply: { to: `x:${post.id}`, replyToId: post.id },
+        reply: { to: `x:${post.id}`, replyToId: post.id, messageThreadId: post.conversation_id },
         message: {
           body: post.text,
           rawBody: post.text,
@@ -511,6 +512,7 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
               cfg: deliveryCfg,
               accountId: account.accountId,
               to: `x:${post.id}`,
+              threadId: post.conversation_id,
               text: payload.text ?? "",
               mediaUrl: payload.mediaUrl,
               mediaUrls: payload.mediaUrls,
