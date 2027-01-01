@@ -1,4 +1,3 @@
-// Ownership backoff at the two production defer sites for queued generated-media delivery.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { SessionDeliveryDeferredError } from "../infra/session-delivery-queue.records.js";
@@ -81,13 +80,11 @@ beforeEach(() => {
 });
 
 describe("generated-media ownership defer delay", () => {
-  // Both sites must reuse the age-based delay; returning the fixed 1 s constant
-  // re-arms the row rewrite once per second for a permanently stuck entry.
   it.each([
     ["a fresh", 0, 1_000],
     ["a two-minute-old", 2 * MINUTE, 4_000],
-    ["a ten-minute-old", 10 * MINUTE, 60_000],
-    ["an hours-old", 6 * 60 * MINUTE, 60_000],
+    ["a ten-minute-old", 10 * MINUTE, 15_000],
+    ["an hours-old", 6 * 60 * MINUTE, 15_000],
   ])("backs off %s transcript write wait", async (_label, ageMs, expected) => {
     mocks.isSessionControllerWorkActive.mockReturnValue(true);
 
@@ -101,7 +98,7 @@ describe("generated-media ownership defer delay", () => {
 
   it.each([
     ["a fresh", 0, 1_000],
-    ["a ten-minute-old", 10 * MINUTE, 60_000],
+    ["a ten-minute-old", 10 * MINUTE, 15_000],
   ])("backs off %s outbound-owner wait", async (_label, ageMs, expected) => {
     await expect(deliver(agedEntry(ageMs, "telegram"))).rejects.toBeInstanceOf(
       SessionDeliveryDeferredError,

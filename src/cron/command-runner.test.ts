@@ -303,7 +303,12 @@ linuxTest("releases backup custody after cancellation during relay startup", asy
 });
 
 it.each([
-  ["owned", SCHEDULED_BACKUP_COMMAND, SCHEDULED_BACKUP_DECLARATION_KEY, true],
+  [
+    "owned",
+    [...SCHEDULED_BACKUP_COMMAND, "--repository", "/daily backups", "--all"],
+    SCHEDULED_BACKUP_DECLARATION_KEY,
+    true,
+  ],
   [
     "offsite",
     ["openclaw", "backup", "create", "--to", "archive"],
@@ -327,9 +332,15 @@ it.each([
     const running = runCronCommandJob({ job });
     try {
       expect(runCommand).toHaveBeenCalledWith(
-        [...argv],
+        ownsBackup ? expect.any(Array) : [...argv],
         expect.objectContaining({ killProcessTree: true, timeoutMs: 600_000 }),
       );
+      if (ownsBackup) {
+        const [executable, ...args] = runCommand.mock.calls[0]?.[0] ?? [];
+        const backupArgs = argv.slice(1);
+        expect(executable).toBe(process.execPath);
+        expect(args.slice(-backupArgs.length)).toEqual(backupArgs);
+      }
       expect(readLifecycleWriteCustody()).toEqual(
         ownsBackup ? [{ phase: "backup", count: 1 }] : [],
       );

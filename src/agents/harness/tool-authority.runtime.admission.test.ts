@@ -260,6 +260,18 @@ describe("host-prepared embedded tool authority", () => {
     },
   );
 
+  it("reports retirement before tool preparation without entering the harness", async () => {
+    await admitted(async ({ admittedRunContext, close }) => {
+      close();
+      const run = vi.fn(async () => {});
+      const refusal = expect(
+        withPreparedEmbeddedRunToolAuthority({ admittedRunContext }, attempt, undefined, run),
+      ).rejects;
+      await refusal.toThrow("The agent run ended. Start a new turn to retry.");
+      expect(run).not.toHaveBeenCalled();
+    });
+  });
+
   it("retries direct authority preparation after a failed snapshot bind", async () => {
     await withOperation(async ({ admittedRunContext, operation }) => {
       const internal = {

@@ -1,3 +1,5 @@
+import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
+import { normalizeSessionKeyPreservingOpaquePeerIds } from "../../../sessions/session-key-utils.js";
 import {
   emitSessionLifecycleEvent,
   type SessionLifecycleEvent,
@@ -12,6 +14,8 @@ import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-w
 import {
   matchesSubagentChildSessionOwner,
   resolveRecordedRequester,
+  resolveSubagentChildAgentId,
+  resolveSubagentSessionAddress,
 } from "./subagent-child-owner-match.js";
 import {
   isDeliveryTerminalForRequesterSettle,
@@ -59,15 +63,20 @@ import type { SubagentRunMaintenanceRecord, SubagentRunRecord } from "./subagent
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import { latestSubagentRun, recordLatestSubagentRun } from "./subagent-run-generation.js";
 import { hasSubagentRunEnded, isRetainedUnendedSubagentRun } from "./subagent-run-liveness.js";
-import type { SubagentSessionReadLookup } from "./subagent-session-read-scope.js";
+import type {
+  SubagentSessionReadLookup,
+  SubagentSessionReadContext,
+} from "./subagent-session-read-scope.js";
 
 const persistedSubagentRunsReadCache: SubagentRunsCache<SubagentRunRecord> = {
   state: {},
+  indexed: true,
   copy: compactSubagentRunForMemory,
   project: (entry) => entry,
 };
 const persistedSubagentSessionListRunsReadCache: SubagentRunsCache<SubagentRunReadRecord> = {
   state: {},
+  indexed: true,
   copy: immutableSubagentRunSessionList,
   project: immutableSubagentRunSessionList,
 };
@@ -328,10 +337,43 @@ export async function prepareSubagentRegistrationRows(
     });
 }
 
+function createRunIdMatcher(requested: ReadonlySet<string>) {
+  return (entry: SubagentRunReadRecord) =>
+    requested.has(entry.runId) || Boolean(entry.swarmRunId && requested.has(entry.swarmRunId));
+}
+
 export function getSubagentRunsSnapshotForRead(
   inMemoryRuns: Map<string, SubagentRunRecord>,
+  runId?: string,
 ): Map<string, SubagentRunRecord> {
-  return getSubagentRunsSnapshot(inMemoryRuns, persistedSubagentRunsReadCache);
+  const cache = persistedSubagentRunsReadCache;
+  if (runId === undefined) {
+    return getSubagentRunsSnapshot(inMemoryRuns, cache);
+  }
+  const ids = new Set([runId]);
+  const persisted = shouldReadPersistedSubagentRuns()
+    ? loadPersistedSubagentRunsForRead(cache)
+    : undefined;
+  const durableIds = persisted ? getSessionListLookup(cache, persisted).selectRunIds(ids) : [];
+  const liveIds = getSubagentSessionReadLookup(inMemoryRuns).selectRunIds(ids, durableIds);
+  return getSubagentRunsSnapshot(inMemoryRuns, cache, {
+    matches: createRunIdMatcher(ids),
+    liveRunIds: new Set(liveIds),
+    load: () => (persisted ? indexedSnapshotRows(persisted, durableIds) : []),
+  });
+}
+
+export function getSubagentSwarmRequesterRunsForRead(
+  inMemoryRuns: Map<string, SubagentRunRecord>,
+  requesterSessionKey: string,
+) {
+  const cache = persistedSubagentSessionListRunsReadCache;
+  const compact = shouldReadPersistedSubagentRuns()
+    ? loadPersistedSubagentRunsForRead(cache)
+    : new Map<string, SubagentRunReadRecord>();
+  return mergeSubagentRunReadScope(inMemoryRuns, cache, compact, {
+    swarmRequesterSessionKey: requesterSessionKey,
+  });
 }
 
 export function getSubagentSessionListRunsSnapshotForChildSessions(
@@ -401,8 +443,7 @@ export async function prepareSubagentRunsSnapshotForRunIds(
   options: { yieldedChildren?: boolean } = {},
 ): Promise<PreparedSubagentRunsRead> {
   const requested = new Set(runIds.map((runId) => runId.trim()));
-  const matches = (entry: SubagentRunReadRecord) =>
-    requested.has(entry.runId) || Boolean(entry.swarmRunId && requested.has(entry.swarmRunId));
+  const matches = createRunIdMatcher(requested);
   const prepared = await prepareSubagentRunReadSnapshot({
     inMemoryRuns,
     fullCache: persistedSubagentRunsReadCache,
@@ -531,17 +572,21 @@ export function getSubagentSessionListRunsSnapshotForRead(
     const cached = shouldReadPersistedSubagentRuns()
       ? getPersistedSubagentRunsSnapshot(cache)
       : null;
+    const liveKeys = getSubagentSessionReadLookup(inMemoryRuns).selectControllers(keys);
     if (!cached) {
       if (!shouldReadPersistedSubagentRuns()) {
         return getSubagentRunsSnapshot(inMemoryRuns, cache, {
           matches,
+          liveRunIds: new Set(liveKeys),
         });
       }
       throw new Error("Subagent session-list facts must be prepared before synchronous reads");
     }
     const lookup = getSessionListLookup(cache, cached);
+    const persistedKeys = lookup.selectControllers(keys);
     return getSubagentRunsSnapshot(inMemoryRuns, cache, {
-      load: () => indexedSnapshotRows(cached, lookup.selectControllers(keys)),
+      load: () => indexedSnapshotRows(cached, persistedKeys),
+      liveRunIds: new Set([...liveKeys, ...persistedKeys]),
       matches,
     });
   }
@@ -564,6 +609,7 @@ export function getSubagentControlRunsSnapshotForRead(
 export function getSubagentSessionListRunsSnapshotForSessions(
   inMemoryRuns: Map<string, SubagentRunRecord>,
   sessionKeys: readonly string[],
+  context: SubagentSessionReadContext = { cfg: getRuntimeConfigSnapshot({ capture: true }) },
 ): Map<string, SubagentRunReadRecord> {
   if (!sessionKeys.some((key) => key.trim())) {
     return new Map();
@@ -572,7 +618,7 @@ export function getSubagentSessionListRunsSnapshotForSessions(
   const cached = shouldReadPersistedSubagentRuns() ? getPersistedSubagentRunsSnapshot(cache) : null;
   const live = getSubagentSessionReadLookup(inMemoryRuns);
   const lookup = cached ? getSessionListLookup(cache, cached) : live;
-  const indexed = lookup.selectSessions(sessionKeys, live);
+  const indexed = lookup.selectSessions(sessionKeys, live, context);
   const persisted = cached ? indexedSnapshotRows(cached, indexed.cacheKeys) : [];
   return getSubagentRunsSnapshot(inMemoryRuns, cache, {
     load: () => {
@@ -581,11 +627,12 @@ export function getSubagentSessionListRunsSnapshotForSessions(
       }
       throw new Error("Subagent session-list facts must be prepared before synchronous reads");
     },
-    liveRunIds: new Set([
-      ...live.selectChildren(indexed.sessionKeys),
-      ...persisted.map((entry) => entry.runId),
-    ]),
-    matches: (entry) => indexed.sessionKeys.has(entry.childSessionKey.trim()),
+    liveRunIds: new Set([...indexed.liveCacheKeys, ...persisted.map((entry) => entry.runId)]),
+    matches: (entry) =>
+      indexed.sessionKeys.has(normalizeSessionKeyPreservingOpaquePeerIds(entry.childSessionKey)) ||
+      indexed.sessionKeys.has(
+        resolveSubagentSessionAddress(entry.childSessionKey, resolveSubagentChildAgentId(entry)),
+      ),
   });
 }
 

@@ -719,19 +719,19 @@ export interface ExtensionAPI {
     options?: { deliverAs?: "steer" | "followUp" },
   ): void;
 
-  /** @deprecated Await appendEntryAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await appendEntryAsync. Removal is pending until published plugins have migrated. */
   appendEntry(customType: string, data?: unknown): void;
 
   appendEntryAsync(customType: string, data?: unknown): Promise<string>;
 
-  /** @deprecated Await setSessionNameAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await setSessionNameAsync. Removal is pending until published plugins have migrated. */
   setSessionName(name: string): void;
 
   setSessionNameAsync(name: string): Promise<void>;
 
   getSessionName(): string | undefined;
 
-  /** @deprecated Await setLabelAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await setLabelAsync. Removal is pending until published plugins have migrated. */
   setLabel(entryId: string, label: string | undefined): void;
 
   setLabelAsync(entryId: string, label: string | undefined): Promise<void>;
@@ -805,7 +805,7 @@ export interface ExtensionRuntimeState {
 /**
  * Action implementations for ExtensionAPI methods.
  * Provided to runner.initialize(), copied into the shared runtime.
- * @deprecated Use ExtensionActionsV2. Supported through 2026-12-31. Removal in the first January 2027 stable release.
+ * @deprecated Use ExtensionActionsV2. Removal is pending until published plugins have migrated.
  */
 export interface ExtensionActions extends Pick<
   ExtensionAPI,
@@ -853,7 +853,7 @@ export interface ExtensionCommandContextActions extends Pick<
 /**
  * Full runtime = state + actions.
  * Created by loader with throwing action stubs, completed by runner.initialize().
- * @deprecated Use ExtensionRuntimeV2. Supported through 2026-12-31. Removal in the first January 2027 stable release.
+ * @deprecated Use ExtensionRuntimeV2. Removal is pending until published plugins have migrated.
  */
 export interface ExtensionRuntime
   extends

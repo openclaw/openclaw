@@ -74,9 +74,11 @@ public struct ClientCredentialReceipt: Codable, Sendable {
         self.sharedFile = sharedFile
     }
 
+    /// Path and inode identify the shared file, here and in the TypeScript owner. The device number is not identity:
+    /// macOS can renumber an APFS volume across reboots and updates, and the TypeScript owner refreshes it when it
+    /// next opens this root.
     package func matchesSharedFile(_ current: SharedFile?) -> Bool {
-        guard self.source?.kind == "independent" else { return self.sharedFile == current }
-        return self.sharedFile?.path == current?.path && self.sharedFile?.ino == current?.ino
+        self.sharedFile?.path == current?.path && self.sharedFile?.ino == current?.ino
     }
 }
 

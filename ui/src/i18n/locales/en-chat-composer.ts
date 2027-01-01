@@ -11,6 +11,9 @@ const catalog = {
       textOnlySuggestions: "Suggestions are text only.",
       composerInput: "Chat composer",
       workspaceRemoved: "This conversation’s workspace was removed.",
+      workspaceRestoring: "Restoring workspace…",
+      workspaceUnavailableDetail:
+        "OpenClaw can’t restore this conversation’s workspace automatically. Ask an administrator to recover the original workspace, or start a new conversation.",
       predictionHint: "Tab to complete",
       predictionAvailable:
         "Suggested message: {text}. Press Tab to use it, or Escape to dismiss. It won’t be sent automatically.",
@@ -40,7 +43,6 @@ const catalog = {
       emojiSuggestions: "Emoji suggestions",
       placeholder: "Message {name}",
       emptyHint: "Type a message first.",
-      preparingModel: "Preparing model",
       responding: "{name} is responding",
       sendingMessage: "Sending message",
       working: "{name} is working",
@@ -106,6 +108,8 @@ const catalog = {
         quotaAccountUnknown: "Quota account unknown",
         openUsage: "Open usage dashboard",
         resets: "Resets {time}",
+        runsOut: "Runs out ~{time}",
+        runsOutHint: "Runs out around {time} at this pace. Resets {reset}.",
         usageCredits: "Usage credits",
         budgetValue: "{used} of {limit}",
         limitFiveHour: "5-hour",
@@ -141,6 +145,8 @@ const catalog = {
       microphoneStopped: "Microphone input stopped. Choose an available input and start again.",
       microphoneFallback: "Microphone {number}",
       recordAudio: "Record audio",
+      sideChatQuotedSkill:
+        "Not sent. The quote could activate a skill. Cancel the reply and send your question again.",
       recordingMainChatOnly:
         "Side chat cannot send recordings. Remove the command to send this recording in the main chat.",
       recordingAudio: "Recording…",
@@ -164,6 +170,7 @@ const catalog = {
       splitTalkProvidersUnavailable: "Talk needs a transcription provider and a speech provider.",
       splitTalkSpeechUnavailable: "No speech provider is configured.",
       dictationProviderUnavailableShort: "No transcription provider is configured.",
+      dictationDeferred: "Dictation isn’t available in external sessions.",
       talkCapabilityChecking: "Checking provider availability…",
       talkCapabilityUnknown: "Couldn’t check provider availability. Try again.",
       configureCapability: "Configure",
@@ -220,8 +227,15 @@ const catalog = {
       connectionPending: "Finishing connection recovery. Try sending again when it is ready.",
       destinationMismatch:
         "The saved destination doesn’t match this queued message. Nothing was sent. Review or discard it.",
+      recordingDestinationUnknown:
+        "Chat couldn’t verify this recording’s destination. Choose Play to listen or Retry to send it here.",
+      savedRecording: "Saved on this device",
+      sendRecording: "Send",
+      notPaused: "Stopped. The waiting messages couldn’t be paused and will still run.",
+      recordingStorageFull: "This recording is only in this tab. Download it before leaving.",
       editSourceChanged:
         "The queued message changed. Your edit is still here. Copy it, cancel editing, then review the queue and try again.",
+      editStatusChanged: "The message status changed. Use the actions now shown for this message.",
       editStorageFailed:
         "Couldn’t save your edit. Keep this tab open. Copy your edit, free browser storage, then try again.",
       full: "The message queue is full. Remove a queued message to make room.",
@@ -229,32 +243,15 @@ const catalog = {
       notSent: "Not sent",
       retry: "Retry",
       retryQueuedMessage: "Retry queued message",
+      retryQueuedMessageAt: "{action} {position} of {count}",
+      edit: "Edit",
+      editUnsentMessage: "Edit unsent message",
       discard: "Discard",
       discardPendingMessage:
         "Discard this local copy. This does not cancel a message already received by the Gateway.",
       steer: "Steer",
       steerQueuedMessage: "Steer queued message",
-      resume: "Resume",
-      resumePaused: "Resume paused",
-      clearPaused: "Clear paused",
-      clearPausedQueue: "Clear paused messages",
-      removeQueuedMessage: "Remove queued message",
-      reorderQueuedMessage: "Reorder queued message with the arrow keys",
-      reorderUnavailable: "This message holds its place and cannot be reordered",
-      editQueuedMessage: "Edit queued message",
-      moreActions: "More queued message actions",
-      cancelEdit: "Cancel editing and keep the queued message",
       states: {
-        followup: "Queued",
-        applyingSettings: "Applying session settings",
-        blockedByReview:
-          "Queue paused. Review or discard the earlier held message in the conversation.",
-        pausedByStop: "Queue paused",
-        somePausedByStop: "{count} paused",
-        paused: "Paused",
-        pausedByStopReason: "You requested a stop",
-        runningCommand: "Running command",
-        sending: "Sending…",
         waitingToSend: "Waiting to send",
         waitingForReconnect: "Waiting for reconnect",
         needsReview: "Needs review",
@@ -288,6 +285,7 @@ const catalog = {
     },
     permissions: {},
     voice: {
+      remoteEnded: "The remote Talk session ended.",
       asking: "Asking the agent…",
       replyFailed: "The voice reply was interrupted. Start Talk again to retry.",
       replyTimedOut: "Talk stopped waiting for the reply. Check Chat for a response.",

@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { deserialize } from "node:v8";
-import { zstdDecompressSync } from "node:zlib";
+import { threadId } from "node:worker_threads";
 import { requestGitWorkerEffect } from "../../infra/git-worker-context.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { decodeLocalWorkspaceTree } from "./local-workspace-cas.js";
 import { prepareLocalWorkspaceFingerprints } from "./local-workspace-fingerprints.js";
+import type { LocalWorkspaceScanReuse } from "./local-workspace-manifest-scan.js";
 import {
   createLocalWorkspaceManifestTree,
   type LocalWorkspaceManifestRecord,
@@ -41,7 +42,12 @@ import {
 } from "./workspace-manifest.js";
 
 let preparedLocalManifest:
-  | { owner: string; records: Map<string, LocalWorkspaceManifestRecord> }
+  | {
+      owner: string;
+      operation: string;
+      records: Map<string, LocalWorkspaceManifestRecord>;
+      reuse?: LocalWorkspaceScanReuse;
+    }
   | undefined;
 
 function decodeUtf8(bytes: Uint8Array): string {
@@ -144,22 +150,27 @@ export async function executeWorkspaceManifestComputation(
     case "workspace.manifest.local": {
       const { executeLocalWorkspaceManifestRead } =
         await import("./local-workspace-manifest-scan.js");
-      const owner = command.input.owner;
-      let records =
-        preparedLocalManifest?.owner === owner ? preparedLocalManifest.records : undefined;
+      const { owner, operation } = command.input;
+      const prepared = preparedLocalManifest?.owner === owner ? preparedLocalManifest : undefined;
+      let records = prepared?.records;
       preparedLocalManifest = undefined;
       const bytes = await requestGitWorkerEffect({
         type: "workspace.manifest.read",
-        input: { knownTreeRoot: records?.get("")?.treeRef },
+        input: { knownTreeRoot: records?.get("")?.treeRef, workerId: threadId },
       });
       // SAFETY: The state reader captures both arguments from the admitted request.
-      const [snapshot, action] = deserialize(zstdDecompressSync(bytes)) as Parameters<
+      const [snapshot, action] = deserialize(bytes) as Parameters<
         typeof executeLocalWorkspaceManifestRead
       >;
       if (snapshot.records) {
         records = decodeLocalWorkspaceTree(snapshot.records, !snapshot.row.tree_root_digest);
       }
-      const result = await executeLocalWorkspaceManifestRead(snapshot, action, records);
+      const prior = prepared?.operation === operation ? prepared.reuse : undefined;
+      const reuse =
+        action.kind === "probe" || (action.kind === "scan" && !action.prehash)
+          ? (prior ?? { hashes: new Map() })
+          : undefined;
+      const result = await executeLocalWorkspaceManifestRead(snapshot, action, records, reuse);
       if (
         records?.has("") &&
         snapshot.row.tree_root_digest &&
@@ -168,7 +179,33 @@ export async function executeWorkspaceManifestComputation(
           action.kind === "materialize" ||
           action.kind === "archive")
       ) {
-        preparedLocalManifest = { owner, records };
+        const finishedPair =
+          (action.kind === "scan" || action.kind === "probe") &&
+          action.target === "projection" &&
+          result.kind === "scan";
+        preparedLocalManifest = {
+          owner,
+          operation,
+          records,
+          reuse: finishedPair ? undefined : reuse,
+        };
+        if (
+          command.input.pairProbes &&
+          action.kind === "probe" &&
+          action.target === "canonical" &&
+          result.kind === "scan" &&
+          result.previousRoot === result.resultingRoot &&
+          !result.observation
+        ) {
+          const projection = await executeWorkspaceManifestComputation({
+            type: "workspace.manifest.local",
+            input: { owner, operation },
+          });
+          if (projection.kind === "scan") {
+            projection.oversizedFiles = result.oversizedFiles;
+          }
+          return projection;
+        }
       }
       return result;
     }
@@ -282,13 +319,10 @@ export async function executeWorkspaceManifestComputation(
     case "workspace.manifest.reference": {
       const { readActualWorkspaceManifestImpl } = await import("./workspace-actual-manifest.js");
       const input = decodeManifestValue(command);
-      const empty =
+      const fingerprints =
         command.type === "workspace.manifest.initial"
-          ? createLocalWorkspaceManifestTree([])
+          ? prepareLocalWorkspaceFingerprints(new Map<string, never>(), "", null, Date.now())
           : undefined;
-      const fingerprints = empty
-        ? prepareLocalWorkspaceFingerprints(empty, empty.get("")!.treeRef, null, Date.now())
-        : undefined;
       const result = await withHashes(input.hashes, () =>
         readActualWorkspaceManifestImpl(
           {
@@ -302,7 +336,7 @@ export async function executeWorkspaceManifestComputation(
             preserveDirectories: input.preserveDirectories && new Set(input.preserveDirectories),
           },
           undefined,
-          fingerprints?.observe,
+          fingerprints && ((relative, identity) => fingerprints.observe(relative, identity)),
         ),
       );
       if (fingerprints) {
@@ -316,7 +350,12 @@ export async function executeWorkspaceManifestComputation(
           value: {
             rawManifest,
             manifestRef,
-            projectionFingerprints: fingerprints.encode(records, records.get("")!.treeRef),
+            projectionFingerprints: fingerprints.encode(
+              records,
+              records.get("")!.treeRef,
+              undefined,
+              Date.now(),
+            ),
           },
         };
       }

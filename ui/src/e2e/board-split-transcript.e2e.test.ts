@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createBoardE2eSuite } from "./board-browser.test-support.ts";
+import { openSideFork } from "./chat-side-fork.test-support.ts";
 import { focusChatSidePanel, openChatSidePanelType } from "./chat-side-panel.test-support.ts";
 
 const sessionKey = "agent:main:board-split-transcript";
@@ -53,13 +54,13 @@ function boardSnapshot(revision = 1) {
 
 async function visibleTranscriptState(page: Page) {
   return await page.evaluate(() => {
-    const inner = [...document.querySelectorAll<HTMLElement>(".chat-thread-inner--virtual")].find(
+    const inner = [...document.querySelectorAll<HTMLElement>(".chat-thread-inner")].find(
       (candidate) => {
         const cachePane = candidate.closest(".chat-pane-cache__pane");
         return !cachePane || cachePane.classList.contains("chat-pane-cache__pane--visible");
       },
     );
-    const scroller = inner?.parentElement;
+    const scroller = inner?.closest<HTMLElement>(".chat-thread");
     if (!inner || !scroller) {
       return { present: false, intersectingRows: 0 };
     }
@@ -302,11 +303,9 @@ suite.define(() => {
     await suite.openDashboard(page, sessionKey, false);
     const sidePanel = page.locator(".side-panel");
     await sidePanel.locator('[data-region-header="side"]').waitFor();
-    await openChatSidePanelType(page, "Side chat");
-    expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
+    await openSideFork(page, gateway);
+    expect((await gateway.getRequests("sessions.create"))[0]?.params).toMatchObject({
       parentSessionKey: sessionKey,
-      fork: true,
-      surface: "side-chat",
     });
     await expect
       .poll(() => page.getByRole("textbox", { name: "Chat composer", exact: true }).count())

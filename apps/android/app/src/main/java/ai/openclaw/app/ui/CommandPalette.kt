@@ -92,7 +92,8 @@ internal fun CommandPalette(
     sessions
       .filter { session ->
         val title = sessionPresentationTitle(session) { nativeString("Main thread") }
-        commandSessionMatches(title = title, query = normalizedQuery)
+        (normalizedQuery.isNotEmpty() || !isActiveMemorySessionKey(session.key)) &&
+          commandSessionMatches(title = title, query = normalizedQuery)
       }.take(5)
 
   Surface(modifier = Modifier.fillMaxSize(), color = ClawTheme.colors.canvas, contentColor = ClawTheme.colors.text) {
@@ -188,7 +189,7 @@ internal fun commandItems(
     add(CommandAction.Sessions)
     add(CommandAction.Settings(SettingsRoute.ProvidersModels))
     add(CommandAction.Settings(SettingsRoute.Home))
-    if (query.isNotEmpty()) addAll(SettingsRoute.entries.map { CommandAction.Settings(it) })
+    if (query.isNotEmpty()) addAll(SettingsRoute.entries.filter { it != SettingsRoute.SignOut }.map { CommandAction.Settings(it) })
   }.distinct()
     .filter { it !is CommandAction.Settings || it.route.isAvailable(desktopObserveAvailable) }
     .map { action ->

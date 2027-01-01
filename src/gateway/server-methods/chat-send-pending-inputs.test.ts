@@ -18,7 +18,9 @@ import type { SessionPendingInputReceipt } from "../../config/sessions/session-a
 import { listLiveSessionPendingInputs } from "../../config/sessions/session-accessor.sqlite-pending-inputs.js";
 import { prepareSqliteScope } from "../../config/sessions/session-accessor.sqlite-scope.js";
 import { readSessionQueuedInputPage } from "../../config/sessions/session-pending-input-history.js";
+import * as pendingReceipts from "../../config/sessions/session-pending-input-receipts.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import {
   GatewayDrainingError,
@@ -49,7 +51,9 @@ import {
   setClientProfile,
   useBrowserFollowupFixture,
 } from "./chat-send-pending-inputs.test-support.js";
+import { flushPendingSessionsChangedEvents } from "./session-change-event.js";
 import { createSessionMutationCatalog } from "./sessions-mutations.native-consent.test-support.js";
+import { initializeSessionReadContext } from "./sessions-read-cache.test-support.js";
 import type { RespondFn } from "./types.js";
 installGatewayTestHooks();
 const createBrowserFollowupFixture = useBrowserFollowupFixture();
@@ -101,6 +105,24 @@ async function admitPending(fixture: FollowupFixture) {
 }
 
 describe("ordinary chat input admission", () => {
+  it("leaves no run behind when an edit is refused or its original can't be checked", async () => {
+    await using fixture = await createBrowserFollowupFixture();
+    const edit = {
+      ...fixture.params,
+      queueMode: "followup" as const,
+      replacesQueued: "gone",
+    };
+    const sendEdit = () => fixture.send(vi.fn<RespondFn>(), undefined, edit);
+    expectNotStarted(await sendEdit());
+    expect(getAgentRunContext(edit.idempotencyKey)).toBeUndefined();
+    vi.spyOn(pendingReceipts, "readSessionPendingInputReceiptsInWorker").mockRejectedValueOnce(
+      new Error("receipts unavailable"),
+    );
+    edit.idempotencyKey = "second-edit";
+    await expect(sendEdit()).rejects.toThrow("receipts unavailable");
+    expect(getAgentRunContext(edit.idempotencyKey)).toBeUndefined();
+  });
+
   it("records the admitted Memory sources independently of editable chat text", async () => {
     await using fixture = await createBrowserFollowupFixture({ preserveContent: true });
     fixture.client.connect.client = {
@@ -323,16 +345,25 @@ describe("ordinary chat input admission", () => {
         ...selected,
         previous: { provider: "openai", model: autoFallback ? "selected-model" : "previous-model" },
       };
-      const clone = vi.spyOn(globalThis, "structuredClone");
       const { scope, params, context, approvedContent, activeTranscript } = fixture;
+      // A real subscriber needs the projection that owns the private row. Without it the
+      // Gateway can only invalidate the list, which carries no session or send event.
+      await initializeSessionReadContext(context);
+      const clone = vi.spyOn(globalThis, "structuredClone");
       const readPending = () =>
         Promise.allSettled([listSessionPendingInputs(scope)]).then(([result]) => result);
       let transcriptAtAck: ReturnType<typeof loadTranscriptEventsSync> | undefined;
       let pendingAtAck: ReturnType<typeof readPending> | undefined;
       let pendingAtNotification: ReturnType<typeof readPending> | undefined;
       context.getSessionEventSubscriberConnIds = () => new Set(["observer"]);
-      vi.spyOn(context, "broadcastToConnIds").mockImplementation((event, payload) => {
-        if (event === "sessions.changed" && isRecord(payload) && payload.reason === "send") {
+      vi.spyOn(context, "broadcastToConnIds").mockImplementation((event, payload, connIds) => {
+        if (
+          event === "sessions.changed" &&
+          connIds.has("observer") &&
+          isRecord(payload) &&
+          payload.reason === "send" &&
+          payload.sessionKey === scope.sessionKey
+        ) {
           pendingAtNotification = readPending();
         }
       });
@@ -367,6 +398,7 @@ describe("ordinary chat input admission", () => {
           status: "fulfilled",
           value: { total: 1, items: [expectedInput] },
         });
+        await flushPendingSessionsChangedEvents(context);
         expect(await pendingAtNotification).toEqual(await pendingAtAck);
         const recorder = await fixture.dispatchedRecorder;
         expect(loadSessionEntry(scope)?.lastSubmittedModel).toEqual(

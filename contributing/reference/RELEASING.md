@@ -53,9 +53,10 @@ and live-authority gates.
 
 ## Release cadence
 
-Normally publish beta, validate, then promote stable. Core and every published
-official npm plugin must have `beta` at least as new as `latest`; preserve a newer
-beta. Prereleases precede their same-base final. Final versions normally require stable
+Normally publish beta, validate, then promote stable. After stable publication, manually raise
+missing or older core and official plugin `beta` tags to each package's `latest`;
+preserve newer betas. This follow-up does not gate stable verification or closeout.
+Prereleases precede their same-base final. Final versions normally require stable
 validation even when first published to beta.
 
 ## Release validation
@@ -122,6 +123,12 @@ command only if GitHub says the caller may approve; otherwise use an eligible
 reviewer. Unreadable approval status is **unknown**, not none, and monitoring
 continues. Anonymous rate-limit fallback applies only to public evidence, not
 caller-specific approval reads.
+
+The npm, Docker, and ClawHub approval environments require a release manager,
+who may approve a deployment they initiate. The signed APK and desktop signing
+environments allow jobs based on the deployment ref alone. Administrator bypass
+is disabled for these environments. Store staging continues from `main` on its
+existing schedule, with public promotion in the store consoles.
 
 ### Resume activation while ClawHub recovery is independent
 
@@ -192,9 +199,15 @@ derives protected tooling tag/SHA from the parent. Both correlate npm/ClawHub
 children by exact parent run, attempt, and tooling identity. They stop for pending
 parent/child approvals or failed runs/jobs (including `continue-on-error` Windows
 notification); otherwise wait for tree success. GitHub reads only: no approval,
-rerun, cancel, dispatch, or publication. A pending gate prints the next action:
-approve it now, except a fast-track run's initial `npm-release` gate, which a
-human release manager approves. Rate limits trigger extended backoff.
+rerun, cancel, dispatch, or publication. Rate limits trigger extended backoff.
+
+For resumed stable closeout after successful GitHub activation and separately
+verified Docker publication, **leave the duplicate `docker-release` gate waiting**
+until the closeout manifest is recorded. Do not approve, reject, or cancel it.
+The watcher reports pending environments, not proof of separate publication.
+Verify the exact runs before acting. Approve ordinary Docker and other eligible
+pending gates promptly and individually; a fast-track run's initial `npm-release`
+gate requires a human release manager.
 
 | Exit | Meaning                                                                  |
 | ---- | ------------------------------------------------------------------------ |

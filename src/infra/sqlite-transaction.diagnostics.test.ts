@@ -178,6 +178,7 @@ it("names the admitted writer in a contending BEGIN and clears it after rollback
 });
 
 it.each([
+  "session.actor.appendTranscriptEvent",
   "session.archive.materialize",
   "session.lifecycle.delete",
   "session.cold.batch",
@@ -187,6 +188,7 @@ it.each([
   "session.metadata.append",
   "trajectory.runtime.append",
   "session context snapshot read",
+  "sessions.history.read",
   "cold transcript selection",
   "sessions.transcript-maintenance",
   "sessions.transcript-hydration.cron-model",
@@ -374,6 +376,8 @@ it.each(["callback", "commit"])("attributes a metadata relay wait during %s", (s
       prepareMs: 0,
       beginMs: 0,
       sqlMs: 7,
+      statementExecutionMs: 0,
+      callbackOtherMs: 7,
       hostAdmissionWaitMs: 0,
       databaseAdmissionWaitMs: 1_000,
       commitMs: 3,

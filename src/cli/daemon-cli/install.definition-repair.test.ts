@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -132,6 +133,11 @@ vi.mock("../../daemon/exec-file.js", async (importOriginal) => ({
   execFileUtf8: async (
     ...[command, args, options]: Parameters<typeof import("../../daemon/exec-file.js").execFileUtf8>
   ) => {
+    if (command === "loginctl") {
+      expect(args).toEqual(["show-user", os.userInfo().username, "-p", "Linger"]);
+      expect(options?.timeout).toBe(5_000);
+      return nativeResult("Linger=yes");
+    }
     if (
       command !== "systemctl" ||
       args[0] !== "--user" ||
@@ -499,6 +505,11 @@ describe.skipIf(process.platform === "win32")("service definition repair", () =>
       await install().catch((error: unknown) => {
         throw new Error(response().error ?? String(error), { cause: error });
       });
+    }
+    if (mode === "explicit install") {
+      expect(response().warnings ?? []).not.toContainEqual(
+        expect.stringContaining("enable-linger"),
+      );
     }
     const unit = await read(f.source);
     expect(unit).toContain("KillMode=mixed");

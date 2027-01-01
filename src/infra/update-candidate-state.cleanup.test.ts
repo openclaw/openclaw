@@ -6,8 +6,7 @@ import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import {
   fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
+  useFixtureReceipts,
 } from "../../test/helpers/fixture-receipts.js";
 import { isProcessAlive } from "../../test/helpers/process-wait.js";
 import { withinTest } from "../../test/helpers/promise.js";
@@ -26,23 +25,20 @@ import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-wor
 import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-directory.js";
 import { removeTempDirectory } from "./sqlite-readonly-location-cleanup.js";
 import { createSqliteSnapshotStagingDirectorySync } from "./sqlite-snapshot-staging.js";
-import { prepareUpdateCandidateStateSnapshot } from "./update-candidate-snapshot.js";
+import {
+  captureStateOperation,
+  snapshotFixture,
+  stateClock,
+} from "./update-candidate-state-fixtures.test-support.js";
 import { readUpdateStateSchemaVersions } from "./update-candidate-state.js";
 import { withStateInspectionCleanup } from "./update-candidate-state.process.js";
 import {
-  captureUpdateCandidateDeadline,
   inventoryUpdateCandidateStateWorker,
   materializeUpdateCandidateStateWorker,
 } from "./update-candidate-state.test-support.js";
 import { updateRunStepsFromResultStep } from "./update-run-step.js";
 
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
 async function fixtureEventBeforeSettlement(
   file: string,
@@ -60,7 +56,7 @@ async function fixtureEventBeforeSettlement(
       throw error;
     });
   });
-  await Promise.race([receipts.waitFor(file, "ready"), settled]);
+  await Promise.race([getReceipts().waitFor(file, "ready"), settled]);
 }
 
 let root: string;
@@ -83,13 +79,6 @@ async function createDatabase(file: string, sql: string): Promise<void> {
   } finally {
     db.close();
   }
-}
-
-function capture<T>(operation: Promise<T>) {
-  return operation.then(
-    (value) => ({ value }),
-    (error: unknown) => ({ error }),
-  );
 }
 
 function runWorker(input: unknown, preload?: string, env?: NodeJS.ProcessEnv) {
@@ -275,7 +264,7 @@ it.each([
       throw Object.assign(new Error("parent snapshot removal denied"), { code: "EACCES" });
     });
     try {
-      const outcome = await capture(
+      const outcome = await captureStateOperation(
         withStateInspectionCleanup(
           staging,
           async () => {
@@ -405,13 +394,9 @@ it.each([false, true].flatMap((legacy) => [false, true].map((expires) => ({ lega
       return inspectionResult([sharedVersion, { path: external, userVersion: 7 }]);
     });
 
-    const now = Date.now.bind(Date);
-    let elapsed = 0;
-    vi.spyOn(Date, "now").mockImplementation(() => now() + elapsed);
-    vi.spyOn(performance, "now").mockImplementation(() => now() + elapsed);
-    const expireDeadline = captureUpdateCandidateDeadline();
+    const setElapsed = stateClock();
     const operation = readUpdateStateSchemaVersions({ stateDir, config: {} });
-    const outcome = capture(operation);
+    const outcome = captureStateOperation(operation);
     try {
       const signal = await Promise.race([
         inspecting.promise,
@@ -419,14 +404,14 @@ it.each([false, true].flatMap((legacy) => [false, true].map((expires) => ({ lega
           throw new Error("Schema inspection completed before its held worker response");
         }),
       ]);
-      elapsed = legacy ? 4_700_000 : 4_500_000;
+      const elapsed = legacy ? 4_700_000 : 4_500_000;
+      setElapsed(elapsed);
       expect(signal.aborted).toBe(false);
       if (expires) {
         const aborted = new Promise<void>((resolve) => {
           signal.addEventListener("abort", () => resolve(), { once: true });
         });
-        elapsed += 400_000;
-        expireDeadline();
+        setElapsed(elapsed + 400_000, true);
         await aborted;
         expect(signal.aborted).toBe(true);
       }
@@ -529,7 +514,7 @@ it.runIf(process.platform !== "win32")(
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-${fixtureReceiptClientSource(receipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 // Metadata probes use the real core program; only the schema worker should hang.
 if (process.argv.some((arg) => path.basename(arg) === ${JSON.stringify(runtimeProcessScriptEntrypoints.updateStateSizes.fileName)})) {
   process.exit(spawnSync(process.execPath, process.argv.slice(2), { stdio: "inherit" }).status ?? 1);
@@ -604,7 +589,7 @@ it.for(["cancel", "deadline", "disk-full", "cooperative-cancel"] as const)(
       `
       import fs from "node:fs";
       import sqlite from "node:sqlite";
-      ${fixtureReceiptClientSource(receipts.endpoint)}
+      ${fixtureReceiptClientSource(getReceipts().endpoint)}
       if (${JSON.stringify(failure)} !== "cooperative-cancel") process.on("SIGTERM", () => {});
       sqlite.backup = async function(source, destination) {
         fs.writeFileSync(destination, "partial private backup");
@@ -618,26 +603,15 @@ it.for(["cancel", "deadline", "disk-full", "cooperative-cancel"] as const)(
       };
     `,
     );
-    const now = Date.now.bind(Date);
-    let elapsed = 0;
-    vi.spyOn(Date, "now").mockImplementation(() => now() + elapsed);
-    vi.spyOn(performance, "now").mockImplementation(() => now() + elapsed);
-    const expireDeadline = captureUpdateCandidateDeadline();
+    const setElapsed = stateClock();
     const controller = new AbortController();
-    const operation = prepareUpdateCandidateStateSnapshot({
-      config: {},
-      stateDir,
-      candidateRoot: root,
-      env: { TMPDIR: root },
-      workerEnv: () => ({
-        ...withRuntimePreload(process.env, preload),
-        BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
-        XDG_CACHE_HOME: path.join(root, "unowned-cache"),
-        OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
-      }),
-      signal: controller.signal,
-    });
-    const outcome = capture(operation);
+    const operation = snapshotFixture(root, stateDir, controller.signal, () => ({
+      ...withRuntimePreload(process.env, preload),
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+      XDG_CACHE_HOME: path.join(root, "unowned-cache"),
+      OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+    }));
+    const outcome = captureStateOperation(operation);
     workerSettlement = outcome;
     try {
       await withinTest(fixtureEventBeforeSettlement(ready, outcome), signal);
@@ -651,8 +625,7 @@ it.for(["cancel", "deadline", "disk-full", "cooperative-cancel"] as const)(
       if (failure === "cancel" || failure === "cooperative-cancel") {
         controller.abort(new Error("cancel rehearsal proof"));
       } else if (failure === "deadline") {
-        elapsed = 600_000;
-        expireDeadline();
+        setElapsed(600_000, true);
       }
       const result = await outcome;
       expect(result).toMatchObject({ error: expect.any(Error) });

@@ -33,6 +33,30 @@ defineDiscordVoiceTests(
       guildId: "g1",
       channelId: "1002",
     };
+    function pauseTargetLookup(client: ReturnType<typeof createClient>) {
+      const entered = createDeferred<void>();
+      const release = createDeferred<void>();
+      const fetchChannel = client.fetchChannel.getMockImplementation()!;
+      client.fetchChannel.mockImplementationOnce(async (id) => {
+        entered.resolve();
+        await release.promise;
+        return fetchChannel(id);
+      });
+      return { entered, release };
+    }
+
+    function pauseVoiceJoin() {
+      const readyEntered = createDeferred<void>();
+      const ready = createDeferred<undefined>();
+      const connection = createConnectionMock();
+      joinVoiceChannelMock.mockReturnValueOnce(connection);
+      entersStateMock.mockImplementationOnce(() => {
+        readyEntered.resolve();
+        return ready.promise;
+      });
+      return { readyEntered, ready, connection };
+    }
+
     async function fixture(residency: Residency) {
       const client = createClient();
       const states: Array<Record<string, unknown>> = [];
@@ -226,14 +250,7 @@ defineDiscordVoiceTests(
           entered.resolve();
           return target.promise;
         });
-        const readyEntered = createDeferred<void>();
-        const ready = createDeferred<undefined>();
-        const connection = createConnectionMock();
-        joinVoiceChannelMock.mockReturnValueOnce(connection);
-        entersStateMock.mockImplementationOnce(() => {
-          readyEntered.resolve();
-          return ready.promise;
-        });
+        const { readyEntered, ready, connection } = pauseVoiceJoin();
         const captureNotes = vi.fn();
         const capturing = startTranscripts(manager, captureNotes, "queued-capture", "1002");
         await entered.promise;
@@ -362,14 +379,7 @@ defineDiscordVoiceTests(
       "fences pending validation across $transition (reject=$reject)",
       async ({ transition, reject }) => {
         const f = await fixture("live");
-        const entered = createDeferred<void>();
-        const release = createDeferred<void>();
-        const fetchChannel = f.client.fetchChannel.getMockImplementation()!;
-        f.client.fetchChannel.mockImplementationOnce(async (id) => {
-          entered.resolve();
-          await release.promise;
-          return fetchChannel(id);
-        });
+        const { entered, release } = pauseTargetLookup(f.client);
         const starting = startTranscripts(f.manager, vi.fn(), "pending-target", "1002");
         let replacement: ReturnType<typeof createManager> | undefined;
         try {
@@ -449,24 +459,10 @@ defineDiscordVoiceTests(
       "keeps a newer $channelId join authoritative during $residency lookup",
       async ({ residency, channelId }) => {
         const f = await fixture(residency);
-        const entered = createDeferred<void>();
-        const release = createDeferred<void>();
-        const readyEntered = createDeferred<void>();
-        const ready = createDeferred<undefined>();
-        const fetchChannel = f.client.fetchChannel.getMockImplementation()!;
-        f.client.fetchChannel.mockImplementationOnce(async (id) => {
-          entered.resolve();
-          await release.promise;
-          return fetchChannel(id);
-        });
+        const { entered, release } = pauseTargetLookup(f.client);
         const starting = startTranscripts(f.manager, vi.fn(), "pending-target", "1002");
         await entered.promise;
-        const connection = createConnectionMock();
-        joinVoiceChannelMock.mockReturnValueOnce(connection);
-        entersStateMock.mockImplementationOnce(() => {
-          readyEntered.resolve();
-          return ready.promise;
-        });
+        const { readyEntered, ready, connection } = pauseVoiceJoin();
         const manual = f.manager.join({ guildId: "g1", channelId });
         try {
           await readyEntered.promise;
@@ -499,14 +495,7 @@ defineDiscordVoiceTests(
       "reconsiders $residency occupancy after target validation",
       async (residency) => {
         const f = await fixture(residency);
-        const entered = createDeferred<void>();
-        const release = createDeferred<void>();
-        const fetchChannel = f.client.fetchChannel.getMockImplementation()!;
-        f.client.fetchChannel.mockImplementationOnce(async (id) => {
-          entered.resolve();
-          await release.promise;
-          return fetchChannel(id);
-        });
+        const { entered, release } = pauseTargetLookup(f.client);
         const notes = vi.fn();
         const starting = startTranscripts(f.manager, notes, "occupied-target", "1002");
         try {

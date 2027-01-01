@@ -98,3 +98,46 @@ it("installs private authority before observers without duplicate presentation n
   expect(pluginEvents).toEqual(["entry"]);
   expect(pluginFacts).toEqual([["entry", "context"]]);
 });
+
+it("delivers public notifications without reading private session facts again", () => {
+  const runtimeSession = { sessionId: "active", agentId: "main" };
+  const entry = {
+    agentId: "main",
+    storePath: "store",
+    sessionKey: "entry",
+    scope: "session-entry",
+  } as const;
+  const all = { all: true, scope: "runtime", runtimeSession } as const;
+  const notifications: SessionRowChange[] = [];
+  onTestFinished(sessionChanges.subscribe((change) => notifications.push(change)));
+  let reads = 0;
+  sessionChanges.emitBatch(
+    [
+      {
+        ...entry,
+        get facts() {
+          reads++;
+          return { kind: "unchanged" } as const;
+        },
+        get factsInvalidated() {
+          reads++;
+          return undefined;
+        },
+      },
+      {
+        ...all,
+        runtimeRunId: "private",
+        get factsInvalidated() {
+          reads++;
+          return true as const;
+        },
+      },
+    ],
+    undefined,
+    () => {
+      reads = 0;
+    },
+  );
+  expect(notifications).toStrictEqual([entry, all]);
+  expect(reads).toBe(0);
+});

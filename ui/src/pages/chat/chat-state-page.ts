@@ -17,6 +17,7 @@ import { currentDisplaySpeechConfig } from "../../lib/config/config-state-model.
 import { hasUnrestrictedModelCatalogSnapshot } from "../../lib/model-catalog-cache.ts";
 import { resolveSafeExternalUrl } from "../../lib/open-external-url.ts";
 import { projectOwner, projectSource } from "../../lib/reactive/projection.ts";
+import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import { canonicalUiSessionKeyForPersistence } from "../../lib/sessions/session-key.ts";
 import { resolveSpeechTextLimit } from "../../lib/speech-playback.ts";
 import { loadPageAssistantIdentity } from "./chat-assistant-identity.ts";
@@ -39,10 +40,12 @@ import { locateVisibleQueuedMessage, removeQueuedMessage } from "./chat-queue.ts
 import { attachChatRealtimePageActions, createInitialChatRealtimeState } from "./chat-realtime.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import {
+  editGatewayQueuedMessage,
   moveQueuedChatMessage,
   resumeStoredChatOutboxes,
   retryQueuedChatMessage,
   steerQueuedChatMessage,
+  submitGatewayQueuedMessageEdit,
 } from "./chat-send-actions.ts";
 import { requestChatSend, resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
@@ -57,7 +60,7 @@ import {
   sessionWorkspaceForHost,
 } from "./components/chat-session-workspace-state.ts";
 import { createInputHistoryNavigation } from "./input-history-request.ts";
-import { handleChatDraftChange, resetChatInputHistoryNavigation } from "./input-history.ts";
+import { cancelChatInputRecall, handleChatDraftChange } from "./input-history.ts";
 import {
   activeQueuedMessageEdit,
   beginQueuedMessageEdit,
@@ -126,7 +129,7 @@ export function createPageState(
   const presentedFields = {
     settings,
     inlineCommandPresentation: page.inlineCommandPresentation,
-    chatSessionCommandCatalog: undefined as ChatPageHost["chatSessionCommandCatalog"],
+    chatSessionCommandCatalog: undefined,
     assistantName: assistantIdentity.name,
     assistantAvatar: assistantIdentity.avatar,
     assistantAvatarStatus: assistantIdentity.avatarStatus ?? null,
@@ -165,6 +168,7 @@ export function createPageState(
       context.gateway.snapshot.client,
     ),
     chatModelSelectionPolicy: undefined,
+    chatModelRecording: undefined,
     chatModelCatalogRetired: false,
     chatModelCatalogError: null,
     chatModelCatalogRefreshFailed: undefined,
@@ -231,6 +235,7 @@ export function createPageState(
     compactionStatus: null,
     fallbackStatus: null,
     chatContextHandoff: null,
+    chatRunContinuation: null,
     observerDigest: null,
     knownAgentRunIds: new Set(),
     waitingApprovalStatuses: new Map(),
@@ -253,7 +258,7 @@ export function createPageState(
     resourceBasePath: context.resourceBasePath,
     chatLocalInputHistoryBySession: {},
     chatStreamRenderFrame: null,
-    chatLastScrollTop: 0,
+    chatLastEndDistance: 0,
     chatLastScrollHeight: 0,
     chatHasAutoScrolled: false,
     imageLightboxRequestVersion: 0,
@@ -276,6 +281,8 @@ export function createPageState(
     sessionWorkspaceState: undefined,
   }) as unknown as ChatPageHost;
 
+  state.onChatSendDispatched = (client, runId) =>
+    context.connectionBootstrap.prioritizeReconnect(client, { host: state, runId });
   state.cacheChatAvatarSource = (agentId, source) =>
     cacheChatAvatarSource(chatMessagesBySession, state, state, agentId, source);
   state.refreshCurrentChat = () =>
@@ -283,7 +290,7 @@ export function createPageState(
       historyLoad: loadChatHistory(state, { supersedeInFlight: true, fresh: true }),
     });
   state.resetToolStream = () => resetToolStream(state);
-  state.resetChatInputHistoryNavigation = () => resetChatInputHistoryNavigation(state);
+  state.resetChatInputHistoryNavigation = () => cancelChatInputRecall(state);
   state.scrollToBottom = (options) => {
     resetChatScroll(state);
     scheduleChatScroll(state, true, Boolean(options?.smooth), { source: "manual" });
@@ -295,13 +302,17 @@ export function createPageState(
   attachChatRealtimePageActions(
     state,
     () => !chatProviderReviewRow(state)?.providerReview,
-    (message, runId) =>
-      requestChatSend(state, {
+    async (message, runId) => {
+      const { agentId } = scopedAgentParamsForSession(state, state.sessionKey);
+      const ack = await requestChatSend(state, {
         message,
         runId,
+        agentId,
         useTalkSettings: true,
         expectedLeafEntryId: resolveDisplayedLeafEntryId(state),
-      }),
+      });
+      return { ...ack, agentId };
+    },
     async () => {
       let config = currentDisplaySpeechConfig(context.runtimeConfig.state);
       if (!config || !Object.hasOwn(config, "tts")) {
@@ -368,18 +379,26 @@ export function createPageState(
   state.retryQueuedChatMessage = (id) => retryQueuedChatMessage(state, id, { source: "user" });
   state.steerQueuedChatMessage = (id) => steerQueuedChatMessage(state, id);
   state.moveQueuedChatMessage = (id, targetId) => {
-    if (locateVisibleQueuedMessage(state, id) && locateVisibleQueuedMessage(state, targetId)) {
+    if (
+      id.startsWith("pending-input:") ||
+      (locateVisibleQueuedMessage(state, id) && locateVisibleQueuedMessage(state, targetId))
+    ) {
       moveQueuedChatMessage(state, id, targetId);
     }
   };
-  state.editQueuedChatMessage = (id) => {
-    if (beginQueuedMessageEdit(state, id) === "unavailable") {
-      setChatError(state, QUEUED_MESSAGE_EDIT_CONFLICT_ERROR);
-    } else {
-      for (const key of ["lastError", "chatError"] as const) {
-        if (state[key] === QUEUED_MESSAGE_EDIT_CONFLICT_ERROR) {
-          state[key] = null;
-        }
+  state.editQueuedChatMessage = (id, source) => {
+    const outcome =
+      id.startsWith("pending-input:") && !source
+        ? editGatewayQueuedMessage(state, id)
+        : beginQueuedMessageEdit(state, id, source);
+    const changed = t("chat.queue.editStatusChanged");
+    if (outcome !== "started") {
+      setChatError(state, outcome === "conflict" ? QUEUED_MESSAGE_EDIT_CONFLICT_ERROR : changed);
+      return;
+    }
+    for (const key of ["lastError", "chatError"] as const) {
+      if (state[key] === QUEUED_MESSAGE_EDIT_CONFLICT_ERROR || state[key] === changed) {
+        state[key] = null;
       }
     }
   };
@@ -389,6 +408,10 @@ export function createPageState(
   state.submitQueuedChatMessageEdit = () => {
     const edit = activeQueuedMessageEdit(state);
     if (!edit) {
+      return;
+    }
+    if (edit.id.startsWith("pending-input:")) {
+      void submitGatewayQueuedMessageEdit(state, edit).catch(() => undefined);
       return;
     }
     void state

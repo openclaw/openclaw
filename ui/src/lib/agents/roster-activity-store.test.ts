@@ -8,6 +8,7 @@ import {
   createTestGatewayClient,
 } from "../../test-helpers/gateway-client.ts";
 import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
+import { holdReconnectReply } from "../../test-helpers/reconnect-reply.ts";
 import { filterSessionRows } from "../sessions/navigation.ts";
 import { setSessionInvolvement } from "../sessions/session-involvement-write.runtime.ts";
 import {
@@ -82,6 +83,23 @@ describe("roster activity lifecycle", () => {
     await store.refresh();
     expect(store.snapshot.agentIds).toEqual(["ember", "main"]);
     expect(agentIds).toEqual(["main", "ember"]);
+  });
+
+  it("admits an explicit filter during a held reconnect and discards the replaced window", async () => {
+    vi.useFakeTimers();
+    const load = vi.fn(async () => result("Filtered"));
+    const { store, context } = createStore(load);
+    const release = holdReconnectReply(context.gateway.snapshot.client!);
+    observe(store);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(load).not.toHaveBeenCalled();
+    store.setInvolvingMe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(load).toHaveBeenCalledOnce();
+    expect(store.snapshot.involvingMe).toBe(true);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(load).toHaveBeenCalledOnce();
   });
 
   it("completes the current membership window while agent metadata is pending", async () => {

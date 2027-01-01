@@ -35,7 +35,9 @@ const testNodeExecPath = resolveTestNodeExecPath();
 afterEach(() => fixture.cleanup());
 const sourceRoot = process.cwd();
 const declarationPath = "dist/plugin-sdk/src/plugin-sdk/qa-channel-protocol.d.ts";
-const tsgoArgs = ["-p", "tsconfig.plugin-sdk.dts.json", "--declaration", "true"];
+const declarationConfig = "tsconfig.plugin-sdk.dts.json";
+const declarationArgs = (project: string) => ["-p", project, "--declaration", "true"];
+const tsgoArgs = declarationArgs(declarationConfig);
 const buildArgs = ["--config", "fixture.tsdown.config.ts", "--out-dir", "dist"];
 const sourceScript = (name: string) => path.join(sourceRoot, "scripts", name);
 const exists = (root: string, name: string) => fs.existsSync(path.join(root, name));
@@ -87,28 +89,31 @@ function write(root: string, relative: string, content: string) {
 
 function createCheckout(prefix = "openclaw-dist-owner-") {
   const root = fs.realpathSync(fixture.createTempDir(prefix));
-  write(root, "package.json", '{"type":"module"}');
-  write(root, "pnpm-workspace.yaml", "packages: []\n");
-  write(root, "src/plugin-sdk/qa-channel-protocol.ts", "export interface Channel { id: string }\n");
-  write(
-    root,
-    "tsconfig.plugin-sdk.dts.json",
-    JSON.stringify({
-      compilerOptions: {
-        declaration: true,
-        emitDeclarationOnly: true,
-        rootDir: ".",
-        outDir: "dist/plugin-sdk",
-        incremental: true,
-        tsBuildInfoFile: "dist/plugin-sdk/.tsbuildinfo",
-        types: [],
-        module: "esnext",
-        target: "es2022",
-        skipLibCheck: true,
-      },
-      files: ["src/plugin-sdk/qa-channel-protocol.ts"],
-    }),
-  );
+  fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}');
+  fs.writeFileSync(path.join(root, "pnpm-workspace.yaml"), "packages: []\n");
+  return root;
+}
+
+function createDeclarationCheckout() {
+  const root = createCheckout();
+  const source = "src/plugin-sdk/qa-channel-protocol.ts";
+  write(root, source, "export interface Channel { id: string }\n");
+  const config = {
+    compilerOptions: {
+      declaration: true,
+      emitDeclarationOnly: true,
+      rootDir: ".",
+      outDir: "dist/plugin-sdk",
+      incremental: true,
+      tsBuildInfoFile: "dist/plugin-sdk/.tsbuildinfo",
+      types: [],
+      module: "esnext",
+      target: "es2022",
+      skipLibCheck: true,
+    },
+    files: [source],
+  };
+  fs.writeFileSync(path.join(root, declarationConfig), json(config));
   return root;
 }
 
@@ -156,7 +161,6 @@ async function runWithProcesses(
       resourceOwner?: ReturnType<typeof createVitestResourceOwner>,
     ) => Command;
     build: (root: string, name: string) => Promise<Command>;
-    compiler: (root: string, name: string) => void;
   }) => Promise<void>,
   signal: AbortSignal,
 ) {
@@ -303,7 +307,6 @@ async function runWithProcesses(
       });`,
       waitEvent,
       start,
-      compiler: (root, name) => installCompiler(root, checkpoint(name)),
       build: async (root, name) => {
         installBuildCheckpoint(root, checkpoint(name));
         const command = start(root, sourceScript("tsdown-build.mts"), buildArgs);
@@ -761,7 +764,7 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
               groups,
               path.join(fs.realpathSync(fixture.createTempDir("openclaw-dist-owner-")), "Project"),
             ).root
-          : createCheckout();
+          : createDeclarationCheckout();
         if (!groups) {
           installScripts(root, [script, "run-tsgo.mts", "tsdown-build.mts", "pnpm-runner.mts"]);
           write(root, "tsconfig.json", '{"extends":"./tsconfig.plugin-sdk.dts.json"}');
@@ -909,23 +912,18 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
     "keeps declarations alive from $directory (nested=$nested) until their writer joins and keeps ownership across dist cleanup",
     { timeout: 30_000 },
     async ({ directory, nested }, { signal }) => {
-      await withProcesses(async ({ checkpoint, waitEvent, start, compiler: holdCompiler }) => {
-        const root = createCheckout();
+      await withProcesses(async ({ checkpoint, waitEvent, start }) => {
+        const root = createDeclarationCheckout();
         const cwd = path.join(root, directory);
         if (directory === "linked-src") {
           fs.symlinkSync(path.join(root, "src"), cwd);
         }
-        holdCompiler(root, "declarations-ready");
+        installCompiler(root, checkpoint("declarations-ready"));
         if (directory !== ".") {
           fs.symlinkSync(path.join(root, "node_modules"), path.join(cwd, "node_modules"));
         }
         installBuildCheckpoint(root, checkpoint("build-started"));
-        const writerArgs = [
-          "-p",
-          path.join(root, "tsconfig.plugin-sdk.dts.json"),
-          "--declaration",
-          "true",
-        ];
+        const writerArgs = declarationArgs(path.join(root, declarationConfig));
         const compilerScript = sourceScript("run-tsgo.mts");
         const writerScript = nested
           ? write(
@@ -968,8 +966,8 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
         const buildGate = await build.event("build-started");
         expectFile(root, declarationPath, false);
 
-        holdCompiler(root, "next-declarations-ready");
-        const nextWriter = start(root, sourceScript("run-tsgo.mts"), tsgoArgs);
+        installCompiler(root, checkpoint("next-declarations-ready"));
+        const nextWriter = start(root, compilerScript, tsgoArgs);
         await Promise.race([
           nextWriter.waiting,
           waitEvent("next-declarations-ready"),
@@ -977,9 +975,9 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
         ]);
         expectFile(root, declarationPath, false);
 
-        const otherRoot = createCheckout();
-        holdCompiler(otherRoot, "other-checkout-ready");
-        const independent = start(otherRoot, sourceScript("run-tsgo.mts"), tsgoArgs);
+        const otherRoot = createDeclarationCheckout();
+        installCompiler(otherRoot, checkpoint("other-checkout-ready"));
+        const independent = start(otherRoot, compilerScript, tsgoArgs);
         (await independent.event("other-checkout-ready")).write("continue");
         expect(await independent.done).toMatchObject({ code: 0 });
         expectFile(root, declarationPath, false);
@@ -998,7 +996,7 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
     { timeout: 30_000 },
     async (nested, { signal }) => {
       await withProcesses(async ({ checkpoint, waitEvent, start, build: blockedBuild }) => {
-        const root = createCheckout();
+        const root = createDeclarationCheckout();
         const resourceOwner = createVitestResourceOwner(root);
         installCompiler(
           root,
@@ -1091,7 +1089,7 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
     signal,
   }) => {
     await withProcesses(async ({ checkpoint, start, build: blockedBuild }) => {
-      const root = createCheckout();
+      const root = createDeclarationCheckout();
       installCompiler(root, "", materializeNativeCompiler(root));
       installScripts(
         root,

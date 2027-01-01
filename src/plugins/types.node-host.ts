@@ -39,7 +39,7 @@ export type OpenClawPluginNodeHostCommandContext = {
   sessionKey?: string;
   signal?: AbortSignal;
   prepareExecAuthorization?: (source: "human-approved" | "session-full") => () => void;
-  /** @deprecated Use acquireManagedWorkspaceAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use acquireManagedWorkspaceAsync; removal is pending until published plugins have migrated. */
   acquireManagedWorkspace?: (request: OpenClawPluginNodeWorkspace) => {
     workspaceDir: string;
     homeDir?: string;
@@ -62,6 +62,8 @@ type OpenClawPluginNodeHostCommandBase = {
   ) => (() => void | Promise<void>) | void;
   onDisconnect?: () => Promise<void> | void;
   hasActiveWork?: () => boolean;
+  /** Reads this machine's agent databases; node updates wait until the new release can read them. */
+  readsLocalAgentSessions?: boolean;
   computerUse?: (context: OpenClawPluginNodeHostCommandAvailabilityContext) => unknown;
   agentTool?: {
     name: string;

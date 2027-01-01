@@ -1,4 +1,5 @@
 import path from "node:path";
+import { computeBackoffSchedule } from "../../packages/retry/src/index.js";
 import {
   durableMessageBatchMayHaveReachedRecipient,
   sendDurableMessageBatchCore,
@@ -33,12 +34,14 @@ import {
   type QueuedSessionDelivery,
 } from "../infra/session-delivery-queue.records.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { canShareVideoUrl } from "../media-generation/video-url.js";
 import { getMediaDir } from "../media/store.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
 import { isSessionControllerWorkActive } from "../sessions/session-controller.lifecycle.js";
 import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel.js";
+import { ManagedMediaTooLargeError } from "./managed-image-attachments.errors.js";
 import {
   attachManagedOutgoingMediaToMessage,
   createManagedOutgoingMediaBlocks,
@@ -47,25 +50,13 @@ import type { GatewayContextResolver } from "./server-methods/types.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
 const log = createSubsystemLogger("gateway/restart-sentinel");
-const AGENT_DELIVERY_OWNERSHIP_RETRY_MS = 1_000;
-// A delivery that stays owned by another owner must not rewrite its queue row once per
-// second forever: the wait backs off with queue age and settles at one attempt per minute.
-const AGENT_DELIVERY_OWNERSHIP_RETRY_MAX_MS = 60_000;
-const AGENT_DELIVERY_OWNERSHIP_RETRY_MAX_STEP = 6;
+const AGENT_DELIVERY_OWNERSHIP_RETRY_MS = [1_000, 2_000, 4_000, 8_000, 15_000];
 
-/**
- * Ownership backoff keyed on how long the entry has been queued, so a permanently stuck
- * delivery costs at most one row rewrite per minute instead of sixty. The entry keeps its
- * place in the queue (and stays visible to health) rather than being retried in a hot loop.
- */
-export function agentDeliveryOwnershipRetryDelayMs(enqueuedAt: number, now = Date.now()): number {
-  const ageMs = Math.max(0, now - enqueuedAt);
-  const step = Math.min(
-    AGENT_DELIVERY_OWNERSHIP_RETRY_MAX_STEP,
-    Math.floor(ageMs / AGENT_DELIVERY_OWNERSHIP_RETRY_MAX_MS),
-  );
-  return Math.min(AGENT_DELIVERY_OWNERSHIP_RETRY_MAX_MS, AGENT_DELIVERY_OWNERSHIP_RETRY_MS << step);
+function agentDeliveryOwnershipRetryDelayMs(enqueuedAt: number): number {
+  const minutesQueued = Math.floor(Math.max(0, Date.now() - enqueuedAt) / 60_000);
+  return computeBackoffSchedule(AGENT_DELIVERY_OWNERSHIP_RETRY_MS, minutesQueued + 1);
 }
+
 const GENERATED_MEDIA_DELIVERY_COMPLETION_RETENTION = {
   idPrefix: "generated-media-delivery:v1:",
   maxAgeMs: 24 * 60 * 60_000,
@@ -89,6 +80,29 @@ async function deadLetterSessionDelivery(
 function resolveQueuedAgentRunId(entry: QueuedAgentTurnSessionDelivery) {
   const base = entry.idempotencyKey ?? entry.messageId;
   return entry.agentRunAttempt ? `${base}:attempt:${entry.agentRunAttempt}` : base;
+}
+
+function buildLargeVideoLinkBlocks(
+  mediaUrl: string,
+  attachment: { type?: string; name?: string } | undefined,
+  error: unknown,
+): Array<Record<string, unknown>> {
+  if (
+    attachment?.type !== "video" ||
+    !(error instanceof ManagedMediaTooLargeError) ||
+    (error.kind !== undefined && error.kind !== "video") ||
+    !canShareVideoUrl(mediaUrl)
+  ) {
+    throw error;
+  }
+  const destination = new URL(mediaUrl).href.replace(/&(?=#?\w+;)|\\/gu, "\\$&");
+  return [
+    {
+      type: "text",
+      text: `[Open video](<${destination}>)`,
+      publicAttachmentName: attachment.name ?? "Video",
+    },
+  ];
 }
 
 async function persistQueuedGeneratedMedia(params: {
@@ -131,14 +145,15 @@ async function persistQueuedGeneratedMedia(params: {
           getMediaDir(),
           ...(entry.reviewedTaskId ? [resolveDeliveryQueueMediaDir(stateDir)] : []),
         ],
-      });
+      }).catch((error: unknown) => buildLargeVideoLinkBlocks(mediaUrl, attachment, error));
       if (
         !blocks.some(
           (block) =>
             block.type === "image" ||
             block.type === "audio" ||
             block.type === "video" ||
-            block.type === "attachment",
+            block.type === "attachment" ||
+            block.type === "text",
         )
       ) {
         throw new Error("queued internal generated media could not be prepared");
@@ -173,6 +188,7 @@ async function persistQueuedGeneratedMedia(params: {
     onMessageCommitted: (receipt, acceptCompletion) => {
       acceptCompletion(async () => {
         if (
+          content.some((block) => block.type !== "text") &&
           !(await attachManagedOutgoingMediaToMessage({
             messageId: receipt.messageId,
             blocks: readAssistantDisplayContent(receipt.message),
@@ -399,6 +415,17 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
             accountId: route.accountId,
             replyToId: route.replyToId,
             threadId: route.threadId,
+            replyPayloadSendingHook: {
+              kind: "final",
+              channel: route.channel,
+              sessionKey: canonicalKey,
+              context: {
+                channelId: route.channel,
+                accountId: route.accountId,
+                conversationId: route.to,
+                sessionKey: canonicalKey,
+              },
+            },
             payloads: [{ mediaUrls }],
             session: buildOutboundSessionContext({
               cfg,
@@ -417,7 +444,12 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
           sessionGeneration,
         );
         queueContext.admission.assertCurrent();
-        if (result.status === "sent") {
+        if (
+          result.status === "sent" ||
+          (result.status === "suppressed" &&
+            (result.reason === "cancelled_by_reply_payload_sending_hook" ||
+              result.reason === "empty_after_reply_payload_sending_hook"))
+        ) {
           return;
         }
         const receipt = await inspectReceipt();

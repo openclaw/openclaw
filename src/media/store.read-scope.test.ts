@@ -56,13 +56,19 @@ function revocableRead(message = "Session media authority changed") {
   };
 }
 async function mediaFixture(state: OpenClawTestState, subdir: string, prepare: boolean) {
+  const media = tempDirs.make("read-media-target-");
+  await fs.symlink(
+    media,
+    state.statePath("media"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
   const dir = state.statePath("media", subdir);
   if (prepare) {
     await fs.mkdir(dir, { recursive: true });
   }
   return {
     dir,
-    realDir: prepare ? await fs.realpath(dir) : dir,
+    realDir: path.join(await fs.realpath(media), subdir),
     source: () => state.writeText("source.pdf", bytes.toString()),
     entries: () => fs.readdir(dir),
     buffer: () => saveMediaBuffer(bytes, pdf, subdir),
@@ -92,7 +98,7 @@ describe("read-owned media publication", () => {
     }),
   );
   it.each([false, true])(
-    "guards worker publication after writing (revoked: %s)",
+    "guards worker publication through a symlinked media root (revoked: %s)",
     async (revoked) => {
       __setFsSafeTestHooksForTest({
         beforeRootFallbackMutation(operation) {
@@ -152,6 +158,8 @@ describe("read-owned media publication", () => {
       } else {
         const saved = await saving;
         expect(await fs.readFile(saved.path)).toEqual(bytes);
+        expect((await fs.stat(saved.path)).nlink).toBe(1);
+        expect(await f.entries()).toEqual([saved.id]);
       }
     },
   );
@@ -348,7 +356,7 @@ describe("read-owned media publication", () => {
         code: "EPERM",
       });
       observeOpen(async (handle, file, flags) => {
-        if (file.startsWith(`${f.dir}${path.sep}`) && flags === "wx") {
+        if (file.startsWith(`${f.realDir}${path.sep}`) && flags === "wx") {
           await handle.chmod(mode);
           vi.spyOn(handle, "chmod").mockRejectedValue(error);
         }
@@ -369,7 +377,7 @@ describe("read-owned media publication", () => {
       const f = await mediaFixture(state, "inbound", false);
 
       const mediaDir = f.dir;
-      const displaced = state.statePath("user-owned.pdf");
+      const displaced = path.join(path.dirname(f.realDir), "user-owned.pdf");
       const storeUrl = resolveRuntimeWorkerUrl(mediaNativeProcessEntrypoints.store);
       const authorityUrl = resolveRuntimeWorkerUrl(
         mediaNativeProcessEntrypoints.channelReadAuthority,
@@ -416,10 +424,10 @@ describe("read-owned media publication", () => {
     async (kind: "replacement" | "shared") => {
       const f = await mediaFixture(state, "inbound", false);
 
-      const displaced = state.statePath("user-owned.pdf");
+      const displaced = path.join(path.dirname(f.realDir), "user-owned.pdf");
       let staged: string | undefined;
       observeOpen((_handle, file, flags) => {
-        if (file.startsWith(`${f.dir}${path.sep}`) && flags === "wx") {
+        if (file.startsWith(`${f.realDir}${path.sep}`) && flags === "wx") {
           staged = file;
         }
       });
@@ -449,7 +457,7 @@ describe("read-owned media publication", () => {
 
     await withRead(async () => {
       const saved = await f.stream();
-      const displaced = state.statePath("displaced.pdf");
+      const displaced = path.join(path.dirname(f.realDir), "displaced.pdf");
       await fs.rename(saved.path, displaced);
       await fs.writeFile(saved.path, "replacement");
       await unlinkIfExists(saved.path);

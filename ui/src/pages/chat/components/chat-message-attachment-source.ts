@@ -16,6 +16,7 @@ import {
 import {
   applyResourceBasePath,
   buildAssistantAttachmentUrl,
+  isCanonicalInboundMediaSource,
   isLocalAssistantAttachmentSource,
 } from "./chat-message-local-media.ts";
 import {
@@ -418,12 +419,45 @@ export function resolveAttachmentSidebarSource(
     : { status: "unavailable", onRetry: next.onRetry };
 }
 
+export function hasManagedAttachmentPreviewSource(attachment: AttachmentItem["attachment"]) {
+  return (
+    isCanonicalInboundMediaSource(attachment.url) ||
+    (Boolean(attachment.artifactId) && isManagedOutgoingMediaSource(attachment.url))
+  );
+}
+
+export async function readManagedAttachmentPreviewBytes(
+  attachment: AttachmentItem["attachment"],
+  options: ImageRenderOptions,
+  signal: AbortSignal,
+  maxBytes: number,
+): Promise<ArrayBuffer> {
+  const result = hasManagedAttachmentPreviewSource(attachment)
+    ? await readAttachment(attachment, options, signal, maxBytes, true)
+    : null;
+  if (!result) {
+    throw new Error(t("chat.attachments.unavailable"));
+  }
+  return result.bytes;
+}
+
 export async function readAttachmentSource(
   attachment: AttachmentItem["attachment"],
   options: ImageRenderOptions,
   signal: AbortSignal,
   maxBytes: number,
 ): Promise<Blob | null> {
+  const result = await readAttachment(attachment, options, signal, maxBytes, false);
+  return result && new Blob([result.bytes], { type: result.type });
+}
+
+async function readAttachment(
+  attachment: AttachmentItem["attachment"],
+  options: ImageRenderOptions,
+  signal: AbortSignal,
+  maxBytes: number,
+  sameOriginOnly: boolean,
+) {
   if (signal.aborted) {
     return null;
   }
@@ -471,12 +505,19 @@ export async function readAttachmentSource(
   if (!url) {
     throw new Error(t("chat.attachments.unavailable"));
   }
+  if (sameOriginOnly) {
+    const target = URL.parse(url, window.location.href);
+    if (!target || target.origin !== location.origin || target.protocol !== location.protocol) {
+      throw new Error(t("chat.attachments.unavailable"));
+    }
+  }
   const response = await fetchControlUiResource(url, {
     credentials: "same-origin",
     redirect: "error",
     signal,
   });
   if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
     throw new Error(t("chat.attachments.unavailable"));
   }
   const bytes = await readResponseBytesWithinLimit(response, maxBytes);
@@ -486,7 +527,8 @@ export async function readAttachmentSource(
   if (!bytes) {
     throw new Error(t("chat.attachments.tooLargeToast"));
   }
-  return new Blob([bytes], {
+  return {
+    bytes,
     type: attachment.mimeType || response.headers.get("content-type") || "application/octet-stream",
-  });
+  };
 }

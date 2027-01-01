@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { runWithLocalStateOwner } from "openclaw/plugin-sdk/cli-state-owner";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { GatewayRequestHandlerOptions } from "openclaw/plugin-sdk/gateway-runtime";
@@ -23,6 +24,7 @@ import {
   writeMemoryCoreWorkspaceEntries,
   SESSION_BACKFILL_REWIND_NAMESPACE,
 } from "./memory-core-state.js";
+import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
 import { registerSessionBackfillGatewayMethods } from "./session-backfill-gateway.js";
 import * as ingestionState from "./session-backfill-state.js";
 import { executeSessionBackfillBatch, runSessionBackfill } from "./session-backfill.js";
@@ -144,6 +146,43 @@ async function createIsolatedWorkspace(prefix: string): Promise<string> {
 afterEach(() => {
   vi.unstubAllEnvs();
   clearRuntimeConfigSnapshot();
+});
+
+it("settles both checkpoint writes before a failed backfill releases the workspace", async () => {
+  const memoryState = await import("./memory-core-state.js");
+  const workspace = "isolated-backfill-checkpoint";
+  const release = createDeferred<void>();
+  const failure = new Error("File checkpoint failed");
+  using writes = vi
+    .spyOn(memoryState, "writeMemoryCoreWorkspaceEntries")
+    .mockImplementation(({ namespace }) =>
+      namespace === memoryState.SESSION_BACKFILL_FILES_NAMESPACE
+        ? Promise.reject(failure)
+        : release.promise,
+    );
+  const settled = vi.fn();
+  const checkpoint = withMemoryWorkspaceLock(workspace, () =>
+    ingestionState.writeSessionIngestionState(workspace, {
+      version: 3,
+      files: {},
+      seenMessages: {},
+    }),
+  ).then(settled, settled);
+  const entered = vi.fn(async () => {});
+  const next = withMemoryWorkspaceLock(workspace, entered);
+  try {
+    await nextTurn();
+    expect(writes).toHaveBeenCalledWith(
+      expect.objectContaining({ namespace: memoryState.SESSION_BACKFILL_SEEN_NAMESPACE }),
+    );
+    expect(settled).not.toHaveBeenCalled();
+    expect(entered).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+    await Promise.all([checkpoint, next]);
+  }
+  expect(settled).toHaveBeenCalledExactlyOnceWith(failure);
+  expect(entered).toHaveBeenCalledOnce();
 });
 
 describe("runSessionBackfill", () => {

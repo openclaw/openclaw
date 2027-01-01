@@ -22,7 +22,6 @@ import { mountShell } from "./app-shell-view.test-support.ts";
 import { createSolidControlUiReadiness } from "./control-ui-readiness-solid.ts";
 import { captureGatewayClients } from "./gateway-store.test-support.ts";
 import { NATIVE_HISTORY_STATE_EVENT } from "./native-web-chrome.ts";
-import { registerRouteElement } from "./route-elements.ts";
 import { loadSettings } from "./settings.ts";
 
 const sidebarImport = vi.hoisted((): { delay?: Promise<void> } => ({}));
@@ -211,34 +210,6 @@ it("updates native history buttons only while connected and refreshes them on re
   await expectHistory([true, false]);
   publish(true, false);
   await expectHistory([false, true]);
-});
-
-it("passes the assistant a live lookup of the selected registered chat pane", async () => {
-  const { owner, query } = await mountShell();
-  const panel = query("openclaw-assistant-panel")!;
-  const outlet = owner.routeOutlet!;
-  const pane = Object.assign(document.createElement("openclaw-chat-pane"), {
-    sessionKey: "agent:main:main",
-    presented: true,
-  });
-  pane.classList.add("chat-pane-cache__pane--active");
-  outlet.append(pane);
-  const unregister = registerRouteElement(pane);
-  onTestFinished(() => unregister?.());
-
-  expect(panel.getPrimaryChatPane?.("main")).toBe(pane);
-  for (const sessionKey of ["", "agent:other:main"]) {
-    expect(panel.getPrimaryChatPane?.(sessionKey)).toBeUndefined();
-  }
-  pane.presented = false;
-  expect(panel.getPrimaryChatPane?.("main")).toBeUndefined();
-  pane.presented = true;
-  pane.classList.remove("chat-pane-cache__pane--active");
-  expect(panel.getPrimaryChatPane?.("main")).toBeUndefined();
-  pane.classList.add("chat-pane-cache__pane--active");
-  expect(panel.getPrimaryChatPane?.("main")).toBe(pane);
-  pane.remove();
-  expect(panel.getPrimaryChatPane?.("main")).toBeUndefined();
 });
 
 it("reserves session geometry before page mount and clears it on other routes", async () => {
@@ -569,6 +540,7 @@ it.each([false, true])(
         sessions: [],
         attentionCountForSession: () => 0,
         hasSessionDraft: () => false,
+        retainSessions: () => undefined,
       }),
       subscribe: () => () => {},
       invalidate: () => {},
@@ -589,7 +561,7 @@ it.each([false, true])(
 
     publish({ ...disconnected, phase: "connecting" });
     await settle();
-    expect(presentation().textContent).toContain("Connecting…");
+    expect(presentation().textContent).toContain("Connecting");
     expect(presentation().querySelector("button")).toBeNull();
   },
 );

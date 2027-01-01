@@ -18,7 +18,10 @@ import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { capturePostgresBackup, readBackupEngineImage } from "../snapshot/database-backup.js";
-import { listDefaultAgentDatabasePaths } from "../state/agent-database-path-discovery.js";
+import {
+  createAgentDatabaseOwnerLookup,
+  listDefaultAgentDatabasePaths,
+} from "../state/agent-database-path-discovery.js";
 import type { OpenClawRegisteredAgentDatabase } from "../state/openclaw-agent-db-contract.js";
 import { assertOpenClawAgentDatabaseOwner } from "../state/openclaw-agent-db-maintenance.js";
 import { inspectOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry-listing.js";
@@ -34,6 +37,7 @@ import {
   sanitizeOpenClawGlobalStateSnapshot,
   sanitizeOpenClawStateLeaseRows,
 } from "../state/openclaw-state-snapshot-sanitizer.js";
+import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
 import type { ReportBackupProgress, BackupProgressStage } from "./backup-progress.js";
 import { createBackupSqliteDiscovery } from "./backup-sqlite-discovery.js";
 import {
@@ -162,9 +166,11 @@ export async function createBackupSqliteSnapshotPlan(params: {
   headerIndexPath?: string;
   sharedDatabaseSourcePath?: string;
   deferredContentChecks: Map<string, DeferredSqliteContentCheck>;
+  verifiedContents: Map<string, DeferredSqliteContentCheck["content"]>;
 }> {
   const capturedSnapshots = new Map<BackupSqliteSourceGroup, string>();
   const deferredContentChecks = new Map<string, DeferredSqliteContentCheck>();
+  const verifiedContents = new Map<string, DeferredSqliteContentCheck["content"]>();
   const snapshots: SqliteBackupAsset[] = [];
   const postgresSnapshots: Array<{ sourcePath: string; manifestSha256: string }> = [];
   const postgresAnchors: BackupManifestPostgresAnchor[] = [];
@@ -220,6 +226,14 @@ export async function createBackupSqliteSnapshotPlan(params: {
           sourcePath: sourceDatabasePath,
           targetPath: sourcePath,
           deferPublishedContentCheck: true,
+          sourceIndex:
+            canonicalSource?.role === "agent"
+              ? {
+                  table: "transcript_event_identities",
+                  name: "idx_agent_transcript_event_identity_sequence",
+                  columns: ["session_id", "seq"],
+                }
+              : undefined,
           ...(params.onProgress
             ? {
                 onStage: (stage: keyof typeof stages, phase: "start" | "done", bytes: number) => {
@@ -311,6 +325,10 @@ export async function createBackupSqliteSnapshotPlan(params: {
             await embed.embed(database);
           },
         });
+        verifiedContents.set(sourcePath, {
+          sha256: snapshot.sha256,
+          sizeBytes: snapshot.sizeBytes,
+        });
         if (snapshot.deferredContentCheck) {
           deferredContentChecks.set(path.resolve(sourcePath), {
             identity: snapshot.deferredContentCheck.identity,
@@ -321,11 +339,16 @@ export async function createBackupSqliteSnapshotPlan(params: {
       const capturedPath = capturedSnapshots.get(sourceGroup);
       await captureBackupSqliteSourceGroup(sourceGroup, async () => {
         if (capturedPath) {
+          const content = verifiedContents.get(capturedPath);
+          if (!content) {
+            throw new Error(`Captured SQLite content is missing: ${capturedPath}`);
+          }
           const check = deferredContentChecks.get(path.resolve(capturedPath));
           if (check) {
             await assertDeferredSqliteContent(capturedPath, check);
           }
           await fs.copyFile(capturedPath, sourcePath, fs.constants.COPYFILE_EXCL);
+          verifiedContents.set(sourcePath, content);
           if (check) {
             deferredContentChecks.set(path.resolve(sourcePath), {
               identity: await fs.lstat(sourcePath, { bigint: true }),
@@ -472,6 +495,13 @@ export async function createBackupSqliteSnapshotPlan(params: {
     { role: "global", sourcePath: globalPath, identity: globalIdentity },
   ];
   const defaultDatabases = await listDefaultAgentDatabasePaths(params.resources.stateDir);
+  const ownerForPath = createAgentDatabaseOwnerLookup([
+    ...capturedAgents.map(({ agentId, sourcePath }) => ({ agentId, path: sourcePath })),
+    ...params.resources.agentRoots.map(({ agentId, databasePath }) => ({
+      agentId,
+      path: databasePath,
+    })),
+  ]);
   const discoveredDatabasePaths: string[] = [];
   const candidates: Array<BackupCoreDatabase & { discoveredPath?: string }> = [
     {
@@ -503,7 +533,9 @@ export async function createBackupSqliteSnapshotPlan(params: {
       .toSorted((a, b) => a.path.localeCompare(b.path))
       .map(({ agentId, path: sourcePath }) => ({
         role: "agent" as const,
-        agentId: normalizeAgentId(agentId),
+        agentId: isReservedSystemAgentId(agentId)
+          ? normalizeAgentId(agentId)
+          : (ownerForPath(sourcePath) ?? normalizeAgentId(agentId)),
         sourcePath,
         discoveredPath: sourcePath,
       })),
@@ -566,5 +598,6 @@ export async function createBackupSqliteSnapshotPlan(params: {
     headerIndexPath,
     sharedDatabaseSourcePath,
     deferredContentChecks,
+    verifiedContents,
   };
 }

@@ -6,6 +6,8 @@ import {
   errorShape,
   type ErrorShape,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
+import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import {
   getCommandSenderAuthority,
   withCommandSenderAuthority,
@@ -74,6 +76,21 @@ export async function authorizeAuthenticatedProfileForMethod(params: {
     : authenticatedProfileUnavailableError();
 }
 
+export function captureOperatorRequesterOrigin(
+  profile: GatewayClient["authenticatedUserProfile"],
+  source: Pick<Parameters<typeof captureRequesterOrigin>[0], "sessionKey" | "agentAccountId">,
+) {
+  return profile && profile.profileId !== GATEWAY_OWNER_PROFILE_ID
+    ? captureRequesterOrigin({
+        ...source,
+        messageProvider: INTERNAL_MESSAGE_CHANNEL,
+        operatorProfileId: profile.profileId,
+        senderId: profile.profileId,
+        senderName: profile.displayName,
+      })
+    : undefined;
+}
+
 export function gatewayClientSenderFields(client: GatewayClient | null): {
   sender?: NonNullable<UserTurnInput["sender"]>;
 } {
@@ -92,6 +109,11 @@ export function gatewayClientSenderFields(client: GatewayClient | null): {
         ...(profile.displayName ? { name: profile.displayName } : {}),
       },
     };
+  }
+  // An internal review has an admitted owner but no connected chat client.
+  const workerOwner = client?.internal?.agentToolCaller?.workerMessageOwner;
+  if (workerOwner && client?.internal?.operatorRunAuthority?.profileId === workerOwner) {
+    return { sender: { id: workerOwner, identity: { type: "profile", id: workerOwner } } };
   }
   return !client?.authenticatedGitHubIdentitySync && client?.authenticatedUserId
     ? { sender: { id: client.authenticatedUserId } }

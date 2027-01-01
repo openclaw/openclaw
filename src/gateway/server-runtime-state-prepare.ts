@@ -127,12 +127,14 @@ export async function prepareGatewayKernelState(params: {
   const listGatewayStartupChannelPlugins = (registry = pluginRuntime.registry) =>
     listLoadedChannelPluginsForRegistry(registry);
   const desktopSessionRegistry = createDesktopSessionRegistry();
-  const nodeDesktopStreamBroker = (
-    await startupTrace.measure(
-      "node-desktop.runtime-import",
-      () => import("./desktop/node-stream-broker.js"),
-    )
-  ).createNodeDesktopStreamBroker();
+  const nodeDesktopStreamBroker = gatewaySubsystems.nodes
+    ? (
+        await startupTrace.measure(
+          "node-desktop.runtime-import",
+          () => import("./desktop/node-stream-broker.js"),
+        )
+      ).createNodeDesktopStreamBroker()
+    : undefined;
   const hostDesktopService = (
     await startupTrace.measure(
       "host-desktop.runtime-import",
@@ -155,7 +157,9 @@ export async function prepareGatewayKernelState(params: {
   await startupTrace.measure("device-identity", () =>
     loadOrCreateProcessDeviceIdentityAsync().catch(() => {}),
   );
-  await startupTrace.measure("device-pairing", () => readDevicePairingNodeSnapshot());
+  if (gatewaySubsystems.nodes) {
+    await startupTrace.measure("device-pairing", () => readDevicePairingNodeSnapshot());
+  }
   const workerEnvironmentRuntime = workerEnvironmentStartup
     ? await startupTrace.measure("worker-environments.runtime-imports", async () => {
         const workerModule = await import("./server-worker-environment-startup.js");
@@ -409,7 +413,9 @@ export async function prepareGatewayKernelState(params: {
     },
     { scheduler, id: "auth/browser" },
   );
-  const nodeReapprovalCoordinator = createNodeReapprovalCoordinator(rateLimitConfig, { scheduler });
+  const nodeReapprovalCoordinator = gatewaySubsystems.nodes
+    ? createNodeReapprovalCoordinator(rateLimitConfig, { scheduler })
+    : undefined;
 
   const controlUiRootLifecycle = await startupTrace.measure("control-ui.root", () =>
     createGatewayControlUiRootLifecycle({
@@ -526,8 +532,8 @@ export async function prepareGatewayKernelState(params: {
     v2: opts.openClawIdAuthority,
     memberRolePresets: bootstrap.memberRolePresets,
     resetScheduler: () => resolvePluginGatewayContext()?.cron,
-    scheduledWorkImpact: (lineage) =>
-      resolvePluginGatewayContext()?.cron.openClawIdResetImpact?.(lineage) ?? null,
+    scheduledWorkImpact: () =>
+      resolvePluginGatewayContext()?.cron.openClawIdResetImpact?.() ?? null,
     getConfig: () => getRuntimeConfig().gateway?.openclawId,
     getStateDir: () => resolveStateDir(),
     getGatewayServer: () => transportBridge.current()?.httpServer,

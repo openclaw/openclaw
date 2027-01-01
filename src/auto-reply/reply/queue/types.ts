@@ -99,7 +99,28 @@ export type QueuedSteeringContext = SteeringInboundContext & {
   >;
 };
 
+export type QueuedThreadStarter = {
+  body: string;
+  history?: boolean;
+  label?: string;
+  read: (signal: AbortSignal) => Promise<{ body: string | null; label?: string } | undefined>;
+};
+
 export type InternalFollowupRun = FollowupRun & {
+  voiceTranscript?: string;
+  restoredVoicePrompt?: true;
+  turnAdoptionLifecycle?: FollowupRun["turnAdoptionLifecycle"] & {
+    queuedThreadStarter?: QueuedThreadStarter;
+    readQueuedReplyTarget?: () =>
+      | {
+          messageId: string;
+          threadId?: string;
+          replyToId?: string;
+          promptThreadId?: string | number;
+          timestamp?: number;
+        }
+      | undefined;
+  };
   queuedRotationEvidence?: () => ReturnType<typeof createReplyTurnRotationEvidence>;
   refreshQueuedMessage?: QueuedSteeringContext["refreshQueuedMessage"];
   pendingGroupHistory?: QueuedGroupHistory;

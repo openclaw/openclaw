@@ -294,11 +294,7 @@ suite.define(() => {
           .toEqual({ present: true, acknowledged: true });
         await selected.waitFor();
         await expect.poll(() => lists.every((request) => responses.has(request.id))).toBe(true);
-        expect(
-          lists.some(
-            ({ params }) => params.includeOwnerSessionCounts && params.excludeSubagents === true,
-          ),
-        ).toBe(false);
+        expect(lists.some(({ params }) => params.includeOwnerSessionCounts)).toBe(false);
         await page.exposeFunction("recordRosterEvent", (label: string) => {
           labels.add(label);
         });
@@ -346,7 +342,7 @@ suite.define(() => {
         await expect
           .poll(() =>
             lists.some(
-              ({ params }) => params.includeOwnerSessionCounts && params.excludeSubagents === true,
+              ({ params }) => params.includeOwnerSessionCounts && !params.excludeSubagents,
             ),
           )
           .toBe(true);

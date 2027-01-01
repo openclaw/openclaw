@@ -12,6 +12,8 @@ import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.ui.chat.RichBlockWebViewCompatShadow
+import ai.openclaw.app.ui.chat.RichBlockWebViewFeatureShadow
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
@@ -19,6 +21,7 @@ import android.graphics.Rect
 import android.provider.Settings
 import android.view.View
 import android.view.inputmethod.InputMethodManager
+import android.webkit.WebView
 import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedDispatcher
@@ -86,6 +89,7 @@ import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.allViews
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -196,6 +200,30 @@ class RootScreenFoldTest {
   }
 
   @Test
+  @Config(instrumentedPackages = ["androidx.webkit"], shadows = [RichBlockWebViewFeatureShadow::class, RichBlockWebViewCompatShadow::class])
+  fun dashboardOffersBackToTheOpenFileBeforeReturningToChat() {
+    withRoot(completed = true, destination = HomeDestination.Chat) {
+      emit(emptyList())
+      composeRule.onNodeWithContentDescription("Chat actions").performClick()
+      composeRule.onNodeWithText("Dashboard").performClick()
+      composeRule.waitForIdle()
+      val webViews = view.rootView.allViews.filterIsInstance<WebView>()
+      val dashboard = shadowOf(webViews.single { it.url.orEmpty().contains("/dashboard/") })
+      composeRule.runOnIdle {
+        backDispatcher.onBackPressed()
+        assertTrue("Back did not reach the Dashboard", dashboard.lastEvaluatedJavascript.orEmpty().contains("openclaw:native-file-back"))
+        dashboard.lastEvaluatedJavascriptCallback.onReceiveValue("false")
+      }
+      composeRule.onNodeWithText("Dashboard").assertIsDisplayed()
+      composeRule.runOnIdle {
+        backDispatcher.onBackPressed()
+        dashboard.lastEvaluatedJavascriptCallback.onReceiveValue("true")
+      }
+      composeRule.onNodeWithContentDescription("Chat actions").assertIsDisplayed()
+    }
+  }
+
+  @Test
   fun backClosesAnOpenKeyboardBeforeLeavingChat() {
     withRoot(completed = true, destination = HomeDestination.Chat) {
       val imm = shadowOf(view.context.getSystemService(InputMethodManager::class.java))
@@ -231,18 +259,18 @@ class RootScreenFoldTest {
       assertClearOfHinge(action, hinge)
       action.performClick()
       composeRule.onNodeWithText("Set up manually").performClick()
-      val input = composeRule.onNode(hasSetTextAction() and hasText("Host"))
-      input.performScrollTo().performClick().performTextReplacement("gateway.test")
-      val draft = composeRule.onNode(hasSetTextAction() and hasText("gateway.test"))
+      val input = composeRule.onNode(hasSetTextAction() and hasText("https://gateway.example.test"))
+      input.performScrollTo().performClick().performTextReplacement("https://gateway.test:8443")
+      val draft = composeRule.onNode(hasSetTextAction() and hasText("https://gateway.test:8443"))
       val editorId = draft.fetchSemanticsNode().id
       for (features in listOf(emptyList(), listOf(testFold(hinge)), emptyList())) {
         emit(features)
-        draft.assertTextEquals("gateway.test").assertIsFocused()
+        draft.assertTextEquals("https://gateway.test:8443").assertIsFocused()
         assertEquals("Fold changes must keep the live input node", editorId, draft.fetchSemanticsNode().id)
       }
       composeRule.runOnIdle { backDispatcher.onBackPressed() }
       composeRule.onNodeWithText("Set up manually").assertIsDisplayed().performClick()
-      composeRule.onNode(hasSetTextAction() and hasText("gateway.test")).performScrollTo().assertIsDisplayed()
+      composeRule.onNode(hasSetTextAction() and hasText("https://gateway.test:8443")).performScrollTo().assertIsDisplayed()
     }
   }
 
@@ -265,11 +293,11 @@ class RootScreenFoldTest {
       }
       for (width in listOf(840.dp, 839.dp, 1000.dp)) {
         resize(width)
-        composeRule.onNodeWithText("Trust this gateway?").assertIsDisplayed()
+        composeRule.onNodeWithText("Trust this Gateway?").assertIsDisplayed()
         composeRule.onNodeWithTag("sidebar-permanent").assertDoesNotExist()
       }
       composeRule.runOnIdle { pending.value = null }
-      composeRule.onNodeWithText("Trust this gateway?").assertDoesNotExist()
+      composeRule.onNodeWithText("Trust this Gateway?").assertDoesNotExist()
       composeRule.onNodeWithTag("sidebar-permanent").assertIsDisplayed()
       composeRule.onNodeWithContentDescription("Search settings").performTouchInput { click() }
       composeRule.onNodeWithContentDescription("Close search").assertIsDisplayed()
@@ -280,7 +308,8 @@ class RootScreenFoldTest {
   @Config(qualifiers = "w1000dp-h650dp-mdpi")
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun expandedWidthRoundTripPreservesAnOffTailLogicalGlyphAndExplicitFollowing() {
-    val text = (1..80).joinToString("\n") { "Reading point $it: this earlier response must remain readable while navigation changes beside it." }
+    // Longer replies fold once a newer one exists.
+    val text = (1..60).joinToString("\n") { "Reading point $it: this earlier response must remain readable while navigation changes beside it." }
     withRoot(
       completed = true,
       destination = HomeDestination.Chat,
@@ -342,11 +371,11 @@ class RootScreenFoldTest {
       val before = renderedText(text)
       val character =
         text.indices.first { index ->
-          val glyph = before.second.getBoundingBox(index).translate(before.first.positionInRoot)
+          val glyph = before.second.getBoundingBox(index).translate(placedInRoot(before.first))
           !text[index].isWhitespace() && glyph.width > 0f && glyph.height > 0f &&
             glyph.top >= clip.top && glyph.bottom <= clip.bottom
         }
-      val originalGlyph = before.second.getBoundingBox(character).translate(before.first.positionInRoot)
+      val originalGlyph = before.second.getBoundingBox(character).translate(placedInRoot(before.first))
       assertTrue("Read inside the old response, not its beginning or the live tail", character > 0 && character < text.lastIndex)
       val relativeY = originalGlyph.top - clip.top
       val session = model.chatSessionKey.value
@@ -355,7 +384,7 @@ class RootScreenFoldTest {
         resize(width)
         val currentClip = transcript.fetchSemanticsNode().boundsInRoot
         val after = renderedText(text)
-        val glyph = after.second.getBoundingBox(character).translate(after.first.positionInRoot)
+        val glyph = after.second.getBoundingBox(character).translate(placedInRoot(after.first))
         assertEquals(text, after.second.layoutInput.text.text)
         assertEquals(session, model.chatSessionKey.value)
         assertEquals("Resizing must not replace or append history", messages, model.chatMessages.value)
@@ -424,7 +453,7 @@ class RootScreenFoldTest {
       assertTrue(windowBounds(composeRule.onNodeWithContentDescription("Show Sidebar")).bottom <= hinge.top)
       val transcript = composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
       assertTrue("The actual transcript stays above the fold", windowBounds(transcript).bottom <= hinge.top)
-      for (label in listOf("Send", "Add attachment")) {
+      for (label in listOf("Send message", "Add")) {
         val action = windowBounds(composeRule.onNodeWithContentDescription(label))
         assertTrue("The complete $label action stays below the fold: $action", action.top >= hinge.bottom && action.height() >= 48 && action.bottom <= view.height)
       }
@@ -432,7 +461,7 @@ class RootScreenFoldTest {
         windowBounds(
           composeRule.onNode(
             SemanticsMatcher("Voice input action") {
-              it.config.contains(SemanticsActions.OnClick) && it.config[SemanticsActions.OnClick].label == "Dictation"
+              it.config.contains(SemanticsActions.OnClick) && it.config[SemanticsActions.OnClick].label == "Dictate"
             },
           ),
         )
@@ -725,7 +754,7 @@ class RootScreenFoldTest {
   fun bookKeepsUnsavedProfileSelectionFocusAndTypingAcrossRtlAndFlat() {
     withRoot(completed = true) { model ->
       val savedName = model.displayName.value
-      composeRule.onNodeWithContentDescription("Open profile").performClick()
+      composeRule.onNodeWithText("Device profile").performClick()
       val editor = composeRule.onNode(hasSetTextAction())
       editor.performClick().performTextReplacement("Unsaved device")
       editor.assertIsFocused()
@@ -765,7 +794,7 @@ class RootScreenFoldTest {
         backDispatcher.onBackPressed()
       }
       composeRule.onNodeWithContentDescription("Search settings").assertIsDisplayed()
-      composeRule.onNodeWithText("Save Profile").assertDoesNotExist()
+      composeRule.onNodeWithText("Save").assertDoesNotExist()
     }
   }
 
@@ -917,10 +946,7 @@ class RootScreenFoldTest {
       composeRule.onNodeWithTag("chat-composer-surface").assertIsDisplayed()
       composeRule.onNodeWithTag("sidebar-permanent").assertIsDisplayed()
       composeRule.onNodeWithContentDescription("Settings").assertIsDisplayed().performClick()
-      composeRule
-        .onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
-        .performScrollToNode(hasText("Appearance"))
-      composeRule.onNodeWithText("Appearance").performClick()
+      composeRule.onNodeWithText("Appearance").performScrollTo().performClick()
       composeRule.onNodeWithText("Theme family").assertIsDisplayed()
       emit(emptyList())
       emit(listOf(testFold(hinge)))
@@ -985,8 +1011,8 @@ class RootScreenFoldTest {
         val inactiveSheet = composeRule.onNodeWithTag("sidebar-drawer").assertIsNotDisplayed()
         assertTrue("The inactive sheet must retain real measured anchors", windowBounds(inactiveSheet).width() > 0)
         composeRule.onNodeWithContentDescription("Close navigation menu").assertDoesNotExist()
-        composeRule.onNodeWithContentDescription("Open profile").performTouchInput { click() }
-        composeRule.onNodeWithText("Save Profile").assertIsDisplayed()
+        composeRule.onNodeWithText("Device profile").performTouchInput { click() }
+        composeRule.onNodeWithText("Save").assertIsDisplayed()
         composeRule.runOnIdle { backDispatcher.onBackPressed() }
         composeRule.onNodeWithContentDescription("Search settings").assertIsDisplayed()
         setPermanentSidebar(expandedWindow, visible = false)
@@ -1011,7 +1037,7 @@ class RootScreenFoldTest {
       composeRule.onNodeWithTag("sidebar-permanent").assertIsDisplayed()
       assertEquals(hinge.left, windowBounds(composeRule.onNodeWithTag("sidebar-permanent")).right)
       emit(listOf(testFold(Rect(300, 0, 300, view.height))))
-      assertEquals("Use the actual plane even below the modal drawer's maximum width", 300, windowBounds(composeRule.onNodeWithTag("sidebar-permanent")).right)
+      assertEquals("Use the actual plane, less half the hinge gap, even below the modal drawer's maximum width", 294, windowBounds(composeRule.onNodeWithTag("sidebar-permanent")).right)
       emit(listOf(testFold(hinge, separating = false, state = FoldingFeature.State.FLAT)))
       composeRule.onNodeWithTag("sidebar-permanent").assertDoesNotExist()
       composeRule.onNodeWithTag("sidebar-open-settings").assertIsDisplayed()
@@ -1242,3 +1268,9 @@ class RootScreenFoldTest {
     assertFalse("Interactive content overlaps the separating hinge: content=$bounds hinge=$hinge", Rect.intersects(bounds, hinge))
   }
 }
+
+/** Where the node is drawn. [SemanticsNode.positionInRoot] can keep the place it had before the list scrolled. */
+internal fun placedInRoot(node: SemanticsNode): Offset =
+  generateSequence(node.layoutInfo.coordinates) { it.parentCoordinates }
+    .zipWithNext { child, parent -> parent.localPositionOf(child, Offset.Zero) }
+    .fold(Offset.Zero, Offset::plus)

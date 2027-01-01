@@ -1,10 +1,10 @@
 import "./boot-capabilities.ts";
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
-import type { RouteLocation } from "@openclaw/uirouter";
+import type { RouteLocation, RouterHistory } from "@openclaw/uirouter";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { isSettingsTakeover } from "../app-navigation.ts";
-import { sameRouteLocation } from "../app-route-paths.ts";
+import { navigationUsesSessionRoster, sameRouteLocation } from "../app-route-paths.ts";
 import {
   createApplicationRouter,
   locationForRoute,
@@ -14,15 +14,17 @@ import {
   type RouteId,
 } from "../app-routes.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
+import { isGitHubHost } from "../components/github-link-eligibility.ts";
 import { i18n, isSupportedLocale } from "../i18n/index.ts";
 import { createAgentIdentityCapability } from "../lib/agents/identity.ts";
 import { createAgentCapability } from "../lib/agents/index.ts";
 import type { ChannelCapability, createChannelCapability } from "../lib/channels/index.ts";
 import { createRuntimeConfigCapability } from "../lib/config/runtime-config-capability.ts";
 import { landDueMemberOnNewSession } from "../lib/openclaw-id/member-welcome.ts";
+import { homeVisibleAtStartup } from "../lib/sessions/home-session.ts";
 import { createSessionCapability } from "../lib/sessions/index.ts";
 import { openPreferredApplicationSession } from "../lib/sessions/route-navigation.ts";
-import { parseAgentSessionKey } from "../lib/sessions/session-key.ts";
+import { parseAgentSessionKey, resolveUiConfiguredMainKey } from "../lib/sessions/session-key.ts";
 import { sendSessionObserverVisibility } from "../pages/chat/chat-observer.ts";
 import {
   isDefaultChatLanding,
@@ -56,8 +58,11 @@ import { startBrowserTelemetryWhenEnabled } from "./browser-telemetry.ts";
 import { createChatAttachmentHandoff } from "./chat-attachment-handoff.ts";
 import { createChatSubmissions } from "./chat-submissions.ts";
 import { createApplicationConfigCapability } from "./config.ts";
-import { createConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
-import type { MountedApplicationShell } from "./context-types.ts";
+import {
+  createConnectionBootstrapCoordinator,
+  pendingReconnectReply,
+} from "./connection-bootstrap.ts";
+import type { CanonicalHistoryWrite, MountedApplicationShell } from "./context-types.ts";
 import type { ApplicationNavigationOptions, ApplicationContext } from "./context.ts";
 import { createScopeUpgradeCapability } from "./device-scope-upgrade.ts";
 import type { EarlyApplicationGateway } from "./early-gateway.ts";
@@ -65,6 +70,7 @@ import { startGatewayPageActivation } from "./gateway-page-activation.ts";
 import { startGatewayPresenceActivity } from "./gateway-presence-activity.ts";
 import { createApplicationGateway } from "./gateway-store.ts";
 import { createGuestWelcome } from "./guest-welcome-handle.ts";
+import { startControlUiInteractionTiming } from "./interaction-timing.ts";
 import { startLinkReaderRouting } from "./link-reader-routing.ts";
 import { startMcpAppRouting } from "./mcp-app-link-routing.ts";
 import { isMobileNavLayout, usesBrowserDrawer } from "./mobile-nav-layout.ts";
@@ -104,6 +110,7 @@ export function bootstrapApplication(
     history,
     basePath,
     resourceBasePath,
+    documentGatewayScope,
     documentMode,
     startup,
     settings,
@@ -126,8 +133,16 @@ export function bootstrapApplication(
       persistDefaultConnectionSettings: documentMode === null,
       ownsWarmBoot,
       resourceBasePath,
-      getModelCatalogTarget: (gatewayUrl) =>
-        resolveBootstrapModelCatalogTarget(history.location(), basePath, gatewayUrl),
+      get chatTimeouts() {
+        return initial.chatTimeoutsFor(gateway.connection.gatewayUrl, config.current);
+      },
+      getModelCatalogTarget: (gatewayUrl) => {
+        const { hello } = gateway.snapshot;
+        return resolveBootstrapModelCatalogTarget(history.location(), basePath, gatewayUrl, {
+          visible: homeVisibleAtStartup(hello, initial.bootRecord),
+          mainKey: resolveUiConfiguredMainKey({ hello, agentsList: initial.bootRecord?.agents }),
+        });
+      },
       ...(!hasPendingGateway && startup.pendingBootstrapProfile
         ? { bootstrapProfile: startup.pendingBootstrapProfile }
         : {}),
@@ -139,9 +154,6 @@ export function bootstrapApplication(
     settings: { token: gateway.connection.token },
     password: gateway.connection.password,
   });
-  const documentGatewayScope = gatewayCredentialScope(
-    `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${resourceBasePath}`,
-  );
   const isDocumentGateway = () =>
     gatewayCredentialScope(gateway.connection.gatewayUrl) === documentGatewayScope;
   const stopBrowserAuthRecovery = startBrowserAuthRecovery(resourceBasePath, () =>
@@ -203,6 +215,7 @@ export function bootstrapApplication(
     : resolveInitialLocation();
   const config = createApplicationConfigCapability({
     resourceBasePath,
+    embedded: initial.embedded,
     getAuth: getGatewayAuth,
   });
   const documentPreferences = isDocumentGateway() ? config.preferences : undefined;
@@ -286,7 +299,10 @@ export function bootstrapApplication(
   });
   const scopeUpgrade = createScopeUpgradeCapability(gateway);
   const sessions = createSessionCapability(gateway, agentSelection, {
-    initialRosterVisible: !startsApplicationRouter || !usesBrowserDrawer(isMobileNavLayout()),
+    initialRosterVisible:
+      !startsApplicationRouter ||
+      (!usesBrowserDrawer(isMobileNavLayout()) &&
+        navigationUsesSessionRoster(routeIdFromPath(applicationLocation.pathname, basePath))),
     bootRecord,
     connectionBootstrap,
   });
@@ -303,6 +319,12 @@ export function bootstrapApplication(
         : null;
     },
     subscribe: config.subscribe,
+    scheduleBackground: (task) => {
+      const client = gateway.snapshot.client;
+      return client && pendingReconnectReply(client)
+        ? connectionBootstrap.run(task, task, { background: true })
+        : task();
+    },
   });
   const overlays = createApplicationOverlays(gateway, {
     connectionBootstrap,
@@ -311,6 +333,7 @@ export function bootstrapApplication(
       void openUpdateFailureTriage(context, failure, admission),
   });
   const sidebarAttention = createSidebarAttentionStore({
+    acquireChannels,
     gateway,
     config,
     agentSelection,
@@ -323,7 +346,19 @@ export function bootstrapApplication(
   const navigation = createApplicationNavigationPreferences(theme);
   const nativeChatDrafts = createNativeChatDrafts();
   let shell: MountedApplicationShell | undefined;
-  const shouldOpenExternally = () => theme.settings.openLinksExternally === true;
+  const shouldOpenExternally = (hostname: string) => {
+    const { openGitHubLinksExternally, openLinksExternally } = theme.settings;
+    if (
+      openGitHubLinksExternally !== undefined &&
+      (isGitHubHost(hostname) ||
+        gateway.snapshot.pluginCapabilities?.controlUiLinkReaders?.some(
+          (reader) => reader.pluginId === "github" && reader.linkReader.hosts.includes(hostname),
+        ))
+    ) {
+      return openGitHubLinksExternally;
+    }
+    return openLinksExternally === true;
+  };
   const mcpAppRouting = startMcpAppRouting({
     navigate: (route, options) => context.navigate(route, options),
   });
@@ -331,7 +366,8 @@ export function bootstrapApplication(
     shouldOpenExternally,
   });
   const nativeLinkRouting = startNativeLinkRouting({
-    shouldOpenExternally,
+    shouldOpenExternally: (hostname) =>
+      theme.settings.openLinksExternally === true || shouldOpenExternally(hostname),
     signal: startupLifecycle.signal,
     canPresentBrowserPanel: () => {
       return (
@@ -359,6 +395,33 @@ export function bootstrapApplication(
     chatSubmissions,
   });
   const chatAttachmentHandoff = createChatAttachmentHandoff(gateway);
+  let canonicalRequest: CanonicalHistoryWrite | undefined;
+  let canonicalHistoryWrite: CanonicalHistoryWrite | undefined;
+  const writeHistory = (mode: "push" | "replace", next: RouteLocation) => {
+    const request = canonicalRequest;
+    canonicalRequest = undefined;
+    const previous = canonicalHistoryWrite;
+    // Only this delegated write carries the continuation; nested ordinary writes
+    // must retire pending focus, and cached route publication must not inherit it.
+    canonicalHistoryWrite =
+      mode === "replace" &&
+      request &&
+      sameRouteLocation(history.location(), request.source) &&
+      sameRouteLocation(next, request.destination)
+        ? request
+        : undefined;
+    try {
+      history[mode](next);
+    } finally {
+      canonicalHistoryWrite = previous;
+    }
+  };
+  const routerHistory: RouterHistory = {
+    location: () => history.location(),
+    listen: (listener) => history.listen(listener),
+    push: (next) => writeHistory("push", next),
+    replace: (next) => writeHistory("replace", next),
+  };
   let routerStarted = false;
   let pendingRouterStartNavigation: { location: RouteLocation; mode: "push" | "replace" } | null =
     null;
@@ -413,8 +476,10 @@ export function bootstrapApplication(
       const ifNeeded = firstConfigConnection;
       firstConfigConnection = false;
       void config.refresh({ ifNeeded, signal: startupLifecycle.signal });
-      void connectionBootstrap.run("session-observer", () =>
-        sendSessionObserverVisibility(gateway.snapshot),
+      void connectionBootstrap.run(
+        "session-observer",
+        () => sendSessionObserverVisibility(gateway.snapshot),
+        { background: Boolean(pendingReconnectReply(client)) },
       );
     }
     if (!client.recoveryScopeReady || lastRecoveryClient === client) {
@@ -462,6 +527,7 @@ export function bootstrapApplication(
     routeId: RouteId,
     options: ApplicationNavigationOptions | undefined,
     requested: "push" | "replace",
+    canonicalSource?: Readonly<RouteLocation>,
   ) => {
     pluginLanding?.cancel();
     const location = applicationRouteLocation(router, basePath, routeId, options);
@@ -470,11 +536,26 @@ export function bootstrapApplication(
     }
     const samePage = routerStarted && sameRouteLocation(history.location(), location);
     const historyMode = samePage ? "replace" : requested;
-    const navigationPromise = router.navigate(routeId, context, { history: historyMode }, location);
-    void navigationPromise.catch((error: unknown) => {
-      console.error("[openclaw] route navigation failed", error);
-    });
-    return navigationPromise;
+    const previousRequest = canonicalRequest;
+    // Only context.replace supplies canonicalSource; the history delegate still validates the write.
+    canonicalRequest =
+      canonicalSource && sameRouteLocation(history.location(), canonicalSource)
+        ? { source: { ...canonicalSource }, destination: { ...location } }
+        : undefined;
+    try {
+      const navigationPromise = router.navigate(
+        routeId,
+        context,
+        { history: historyMode },
+        location,
+      );
+      void navigationPromise.catch((error: unknown) => {
+        console.error("[openclaw] route navigation failed", error);
+      });
+      return navigationPromise;
+    } finally {
+      canonicalRequest = previousRequest;
+    }
   };
   const navigateAndWait = (routeId: RouteId, options?: ApplicationNavigationOptions) =>
     navigateWithMode(routeId, options, "push");
@@ -539,8 +620,11 @@ export function bootstrapApplication(
       void navigateAndWait(routeId, options);
     },
     navigateAndWait,
-    replace: (routeId, options) => {
-      void navigateWithMode(routeId, options, "replace");
+    get canonicalHistoryWrite() {
+      return canonicalHistoryWrite;
+    },
+    replace: (routeId, options, canonicalSource) => {
+      void navigateWithMode(routeId, options, "replace", canonicalSource);
     },
     revalidate: (routeId) => router.revalidate(context, routeId),
     preload: (routeId) => router.preloadLocation(locationForRoute(routeId, basePath), context),
@@ -567,7 +651,11 @@ export function bootstrapApplication(
     },
     start: () => {
       const { bootstrapToken, token, password } = gateway.connection;
-      const waitForHello = bootstrapToken && !token && !password && isDocumentGateway();
+      const waitForHello =
+        (bootstrapToken || gateway.hasStoredDeviceToken?.()) &&
+        !token &&
+        !password &&
+        isDocumentGateway();
       if (!startupLifecycle.signal.aborted && !waitForHello) {
         void config.refresh({ ifNeeded: true, signal: startupLifecycle.signal });
       }
@@ -586,9 +674,15 @@ export function bootstrapApplication(
             gateway.stop();
           };
         },
+        () => {
+          const refresh = () => gateway.snapshot.client?.refreshChatTimeouts();
+          refresh();
+          return config.subscribe(refresh);
+        },
         () => startGatewayPageActivation(gateway, document, window),
         () => startGatewayPresenceActivity(gateway, document),
         () => startBrowserTelemetryWhenEnabled(gateway, config, basePath, isDocumentGateway),
+        () => startControlUiInteractionTiming(gateway, router, basePath, isDocumentGateway),
         () => guestWelcome?.start(),
         () => {
           let stopLanding: (() => void) | undefined;
@@ -655,7 +749,7 @@ export function bootstrapApplication(
           if (pendingNavigation) {
             history[pendingNavigation.mode](pendingNavigation.location);
           }
-          await startApplicationRouter(router, history, basePath, context);
+          await startApplicationRouter(router, routerHistory, basePath, context);
           return stopRouter;
         });
       }

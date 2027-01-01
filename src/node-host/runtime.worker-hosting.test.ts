@@ -113,6 +113,24 @@ function configThatRejectsModelAccess(workerRuns: {
 }
 
 describe("node-host worker manifest", () => {
+  it.each([
+    ["linux", undefined, undefined, true],
+    ["darwin", undefined, undefined, true],
+    ["win32", undefined, undefined, false],
+    ["win32", true, undefined, true],
+    ["linux", false, undefined, false],
+    ["linux", undefined, ["system.which"], false],
+  ] as const)("hosts sessions on %s with enabled=%s and commands=%s: %s", async (...row) => {
+    const [platform, enabled, commands, hosts] = row;
+    mockProcessPlatform(platform);
+    const prepared = await prepareNodeHostRuntime({
+      config: { nodeHost: { skills: { enabled: false }, workerRuns: { enabled } } },
+      env: { PATH: "/usr/bin" },
+      ...(commands ? { commands: [...commands] } : {}),
+    });
+    expect(prepared.workerHostingEnabled).toBe(hosts);
+  });
+
   it("captures MCP permission when a launch arrives before queued command dispatch", async () => {
     const capture = createDiagnosticLogRecordCapture();
     setLoggerOverride({

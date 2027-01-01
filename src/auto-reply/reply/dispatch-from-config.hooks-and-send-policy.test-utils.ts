@@ -435,8 +435,9 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   it("still calls the replyResolver when sendPolicy is deny", async () => {
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("deny");
     const dispatcher = createDispatcher();
-    const replyResolver = vi.fn(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+    const replyResolver = vi.fn(async (_ctx: MsgContext, opts?: InternalGetReplyOptions) => {
       expect(opts?.suppressTyping).toBe(true);
+      expect(opts?.questionPromptsHidden).toBe(true);
       return { text: "agent reply" } satisfies ReplyPayload;
     });
     const ctx = buildTestCtx({ SessionKey: "test:session" });
@@ -1145,24 +1146,32 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     },
   );
 
-  it("delivers fallback when a beforeDeliver hook cancels the model final", async () => {
-    const deliver = vi.fn(async (_payload: ReplyPayload) => {});
-    const dispatcher = createReplyDispatcher({
-      deliver,
-      beforeDeliver: async (payload) =>
-        payload.text === NO_VISIBLE_REPLY_FALLBACK_TEXT ? payload : null,
-    });
-    const replyResolver = vi.fn(async () => ({ text: "cancelled answer" }));
-    const ctx = createMentionedGroupContext();
+  it.each(["completed", "failed"] as const)(
+    "delivers fallback when a beforeDeliver hook cancels the final of a %s run",
+    async (outcome) => {
+      const deliver = vi.fn(async (_payload: ReplyPayload) => {});
+      const dispatcher = createReplyDispatcher({
+        deliver,
+        beforeDeliver: async (payload) =>
+          payload.text === NO_VISIBLE_REPLY_FALLBACK_TEXT ? payload : null,
+      });
+      const replyResolver = vi.fn(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+        opts?.onAgentRunTerminalOutcome?.(outcome);
+        return outcome === "failed"
+          ? { text: "Provider unavailable", isError: true, isStatusNotice: true }
+          : { text: "cancelled answer" };
+      });
+      const ctx = createMentionedGroupContext();
 
-    const result = await dispatchWithGroupSilenceDisallowed(ctx, dispatcher, replyResolver);
-    dispatcher.markComplete();
-    await dispatcher.waitForIdle();
+      const result = await dispatchWithGroupSilenceDisallowed(ctx, dispatcher, replyResolver);
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
 
-    const deliveredTexts = deliver.mock.calls.map((call) => call[0].text);
-    expect(deliveredTexts).toEqual([NO_VISIBLE_REPLY_FALLBACK_TEXT]);
-    expect(result.noVisibleReplyFallbackDelivered).toBe(true);
-  });
+      const deliveredTexts = deliver.mock.calls.map((call) => call[0].text);
+      expect(deliveredTexts).toEqual([NO_VISIBLE_REPLY_FALLBACK_TEXT]);
+      expect(result.noVisibleReplyFallbackDelivered).toBe(true);
+    },
+  );
 
   it("suppresses tool result delivery when sendPolicy is deny", async () => {
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("deny");
