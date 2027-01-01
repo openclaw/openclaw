@@ -79,8 +79,7 @@ internal fun VoiceSettingsScreen(
   val savedWakeWords by viewModel.voiceWakeWords.collectAsState()
   val wakeWordsSave by viewModel.voiceWakeWordsSave.collectAsState()
   var page by rememberSaveable { mutableStateOf(VoiceSettingsPage.Overview) }
-  // Edits belong to one Gateway and outlive reconnects and refreshes until they are saved.
-  var wakeWordDraft by rememberSaveable(activeGatewayStableId) { mutableStateOf<List<String>?>(null) }
+  var wakeWordEdits by rememberSaveable(activeGatewayStableId) { mutableStateOf<Map<Int, String?>>(emptyMap()) }
   var audioInputDevices by remember { mutableStateOf<List<AudioInputDeviceOption>>(emptyList()) }
   var microphoneAllowed by remember { mutableStateOf(context.hasPermission(Manifest.permission.RECORD_AUDIO)) }
 
@@ -103,7 +102,7 @@ internal fun VoiceSettingsScreen(
   }
   LaunchedEffect(wakeWordsSave) {
     if (wakeWordsSave == VoiceWakeWordsSave.Saved) {
-      wakeWordDraft = null
+      wakeWordEdits = emptyMap()
       viewModel.acknowledgeVoiceWakeWordsSave()
       Toast.makeText(context, nativeString("Wake words saved"), Toast.LENGTH_SHORT).show()
     }
@@ -129,8 +128,11 @@ internal fun VoiceSettingsScreen(
       VoiceWakeScreen(
         viewModel = viewModel,
         gatewayName = gatewayName,
-        words = wakeWordDraft ?: savedWakeWords,
-        onWordsChange = { wakeWordDraft = it },
+        savedWords = savedWakeWords,
+        edits = wakeWordEdits,
+        onEdit = { slot, word ->
+          wakeWordEdits = if (word == savedWakeWords.getOrNull(slot)) wakeWordEdits - slot else wakeWordEdits + (slot to word)
+        },
         onEnabledChange = { enabled ->
           if (enabled && !context.hasPermission(Manifest.permission.RECORD_AUDIO)) {
             page = VoiceSettingsPage.WakePermission

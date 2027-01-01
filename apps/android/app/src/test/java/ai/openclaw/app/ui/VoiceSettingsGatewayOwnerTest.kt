@@ -10,10 +10,12 @@ import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.drainWithMainLooper
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.ui.design.ClawDesignTheme
+import ai.openclaw.app.voice.VoiceWakeWordsSave
 import android.content.Context
 import android.speech.SpeechRecognizer
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -78,7 +80,7 @@ class VoiceSettingsGatewayOwnerTest {
           val triggers = request.params.getValue("triggers").jsonArray
           val words = triggers.map { it.jsonPrimitive.content }
           writes.add(request.gatewayId to words)
-          request.params.toString()
+          if (words == listOf("Rejected")) "{}" else request.params.toString()
         }
 
         "talk.catalog", "talk.config" -> {
@@ -145,17 +147,31 @@ class VoiceSettingsGatewayOwnerTest {
       composeRule.waitForIdle()
       editor("Unsent gateway A phrase").assertDoesNotExist()
       editor("openclaw").performScrollTo().performTextReplacement("Gateway B phrase")
+      prefs.setVoiceWakeWords(listOf("openclaw", "Changed elsewhere", "computer"))
+      composeRule.waitForIdle()
       composeRule.onNodeWithText("Save wake words").performClick()
       composeRule.waitForIdle()
       awaitRuntime {
         while (runtime.voiceWakeWords.value.first() != "Gateway B phrase") delay(10)
       }
       assertEquals(
-        listOf(gatewayB.stableId to listOf("Gateway B phrase", "claude", "computer")),
+        listOf(gatewayB.stableId to listOf("Gateway B phrase", "Changed elsewhere", "computer")),
         writes.toList(),
       )
       composeRule.waitForIdle()
       editor("Gateway B phrase").assertIsDisplayed()
+      prefs.setVoiceWakeWords(listOf("New phrase"))
+      composeRule.waitForIdle()
+      editor("New phrase").performTextReplacement("Rejected")
+      composeRule.onNodeWithText("Save wake words").performClick()
+      awaitRuntime { model.voiceWakeWordsSave.first { it == VoiceWakeWordsSave.Failed } }
+      composeRule.onNodeWithText("Retry").assertExists()
+      editor("Rejected").performTextReplacement(" ")
+      composeRule.onNodeWithText("Save wake words").assertIsNotEnabled()
+      composeRule.onNodeWithText("Retry").assertDoesNotExist()
+      editor(" ").performTextReplacement("Recovered")
+      composeRule.onNodeWithText("Retry").performScrollTo().performClick()
+      awaitRuntime { model.voiceWakeWords.first { it == listOf("Recovered") } }
     } finally {
       composeRule.runOnIdle { mounted.value = false }
       try {
