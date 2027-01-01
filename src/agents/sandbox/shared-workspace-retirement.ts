@@ -90,24 +90,40 @@ function recovery(runtime: Runtime, cause: unknown, confirmPodmanStore = false):
   );
 }
 
-function unpinnedDockerRecovery(runtimes: Runtime[], errors: readonly unknown[]): Error {
-  const commands = runtimes.map(
-    ({ kind, entry }) =>
-      `openclaw sandbox recreate --runtime ${entry.containerName}${kind === "browser" ? " --browser" : ""} --original-docker-daemon <id>`,
-  );
-  const messages = new Set(
-    errors.map((error) => {
-      const message = error instanceof Error ? error.message : String(error);
-      return message.replace(`\n\n${previousWorkspaceWarning}`, "");
-    }),
-  );
-  const detail = messages.size
-    ? `\n\nAdditional recovery is required.\n${[...messages].join("\n\n")}`
-    : "";
-  return new Error(
-    `Shared sandbox recovery is required.\n\n${previousWorkspaceWarning}\n\nStop the Gateway. For each listed runtime, select its original Docker daemon and confirm its ID with docker info --format '{{.ID}}'. Verify that the runtime belongs to this installation and save any files you need.\n\nRun the matching commands below.\n• ${commands.join("\n• ")}${detail}\n\nRestart the Gateway after completing recovery.`,
-    errors.length ? { cause: errors[0] } : undefined,
-  );
+function recoveryNotice(errors: readonly unknown[], unpinned: Runtime[] = []): unknown {
+  if (!unpinned.length && errors.length === 1) {
+    return errors[0];
+  }
+  const warning = `\n\n${previousWorkspaceWarning}`;
+  const messages = new Set<string>();
+  const causes = errors.map((error) => {
+    const message = error instanceof Error ? error.message : String(error);
+    messages.add(message);
+    return error instanceof Error && message.includes(warning) && error.cause !== undefined
+      ? error.cause
+      : error;
+  });
+  let warningIncluded = unpinned.length > 0;
+  let message = [...messages]
+    .map((detail) => {
+      if (warningIncluded) {
+        return detail.replace(warning, "");
+      }
+      warningIncluded = detail.includes(warning);
+      return detail;
+    })
+    .join("\n\n");
+  if (unpinned.length) {
+    const commands = unpinned.map(
+      ({ kind, entry }) =>
+        `openclaw sandbox recreate --runtime ${entry.containerName}${kind === "browser" ? " --browser" : ""} --original-docker-daemon <id>`,
+    );
+    const detail = message ? `\n\nAdditional recovery is required.\n${message}` : "";
+    message = `Shared sandbox recovery is required.${warning}\n\nStop the Gateway. For each listed runtime, select its original Docker daemon and confirm its ID with docker info --format '{{.ID}}'. Verify that the runtime belongs to this installation and save any files you need.\n\nRun the matching commands below.\n• ${commands.join("\n• ")}${detail}\n\nRestart the Gateway after completing recovery.`;
+  }
+  return causes.length
+    ? new AggregateError(causes, message, { cause: causes[0] })
+    : new Error(message);
 }
 
 async function currentStreamScope(env?: NodeJS.ProcessEnv): Promise<string | undefined> {
@@ -588,18 +604,19 @@ export async function retireLegacySharedSandboxes(
     allowPrivatePrune();
   }
   const failures: unknown[] = [];
-  let primaryFailure: { error: unknown } | undefined;
-  let scopedFailure: { error: unknown; checks: Set<WorkspaceEngineCheck> } | undefined;
+  let primaryFailureIndex: number | undefined;
+  let scopedFailure: { errors: unknown[]; checks: Set<WorkspaceEngineCheck> } | undefined;
   const retainFailure = (error: unknown, check?: WorkspaceEngineCheck) => {
     assertCurrent();
     if (check) {
-      scopedFailure ??= { error, checks: new Set() };
+      scopedFailure ??= { errors: [], checks: new Set() };
+      scopedFailure.errors.push(error);
       scopedFailure.checks.add(check);
       if (check === "docker" || check === "podman") {
         scopedFailure.checks.add(`additional:${check}`);
       }
     } else {
-      primaryFailure ??= { error };
+      primaryFailureIndex ??= failures.length;
       failures.push(error);
     }
     allowPrivatePrune();
@@ -897,18 +914,20 @@ export async function retireLegacySharedSandboxes(
       }
     }
     throw new SandboxWorkspaceRecoveryError(
-      unpinnedDockerRecovery(
-        unpinned,
-        scopedFailure ? [...failures, scopedFailure.error] : failures,
-      ),
+      recoveryNotice(scopedFailure ? [...failures, ...scopedFailure.errors] : failures, unpinned),
     );
   }
   if (failures.length) {
-    throw new SandboxWorkspaceRecoveryError(primaryFailure ? primaryFailure.error : failures[0]);
+    if (primaryFailureIndex !== undefined && primaryFailureIndex > 0) {
+      failures.unshift(...failures.splice(primaryFailureIndex, 1));
+    }
+    throw new SandboxWorkspaceRecoveryError(
+      recoveryNotice(scopedFailure ? [...failures, ...scopedFailure.errors] : failures),
+    );
   }
   return (
     scopedFailure && {
-      error: new SandboxWorkspaceRecoveryError(scopedFailure.error),
+      error: new SandboxWorkspaceRecoveryError(recoveryNotice(scopedFailure.errors)),
       checks: scopedFailure.checks,
     }
   );
