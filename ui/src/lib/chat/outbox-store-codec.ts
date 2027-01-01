@@ -16,6 +16,7 @@ import {
 import type { ChatAttachment, ChatReplyTarget, ChatQueueItem, HumanMention } from "./chat-types.ts";
 import { isChatGoalDraftMode, readPreviousInput, type StoredGoalDraft } from "./goal-draft.ts";
 import { readHumanMentions } from "./human-mentions.ts";
+import { isRecordingTarget, recordingTarget } from "./recording-target.ts";
 import { isChatReplyTarget } from "./reply-target.ts";
 import { readChatSelectionAnnotation } from "./selection-annotation.ts";
 import { normalizeSenderIdentity } from "./sender-label.ts";
@@ -80,6 +81,9 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     stableStringify(left.appContext) === stableStringify(right.appContext) &&
     JSON.stringify(left.mentions ?? []) === JSON.stringify(right.mentions ?? []) &&
     left.sendRunId === right.sendRunId &&
+    left.savedRecording === right.savedRecording &&
+    JSON.stringify(recordingTarget(left.attachments)) ===
+      JSON.stringify(recordingTarget(right.attachments)) &&
     left.retryAbortedAttempt === right.retryAbortedAttempt &&
     left.supersededFailureRunId === right.supersededFailureRunId &&
     left.offlineTarget === right.offlineTarget &&
@@ -129,6 +133,9 @@ function normalizeChatAttachment(entry: unknown): ChatAttachment | null {
   }
   if (entry.recordedAudio === true) {
     restored.recordedAudio = true;
+    if (isRecordingTarget(entry.recordingTarget)) {
+      restored.recordingTarget = entry.recordingTarget;
+    }
     if (typeof entry.recordingRevision === "string") {
       restored.recordingRevision = entry.recordingRevision;
     }
@@ -330,7 +337,12 @@ export function normalizeStoredQueueItem(
     item.sendState = "failed";
     item.sendError = INTERRUPTED_SETTINGS_WAIT_ERROR;
   }
-  for (const key of ["sendError", "sendRunId", "supersededFailureRunId"] as const) {
+  for (const key of [
+    "sendError",
+    "sendRunId",
+    "supersededFailureRunId",
+    "replacesQueued",
+  ] as const) {
     const fieldValue = normalizeOptionalString(entry[key]);
     if (fieldValue) {
       item[key] = fieldValue;
@@ -338,6 +350,13 @@ export function normalizeStoredQueueItem(
   }
   if (entry.waitingForInjection === true) {
     item.waitingForInjection = true;
+  }
+  if (
+    item.sendState === "failed" &&
+    (entry.savedRecording === "send" || entry.savedRecording === "local") &&
+    recordingTarget(item.attachments)
+  ) {
+    item.savedRecording = entry.savedRecording;
   }
   if (typeof entry.sendAttempts === "number" && Number.isFinite(entry.sendAttempts)) {
     item.sendAttempts = entry.sendAttempts;

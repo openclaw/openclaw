@@ -36,7 +36,20 @@ class ChatTimelineTest {
         .single()
     assertTrue(group.tools.all { it.activity.activityPrepared })
     assertEquals(listOf("raw result", "raw result"), group.tools.map { it.activity.result })
-    assertEquals("Outcome unknown", completedToolGroupSummary(group.tools.map { it.activity }))
+    assertEquals(
+      null,
+      group.tools
+        .last()
+        .activity.activity
+        ?.status,
+    )
+    assertEquals(
+      "Outcome unknown",
+      group.tools
+        .last()
+        .activity.activity
+        ?.title,
+    )
     assertEquals(
       null,
       group.tools
@@ -329,6 +342,8 @@ class ChatTimelineTest {
       ),
       notices.map { it.label to it.body },
     )
+    val restart = timeline.items.filterIsInstance<ChatTimelineItem.SystemDivider>().first()
+    assertEquals("Gateway restarted" to "Gateway restarted during update.", restart.label to restart.secondary)
     assertEquals("user-1", timeline.latestUserMessageId)
   }
 
@@ -345,7 +360,7 @@ class ChatTimelineTest {
           timestampMs = 10L,
           provenance = ChatMessageProvenance("internal_system", "cli_harness_context"),
         ),
-        textMessage(id = "restart", role = "user", text = "[System] Gateway restarted during update.")
+        textMessage(id = "restart", role = "user", text = "[System] Gateway restarted.")
           .copy(
             timestampMs = 11L,
             provenance = ChatMessageProvenance("internal_system", "restart-sentinel"),
@@ -368,13 +383,8 @@ class ChatTimelineTest {
       ),
       timeline.items.map(::chatTimelineItemKey),
     )
-    assertEquals(
-      "Gateway restarted",
-      timeline.items
-        .filterIsInstance<ChatTimelineItem.SystemDivider>()
-        .single()
-        .label,
-    )
+    val restart = timeline.items.filterIsInstance<ChatTimelineItem.SystemDivider>().single()
+    assertEquals("Gateway restarted" to null, restart.label to restart.secondary)
   }
 
   @Test

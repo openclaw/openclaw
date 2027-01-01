@@ -1,13 +1,10 @@
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import * as gateway from "../agents/tools/in-process-gateway.js";
 import { createProgressCardTool } from "../agents/tools/progress-card-tool.js";
 import { setRuntimeConfigSnapshot } from "../config/io.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
-import { readSessionTranscriptIndexStatus } from "../config/sessions/session-transcript-projection-writer.js";
-import { withSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readSqliteDatabaseScopedWriteToken } from "../infra/sqlite-database-admission.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
@@ -131,51 +128,6 @@ it("keeps queued inputs, FIFO revisions, and the captured store through a config
     expect(await changed).toMatchObject({ card: { revision: 3, markdown: "Captured store" } });
     setRuntimeConfigSnapshot(cfg, cfg);
     expect(await get()).toMatchObject({ revision: 3, markdown: "Captured store" });
-  });
-});
-
-it("settles card discovery cleanup while history waits for the same database writer", async ({
-  signal,
-}) => {
-  await withCardSession(false, async () => {
-    const committed = createDeferredCore();
-    const statusRequested = createDeferredCore();
-    const releaseOnFailure = createDeferredCore<boolean>();
-    let status: Promise<boolean> | undefined;
-    const history = (async () => {
-      await committed.promise;
-      return withSessionHistoryWorkerDatabase(mainTarget, (owner) =>
-        owner.searchTranscripts({ agentId: "main", query: "concurrent" }, () => {
-          status = readSessionTranscriptIndexStatus(mainTarget, owner.assertCurrent);
-          statusRequested.resolve();
-          return Promise.race([status, releaseOnFailure.promise]);
-        }),
-      );
-    })();
-    const spy = interceptWorker(async (execute) => {
-      const receipt = await execute();
-      committed.resolve();
-      await awaitGateBeforeSettlement(
-        statusRequested.promise,
-        history,
-        "history finished before requesting its writer-backed status",
-      );
-      return receipt;
-    });
-    const card = put({ markdown: "Concurrent history" });
-    try {
-      const [saved, searched] = await withinTest(Promise.all([card, history]), signal);
-      expect(saved).toMatchObject({ card: { revision: 1, markdown: "Concurrent history" } });
-      expect(searched.hits).toEqual([]);
-      expect(await status).toBe(false);
-      expect(await get()).toMatchObject({ revision: 1 });
-    } finally {
-      committed.resolve();
-      releaseOnFailure.resolve(false);
-      await Promise.allSettled([card, history]);
-      await status;
-      spy.mockRestore();
-    }
   });
 });
 

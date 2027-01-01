@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
 
 /** Decides whether this phone trusts the certificate. A replaced one makes Cancel the prominent choice. */
@@ -48,7 +49,7 @@ internal fun GatewayTrustDialog(
       onBack = onDecline,
       primary = { modifier ->
         when {
-          changed -> ClawPrimaryButton(text = nativeString("Cancel"), onClick = onDecline, modifier = modifier)
+          changed -> ClawPrimaryButton(text = stringResource(R.string.cancel), onClick = onDecline, modifier = modifier)
           pinned == null -> ClawSecondaryButton(text = nativeString("Connect"), onClick = {}, modifier = modifier, enabled = false)
           systemTrust && pinned == false -> ClawPrimaryButton(text = nativeString("Connect"), onClick = onUseSystemTrust, modifier = modifier)
           presented == null && entered == null -> ClawSecondaryButton(text = nativeString("Trust and connect"), onClick = {}, modifier = modifier, enabled = false)
@@ -59,7 +60,7 @@ internal fun GatewayTrustDialog(
         if (changed) {
           ClawTextButton(text = nativeString("Trust new certificate"), onClick = accept, modifier = modifier, enabled = presented != null || entered != null)
         } else {
-          ClawTextButton(text = nativeString("Cancel"), onClick = onDecline, modifier = modifier)
+          ClawTextButton(text = stringResource(R.string.cancel), onClick = onDecline, modifier = modifier)
         }
       },
     ) {

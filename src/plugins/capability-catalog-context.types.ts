@@ -1,10 +1,10 @@
 import type { PluginCapabilityCatalog } from "./capability-catalog.types.js";
 
 export type PluginCapabilityCatalogContext = {
-  /** @deprecated Use isProviderApiKeyConfiguredAsync. Final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+  /** @deprecated Use isProviderApiKeyConfiguredAsync. Removal is pending until published plugins have migrated. */
   isProviderApiKeyConfigured: typeof import("./provider-auth-availability.js").isProviderApiKeyConfigured;
   isProviderApiKeyConfiguredAsync?: typeof import("./provider-auth-availability.js").isProviderApiKeyConfiguredAsync;
-  /** @deprecated Use isProviderAuthProfileConfiguredAsync. Final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+  /** @deprecated Use isProviderAuthProfileConfiguredAsync. Removal is pending until published plugins have migrated. */
   isProviderAuthProfileConfigured: typeof import("./provider-auth-availability.js").isProviderAuthProfileConfigured;
   isProviderAuthProfileConfiguredAsync?: typeof import("./provider-auth-availability.js").isProviderAuthProfileConfiguredAsync;
   resolveAgentDir: typeof import("../agents/agent-scope-config.js").resolveAgentDir;
@@ -12,7 +12,7 @@ export type PluginCapabilityCatalogContext = {
   resolveProviderRequestHeaders: typeof import("../agents/provider-request-config.js").resolveProviderRequestHeaders;
   resolveProviderAuthProfileApiKey: typeof import("./provider-auth-availability.js").resolveProviderAuthProfileApiKey;
   resolveApiKeyForProvider: typeof import("./runtime/runtime-model-auth.runtime.js").resolveProviderRuntimeApiKey;
-  /** @deprecated Use the host context's captureWsEventAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use the host context's captureWsEventAsync; removal is pending until published plugins have migrated. */
   captureWsEvent: typeof import("../proxy-capture/runtime.js").captureWsEvent;
   createDebugProxyWebSocketAgent: typeof import("../proxy-capture/env.js").createDebugProxyWebSocketAgent;
   resolveDebugProxySettings: typeof import("../proxy-capture/env.js").resolveDebugProxySettings;

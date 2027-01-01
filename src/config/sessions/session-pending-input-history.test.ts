@@ -288,6 +288,76 @@ it("reads pending history and exact messages without caller-thread data SQL", as
   });
 });
 
+it("keeps a checked input read when another session is saved, and refuses it when its own session changes", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const { scope, database } = createPendingHistoryFixture("checked-pending-input");
+    const receipt = expectDefined(
+      await stageSessionPendingInput(
+        scope,
+        createUserPendingInput("checked-input", "Waiting with an attachment", "checked-input:user"),
+      ),
+      "Expected accepted input custody",
+    );
+    let duringRead = () => {};
+    const run = historyRuntime.withSessionHistoryWorkerDatabase;
+    const worker = vi
+      .spyOn(historyRuntime, "withSessionHistoryWorkerDatabase")
+      .mockImplementation((options, read, ...rest) =>
+        run(
+          options,
+          (owner) =>
+            read({
+              ...owner,
+              readPendingInputHistory: async (...args) => {
+                const snapshot = await owner.readPendingInputHistory(...args);
+                duringRead();
+                return snapshot;
+              },
+            }),
+          ...rest,
+        ),
+      );
+    const onRead = vi.fn();
+    try {
+      let updatedAt = 10;
+      duringRead = () =>
+        writeSessionEntry(database, "agent:main:another-session", {
+          sessionId: "another-session",
+          updatedAt: ++updatedAt,
+        });
+      await readSessionPendingInput(scope, receipt.inputId, onRead);
+      expect(onRead).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ id: receipt.inputId }),
+      );
+
+      onRead.mockClear();
+      for (const change of [
+        () =>
+          writeSessionEntry(database, scope.sessionKey, {
+            sessionId: scope.sessionId,
+            updatedAt: ++updatedAt,
+          }),
+        () =>
+          database.db
+            .prepare(
+              "UPDATE session_pending_inputs SET message_json = message_json WHERE input_id = ?",
+            )
+            .run(receipt.inputId),
+      ]) {
+        duringRead = change;
+        await expect(readSessionPendingInput(scope, receipt.inputId, onRead)).rejects.toThrow(
+          "changed during read",
+        );
+      }
+      expect(onRead).not.toHaveBeenCalled();
+    } finally {
+      worker.mockRestore();
+      receipt.finish("interrupted", "failed");
+      await receipt.settled?.();
+    }
+  });
+});
+
 it("reads all unowned durable FIFO inputs after a crash or graceful shutdown", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const { scope, database } = createPendingHistoryFixture("graceful-input-queue");

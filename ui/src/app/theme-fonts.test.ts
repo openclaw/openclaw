@@ -104,6 +104,11 @@ describe("typeface presentation", () => {
     expect(style.getPropertyValue("--mono")).toBe(mono);
   });
 
+  it.each(Object.keys(TYPEFACES))("accepts the exact typeface ID %s", (id) => {
+    expect(normalizeTypefaceOverride(id)).toBe(id);
+    expect(normalizeTypefaceOverride(` ${id}`)).toBeUndefined();
+  });
+
   it.each(["serif; color: red", null])("ignores invalid override %j", (value) => {
     expect(normalizeTypefaceOverride(value)).toBeUndefined();
   });

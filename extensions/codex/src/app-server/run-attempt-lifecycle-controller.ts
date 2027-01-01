@@ -1,4 +1,7 @@
-import { createAgentHarnessAttemptLifecycle } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import {
+  createAgentHarnessAttemptLifecycle,
+  checkPluginRuntimeRefreshPending,
+} from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   embeddedAgentLog,
   FAST_MODE_AUTO_PROGRESS_KIND,
@@ -7,6 +10,8 @@ import {
   resolveAgentRunAbortLifecycleFields,
   resolveFastModeForElapsed,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { terminateCodexBackgroundTerminals } from "./attempt-client-cleanup.js";
 import { readCodexNotificationItem, readRawResponseToolCallId } from "./attempt-notifications.js";
 import { itemName } from "./event-projector-items.js";
 import {
@@ -49,8 +54,9 @@ function readWaitTargets(args: unknown): ReadonlySet<string> | undefined {
 export function createCodexAttemptLifecycleController(
   resources: StartedCodexAttemptResources,
   turnRuntime: CodexAttemptTurnState,
+  waitForNativeItems: (signal: AbortSignal) => Promise<void>,
 ) {
-  const { prompt, trajectoryRecorder } = resources;
+  const { prompt, state: resourceState, trajectoryRecorder } = resources;
   const { connection } = prompt.context.runtime;
   const {
     params,
@@ -226,10 +232,41 @@ export function createCodexAttemptLifecycleController(
     refreshReceipts(response);
     response.refreshers = undefined;
   };
+  let refreshDrain: ReturnType<typeof createDeferred<void>> | undefined;
+  let refreshStopping = false;
+  const settlePluginRuntimeRefresh = async (turnId: string, needsNextStep = false) => {
+    if (!checkPluginRuntimeRefreshPending(params.pluginRuntimeRefreshPending, needsNextStep)) {
+      return;
+    }
+    refreshDrain ??= createDeferred<void>();
+    state.pluginRuntimeRefreshStop = refreshDrain.promise;
+    if (!refreshStopping && pendingOpenClawDynamicToolCompletionIds.size === 0) {
+      refreshStopping = true;
+      state.pendingTerminalDynamicToolRelease = undefined;
+      turnRuntime.steeringQueueRef.current?.cancel();
+      void turnRuntime
+        .interruptTurn(turnId, { locallyCompleted: true })
+        .then(async (confirmed) => {
+          if (!confirmed) {
+            throw new Error("Plugin reload could not confirm the previous Codex turn stopped.");
+          }
+          await terminateCodexBackgroundTerminals(
+            resourceState.client,
+            resourceState.thread.threadId,
+            params.oneShotCliRun === true,
+            waitForNativeItems,
+          );
+        })
+        .then(refreshDrain.resolve, refreshDrain.reject)
+        .finally(turnRuntime.completeTurn);
+    }
+    await refreshDrain.promise;
+  };
   let independentTerminalRelease: TerminalToolRelease | undefined;
   let acceptedYield: TerminalToolRelease | undefined;
   let lastClosedResponseId: string | undefined;
   let terminalSteeringDrainPending = false;
+  let collectorResultRecorded = false;
   const resolveAuthoredResponse = () => {
     if (!modelResponse?.closed || modelResponse.calls.size === 0) {
       return undefined;
@@ -258,7 +295,8 @@ export function createCodexAttemptLifecycleController(
       (!state.pendingTerminalDynamicToolRelease &&
         !acceptedYield &&
         !state.currentTurnHadNonTerminalDynamicToolResult &&
-        !resolveAuthoredResponse())
+        !resolveAuthoredResponse() &&
+        !modelResponse?.closed)
     ) {
       return;
     }
@@ -301,24 +339,34 @@ export function createCodexAttemptLifecycleController(
       ) {
         return;
       }
-      if (
+      const continuing =
         !authored &&
         !deliveredFinal &&
         !acceptedYield &&
-        state.currentTurnHadNonTerminalDynamicToolResult
-      ) {
+        state.currentTurnHadNonTerminalDynamicToolResult;
+      if (continuing) {
         state.pendingTerminalDynamicToolRelease = undefined;
         independentTerminalRelease = undefined;
         state.currentTurnHadNonTerminalDynamicToolResult = false;
+      }
+      if (
+        state.completed ||
+        state.terminalTurnNotificationQueued ||
+        runAbortController.signal.aborted
+      ) {
         return;
       }
-      const value = authored?.value ?? pendingRelease;
-      if (
-        !value ||
-        state.completed ||
-        runAbortController.signal.aborted ||
-        (!value.response.success && !deliveredFinal)
-      ) {
+      const value = continuing ? undefined : (authored?.value ?? pendingRelease);
+      if (!value || (!value.response.success && !deliveredFinal)) {
+        if (
+          !collectorResultRecorded &&
+          !state.pluginRuntimeRefreshStop &&
+          modelResponse?.closed &&
+          modelResponse.calls.size > 0 &&
+          modelResponse.turnId
+        ) {
+          void settlePluginRuntimeRefresh(modelResponse.turnId, true).catch(() => undefined);
+        }
         return;
       }
       const steeringDrain = turnRuntime.steeringQueueRef.current?.drainBeforeCancel();
@@ -369,10 +417,12 @@ export function createCodexAttemptLifecycleController(
   const recordDynamicToolResult = (result: TerminalToolRelease) => {
     // A recorded structured_output ends the collector run through its tool metadata, not a turn
     // release: interrupting here would orphan the in-flight Codex call items of this response.
-    const value =
-      result.call.tool === "structured_output"
-        ? { ...result, response: { ...result.response, terminate: false } }
-        : result;
+    const collector = result.call.tool === "structured_output";
+    collectorResultRecorded ||=
+      collector && result.response.success && result.response.terminate === true;
+    const value = collector
+      ? { ...result, response: { ...result.response, terminate: false } }
+      : result;
     if (
       value.response.success &&
       value.response.terminate === true &&
@@ -650,7 +700,8 @@ export function createCodexAttemptLifecycleController(
       state,
       emitEvent: (event) => emitCodexAppServerEvent(params, event),
       shouldSuppressTerminal: () =>
-        state.pluginRefreshAtCompletion ?? Boolean(params.pluginRuntimeRefreshPending?.()),
+        state.pluginRefreshAtCompletion ??
+        checkPluginRuntimeRefreshPending(params.pluginRuntimeRefreshPending, false),
     });
   const buildLifecycleTerminalMeta = (input: {
     aborted: boolean;
@@ -764,6 +815,7 @@ export function createCodexAttemptLifecycleController(
     recordModelResponseNotification,
     observeTerminalToolInput,
     recordDynamicToolResult,
+    settlePluginRuntimeRefresh,
     scheduleTerminalDynamicToolReleaseCheck,
     emitLifecycleStart,
     emitLifecycleTerminal,

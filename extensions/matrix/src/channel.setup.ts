@@ -56,7 +56,7 @@ export const matrixPluginBase = {
     >({
       sectionKey: "matrix",
       listAccountIds: listMatrixAccountIds,
-      /** @deprecated Use resolveAccountAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+      /** @deprecated Use resolveAccountAsync. Removal is pending until published plugins have migrated. */
       resolveAccount: adaptScopedAccountAccessor(resolveMatrixAccount),
       resolveAccessorAccount: resolveMatrixAccountConfig,
       defaultAccountId: resolveDefaultMatrixAccountId,
@@ -93,7 +93,7 @@ export const matrixSetupPlugin: ChannelPlugin<ResolvedMatrixAccount> = {
   ...matrixPluginBase,
   config: {
     ...matrixPluginBase.config,
-    /** @deprecated Use hasConfiguredStateAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+    /** @deprecated Use hasConfiguredStateAsync. Removal is pending until published plugins have migrated. */
     hasConfiguredState: ({ cfg, env }) => resolveMatrixAccount({ cfg, env }).configured,
     hasConfiguredStateAsync: async ({ cfg, env }) =>
       (await resolveMatrixAccountAsync({ cfg, env })).configured,

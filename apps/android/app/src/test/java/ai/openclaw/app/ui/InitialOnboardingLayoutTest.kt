@@ -563,7 +563,8 @@ class InitialOnboardingLayoutTest {
       assertTrue(viewModel.onboardingCompleted.value)
       assertEquals(HomeDestination.Chat, viewModel.requestedHomeDestination.value)
       assertFalse(gateway.approvedRequest.isCompleted)
-      assertEquals(GatewayNodeCapabilityApproval.Unapproved, runtime.nodeCapabilityApproval.value)
+      // The new request reconnects the node, so its approval loads again before it settles.
+      drainWithMainLooper { withTimeout(10_000) { runtime.nodeCapabilityApproval.first { it == GatewayNodeCapabilityApproval.Unapproved } } }
     }
 
   /** The page composes its content while measuring, so new state shows one frame after the page itself updates. */

@@ -493,7 +493,8 @@ fun OnboardingFlow(
           }
         }
         // Read the admitted target instead of keeping the credential-bearing setup plan.
-        val target = viewModel.pairedGateways.value.firstOrNull { it.stableId == (onboardingTarget ?: viewModel.activeGatewayStableId.value) }
+        val pairedGateways by viewModel.pairedGateways.collectAsState()
+        val target = pairedGateways.firstOrNull { it.stableId == (onboardingTarget ?: savedActiveTarget) }
         val endpoint = target?.let(::manualGatewayEndpoint)
         GatewayConnectionIssueScreen(
           gatewayName = gatewayName,
