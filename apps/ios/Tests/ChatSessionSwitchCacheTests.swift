@@ -347,11 +347,33 @@ final class ChatSessionSwitchCacheTests: XCTestCase {
             model.syncSession(to: key)
             await model.pendingCachedSelection?.task.value
             XCTAssertEqual(model.messages.map(\.transcriptMessageID), expected)
+            guard expected.last == "answer" else { continue }
+
+            await model.discardDeniedRecentPage()
+            XCTAssertEqual(model.messages.map(\.transcriptMessageID), ["old", "question", "tool"])
+            await store.saveRecentPage(page, history: history)
+            var reads = 0
+            model.recentPageForSelection = { _ in
+                reads += 1
+                return reads == 1 ? page : nil
+            }
+            model.syncSession(to: "agent:main:from")
+            await model.pendingCachedSelection?.task.value
+            reads = 0
+            model.syncSession(to: key)
+            await model.pendingCachedSelection?.task.value
+            XCTAssertEqual(model.messages.map(\.transcriptMessageID), ["old", "question", "tool"])
         }
         let saved = await store.loadTranscript(sessionKey: key)
         XCTAssertEqual(saved.map(\.transcriptMessageID), ["old", "question", "tool"])
 
         try await store.discardRecentPage(page)
+        for depth in 0..<8 {
+            await store.storeHistoryPage(
+                [message("page-\(depth)", "user")], sessionKey: key, agentID: nil, cursor: "\(depth)", depth: depth)
+        }
+        let paged = try await store.missingRecentPages([page], unread: [key])
+        XCTAssertTrue(paged.isEmpty)
         await store.storeHistoryPage(
             (0..<590).map { message("older-\($0)", "user") }, sessionKey: key, agentID: nil, cursor: "older", depth: 0)
         let full = try await store.missingRecentPages([page], unread: [key])

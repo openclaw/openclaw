@@ -58,15 +58,14 @@ public struct OpenClawChatRecentPage: Sendable, Equatable {
 #if os(iOS)
 extension OpenClawChatTranscriptCache {
     func selection(sessionKey: String, agentID: String?, recentPage: OpenClawChatRecentPage?) async
-        -> (messages: [OpenClawChatMessage], page: OpenClawChatRecentPage?)
+        -> (saved: [OpenClawChatMessage], recent: [OpenClawChatMessage], page: OpenClawChatRecentPage?)
     {
         let saved = await self.loadTranscript(sessionKey: sessionKey, agentID: agentID)
         guard !Task.isCancelled, let recentPage, recentPage.key == sessionKey,
               recentPage.agentID == agentID, let store = self as? OpenClawChatSQLiteTranscriptCache
-        else { return (saved, nil) }
+        else { return (saved, [], nil) }
         let recent = await store.loadRecentPage(recentPage) ?? []
-        guard !saved.isEmpty else { return (recent, recentPage) }
-        return (saved + Self.newer(in: recent, than: saved), nil)
+        return (saved, saved.isEmpty ? recent : Array(Self.newer(in: recent, than: saved)), recentPage)
     }
 
     private static func newer(
@@ -101,6 +100,9 @@ extension OpenClawChatViewModel {
             self.isShowingCachedTranscript = false
             self.replaceMessages(self.messages.filter { self.outboxCommandIDsByMessageID[$0.id] != nil })
             try? await store?.discardRecentPage(page)
+            let session = self.currentSessionSnapshot()
+            let saved = await store?.loadTranscript(sessionKey: key, agentID: page.agentID) ?? []
+            if !saved.isEmpty { self.paintCachedTranscript(saved, session: session) }
         } else if let page = await self.confirmedRecentPage?(key), page.key == key {
             try? await store?.discardRecentPage(page)
         }
@@ -176,7 +178,8 @@ extension OpenClawChatSQLiteTranscriptCache {
             let older = try Row.fetchAll(
                 db,
                 sql: """
-                SELECT session_key, agent_id, SUM(message_count) > ? OR SUM(length(payload)) > ? AS is_full
+                SELECT session_key, agent_id, COUNT(*) >= \(Self.recentPageDepth) OR SUM(message_count) > ?
+                    OR SUM(length(payload)) > ? AS is_full
                 FROM history_pages WHERE gateway_id = ? AND depth < \(Self.recentPageDepth)
                 GROUP BY agent_id, session_key
                 """,

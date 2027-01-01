@@ -1645,12 +1645,13 @@ extension OpenClawChatViewModel {
                     sessionKey: next, agentID: cacheAgentID, recentPage: candidate)
                 await MainActor.run { [weak self] in
                     guard !Task.isCancelled, let self, self.isCurrentSession(source) else { return }
-                    let current = selection.page == nil || self.recentPageForSelection?(next) == selection.page
+                    let recent = selection.page == nil || self.recentPageForSelection?(next) != selection.page
+                        ? [] : selection.recent
                     self.applySessionSwitch(
                         to: next,
                         intent: .externalSync,
-                        cachedMessages: current ? selection.messages : [],
-                        recentPage: current ? selection.page : nil)
+                        cachedMessages: selection.saved + recent,
+                        recentPage: recent.isEmpty ? nil : selection.page)
                 }
             }
             self.pendingCachedSelection = (next, task)
