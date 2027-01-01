@@ -1,4 +1,4 @@
-import { buildPlainChannelMetadata } from "openclaw/plugin-sdk/security-runtime";
+import { buildPlainChannelMetadata } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export function resolveSlackRoomContextHints(params: {

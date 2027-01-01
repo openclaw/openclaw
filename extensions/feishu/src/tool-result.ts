@@ -1,6 +1,6 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { truncateModelText } from "openclaw/plugin-sdk/security-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { truncateModelText } from "openclaw/plugin-sdk/text-utility-runtime";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 import { extractFeishuApiErrorMeta } from "./comment-shared.js";
 
