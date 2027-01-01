@@ -174,7 +174,7 @@ describe("embedding provider runtime resolution", () => {
       models: {
         providers: {
           "OpenAI-Compatible": {
-            api: "anthropic",
+            api: "anthropic-messages",
             baseUrl: "https://upper.example/v1",
             models: [],
           },

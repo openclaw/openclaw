@@ -337,6 +337,7 @@ vi.mock("../plugins/memory-embedding-provider-runtime.js", () => ({
 
 // mock-isolation: CLI routing uses fixture embedding provider lists without loading plugin runtime state.
 vi.mock("../plugins/embedding-provider-runtime.js", () => ({
+  getEmbeddingProviderForCli: () => undefined,
   listEmbeddingProviders: mocks.listEmbeddingProviders,
   resolveCliEmbeddingProviderId: (id: string) => id,
   resolveCliEmbeddingProviderRouteId: (id: string) => id,

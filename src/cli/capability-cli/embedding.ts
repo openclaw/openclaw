@@ -44,8 +44,11 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
           agent,
         });
         const flagProvider = normalizeOptionalString(opts.provider);
-        const { resolveCliEmbeddingProviderId, resolveCliEmbeddingProviderRouteId } =
-          await import("../../plugins/embedding-provider-runtime.js");
+        const {
+          getEmbeddingProviderForCli,
+          resolveCliEmbeddingProviderId,
+          resolveCliEmbeddingProviderRouteId,
+        } = await import("../../plugins/embedding-provider-runtime.js");
         const requestedFlagProvider = flagProvider
           ? resolveCliEmbeddingProviderId(flagProvider, cfg)
           : undefined;
@@ -77,10 +80,12 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
             configuredMemory?.provider ?? explicitProvider ?? "auto",
             cfg,
           );
+        const providerAdapter = getEmbeddingProviderForCli(requestedProvider, cfg);
         const result = await createEmbeddingProvider({
           config: cfg,
           agentDir,
           provider: requestedProvider,
+          providerAdapter,
           fallback: "none",
           model: modelRef?.model ?? configuredMemory?.model ?? "",
           ...(configuredMemory
