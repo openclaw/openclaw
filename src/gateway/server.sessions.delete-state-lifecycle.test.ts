@@ -442,6 +442,69 @@ test("repeating an interrupted purge finishes in the store that held the long ch
   expect(hiddenNodes()).toEqual([]);
 });
 
+test("repeating an interrupted purge finishes a side chat stored with another agent", async () => {
+  const stores = await createConfiguredGlobalAgentSessionStore();
+  cleanups.push(() => resetConfiguredGlobalAgentSessionStore(stores));
+  const mainChat = "agent:work:dashboard:main-chat";
+  await writeSessionStore({
+    agentId: "work",
+    storePath: stores.workStorePath,
+    entries: { [mainChat]: sessionStoreEntry("main-chat") },
+  });
+  const sideChat = {
+    sessionKey: "agent:main:dashboard:side-chat",
+    sessionId: "side-chat",
+    storePath: stores.mainStorePath,
+  };
+  await upsertSessionEntryCore(
+    sideChat,
+    sessionStoreEntry(sideChat.sessionId, {
+      parentSessionKey: mainChat,
+      createdSurface: "side-chat",
+    }),
+  );
+  const { hiddenNodes, remaining } = await createLongStoredSession(sideChat);
+  const secondSideChat = {
+    sessionKey: "agent:main:dashboard:side-chat-two",
+    sessionId: "side-chat-two",
+    storePath: stores.mainStorePath,
+  };
+  await upsertSessionEntryCore(
+    secondSideChat,
+    sessionStoreEntry(secondSideChat.sessionId, {
+      parentSessionKey: mainChat,
+      createdSurface: "side-chat",
+    }),
+  );
+  const purge = () =>
+    directSessionReq("sessions.delete", {
+      key: mainChat,
+      purge: true,
+      expectedSessionId: "main-chat",
+    });
+  const finish = deletedSessionState.finishDeletedSessionState;
+  let failing = false;
+  const interrupted = vi
+    .spyOn(deletedSessionState, "finishDeletedSessionState")
+    .mockImplementation(async (options, params) => {
+      failing ||= params?.sessionId === sideChat.sessionId;
+      if (failing && options.agentId === "main") {
+        throw new Error("interrupted");
+      }
+      return finish(options, params);
+    });
+  expect(await purge()).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+  expect(loadSessionEntry(sideChat)).toBeUndefined();
+  expect(await purge()).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+  expect(remaining().transcript_events).toBe(1_501);
+
+  interrupted.mockRestore();
+  expect(await purge()).toMatchObject({ ok: true, payload: { purgeStatus: "purged" } });
+  expect(loadSessionEntry(secondSideChat)).toBeUndefined();
+  expect(remaining()).toEqual({});
+  expect(hiddenNodes()).toEqual([]);
+});
+
 function restartWithDatabase(databasePath: string, log = { info: vi.fn(), warn: vi.fn() }) {
   return runGatewaySessionStartupMaintenance({
     databases: [

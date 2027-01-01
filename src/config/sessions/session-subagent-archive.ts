@@ -31,6 +31,10 @@ function sideChatParentKey(entry: SessionEntry): string | undefined {
   return isSideChatEntry(entry) ? entry.parentSessionKey : undefined;
 }
 
+export function wasArchivedWithMainChat(entry: SessionEntry): boolean {
+  return entry.archivedAt !== undefined && entry.$archivedWithParentAt === entry.archivedAt;
+}
+
 type SideChat = SessionEntrySummary & {
   store: SessionStoreTarget;
   target: { key: string; agentId: string; expectedSessionId: string };
@@ -133,7 +137,10 @@ async function archiveSubagentEntries(scope: ArchiveScope, children: readonly Ar
             );
             return selected.map(({ sessionKey, entry }) => ({
               sessionKey,
-              entry: mergeSessionEntryPreserveActivity(entry, { archivedAt }),
+              entry: mergeSessionEntryPreserveActivity(entry, {
+                archivedAt,
+                ...(isSideChatEntry(entry) ? { $archivedWithParentAt: archivedAt } : {}),
+              }),
             }));
           },
           assertCommitAllowed() {

@@ -471,6 +471,8 @@ test("reconciliation repairs prior archives without interrupting work or modifyi
   const unlinked = "agent:main:subagent:unlinked";
   const orphan = "agent:main:dashboard:orphan-side-chat";
   const pinnedOrphan = "agent:main:dashboard:pinned-orphan";
+  const leftActive = "agent:main:dashboard:left-active-side-chat";
+  const putAwayLater = "agent:main:dashboard:already-put-away";
   await writeSessionStore({
     entries: {
       [parent]: sessionStoreEntry("old-archive", { archivedAt: 1 }),
@@ -489,6 +491,18 @@ test("reconciliation repairs prior archives without interrupting work or modifyi
       [pinned]: sessionStoreEntry("pinned", { spawnedBy: parent, pinnedAt: 1 }),
       [missing]: sessionStoreEntry("missing", { spawnedBy: "agent:main:missing-parent" }),
       [unlinked]: sessionStoreEntry("unlinked"),
+      [leftActive]: sessionStoreEntry("left-active-side-chat", {
+        createdVia: "operator",
+        createdSurface: "side-chat",
+        parentSessionKey: parent,
+      }),
+      [putAwayLater]: sessionStoreEntry("put-away-later", {
+        createdVia: "operator",
+        createdSurface: "side-chat",
+        parentSessionKey: parent,
+        archivedAt: 2,
+        archiveReason: "manual",
+      }),
       [orphan]: sessionStoreEntry("orphan-side-chat", {
         createdVia: "operator",
         createdSurface: "side-chat",
@@ -526,7 +540,7 @@ test("reconciliation repairs prior archives without interrupting work or modifyi
     });
     expect(archivedAt(orphan)).toBeUndefined();
     expect(archivedAt(settled)).toBeUndefined();
-    expect(await sweep()).toMatchObject({ archived: 2, unresolved: 2 });
+    expect(await sweep()).toMatchObject({ archived: 3, unresolved: 2 });
     expect(archivedAt(settled)).toEqual(expect.any(Number));
     expect(archivedAt(orphan)).toEqual(expect.any(Number));
     expect(archivedAt(pinnedOrphan)).toBeUndefined();
@@ -542,6 +556,16 @@ test("reconciliation repairs prior archives without interrupting work or modifyi
   expect(archivedAt(missing)).toBeUndefined();
   expect(archivedAt(unlinked)).toBeUndefined();
   expect(await sweep()).toMatchObject({ archived: 0, unresolved: 2 });
+
+  expect(archivedAt(leftActive)).toEqual(expect.any(Number));
+  const restored = await directSessionReq("sessions.patch", {
+    key: parent,
+    expectedSessionId: "old-archive",
+    archived: false,
+  });
+  expect(restored.ok, restored.error?.message).toBe(true);
+  await expect.poll(() => archivedAt(leftActive)).toBeUndefined();
+  expect(archivedAt(putAwayLater)).toBe(2);
 });
 
 archiveTest(

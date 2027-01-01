@@ -7,7 +7,10 @@ import {
   sessionEntryCommitGuardOptions,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
-import { listSideChats } from "../config/sessions/session-subagent-archive.js";
+import {
+  listSideChats,
+  wasArchivedWithMainChat,
+} from "../config/sessions/session-subagent-archive.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { SessionWorkStartChangedError } from "../config/sessions/work-start-error.js";
 import {
@@ -135,7 +138,12 @@ export async function restoreArchivedSession(params: {
         (current) => {
           accepted = canRestore(current);
           return accepted
-            ? { archivedAt: undefined, archivedBy: undefined, archiveReason: undefined }
+            ? {
+                archivedAt: undefined,
+                archivedBy: undefined,
+                archiveReason: undefined,
+                $archivedWithParentAt: undefined,
+              }
             : null;
         },
         sessionEntryCommitGuardOptions(assertCommitAllowed),
@@ -152,7 +160,7 @@ export async function restoreArchivedSession(params: {
       storePath,
     });
     for (const sideChat of sideChats) {
-      if ((sideChat.entry.archivedAt ?? 0) >= snapshotArchivedAt) {
+      if (wasArchivedWithMainChat(sideChat.entry)) {
         await restoreArchivedSession({
           ...params,
           ...sideChat.store,

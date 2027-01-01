@@ -800,7 +800,15 @@ test("sessions.delete removes an incognito main chat's side chats", async () => 
   const sideChat = await seedIncognito("side", {
     parentSessionKey: mainChat.key,
     createdSurface: "side-chat",
+    modelSelectionLocked: true,
   });
+  const refused = await deleteSession({
+    key: mainChat.key,
+    purge: true,
+    expectedSessionId: mainChat.id,
+  });
+  expect(refused).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
+  await sideChat.write(sideChat.id, { modelSelectionLocked: undefined });
   await expectSessionDeleteSucceeds({ key: mainChat.key });
   expect([mainChat.read(), sideChat.read()]).toEqual([undefined, undefined]);
 });

@@ -67,6 +67,7 @@ export type GroupAdmissionResult =
 export type ExecuteSessionPatchMutationsParams = {
   client: GatewayClient | null;
   canManageCron?: boolean;
+  archivedWithParent?: boolean;
   participationOnly?: boolean;
   context: GatewayRequestContext;
   signal?: AbortSignal;

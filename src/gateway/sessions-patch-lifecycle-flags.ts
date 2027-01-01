@@ -86,6 +86,7 @@ export function applySessionPatchLifecycleFlags(params: {
   storeKey: string;
   now: number;
   archivedBy?: SessionEntry["archivedBy"];
+  archivedWithParent?: boolean;
 }): ErrorShape | undefined {
   const { patch, next, existingEntry, storeKey, now, archivedBy } = params;
   if (patch.sidebarParentKey !== undefined) {
@@ -133,6 +134,11 @@ export function applySessionPatchLifecycleFlags(params: {
       if (next.archivedAt === undefined) {
         next.archivedAt = now;
         next.archiveReason = "manual";
+        if (params.archivedWithParent) {
+          next.$archivedWithParentAt = now;
+        } else {
+          delete next.$archivedWithParentAt;
+        }
         if (archivedBy) {
           next.archivedBy = archivedBy;
         } else {
@@ -146,6 +152,7 @@ export function applySessionPatchLifecycleFlags(params: {
       delete next.archivedAt;
       delete next.archivedBy;
       delete next.archiveReason;
+      delete next.$archivedWithParentAt;
     }
   }
 

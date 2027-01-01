@@ -125,7 +125,7 @@ export async function publishSessionPatchEffects(params: {
     };
     const previouslyArchivedAt = target.initialEntry?.archivedAt;
     if (target.fullPatch.archived === false && previouslyArchivedAt !== undefined) {
-      void restoreSideChats(params.context, mainChat, previouslyArchivedAt);
+      void restoreSideChats(params.context, mainChat);
     }
     if (target.fullPatch.archived === true) {
       archivedSessions.set(target.canonicalKey, item);

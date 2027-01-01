@@ -466,6 +466,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                                 existingEntry,
                               )),
                           archivedBy: archiveActor,
+                          archivedWithParent: params.archivedWithParent,
                           deferredSelfSnooze: params.deferredSelfSnooze,
                           personalModelSelection,
                           operatorAuthority,

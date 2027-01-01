@@ -1,6 +1,12 @@
-import { listSideChats } from "../../config/sessions/session-subagent-archive.js";
+import { finishInterruptedSessionPurges } from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import {
+  listSideChats,
+  wasArchivedWithMainChat,
+} from "../../config/sessions/session-subagent-archive.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
+import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { restoreArchivedSession } from "../../sessions/session-archive-restore.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { sessionLog } from "./sessions-shared.js";
@@ -10,6 +16,7 @@ type MainChat = { agentId: string; sessionKey: string; storePath: string };
 type SideChats = Awaited<ReturnType<typeof listSideChats>>;
 
 const queue = new KeyedAsyncQueue();
+const unfinishedPurges = new Map<string, Map<string, SideChats[number]["store"]>>();
 
 const queueKey = (mainChat: MainChat) => JSON.stringify([mainChat.storePath, mainChat.sessionKey]);
 
@@ -22,6 +29,10 @@ function followMainChat(
   return context.trackExecution(() =>
     queue.enqueue(queueKey(mainChat), async () => {
       try {
+        const current = await readSessionEntryReadOnlyInWorker(mainChat);
+        if (!current || (current.archivedAt !== undefined) !== (action === "archive")) {
+          return;
+        }
         const errors = await run(await listSideChats(context.getRuntimeConfig(), mainChat));
         if (errors.length > 0) {
           throw new Error(errors.join("; "));
@@ -49,6 +60,7 @@ export function archiveSideChats(
     const result = await executeSessionPatchMutations({
       client: null,
       canManageCron,
+      archivedWithParent: true,
       context,
       patch: { archived: true },
       targets: active.map(({ target }) => Object.assign({ commitGuard: () => undefined }, target)),
@@ -60,15 +72,11 @@ export function archiveSideChats(
   });
 }
 
-export function restoreSideChats(
-  context: GatewayRequestContext,
-  mainChat: MainChat,
-  mainChatArchivedAt: number,
-) {
+export function restoreSideChats(context: GatewayRequestContext, mainChat: MainChat) {
   return followMainChat(context, mainChat, "restore", async (sideChats) => {
     const errors: string[] = [];
     for (const { sessionKey, entry, store } of sideChats) {
-      if ((entry.archivedAt ?? 0) < mainChatArchivedAt) {
+      if (!wasArchivedWithMainChat(entry)) {
         continue;
       }
       try {
@@ -99,17 +107,40 @@ export function deleteSideChats(
     const { deleteGatewaySession } = await import("./sessions-delete.js");
     assertMainChatCurrent();
     const errors: string[] = [];
-    for (const { target } of await listSideChats(context.getRuntimeConfig(), mainChat)) {
-      const result = await deleteGatewaySession({
-        params: { ...target, ...constraints },
-        client: null,
-        canManageCron,
-        context,
-        assertCurrent: assertMainChatCurrent,
-      });
-      if (!result.ok) {
-        errors.push(result.error.message);
+    const sideChats = await listSideChats(context.getRuntimeConfig(), mainChat);
+    const unfinished = unfinishedPurges.get(queueKey(mainChat)) ?? new Map();
+    for (const [storePath, store] of unfinished) {
+      try {
+        await finishInterruptedSessionPurges(store, assertMainChatCurrent);
+        unfinished.delete(storePath);
+      } catch (error) {
+        errors.push(formatErrorMessage(error));
       }
+    }
+    for (const { sessionKey, target, store } of sideChats) {
+      try {
+        const result = await deleteGatewaySession({
+          params: { ...target, ...constraints },
+          client: null,
+          canManageCron,
+          context,
+          assertCurrent: assertMainChatCurrent,
+        });
+        if (result.ok) {
+          continue;
+        }
+        errors.push(result.error.message);
+      } catch (error) {
+        errors.push(formatErrorMessage(error));
+      }
+      if ("purge" in constraints && !isIncognitoSessionKey(sessionKey)) {
+        unfinished.set(store.storePath, store);
+      }
+    }
+    if (unfinished.size > 0) {
+      unfinishedPurges.set(queueKey(mainChat), unfinished);
+    } else {
+      unfinishedPurges.delete(queueKey(mainChat));
     }
     assertMainChatCurrent();
     return errors;
