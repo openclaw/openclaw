@@ -16,9 +16,11 @@ import {
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { listDirectoryTreeStrictSync } from "../../src/infra/directory-walk.js";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const scriptPath = "scripts/package-mac-dist.sh";
+const auditPath = "apps/macos/scripts/audit-async-sleep-frames.mjs";
 const packageSource = readFileSync(scriptPath, "utf8");
 const checkpointDirs = useAutoCleanupTempDirTracker(afterEach);
 const distributionSeedDirs = useAutoCleanupTempDirTracker(afterAll);
@@ -103,6 +105,11 @@ function packageFixture(fakeTools: boolean, prefix = "openclaw-dist-") {
   const tools = files.file("tools");
   const scripts = files.file("scripts");
   mkdirSync(tools);
+  files.executable(
+    "tools/node",
+    `if [[ "$1" = "--import" && "$2" = tsx ]]; then echo 2608000290; exit 0; fi
+exec '${resolveTestNodeExecPath().replaceAll("'", "'\\''")}' "$@"`,
+  );
   mkdirSync(path.join(root, "scripts/lib"), { recursive: true });
   for (const file of [
     "package-mac-dist.sh",
@@ -149,7 +156,6 @@ def archive(source, target):
 if name == "security": print('1) ABCDEF "Developer ID Application: Fixture"')
 elif name == "swift": print("Apple Swift version 6.3")
 elif name == "xcrun": print("Xcode 26.4")
-elif name == "node": print("2608000290")
 elif name == "git": print("a" * 40)
 elif name == "lipo": print("arm64")
 elif name == "PlistBuddy":
@@ -215,17 +221,6 @@ elif name == "hdiutil":
             shutil.rmtree(pathlib.Path(mount.read_text()) / "OpenClaw.app")
             mount.unlink()
         attached.unlink(missing_ok=True)
-elif name == "audit-async-sleep-frames.py":
-    if (root / "reject-audit").exists(): sys.exit("async frame allocation is undersized")
-    if (root / "reassign-audit-device").exists() and (root / "attached-mount").exists():
-        image = (root / "reassign-audit-device").read_text()
-        (root / "reassign-audit-device").unlink()
-        previous = pathlib.Path((root / "attached-mount").read_text())
-        replacement = root / "replacement-mount"
-        replacement.mkdir()
-        shutil.move(str(previous / "OpenClaw.app"), str(replacement / "OpenClaw.app"))
-        (root / "attached-mount").write_text(str(replacement))
-        (root / "attached-image").write_text(image)
 elif name == "notarize-mac-artifact.sh":
     artifact = pathlib.Path(args[-1])
     if artifact.suffix == ".dmg":
@@ -239,7 +234,6 @@ else: sys.exit("unexpected fake tool: " + name)
     "security",
     "swift",
     "xcrun",
-    "node",
     "git",
     "lipo",
     "PlistBuddy",
@@ -252,9 +246,22 @@ else: sys.exit("unexpected fake tool: " + name)
   for (const name of ["package-mac-app.sh", "create-dmg.sh", "notarize-mac-artifact.sh"]) {
     symlinkSync(fake, path.join(root, "scripts", name));
   }
-  const audit = f.file("apps/macos/scripts/audit-async-sleep-frames.py");
-  mkdirSync(path.dirname(audit), { recursive: true });
-  symlinkSync(fake, audit);
+  f.write(
+    auditPath,
+    `import fs from "node:fs";
+import path from "node:path";
+fs.appendFileSync("events", path.basename(process.argv[1]) + " " + process.argv[2] + "\\n");
+if (fs.existsSync("reject-audit")) throw new Error("async frame allocation is undersized");
+if (fs.existsSync("reassign-audit-device") && fs.existsSync("attached-mount")) {
+  const previous = fs.readFileSync("attached-mount", "utf8");
+  const replacement = path.resolve("replacement-mount");
+  fs.mkdirSync(replacement);
+  fs.renameSync(path.join(previous, "OpenClaw.app"), path.join(replacement, "OpenClaw.app"));
+  fs.writeFileSync("attached-mount", replacement);
+  fs.renameSync("reassign-audit-device", "attached-image");
+}
+`,
+  );
   f.write("apps/macos/.build/arm64/release/OpenClaw.dSYM/symbols", "debug symbols");
   const checkpoint = f.file("dist/macos-notarization-recovery");
   return {
@@ -285,9 +292,9 @@ it("resumes a signed DMG without build or signing credentials", () => {
   expect(f.events()).toContain("--sign Developer ID Application: Fixture --timestamp");
   expect(f.read("dist/macos-notarization-recovery/app.dmg")).toBe("dmgsigned");
   expect(f.events()).not.toContain("notarize-mac-artifact.sh");
-  expect(f.events().indexOf("audit-async-sleep-frames.py")).toBeLessThan(
-    f.events().indexOf("create-dmg.sh"),
-  );
+  const audit = f.events().indexOf(path.basename(auditPath));
+  expect(audit).toBeGreaterThanOrEqual(0);
+  expect(audit).toBeLessThan(f.events().indexOf("create-dmg.sh"));
   f.remove("apps/macos/.build", "scripts/package-mac-app.sh", "scripts/create-dmg.sh");
   expectSuccess(f.run("--resume-notarization", { SIGN_IDENTITY: "unavailable" }));
   expect(f.events().match(/notarize-mac-artifact.sh/g)).toHaveLength(2);
@@ -482,17 +489,14 @@ function makeDistributionFixture(layout: "native" | "xcode", missingArch?: strin
   f.executable("scripts/package-mac-app.sh", "exit 0");
   f.executable("tools/swift", "echo 'Apple Swift version 6.3'");
   f.executable("tools/xcrun", "echo 'Xcode 26.4'");
-  f.executable("tools/node", "echo 2608000290");
   const contents = "dist/OpenClaw.app/Contents";
   mkdirSync(f.file(contents, "MacOS"), { recursive: true });
-  const auditPath = "apps/macos/scripts/audit-async-sleep-frames.py";
   f.write(
     auditPath,
-    `from pathlib import Path
-import sys
-binary = Path(sys.argv[1])
-assert binary.is_file()
-Path(__file__).resolve().parents[3].joinpath("async-frame-audit.log").write_text(str(binary))
+    `import { statSync, writeFileSync } from "node:fs";
+const binary = process.argv[2];
+if (!statSync(binary).isFile()) throw new Error("missing release executable");
+writeFileSync("async-frame-audit.log",binary);
 `,
   );
   f.write(
@@ -770,7 +774,7 @@ fi
     const auditor = readFileSync(f.auditScript, "utf8");
     writeFileSync(
       f.auditScript,
-      `${auditor}\nif ".notary-${artifact === "app" ? "resume" : "dmg"}." in str(binary):\n    sys.exit("async frame allocation is undersized")\n`,
+      `${auditor}\nif (binary.includes(".notary-${artifact === "app" ? "resume" : "dmg"}.")) throw new Error("async frame allocation is undersized");\n`,
     );
     expectFailure(f.run({ ...options, resume: true }), "async frame allocation is undersized");
     expect(f.read("submissions")).toBe(submissions);
@@ -779,7 +783,7 @@ fi
     });
     if (artifact === "app") {
       rmSync(f.auditScript);
-      expectFailure(f.run({ ...options, resume: true }), "audit-async-sleep-frames.py");
+      expectFailure(f.run({ ...options, resume: true }), path.basename(auditPath));
       expect(f.exists("dist/OpenClaw-2026.8.2.zip")).toBe(false);
     }
     writeFileSync(f.auditScript, auditor);
@@ -851,10 +855,7 @@ describe.runIf(process.platform === "darwin")("package-mac-dist symbol archives"
       );
       rmSync(f.auditScript);
     } else {
-      writeFileSync(
-        f.auditScript,
-        'import sys\nsys.stderr.write("async frame allocation is undersized\\n")\nsys.exit(1)\n',
-      );
+      writeFileSync(f.auditScript, 'throw new Error("async frame allocation is undersized");\n');
     }
 
     const result = f.run({ notarize: !missingArm64, dmg: !missingArm64 });

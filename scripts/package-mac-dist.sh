@@ -196,7 +196,7 @@ audit_app_async_frames() {
   app_archs="$(/usr/bin/lipo -archs "$executable")"
   case " $app_archs " in
     *" arm64 "*)
-      python3 "$ROOT_DIR/apps/macos/scripts/audit-async-sleep-frames.py" "$executable"
+      node "$ROOT_DIR/apps/macos/scripts/audit-async-sleep-frames.mjs" "$executable"
       ;;
     *)
 
