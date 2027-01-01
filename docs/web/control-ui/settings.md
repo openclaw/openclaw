@@ -427,7 +427,7 @@ The **MCP** page edits OpenClaw-managed servers under `mcp.servers`.
 1. Add, enable, disable, or remove servers. Choose Streamable HTTP, SSE, or stdio; stdio commands accept quoted arguments.
 2. Edit the `mcp` section for environment, working directory, headers, TLS/mTLS, OAuth, tool filters, and Codex settings.
 3. Edits save automatically. You cannot undo removing a server.
-4. To check servers, use `openclaw mcp status --verbose` or `openclaw mcp doctor --probe`. To reload them, use `openclaw mcp reload`.
+4. Check servers: `openclaw mcp status --verbose`, or `openclaw mcp doctor --probe` with the Gateway stopped. Reload them: `openclaw mcp reload`.
 
 See [MCP](/cli/mcp).
 
