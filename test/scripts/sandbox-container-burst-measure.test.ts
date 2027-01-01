@@ -1,0 +1,179 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+
+const dirs = useAutoCleanupTempDirTracker(afterEach);
+const script = path.resolve("scripts/perf/sandbox-container-burst-measure.mjs");
+const linuxUser = process.platform === "linux" && process.getuid?.() !== 0;
+const bun = linuxUser
+  ? spawnSync("bun", ["--no-install", "-e", "process.stdout.write(process.execPath)"], {
+      encoding: "utf8",
+    }).stdout
+  : undefined;
+
+// Never look up an installed engine. The child can only find the two fixture commands.
+const podman = `#!/bin/sh
+set -eu
+[ "$1 $2 $3 $4 $5" = "--remote=false --root $ROOT/storage --runroot $ROOT/runroot" ]
+shift 5
+[ "$1 $2 $3 $4" = "--storage-driver=vfs --events-backend=file --hooks-dir $ROOT/hooks" ]
+shift 4
+if [ "$1" = --cgroup-manager ]; then [ "$2" = cgroupfs ]; shift 2; fi
+verb=$1
+shift
+printf '%s %s\\n' "$verb" "$*" >> "$ROOT/log"
+case "$verb" in
+  create)
+    case "$*" in
+      *session-0:/workspace*) id=1 ;;
+      *session-1:/workspace*) id=2 ;;
+      *) exit 10 ;;
+    esac
+    if [ "$FAIL" = create ]; then
+      if [ "$id" = 1 ]; then exit 5; fi
+      /bin/sleep 0.04
+    fi
+    if [ "$FAIL" = id ] && [ "$id" = 1 ]; then echo "invalid"; else printf '%064d\\n' "$id"; fi ;;
+  inspect)
+    if [ "$1" = -f ]; then printf '%s false true\\n' "$3"; exit; fi
+    if [ "$FAIL" = inspect ]; then echo '[]'; exit; fi
+    sep=
+    printf '['
+    for id in "$@"; do
+      printf '%s{"Id":"%s","State":{"Running":true},"HostConfig":{"ReadonlyRootfs":true}}' "$sep" "$id"
+      sep=,
+    done
+    printf ']\\n' ;;
+  exec)
+    if [ "$2" = cat ]; then printf 'skill'; else printf 'readonly'; fi ;;
+  rm|start|kill|wait) ;;
+  *) exit 20 ;;
+esac
+`;
+
+type Sample = {
+  label: string;
+  rows: { index: number; readyMs: number }[];
+  p50ReadyMs: number;
+  p95ReadyMs: number;
+  maxNativeConcurrency: number;
+  limit: number;
+  nativeCpuMs: number;
+  nativeUserCpuMs: number;
+  nativeSystemCpuMs: number;
+  nativeCommandCount: number;
+  commandTimings: unknown[];
+  readOnlySkillsVerified: boolean;
+};
+
+function run(args: string[], fail = "") {
+  const root = realpathSync(dirs.make("sandbox-burst-"));
+  for (const name of [
+    "storage",
+    "runroot",
+    "hooks",
+    "workspace/session-0",
+    "workspace/session-1",
+  ]) {
+    mkdirSync(path.join(root, name), { recursive: true });
+  }
+  writeFileSync(path.join(root, "podman"), podman, { mode: 0o700 });
+  writeFileSync(
+    path.join(root, "systemd-run"),
+    `#!/bin/sh
+set -eu
+[ "$1 $2 $3 $4 $5 $6 $7 $8" = "--user --scope --quiet --collect --expand-environment=no --description=OpenClaw-sandbox-runtime -- podman" ]
+shift 7
+exec "$@"
+`,
+    { mode: 0o700 },
+  );
+  writeFileSync(path.join(root, "SKILL.md"), "skill\n");
+  if (!bun) {
+    throw new Error("Bun unavailable");
+  }
+  const result = spawnSync(
+    bun,
+    [
+      "--no-install",
+      script,
+      root,
+      "--sessions",
+      "2",
+      "--samples",
+      "2",
+      "--limits",
+      "2",
+      "1",
+      ...args.map((value) => (value === "@root" ? root : value)),
+    ],
+    { encoding: "utf8", timeout: 15000, env: { PATH: root, HOME: root, ROOT: root, FAIL: fail } },
+  );
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(fail ? 1 : 0);
+  const commands = readFileSync(path.join(root, "log"), "utf8").trim().split("\n");
+  return {
+    ...result,
+    commands,
+    removed: commands.filter((line) => line.startsWith("rm ")).toSorted(),
+  };
+}
+
+describe.runIf(Boolean(bun))("rootless Podman burst", () => {
+  it.each(["provision", "start", "inspect-start"])(
+    "preserves counterbalanced %s samples and command accounting",
+    (mode) => {
+      const { stdout, commands, removed } = run([
+        "--mode",
+        mode,
+        ...(mode === "provision"
+          ? ["--scope", "--skills-source", "@root"]
+          : ["--cgroup-manager", "cgroupfs"]),
+      ]);
+      const samples = stdout
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as Sample);
+      expect(samples.map((sample) => sample.label)).toEqual([
+        "AA-1",
+        "AA-2",
+        "pair-1-2",
+        "pair-1-1",
+        "pair-2-1",
+        "pair-2-2",
+      ]);
+      for (const sample of samples) {
+        const ready = sample.rows.map((row) => row.readyMs);
+        expect(sample.rows.map((row) => row.index)).toEqual([0, 1]);
+        expect(sample.p50ReadyMs).toBe((ready[0] + ready[1]) / 2);
+        expect(sample.p95ReadyMs).toBe(Math.max(...ready));
+        expect(sample.maxNativeConcurrency).toBe(sample.limit);
+        expect(sample.nativeCpuMs).toBeCloseTo(sample.nativeUserCpuMs + sample.nativeSystemCpuMs);
+        expect(sample.nativeCommandCount).toBe(mode === "start" ? 2 : 4);
+        expect(sample.commandTimings).toHaveLength(sample.nativeCommandCount);
+        expect(sample.readOnlySkillsVerified).toBe(mode === "provision");
+      }
+      expect(removed).toHaveLength(mode === "provision" ? 12 : 2);
+      expect(commands.filter((line) => line.startsWith("wait "))).toHaveLength(
+        mode === "provision" ? 0 : 6,
+      );
+      expect(commands.filter((line) => line.startsWith("exec "))).toHaveLength(
+        mode === "provision" ? 24 : 0,
+      );
+    },
+  );
+
+  it.each(["create", "inspect", "id"])(
+    "drains callers and removes only captured IDs after a failed %s",
+    (failure) => {
+      const { stdout, stderr, removed } = run([], failure);
+      expect(stdout).toBe("");
+      expect(stderr).toContain("FAILED (exit 1)");
+      expect(removed).toEqual(
+        (failure === "inspect" ? [1, 2] : [2]).map((n) => "rm -f " + String(n).padStart(64, "0")),
+      );
+    },
+  );
+});
