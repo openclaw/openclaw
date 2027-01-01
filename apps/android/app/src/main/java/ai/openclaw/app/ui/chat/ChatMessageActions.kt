@@ -7,6 +7,7 @@ import ai.openclaw.app.ui.AppAlertDialog
 import ai.openclaw.app.ui.AppDropdownMenu
 import ai.openclaw.app.ui.design.ClawIconButton
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.LITERAL_TEXT_FEATURES
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -199,6 +200,7 @@ internal fun ChatTextReaderDialog(
               TextView(context).apply {
                 gravity = Gravity.TOP or Gravity.START
                 typeface = resources.getFont(R.font.manrope_500_medium)
+                fontFeatureSettings = LITERAL_TEXT_FEATURES
                 includeFontPadding = false
                 isVerticalScrollBarEnabled = true
                 setHorizontallyScrolling(false)

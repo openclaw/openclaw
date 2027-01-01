@@ -33,6 +33,8 @@ internal val clawFontFamily =
     Font(resId = R.font.manrope_700_bold, weight = FontWeight.Bold),
   )
 
+internal const val LITERAL_TEXT_FEATURES = "'liga' 0"
+
 @Immutable
 internal data class ClawColors(
   val canvas: Color,
@@ -325,7 +327,7 @@ internal fun ClawDesignTheme(
 }
 
 private fun clawTypography(fontFamily: FontFamily): ClawTypography {
-  val base = TextStyle(fontFamily = fontFamily, fontWeight = FontWeight.Medium, letterSpacing = 0.sp)
+  val base = TextStyle(fontFamily = fontFamily, fontWeight = FontWeight.Medium, fontFeatureSettings = LITERAL_TEXT_FEATURES, letterSpacing = 0.sp)
   return ClawTypography(
     display = base.copy(fontWeight = FontWeight.Bold, fontSize = 22.sp, lineHeight = 28.sp),
     title = base.copy(fontWeight = FontWeight.SemiBold, fontSize = 17.sp, lineHeight = 22.sp),
