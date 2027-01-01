@@ -1015,7 +1015,9 @@ async function materializePromptMediaMessages(
     }
     hydrated[index] = hydratedMessage;
   }
-  beforeHistory?.(audioBudget);
+  if (!options.preserveAudioHistory) {
+    beforeHistory?.(audioBudget);
+  }
   if (options.sendOggVoiceNotes && options.admittedInputs?.length) {
     // Reuse the input binding established before sender and timestamp projection.
     const admitted = new Map<unknown, AgentMessage>(
@@ -1042,6 +1044,10 @@ async function materializePromptMediaMessages(
         current.content = [...current.content, ...notes] as typeof current.content;
       }
     }
+  }
+  // A persistent continuation must retain the original audio in its accepted prefix.
+  if (options.preserveAudioHistory) {
+    reserveReadAudio?.(audioBudget);
   }
   return hydrated ?? messages;
 }

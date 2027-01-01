@@ -832,3 +832,61 @@ it.skipIf(!ffmpeg).each(["allowed", "denied"] as const)(
   },
   180000,
 );
+it.skipIf(!ffmpeg).each([0, 1])(
+  "persistent original stays within budget excess=%i",
+  async (excess) => {
+    const { MAX_AUDIO_BYTES } = await import("@openclaw/media-core/constants");
+    const { createReadAudioReceiver } = await import("../../agents/read-audio.js");
+    await withOpenClawTestState({ label: "ogg-persistent" }, async (state) => {
+      const inbound = path.join(state.stateDir, "media", "inbound");
+      await fs.mkdir(inbound, { recursive: true });
+      await fs.writeFile(path.join(inbound, "note.ogg"), voiceNote);
+      const current = {
+        role: "user" as const,
+        content: "note",
+        timestamp: 1,
+        __openclaw: {
+          media: [{ url: "media://inbound/note.ogg", contentType: "audio/ogg", kind: "audio" }],
+        },
+      };
+      const owner = new AbortController().signal;
+      const reader = createReadAudioReceiver(owner, true, true)!;
+      const params = {
+        workspaceDir: state.stateDir,
+        supportsNativeAudio: true,
+        sendOggVoiceNotes: true,
+        preserveAudioHistory: true,
+        readAudioOwner: owner,
+        admittedInputs: [{ runtimeMessage: current, transcriptMessage: current }],
+      };
+      const first = await materializeProviderContext({
+        ...params,
+        context: { messages: [current] },
+      });
+      const original = JSON.stringify(first.messages[0]);
+      expect(original.includes(voiceNote.toString("base64"))).toBe(true);
+      const receipt = reader({
+        data: Buffer.alloc(MAX_AUDIO_BYTES - voiceNote.length + excess),
+        mimeType: "audio/wav",
+      });
+      const next = await materializeProviderContext({
+        ...params,
+        context: {
+          messages: [
+            current,
+            {
+              role: "toolResult",
+              toolCallId: "read-2",
+              toolName: "read",
+              content: [receipt],
+              isError: false,
+              timestamp: 2,
+            },
+          ],
+        },
+      });
+      expect(JSON.stringify(next.messages[0]) === original).toBe(true);
+      expect(JSON.stringify(next.messages).includes("audio/wav")).toBe(excess === 0);
+    });
+  },
+);
