@@ -337,6 +337,38 @@ async function seedCallSnapshots(
   await closeStore();
 }
 
+it("keeps only the latest unsettled requester snapshot under history pressure", async () => {
+  const held = await saveCall("held", {
+    metadata: { requesterConsult: true },
+    providerCallId: undefined,
+    state: "initiated",
+  });
+  const bytes = Buffer.from(JSON.stringify(makeCall({ callId: "ordinary" })));
+  await seedCallSnapshots(
+    bytes,
+    Array.from({ length: 999 }, (_, index) => ({
+      key: `later:${index}`,
+      createdAt: Date.now() + 60_000 + index,
+      value: { chunkCount: 1, byteLength: bytes.length },
+    })),
+  );
+  await restore(storePath);
+  await saveCall("next");
+  await closeStore();
+  expect((await restore(storePath)).activeCalls.has(held.callId)).toBe(true);
+  await persistCallRecord(storePath, {
+    ...held,
+    state: "completed",
+    endReason: "completed",
+    endedAt: Date.now(),
+  });
+  await closeStore();
+  expect((await restore(storePath)).activeCalls.has(held.callId)).toBe(false);
+  expect(
+    (await history(storePath, 1001)).filter((call) => call.callId === held.callId),
+  ).toHaveLength(1);
+});
+
 it("prunes old snapshot chunks while retaining later in-process call updates", async () => {
   const env = { OPENCLAW_STATE_DIR: storePath };
   const seeded = makeCall({ callId: "call-seeded" });

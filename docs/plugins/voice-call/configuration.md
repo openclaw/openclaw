@@ -237,8 +237,10 @@ loss, or restart stops further requester consults. These calls cannot resume
 after a restart or rollback. Ordinary calls keep their usual recovery behavior.
 
 On restart, the Gateway checks the original carrier and ends interrupted
-requester calls. If you switched carriers, restore the original provider
-first. A missing carrier ID holds a call slot even after local timers expire.
+requester calls. If the carrier cannot find the call or its status is unknown, restore the
+original provider and account. The next dial or restart retries recovery.
+The latest unsettled snapshot stays within the 1,000-record history limit
+until settlement. A missing carrier ID holds a slot even after local timers expire.
 Use the call ID in the Gateway warning to check the carrier. **Only if the
 call never started or has ended**, an admin can release that slot:
 

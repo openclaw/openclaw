@@ -418,6 +418,23 @@ it("keeps a different carrier's requester leg pending even on a matching event",
   expect(store.provider.hangupCalls).toHaveLength(0);
   expect((await store.read("held"))?.endedAt).toBeUndefined();
 });
+it.each([
+  { status: "not-found", isTerminal: true },
+  { status: "error", isTerminal: false, isUnknown: true },
+])("holds an interrupted leg on $status until the original account confirms it", async (status) => {
+  const store = await createDelayedStore({ initialize: false });
+  store.provider.getCallStatusResult = status;
+  await store.persist("held", "missing", { metadata: { requesterConsult: true } });
+  await store.initialize();
+  await nextEventLoopTurn();
+  expect((await store.manager.initiateCall("+15550000002")).success).toBe(false);
+  expect(store.provider.hangupCalls).toHaveLength(0);
+  expect((await store.read("held"))?.endedAt).toBeUndefined();
+  store.provider.getCallStatusResult = { status: "completed", isTerminal: true };
+  expect((await store.manager.initiateCall("+15550000002")).success).toBe(true);
+  expect((await store.read("held"))?.endReason).toBe("completed");
+});
+
 it("reconciles a transient status failure on the next dial", async () => {
   const store = await createDelayedStore({ initialize: false });
   await store.persist("stale-leg", "provider-stale", { metadata: { requesterConsult: true } });

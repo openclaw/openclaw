@@ -28,6 +28,8 @@ type CallRecordEventMeta = {
   byteLength: number;
   persistedAt?: number;
   sequence?: number;
+  requesterCallId?: string;
+  settled?: boolean;
 };
 
 type CallRecordEventChunk = {
@@ -180,7 +182,14 @@ function encodeCallRecordEvent(call: CallRecord) {
     );
   }
   return {
-    meta: { chunkCount, byteLength: buffer.byteLength },
+    meta: {
+      chunkCount,
+      byteLength: buffer.byteLength,
+      ...(call.metadata?.requesterConsult === true && {
+        requesterCallId: call.callId,
+        settled: TerminalStates.has(call.state),
+      }),
+    },
     chunk(index: number): CallRecordEventChunk {
       const chunk = buffer.subarray(
         index * RAW_CALL_RECORD_CHUNK_BYTES,
@@ -204,7 +213,17 @@ async function pruneCallRecordEvents(
     return;
   }
   const sorted = rows.toSorted(compareCallRecordOrder);
-  for (const row of sorted.slice(0, rows.length - retainedLimit)) {
+  const latest = new Map<string, CallRecordEventRow>();
+  for (const row of sorted) {
+    if (row.value?.requesterCallId) {
+      latest.set(row.value.requesterCallId, row);
+    }
+  }
+  const removable = sorted.filter((row) => {
+    const id = row.value?.requesterCallId;
+    return !id || row.value?.settled || latest.get(id) !== row;
+  });
+  for (const row of removable.slice(0, rows.length - retainedLimit)) {
     await stores.events.delete(row.key);
     for (let index = 0; index < row.value?.chunkCount; index += 1) {
       await stores.chunks.delete(buildChunkKey(row.key, index));

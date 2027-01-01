@@ -357,6 +357,9 @@ export class CallManager {
         return;
       }
       const status = await provider.getCallStatus({ providerCallId });
+      if (status.isUnknown || status.status === "not-found") {
+        throw new Error("Check the original carrier account");
+      }
       const reason = status.isTerminal
         ? (mapProviderStatusToEndReason(status.status) ?? "completed")
         : "hangup-bot";
@@ -369,7 +372,7 @@ export class CallManager {
         this.retrySettlement.set(callId, call);
       }
       console.warn(
-        "[voice-call] Interrupted call not settled. Check the carrier; retry on next dial or startup.",
+        "[voice-call] Interrupted call not settled. Check the original carrier account; retry on next dial or startup.",
       );
     }
   }
