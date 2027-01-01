@@ -242,6 +242,9 @@ export function createFaceTimeCallEventHandler(params: {
     }
     call.promoteCarrierCallUUID(callUUID);
     updateCallStatus(call, event);
+    if (call.phase === "answering") {
+      return;
+    }
     try {
       await params.callControl.startCallTalk(call);
       await params.callControl.activateCallTalk(call);

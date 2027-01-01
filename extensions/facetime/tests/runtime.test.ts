@@ -108,6 +108,33 @@ describe("FaceTime runtime call sequencing", () => {
     await runtime.stop();
   });
 
+  it("does not unmute when an active event precedes an incomplete answer", async () => {
+    const ready = Promise.withResolvers<void>();
+    const talk = createTalkDriver({ readyForAudio: async () => ready.resolve() });
+    mocks.helper.answerCallWithMutedDownlink.mockImplementationOnce(async () => {
+      const active = mocks.helperParams?.onMessage(incomingCall(1));
+      await Promise.race([active, ready.promise]);
+      const owner = {
+        outcome: "answered-muted",
+        muted: true,
+        is_uplink_muted: true,
+        downlink_muted: true,
+      };
+      return { ...helperResult([owner], false), helpersContacted: 2 };
+    });
+    const runtime = await createRuntime();
+    await mocks.startTalk.withImplementation(
+      async () => talk,
+      async () => {
+        await mocks.helperParams?.onMessage(incomingCall());
+      },
+    );
+    expect(mocks.helper.setMuted).not.toHaveBeenCalled();
+    expect(mocks.startTalk).not.toHaveBeenCalled();
+    expect(mocks.helper.leaveCall).toHaveBeenCalledWith("call-1");
+    await runtime.stop();
+  });
+
   it("answers muted after suppression, then waits for provider and route readiness", async () => {
     const order: string[] = [];
     let releaseReadiness = () => {};
