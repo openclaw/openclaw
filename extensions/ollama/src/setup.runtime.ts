@@ -4,7 +4,10 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/provider-auth";
 import { LiveModelCatalogHttpError } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
 import { CONTEXT_WINDOW_HARD_MIN_TOKENS } from "openclaw/plugin-sdk/provider-model-shared";
-import { applyAgentDefaultModelPrimary } from "openclaw/plugin-sdk/provider-onboard";
+import {
+  applyAgentDefaultModelPrimary,
+  resolveAgentModelPrimaryValue,
+} from "openclaw/plugin-sdk/provider-onboard";
 import { isTransientNetworkError } from "openclaw/plugin-sdk/retry-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import { WizardCancelledError, type WizardPrompter } from "openclaw/plugin-sdk/setup";
@@ -539,14 +542,44 @@ export async function configureOllamaNonInteractive(params: {
     modelNames,
   );
 
-  const requestedDefaultModelId =
-    explicitModel ??
-    selectAppGuidedOllamaModelFromDiscovery(
-      [...discoveredModelsByName.values()].filter(
-        (model) => params.opts.reset || isUsableOllamaChatModel(params.nextConfig, baseUrl, model),
+  let requestedDefaultModelId =
+    explicitModel ?? selectAppGuidedOllamaModelFromDiscovery(discoveredModelsByName.values());
+  const guidedModel = requestedDefaultModelId
+    ? discoveredModelsByName.get(requestedDefaultModelId)
+    : undefined;
+  if (
+    !explicitModel &&
+    !params.opts.reset &&
+    guidedModel &&
+    !isUsableOllamaChatModel(params.nextConfig, baseUrl, guidedModel)
+  ) {
+    requestedDefaultModelId = selectAppGuidedOllamaModelFromDiscovery(
+      [...discoveredModelsByName.values()].filter((model) =>
+        isUsableOllamaChatModel(params.nextConfig, baseUrl, model),
       ),
-    ) ??
-    expectDefined(OLLAMA_SUGGESTED_MODELS_LOCAL[0], "default suggested Ollama model");
+    );
+    if (!requestedDefaultModelId) {
+      const provider = params.nextConfig.models?.providers?.ollama;
+      const primary =
+        provider && resolveOllamaApiBase(readProviderBaseUrl(provider)) === baseUrl
+          ? resolveAgentModelPrimaryValue(params.nextConfig.agents?.defaults?.model)
+          : undefined;
+      const availablePrimaryName = primary?.startsWith("ollama/")
+        ? findAvailableOllamaModelName(primary.slice("ollama/".length), modelNames)
+        : undefined;
+      const currentModel = availablePrimaryName
+        ? (discoveredModelsByName.get(availablePrimaryName) ??
+          models.find((model) => model.name === availablePrimaryName))
+        : undefined;
+      if (currentModel && isUsableOllamaChatModel(params.nextConfig, baseUrl, currentModel)) {
+        requestedDefaultModelId = currentModel.name;
+      }
+    }
+  }
+  requestedDefaultModelId ??= expectDefined(
+    OLLAMA_SUGGESTED_MODELS_LOCAL[0],
+    "default suggested Ollama model",
+  );
   const availableModelNames = new Set(modelNames);
   const availableDefaultModelId = findAvailableOllamaModelName(
     requestedDefaultModelId,
