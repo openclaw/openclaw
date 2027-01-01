@@ -1,4 +1,5 @@
 import { generateWAMessageFromContent, type WASocket } from "baileys";
+import { formatExecApprovalExpiresIn } from "openclaw/plugin-sdk/approval-reply-runtime";
 import type { WhatsAppApprovalCard } from "../approval-buttons.js";
 
 export async function relayWhatsAppApprovalCard(params: {
@@ -6,16 +7,19 @@ export async function relayWhatsAppApprovalCard(params: {
   userJid: string;
   messageId?: string;
   card: WhatsAppApprovalCard;
+  nowMs: number;
   relayMessage: WASocket["relayMessage"];
 }) {
   const { card, jid } = params;
+  const expires = formatExecApprovalExpiresIn(card.expiresAtMs, params.nowMs);
+  const duration = expires === "1m" ? "1 minute" : expires.replace(/^(\d+)m$/, "$1 minutes");
   const message = generateWAMessageFromContent(
     jid,
     {
       interactiveMessage: {
         header: { title: card.title, hasMediaAttachment: false },
         body: { text: card.body },
-        footer: { text: card.footer },
+        footer: { text: `Expires in ${duration}` },
         nativeFlowMessage: {
           messageVersion: 1,
           buttons: card.buttons.map(({ id, text }) => ({

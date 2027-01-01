@@ -5,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/channel-inbound";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
 import { resolveWhatsAppMediaMaxBytes } from "../accounts.js";
+import { readWhatsAppApprovalButton } from "../approval-buttons.js";
 import { getStatusCode } from "../session-errors.js";
 import {
   describeReplyContext,
@@ -64,6 +65,9 @@ export async function enrichWhatsAppInboundMessage(params: {
 }) {
   const { msg, sock, authDir } = params;
   const messageProjection = projectWhatsAppInboundMessage(msg.message ?? undefined);
+  if (readWhatsAppApprovalButton(messageProjection.at(-1))) {
+    return null;
+  }
   const location = extractLocationData(messageProjection);
   const locationText = location ? formatLocationText(location) : undefined;
   const contactContext = extractContactContext(messageProjection);

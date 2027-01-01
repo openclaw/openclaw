@@ -116,7 +116,7 @@ describe("WhatsApp approval reactions", () => {
         messageId: key,
         approvalId: `exec-${key}`,
         approvalKind: "exec",
-        allowedDecisions: ["allow-once", "deny"],
+        allowedDecisions: key === "a" ? ["allow-once", "allow-always"] : ["deny"],
         buttonToken: key,
       });
     }
@@ -142,13 +142,30 @@ describe("WhatsApp approval reactions", () => {
     await expect(tap(reply("a"))).resolves.toBe(true);
     await expect(tap(reply("a", "b"))).resolves.toBe(true);
     await expect(tap(reply("a", "a", true))).resolves.toBe(true);
+    const wrap = (message: proto.IMessage) => ({
+      ephemeralMessage: { message: { viewOnceMessageV2: { message } } },
+    });
+    await expect(tap(wrap(reply("a", "a", true)))).resolves.toBe(true);
+    await expect(tap(wrap({ editedMessage: { message: reply("a", "a") } }))).resolves.toBe(true);
+    await expect(
+      tap(wrap({ ...reply("a", "a"), reactionMessage: { text: "deny" } })),
+    ).resolves.toBe(true);
+    await expect(
+      tap(wrap({ ...reply("a", "a"), buttonsResponseMessage: { selectedButtonId: "other" } })),
+    ).resolves.toBe(true);
+    await expect(
+      tap({
+        extendedTextMessage: { text: "quote", contextInfo: { quotedMessage: reply("a", "a") } },
+      }),
+    ).resolves.toBe(false);
     await expect(tap(reply("a", "a"), "other")).resolves.toBe(true);
     await expect(tap(reply("a", "a"), "default", "12345@g.us")).resolves.toBe(true);
     await expect(tap(reply("a", "a"), "default", "15551239999@s.whatsapp.net")).resolves.toBe(true);
+    await tap({ reactionMessage: { key: { remoteJid, id: "a" }, text: "♾️" } });
     await expect(
       tap({
         buttonsResponseMessage: {
-          selectedButtonId: approvalButtonId("a", "allow-always"),
+          selectedButtonId: "oc:exec:a:allow-always",
           contextInfo: { stanzaId: "a" },
         },
       }),
@@ -164,9 +181,14 @@ describe("WhatsApp approval reactions", () => {
         contextInfo: { stanzaId: "b" },
       },
     };
-    await expect(tap(deny)).resolves.toBe(true);
+    await expect(tap(wrap(reply("b", "b")))).resolves.toBe(true);
+    await expect(
+      tap(wrap({ templateButtonReplyMessage: { selectedId: "other" }, ...deny })),
+    ).resolves.toBe(true);
+    expect(resolverMocks.resolveWhatsAppApproval).not.toHaveBeenCalled();
+    await expect(tap(wrap(deny))).resolves.toBe(true);
     await expect(tap(reply("a", "a"))).resolves.toBe(true);
-    await expect(tap(deny)).resolves.toBe(true);
+    await expect(tap(wrap(deny))).resolves.toBe(true);
     await expect(tap(reply("a", "a"))).resolves.toBe(true);
     expect(resolverMocks.resolveWhatsAppApproval).toHaveBeenCalledTimes(2);
     expect(resolverMocks.resolveWhatsAppApproval).toHaveBeenNthCalledWith(
@@ -219,31 +241,27 @@ describe("WhatsApp approval reactions", () => {
     }
   });
 
-  it("registers reaction state when only allow-always is available", async () => {
-    expect(
+  it("allows a permanent reaction only for plugin prompts, not exec prompts", async () => {
+    const target = { accountId: "default", remoteJid: "15551230000@s.whatsapp.net" };
+    for (const approvalKind of ["exec", "plugin"] as const) {
       await registerWhatsAppApprovalReactionTarget({
-        accountId: "default",
-        remoteJid: "15551230000@s.whatsapp.net",
-        messageId: "msg-allow-always",
-        approvalId: "exec-allow-always",
-        approvalKind: "exec",
+        ...target,
+        messageId: approvalKind,
+        approvalId: "request",
+        approvalKind,
         allowedDecisions: ["allow-always"],
-      }),
-    ).toEqual({
-      approvalId: "exec-allow-always",
-      approvalKind: "exec",
-      allowedDecisions: ["allow-always"],
-    });
-    await expect(
+      });
+    }
+    const react = (messageId: string) =>
       resolveWhatsAppApprovalReactionTargetWithPersistence({
-        accountId: "default",
-        remoteJid: "15551230000@s.whatsapp.net",
-        messageId: "msg-allow-always",
+        ...target,
+        messageId,
         reactionKey: "♾",
-      }),
-    ).resolves.toEqual({
-      approvalId: "exec-allow-always",
-      approvalKind: "exec",
+      });
+    await expect(react("exec")).resolves.toBeNull();
+    await expect(react("plugin")).resolves.toEqual({
+      approvalId: "request",
+      approvalKind: "plugin",
       decision: "allow-always",
     });
   });
@@ -288,7 +306,8 @@ describe("WhatsApp approval reactions", () => {
     });
   });
 
-  it("rejects persisted targets containing an invalid approval decision", async () => {
+  it("rejects invalid decisions and permanent grants on persisted exec targets", async () => {
+    const allowedDecisions = ["allow-once", "invalid"];
     const runtime = vi.spyOn(whatsappRuntime, "getOptionalWhatsAppRuntime").mockReturnValue({
       state: {
         openKeyedStoreV2: () => ({
@@ -296,9 +315,9 @@ describe("WhatsApp approval reactions", () => {
           lookup: async () => ({
             version: 1,
             target: {
-              approvalId: "exec-corrupt",
+              approvalId: "stored-exec",
               approvalKind: "exec",
-              allowedDecisions: ["allow-once", "invalid"],
+              allowedDecisions,
             },
           }),
           delete: async () => false,
@@ -315,6 +334,18 @@ describe("WhatsApp approval reactions", () => {
           reactionKey: "👍",
         }),
       ).resolves.toBeNull();
+      allowedDecisions[1] = "allow-always";
+      const stored = {
+        accountId: "default",
+        remoteJid: "15551230000@s.whatsapp.net",
+        messageId: "old-prompt",
+      };
+      await expect(
+        resolveWhatsAppApprovalReactionTargetWithPersistence({ ...stored, reactionKey: "♾️" }),
+      ).resolves.toBeNull();
+      await expect(
+        resolveWhatsAppApprovalReactionTargetWithPersistence({ ...stored, reactionKey: "👍" }),
+      ).resolves.toMatchObject({ decision: "allow-once" });
     } finally {
       reactionStores.forEach((store) => store.clearForTest());
       runtime.mockRestore();

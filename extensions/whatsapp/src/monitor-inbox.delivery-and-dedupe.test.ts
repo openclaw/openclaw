@@ -361,7 +361,7 @@ describe("web monitor inbox delivery and dedupe", () => {
       }
     }));
 
-  it("keeps a native approval reply and its replay out of the agent conversation", async () => {
+  async function registerApprovalCard() {
     const remoteJid = "15551230000@s.whatsapp.net";
     await registerWhatsAppApprovalReactionTarget({
       accountId: DEFAULT_ACCOUNT_ID,
@@ -372,6 +372,18 @@ describe("web monitor inbox delivery and dedupe", () => {
       allowedDecisions: ["allow-once", "deny"],
       buttonToken: "card",
     });
+    const reply = {
+      templateButtonReplyMessage: {
+        selectedId: approvalButtonId("card", "deny"),
+        selectedDisplayText: "Deny",
+        contextInfo: { stanzaId: "prompt" },
+      },
+    };
+    return { remoteJid, reply };
+  }
+
+  it("keeps a native approval reply and its replay out of the agent conversation", async () => {
+    const { remoteJid, reply } = await registerApprovalCard();
     approvalResolver.mockResolvedValue({
       applied: true,
       approval: { status: "denied", decision: "deny" },
@@ -382,11 +394,7 @@ describe("web monitor inbox delivery and dedupe", () => {
       const tap = (id: string) => ({
         key: { id, remoteJid, fromMe: false },
         message: {
-          templateButtonReplyMessage: {
-            selectedId: approvalButtonId("card", "deny"),
-            selectedDisplayText: "Deny",
-            contextInfo: { stanzaId: "prompt" },
-          },
+          ephemeralMessage: { message: { viewOnceMessage: { message: reply } } },
         },
         messageTimestamp: 1_700_000_000,
       });
@@ -409,6 +417,87 @@ describe("web monitor inbox delivery and dedupe", () => {
       await listener.close();
     }
   });
+
+  it("keeps an edited approval reply from settling a request or replacing buffered chat", () =>
+    withRetryClock(async () => {
+      const { remoteJid, reply } = await registerApprovalCard();
+      const onMessage = vi.fn<InboxOnMessage>(async () => {});
+      const { listener, sock } = await startInboxMonitor(onMessage, {
+        debounceMs: 500,
+        shouldDebounce: (msg) => msg.event.id !== "flush",
+      });
+      const key = { remoteJid, fromMe: false, id: "original" };
+      const edit = (id: string, editedMessage: proto.IMessage) => ({
+        key: { ...key, id },
+        message: { protocolMessage: { type: 14, key, editedMessage } },
+      });
+      try {
+        sock.ev.emit("messages.upsert", {
+          type: "notify",
+          messages: [
+            { key, message: { conversation: "original" } },
+            edit("ordinary-edit", { conversation: "corrected" }),
+            edit("button-edit", reply),
+            { key: { ...key, id: "flush" }, message: { conversation: "next" } },
+          ],
+        });
+        await waitForInboundWorkDrained();
+        expect(approvalResolver).not.toHaveBeenCalled();
+        expect(onMessage.mock.calls.map(([msg]) => msg.payload.body)).toEqual([
+          "corrected",
+          "next",
+        ]);
+      } finally {
+        await listener.close();
+      }
+    }));
+
+  it.each(["notify", "append"])(
+    "consumes expired taps after reconnect but delivers a typed label (%s)",
+    async (type) => {
+      const timestamp = 1_700_000_000;
+      const now = vi.spyOn(Date, "now").mockReturnValue(timestamp * 1000);
+      const onMessage = vi.fn();
+      const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);
+      try {
+        const tap = {
+          interactiveResponseMessage: {
+            body: { text: "Allow once" },
+            nativeFlowResponseMessage: {
+              name: "quick_reply",
+              paramsJson: JSON.stringify({ id: approvalButtonId("expired", "allow-once") }),
+            },
+            contextInfo: { stanzaId: "expired-prompt" },
+          },
+        };
+        const key = { remoteJid: "999@s.whatsapp.net", fromMe: false };
+        const typed = nextMessageId("typed");
+        sock.ev.emit("messages.upsert", {
+          type,
+          messages: [
+            { key: { ...key, id: "late" }, message: tap, messageTimestamp: timestamp },
+            {
+              key: { ...key, id: "wrapped" },
+              message: { viewOnceMessage: { message: tap } },
+              messageTimestamp: timestamp,
+            },
+            ...dmUpsert(typed, "Allow once", timestamp).messages,
+          ],
+        });
+        await waitForMessageCalls(onMessage, 1);
+        await waitForInboundWorkDrained();
+        expect(approvalResolver).not.toHaveBeenCalled();
+        expect(onMessage).toHaveBeenCalledTimes(1);
+        expect(inboundMessage(onMessage)).toMatchObject({
+          event: { id: typed },
+          payload: { body: "Allow once" },
+        });
+      } finally {
+        now.mockRestore();
+        await listener.close();
+      }
+    },
+  );
 
   it("does not treat a Gateway-sent reaction echo as the account holder's approval", async () => {
     const remoteJid = "120363000000000001@g.us";

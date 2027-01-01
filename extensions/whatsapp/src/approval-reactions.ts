@@ -29,8 +29,10 @@ import { getWhatsAppApprovalApprovers, whatsappApprovalAuth } from "./approval-a
 import {
   approvalButtonId,
   formatWhatsAppApprovalFallback,
+  isWhatsAppExecShortcut,
   readWhatsAppApprovalButton,
 } from "./approval-buttons.js";
+import { projectWhatsAppInboundMessage } from "./inbound/extract.js";
 import { listWhatsAppDeliveredMessageIdentities } from "./inbound/send-result.js";
 import {
   isDirectUserJid,
@@ -161,7 +163,11 @@ function visibleApprovalBindingMatches(
   if (!decisions) {
     return false;
   }
-  return approvalReactionDecisionSetsMatch(binding.allowedDecisions, decisions);
+  const expected =
+    binding.approvalKind === "exec"
+      ? binding.allowedDecisions.filter(isWhatsAppExecShortcut)
+      : binding.allowedDecisions;
+  return approvalReactionDecisionSetsMatch(expected, decisions);
 }
 
 export function prepareWhatsAppApprovalPayloadForDelivery(params: {
@@ -295,20 +301,51 @@ export async function resolveWhatsAppApprovalReactionTargetWithPersistence(param
       return null;
     }
     const decision = target.allowedDecisions.find(
-      (choice) => approvalButtonId(token, choice) === params.buttonId,
+      (choice) =>
+        isWhatsAppExecShortcut(choice) && approvalButtonId(token, choice) === params.buttonId,
     );
     return decision
       ? { approvalId: target.approvalId, approvalKind: target.approvalKind, decision }
       : null;
   }
   const resolved = resolveTypedApprovalReactionTarget({ target, reactionKey: params.reactionKey });
-  return resolved
-    ? {
-        approvalId: resolved.approvalId,
-        approvalKind: resolved.approvalKind,
-        decision: resolved.decision,
-      }
-    : null;
+  if (
+    !resolved ||
+    (resolved.approvalKind === "exec" && !isWhatsAppExecShortcut(resolved.decision))
+  ) {
+    return null;
+  }
+  return {
+    approvalId: resolved.approvalId,
+    approvalKind: resolved.approvalKind,
+    decision: resolved.decision,
+  };
+}
+function isUnambiguousButtonEnvelope(raw: WAMessage["message"], content: WAMessage["message"]) {
+  let current: unknown = raw;
+  while (isRecord(current)) {
+    const fields = Object.entries(current).filter(
+      ([key, value]) => key !== "messageContextInfo" && value != null,
+    );
+    const [field] = fields;
+    if (
+      !field ||
+      fields.length !== 1 ||
+      field[0] === "editedMessage" ||
+      field[0] === "protocolMessage"
+    ) {
+      return false;
+    }
+    if (current === content) {
+      return true;
+    }
+    const wrapper = field[1];
+    if (!isRecord(wrapper) || (isRecord(wrapper.contextInfo) && wrapper.contextInfo.isForwarded)) {
+      return false;
+    }
+    current = wrapper.message;
+  }
+  return false;
 }
 
 export async function maybeResolveWhatsAppApprovalReaction(params: {
@@ -323,7 +360,8 @@ export async function maybeResolveWhatsAppApprovalReaction(params: {
 }): Promise<boolean> {
   const { msg, selfJid, selfLid } = params;
   const reaction = msg.message?.reactionMessage;
-  const button = readWhatsAppApprovalButton(msg.message);
+  const content = projectWhatsAppInboundMessage(msg.message ?? undefined).at(-1);
+  const button = readWhatsAppApprovalButton(content);
   if (!reaction && !button) {
     return false;
   }
@@ -332,7 +370,10 @@ export async function maybeResolveWhatsAppApprovalReaction(params: {
   const conversationId = normalizeWhatsAppTarget(msg.key?.remoteJid ?? "");
   if (
     button &&
-    (reaction || messageId !== messageId?.trim() || !isDirectUserJid(msg.key?.remoteJid ?? ""))
+    (reaction ||
+      !isUnambiguousButtonEnvelope(msg.message, content) ||
+      messageId !== messageId?.trim() ||
+      !isDirectUserJid(msg.key?.remoteJid ?? ""))
   ) {
     return true;
   }

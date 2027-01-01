@@ -140,14 +140,21 @@ export function createWhatsAppSocketOperationTimeoutAdapter(
       runOperation(
         "sendMessage",
         () => {
-          if (options?.approvalCard && sock.relayMessage && sock.user?.id) {
-            return relayWhatsAppApprovalCard({
-              jid,
-              userJid: sock.user.id,
-              messageId: options.messageId,
-              card: options.approvalCard,
-              relayMessage: sock.relayMessage,
-            });
+          if (options?.approvalCard) {
+            const nowMs = Date.now();
+            if (options.approvalCard.expiresAtMs <= nowMs) {
+              throw new Error("WhatsApp approval expired before send");
+            }
+            if (sock.relayMessage && sock.user?.id) {
+              return relayWhatsAppApprovalCard({
+                jid,
+                userJid: sock.user.id,
+                messageId: options.messageId,
+                card: options.approvalCard,
+                nowMs,
+                relayMessage: sock.relayMessage,
+              });
+            }
           }
           const resolvedOptions = resolveQuotedMessageOptionsForSend(options);
           const nativeReplyAbsent = !resolvedOptions?.quoted;

@@ -14,6 +14,7 @@ import {
 import { resolveEquivalentWhatsAppDirectChatJids, resolveJidToE164 } from "../targets-runtime.js";
 import {
   rememberWhatsAppBaileysCacheEntry,
+  type WhatsAppBaileysCacheSource,
   type WhatsAppBaileysMessageCache,
 } from "./baileys-cache.js";
 import { rememberRecentOutboundMessage } from "./dedupe.js";
@@ -104,6 +105,7 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
     remoteJid: string | null | undefined,
     messageId: string | null | undefined,
     message: proto.IMessage | null | undefined,
+    source: WhatsAppBaileysCacheSource = "upsert",
   ) => {
     if (!options.recentMessageKeys || !remoteJid || !messageId || !message) {
       return;
@@ -113,6 +115,7 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
       `${remoteJid}:${messageId}`,
       message,
       BAILEYS_MESSAGE_TTL_MS,
+      source,
     );
   };
 
@@ -131,11 +134,11 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
       messageId,
     });
     const message = result?.message;
-    rememberBaileysMessage(
-      remoteJid,
-      messageId,
-      message?.interactiveMessage && retryText ? { conversation: retryText } : message,
-    );
+    if (message?.interactiveMessage && retryText) {
+      rememberBaileysMessage(remoteJid, messageId, { conversation: retryText }, "retry-fallback");
+    } else {
+      rememberBaileysMessage(remoteJid, messageId, message, "replace");
+    }
     cacheInboundMessageMeta(options.accountId, remoteJid, messageId, {
       fromMe: true,
       body: extractMessagePreview(message ?? undefined),

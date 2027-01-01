@@ -130,7 +130,7 @@ describe("whatsappChannelOutbound", () => {
         request: {
           command: "printf exec",
           agentId: "main",
-          allowedDecisions: ["allow-once", "deny"],
+          ask: "on-request",
         },
         createdAtMs: 1_000,
         expiresAtMs: 61_000,
@@ -189,6 +189,10 @@ describe("whatsappChannelOutbound", () => {
       const rendered = await render(payload, cfg);
       if (!rendered) {
         throw new Error("Expected a typed WhatsApp approval payload");
+      }
+      if (approvalKind === "exec") {
+        expect(rendered.text).toContain("Or replace deny with allow-once or allow-always.");
+        expect(rendered.text).not.toContain("♾");
       }
       const { presentation: _presentation, ...deliveredPayload } = rendered;
       await deliver(deliveredPayload, cfg, messageId, [

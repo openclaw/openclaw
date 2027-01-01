@@ -73,6 +73,12 @@ describe("whatsappApprovalNativeRuntime", () => {
             style: "success",
           },
           {
+            decision: "allow-always",
+            label: "Allow Always",
+            command: "/approve exec-1 allow-always",
+            style: "primary",
+          },
+          {
             decision: "deny",
             label: "Deny",
             command: "/approve exec-1 deny",
@@ -87,7 +93,10 @@ describe("whatsappApprovalNativeRuntime", () => {
     expect(text).toContain("Post publicly to github");
     expect(text).toContain("```sh\necho hi\n```");
     expect(text.match(/exec-1/g)).toHaveLength(1);
-    expect(text).toContain("Reply with:\n/approve exec-1 deny\nOr replace deny with allow-once.");
+    expect(text).toContain(
+      "/approve exec-1 deny\nOr replace deny with allow-once or allow-always.",
+    );
+    expect(text).not.toContain("♾");
     expect(payload.manualFallbackPayload.text).toContain("/approve exec-1 allow-once");
     expect(payload.manualFallbackPayload.text).not.toContain("React with:");
     expect(payload.reactionPayload.text).toContain("👍 Allow Once");
@@ -95,7 +104,10 @@ describe("whatsappApprovalNativeRuntime", () => {
     expect(payload.reactionPayload.text).not.toContain("1️⃣ Allow Once");
     expect(payload.reactionPayload.text).not.toContain("2️⃣ Allow Always");
     expect(payload.reactionPayload.text).not.toContain("3️⃣ Deny");
-    expect(payload.reactionPayload.allowedDecisions).toEqual(["allow-once", "deny"]);
+    expect(payload.reactionPayload.reactionBindings.map((binding) => binding.decision)).toEqual([
+      "allow-once",
+      "deny",
+    ]);
   });
 
   const entry = {
@@ -119,6 +131,43 @@ describe("whatsappApprovalNativeRuntime", () => {
       view: { ...context.view, phase: "resolved", decision, resolvedBy },
     });
     expect(result).toEqual({ kind: "update", payload: { text: `${label}.` } });
+  });
+
+  it("identifies each card by its displayed command even when decisions arrive out of order", async () => {
+    const first = { ...entry, buttonToken: "a", messageId: "a", commandText: "/usr/bin/date" };
+    const second = { ...entry, buttonToken: "b", messageId: "b", commandText: "/usr/bin/uptime" };
+    const resolve = (card: typeof first, decision: "allow-once" | "deny") => {
+      const context = approvalContext(card.messageId);
+      return presentation.buildResolvedResult({
+        ...context,
+        entry: card,
+        resolved: { id: context.request.id, decision, ts: 1 },
+        view: { ...context.view, phase: "resolved", decision },
+      });
+    };
+    expect(await resolve(second, "allow-once")).toMatchObject({
+      payload: { text: "Allowed once: `/usr/bin/uptime`" },
+    });
+    expect(await resolve(first, "deny")).toMatchObject({
+      payload: { text: "Denied: `/usr/bin/date`" },
+    });
+  });
+
+  it("keeps the distinguishing tail of a long command in the expiry receipt", async () => {
+    const context = approvalContext();
+    const commandText = `echo \`date\` ${"x".repeat(300)} end-of-list`;
+    const expired = await presentation.buildExpiredResult({
+      ...context,
+      entry: { ...entry, buttonToken: "card", commandText },
+      view: { ...context.view, phase: "expired" },
+    });
+    expect(expired).toMatchObject({
+      payload: {
+        text: expect.stringMatching(
+          /^Approval expired:\n```\necho `date` x+…\[\d+ chars hidden\]…x+ end-of-list\n```$/,
+        ),
+      },
+    });
   });
 
   it("offers only permitted actions and quotes the command in the receipt", async () => {
@@ -183,22 +232,33 @@ describe("whatsappApprovalNativeRuntime", () => {
       expect(card?.body).toContain("Folder: ~/src");
       expect(card?.body).toContain("Environment overrides: PATH");
       expect(card?.body).toContain("Post publicly to github");
-      expect(card?.footer).toBe("Expires in 30 minutes");
       expect(card?.buttons.map((button) => button.text)).toEqual(["Allow once", "Deny"]);
-      expect([card?.title, card?.body, card?.footer].join("\n")).not.toMatch(
-        /exec-1|\/approve|React with|allow-always/i,
+      expect(card?.body).toContain(
+        "Reply with:\n/approve exec-1 deny\nOr replace deny with allow-once.",
       );
+      expect(card?.body.match(/exec-1/g)).toHaveLength(1);
+      expect(card?.body).not.toMatch(/React with|allow-always/i);
       if (!delivered || !card) {
         throw new Error("Missing card delivery");
       }
       expect(delivered.buttonToken).toBe(card.token);
+      const result = await presentation.buildResolvedResult({
+        ...context,
+        entry: delivered,
+        resolved: { id: context.request.id, decision: "deny", ts: 1 },
+        view: { ...view, phase: "resolved", decision: "deny" },
+      });
+      if (result.kind !== "update") {
+        throw new Error("Missing decision receipt");
+      }
       await transport.updateEntry!({
         ...context,
         cfg,
         entry: delivered,
         phase: "resolved",
-        payload: { text: "Denied." },
+        payload: result.payload,
       });
+      expect(sent.mock.calls[1]?.[1]).toBe("Denied: `echo hi`");
       expect(sent.mock.calls[1]?.[2]?.quotedMessageKey).toMatchObject({
         id: entry.messageId,
         messageText: "echo hi",
@@ -241,6 +301,39 @@ describe("whatsappApprovalNativeRuntime", () => {
     }
   });
 
+  it("skips an expired request instead of sending a text fallback", async () => {
+    const context = approvalContext();
+    const now = vi.spyOn(Date, "now").mockReturnValue(context.view.expiresAtMs);
+    const sent = vi.spyOn(send, "sendMessageWhatsApp");
+    try {
+      await expect(
+        transport.deliverPending({
+          ...context,
+          cfg: { channels: { whatsapp: { allowFrom: [entry.to] } } },
+          plannedTarget,
+          preparedTarget: entry,
+        }),
+      ).resolves.toBeNull();
+      expect(sent).not.toHaveBeenCalled();
+    } finally {
+      sent.mockRestore();
+      now.mockRestore();
+    }
+  });
+
+  it("requires a manual command for a persistent grant even when policy allows it", () => {
+    const { view } = approvalContext();
+    const card = buildWhatsAppApprovalCard({
+      view,
+      decisions: ["allow-once", "allow-always", "deny"],
+    });
+    expect(card?.buttons.map((button) => button.text)).toEqual(["Allow once", "Deny"]);
+    expect(card?.body).toContain(
+      "/approve exec-1 deny\nOr replace deny with allow-once or allow-always.",
+    );
+    expect(buildWhatsAppApprovalCard({ view, decisions: ["allow-always"] })).toBeUndefined();
+  });
+
   it("reports an unconfirmed card to the router instead of triggering another prompt", async () => {
     vi.useFakeTimers({ now: 0 });
     const log = vi.spyOn(runtime, "getWhatsAppRuntime").mockReturnValue(createPluginRuntimeMock());
@@ -273,14 +366,14 @@ describe("whatsappApprovalNativeRuntime", () => {
   it("falls back rather than clipping a command, losing scope or disguising a target", () => {
     const { view } = approvalContext();
     const card = (extra: Partial<Parameters<typeof buildWhatsAppApprovalCard>[0]["view"]>) =>
-      buildWhatsAppApprovalCard({ view: { ...view, ...extra }, decisions: ["deny"], nowMs: 0 });
+      buildWhatsAppApprovalCard({ view: { ...view, ...extra }, decisions: ["deny"] });
     expect(card({ commandText: "x".repeat(1025) })).toBeUndefined();
+    expect(card({ commandText: "x".repeat(990) })).toBeUndefined();
     expect(card({ commandText: "echo ```" })).toBeUndefined();
     expect(card({ cwd: "/tmp/\nAllowed once." })).toBeUndefined();
     expect(
       card({ scope: { kind: "external-post", target: "github", visibility: "public" } }),
     ).toBeUndefined();
-    expect(card({ expiresAtMs: 0 })).toBeUndefined();
     const nodeId = "a".repeat(64);
     const node = card({ host: "node", nodeId, commandText: "`run` && echo `date`" });
     expect(node?.body).toContain("Run this command on a paired node?");

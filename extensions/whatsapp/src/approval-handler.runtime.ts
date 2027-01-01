@@ -11,6 +11,7 @@ import {
   buildApprovalReactionPendingContent,
   type ApprovalReactionPendingContent,
 } from "openclaw/plugin-sdk/approval-reaction-runtime";
+import { truncateExecApprovalCommand } from "openclaw/plugin-sdk/approval-reply-runtime";
 import { formatApprovalDecisionLabel } from "openclaw/plugin-sdk/approval-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { resolveDefaultWhatsAppAccountId, resolveWhatsAppAccount } from "./accounts.js";
@@ -18,6 +19,7 @@ import { getWhatsAppApprovalApprovers } from "./approval-auth.js";
 import {
   buildWhatsAppApprovalCard,
   formatWhatsAppApprovalFallback,
+  isWhatsAppExecShortcut,
   type WhatsAppApprovalCard,
 } from "./approval-buttons.js";
 import {
@@ -47,6 +49,16 @@ type WhatsAppFinalPayload = {
   text: string;
 };
 
+function formatExecReceipt(label: string, entry: PendingWhatsAppApprovalEntry): string {
+  if (!entry.buttonToken || !entry.commandText) {
+    return `${label}.`;
+  }
+  const command = truncateExecApprovalCommand(entry.commandText, 120);
+  return command.includes("`")
+    ? `${label}:\n\`\`\`\n${command}\n\`\`\``
+    : `${label}: \`${command}\``;
+}
+
 export const whatsappApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdapterAsync<
   ApprovalReactionPendingContent,
   PreparedWhatsAppApprovalTarget,
@@ -63,23 +75,24 @@ export const whatsappApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
     buildPendingPayload: (params) =>
       buildApprovalReactionPendingContent({
         ...params,
+        isExecReactionAllowed: isWhatsAppExecShortcut,
         formatCompactExecFallback: formatWhatsAppApprovalFallback,
       }),
-    buildResolvedResult: ({ request, resolved, view }) => ({
+    buildResolvedResult: ({ request, resolved, view, entry }) => ({
       kind: "update",
       payload: {
         text:
           view.approvalKind === "exec"
-            ? `${formatApprovalDecisionLabel(view.decision)}.`
+            ? formatExecReceipt(formatApprovalDecisionLabel(view.decision), entry)
             : buildChannelApprovalResolvedText({ request, resolved, view }),
       },
     }),
-    buildExpiredResult: ({ request, view }) => ({
+    buildExpiredResult: ({ request, view, entry }) => ({
       kind: "update",
       payload: {
         text:
           view.approvalKind === "exec"
-            ? "Approval expired."
+            ? formatExecReceipt("Approval expired", entry)
             : buildChannelApprovalExpiredText({ request, view }),
       },
     }),
@@ -114,6 +127,9 @@ export const whatsappApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
       onDeliveryUncertain,
     }) => {
       const { to, accountId } = preparedTarget;
+      if (view.approvalKind === "exec" && view.expiresAtMs <= Date.now()) {
+        return null;
+      }
       let approvalCard: WhatsAppApprovalCard | undefined;
       if (
         view.approvalKind === "exec" &&
@@ -127,7 +143,6 @@ export const whatsappApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
           view,
           agentName: agent?.name?.trim() || agent?.identity?.name,
           decisions: pendingPayload.reactionPayload.allowedDecisions,
-          nowMs: Date.now(),
         });
       }
       const result = await sendMessageWhatsApp(to, pendingPayload.reactionPayload.text ?? "", {

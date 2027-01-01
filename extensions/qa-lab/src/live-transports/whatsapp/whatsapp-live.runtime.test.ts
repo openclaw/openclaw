@@ -488,19 +488,33 @@ it.each(["dm", "group"])(
           participantJid: participant,
           text: isPending
             ? `Exec approval required\n${run.token}\nReact with: 👍\nReply with:\n/approve ${approvalId} deny\nOr replace deny with allow-once.`
-            : "Allowed once.",
+            : group
+              ? "Allowed once."
+              : `Allowed once: \`\`\`printf '%s\\n' '${run.token}'\`\`\``,
           quoted: isPending ? undefined : { messageId: "approval-message-1" },
         });
         if (isPending) {
-          const card = { ...message, text: run.token, replyButtons: ["Allow once", "Deny"] };
+          const card = {
+            ...message,
+            text: `${run.token}\nReply with:\n/approve ${approvalId} deny\nOr replace deny with allow-once.`,
+            replyButtons: ["Allow once", "Deny"],
+          };
           expect(match(card)).toBe(!group);
           expect(match(message)).toBe(group);
-          expect(match({ ...card, text: `${run.token} ${approvalId}` })).toBe(false);
+          expect(match({ ...card, text: run.token })).toBe(false);
+          expect(match({ ...card, text: card.text.replace(approvalId, "another-id") })).toBe(false);
+          expect(match({ ...card, text: `${card.text}\n/approve another-id allow-once` })).toBe(
+            false,
+          );
           expect(match({ ...card, replyButtons: ["Allow once"] })).toBe(false);
           expect(match({ ...card, replyButtons: ["Allow once", "Deny", "Allow always"] })).toBe(
             false,
           );
           return group ? message : card;
+        }
+        if (!group) {
+          expect(match({ ...message, text: "Allowed once." })).toBe(false);
+          expect(match({ ...message, text: message.text.replace(run.token, "other") })).toBe(false);
         }
         expect(match({ ...message, quoted: { messageId: "another-prompt" } })).toBe(false);
         expect(match({ ...message, quoted: undefined })).toBe(false);

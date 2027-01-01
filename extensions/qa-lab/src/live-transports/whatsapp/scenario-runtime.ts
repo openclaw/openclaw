@@ -89,10 +89,11 @@ async function runWhatsAppScenarioAttempt(params: {
         const { text } = message;
         if (state === "pending") {
           if (approvalKind === "exec" && resolvedTarget.target === "dm") {
+            const commands = text.match(/^\/approve\b.*$/gm);
             return (
               text.includes(token) &&
-              !text.includes(approvalId) &&
-              !text.includes("/approve") &&
+              commands?.length === 1 &&
+              commands[0] === `/approve ${approvalId} deny` &&
               message.replyButtons?.length === 2 &&
               message.replyButtons.includes("Allow once") &&
               message.replyButtons.includes("Deny")
@@ -111,10 +112,14 @@ async function runWhatsAppScenarioAttempt(params: {
         }
         const decision = requestedDecision ?? "allow-once";
         if (approvalKind === "exec") {
-          const receipt = decision === "allow-once" ? "Allowed once." : "Denied.";
+          const label = decision === "allow-once" ? "Allowed once" : "Denied";
+          const receipt =
+            resolvedTarget.target === "dm"
+              ? `${label}: \`\`\`printf '%s\\n' '${token}'\`\`\``
+              : `${label}.`;
           return (
             (text === receipt && Boolean(pendingId) && message.quoted?.messageId === pendingId) ||
-            text === `${receipt} ID: ${approvalId}`
+            text === `${label}. ID: ${approvalId}`
           );
         }
         const decisionText = decision === "allow-once" ? "allowed once" : "denied";

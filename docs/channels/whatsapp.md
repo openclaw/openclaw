@@ -147,9 +147,7 @@ meowcaller pair --store "$state_dir/wa-voip.db"
 
 ## Approval prompts
 
-Check the command and destination. In DMs, tap **Allow once** or **Deny**. **Allow always** requires permission. Typed labels never approve.
-
-Groups, forwards, plugin approvals, long commands, and `replyToMode: "off"` use text with `/approve`. Both formats accept `👍`/`👎`.
+Check the command and host. If buttons appear, tap **Allow once** or **Deny**. You can also react with `👍` or `👎`, or send the displayed `/approve` command. Permanent command approval requires `/approve <id> allow-always` when offered.
 
 ```json5
 {

@@ -17,7 +17,7 @@ import {
   resolveWhatsAppAccount,
 } from "./accounts.js";
 import { getWhatsAppApprovalApprovers, whatsappApprovalAuth } from "./approval-auth.js";
-import { formatWhatsAppApprovalFallback } from "./approval-buttons.js";
+import { formatWhatsAppApprovalFallback, isWhatsAppExecShortcut } from "./approval-buttons.js";
 import { isWhatsAppGroupJid, normalizeWhatsAppMessagingTarget } from "./normalize-target.js";
 
 function isWhatsAppApprovalTransportEnabled(params: {
@@ -90,6 +90,7 @@ function buildWhatsAppPendingPayload(
 ) {
   const payload = buildApprovalReactionPromptPayloadForRequest({
     ...params,
+    isExecReactionAllowed: isWhatsAppExecShortcut,
     formatCompactExecFallback: formatWhatsAppApprovalFallback,
   });
   return {

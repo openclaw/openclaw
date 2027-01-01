@@ -167,8 +167,8 @@ describe("web outbound", () => {
     expect(onDeliveryResult).not.toHaveBeenCalled();
   });
 
-  it("relays a single native approval with a round-trippable opaque quick reply", async () => {
-    const approvalCard = buildWhatsAppApprovalCard({
+  function hostnameCard() {
+    return buildWhatsAppApprovalCard({
       view: {
         approvalId: "private-request",
         approvalKind: "exec",
@@ -181,9 +181,16 @@ describe("web outbound", () => {
         expiresAtMs: 60_000,
       },
       agentName: "Scout",
-      nowMs: 0,
       decisions: ["allow-once", "deny"],
-    });
+    })!;
+  }
+
+  it("relays a single manual command and round-trippable opaque quick replies", async ({
+    onTestFinished,
+  }) => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(0);
+    onTestFinished(() => clock.mockRestore());
+    const approvalCard = hostnameCard();
     const relayMessage = vi.fn<WASocket["relayMessage"]>(async () => "accepted");
     const plainSend = vi.fn();
     const sock = createWhatsAppSocketOperationTimeoutAdapter(
@@ -212,16 +219,59 @@ describe("web outbound", () => {
     const card = decoded.interactiveMessage;
     expect(card?.header?.title).toBe("Scout requests permission");
     expect(card?.body?.text).toContain("```\n/usr/bin/hostname\n```");
-    expect(JSON.stringify(decoded)).not.toContain("private-request");
+    expect(card?.body?.text?.match(/^\/approve .*$/gm)).toEqual(["/approve private-request deny"]);
+    expect(card?.footer?.text).toBe("Expires in 1 minute");
     expect(card?.nativeFlowMessage?.buttons?.map((b) => JSON.parse(b.buttonParamsJson!))).toEqual([
-      { display_text: "Allow once", id: `oc:exec:${approvalCard?.token}:allow-once` },
-      { display_text: "Deny", id: `oc:exec:${approvalCard?.token}:deny` },
+      { display_text: "Allow once", id: `oc:exec:${approvalCard.token}:allow-once` },
+      { display_text: "Deny", id: `oc:exec:${approvalCard.token}:deny` },
     ]);
     relayMessage.mockRejectedValueOnce(new Error("delivery uncertain"));
     await expect(sendText("manual fallback", { approvalCard })).rejects.toThrow(
       "delivery uncertain",
     );
     expect(plainSend).not.toHaveBeenCalled();
+  });
+
+  it("drops expired cards and refreshes the countdown after waiting in the socket queue", async ({
+    onTestFinished,
+  }) => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(0);
+    onTestFinished(() => clock.mockRestore());
+    const release = Promise.withResolvers<undefined>();
+    const started = Promise.withResolvers<void>();
+    const send = vi.fn(() => {
+      started.resolve();
+      return release.promise;
+    });
+    const relayMessage = vi.fn<WASocket["relayMessage"]>(async () => "accepted");
+    const sock = createWhatsAppSocketOperationTimeoutAdapter(
+      {
+        user: { id: "15550001@s.whatsapp.net" },
+        relayMessage,
+        sendMessage: send,
+        sendPresenceUpdate: vi.fn(),
+      },
+      10_000,
+    );
+    const jid = "1555@s.whatsapp.net";
+    const first = sock.sendMessage(jid, { text: "earlier" });
+    await started.promise;
+    const queue = (expiresAtMs: number) =>
+      sock.sendMessage(
+        jid,
+        { text: "manual fallback" },
+        {
+          approvalCard: { ...hostnameCard(), expiresAtMs },
+        },
+      );
+    const expired = expect(queue(35_000)).rejects.toThrow("approval expired");
+    const valid = queue(60_000);
+    clock.mockReturnValue(35_000);
+    release.resolve(undefined);
+    await Promise.all([first, expired, valid]);
+    expect(send).toHaveBeenCalledOnce();
+    expect(relayMessage).toHaveBeenCalledOnce();
+    expect(relayMessage.mock.calls[0]?.[1].interactiveMessage?.footer?.text).toBe("Expires in 25s");
   });
 
   it("still sends when composing presence fails", async () => {

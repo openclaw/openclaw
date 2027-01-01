@@ -194,7 +194,10 @@ export function listApprovalReactionBindings(params: {
 export function buildApprovalReactionHint(params: {
   allowedDecisions: readonly ExecApprovalReplyDecision[];
 }): string | null {
-  const bindings = listApprovalReactionBindings(params);
+  return formatApprovalReactionHint(listApprovalReactionBindings(params));
+}
+
+function formatApprovalReactionHint(bindings: readonly ApprovalReactionDecisionBinding[]) {
   if (bindings.length === 0) {
     return null;
   }
@@ -300,6 +303,7 @@ function formatSeverity(value: "info" | "warning" | "critical"): string {
 type ApprovalReactionPromptParams = {
   request: ApprovalRequest;
   nowMs: number;
+  isExecReactionAllowed?: (decision: ExecApprovalReplyDecision) => boolean;
   formatCompactExecFallback?: (
     approvalId: string,
     decisions: readonly ExecApprovalReplyDecision[],
@@ -445,11 +449,16 @@ export function buildApprovalPendingPromptPayload(
   params: ApprovalReactionPromptParams & { view: PendingApprovalView },
 ): ApprovalReactionPromptPayload {
   const allowedDecisions = listDecisionActions(params.view.actions);
-  const reactionBindings = listApprovalReactionBindings({ allowedDecisions });
+  const reactionBindings = listApprovalReactionBindings({
+    allowedDecisions:
+      params.view.approvalKind === "exec" && params.isExecReactionAllowed
+        ? allowedDecisions.filter(params.isExecReactionAllowed)
+        : allowedDecisions,
+  });
   const text = buildApprovalReactionPromptText({
     view: params.view,
     nowMs: params.nowMs,
-    reactionHint: buildApprovalReactionHint({ allowedDecisions }),
+    reactionHint: formatApprovalReactionHint(reactionBindings),
     formatCompactExecFallback: params.formatCompactExecFallback,
   });
   return {

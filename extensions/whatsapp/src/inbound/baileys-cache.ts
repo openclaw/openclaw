@@ -3,9 +3,12 @@ import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 
 const WHATSAPP_BAILEYS_CACHE_MAX_ENTRIES = 500;
 
+export type WhatsAppBaileysCacheSource = "upsert" | "retry-fallback" | "replace";
+
 type WhatsAppBaileysCacheEntry<T> = {
   expiresAt: number;
   value: T;
+  retryFallback?: boolean;
 };
 
 export type WhatsAppBaileysMessageCache = Map<string, WhatsAppBaileysCacheEntry<proto.IMessage>>;
@@ -20,15 +23,24 @@ export function rememberWhatsAppBaileysCacheEntry<T>(
   key: string,
   value: T,
   ttlMs: number,
+  source: WhatsAppBaileysCacheSource = "replace",
 ): void {
   if (!cache) {
     return;
   }
+  const now = performance.now();
+  if (source === "upsert") {
+    const existing = cache.get(key);
+    if (existing?.retryFallback && existing.expiresAt > now) {
+      return;
+    }
+  }
+  const entry: WhatsAppBaileysCacheEntry<T> = { expiresAt: now + ttlMs, value };
+  if (source === "retry-fallback") {
+    entry.retryFallback = true;
+  }
   cache.delete(key);
-  cache.set(key, {
-    expiresAt: performance.now() + ttlMs,
-    value,
-  });
+  cache.set(key, entry);
   pruneMapToMaxSize(cache, WHATSAPP_BAILEYS_CACHE_MAX_ENTRIES);
 }
 
