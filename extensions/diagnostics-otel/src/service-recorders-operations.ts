@@ -273,6 +273,7 @@ export function createOperationsRecorders(
           delivery_ms: between(timing.posted, timing.received),
           admission_wait_ms: timing.admissionWaitMs,
           lock_wait_ms: timing.lockWaitMs,
+          statement_ms: timing.statementMs,
           execute_ms: between(timing.executeStarted, timing.executeFinished),
           commit_ms: timing.commitMs,
           native_commit_ms: timing.nativeCommitMs,

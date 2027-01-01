@@ -1716,7 +1716,10 @@ test("links fast PostgreSQL statements to the RPC without exporting SQL or error
     ],
   };
   emitDiagnosticEvent(worker);
-  emitHostPostgres(worker, { postgres });
+  emitHostPostgres(
+    { ...worker, timing: { lockWaitMs: 3, statementMs: 7, commitMs: 2 } },
+    { postgres },
+  );
   emit({ ...rpc, ...dispatched(5) });
   await waitForDiagnosticEventsDrained();
   const spans = finishedSpans();
@@ -1727,6 +1730,11 @@ test("links fast PostgreSQL statements to the RPC without exporting SQL or error
   expect(database.parentSpanContext?.isRemote).toBe(false);
   expect(database.attributes["db.system.name"]).toBe("postgresql");
   expect(database.attributes["openclaw.postgresql.statements_dropped"]).toBe(2);
+  expect(database.attributes).toMatchObject({
+    "openclaw.sqlite.lock_wait_ms": 3,
+    "openclaw.sqlite.statement_ms": 7,
+    "openclaw.sqlite.commit_ms": 2,
+  });
   expect(database.status).toEqual({ code: SpanStatusCode.UNSET });
   expect(database.attributes["openclaw.sqlite.request_class"]).toBe("session.transcript.append");
   expect(database.attributes["openclaw.postgresql.store"]).toBe("agent");

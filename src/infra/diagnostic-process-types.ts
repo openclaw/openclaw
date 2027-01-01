@@ -110,6 +110,7 @@ export type DiagnosticWorkerRequestFields = {
       | "walCheckpointMs"
       | "admissionWaitMs"
       | "lockWaitMs"
+      | "statementMs"
       | "commitMs"
       | "nativeCommitMs",
       number

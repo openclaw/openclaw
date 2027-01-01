@@ -32,6 +32,7 @@ import {
   type DiagnosticExporterPrivateData,
 } from "../diagnostic-events.js";
 import { markTrustedOtelDiagnosticListener } from "../diagnostic-otel-listener-provenance.js";
+import type { DiagnosticWorkerRequestFields } from "../diagnostic-process-types.js";
 import {
   createDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
@@ -100,6 +101,7 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
       const trace = createDiagnosticTraceContext();
       const events: {
         request: string;
+        timing: DiagnosticWorkerRequestFields["timing"];
         owner: DiagnosticExporterPrivateData["workerDatabase"];
         postgres: DiagnosticExporterPrivateData["postgres"];
       }[] = [];
@@ -114,6 +116,7 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
             ) {
               events.push({
                 request: event.requestClass,
+                timing: event.timing,
                 owner: data.workerDatabase,
                 postgres: data.postgres,
               });
@@ -165,6 +168,17 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
       expect(writes.every(({ owner }) => owner?.engine === agentEngine)).toBe(true);
       expect(writes[0]?.postgres).toBeUndefined();
       if (agentEngine === "postgres") {
+        for (const { request, timing } of writes) {
+          if (request === "session.turn.prepare") {
+            expect(timing?.lockWaitMs).toBeUndefined();
+            continue;
+          }
+          expect(timing).toMatchObject({
+            lockWaitMs: expect.any(Number),
+            statementMs: expect.any(Number),
+            commitMs: expect.any(Number),
+          });
+        }
         for (const { postgres } of writes.slice(1)) {
           expect(postgres?.statements).toContainEqual(
             expect.objectContaining({

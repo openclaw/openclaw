@@ -74,8 +74,10 @@ export type PostgresOperationTrace = {
 type SqliteOperationTransactions = {
   count: number;
   postgres?: PostgresOperationTrace;
+  postgresPhase?: "lockWaitMs" | "commitMs";
   admissionWaitMs?: number;
   lockWaitMs?: number;
+  statementMs?: number;
   commitMs?: number;
   nativeCommitMs?: number;
   lockHolderOperation?: string;

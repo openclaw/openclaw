@@ -676,9 +676,10 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
     }
     if (timing) {
       timing.replied = readProcessTimeMs();
-      if (transactions?.count) {
+      if (transactions?.count || transactions?.lockWaitMs !== undefined) {
         timing.admissionWaitMs = transactions.admissionWaitMs;
         timing.lockWaitMs = transactions.lockWaitMs;
+        timing.statementMs = transactions.statementMs;
         timing.commitMs = transactions.commitMs;
         timing.nativeCommitMs = transactions.nativeCommitMs;
         if (transactions.lockHolderOperation) {
