@@ -1,5 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { ACP_OUTPUT_LIMIT_NOTICE_TEXT } from "../../agents/reply-completion.js";
 import { extractStoredAssistantText } from "../../agents/tools/chat-history-text.js";
+import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { agentCommandFromGatewayIngress } from "../../commands/agent.js";
 import { matchRunInput } from "../../config/sessions/session-run-input-match.js";
 import type { RpcSourceIdentity } from "../../sessions/session-controller.rpc-sources.js";
@@ -60,5 +62,13 @@ export async function readCommittedAgentReply(
   const saved = extractStoredAssistantText(reply);
   const text = saved ? saved + attachment : `The reply has no text. Open ${sessionKey} to see it.`;
   const payloads = isSilentAssistantTranscriptMessage(reply) ? [] : [{ text, mediaUrl: null }];
-  return { payloads, meta: { durationMs: 0 } };
+  const cutoff =
+    reply.stopReason === "length" && reply.errorMessage === ACP_OUTPUT_LIMIT_NOTICE_TEXT;
+  const result = {
+    payloads,
+    meta: { durationMs: 0, ...(cutoff ? { stopReason: "max_tokens" } : {}) },
+  };
+  return cutoff
+    ? recordAgentRunTerminalOutcome(result, "failed", ACP_OUTPUT_LIMIT_NOTICE_TEXT)
+    : result;
 }

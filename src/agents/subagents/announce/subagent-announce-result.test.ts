@@ -128,11 +128,16 @@ describe("exact-run announcement results", () => {
     });
   });
 
-  it("shows the failure next to an early reply when the last turn fails", async () => {
+  it.each([false, true])("shows failure beside an early reply (terminal: %s)", async (terminal) => {
     const child = completedChild("early answer");
     child.execution.outcome = { status: "error", error: "model request failed" };
-    child.completion = { required: true, resultText: "early answer" };
+    if (terminal) {
+      installTranscript([]);
+    } else {
+      child.completion = { required: true, resultText: "early answer" };
+    }
     const findings = await readFindings([child]);
+    expect(findings?.text).not.toContain("truncated-by-retention");
     expect(findings?.text).toMatch(/status: .*model request failed[\s\S]*early answer/u);
   });
 
@@ -213,16 +218,18 @@ describe("exact-run announcement results", () => {
     },
   );
 
-  it("recovers the complete multipart native answer beyond the terminal snapshot", async () => {
+  it.each(["ok", "error"] as const)("recovers the full multipart %s answer", async (status) => {
     const first = "long answer ".repeat(500).trim();
     const text = `${first}\nrequired-final-part`;
     const child = completedChild(text);
+    child.execution.outcome = { status };
     const event = assistant(child.runId, "");
     installTranscript([
       {
         ...event,
         message: {
           ...event.message,
+          stopReason: status === "ok" ? "stop" : "error",
           content: [
             { type: "text", text: `${first} ` },
             { type: "text", text: "required-final-part" },

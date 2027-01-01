@@ -62,10 +62,8 @@ export async function runSessionsSendA2AFlow(params: {
         callGateway: gatewayCall,
         untilTerminal: true,
       }));
-    let reply: string | undefined;
-    let replyTruncated = false;
-    let failure = false;
-    if (wait.status !== "ok") {
+    const failure = wait.status !== "ok";
+    if (failure) {
       if (
         params.notifyRequesterOnWaitFailure !== true ||
         !(
@@ -75,25 +73,8 @@ export async function runSessionsSendA2AFlow(params: {
       ) {
         return;
       }
-      failure = true;
-      reply = formatSessionsSendDeliveryFailureNotice({
-        displayKey: params.displayKey,
-        error: wait.error,
-        sourceReplyDelivered: wait.sourceReplyDelivered,
-      });
-    } else {
-      if (wait.terminalReply?.disposition !== "visible") {
-        return;
-      }
-      ({ replyText: reply, replyTruncated = false } = await resolveSessionsSendReply(wait, {
-        runId: params.runId,
-        sessionKey: params.targetSessionKey,
-        agentId: params.targetAgentId,
-        callGateway: gatewayCall,
-      }));
-      if (!reply?.trim() || reply.trim() === HEARTBEAT_TOKEN) {
-        return;
-      }
+    } else if (wait.terminalReply?.disposition !== "visible") {
+      return;
     }
 
     const requesterAgentId =
@@ -105,10 +86,33 @@ export async function runSessionsSendA2AFlow(params: {
       params.targetAgentId &&
       normalizeAgentId(requesterAgentId) === normalizeAgentId(params.targetAgentId),
     );
+    const needsReply = !sameSessionSourceReply || !wait.sourceReplyDelivered;
+    if (!failure && !needsReply) {
+      return;
+    }
+    let reply: string | undefined;
+    let replyTruncated = false;
+    if (needsReply) {
+      ({ replyText: reply, replyTruncated = false } = await resolveSessionsSendReply(wait, {
+        runId: params.runId,
+        sessionKey: params.targetSessionKey,
+        agentId: params.targetAgentId,
+        callGateway: gatewayCall,
+      }));
+    }
+    if (failure) {
+      reply = formatSessionsSendDeliveryFailureNotice({
+        displayKey: params.displayKey,
+        error: wait.error,
+        sourceReplyDelivered: wait.sourceReplyDelivered,
+        stopReason: wait.stopReason,
+        replyText: reply,
+      });
+    } else if (!reply?.trim() || reply.trim() === HEARTBEAT_TOKEN) {
+      return;
+    }
+
     if (sameSessionSourceReply) {
-      if (wait.sourceReplyDelivered && !failure) {
-        return;
-      }
       const sourceOrigin = params.requesterOrigin;
       const sourceTarget =
         sourceOrigin?.channel && sourceOrigin.to && !isInternalMessageChannel(sourceOrigin.channel)
@@ -201,7 +205,10 @@ export async function runSessionsSendA2AFlow(params: {
     if (deliverRequesterReply) {
       await deliverRequesterReply(
         failure
-          ? { message: reply }
+          ? {
+              message: reply,
+              ...(replyTruncated ? { extraSystemPrompt: SESSIONS_SEND_TRUNCATION_NOTE } : {}),
+            }
           : {
               message: reply,
               extraSystemPrompt: `A child session returned the result of your earlier sessions_send request. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION} This result is delivered once; your response will not be sent back to the child.${replyTruncated ? ` ${SESSIONS_SEND_TRUNCATION_NOTE}` : ""}`,

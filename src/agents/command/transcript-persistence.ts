@@ -69,6 +69,7 @@ type PersistTextTurnTranscriptParams = TextTurnTranscriptContext & {
     provider: string;
     model: string;
     stopReason: StopReason;
+    errorMessage?: string;
     usage?: CliTranscriptUsage & { cost?: Partial<Usage["cost"]> };
   };
 };
@@ -168,6 +169,7 @@ async function persistTextTurnTranscript(
         model: params.assistant.model,
         usage: resolveTranscriptUsage(params.assistant.usage),
         stopReason: params.assistant.stopReason,
+        ...(params.assistant.errorMessage ? { errorMessage: params.assistant.errorMessage } : {}),
         timestamp: Date.now(),
       },
       workerPreparation: {
@@ -275,6 +277,14 @@ export async function persistAcpTurnTranscript(
   },
 ): Promise<PersistTextTurnTranscriptResult> {
   const outcome = classifyAgentRunTerminalOutcome(params.terminalOutcome);
+  const stopReason =
+    outcome === "failure" && params.terminalOutcome.stopReason === "max_tokens"
+      ? "length"
+      : outcome === "success"
+        ? "stop"
+        : outcome === "failure"
+          ? "error"
+          : "aborted";
   return await persistTextTurnTranscript({
     ...params,
     ...(params.userInput ? { userMessage: buildPersistedUserTurnMessage(params.userInput) } : {}),
@@ -282,7 +292,8 @@ export async function persistAcpTurnTranscript(
       api: "openai-responses",
       provider: "openclaw",
       model: "acp-runtime",
-      stopReason: outcome === "success" ? "stop" : outcome === "failure" ? "error" : "aborted",
+      stopReason,
+      errorMessage: params.terminalOutcome.error,
     },
   });
 }

@@ -366,6 +366,8 @@ Some targets behave differently:
 
 Look for `status: "accepted"` and `targetDisposition: "queued"`. Rejections can include `runId`.
 
+Output-limit errors may include partial output.
+
 | Field                | Meaning                                                                                                            |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `targetDisposition`  | `steered`: joined the active run. `queued`: starts its own turn.                                                   |

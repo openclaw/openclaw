@@ -1,4 +1,5 @@
 import type { AcpElicitationHandler } from "@openclaw/acp-core/runtime/types";
+import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { createAcpTurnApprovals } from "../../acp/turn-approvals.js";
 import { createAcpTurnToolLoopback } from "../../acp/turn-tool-loopback.js";
 import {
@@ -38,7 +39,11 @@ import {
   withAgentQuestionAnswerAuthority,
 } from "../harness/host-private-capabilities.js";
 import { prepareInternalSessionEffectsSession } from "../internal-session-effects.js";
-import { resolveCommandReplyExpectation, resolveReplyCompletion } from "../reply-completion.js";
+import {
+  ACP_OUTPUT_LIMIT_NOTICE_TEXT,
+  resolveCommandReplyExpectation,
+  resolveReplyCompletion,
+} from "../reply-completion.js";
 import { resolveRequesterPrincipalKey } from "../requester-origin.js";
 import type { AgentRunSessionTarget } from "../run-session-target.types.js";
 import { isAgentRunRestartAbortReason } from "../run-termination.js";
@@ -415,11 +420,19 @@ export async function runAcpAgentCommand(params: {
     throw acpError;
   }
 
-  const endFields = attemptExecutionRuntime.resolveAcpLifecycleEndFields(
+  const lifecycleEndFields = attemptExecutionRuntime.resolveAcpLifecycleEndFields(
     params.opts.abortSignal,
     stopReason,
     resultStatus,
   );
+  const endFields =
+    lifecycleEndFields.aborted || normalizeOptionalLowercaseString(stopReason) !== "max_tokens"
+      ? lifecycleEndFields
+      : ({
+          stopReason: "max_tokens",
+          status: "failed",
+          error: ACP_OUTPUT_LIMIT_NOTICE_TEXT,
+        } as const);
   const finalTextRaw = visibleTextAccumulator.finalizeRaw();
   const finalText = visibleTextAccumulator.finalize();
   const terminalReply = visibleTextAccumulator.finalizeReplySnapshot();
@@ -558,11 +571,12 @@ export async function runAcpAgentCommand(params: {
   });
   const outcome = buildAgentRunTerminalOutcomeFromLifecycleEvent({
     phase: "end",
-    data: { status: resultStatus, stopReason },
+    data: { status: resultStatus, stopReason, ...endFields },
     abortSignal: params.opts.abortSignal,
   });
   return recordAgentRunTerminalOutcome(
     deliveryResult,
     classifyAgentRunTerminalOutcome(outcome) === "success" ? "completed" : "failed",
+    outcome.error,
   );
 }

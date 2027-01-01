@@ -14,7 +14,10 @@ import { matrixPlugin, textReceipt } from "../agents/command/delivery.test-suppo
 import { persistAcpTurnTranscript } from "../agents/command/transcript-persistence.js";
 import { getTranscriptMessageRole } from "../agents/embedded-agent-runner/message-visibility.js";
 import * as embeddedModule from "../agents/embedded-agent.js";
-import { readAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
+import {
+  readAgentRunTerminalError,
+  readAgentRunTerminalOutcome,
+} from "../channels/turn/agent-run-terminal-outcome.js";
 import { writeFixtureJsonSync } from "../cli/cli-fixtures.test-support.js";
 import * as configIoModule from "../config/io.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
@@ -250,14 +253,16 @@ beforeEach(() => {
 });
 
 it.each([
-  ["completed stop", "completed", undefined, "completed"],
-  ["cancelled result", "cancelled", undefined, "failed"],
-  ["runtime timeout", "completed", "timeout", "failed"],
-  ["transcript cancellation", "completed", "transcript", "failed"],
-  ["late cancellation", "completed", "delivery", "failed"],
+  ["completed stop", "completed", undefined, "completed", "stop"],
+  ["output cutoff", "completed", undefined, "failed", "max_tokens"],
+  ["runtime failure reason", "completed", undefined, "failed", "error"],
+  ["cancelled result", "cancelled", undefined, "failed", "stop"],
+  ["runtime timeout", "completed", "timeout", "failed", "stop"],
+  ["transcript cancellation", "completed", "transcript", "failed", "stop"],
+  ["late cancellation", "completed", "delivery", "failed", "stop"],
 ] as const)(
   "delivers only completed ACP replies and preserves the terminal outcome: %s",
-  (_name, status, abort, outcome) =>
+  (_name, status, abort, outcome, stopReason) =>
     withAcpSession(async () => {
       const controller = new AbortController();
       let transcriptTarget: Parameters<typeof loadTranscriptEvents>[0] | undefined;
@@ -266,9 +271,12 @@ it.each([
         if (abort === "timeout") {
           controller.abort(new DOMException("deadline", "TimeoutError"));
         }
-        await params.onEvent?.({ type: "done", status, stopReason: "stop" });
+        await params.onEvent?.({ type: "done", status, stopReason });
       });
       mockAcpManager({ runTurn });
+      if (stopReason === "max_tokens") {
+        attemptExecutionMocks.emitAcpLifecycleEnd.mockImplementationOnce(emitAcpLifecycleEnd);
+      }
       if (abort === "transcript") {
         attemptExecutionMocks.emitAcpLifecycleEnd.mockImplementationOnce(emitAcpLifecycleEnd);
         attemptExecutionMocks.persistAcpTurnTranscript.mockImplementationOnce(
@@ -327,6 +335,14 @@ it.each([
         status === "cancelled" || (abort !== undefined && abort !== "delivery"),
       );
       expect(readAgentRunTerminalOutcome(result)).toBe(outcome);
+      if (stopReason === "max_tokens") {
+        expect(readAgentRunTerminalError(result)).toMatch(/output limit.*cut off/);
+        expect(attemptExecutionMocks.emitAcpLifecycleEnd.mock.results.at(-1)?.value).toMatchObject({
+          status: "error",
+          stopReason: "max_tokens",
+          error: expect.stringMatching(/output limit.*cut off/),
+        });
+      }
       if (abort === "transcript") {
         if (!transcriptTarget) {
           throw new Error("Expected the runtime-owned transcript identity");

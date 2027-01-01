@@ -973,27 +973,44 @@ it.each([
     status: "error",
     summary: "failed",
     error: "No answer was returned. Ask again if you still need one.",
+    payloads: [],
   },
   {
     status: "timeout",
     summary: "aborted",
     error: "Reply ran out of time, with exec pending for 2 minutes",
+    payloads: [],
   },
-])("prints the Gateway $status detail instead of the summary in text mode", async (outcome) => {
-  callGateway.mockImplementation(() =>
-    settleGatewayAgentRequest({
-      response: {
-        ok: true,
-        payload: { runId: "idem-1", ...outcome, result: { payloads: [] } },
-      },
-    }),
-  );
+  {
+    status: "error",
+    summary: "failed",
+    error: "The agent reached its output limit, so the answer was cut off.",
+    payloads: [{ text: "Partial answer" }],
+  },
+])(
+  "prints the Gateway $status detail in text mode with $payloads",
+  async ({ payloads, ...outcome }) => {
+    callGateway.mockImplementation(() =>
+      settleGatewayAgentRequest({
+        response: {
+          ok: true,
+          payload: { runId: "idem-1", ...outcome, result: { payloads } },
+        },
+      }),
+    );
 
-  await runTo();
+    await runTo();
 
-  expect(runtime.log).toHaveBeenCalledExactlyOnceWith(outcome.error);
-  expect(process.exitCode).toBe(1);
-});
+    if (payloads.length > 0) {
+      expect(runtime.log).toHaveBeenCalledExactlyOnceWith("Partial answer");
+      expect(runtime.error).toHaveBeenCalledExactlyOnceWith(outcome.error);
+    } else {
+      expect(runtime.log).toHaveBeenCalledExactlyOnceWith(outcome.error);
+      expect(runtime.error).not.toHaveBeenCalled();
+    }
+    expect(process.exitCode).toBe(1);
+  },
+);
 
 it("surfaces duplicate in-flight gateway runs without pretending a reply arrived", async () => {
   callGateway.mockResolvedValue({

@@ -138,6 +138,30 @@ it.each(["CLI", "ACP"] as const)("recovers full %s answer after a later turn", a
   });
 });
 
+it("retains the ACP cutoff explanation with the saved fragment", async () => {
+  const common = await createSession();
+  await persistAcpTurnTranscript({
+    ...common,
+    finalText: "Partial answer",
+    terminalOutcome: {
+      reason: "failed",
+      status: "error",
+      stopReason: "max_tokens",
+      error: "The agent reached its output limit, so the answer was cut off.",
+    },
+  });
+  const saved = SessionManager.open(common)
+    .getEntries()
+    .findLast((entry) => entry.type === "message");
+  expect(saved).toMatchObject({
+    message: {
+      ...assistantMessage("Partial answer"),
+      stopReason: "length",
+      errorMessage: "The agent reached its output limit, so the answer was cut off.",
+    },
+  });
+});
+
 it.each(["CLI fallback", "ACP fallback"] as const)(
   "retains canonical audio and rich model context through %s persistence and fresh replay",
   async (runtime) => {

@@ -374,7 +374,7 @@ function emitAcpTerminalLifecycle(
 export function emitAcpLifecycleEnd(
   params: AcpLifecycleContext & {
     toolTracker: AcpToolLifecycleTracker;
-    endFields: ReturnType<typeof resolveAcpLifecycleEndFields>;
+    endFields: Record<string, unknown> & { aborted?: true; stopReason?: string };
     terminalReply?: AgentRunTerminalReplySnapshot;
   },
 ) {

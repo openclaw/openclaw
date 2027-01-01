@@ -90,6 +90,9 @@ export async function printGatewayAgentReply(
     return;
   }
   await printAgentReplyPayloads(payloads, runtime);
+  if (reply.status !== "ok" && reply.error) {
+    runtime.error?.(sanitizeTerminalText(reply.error));
+  }
 }
 
 export async function printAgentReplyPayloads(payloads: AgentReplyPayloads, runtime: RuntimeEnv) {
