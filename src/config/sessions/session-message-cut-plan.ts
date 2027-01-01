@@ -431,6 +431,7 @@ function buildMessageCutSessionEntry(
     abortCutoffMessageSid: undefined,
     abortCutoffTimestamp: undefined,
     queuePausedAt: undefined,
+    queueOrder: undefined,
     ...(forked
       ? {
           forkSource: buildSessionForkSource(
