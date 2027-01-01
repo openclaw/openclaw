@@ -8,13 +8,13 @@ import {
   completeInlineProviderModel,
 } from "../../src/agents/embedded-agent-runner/model.inline-provider.js";
 import { createBundledStaticCatalogModelResolver } from "../../src/agents/embedded-agent-runner/model.static-catalog.js";
-import { resolveInitialThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
-import {
-  mapThinkingLevel,
-  mapThinkingLevelForProvider,
-} from "../../src/agents/embedded-agent-runner/utils.js";
+import { resolveAttemptThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
+import { prepareEmbeddedThinking } from "../../src/agents/embedded-agent-runner/utils.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
-import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
+import {
+  prepareThinkingAttemptFixture,
+  prepareThinkingProfileFixture,
+} from "../../src/agents/model-profile-thinking.test-support.js";
 import { resolveThinkingSelectionForModel } from "../../src/auto-reply/thinking.js";
 import type { ModelProviderConfig } from "../../src/config/types.models.js";
 import { registerSingleProviderPlugin } from "../../src/plugin-sdk/plugin-test-runtime.js";
@@ -169,10 +169,15 @@ async function verifySelection(
       agentRuntime: "openclaw",
       preparedModelProfile,
     };
-    expect(resolveInitialThinkLevel({ ...run, requested: explicit })).toBe(explicit ?? "medium");
-    const initial = resolveInitialThinkLevel({ ...run, requested: selection.level });
+    expect(
+      resolveAttemptThinkLevel(prepareThinkingAttemptFixture({ ...run, requested: explicit })),
+    ).toBe(explicit ?? "medium");
+    const initial = resolveAttemptThinkLevel(
+      prepareThinkingAttemptFixture({ ...run, admittedLevel: selection.level }),
+    );
     expect(initial).toBe(level);
-    const thinkingLevel = mapThinkingLevelForProvider(initial, model);
+    const { providerThinkingLevel: thinkingLevel, agentCoreThinkingLevel } =
+      prepareEmbeddedThinking(initial, model);
     const wrapped = expectDefined(
       provider.wrapStreamFn?.({
         provider: provider.id,
@@ -187,20 +192,17 @@ async function verifySelection(
     const host = createAiTransportHost({
       buildModelFetch: () => async (input, init) => {
         requests.push(new Request(input, init));
-        const event = {
-          id: "reply",
-          choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }],
-        };
-        return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, {
-          headers: { "content-type": "text/event-stream" },
-        });
+        return new Response(
+          'data: {"id":"reply","choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+          { headers: { "content-type": "text/event-stream" } },
+        );
       },
     });
     await runWithAiTransportHost(host, async () => {
       const stream = await wrapped(
         model,
         { messages: [{ role: "user", content: "Hi", timestamp: 1 }] },
-        { apiKey: "synthetic-key", reasoning: mapThinkingLevel(thinkingLevel) },
+        { apiKey: "synthetic-key", reasoning: agentCoreThinkingLevel },
       );
       expect((await stream.result()).stopReason).toBe("stop");
     });

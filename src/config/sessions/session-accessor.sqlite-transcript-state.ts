@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { engineGreatest } from "../../infra/database-engine/scalar.js";
 import {
-  createSqliteQueryCache,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   prepareSqliteQueryTakeFirstSync,
@@ -57,8 +56,10 @@ import {
   type TranscriptMutationOptions,
 } from "./session-transcript-mutation-projection.js";
 import { resolveDeliveryProvenCanonicalSessionKey } from "./store-entry.js";
+import { releaseTranscriptRows } from "./transcript-v2-ranges.js";
+import { createTranscriptQueryCache } from "./transcript-v2-reads.js";
 
-const transcriptContextVersionQuery = createSqliteQueryCache((database: EngineConnection) => {
+const transcriptContextVersionQuery = createTranscriptQueryCache((database: EngineConnection) => {
   const db = getSessionKysely(database);
   return prepareSqliteQueryTakeFirstSync<
     string,
@@ -611,6 +612,7 @@ export function deleteTranscriptEventsInTransaction(
 ): boolean {
   return withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(sessionId)], () => {
     assertSessionTranscriptHot(database.db, sessionId);
+    releaseTranscriptRows(database.db, sessionId);
     const db = getSessionKysely(database.db);
     const result = executeSqliteQuerySync(
       database.db,

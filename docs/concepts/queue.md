@@ -24,6 +24,17 @@ them.
 - `collect`: combine compatible queued messages into one turn after the debounce window. Messages must share routing, permissions, and execution settings. Messages from Discord, Telegram, and other channels with durable intake stay separate turns, so `collect` acts like `followup` there.
 - `interrupt`: abort the active run, then run the newest message. A Gateway restart does not resume the aborted run.
 
+When a turn ends, waiting messages from people run before background results, such as
+subagent and command output. They keep the order they were sent in. After five messages
+from people in a row, the oldest waiting entry that can start gets the next turn.
+
+In the Control UI and native apps, the turn also counts as running while the agent waits
+for its subagents or for a command result it promised to report. With `followup` or
+`collect`, your message waits for that answer. With `steer` or `interrupt`, it does not.
+
+A `/followup` message keeps its place in the queue, so a normal message you send later
+can run before it.
+
 Slack DMs default to `followup`, so a second message gets its own turn. Slack's
 [inbound debounce](/concepts/messages#inbound-debouncing) can still combine messages
 before they reach the queue.
@@ -65,7 +76,7 @@ that no installed channel uses; install the plugin or correct the key.
 
 ## Queue options
 
-- `debounce`: wait time before queued follow-ups or a collect batch run. In `steer` mode it applies only to Codex. Bare numbers are milliseconds; `ms`, `s`, `m`, `h`, and `d` also work.
+- `debounce`: wait time before queued follow-ups or a collect batch run. In `steer` mode it applies only to Codex. Bare numbers are milliseconds; `ms`, `s`, `m`, `h`, and `d` also work. Use `debounce:0` to skip the wait.
 - `cap`: most queued messages per session that run as their own turns. Values below `1` are ignored.
 - `drop: "summarize"` (default): above the cap, run the oldest queued messages together as one turn, under the header `[Queued messages while agent was busy]`. Each message keeps its full text and sender.
 - `drop: "old"`: discard the oldest queued messages. The agent never reads their text; its next turn gets a notice such as `Dropped 2 queued messages because the session queue was full (drop: old). Latest sender: "Ana".` A Gateway restart before that turn loses the notice.
@@ -93,7 +104,8 @@ the channel plugin's default, then 500 ms. `cap` and `drop` have no per-channel 
 
 `/followup <message>` runs one message as a new turn without changing the queue
 mode. It waits behind active and queued work, stays out of collect batches, and does
-not answer a pending question. In an idle session it starts at once.
+not answer a pending question. It does not move ahead of waiting background results.
+In an idle session it starts at once.
 
 You get an acknowledgment when the message is queued. If it was refused, for
 example because `drop: "new"` hit the cap, the reply says that it was not queued.
@@ -121,7 +133,7 @@ is accepted. Use `/queue interrupt` to abort the current run on a new message.
 
 ## Cancel queued messages
 
-- `/stop`, or `chat.abort` without a `runId`, cancels the queued turns you may control, then aborts the active runs. Messages sent after the stop are kept.
+- `/stop`, or `chat.abort` without a `runId`, cancels the queued turns you may control, then aborts the active runs. Messages sent after the stop are kept. Messages queued before a restart are also kept while the interrupted turn waits for an access check; see [Restart recovery](/gateway/restart-recovery).
 - `chat.abort` with a `runId` cancels only that queued message or run.
 - Removing a queued message in the Control UI also hides it and its attachments. It does not come back after a reconnect.
 - You can cancel your own queued message from another device while you still have access to the conversation. Another person's message stays under their control.
@@ -176,6 +188,7 @@ The chat shows where a message came from when it was not the Web UI, for example
 | [Swarm](/tools/swarm) collectors | `tools.swarm.maxConcurrent`               | `32` per group                          |
 
 - `maxChildrenPerAgent`, `maxChildrenPerGroup`, and `maxTotalPerGroup` limit how many children can exist. They are separate from these limits.
+- Spoken requests from phone calls, meetings and most Talk sessions share their own pool, also sized by `agents.defaults.maxConcurrent`, so they don't wait for text turns in other chats. Requests in one chat still run one at a time. Text and speech together can run up to twice the limit. Requests on a [CLI backend](/gateway/cli-backends) use that backend's own queue.
 - Cron jobs and heartbeats use their own capacity, so slow background work does not block replies.
 - [Codex-native subagents](/plugins/codex-harness) use Codex's own scheduler.
 - Foreground work can overtake normal work by up to 15 seconds and background work by up to 30 seconds. Running turns are never interrupted for priority.
@@ -208,8 +221,10 @@ The `session.*` states appear when diagnostics are enabled.
 
 When a stalled turn is stopped before it replied, OpenClaw makes one attempt to
 continue the request from the saved transcript. A next queued message from the same
-sender and route takes over that work. If the attempt also fails, you get the
-"stopped making progress" notice. Send the request again.
+sender and route takes over that work. If the attempt also stalls, you get the
+"stopped making progress" notice. Send the request again. If the attempt runs out
+of time, the notice says the request took too long. Check the conversation for
+completed work before you try again.
 
 If a session stays blocked, continue in another session, or
 [restart the Gateway](/gateway/restart-recovery).

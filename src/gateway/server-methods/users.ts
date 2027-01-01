@@ -41,6 +41,7 @@ import {
   normalizeGitCoauthorOrganizationIdentity,
   publicGitHubCoauthorEmail,
 } from "../../../packages/gateway-protocol/src/schema/git-coauthor-identity.js";
+import { UI_RAIL_SHORTCUTS_PREFERENCE_KEY } from "../../../packages/gateway-protocol/src/schema/ui-navigation-preferences.js";
 import { resolveConfiguredGitHubHost } from "../../agents/github-host.js";
 import { resolveSystemGitHubIdentityStatus } from "../../agents/github-tool-identity.js";
 import { isAuditLedgerEnabled } from "../../audit/audit-config.js";
@@ -86,6 +87,7 @@ import {
 } from "./gateway-client-identity.js";
 import { preparePersonalProfileAction } from "./personal-profile-authorization.js";
 import { respondError } from "./response.js";
+import { pruneDeletedSessionShortcuts } from "./session-shortcut-cleanup.js";
 import { recordProfileDisplayNameChange } from "./system-changes.js";
 import type {
   GatewayRequestHandlerOptions,
@@ -95,7 +97,10 @@ import type {
 } from "./types.js";
 import { publishUserPreferencesChanged } from "./user-preference-events.js";
 import { prepareUserBackgroundAction, usersBackgroundHandlers } from "./users-background.js";
-import { usersChannelIdentityHandlers } from "./users-channel-identity.js";
+import {
+  resolveOwnerChannelSenders,
+  usersChannelIdentityHandlers,
+} from "./users-channel-identity.js";
 import { prepareUserModelAccountAction } from "./users-model-account-access.js";
 import { usersPersonalFileHandlers } from "./users-personal-file.js";
 import {
@@ -415,7 +420,11 @@ export const usersHandlers: GatewayRequestHandlers = {
         respond(false, undefined, authenticatedProfileUnavailableError(syncError));
         return;
       }
-      const host = resolveConfiguredGitHubHost(options.context.getRuntimeConfig());
+      const cfg = options.context.getRuntimeConfig();
+      const ownerChannelSenders = await resolveOwnerChannelSenders(cfg, profileId, client).catch(
+        () => undefined,
+      );
+      const host = resolveConfiguredGitHubHost(cfg);
       const availability = await prepareUserProfileGitHubAttribution([profileId], {
         host,
         githubAvailability: true,
@@ -434,6 +443,7 @@ export const usersHandlers: GatewayRequestHandlers = {
         profile: {
           ...profile.listItem,
           ...(ssoEmail ? { ssoEmail } : {}),
+          ...(ownerChannelSenders?.length ? { ownerChannelSenders } : {}),
           gitCoauthorAvailable: Boolean(identity),
           ...(host === "github.com" && identity && "login" in identity
             ? {
@@ -549,7 +559,14 @@ export const usersHandlers: GatewayRequestHandlers = {
         return;
       }
       if (!result.ok) {
-        if (result.error.code === "conflict") {
+        const expected = params.expectedEntries?.[UI_RAIL_SHORTCUTS_PREFERENCE_KEY];
+        if (
+          result.error.code === "conflict" ||
+          (result.error.code === "value-too-large" &&
+            result.error.key === UI_RAIL_SHORTCUTS_PREFERENCE_KEY &&
+            expected !== undefined &&
+            (await pruneDeletedSessionShortcuts(context, profileId, expected, assertCurrent)))
+        ) {
           respond(true, { status: "conflict" }, undefined);
           return;
         }

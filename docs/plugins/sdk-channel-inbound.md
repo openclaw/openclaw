@@ -66,6 +66,13 @@ by itself admit a bot-authored turn.
 Quotes of the bot's own messages keep their text and skip their media. To change that, set
 `suppressSelfQuoteBody: true` or `suppressSelfQuoteMedia: false`.
 
+To display the quoted message ID in the Control UI, set the optional
+`MsgContext.ExternalReply` to `{ channelLabel, messageId }` only after your adapter's
+quote visibility policy permits showing the immediate parent's ID. Omit the field
+if the parent is hidden or its ID is unknown. Both strings must be nonempty after
+trimming. The limits are 80 UTF-16 code units for the channel label and 256 for
+the message ID. OpenClaw saves this attribution in the transcript for display only.
+
 ### Command authorization
 
 Call `await resolveCommandAuthorizationAsync(...)` from
@@ -155,6 +162,8 @@ When an authorized Stop makes your channel drop the sender's pending batched
 messages (for example with `cancelKey`), set `MsgContext.CommandCancelledQueuedCount`
 on the Stop's context to the number of messages dropped (`onCancel` receives them).
 The Stop reply then reports them as cancelled queued messages. Leave it unset otherwise.
+To keep messages that arrived after the Stop, use `cancelKeyWhere(key, shouldCancel)`. Messages
+for which `shouldCancel` returns `false` stay queued with their original timer.
 
 ## Platform-selected history windows
 
@@ -194,6 +203,25 @@ to enforce `maxTurns`. The count does not survive a Gateway restart.
 See [Broadcast groups](/channels/broadcast-groups) for the operator config and
 [Inbound mention policy](/plugins/sdk-channel-plugins#inbound-mention-policy)
 for participant-aware admission.
+
+## Track the session selected for a reply
+
+Set `ChannelInboundTurnPlan.replyOptions.onSessionPrepared` to observe the session
+selected during reply preparation. The callback receives `sessionId` and optional
+`sessionKey`, `lifecycleRevision`, and `storePath`. It can run more than once for
+one turn. Keep the latest binding for the session key you are handling. For example,
+the first task after an idle timeout can start a new session after `afterRecord`.
+
+Some dispatch paths never report a binding. Do not wait for the callback. For delayed
+work, use an occurrence captured in `afterRecord` as a fallback or skip the write
+if you have no binding. A read after delivery alone can select a replacement session.
+
+Before applying a delayed title, check both `sessionId` and `lifecycleRevision`:
+a reset can keep the same ID. Pass them as `expectedOccurrence` to `getSessionEntryAsync`
+with `readConsistency: "latest"` and to `recordSessionMetaFromInbound` from
+`openclaw/plugin-sdk/session-store-runtime`. Skip the edit if the read returns no entry.
+The metadata writer checks again at commit. This is a freshness check, not permission
+to write.
 
 ## Internal turn sources
 
@@ -238,6 +266,10 @@ run for it.
 Low-level `createReplyDispatcher(...)` callbacks from `openclaw/plugin-sdk/reply-runtime` may
 return `ambiguous: true` when a send may have completed but you cannot confirm it. OpenClaw then
 does not send a duplicate fallback.
+
+When a final answer fails after sending started, OpenClaw sends the person one notice that part of
+the reply may be missing. Set `handlesFinalDeliveryFailure: true` in the dispatcher options only
+when your channel tells the person itself. OpenClaw then sends no notice for that failure.
 
 Your delivery result can contain:
 

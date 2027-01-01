@@ -37,13 +37,13 @@ openclaw path find 'oc://session.jsonl/[event=tool_call]/name'
 
 ## Subcommands
 
-| Subcommand              | Purpose                                                                     |
-| ----------------------- | --------------------------------------------------------------------------- |
-| `resolve <oc-path>`     | Print the one match at the path. Rejects wildcards.                         |
-| `find <pattern>`        | List every match for a pattern. Wildcards are not allowed in the file name. |
-| `set <oc-path> <value>` | Write one value, or insert a new one. Rejects wildcards.                    |
-| `validate <oc-path>`    | Check the syntax and show the parts of the path. Does not read files.       |
-| `emit <file>`           | Parse a file and print it back. The output should match the input exactly.  |
+| Subcommand              | Purpose                                                                    |
+| ----------------------- | -------------------------------------------------------------------------- |
+| `resolve <oc-path>`     | Print the one match at the path. Rejects wildcards.                        |
+| `find <pattern>`        | List matches. File names cannot contain wildcards.                         |
+| `set <oc-path> <value>` | Write one value, or insert a new one. Rejects wildcards.                   |
+| `validate <oc-path>`    | Check the syntax and show the parts of the path. Does not read files.      |
+| `emit <file>`           | Parse a file and print it back. The output should match the input exactly. |
 
 ## Global flags
 
@@ -118,8 +118,8 @@ $ openclaw path resolve 'oc://x.md/tools/gh/gh' --human
 leaf @ L6: "GitHub CLI" (string)
 ```
 
-Headings and items match by slug: `## Tools` is `tools`, and `send_email` is `send-email`. The last part
-of the address uses the field name as written.
+Use slugs (`客服`, `send_email` → `send-email`) and literal field names.
+`find` skips matches without an address that fits in 4096 bytes.
 
 ### JSONC
 
@@ -167,12 +167,17 @@ expanded.
 `set` writes one target and leaves the rest of the file unchanged, including comments and line endings.
 A rejected write changes nothing. Use `--dry-run` first when the result matters.
 
-| Kind       | Changing a value                                                                                                          | Inserting                                                                                                            |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| Markdown   | Always writes a string. Works for frontmatter values and `- key: value` items, not whole sections. Items cannot be blank. | Sections, items, and frontmatter keys. Keys use ASCII letters, digits, `_`, and `-`, and start with a letter or `_`. |
-| JSON/JSONC | Keeps the existing type (string, number, boolean, or null). Use `--value-json` to change the type.                        | `<value>` must be JSON.                                                                                              |
-| JSONL      | As JSON. Replacing a whole line needs JSON.                                                                               | Appends `<value>` as a JSON record.                                                                                  |
-| YAML       | Keeps the existing type. A file with syntax errors is refused with `parse-error`.                                         | Map and sequence entries.                                                                                            |
+For JSON, JSONC, and JSONL, `set` rejects a number if rounding it to an integer would change its value.
+If the field accepts a string, quote the digits in JSON. To replace a numeric field, use
+`openclaw path set 'oc://scores.json/id' '"9007199254740993"' --value-json`.
+If the field requires a number, use an editor that preserves the exact digits.
+
+| Kind       | Changing a value                                                                                                                                                       | Inserting                                                                                                            |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Markdown   | Always writes a string. Works for frontmatter values and `- key: value` items, not whole sections. Items cannot be blank.                                              | Sections, items, and frontmatter keys. Keys use ASCII letters, digits, `_`, and `-`, and start with a letter or `_`. |
+| JSON/JSONC | Keeps the existing type (string, number, boolean, or null). Use `--value-json` to change the type.                                                                     | `<value>` must be JSON.                                                                                              |
+| JSONL      | As JSON. Replacing a whole line needs JSON.                                                                                                                            | Appends `<value>` as a JSON record.                                                                                  |
+| YAML       | Keeps the existing type. If the new value cannot replace the old one in place, the whole file is re-rendered. A file with syntax errors is refused with `parse-error`. | Map and sequence entries.                                                                                            |
 
 `set` refuses any value that contains `__OPENCLAW_REDACTED__`, so masked output cannot overwrite a real
 secret.

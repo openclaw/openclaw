@@ -3,12 +3,14 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { markSessionTranscriptIndexDirtyInTransaction } from "../../config/sessions/session-transcript-index.js";
 import * as reconciliation from "../../config/sessions/session-transcript-reconcile.js";
 import {
   holdReconcileAck,
   useReconcileWorkerObserver,
 } from "../../config/sessions/session-transcript-reconcile.test-support.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { normalizeCompactionRecoveryTranscriptTail } from "../embedded-agent-runner/run/attempt-transcript-helpers.js";
 import { truncateOversizedToolResultsInSessionManager } from "../embedded-agent-runner/tool-result-transcript-truncation.test-support.js";
@@ -88,6 +90,12 @@ it.each([false, true])(
           agent: { state: { messages: sessionManager.buildSessionContext().messages } },
         };
         await normalizeCompactionRecoveryTranscriptTail({ activeSession, sessionManager });
+        const databaseOptions = { agentId: target.agentId, path: admission.storePath };
+        runOpenClawAgentWriteTransaction(
+          ({ db }) => markSessionTranscriptIndexDirtyInTransaction(db, target.sessionId),
+          databaseOptions,
+        );
+        reconciliation.startSessionTranscriptIndexReconcile(databaseOptions);
         const joined = reconciliation.waitForSessionTranscriptIndexReconcile({
           agentId: target.agentId,
           path: admission.storePath,

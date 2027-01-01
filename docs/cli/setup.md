@@ -24,7 +24,7 @@ Any onboarding option (`--wizard`, or a workspace, reset, mode,
 flow, Gateway, daemon, skip, import, remote, or auth option) runs onboarding even
 on a configured system.
 
-`setup` accepts every `openclaw onboard` flag, including auth, Gateway,
+`setup` accepts onboarding configuration flags, including auth, Gateway,
 `--install-daemon`, `--tailscale`, `--skip-*`, and `--team`. See
 [Onboard](/cli/onboard) and [CLI automation](/start/wizard-cli-automation) for the
 full reference.

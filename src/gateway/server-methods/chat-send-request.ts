@@ -40,6 +40,7 @@ import {
   readProviderReviewAcknowledgment,
   type ProviderReviewAcknowledgment,
 } from "../../sessions/provider-review.js";
+import { isBangCommandInput } from "../../shared/bash-command-input.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
 import {
   isBrowserCopilotClient,
@@ -349,6 +350,17 @@ export function normalizeChatSendRequest(params: {
   const turnKind =
     !commandInterpretationSuppressed && isBtwRequestText(inboundMessage) ? "btw" : "main";
   const normalizedAttachments = normalizeRpcAttachmentsToChatAttachments(p.attachments);
+  const uploadedImage = normalizedAttachments.find((item) => item.imageUploadId !== undefined);
+  if (
+    uploadedImage &&
+    (p.attachments?.length !== 1 ||
+      uploadedImage.content !== undefined ||
+      uploadedImage.videoUploadId !== undefined ||
+      uploadedImage.type === "native-audio" ||
+      !uploadedImage.sha256)
+  ) {
+    return reject("Send the uploaded image as a single attachment without inline data.");
+  }
   if (hasIncompleteRecording(normalizedAttachments)) {
     return reject(INCOMPLETE_RECORDING_MESSAGE);
   }
@@ -369,7 +381,7 @@ export function normalizeChatSendRequest(params: {
     !stopCommand &&
     turnKind === "main" &&
     !rawMessage.startsWith("/") &&
-    !rawMessage.startsWith("!");
+    !isBangCommandInput(rawMessage);
   if (p.retryAbortedAttempt && !p.requireIdle) {
     return reject("Retrying a stopped attempt requires idle admission.");
   }
@@ -385,6 +397,15 @@ export function normalizeChatSendRequest(params: {
       !p.expectedLeafEntryId?.trim())
   ) {
     return reject("Idle admission requires an anchored ordinary message.");
+  }
+  if (
+    p.replacesQueued &&
+    (!ordinaryChat ||
+      params.activeSteer ||
+      p.queueMode !== "followup" ||
+      p.replacesQueued === p.idempotencyKey)
+  ) {
+    return reject("Only an ordinary follow-up message can replace a queued message.");
   }
   if (
     mentions.value &&
@@ -430,6 +451,9 @@ export function normalizeChatSendRequest(params: {
       })
     : JSON.stringify([
         p.message,
+        ...(uploadedImage
+          ? [{ imageUploadId: uploadedImage.imageUploadId, sha256: uploadedImage.sha256 }]
+          : []),
         ...(params.activeSteer
           ? [{ operation: "active-steer", sessionId: p.sessionId, ...params.activeSteer }]
           : []),
@@ -439,6 +463,7 @@ export function normalizeChatSendRequest(params: {
           : []),
         ...(workContext ? [workContext.snapshot] : []),
         ...(p.useTalkSettings ? [{ useTalkSettings: true }] : []),
+        ...(p.replacesQueued ? [{ replacesQueued: p.replacesQueued }] : []),
         ...(p.appContext ? [{ appContext: stableStringify(p.appContext) }] : []),
         ...(providerReview ? [providerReview.review.id, providerReview.target.sessionId] : []),
         ...(targetPrecondition ? [targetPrecondition.requestIdentity] : []),
@@ -451,6 +476,7 @@ export function normalizeChatSendRequest(params: {
     supportsTaskSuggestions,
     p: {
       ...p,
+      ...(p.intent && !params.goalContinuation ? { queueMode: "steer" as const } : {}),
       ...(thinking !== undefined ? { thinking } : {}),
       ...(fastMode !== undefined ? { fastMode } : {}),
     },

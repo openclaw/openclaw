@@ -1,7 +1,11 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { FileChooser, Page } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { captureComposerProof } from "./browser-talk-start-stop.fixtures.ts";
+import {
+  FAKE_MEDIA_LAUNCH_OPTIONS,
+  captureComposerProof,
+} from "./browser-talk-start-stop.fixtures.ts";
 import {
   attachmentBrowser,
   attachmentImage,
@@ -17,9 +21,7 @@ import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Platform attachment menu",
-  browserLaunchOptions: {
-    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
-  },
+  browserLaunchOptions: FAKE_MEDIA_LAUNCH_OPTIONS,
 });
 
 type ChatFixture = {
@@ -217,6 +219,64 @@ suite.define(() => {
         await pending.locator(".chat-voice-clip .chat-audio-player__waveform").waitFor();
         expect(await gateway.getRequests("chat.send")).toHaveLength(1);
         await gateway.resolveDeferred("chat.send");
+      },
+    );
+  });
+
+  it("restores a closed tab's clip without sending, and reuses the recorded draft's submission in both tabs", async () => {
+    await suite.withPage(
+      { permissions: ["microphone"], viewport: { width: 390, height: 844 } },
+      async ({ page }) => {
+        const context = page.context();
+        const open = async (tab: Page) => {
+          const gateway = await installMockGateway(tab, {
+            ...recordingScenario,
+            sessionInfo: { ...recordingScenario.sessions[0]!, activeLeafEntryId: "original" },
+            deferredMethods: ["chat.send"],
+          });
+          await tab.goto(suite.server.baseUrl + "chat");
+          return gateway;
+        };
+        const first = await open(page);
+        await page.getByRole("button", { name: "Record audio", exact: true }).click();
+        await expect
+          .poll(() => page.getByRole("button", { name: "Send", exact: true }).isEnabled())
+          .toBe(true);
+        await page.getByRole("button", { name: "Stop recording", exact: true }).click();
+        await page.locator(".chat-attachments-preview audio").waitFor({ state: "attached" });
+        const peer = await context.newPage();
+        const second = await open(peer);
+        await peer.locator(".chat-attachments-preview audio").waitFor({ state: "attached" });
+        await page.getByRole("button", { name: "Send message", exact: true }).click();
+        const original = (await first.waitForRequest("chat.send")).params;
+        if (!isRecord(original)) {
+          throw new Error("Missing recording submission");
+        }
+        expect(original).toMatchObject({
+          idempotencyKey: expect.any(String),
+          expectedLeafEntryId: "original",
+        });
+        await page.close();
+        const fresh = await context.newPage();
+        const reopened = await open(fresh);
+        const saved = fresh.locator(".chat-group.user").filter({ hasText: "Saved on this device" });
+        await saved.getByRole("button", { name: "Play", exact: true }).click();
+        await expect
+          .poll(() =>
+            saved
+              .locator("audio")
+              .first()
+              .evaluate((el: HTMLAudioElement) => el.currentTime),
+          )
+          .toBeGreaterThan(0);
+        expect(await reopened.getRequests("chat.send")).toHaveLength(0);
+        await saved.getByRole("button", { name: "Send", exact: true }).click();
+        await peer.getByRole("button", { name: "Send message", exact: true }).click();
+        for (const gateway of [reopened, second]) {
+          const sent = (await gateway.waitForRequest("chat.send")).params;
+          expect(sent).toMatchObject(original);
+          await gateway.resolveDeferred("chat.send");
+        }
       },
     );
   });
@@ -441,6 +501,31 @@ suite.define(() => {
           const pending = page.waitForEvent("filechooser");
           if (cameraFallback) {
             await page.getByRole("menuitem", { name: "Camera", exact: true }).click();
+            await cameraButton(page, "Use device camera").waitFor();
+            if (width < 640) {
+              const unfilled = () =>
+                page.locator(".camera__actions").evaluate((row) => {
+                  const right =
+                    row.getBoundingClientRect().right -
+                    Number.parseFloat(getComputedStyle(row).paddingRight);
+                  const left =
+                    row.getBoundingClientRect().left +
+                    Number.parseFloat(getComputedStyle(row).paddingLeft);
+                  const boxes = [...row.querySelectorAll("button")].map((button) =>
+                    button.getBoundingClientRect(),
+                  );
+                  return Math.max(
+                    ...boxes.map(({ top }) => {
+                      const line = boxes.filter((box) => Math.abs(box.top - top) < 2);
+                      return Math.max(
+                        Math.min(...line.map((box) => box.left)) - left,
+                        right - Math.max(...line.map((box) => box.right)),
+                      );
+                    }),
+                  );
+                });
+              await expect.poll(unfilled).toBeLessThanOrEqual(1);
+            }
             await cameraButton(page, width === 932 ? "Use device camera" : "Upload photo").click();
           } else {
             await attachmentOption(page, "file").click();

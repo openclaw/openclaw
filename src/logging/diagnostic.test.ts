@@ -205,6 +205,20 @@ describe("stuck session diagnostics threshold", () => {
       markDiagnosticEmbeddedRunStarted(session);
     }
   }
+  function claimLaterInput(sessionId: string) {
+    const source = createQueueTestRun(
+      { prompt: "later" },
+      { sessionKey: session.sessionKey, sessionId },
+    );
+    void claimSessionControllerInput(source).catch(() => {});
+  }
+  function onlyStuckWarning(prefix = "stuck session: sessionId=s1 ") {
+    const lines = warnSpy.mock.calls
+      .map(([message]: unknown[]) => String(message))
+      .filter((message: string) => message.startsWith(prefix));
+    expect(lines).toHaveLength(1);
+    return lines[0];
+  }
   function startTool(toolName = "bash", toolCallId = "cmd-1") {
     markDiagnosticToolStartedForTest({ ...session, runId: "run-1", toolName, toolCallId });
   }
@@ -267,27 +281,18 @@ describe("stuck session diagnostics threshold", () => {
       const operation = createReplyOperation({ ...session, resetTriggered: false });
       try {
         if (withInput) {
-          const claim = claimSessionControllerInput(
-            createQueueTestRun(
-              { prompt: "later" },
-              { sessionKey: session.sessionKey, sessionId: session.sessionId },
-            ),
-          );
-          void claim.catch(() => {});
+          claimLaterInput(session.sessionId);
         }
         startSession({}, false);
         vi.advanceTimersByTime(61_000);
 
-        const lines = warnSpy.mock.calls
-          .map(([message]: unknown[]) => String(message))
-          .filter((message: string) => message.startsWith("stuck session: sessionId=s1 "));
-        expect(lines).toHaveLength(1);
+        const warning = onlyStuckWarning();
         const fields =
           "mailboxWait=60s mailboxBlocker=active activeOperationPhase=queued activeOperationAge=60s";
         if (withInput) {
-          expect(lines[0]).toContain(fields);
+          expect(warning).toContain(fields);
         } else {
-          expect(lines[0]).not.toContain("mailbox");
+          expect(warning).not.toContain("mailbox");
         }
       } finally {
         operation.complete();
@@ -309,12 +314,9 @@ describe("stuck session diagnostics threshold", () => {
       startSession({}, false);
       vi.advanceTimersByTime(61_000);
 
-      const lines = warnSpy.mock.calls
-        .map(([message]: unknown[]) => String(message))
-        .filter((message: string) => message.startsWith("stuck session: sessionId=s1 "));
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).toContain("mailboxWait=60s mailboxBlocker=withdrawal-hold");
-      expect(lines[0]).not.toContain("activeOperation");
+      const warning = onlyStuckWarning();
+      expect(warning).toContain("mailboxWait=60s mailboxBlocker=withdrawal-hold");
+      expect(warning).not.toContain("activeOperation");
     } finally {
       hold.release();
       sessionControllerTesting.resetSessionControllerForTest();
@@ -385,14 +387,11 @@ describe("stuck session diagnostics threshold", () => {
       });
       vi.advanceTimersByTime(61_000);
 
-      const lines = warnSpy.mock.calls
-        .map(([message]: unknown[]) => String(message))
-        .filter((message: string) => message.startsWith(`stuck session: sessionId=${warned} `));
-      expect(lines).toHaveLength(1);
+      const warning = onlyStuckWarning(`stuck session: sessionId=${warned} `);
       if (fields) {
-        expect(lines[0]).toContain(fields);
+        expect(warning).toContain(fields);
       } else {
-        expect(lines[0]).not.toContain("mailbox");
+        expect(warning).not.toContain("mailbox");
       }
     } finally {
       ownerA.complete();
@@ -409,20 +408,12 @@ describe("stuck session diagnostics threshold", () => {
       resetTriggered: false,
     });
     try {
-      void claimSessionControllerInput(
-        createQueueTestRun(
-          { prompt: "later" },
-          { sessionKey: session.sessionKey, sessionId: "s2" },
-        ),
-      ).catch(() => {});
+      claimLaterInput("s2");
       startSession({}, false);
       vi.advanceTimersByTime(61_000);
 
-      const lines = warnSpy.mock.calls
-        .map(([message]: unknown[]) => String(message))
-        .filter((message: string) => message.startsWith("stuck session: sessionId=s1 "));
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).not.toContain("mailbox");
+      const warning = onlyStuckWarning();
+      expect(warning).not.toContain("mailbox");
     } finally {
       owner.complete();
       sessionControllerTesting.resetSessionControllerForTest();
@@ -447,23 +438,15 @@ describe("stuck session diagnostics threshold", () => {
         startSession({}, false);
         void claimSessionControllerInput(older).catch(() => {});
         vi.advanceTimersByTime(delayMs);
-        void claimSessionControllerInput(
-          createQueueTestRun(
-            { prompt: "later" },
-            { sessionKey: session.sessionKey, sessionId: session.sessionId },
-          ),
-        ).catch(() => {});
+        claimLaterInput(session.sessionId);
         vi.advanceTimersByTime(61_000 - delayMs);
 
-        const lines = warnSpy.mock.calls
-          .map(([message]: unknown[]) => String(message))
-          .filter((message: string) => message.startsWith("stuck session: sessionId=s1 "));
-        expect(lines).toHaveLength(1);
+        const warning = onlyStuckWarning();
         if (fields) {
-          expect(lines[0]).toContain(fields);
-          expect(lines[0]).not.toContain("withdrawal-hold");
+          expect(warning).toContain(fields);
+          expect(warning).not.toContain("withdrawal-hold");
         } else {
-          expect(lines[0]).not.toContain("mailbox");
+          expect(warning).not.toContain("mailbox");
         }
       } finally {
         hold.release();
@@ -475,12 +458,7 @@ describe("stuck session diagnostics threshold", () => {
   it("keeps the key-only warning without mailbox facts from different incarnations", () => {
     const operation = createReplyOperation({ ...session, resetTriggered: false });
     try {
-      void claimSessionControllerInput(
-        createQueueTestRun(
-          { prompt: "later" },
-          { sessionKey: session.sessionKey, sessionId: "s2" },
-        ),
-      ).catch(() => {});
+      claimLaterInput("s2");
       startHeartbeat();
       createDiagnosticMessageLifecycle({
         sessionKey: session.sessionKey,
@@ -491,13 +469,10 @@ describe("stuck session diagnostics threshold", () => {
       }).markProcessing();
       vi.advanceTimersByTime(61_000);
 
-      const lines = warnSpy.mock.calls
-        .map(([message]: unknown[]) => String(message))
-        .filter((message: string) =>
-          message.startsWith("stuck session: sessionId=unknown sessionKey=main state=processing "),
-        );
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).not.toMatch(/mailbox(?:Wait|Blocker)=|activeOperation(?:Phase|Age)=/);
+      const warning = onlyStuckWarning(
+        "stuck session: sessionId=unknown sessionKey=main state=processing ",
+      );
+      expect(warning).not.toMatch(/mailbox(?:Wait|Blocker)=|activeOperation(?:Phase|Age)=/);
     } finally {
       operation.complete();
       sessionControllerTesting.resetSessionControllerForTest();
@@ -507,20 +482,12 @@ describe("stuck session diagnostics threshold", () => {
   it("ignores another session's input waiting behind the warned session's own turn", () => {
     const operation = createReplyOperation({ ...session, resetTriggered: false });
     try {
-      void claimSessionControllerInput(
-        createQueueTestRun(
-          { prompt: "later" },
-          { sessionKey: session.sessionKey, sessionId: "s2" },
-        ),
-      ).catch(() => {});
+      claimLaterInput("s2");
       startSession({}, false);
       vi.advanceTimersByTime(61_000);
 
-      const lines = warnSpy.mock.calls
-        .map(([message]: unknown[]) => String(message))
-        .filter((message: string) => message.startsWith("stuck session: sessionId=s1 "));
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).not.toContain("mailbox");
+      const warning = onlyStuckWarning();
+      expect(warning).not.toContain("mailbox");
     } finally {
       operation.complete();
       sessionControllerTesting.resetSessionControllerForTest();
@@ -535,21 +502,13 @@ describe("stuck session diagnostics threshold", () => {
       resetTriggered: false,
     });
     try {
-      void claimSessionControllerInput(
-        createQueueTestRun(
-          { prompt: "later" },
-          { sessionKey: session.sessionKey, sessionId: session.sessionId },
-        ),
-      ).catch(() => {});
+      claimLaterInput(session.sessionId);
       startSession({}, false);
       vi.advanceTimersByTime(61_000);
 
-      const lines = warnSpy.mock.calls
-        .map(([message]: unknown[]) => String(message))
-        .filter((message: string) => message.startsWith("stuck session: sessionId=s1 "));
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).toContain("mailboxWait=60s mailboxBlocker=active");
-      expect(lines[0]).not.toContain("activeOperation");
+      const warning = onlyStuckWarning();
+      expect(warning).toContain("mailboxWait=60s mailboxBlocker=active");
+      expect(warning).not.toContain("activeOperation");
     } finally {
       owner.complete();
       sessionControllerTesting.resetSessionControllerForTest();

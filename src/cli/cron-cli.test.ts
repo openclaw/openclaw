@@ -262,6 +262,38 @@ it("reduces each history RPC timeout after the system clock jumps backward", asy
   expect(pollTimeouts[1]).toBeLessThan(pollTimeouts[0] ?? 0);
 });
 
+it("reports the queued run ID only when the wait deadline limits a timed-out history poll", async () => {
+  const timeout = new Error("gateway timeout after 1ms");
+  mockQueuedRun();
+  callGatewayFromCli.mockRejectedValueOnce(timeout);
+  await expect(parse([...RUN_WAIT, "--wait-timeout", "1ms"])).rejects.toThrow(
+    "timed out waiting for cron run manual:job-1:123:0",
+  );
+
+  mockQueuedRun();
+  callGatewayFromCli.mockRejectedValueOnce(timeout);
+  expect(await parseExit([...RUN_WAIT, "--timeout", "1"])).toBe(1);
+  expectRuntimeErrorContaining(timeout.message);
+});
+
+it.each([
+  [["--port", "65267"], "--port"],
+  [["--port", "65267", "--password", "private-value"], "--port, --password"],
+  [["--url", "wss://private-value@localhost", "--token", "private-value"], "--url, --token"],
+  [["--token", "private-value"], "--token"],
+  [["--password", "private-value"], "--password"],
+  [["--url", " ", "--port", "65267", "--token", " "], "--port"],
+] as const)("keeps the Gateway selection in the wait hint for %j", async (options, hint) => {
+  mockQueuedRun();
+  callGatewayFromCli.mockRejectedValueOnce(new Error("gateway timeout after 1ms"));
+  const error = await parse([...RUN_WAIT, "--wait-timeout", "1ms", ...options]).catch(
+    (err: unknown) => err,
+  );
+  const lines = formatCliFailureLines({ title: "CLI failure", error }).map(stripAnsi);
+  expect(lines.join(" ")).toContain(`Reuse the same Gateway options: ${hint}.`);
+  expect(JSON.stringify([lines, formatCliJsonFailure(error)])).not.toContain("private-value");
+});
+
 it("bounds oversized poll intervals by the wait timeout", async () => {
   vi.useFakeTimers();
   mockQueuedRun();
@@ -529,11 +561,13 @@ it("creates a one-shot webhook system event with an explicit keep policy", async
       "--system-event": "hi",
       "--webhook": " https://example.invalid/openclaw ",
       "--keep-after-run": true,
+      "--lifetime": "lasting",
     },
     "Reminder",
   );
   expect(params).toMatchObject({
     name: "Reminder",
+    lifetime: "lasting",
     sessionTarget: "main",
     deleteAfterRun: false,
     schedule: { kind: "at", at: "2026-05-25T00:30:00.000Z" },
@@ -734,6 +768,7 @@ it("updates configured agent payload fields", async () => {
 });
 
 it.each([
+  ["marks a job as temporary", ["--lifetime", "temporary"], { lifetime: "temporary" }],
   [
     "sets agent routing",
     ["--agent", " Ops ", "--session", "SESSION:Project-Alpha"],
@@ -820,6 +855,20 @@ it("replaces a cron expression and stagger while retaining its timezone", async 
 });
 
 it.each([
+  { args: [], cwd: "/srv/project" },
+  { args: ["--on-exit-cwd", "/srv/other"], cwd: "/srv/other" },
+])("replaces an on-exit command with cwd $cwd from $args", async ({ args, cwd }) => {
+  expect(
+    await editSchedule(
+      { kind: "on-exit", command: "./watch.sh", cwd: "/srv/project" },
+      "--on-exit",
+      "./watch-v2.sh",
+      ...args,
+    ),
+  ).toEqual({ schedule: { kind: "on-exit", command: "./watch-v2.sh", cwd } });
+});
+
+it.each([
   { args: ["--stream-match", "^updated:"], match: "^updated:" },
   { args: ["--stream-mode", "match"], match: "^ready:" },
 ])("merges stream replacement metadata $args", async ({ args, match }) => {
@@ -873,6 +922,15 @@ it.each([
     "require an agentTurn job or a non-main command or script job with delivery",
   ],
   [[...AGENT_ADD, "--thread-id", "topic-42"], "--thread-id must be a positive integer"],
+  [
+    [...CREATE, "--every", "10m", "--command-argv", '["true"]', "--command-env", "FOO"],
+    "--command-env must be NAME=VALUE",
+  ],
+  [[...AGENT_ADD, "--agent", "客服"], "openclaw agents list"],
+  [[...AGENT_ADD, "--agent", "   "], "--agent must not be blank"],
+  [[...EDIT, "--agent", "support 客服"], "openclaw agents list"],
+  [[...EDIT, "--agent", "客服"], "openclaw agents list"],
+  [["automations", "list", "--agent", "客服"], "openclaw agents list"],
   [["cron", "list", "--agent", "   "], "--agent must not be blank"],
   [["cron", "runs", "--id", "job-1", "--run-id", "   "], "--run-id must not be blank"],
   [
@@ -882,6 +940,8 @@ it.each([
   [["cron", "show", "   "], "Missing job id"],
   [["cron", "run", "job-1", "--wait", "--poll-interval", "0ms"], "invalid --poll-interval"],
   [[...EVENT_ADD, "--stagger", "1m", "--exact"], "Choose either --stagger or --exact"],
+  [[...CREATE, "--at", "2031-01-05T09:00", "--tz", "", "--message", "hi"], "Invalid --tz"],
+  [[...EDIT, "--at", "2031-01-05T09:00", "--tz", "   "], "Invalid --tz"],
   [
     [...CREATE, "--every", "10m", "--stagger", "30s", "--system-event", "tick"],
     "--stagger/--exact are only valid for cron schedules",

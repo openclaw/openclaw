@@ -7,7 +7,6 @@ import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.OUTBOX_BRANCH_CHANGED_ERROR
 import ai.openclaw.app.chat.chatOutboxDisplayError
 import ai.openclaw.app.chat.imageLoadKey
-import ai.openclaw.app.chat.normalizeVisibleChatMessageRole
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
 import ai.openclaw.app.gateway.GatewayMediaKind
@@ -15,11 +14,11 @@ import ai.openclaw.app.gateway.isInboundMediaSource
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.nativeStringResource
 import ai.openclaw.app.ui.design.ClawTheme
-import ai.openclaw.app.ui.image.RemoteImageResult
-import ai.openclaw.app.ui.image.safeRemoteImageStore
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,13 +38,11 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -61,15 +58,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -77,7 +73,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -149,175 +144,6 @@ internal fun chatBubbleWidthFraction(isUser: Boolean): Float = if (isUser) 0.78f
 internal const val CHAT_MESSAGE_TEXT_INSET_DP = 12
 
 internal const val CHAT_BUBBLE_CORNER_RADIUS_DP = 24
-
-@Composable
-internal fun ChatMessageLinkPreview(
-  messageId: String,
-  role: String,
-  content: List<ChatMessageContent>,
-  excludedUrls: Set<String> = emptySet(),
-) {
-  val normalizedRole = normalizeVisibleChatMessageRole(role) ?: return
-  if (normalizedRole != "user" && normalizedRole != "assistant") return
-  val previewUrl =
-    remember(messageId, normalizedRole, content, excludedUrls) {
-      content
-        .asSequence()
-        .filter { it.type == "text" }
-        .mapNotNull { it.text?.let(::extractFirstBareUrl) }
-        .firstOrNull()
-        ?.takeUnless { chatSourceKey(it) in excludedUrls }
-    }
-  if (previewUrl != null) {
-    ChatLinkPreview(messageId = messageId, url = previewUrl)
-  }
-}
-
-@Composable
-private fun ChatLinkPreview(
-  messageId: String,
-  url: String,
-) {
-  var expanded by rememberSaveable(messageId, url) { mutableStateOf(false) }
-  var result by remember(messageId, url) { mutableStateOf<LinkPreviewResult?>(null) }
-  val domain = remember(url) { linkPreviewDomain(url) }
-
-  if (!expanded) {
-    Surface(
-      onClick = { expanded = true },
-      shape = RoundedCornerShape(8.dp),
-      color = ClawTheme.colors.surfaceRaised,
-      border = BorderStroke(1.dp, ClawTheme.colors.border),
-    ) {
-      Row(
-        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Text(
-          text = nativeString("Preview · \$domain", domain),
-          style = ClawTheme.type.caption.copy(fontWeight = FontWeight.SemiBold),
-          color = ClawTheme.colors.textMuted,
-          modifier = Modifier.weight(1f),
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        androidx.compose.material3.Icon(
-          imageVector = Icons.Default.ExpandMore,
-          contentDescription = nativeString("Expand link preview"),
-          tint = ClawTheme.colors.textMuted,
-        )
-      }
-    }
-    return
-  }
-
-  LaunchedEffect(messageId, url) {
-    result = chatLinkPreviewStore.get(url)
-  }
-  val imageUrl = (result as? LinkPreviewResult.Loaded)?.metadata?.imageUrl
-  var previewImage by remember(messageId, url, imageUrl) { mutableStateOf<ImageBitmap?>(null) }
-  LaunchedEffect(imageUrl) {
-    previewImage =
-      when (val image = imageUrl?.let { safeRemoteImageStore.get(it) }) {
-        is RemoteImageResult.Raster -> image.bitmap.asImageBitmap()
-        is RemoteImageResult.Svg, RemoteImageResult.Failed, null -> null
-      }
-  }
-  val uriHandler = LocalUriHandler.current
-  val cardShape = RoundedCornerShape(ClawTheme.radii.sheet)
-  val metadataAnchor = rememberChatReaderAnchor(result)
-  Surface(
-    onClick = { uriHandler.openUri(url) },
-    shape = cardShape,
-    color = ClawTheme.colors.surfaceRaised,
-    border = BorderStroke(1.dp, ClawTheme.colors.border),
-  ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-      previewImage?.let { image ->
-        val imageAnchor = rememberChatReaderAnchor(imageUrl)
-        Image(
-          bitmap = image,
-          contentDescription = null,
-          contentScale = ContentScale.Crop,
-          modifier =
-            Modifier
-              .fillMaxWidth()
-              .heightIn(max = 120.dp)
-              .clip(cardShape)
-              .then(imageAnchor?.modifier ?: Modifier),
-        )
-      }
-      Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp).then(metadataAnchor?.modifier ?: Modifier),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-      ) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            text = domain,
-            style = ClawTheme.type.captionSmall,
-            color = ClawTheme.colors.textMuted,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-          Surface(
-            onClick = { expanded = false },
-            shape = CircleShape,
-            color = Color.Transparent,
-          ) {
-            Icon(
-              imageVector = Icons.Default.ExpandLess,
-              contentDescription = nativeString("Collapse link preview"),
-              tint = ClawTheme.colors.textMuted,
-            )
-          }
-        }
-        when (val preview = result) {
-          null -> {
-            Text(nativeString("Loading preview…"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-          }
-
-          LinkPreviewResult.Failed -> {
-            Text(nativeString("No preview available"), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
-          }
-
-          is LinkPreviewResult.Loaded -> {
-            preview.metadata.title?.let { title ->
-              Text(
-                text = title,
-                style = ClawTheme.type.body.copy(fontWeight = FontWeight.SemiBold),
-                color = ClawTheme.colors.text,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-            preview.metadata.description?.let { description ->
-              Text(
-                text = description,
-                style = ClawTheme.type.caption,
-                color = ClawTheme.colors.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
-private fun linkPreviewDomain(url: String): String =
-  runCatching { java.net.URI(url).host }
-    .getOrNull()
-    ?.removePrefix("www.")
-    ?.takeIf(String::isNotBlank)
-    ?: url
 
 /** Assistant placeholder shown while a run is active but no text has streamed yet. */
 @Composable
@@ -580,6 +406,8 @@ internal fun ChatMessageAttachmentGroup(
               imageLoadKey != null -> {
                 ChatManagedImage(
                   artifactId = imageLoadKey,
+                  historyWidth = part.width ?: 0,
+                  historyHeight = part.height ?: 0,
                   label = part.alt?.takeIf(String::isNotBlank) ?: part.fileName ?: nativeString("Image"),
                   resolverReady = resolverReady,
                   inboundMediaBasePath = inboundMediaBasePath,
@@ -627,22 +455,27 @@ internal fun ChatManagedImage(
   resolverReady: Boolean,
   inboundMediaBasePath: String? = null,
   compact: Boolean = false,
+  historyWidth: Int = 0,
+  historyHeight: Int = 0,
   loadImage: suspend (String) -> GatewayLoadedImage?,
 ) {
+  val reloadPath = if (isInboundMediaSource(artifactId)) inboundMediaBasePath else null
   var image by remember(artifactId) { mutableStateOf<ImageBitmap?>(null) }
+  var loadedPath by remember(artifactId) { mutableStateOf<String?>(null) }
   var failed by remember(artifactId) { mutableStateOf(false) }
   var retryGeneration by rememberSaveable(artifactId) { mutableStateOf(0) }
   val decodeDispatcher = LocalChatImageDecodeDispatcher.current
-  val reloadPath = if (isInboundMediaSource(artifactId)) inboundMediaBasePath else null
+  var imageWidth by rememberSaveable(artifactId, reloadPath) { mutableIntStateOf(0) }
+  var imageHeight by rememberSaveable(artifactId, reloadPath) { mutableIntStateOf(0) }
 
   LaunchedEffect(artifactId, resolverReady, retryGeneration, decodeDispatcher, reloadPath) {
+    if (image != null && (reloadPath == null || reloadPath == loadedPath)) return@LaunchedEffect
+    image = null
     if (!resolverReady) {
       failed = true
-      image = null
       return@LaunchedEffect
     }
     failed = false
-    image = null
     val loaded = runCatching { loadImage(artifactId) }.getOrNull()
     // A path change cancels the previous load; its late result must not replace the new image.
     currentCoroutineContext().ensureActive()
@@ -650,6 +483,11 @@ internal fun ChatManagedImage(
       loaded?.let { value ->
         withContext(decodeDispatcher) { decodeImageBytes(value.bytes)?.asImageBitmap() }
       }
+    image?.let {
+      loadedPath = reloadPath
+      imageWidth = it.width
+      imageHeight = it.height
+    }
     failed = image == null
   }
 
@@ -670,8 +508,22 @@ internal fun ChatManagedImage(
       }
     }
 
+    imageWidth == 0 && imageHeight == 0 && historyWidth > 0 && historyHeight > 0 -> {
+      val loadingLabel = nativeString("Loading image…")
+      Box(Modifier.chatImagePreviewSize(historyWidth, historyHeight, compact), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(
+          modifier = Modifier.size(18.dp).semantics { contentDescription = loadingLabel },
+          strokeWidth = 2.dp,
+          color = ClawTheme.colors.textMuted,
+        )
+      }
+    }
+
     else -> {
-      ChatImageStatus(nativeString("Loading image…"))
+      val size = if (imageWidth > 0 && imageHeight > 0) Modifier.chatImagePreviewSize(imageWidth, imageHeight, compact) else Modifier
+      Box(size) {
+        ChatImageStatus(nativeString("Loading image…"))
+      }
     }
   }
 }
@@ -696,17 +548,8 @@ private fun ChatImagePreview(
     color = ClawTheme.colors.surfaceRaised,
     modifier =
       Modifier
-        .widthIn(min = 48.dp, max = if (compact) 136.dp else 360.dp)
-        .heightIn(min = 48.dp, max = if (compact) 144.dp else 320.dp)
-        .layout { measurable, constraints ->
-          // aspectRatio can discard bounds when an extreme ratio rounds one edge
-          // to zero. Fit explicitly and keep the preview target operable.
-          val scale = minOf(constraints.maxWidth.toFloat() / image.width, constraints.maxHeight.toFloat() / image.height)
-          val width = (image.width * scale).roundToInt().coerceIn(constraints.minWidth, constraints.maxWidth)
-          val height = (image.height * scale).roundToInt().coerceIn(constraints.minHeight, constraints.maxHeight)
-          val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width, minHeight = height, maxHeight = height))
-          layout(width, height) { placeable.placeRelative(0, 0) }
-        }.clickable(role = Role.Button, onClickLabel = nativeString("Open image preview")) { previewVisible = true },
+        .chatImagePreviewSize(image.width, image.height, compact)
+        .clickable(role = Role.Button, onClickLabel = nativeString("Open image preview")) { previewVisible = true },
   ) {
     Box {
       Image(
@@ -721,6 +564,21 @@ private fun ChatImagePreview(
     ChatImageViewer(image = image, onDismiss = { previewVisible = false })
   }
 }
+
+private fun Modifier.chatImagePreviewSize(
+  imageWidth: Int,
+  imageHeight: Int,
+  compact: Boolean,
+): Modifier =
+  widthIn(min = 48.dp, max = if (compact) 136.dp else 360.dp)
+    .heightIn(min = 48.dp, max = if (compact) 144.dp else 320.dp)
+    .layout { measurable, constraints ->
+      val scale = minOf(constraints.maxWidth.toFloat() / imageWidth, constraints.maxHeight.toFloat() / imageHeight)
+      val width = (imageWidth * scale).roundToInt().coerceIn(constraints.minWidth, constraints.maxWidth)
+      val height = (imageHeight * scale).roundToInt().coerceIn(constraints.minHeight, constraints.maxHeight)
+      val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width, minHeight = height, maxHeight = height))
+      layout(width, height) { placeable.placeRelative(0, 0) }
+    }
 
 /** Shared code block renderer used by chat Markdown. */
 @Composable
@@ -761,7 +619,7 @@ fun ChatCodeBlock(
         )
       }
       if (ranges.size == 1) {
-        SelectionContainer {
+        SelectableCode {
           ChatCodeText(highlighted, rememberChatReaderAnchor())
         }
       } else {
@@ -831,7 +689,7 @@ fun ChatCodeBlock(
             // A separator-only range before an over-budget grapheme is already
             // represented by its neighbors; an empty Text would add a blank line.
             if (visibleStart <= visibleEnd) {
-              SelectionContainer {
+              SelectableCode {
                 ChatCodeText(highlighted.subSequence(visibleStart, visibleEnd))
               }
             }
@@ -842,6 +700,14 @@ fun ChatCodeBlock(
       }
     }
   }
+}
+
+@Composable
+private fun SelectableCode(content: @Composable () -> Unit) {
+  SelectionContainer(
+    modifier = Modifier.pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false).consume() } },
+    content = content,
+  )
 }
 
 @Composable

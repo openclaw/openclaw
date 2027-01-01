@@ -4,14 +4,12 @@ import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { bundledPluginFileAt } from "openclaw/plugin-sdk/test-fixtures";
 import { expect } from "vitest";
 import { z } from "zod";
-import type {
-  EventFrame,
-  SessionsResolveResult,
-} from "../../packages/gateway-protocol/src/index.js";
+import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import {
   finalizeManagedChild,
   loadManagedChildSpawner,
@@ -115,44 +113,22 @@ export async function verifyManagedCodexDelegation(params: {
       )
       .toBeGreaterThan(0);
   }
-  let childKey: string;
-  try {
-    const child = await params.client.request<SessionsResolveResult>("sessions.resolve", {
-      label,
-      spawnedBy: params.sessionKey,
-    });
-    if (!child.ok) {
-      throw new Error("sessions.resolve did not return a unique child");
-    }
-    childKey = child.key;
-  } catch (cause) {
-    const spawnEvidence = (
-      receipts.length ? receipts : await readSpawnReceipts().catch(() => [])
-    ).map(({ runId, childSessionKey, label: spawnLabel }) => ({
-      runId,
-      childSessionKey,
-      label: spawnLabel ?? null,
-    }));
-    const childRows = await Promise.all(
-      spawnEvidence.map(async ({ childSessionKey: key }) => {
-        try {
-          const { session } = await params.client.request<{
-            session: { label?: string; spawnedBy?: string } | null;
-          }>("sessions.describe", { key });
-          return session
-            ? { key, label: session.label ?? null, spawnedBy: session.spawnedBy ?? null }
-            : { key, missing: true };
-        } catch (error) {
-          return { key, describeError: String(error) };
-        }
-      }),
-    );
+  if (receipts.length === 0) {
+    receipts = await readSpawnReceipts();
+  }
+  const [receipt] = receipts;
+  if (receipts.length !== 1 || !receipt) {
     throw new Error(
-      `Could not resolve managed child label ${label} spawned by ${params.sessionKey} for parent run ${parent.runId}; accepted spawns: ${JSON.stringify(spawnEvidence)}; child rows: ${JSON.stringify(childRows)}; resolver error: ${String(cause)}`,
-      { cause },
+      `Expected one accepted sessions_spawn receipt for parent run ${parent.runId}; received ${receipts.length}`,
     );
   }
+  const childKey = receipt.childSessionKey;
   expect(childKey).toContain(":subagent:");
+  const { session } = await params.client.request<{
+    session: { label?: string; spawnedBy?: string } | null;
+  }>("sessions.describe", { key: childKey });
+  expect(session?.spawnedBy).toBe(params.sessionKey);
+  expect(session?.label).toBe(receipt.label);
   const replies = async (sessionKey: string) =>
     extractAssistantTexts(await history(sessionKey)).map((text) => text.trim());
   await expect
@@ -400,8 +376,16 @@ async function verifyNativeChildTakeoverRefusal(params: {
   });
 }
 
+export function resolveNativeTakeoverModel(requested: string) {
+  const { provider, modelId } = parseModelKey(requested);
+  const key = `${normalizeProviderId(provider)}/${modelId}`;
+  return key === "openai/gpt-5.6-luna" ? "openai/gpt-5.6-sol" : key;
+}
+
 export async function runNativeChildTakeoverProbe({
   modelKey,
+  assertSessionSelection,
+  assertTurnStart,
   authMode,
   timeoutMs,
   thinking,
@@ -412,6 +396,16 @@ export async function runNativeChildTakeoverProbe({
   log,
 }: {
   modelKey: string;
+  assertSessionSelection: (params: {
+    client: GatewayClient;
+    modelKey: string;
+    sessionKey: string;
+  }) => Promise<void>;
+  assertTurnStart: (params: {
+    lifecycle: (Record<string, unknown> | undefined)[];
+    modelId: string;
+    sessionKey: string;
+  }) => void;
   authMode: AuthMode;
   timeoutMs: number;
   thinking: string;
@@ -497,7 +491,8 @@ export async function runNativeChildTakeoverProbe({
       command: `/model ${modelKey} --runtime codex`,
       expectedText: "Runtime set to codex",
     });
-    const sendParentTurn = async (active: GatewayClient, reply: string) => {
+    const { modelId } = parseModelKey(modelKey);
+    const sendParentTurn = async (active: GatewayClient, reply: string, initial = false) => {
       const runId = randomUUID();
       const result = await active.request(
         "agent",
@@ -506,16 +501,16 @@ export async function runNativeChildTakeoverProbe({
       );
       expect(result.status).toBe("ok");
       expect(extractPayloadText(result.result).trim()).toBe(reply);
-      const ready = events
+      const lifecycle = events
         .filter((event) => event.event === "agent")
         .map((event) => asOptionalRecord(event.payload))
-        .find(
-          (event) =>
-            event?.runId === runId &&
-            event.stream === "codex_app_server.lifecycle" &&
-            asOptionalRecord(event.data)?.phase === "thread_ready",
-        );
-      const parentId = asOptionalRecord(ready?.data)?.threadId;
+        .filter((event) => event?.runId === runId && event.stream === "codex_app_server.lifecycle")
+        .map((event) => asOptionalRecord(event?.data));
+      if (initial) {
+        await assertSessionSelection({ client: active, modelKey, sessionKey });
+        assertTurnStart({ lifecycle, modelId, sessionKey });
+      }
+      const parentId = lifecycle.find((data) => data?.phase === "thread_ready")?.threadId;
       if (typeof parentId !== "string") {
         throw new Error("No native Gateway parent was observed");
       }
@@ -531,7 +526,7 @@ export async function runNativeChildTakeoverProbe({
     const nonce = randomBytes(4).toString("hex");
     const first = `PARENT-FIRST-${nonce}`;
     const second = `PARENT-SECOND-${nonce}`;
-    const parentId = await sendParentTurn(client, first);
+    const parentId = await sendParentTurn(client, first, true);
     expect(await sendParentTurn(client, second)).toBe(parentId);
     const earlierReplies = await replies(client);
     expect(earlierReplies).toEqual(expect.arrayContaining([first, second]));

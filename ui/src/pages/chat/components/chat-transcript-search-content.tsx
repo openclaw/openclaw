@@ -1,4 +1,5 @@
 import { onSettled } from "solid-js";
+import { measureCodeBlockWidthOverflow } from "../../../components/markdown-code-blocks.ts";
 import {
   revealInlineInScrollRegion,
   revealInScrollRegion,
@@ -143,6 +144,10 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
                     let { rect, clip } = first;
                     while (clip) {
                       const before = clip.scrollLeft;
+                      const code = clip.closest<HTMLElement>(".code-block-wrapper");
+                      if (code) {
+                        measureCodeBlockWidthOverflow(code)?.();
+                      }
                       revealInlineInScrollRegion(clip, range);
                       if (clip instanceof HTMLElement && clip.scrollHeight > clip.clientHeight) {
                         revealInScrollRegion(clip, range);

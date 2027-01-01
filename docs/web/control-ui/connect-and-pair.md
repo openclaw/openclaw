@@ -13,7 +13,14 @@ Reach the Control UI from a new browser, phone, or network, and fix the connecti
 ## Device pairing (first connection)
 
 A new browser usually needs one approval, even after you sign in. Until then it shows
-`disconnected (1008): pairing required`.
+an **Approve this browser** screen with a command to run on the Gateway host, such as
+`openclaw devices approve <requestId>`. If the screen shows
+`openclaw devices approve --latest` instead, that command only previews the latest
+pending request and exits without approving it: check that the preview matches this
+browser, then run the exact request-ID command it prints (keeping any `--profile`
+shown, as in the named-profile example below). While reconnect is pending it may also
+show a **Waiting for approval…** note. Keep the tab open: it connects automatically
+once approved, or select **Connect** if the screen asks you to.
 
 If you own the Gateway, run `openclaw dashboard` on the Gateway host. It opens a one-time
 link that gives this browser permanent administrator access.
@@ -99,6 +106,7 @@ Use only addresses of the same Gateway, and do not send the link to another host
 
 | Message                               | What to do                                                                                                                                                                                                     |
 | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Approve this browser**              | Run the approve command the screen shows on the Gateway host; if it shows `--latest`, follow the preview steps in [Device pairing (first connection)](#device-pairing-first-connection).                       |
 | **No access to this Gateway**         | Sign in as another user, or ask an administrator for operator access. Then select **Connect**.                                                                                                                 |
 | **Access request declined**           | Select **Request again** to send a new request.                                                                                                                                                                |
 | **Access request expired**            | Nobody answered. Select **Request again**.                                                                                                                                                                     |
@@ -138,6 +146,7 @@ If you run a code that someone sent you, their browser gets control of your Gate
 - Codes expire after ten minutes.
 - **Cancel** withdraws the request. If it was already approved, remove the browser in **Devices**.
 - A browser that is already paired with limited or revoked access cannot use a code. Use `openclaw dashboard`, or remove the device first.
+- If the browser's saved sign-in requires a proxy, the page keeps waiting when approval fails. Try the proxy address if you know it, or follow the [pairing instructions for administrator access](/cli/pair#troubleshooting).
 - Gateways with `gateway.roles`, and connections through OpenClaw ID, do not accept codes. Use the normal sign-in.
 - Codes work on plain `http://` LAN addresses, but anyone on that network can read the traffic. Prefer HTTPS.
 - The device token works as a bearer token on some HTTP routes. Treat it as a secret.
@@ -258,9 +267,10 @@ identity does not work for it.
 If the page says **This browser is not supported**, use an up-to-date browser or update
 your system WebView.
 
-If the page stays blank, a recovery panel appears. **Control UI is still loading** means
-that downloads are still running. **Keep waiting** gives the page more time, and **Try
-again** reloads it. If it stays blank:
+If the page stays blank, a recovery panel appears. **OpenClaw is still loading** means that
+downloads are still running. **OpenClaw didn't start** means that the app hasn't started. The
+page then reloads itself up to three times. After that, **Reload** tries again. If it stays
+blank:
 
 - Turn off extensions that run on all pages.
 - Try a private window, a clean browser profile, or another browser.

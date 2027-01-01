@@ -10,9 +10,9 @@ import {
   makeCfg,
   mockRunEmbeddedAgentOk,
   requireSessionStorePath,
+  seedTriggerAuthProfiles,
   withTempHome,
 } from "../../test/helpers/auto-reply/trigger-handling-test-harness.js";
-import { saveAuthProfileStore } from "../agents/auth-profiles/store-runtime.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -376,19 +376,16 @@ describe("trigger handling", () => {
             refresh: `oauth-refresh-token${suffix}`,
             expires: Date.now() + 60_000,
           });
-          saveAuthProfileStore(
-            {
-              version: 1,
-              profiles: {
-                [TEST_PRIMARY_PROFILE_ID]: oauth("-josh"),
-                [TEST_SECONDARY_PROFILE_ID]: oauth(""),
-              },
-              order: {
-                openai: [TEST_PRIMARY_PROFILE_ID],
-              },
+          seedTriggerAuthProfiles(home, cfg, {
+            version: 1,
+            profiles: {
+              [TEST_PRIMARY_PROFILE_ID]: oauth("-josh"),
+              [TEST_SECONDARY_PROFILE_ID]: oauth(""),
             },
-            join(home, ".openclaw", "agents", "main", "agent"),
-          );
+            order: {
+              openai: [TEST_PRIMARY_PROFILE_ID],
+            },
+          });
           await seedTargetSession(storePath, targetSessionKey);
         } else {
           cfg.agents ??= {};
@@ -425,7 +422,7 @@ describe("trigger handling", () => {
         );
         expect(loadExactSessionEntry({ storePath, sessionKey: slashSessionKey })).toBeUndefined();
 
-        runEmbeddedAgentMock.mockReset();
+        expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
         mockRunEmbeddedAgentOk();
         await getReplyFromConfig(
           { Body: "hi", ...TELEGRAM_DIRECT_MESSAGE, SessionKey: targetSessionKey },

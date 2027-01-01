@@ -169,11 +169,11 @@ export async function prepareDispatchOperation(state: PrepareDispatchOperationCo
         state.hookState.inboundClaimContext,
       );
       const metadata =
-        sessionKey && commandId
+        sourceSessionKey && commandId
           ? {
-              sessionKey,
+              sessionKey: sourceSessionKey,
               agentId: sessionAgentId,
-              expectedSessionId: sessionStoreEntry.entry?.sessionId,
+              expectedSessionId: state.operationSessionStoreEntry.entry?.sessionId,
               commandText: ctx.commandText,
               commandId,
               ...(contextFreeCommand ? { contextFreeCommand: true as const } : {}),

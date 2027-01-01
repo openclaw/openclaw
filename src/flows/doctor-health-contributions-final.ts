@@ -64,6 +64,7 @@ async function collectWorkspaceStatusPluginVersionReadiness(params: {
     const status = await gatherDaemonStatus({
       rpc: { timeout: params.options?.nonInteractive === true ? "3000" : "10000", json: true },
       probe: true,
+      probeForPluginVersionOnly: true,
       requireRpc: false,
       deep: params.options?.deep === true,
       allowExecSecretRefs: params.options?.allowExec === true,
@@ -332,6 +333,16 @@ export function resolveFinalDoctorHealthContributions(params: {
         run: (ctx) => runBundledHealthFindingNote(ctx, "skill-workshop/tool-policy"),
       },
     ),
+    createDoctorHealthContribution("doctor:crabbox-paid-spare", "Crabbox paid spare", {
+      pending: "diagnostic-only",
+      placement: "after-restart",
+      updateWork: { kind: "inspection", scope: "agent" },
+      async run(ctx) {
+        if (!ctx.prompter.shouldRepair) {
+          await runBundledHealthFindingNote(ctx, "crabbox/paid-spare");
+        }
+      },
+    }),
     createDoctorHealthContribution("doctor:systemd-linger", "systemd linger", {
       healthChecks: {
         description: "Disabled systemd user lingering is reported as a finding.",
@@ -359,6 +370,7 @@ export function resolveFinalDoctorHealthContributions(params: {
             const runWithPluginMetadataSnapshot = (ctx as DoctorHealthCheckContext)
               .runWithPluginMetadataSnapshot;
             return collectWorkspaceStatusHealthFindings(ctx.cfg, {
+              env: ctx.env,
               pluginVersionReadiness,
               ...(runWithPluginMetadataSnapshot ? { runWithPluginMetadataSnapshot } : {}),
             });
@@ -374,6 +386,7 @@ export function resolveFinalDoctorHealthContributions(params: {
         const { collectWorkspaceStatusHealthFindings } =
           await import("../commands/doctor-workspace-status.js");
         const findings = collectWorkspaceStatusHealthFindings(ctx.cfg, {
+          env: ctx.env,
           pluginVersionReadiness,
           ...(ctx.runWithPluginMetadataSnapshot
             ? { runWithPluginMetadataSnapshot: ctx.runWithPluginMetadataSnapshot }
@@ -502,7 +515,7 @@ export function resolveFinalDoctorHealthContributions(params: {
         async detect(ctx) {
           const { collectToolsMdMigrationFindings } =
             await import("../commands/doctor-tools-md-migration.js");
-          return collectToolsMdMigrationFindings(ctx.cfg);
+          return collectToolsMdMigrationFindings(ctx.cfg, ctx.env);
         },
       },
       async pending(ctx) {
@@ -666,9 +679,14 @@ export function resolveFinalDoctorHealthContributions(params: {
         const { note } = await import("../../packages/terminal-core/src/note.js");
         for (const { agentId, workspaceDir, labelAgent } of resolveDoctorWorkspaceSuggestionScopes(
           ctx.cfg,
+          ctx.env,
         )) {
           const prefix = labelAgent ? `Agent "${agentId}": ` : "";
-          for await (const suggestion of collectWorkspaceSuggestionNotes(workspaceDir)) {
+          for await (const suggestion of collectWorkspaceSuggestionNotes(workspaceDir, {
+            cfg: ctx.cfg,
+            env: ctx.env,
+            agentId,
+          })) {
             note(`${prefix}${suggestion}`, "Workspace");
           }
         }

@@ -82,9 +82,11 @@ import {
   readStateSchemaContentVersion,
   type StateSchemaVersionFacts,
 } from "./openclaw-state-db-schema-version.js";
+import { withdrawStateSchemaVersion } from "./openclaw-state-db-withdrawn-schema.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 import { assertOpenClawStateWriteAllowed } from "./openclaw-state-ownership.js";
 import {
+  allowWithdrawnStateIndex,
   findMissingLazyStateStartupColumn,
   getOpenClawStateRuntimeSchema,
   OPENCLAW_STATE_MAINTENANCE_SCHEMA_COMPATIBILITY,
@@ -259,7 +261,7 @@ export function assertOpenClawStateDatabaseForMaintenance(
     database,
     options.pathname,
     OPENCLAW_STATE_SCHEMA_SQL,
-    OPENCLAW_STATE_MAINTENANCE_SCHEMA_COMPATIBILITY,
+    allowWithdrawnStateIndex(contentVersion, OPENCLAW_STATE_MAINTENANCE_SCHEMA_COMPATIBILITY),
     readTable,
   );
 }
@@ -620,6 +622,7 @@ export function runStateSchemaMigrationTransaction<T>(
         db,
         () => {
           prepareSchema?.();
+          withdrawStateSchemaVersion(db);
           const publishedVersion = readSqliteUserVersion(db);
           const blocker =
             publishedVersion < OPENCLAW_STATE_SCHEMA_VERSION

@@ -108,6 +108,7 @@ it.runIf("__vitest_browser__" in globalThis)("inherits theme colors", async () =
             icon: id === "first" ? <Icon name="plus" /> : undefined,
           }))}
           activeId="first"
+          ariaLabel="Panels"
           ariaControls="theme-panel"
           onSelect={() => {}}
           onClose={() => {}}

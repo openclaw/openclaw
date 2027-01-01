@@ -33,6 +33,7 @@ import { bindTextBeforeRootTool, handlePreambleProgress } from "./tool-stream-pr
 import {
   cancelToolStreamSync,
   closeWidgetInput,
+  publishGuardianNotice,
   refreshToolStreamMessage,
   syncToolStreamMessages,
 } from "./tool-stream-state.ts";
@@ -251,10 +252,7 @@ function handleNoticeEvent(host: ToolStreamHost, payload: AgentEventPayload): bo
   if (!systemNotice && payload.stream !== "codex_app_server.guardian") {
     return false;
   }
-  if (
-    !acceptsToolStreamSession(host, payload) ||
-    (boundedContext && payload.data.webchatNotice === true)
-  ) {
+  if (!acceptsToolStreamSession(host, payload)) {
     return true;
   }
   const data = payload.data ?? {};
@@ -333,6 +331,9 @@ function handleNoticeEvent(host: ToolStreamHost, payload: AgentEventPayload): bo
         ? `warning:${payload.seq}`
         : `${threadId ?? "thread"}:${turnId ?? "turn"}:${correlationId}`);
   const current = host.guardianNotices ?? [];
+  if (current.some((notice) => notice.key === noticeKey && notice.source === "webchat")) {
+    return true;
+  }
   const kind =
     phase === "strict_review_required"
       ? "strict-review-required"
@@ -377,11 +378,11 @@ function handleNoticeEvent(host: ToolStreamHost, payload: AgentEventPayload): bo
       notice[field] = value;
     }
   }
-  const existingIndex = current.findIndex((candidate) => candidate.key === notice.key);
-  host.guardianNotices =
-    existingIndex === -1
-      ? [...current.slice(-49), notice]
-      : current.map((candidate, index) => (index === existingIndex ? notice : candidate));
+  if (boundedContext && data.webchatNotice === true) {
+    host.pendingHistoryNotice = notice;
+    return true;
+  }
+  publishGuardianNotice(host, notice);
   return true;
 }
 

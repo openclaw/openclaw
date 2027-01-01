@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -347,11 +348,17 @@ internal fun SidebarSessionActivityIndicator(
     }
 
     SidebarSessionActivity.Running -> {
-      CircularProgressIndicator(
-        modifier = Modifier.size(15.dp).clearAndSetSemantics { stateDescription = nativeString("Working") },
-        color = ClawTheme.colors.primary,
-        strokeWidth = 2.dp,
-      )
+      var visible by remember { mutableStateOf(false) }
+      Box(
+        Modifier
+          .size(15.dp)
+          .onVisibilityChanged(minFractionVisible = 0f) { visible = it }
+          .clearAndSetSemantics { stateDescription = nativeString("Working") },
+      ) {
+        if (visible) {
+          CircularProgressIndicator(color = ClawTheme.colors.primary, strokeWidth = 2.dp)
+        }
+      }
     }
 
     SidebarSessionActivity.Unread -> {

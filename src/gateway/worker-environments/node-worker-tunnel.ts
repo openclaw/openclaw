@@ -120,7 +120,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     return Boolean(
       current &&
       current.ownerEpoch === entry.ownerEpoch &&
-      current.bootstrapReceipt?.installKind === "bundle" &&
+      current.bootstrapReceipt &&
       sameWorkerBuild(current.bootstrapReceipt, entry.expectedBuild) &&
       current.attachedSessionIds.length <= 1 &&
       (current.attachedSessionIds.length === 0 ||
@@ -499,8 +499,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       !record ||
       record.ownerEpoch !== binding.ownerEpoch ||
       !record.nodeDeviceId ||
-      !record.bootstrapReceipt ||
-      record.bootstrapReceipt.installKind !== "bundle"
+      !record.bootstrapReceipt
     ) {
       throw new Error("Attached environment node workspace is unavailable");
     }

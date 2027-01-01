@@ -6,6 +6,11 @@ export const AgentDatabaseExecutionAdmissionClosedError = resolveGlobalSingleton
   () => class AdmissionClosedError extends Error {},
 );
 
+export const AgentDatabaseExecutionCaptureRetiredError = resolveGlobalSingleton(
+  Symbol.for("openclaw.agentDatabaseExecutionCaptureRetiredError"),
+  () => class CaptureRetiredError extends Error {},
+);
+
 export const AgentDatabaseSchemaAdmissionChangedError = resolveGlobalSingleton(
   Symbol.for("openclaw.agentDatabaseSchemaAdmissionChangedError"),
   () =>

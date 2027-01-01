@@ -4,10 +4,7 @@ import { createOpenAICompletionsTransportStreamFn } from "@openclaw/ai/transport
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, expect, it } from "vitest";
 import { applyExtraParamsToAgent } from "../../src/agents/embedded-agent-runner/extra-params.js";
-import {
-  mapThinkingLevel,
-  mapThinkingLevelForProvider,
-} from "../../src/agents/embedded-agent-runner/utils.js";
+import { prepareEmbeddedThinking } from "../../src/agents/embedded-agent-runner/utils.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
 import { resolveConfiguredModelRef } from "../../src/agents/model-selection-shared.js";
@@ -99,10 +96,11 @@ async function request(
     }),
     providerRuntimeHandle,
   );
-  const thinkingLevel = mapThinkingLevelForProvider(level, model);
-  const admitted = prepared
-    ? clampThinkingLevel(model, mapThinkingLevel(thinkingLevel))
-    : undefined;
+  const { providerThinkingLevel: thinkingLevel, agentCoreThinkingLevel } = prepareEmbeddedThinking(
+    level,
+    model,
+  );
+  const admitted = prepared ? clampThinkingLevel(model, agentCoreThinkingLevel) : undefined;
   const agent = { streamFn: createOpenAICompletionsTransportStreamFn() };
   if (prepared) {
     const plan = buildAgentRuntimePlan({
@@ -469,11 +467,15 @@ it("restricts both automatic and explicit selection to OpenRouter V4 embedded ch
     expect(prepareCandidateModelProfile(input).modelProfile.resolved.profileId).toBe(
       "openclaw/base",
     );
-    expect(() =>
+    const configured = () =>
       prepareCandidateModelProfile({
         ...input,
         config: { agents: { defaults: { modelProfile: profileId } } },
-      }),
-    ).toThrow("Explicit profile does not apply");
+      });
+    if (input.runtime === "native") {
+      expect(configured().modelProfile.resolved.profileId).toBe("openclaw/base");
+    } else {
+      expect(configured).toThrow("Explicit profile does not apply");
+    }
   }
 });
