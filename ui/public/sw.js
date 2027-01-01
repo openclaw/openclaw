@@ -447,8 +447,22 @@ function reusableBundleMiss(response, path) {
   const vary = response.headers.get("Vary") || "";
   if (
     /(?:^|,)\s*(?:no-cache|no-store)(?:\s|,|=|$)/i.test(control) ||
-    /(?:^|,)\s*max-age\s*=\s*"?0+"?\s*(?:,|$)/i.test(control) ||
     /(?:^|,)\s*(?:\*|cookie|authorization|x-openclaw-gateway-authorization)\s*(?:,|$)/i.test(vary)
+  ) {
+    return false;
+  }
+  // A browser can serve a stale 404 while it revalidates. For fresh entries
+  // max-age takes precedence over Expires, then the cache can use Last-Modified.
+  const maxAge = /(?:^|,)\s*max-age\s*=\s*"?(\d+)"?\s*(?:,|$)/i.exec(control);
+  const expires = response.headers.get("Expires");
+  const reusable = maxAge
+    ? Number(maxAge[1]) > 0
+    : expires !== null
+      ? Date.parse(expires) > Date.now()
+      : response.headers.has("Last-Modified");
+  if (
+    !reusable &&
+    !/(?:^|,)\s*stale-while-revalidate\s*=\s*"?0*[1-9]\d*"?\s*(?:,|$)/i.test(control)
   ) {
     return false;
   }

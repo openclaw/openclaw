@@ -315,6 +315,34 @@ describe("Control UI service worker HTTP recovery", () => {
     expect(worker.cachePut).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { control: "max-age=0, stale-while-revalidate=600", expires: "0", refresh: true },
+    { control: "max-age=600", expires: "0", refresh: true },
+    { control: "no-cache, stale-while-revalidate=600", expires: "0", refresh: false },
+    { control: "private", expires: "0", refresh: false },
+    { control: "private", expires: "Thu, 01 Jan 1970 00:00:00 GMT", refresh: false },
+    { control: "private", expires: "Thu, 31 Dec 2099 23:59:59 GMT", refresh: true },
+  ])(
+    "checks $control and Expires $expires before refreshing a missing script",
+    async ({ control, expires, refresh }) => {
+      const scope = "https://control.example/";
+      const worker = createFetchServiceWorker(scope, {
+        clientUrl: scope + "logs?openclaw_mount_recovery=1",
+      });
+      worker.fetch
+        .mockResolvedValueOnce(
+          new Response("missing", {
+            status: 404,
+            headers: { "Cache-Control": control, Expires: expires },
+          }),
+        )
+        .mockResolvedValueOnce(new Response("recovered"));
+      const result = await worker.dispatch({ url: scope + "assets/app-AbCd1234.js" });
+      expect(await result?.text()).toBe(refresh ? "recovered" : "missing");
+      expect(worker.fetch).toHaveBeenCalledTimes(refresh ? 2 : 1);
+    },
+  );
+
   it.each(["offline", "missing", "unauthorized"])(
     "refreshes once and preserves the HTTP result when the server is %s",
     async (outcome) => {
@@ -371,7 +399,10 @@ describe("Control UI service worker HTTP recovery", () => {
             ? "Mon, 02 Nov 2026 12:00:00 GMT"
             : '"rev"';
       const conditional = { url, cache, headers: new Headers({ [header]: value }) };
-      worker.fetch.mockImplementation(async () => new Response("missing", { status: 404 }));
+      worker.fetch.mockImplementation(
+        async () =>
+          new Response("missing", { status: 404, headers: { "Cache-Control": "max-age=600" } }),
+      );
       expect((await worker.dispatch(conditional))?.status).toBe(404);
       expect(worker.fetch).toHaveBeenCalledOnce();
       expect(worker.getClient).not.toHaveBeenCalled();
@@ -524,7 +555,10 @@ describe("Control UI service worker HTTP recovery", () => {
       { url: worker.scope + "assets/logo-AbCd1234.png" },
       { url: worker.scope + "assets/unknown-AbCd1234.js" },
     ];
-    worker.fetch.mockImplementation(async () => new Response("missing", { status: 404 }));
+    worker.fetch.mockImplementation(
+      async () =>
+        new Response("missing", { status: 404, headers: { "Cache-Control": "max-age=600" } }),
+    );
     for (const request of requests) {
       for (let attempt = 0; attempt < 2; attempt++) {
         expect((await worker.dispatch(request))?.status).toBe(404);
@@ -539,7 +573,9 @@ describe("Control UI service worker HTTP recovery", () => {
     async (lookup) => {
       const worker = createFetchServiceWorker();
       const url = worker.scope + "assets/chat-AbCd1234.css";
-      worker.fetch.mockResolvedValueOnce(new Response("missing", { status: 404 }));
+      worker.fetch.mockResolvedValueOnce(
+        new Response("missing", { status: 404, headers: { "Cache-Control": "max-age=600" } }),
+      );
       if (lookup === "rejected") {
         worker.getClient.mockRejectedValueOnce(new Error("Lookup failed"));
       }
