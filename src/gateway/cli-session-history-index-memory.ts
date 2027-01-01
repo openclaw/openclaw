@@ -48,7 +48,10 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
     this.imports.push(createCliHistoryRow(message, this.imports.length));
   }
 
-  finish(covered?: ReadonlyMap<number, number>): void {
+  finish(
+    covered?: ReadonlyMap<number, number>,
+    orderRestart?: (rows: Pick<HistoryRow, "id" | "import_ref">[]) => void,
+  ): void {
     const external = new Map<string, HistoryRow>();
     const media = new Map<string, HistoryRow[]>();
     const textGroups = new Map<string, HistoryRow[]>();
@@ -159,6 +162,7 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
     if (expanded) {
       this.order = orderCliHistoryRows(this.order);
     }
+    orderRestart?.(this.order);
     this.order.forEach((row, ordinal) => {
       row.ordinal = ordinal;
       if (row.message_id && !this.messageOrdinals.has(row.message_id)) {

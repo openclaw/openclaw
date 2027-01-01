@@ -2,10 +2,10 @@ import fs from "node:fs";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readCliImageTurnContext } from "../agents/cli-image-turn-correlation.js";
 import { isClaudeToolUseBlockType } from "../agents/cli-output-records.js";
-import { isToolCallBlock, isToolResultBlock, resolveToolUseId } from "../chat/tool-content.js";
 import type { CliSessionReseedReceipt } from "../config/sessions.js";
 import { normalizeCliSessionReseedReceipt } from "../config/sessions/cli-session-binding.js";
 import {
+  appendCoalescedClaudeCliToolMessage,
   createClaudeReseedImportState,
   visitClaudeCliProjectEntries,
   parseClaudeCliHistoryEntry,
@@ -268,32 +268,7 @@ export async function visitClaudeCliSessionMessages(
     filePath,
     params,
     (message, responseId) => {
-      const blocks = Array.isArray(message.content) ? message.content : [];
-      if (message.role === "user" && blocks.length && blocks.every(isToolResultBlock)) {
-        message.content = blocks.filter((block) => {
-          const id = resolveToolUseId(block);
-          const call = id && calls.get(id);
-          if (!call) {
-            return true;
-          }
-          call.push(block);
-          calls.delete(id);
-          return false;
-        });
-      } else if (message.role === "user") {
-        flush();
-      }
-      if (message.role === "assistant") {
-        for (const block of blocks) {
-          const id = isToolCallBlock(block) && resolveToolUseId(block);
-          if (id) {
-            calls.set(id, blocks);
-          }
-        }
-      }
-      if (!blocks.length || !Array.isArray(message.content) || message.content.length) {
-        queue.push([message, responseId]);
-      }
+      appendCoalescedClaudeCliToolMessage(calls, message, () => queue.push([message, responseId]));
       if (!calls.size) {
         flush();
       }

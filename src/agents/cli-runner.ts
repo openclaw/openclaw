@@ -573,9 +573,7 @@ async function runPreparedCliAgentOwned(
         throw params.abortSignal?.reason;
       }
     } catch (error) {
-      if (output.terminalInterruption) {
-        await persistRestart(output, error);
-      }
+      await persistRestart(output, error);
       await persistStoppedFirstCliSession(error, output, cliSessionIdToUse);
       throw error;
     }

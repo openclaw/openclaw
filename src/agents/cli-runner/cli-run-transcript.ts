@@ -317,7 +317,9 @@ export async function persistCliAssistantTranscript(params: {
     ...(params.stopReason === "aborted" && { cliRestart: true }),
     cliPreviousId:
       params.restartPreviousId ??
-      (binding?.sessionId === cliSessionId ? binding?.resumeCheckpointId : undefined),
+      (!params.nativeIdentity && binding?.sessionId === cliSessionId
+        ? binding?.resumeCheckpointId
+        : undefined),
   };
   const nativeMetadata = !usageOnly &&
     (params.nativeIdentity || restart) && {

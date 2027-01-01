@@ -43,7 +43,10 @@ beforeEach(() => {
 });
 
 const modes = ["restart", "stop", "signal only", "short delta"] as const;
-async function interrupt(mode: (typeof modes)[number] | "pending", ...frames: unknown[]) {
+async function interrupt(
+  mode: (typeof modes)[number] | "pending" | "finished",
+  ...frames: unknown[]
+) {
   const sessionKey = "agent:main:restart";
   const target = { agentId: "main", sessionKey, sessionId: "restart", storePath: "store" };
   const context = buildPreparedCliRunContext({ sessionTarget: target });
@@ -65,11 +68,14 @@ async function interrupt(mode: (typeof modes)[number] | "pending", ...frames: un
         : { ...options, onCommentaryText: note };
     const parser = stream.createClaudeParser(hooks);
     stream.finishCliFrames(parser, ...frames);
-    if (mode !== "pending") {
+    if (mode !== "pending" && mode !== "finished") {
       expect(note.mock.calls).toEqual([["Checking."]]);
     }
     controller.abort(reason);
-    return { ...parser.getOutput(), terminalInterruption: { reason: "aborted" } };
+    const output = parser.getOutput();
+    return mode === "finished"
+      ? output
+      : { ...output, terminalInterruption: { reason: "aborted" } };
   });
   await expect(runPreparedCliAgent(context)).rejects.toBe(reason);
   return append.mock.calls.map(([row]) => row.message);
@@ -114,6 +120,37 @@ describe("runPreparedCliAgent interrupted partial output", () => {
       expect(rows).toMatchObject([{ stopReason: "aborted", content: [{ text: "First. More." }] }]);
     },
   );
+
+  it("keeps an accepted result-only interim before the next delta", async () => {
+    const result = { type: "result", result: "First.", openclaw_interim_result: true };
+    const start = stream.claudeMessageStart("next");
+    const rows = await interrupt("pending", result, start, stream.claudeTextDelta("Next.", 0));
+    expect(rows.map((row) => row.content)).toMatchObject([
+      [{ text: "First." }],
+      [{ text: "Next." }],
+    ]);
+  });
+  it("settles the completed native reply if restart wins after the result", async () => {
+    const content = [{ type: "text", text: "Done." }];
+    const message = { id: "complete", role: "assistant", content };
+    const native = { type: "assistant", session_id: sessionId, uuid: "done", message };
+    const rows = await interrupt("finished", native, { type: "result", result: "Done." });
+    expect(rows).toMatchObject([
+      { stopReason: "aborted", __openclaw: { externalId: "done" }, content: [{ text: "Done." }] },
+    ]);
+  });
+  it("retains accepted commentary and tool position on Stop hook rejection", () => {
+    const onNativeReply = vi.fn();
+    const parser = stream.createClaudeParser({ onNativeReply, onNativeReplyRejected: vi.fn() });
+    const frame = String.raw`{"type":"assistant","session_id":"native","uuid":"note","message":{"role":"assistant","id":"draft","content":[{"type":"text","text":"Note."},{"type":"tool_use","id":"send","name":"message","input":{}},{"type":"text","text":"Rejected."}]}}`;
+    const delta = { stop_reason: "end_turn" };
+    const end = stream.claudeStreamEvent({ type: "message_delta", delta });
+    stream.finishCliFrames(parser, frame, end, stream.claudeStopHookFeedback);
+    expect(parser.getOutput()?.restartBlocks).toMatchObject([
+      { text: "Note.", phase: "commentary" },
+      { toolUseId: "send", position: 1 },
+    ]);
+  });
 
   it.each(["aborted", "timeout"] as const)(
     "retains partial text while settling %s as non-success",

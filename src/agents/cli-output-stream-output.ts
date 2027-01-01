@@ -159,8 +159,15 @@ export function createClaudeRestartStream() {
       }
       return block?.position;
     },
+    interim(value: string) {
+      if (blocks.length === messageStart || blocks.at(-1)?.kind === "tool") {
+        text(nextNative, value, false);
+      }
+    },
     reject() {
-      blocks.length = messageStart;
+      while (blocks.length > messageStart && blocks.at(-1)?.kind !== "tool") {
+        blocks.pop();
+      }
       start();
     },
     snapshot() {

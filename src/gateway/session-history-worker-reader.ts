@@ -239,35 +239,12 @@ export async function readSessionHistoryRequest(
     let cli: Awaited<ReturnType<typeof prepareCliSessionHistoryReader>>;
     try {
       const page = await runInScopedOpenClawAgentReadSnapshot(async () => {
-        const { params } = request;
-        const binding = getCliSessionBinding(params.entry, "claude-cli");
-        let interrupted: string | undefined;
-        if (
-          !binding &&
-          !params.ignoreCliSessionImports &&
-          (params.provider === "anthropic" || params.provider === "claude-cli")
-        ) {
-          const tail = options.readers.readBoundedMessageTail({
-            offset: 0,
-            maxMessages: 65,
-            maxBytes: 1024 * 1024,
-          });
-          for (const { event } of tail.events) {
-            const meta = asOptionalRecord(
-              asOptionalRecord(asOptionalRecord(event)?.message)?.["__openclaw"],
-            );
-            if (meta?.cliRestart === true && typeof meta.cliSessionId === "string") {
-              interrupted = meta.cliSessionId;
-            }
-          }
-        }
-        cli =
-          binding || interrupted
-            ? await (
-                await import("./cli-session-history.js")
-              ).prepareCliSessionHistoryReader(params, options.readers, interrupted)
-            : undefined;
-        return readChatHistoryPageKernel(params, {
+        cli = getCliSessionBinding(request.params.entry, "claude-cli")?.sessionId
+          ? await (
+              await import("./cli-session-history.js")
+            ).prepareCliSessionHistoryReader(request.params, options.readers)
+          : undefined;
+        return readChatHistoryPageKernel(request.params, {
           ...options,
           ...(cli ? { readers: cli.readers, readMessageSequence: cli.sequence } : {}),
         });

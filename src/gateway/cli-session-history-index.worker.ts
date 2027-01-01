@@ -309,7 +309,10 @@ export class CliSessionHistoryIndex {
     this.pendingImportBytes = 0;
   }
 
-  finish(covered?: ReadonlyMap<number, number>): void {
+  finish(
+    covered?: ReadonlyMap<number, number>,
+    orderRestart?: (rows: Pick<HistoryRow, "id" | "import_ref">[]) => void,
+  ): void {
     this.flushImports();
     this.importedTextChecksums.clear();
     executeSqliteQuerySync(
@@ -512,7 +515,10 @@ export class CliSessionHistoryIndex {
     this.coverage.release();
     let selected = executeSqliteQuerySync(
       this.database,
-      this.db.selectFrom("messages").select(["id", "local_seq", "timestamp"]).orderBy("id"),
+      this.db
+        .selectFrom("messages")
+        .select(["id", "local_seq", "timestamp", "import_ref"])
+        .orderBy("id"),
     ).rows;
     if (this.hasAggregates) {
       const droppedAggregates = readCoveredCliAggregateIds(this.database);
@@ -521,6 +527,7 @@ export class CliSessionHistoryIndex {
       }
     }
     const order = this.expanded ? orderCliHistoryRows(selected) : selected;
+    orderRestart?.(order);
     for (let offset = 0; offset < order.length; offset += INDEX_ORDINAL_BATCH_ROWS) {
       const end = Math.min(order.length, offset + INDEX_ORDINAL_BATCH_ROWS);
       runSqliteImmediateTransactionSync(this.database, () => {

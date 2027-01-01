@@ -568,6 +568,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       output = withCliRawFinalText(settled, finalMessageText);
       if (completedInterim) {
+        if (!params.shouldSuppressAssistantOutput?.()) {
+          restart?.interim(completedInterim);
+        }
         params.onCompletedReply?.(completedInterim, partIndex);
       }
       resetReplySegment();
