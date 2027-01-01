@@ -3,18 +3,13 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import {
-  controlUiSessionUrl,
-  installMockGateway,
-  startControlUiE2eServer,
-} from "../test-helpers/control-ui-e2e.ts";
+import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const baseline = process.env.OPENCLAW_QUOTA_PROOF_STAGE === "before";
 const capture = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
 const suite = createControlUiE2eSuite({
   name: "Chat quota account identity",
-  startServer: () => startControlUiE2eServer(undefined, { source: true }),
 });
 const visualCases = [
   { name: "desktop-dark", width: 1440, height: 900, theme: "dark" as const },
