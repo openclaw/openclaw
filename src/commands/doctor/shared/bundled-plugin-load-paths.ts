@@ -12,6 +12,7 @@ import {
 import { resolveBundledPluginSources } from "../../../plugins/bundled-sources.js";
 import { findUninspectedPluginDiagnostic } from "../../../plugins/discovery-availability.js";
 import { discoverConfiguredPluginLoadPaths } from "../../../plugins/discovery.js";
+import { loadInstalledPluginIndexInstallRecordsSync } from "../../../plugins/installed-plugin-index-record-reader.js";
 import { managedGitBundle } from "../../../plugins/managed-git-bundle.js";
 import { resolveUserPath } from "../../../utils.js";
 
@@ -49,6 +50,7 @@ export function scanBundledPluginLoadPathMigrations(
     return [];
   }
 
+  let persisted: ReturnType<typeof loadInstalledPluginIndexInstallRecordsSync> | undefined;
   const bundledPathMap = new Map<string, { pluginId: string; toPath: string }>();
   const packagedBundledLeafMap = new Map<string, { pluginId: string; toPath: string }>();
   for (const source of bundled.values()) {
@@ -58,10 +60,11 @@ export function scanBundledPluginLoadPathMigrations(
     }
     const managed = managedGitBundle(source, env);
     if (managed) {
-      for (const raw of rawPaths) {
-        if (typeof raw !== "string") continue;
-        const resolved = normalizeBundledLookupPath(resolveUserPath(raw, env));
-        if (managed.matches(resolved)) bundledPathMap.set(resolved, target);
+      const record =
+        cfg.plugins?.installs?.[source.pluginId] ??
+        (persisted ??= loadInstalledPluginIndexInstallRecordsSync({ env }))[source.pluginId];
+      if (record?.source === "path" && record.sourcePath && managed.owns(record)) {
+        bundledPathMap.set(normalizeBundledLookupPath(record.sourcePath), target);
       }
     }
     const packaged = parsePackagedBundledPluginPath(source.localPath);

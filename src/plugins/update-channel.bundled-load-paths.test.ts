@@ -8,10 +8,13 @@ import { maybeRepairBundledPluginLoadPaths } from "../commands/doctor/shared/bun
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resolvePluginNpmProjectDir } from "./install-paths.js";
+import { commitPluginInstallRecordsWithConfig } from "./install-record-commit.js";
+import { listRecoveredManagedNpmInstallCandidates } from "./installed-plugin-index-record-reader.js";
 import { loadInstalledPluginIndex } from "./installed-plugin-index.js";
 import { createInstalledPluginOwnershipResolver } from "./installed-plugin-package-ownership.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { listStaleLocalBundledPluginInstallRecords } from "./stale-local-bundled-plugin-install-records.js";
+import { writeManagedNpmPlugin } from "./test-helpers/managed-npm-plugin.js";
 import { syncPluginsForUpdateChannel } from "./update-channel.js";
 import { writeCohortPackage } from "./update-cohort.test-support.js";
 
@@ -116,7 +119,9 @@ describe("plugin sync bundled load paths", () => {
         const localPath = path.join(root, "extensions", "brave");
         writeJsonFile(path.join(root, "package.json"), { name: "openclaw" });
         writeCohortPackage(localPath, "brave", { packageName: spec });
-        if (fs.existsSync(slot)) fs.unlinkSync(slot);
+        if (fs.existsSync(slot)) {
+          fs.unlinkSync(slot);
+        }
         fs.symlinkSync(root, slot, "junction");
         bundledSources.set("brave", { pluginId: "brave", localPath, npmSpec: spec });
         return localPath;
@@ -152,6 +157,14 @@ describe("plugin sync bundled load paths", () => {
           installs: { brave: { source: "path", spec, sourcePath: dir, installPath: dir } },
         },
       });
+      const explicit = { plugins: { load: { paths: [first] } } };
+      expect(maybeRepairBundledPluginLoadPaths(explicit, state.env)).toEqual({
+        config: explicit,
+        changes: [],
+      });
+      const operatorLink = state.path("operator-link");
+      fs.symlinkSync(first, operatorLink, "junction");
+      expect((await sync(linked(operatorLink))).changed).toBe(false);
       const stale = linked(first);
       expect(
         maybeRepairBundledPluginLoadPaths(stale, state.env).config.plugins?.load?.paths,
@@ -166,6 +179,35 @@ describe("plugin sync bundled load paths", () => {
       expect(repaired.config.plugins?.load?.paths).toEqual([external]);
       expect(repaired.config.plugins?.installs?.brave).toBeUndefined();
       expect((await sync(linked(external))).changed).toBe(false);
+      writeManagedNpmPlugin({
+        stateDir: state.stateDir,
+        packageName: spec,
+        pluginId: "brave",
+        version: "1.0.0-beta.1",
+      });
+      const recovered = () =>
+        listRecoveredManagedNpmInstallCandidates({ env: state.env }).map((c) => c.pluginId);
+      expect(recovered()).toContain("brave");
+      const handoff = {
+        previousInstallRecords: stale.plugins?.installs,
+        nextInstallRecords: repaired.config.plugins?.installs ?? {},
+        nextConfig: { plugins: { enabled: false } },
+      };
+      const failure = new Error("abort handoff");
+      await expect(
+        commitPluginInstallRecordsWithConfig({
+          ...handoff,
+          writeOptions: {
+            beforeCommit: async () => {
+              expect(recovered()).not.toContain("brave");
+              throw failure;
+            },
+          },
+        }),
+      ).rejects.toBe(failure);
+      expect(recovered()).toContain("brave");
+      await commitPluginInstallRecordsWithConfig(handoff);
+      expect(recovered()).not.toContain("brave");
       const outside = state.path(
         "other",
         "git-install",

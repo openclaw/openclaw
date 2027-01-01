@@ -14,7 +14,6 @@ import { normalizeWindowsPathForComparison } from "../infra/path-guards.js";
 import type { BundledPluginSource } from "../plugins/bundled-sources.js";
 import { listRecoveredManagedNpmInstallCandidates } from "../plugins/installed-plugin-index-record-reader.js";
 import {
-  type InstalledPluginIndexRecordStoreOptions,
   clearLoadInstalledPluginIndexInstallRecordsCache,
   loadInstalledPluginIndexInstallRecords,
   loadInstalledPluginIndexInstallRecordsSync,
@@ -33,6 +32,7 @@ import {
   type InstalledPluginIndex,
   type LoadInstalledPluginIndexParams,
 } from "../plugins/installed-plugin-index.js";
+import { managedGitBundle } from "../plugins/managed-git-bundle.js";
 import {
   hasRetainedManagedNpmInstallMarker,
   markRetainedManagedNpmInstall,
@@ -74,17 +74,13 @@ type StaleManagedNpmInstallGenerationIssue = {
   version?: string;
 };
 
-type PluginGenerationDoctorParams = InstalledPluginIndexRecordStoreOptions & {
-  prompter: Pick<DoctorPrompter, "shouldRepair">;
-};
-
 function normalizeManagedInstallPath(filePath: string): string {
   const resolved = path.resolve(filePath);
   return process.platform === "win32" ? normalizeWindowsPathForComparison(resolved) : resolved;
 }
 
 async function listStaleManagedNpmInstallGenerations(
-  params: InstalledPluginIndexRecordStoreOptions,
+  params: PluginRegistryDoctorRepairParams,
 ): Promise<StaleManagedNpmInstallGenerationIssue[]> {
   const activeRecords = await loadInstalledPluginIndexInstallRecords(params);
   const candidates = listRecoveredManagedNpmInstallCandidates(params);
@@ -93,6 +89,21 @@ async function listStaleManagedNpmInstallGenerations(
   const stale: StaleManagedNpmInstallGenerationIssue[] = [];
   for (const [pluginId, pluginCandidates] of candidatesByPluginId) {
     const activeRecord = activeRecords[pluginId];
+    if (activeRecord?.source === "path" && activeRecord.spec) {
+      const source = loadCurrentBundledPluginSources(params).get(pluginId);
+      const managed = source && managedGitBundle(source, params.env ?? process.env);
+      for (const { installRecord } of pluginCandidates) {
+        const packageDir = installRecord.installPath;
+        if (
+          packageDir &&
+          managed?.supersedes(activeRecord, installRecord) &&
+          !Object.values(activeRecords).some((record) => record.installPath === packageDir)
+        ) {
+          stale.push({ kind: "stale-managed-npm-install-generation", pluginId, packageDir });
+        }
+      }
+      continue;
+    }
     if (activeRecord?.source !== "npm" || !activeRecord.installPath) {
       continue;
     }
@@ -124,7 +135,7 @@ async function listStaleManagedNpmInstallGenerations(
 }
 
 async function maybeRepairStaleManagedNpmInstallGenerations(
-  params: PluginGenerationDoctorParams,
+  params: PluginRegistryDoctorRepairParams,
 ): Promise<void> {
   const stale = await listStaleManagedNpmInstallGenerations(params);
   if (stale.length === 0) {

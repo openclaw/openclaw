@@ -4,39 +4,67 @@ import {
   resolveGitReleasePrefix,
   resolveServingGitReleasePrefix,
 } from "../infra/git-release-paths.js";
+import {
+  PACKAGE_RELEASES_DIR,
+  packageReleaseGlobalRoot,
+} from "../infra/package-release-slot-path.js";
+import { realpathViaExistingPrefixSync } from "../infra/path-containment.js";
 import { parseLegacyBundledPluginPath } from "./bundled-load-path-aliases.js";
 import type { BundledPluginSource } from "./bundled-sources.js";
 import { isPluginNpmProjectDir, resolveDefaultPluginNpmDir } from "./install-paths.js";
 import { resolveRetainedManagedNpmInstallPackageInfo } from "./managed-npm-retention.js";
 
-// Only the serving slot establishes ownership. An arbitrary checkout can also have extensions/.
 export function managedGitBundle(source: BundledPluginSource, env: NodeJS.ProcessEnv) {
   const current = parseLegacyBundledPluginPath(source.localPath);
-  if (!current || path.basename(current.bundledLeaf) !== current.bundledLeaf) return;
-  const prefix = resolveServingGitReleasePrefix(current.packageRoot);
-  if (!prefix || prefix !== resolveGitReleasePrefix(env)) return;
+  if (!current || path.basename(current.bundledLeaf) !== current.bundledLeaf) {
+    return;
+  }
+  const root = realpathViaExistingPrefixSync(current.packageRoot);
+  if (!root) {
+    return;
+  }
+  const prefix = resolveServingGitReleasePrefix(root);
+  const configured = resolveGitReleasePrefix(env);
+  if (!prefix || prefix !== realpathViaExistingPrefixSync(configured)) {
+    return;
+  }
 
-  const releases = path.join(prefix, "releases");
+  const releases = path.join(prefix, PACKAGE_RELEASES_DIR);
+  const alias = path.join(configured, PACKAGE_RELEASES_DIR);
   const leaf = current.bundledLeaf;
   function matches(candidate: string) {
-    const release = path.relative(releases, candidate).split(path.sep)[0];
+    if (!path.isAbsolute(candidate)) {
+      return false;
+    }
+    const base = candidate.startsWith(alias + path.sep) ? alias : releases;
+    const relative = path.relative(base, candidate);
+    const release = relative.split(path.sep)[0];
+    if (!release || release.startsWith(".") || candidate !== path.join(base, relative)) {
+      return false;
+    }
+    const expected = path.join(releases, relative);
+    const dir = path.join(releases, release);
     return (
-      !!release &&
-      !release.startsWith(".") &&
-      candidate === path.join(releases, release, "openclaw", "extensions", leaf)
+      (expected === path.join(dir, "openclaw", "extensions", leaf) ||
+        expected === path.join(packageReleaseGlobalRoot(dir), "openclaw", "extensions", leaf)) &&
+      realpathViaExistingPrefixSync(candidate) === expected
     );
   }
 
   function owns(record: PluginInstallRecord) {
-    if (!source.npmSpec || record.spec !== source.npmSpec) return false;
+    if (!source.npmSpec || record.spec !== source.npmSpec) {
+      return false;
+    }
     if (record.source === "path") {
       return (
-        !!record.sourcePath &&
+        typeof record.sourcePath === "string" &&
         record.sourcePath === record.installPath &&
         matches(record.sourcePath)
       );
     }
-    if (record.source !== "npm" || !record.installPath) return false;
+    if (record.source !== "npm" || !record.installPath) {
+      return false;
+    }
     const info = resolveRetainedManagedNpmInstallPackageInfo(record.installPath);
     return (
       info?.packageName === source.npmSpec &&
@@ -47,5 +75,15 @@ export function managedGitBundle(source: BundledPluginSource, env: NodeJS.Proces
       })
     );
   }
-  return { matches, owns };
+  function supersedes(previous: PluginInstallRecord, candidate: PluginInstallRecord) {
+    return (
+      previous.source === "path" &&
+      owns(previous) &&
+      candidate.source === "npm" &&
+      candidate.resolvedName === source.npmSpec &&
+      Boolean(candidate.installPath) &&
+      owns({ ...candidate, spec: source.npmSpec })
+    );
+  }
+  return { matches, owns, supersedes };
 }

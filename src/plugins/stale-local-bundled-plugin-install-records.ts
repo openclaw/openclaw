@@ -59,10 +59,8 @@ export function listStaleLocalBundledPluginInstallRecords(params: {
     const stalePath = normalizePathForCompare(recordPath, params.env);
     const bundledPath = normalizePathForCompare(bundledSource.localPath, params.env);
     const managed = managedGitBundle(bundledSource, params.env ?? process.env);
-    if (managed) {
-      if (managed.owns(record)) {
-        stale.push({ pluginId, record, stalePath, bundledPath });
-      }
+    if (managed?.owns(record)) {
+      stale.push({ pluginId, record, stalePath, bundledPath });
       continue;
     }
     if (stalePath === bundledPath) {
