@@ -65,6 +65,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -478,7 +479,7 @@ class RootScreenFoldTest {
   }
 
   @Test
-  fun sidebarSessionLongPressDragRequestsPinOnRelease() {
+  fun sidebarLongPressActsOnThatSessionWithoutOpeningIt() {
     val pinRequests = Collections.synchronizedList(mutableListOf<JsonObject>())
     var restoreRequest: () -> Unit = {}
     try {
@@ -498,7 +499,6 @@ class RootScreenFoldTest {
             }
             original(method, params)
           }
-          // Drag-to-pin writes a personal pin, so it needs a personal-pin connection and its request lease.
           ReflectionHelpers.getField<MutableStateFlow<PersonalSessionPinAccess>>(runtime, "personalSessionPinAccessState").value =
             PersonalSessionPinAccess.Verified(ownSessionsOnly = false)
           val leaseField = ChatController::class.java.getDeclaredField("captureRequestLease").apply { isAccessible = true }
@@ -529,16 +529,12 @@ class RootScreenFoldTest {
             session.ownerAgentId?.let { put("agentId", it) }
             put("pinned", true)
           }
-        row.performTouchInput {
-          down(center)
-          advanceEventTime(viewConfiguration.longPressTimeoutMillis + 1L)
-          moveBy(Offset(0f, -1f))
-          moveBy(Offset(0f, -60f))
-        }
-        composeRule.runOnIdle { assertEquals(emptyList<JsonObject>(), pinRequests.toList()) }
-        composeRule.onRoot().performTouchInput { up() }
+        val openSession = model.chatSessionKey.value
+        row.performTouchInput { longClick() }
+        composeRule.onNodeWithText("Pin").performClick()
         composeRule.runOnIdle {
-          assertEquals("Fresh gesture must request the exact pin; fixture throws, so this is not persistence", listOf(expectedPatch), pinRequests.toList())
+          assertEquals("The fixture throws, so this is the request, not persistence", listOf(expectedPatch), pinRequests.toList())
+          assertEquals(openSession, model.chatSessionKey.value)
         }
       }
     } finally {
