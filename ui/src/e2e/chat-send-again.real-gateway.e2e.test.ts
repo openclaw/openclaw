@@ -241,10 +241,24 @@ describe("sending an undelivered message again through a real Gateway", () => {
                 await picture("real-waiting");
 
                 const runId = (await results())[1]!.runId;
-                await callGateway(instance, "chat.abort", {
-                  sessionKey: BUSY,
-                  runId,
-                  discardPendingInput: true,
+                const cancelled = JSON.parse(
+                  await callGateway(instance, "chat.abort", {
+                    sessionKey: BUSY,
+                    runId,
+                    discardPendingInput: true,
+                  }),
+                ) as object;
+                const { inputReceipts } = JSON.parse(
+                  await callGateway(instance, "sessions.get", {
+                    key: BUSY,
+                    limit: 1,
+                    inputRunIds: [runId],
+                  }),
+                ) as { inputReceipts: object[] };
+                expect({ cancelled, inputReceipts, copies: await copies() }).toMatchObject({
+                  cancelled: { aborted: true, runIds: [runId] },
+                  inputReceipts: [{ runId, state: "pending", cancelled: true }],
+                  copies: [0, 0],
                 });
                 await shows(/^Queued message/u, /^Message not sent/u);
 
