@@ -83,9 +83,8 @@ export function createCreatorModelScope(
         notify();
       }
     },
-    refresh() {
+    invalidate() {
       report = undefined;
-      load();
     },
     read() {
       if (!model) {
@@ -98,7 +97,8 @@ export function createCreatorModelScope(
         unavailable: current?.usage.unavailable,
         partial: current?.partial,
         groups: current?.groups,
-        loading: overviewLoading() || request.pending,
+        loading: !current && (overviewLoading() || request.pending),
+        retry: load,
       };
     },
   };

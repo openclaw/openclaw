@@ -319,13 +319,25 @@ export function UsageCreators(props: UsageCreatorsProps) {
               props.modelScope &&
               !props.modelScope.partial && (
                 <p class="muted" role="status">
-                  {props.modelScope?.rows
-                    ? t("usage.creators.modelEmpty")
-                    : props.modelScope?.loading
-                      ? t("usage.loading.badge")
-                      : props.modelScope?.unavailable
-                        ? t("usage.creators.modelUnattributed")
-                        : t("usage.creators.modelUnavailable")}
+                  {props.modelScope?.rows ? (
+                    t("usage.creators.modelEmpty")
+                  ) : props.modelScope?.loading ? (
+                    t("usage.loading.badge")
+                  ) : props.modelScope?.unavailable ? (
+                    t("usage.creators.modelUnattributed")
+                  ) : (
+                    <>
+                      {t("lazyView.errorTitle")}{" "}
+                      <button
+                        class="btn btn--sm"
+                        type="button"
+                        aria-label={`${t("common.retry")}: ${t("usage.creators.title")}`}
+                        onClick={() => props.modelScope?.retry()}
+                      >
+                        {t("common.retry")}
+                      </button>
+                    </>
+                  )}
                 </p>
               )
             }

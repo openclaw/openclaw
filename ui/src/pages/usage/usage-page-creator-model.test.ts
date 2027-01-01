@@ -289,6 +289,68 @@ const atlasRows = [
   session("Avery", [["local", 80, "Atlas"]]),
 ];
 
+it("retains the loaded comparison when paging and sorting sessions", async () => {
+  const entries = Array.from({ length: 55 }, (_, i) =>
+    session(String(i), [["cloud", i + 1, "Atlas"]]),
+  );
+  const request = vi.fn(async (method: string, params?: Params) =>
+    method === "sessions.usage" ? report(params, entries) : { providers: [] },
+  );
+  const { page } = await loadUsagePage(request);
+  await pick(page.element, "Atlas, cloud");
+  await waitForSolid(() => expect(cells(page.element)[0]).toBe("55"));
+  const ranking = cells(page.element);
+  const start = usageCalls(request).length;
+  page.read().callbacks.display.onPageChange(50);
+  await settleUsagePage(page);
+  expect(page.read().data.sessions).toHaveLength(5);
+  expect(cells(page.element)).toEqual(ranking);
+  page.read().callbacks.display.onChange({ sessionSort: "tokens", sessionSortDir: "asc" });
+  await settleUsagePage(page);
+  expect(cells(page.element)).toEqual(ranking);
+  expect(
+    usageCalls(request)
+      .slice(start)
+      .map(([, params]) => params),
+  ).toMatchObject([{ offset: 50 }, { sort: "tokens", sortDirection: "asc" }]);
+  expect(usageCalls(request).filter(([, params]) => params?.creatorModel)).toHaveLength(1);
+});
+
+it("retries a failed Started by comparison without reloading ordinary Usage", async () => {
+  let attempts = 0;
+  const request = vi.fn(async (method: string, params?: Params) => {
+    if (method !== "sessions.usage") {
+      return { providers: [] };
+    }
+    if (params?.creatorModel && ++attempts === 1) {
+      throw new Error("comparison unavailable");
+    }
+    return report(params, atlasRows);
+  });
+  const { page } = await loadUsagePage(request);
+  await pick(page.element, "Atlas, cloud");
+  await waitForSolid(() =>
+    expect(page.querySelector(".usage-creators [role=status]")?.textContent).toContain(
+      "Couldn’t load",
+    ),
+  );
+  const retry = page.querySelector<HTMLButtonElement>(
+    '.usage-creators button[aria-label="Retry: Started by"]',
+  );
+  expect(retry).not.toBeNull();
+  expect(retry!.closest("[hidden], [inert]")).toBeNull();
+  expect(page.querySelector(".usage-creators")?.textContent).not.toContain("Refresh");
+  const before = usageCalls(request).length;
+  retry!.click();
+  await waitForSolid(() => expect(cells(page.element)).toEqual(["20"]));
+  expect(usageCalls(request)).toHaveLength(before + 1);
+  expect(usageCalls(request).at(-1)?.[1]?.creatorModel).toEqual({
+    model: "Atlas",
+    provider: "cloud",
+  });
+  expect(page.read().data.totals?.totalTokens).toBe(100);
+});
+
 it("sends the ordinary model-only search unchanged while a comparison is selected", async () => {
   const request = vi.fn(async (method: string, params?: Params) =>
     method === "sessions.usage" ? report(params, atlasRows) : { providers: [] },

@@ -140,7 +140,7 @@ export function createUsagePage(context: ApplicationContext) {
     notify,
     () => (gateway.connected && canReadUsage() ? gateway.client : null),
     currentQuery,
-    isCurrentQuery,
+    (query) => isCurrentQuery(query, "ranking"),
     usageLoading,
   );
 
@@ -176,7 +176,7 @@ export function createUsagePage(context: ApplicationContext) {
           result,
         };
         usageError = null;
-        creatorModels.refresh();
+        creatorModels.resume();
         const sessionKey =
           usageSelectedSessions.length === 1 ? usageSelectedSessions[0] : undefined;
         if (sessionKey) {
@@ -337,7 +337,7 @@ export function createUsagePage(context: ApplicationContext) {
 
   function isCurrentQuery(
     query: SessionUsageQuery,
-    projection: "all" | "roster" | "calendar" | "filterOptions" = "all",
+    projection: "all" | "roster" | "calendar" | "filterOptions" | "ranking" = "all",
     current = currentQuery(),
   ): boolean {
     return (
@@ -354,6 +354,7 @@ export function createUsagePage(context: ApplicationContext) {
         JSON.stringify(query.selectedSessions) === JSON.stringify(current.selectedSessions)) &&
       (projection === "calendar" ||
         projection === "filterOptions" ||
+        projection === "ranking" ||
         (query.offset === current.offset &&
           query.sort === current.sort &&
           query.sortDirection === current.sortDirection))
@@ -456,6 +457,9 @@ export function createUsagePage(context: ApplicationContext) {
     }
     routeDataEnabled = false;
     usageError = null;
+    if (refresh) {
+      creatorModels.invalidate();
+    }
     latestUsageRead = { query, querySubmission };
     return usageRequest.run({ client, query, refreshSessionKey });
   }
