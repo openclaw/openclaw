@@ -75,7 +75,7 @@ See [`openclaw voicecall`](/cli/voicecall) for every flag.
 <Warning>
 OpenClaw no longer uses Voice Call JSONL logs from before July 2026. `openclaw doctor --fix` moves
 `calls.jsonl` into `retired-before-july-2026/` in the Voice Call store and keeps it there. Gateway startup
-may already have moved it. A store outside the state folder isn't changed. To import the log instead, upgrade to OpenClaw 2026.9.7 first and run `openclaw doctor --fix` there. Only do this if the
+may already have moved it. An old log outside the state folder stays where it is. To import the log instead, upgrade to OpenClaw 2026.9.7 first and run `openclaw doctor --fix` there. Only do this if the
 install has never run a newer version.
 </Warning>
 
