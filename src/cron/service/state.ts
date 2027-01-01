@@ -134,8 +134,8 @@ export type CronServiceDeps = {
   listConfiguredChannels?: () => readonly string[] | Promise<readonly string[]>;
   resolveReportDestination?: (
     job: CronStoredJob,
-    plan: import("../types.js").CronDeliveryPlan,
-  ) => Promise<import("../delivery-target-validation.js").CronReportDestination>;
+    plan: import("../delivery-target-validation.js").CronReportSnapshotPlan,
+  ) => Promise<import("../delivery-target-validation.js").CronReportDestination | null>;
   admitScheduledOccurrence?: (params: { job: CronStoredJob }) => Promise<ScheduledOccurrence>;
   evaluateCronTrigger?: (params: {
     occurrence: ScheduledOccurrence;

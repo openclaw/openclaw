@@ -477,7 +477,7 @@ function prepareFailureReportRead(
       );
       if (plan) {
         const report = await state.deps.resolveReportDestination?.(next, plan);
-        if (!report) {
+        if (report === undefined) {
           throw new TypeError("cron failure destination requires a resolved report destination");
         }
         applyFailureReportSnapshot(next, report);

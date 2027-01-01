@@ -151,7 +151,7 @@ The job owner is its `agentId`, else the agent in its session key, else the defa
 - Changing a default moves future results of every job that relies on it.
 - A default's `channel` must name an installed channel plugin. `openclaw doctor` lists defaults whose plugin is not active. `cron.agents` keys that differ only by case are rejected.
 
-Failure alerts have the same layers. `cron.creators.<profileId>.failureAlert` and `cron.agents.<agentId>.failureAlert` set the route fields (`mode`, `channel`, `to`, `threadId`, `accountId`); the creator route wins, and either replaces the `cron.failureAlert` route fields whole. Threshold, cooldown, skipped-run counting, and `enabled` stay Gateway-wide in `cron.failureAlert`. For Telegram topics, use `to: "-100123456789", threadId: 1` or `to: "-100123456789:topic:1"`. With no failure route, alerts use the job's primary announce destination, including a default. A `none` job still gets failure alerts through a configured failure route.
+Failure alerts follow the same order: `cron.creators.<profileId>.failureAlert` overrides `cron.agents.<agentId>.failureAlert`, which overrides `cron.failureAlert`. Each route replaces `mode`, `channel`, `to`, `threadId` and `accountId` together. Threshold, cooldown, skipped-run counting and `enabled` stay Gateway-wide. Without a failure route, alerts follow the report, including its default. A `none` job can still use a configured failure route.
 
 ### Owner delivery and direct messages
 
@@ -213,7 +213,7 @@ A required delivery failure is not an execution failure: the run records `status
 | `--failure-alert-account-id`                                         | Channel account                    |
 | `--failure-alert-include-skipped`, `--failure-alert-exclude-skipped` | Count skipped runs, or ignore them |
 
-Changing the failure channel clears its account; set `delivery.failureDestination.accountId` alongside it. Switching from webhook to chat saves the report chat and topic separately if a webhook would otherwise take over, even with `to: null`. Later report changes won’t move that saved destination.
+Changing the failure channel clears its account; set `delivery.failureDestination.accountId` alongside it. Switching from webhook to chat saves the report destination separately if a webhook would otherwise take over, even with `to: null`. If `threadId: null` would inherit an embedded report topic, the switch saves the base chat instead. Changing defaults won’t move a saved alert. Redeclaring delivery with `cron.add` and the same `declarationKey` replaces it.
 
 In the Control UI, leave threshold or cooldown blank, or choose **Default** mode, to use Gateway defaults. A cooldown of `0` means no cooldown.
 

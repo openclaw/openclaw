@@ -1,6 +1,5 @@
 import type { Result } from "@openclaw/normalization-core/result";
 import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
-import { resolveBaseConversationId } from "../channels/plugins/session-conversation.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveOutboundChannelPlugin } from "../infra/outbound/channel-resolution.js";
@@ -17,6 +16,7 @@ import { resolveCronDeliveryPlan } from "./delivery-plan.js";
 import {
   cronChatTarget,
   type CronReportDestination,
+  type CronReportSnapshotPlan,
   type CronDeliveryChannelRead,
   hasExplicitCronDeliveryTarget,
 } from "./delivery-target-validation.js";
@@ -33,7 +33,7 @@ import {
   CRON_DELIVERY_REPAIR_REQUIRED_MESSAGE,
   hasCanonicalCronDeliveryMode,
 } from "./store/delivery-codec.js";
-import type { CronDeliveryPlan, CronDeliveryPreview, CronStoredJob } from "./types.js";
+import type { CronDeliveryPreview, CronStoredJob } from "./types.js";
 
 type CronDeliveryPreviewJob = Pick<CronStoredJob, "delivery" | "payload" | "sessionTarget"> &
   Partial<Pick<CronStoredJob, "agentId" | "sessionKey" | "sourceConversation" | "createdActor">>;
@@ -42,8 +42,8 @@ export async function resolveCronReportDestination(params: {
   cfg: OpenClawConfig;
   defaultAgentId?: string;
   job: CronStoredJob;
-  plan: CronDeliveryPlan;
-}): Promise<CronReportDestination> {
+  plan: CronReportSnapshotPlan;
+}): Promise<CronReportDestination | null> {
   const agentId = tryResolveCronJobEffectiveAgentId(
     params.job,
     params.defaultAgentId ?? tryResolveAmbientOwnerAgentId(params.cfg),
@@ -51,10 +51,27 @@ export async function resolveCronReportDestination(params: {
   if (!agentId) {
     throw new TypeError(CRON_AGENT_SELECTION_REQUIRED_MESSAGE);
   }
+  const { onlyIfEmbedded, ...plan } = params.plan;
+  const destination = params.job.delivery?.failureDestination;
+  const clearThread =
+    destination && Object.hasOwn(destination, "threadId") && destination.threadId === undefined;
+  const conversationFor = (channel: string, rawId: string) =>
+    resolveOutboundChannelPlugin({
+      cfg: params.cfg,
+      channel,
+      agentId,
+      allowBootstrap: true,
+    })?.messaging?.resolveSessionConversation?.({ kind: "group", rawId });
+  if (
+    onlyIfEmbedded &&
+    (!plan.channel || !plan.to || !conversationFor(plan.channel, plan.to)?.threadId)
+  ) {
+    return null;
+  }
   const resolved = await resolveDeliveryTarget(
     params.cfg,
     agentId,
-    cronChatTarget(params.job, params.plan),
+    cronChatTarget(params.job, plan),
     { dryRun: true },
   );
   if (!resolved.ok) {
@@ -63,23 +80,20 @@ export async function resolveCronReportDestination(params: {
         formatErrorMessage(resolved.error),
     );
   }
-  const destination = params.job.delivery?.failureDestination;
-  const clearThread =
-    destination && Object.hasOwn(destination, "threadId") && destination.threadId === undefined;
+  const conversation =
+    clearThread && resolved.threadId != null
+      ? conversationFor(resolved.channel, resolved.to)
+      : undefined;
+  const base =
+    conversation?.threadId && conversation.threadId === String(resolved.threadId)
+      ? conversation.baseConversationId
+      : undefined;
+  if (onlyIfEmbedded && !base) {
+    return null;
+  }
   return {
     channel: resolved.channel,
-    to: clearThread
-      ? resolveBaseConversationId(
-          resolved.channel,
-          resolved.to,
-          resolveOutboundChannelPlugin({
-            cfg: params.cfg,
-            channel: resolved.channel,
-            agentId,
-            allowBootstrap: true,
-          }),
-        )
-      : resolved.to,
+    to: base ?? resolved.to,
     accountId: resolved.accountId ?? DEFAULT_ACCOUNT_ID,
     threadId: clearThread ? undefined : resolved.threadId,
   };

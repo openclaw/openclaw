@@ -547,8 +547,21 @@ export function resolveFailureReportSnapshotPlan(
     !Object.hasOwn(destination, "to") &&
     ((inherited.channel && !Object.hasOwn(destination, "channel")) ||
       (inherited.threadId !== undefined && !Object.hasOwn(destination, "threadId")));
-  const keepsWebhook = resolveFailureAlertRoute(state, next, undefined, false)?.mode === "webhook";
-  if (keepsWebhook ? next.failureAlert && next.failureAlert.mode === "webhook" : !staleSelectors) {
+  const selected = resolveFailureAlertRoute(state, next, undefined, false);
+  const keepsWebhook = selected?.mode === "webhook";
+  const clearInheritedTopic =
+    previous &&
+    requested.delivery.failureDestination.threadId === null &&
+    next.delivery?.mode === "announce" &&
+    next.delivery.to &&
+    selected?.to === next.delivery.to &&
+    selected.channel &&
+    selected.channel !== "last";
+  if (
+    keepsWebhook
+      ? next.failureAlert && next.failureAlert.mode === "webhook"
+      : !staleSelectors && !clearInheritedTopic
+  ) {
     return undefined;
   }
   const report = resolveCronDeliveryPlan(next, defaults);
@@ -559,12 +572,19 @@ export function resolveFailureReportSnapshotPlan(
   }
   return {
     ...report,
+    onlyIfEmbedded: !keepsWebhook && !staleSelectors,
     accountId: Object.hasOwn(destination, "accountId") ? destination.accountId : report.accountId,
     threadId: Object.hasOwn(destination, "threadId") ? destination.threadId : report.threadId,
   };
 }
 
-export function applyFailureReportSnapshot(job: CronStoredJob, report: CronReportDestination) {
+export function applyFailureReportSnapshot(
+  job: CronStoredJob,
+  report: CronReportDestination | null,
+) {
+  if (!report) {
+    return;
+  }
   const destination = job.delivery?.failureDestination;
   if (!destination) {
     throw new Error("cron: failure report snapshot has no destination");

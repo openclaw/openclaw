@@ -29,6 +29,7 @@ import { resolveDeliveryTarget } from "../../cron/isolated-agent/delivery-target
 import { cronRunLogEntryToDetail } from "../../cron/run-history-detail.js";
 import { CronService } from "../../cron/service.js";
 import { createCronStoreHarness, createNoopLogger } from "../../cron/service.test-harness.js";
+import { resolveFailureAlert } from "../../cron/service/failure-alerts.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { cronStoreKey } from "../../cron/store/key.js";
 import { loadCronRows } from "../../cron/store/row-codec.js";
@@ -2147,19 +2148,21 @@ describe("cron method validation", () => {
   async function storedCronGateway() {
     const cfg = getRuntimeConfig();
     const { storePath } = await makeStorePath();
-    const cron = new CronService({
-      scheduler: createTestGatewayScheduler(),
-      storePath,
-      cronEnabled: false,
-      cronConfig: cfg.cron,
-      resolveReportDestination: (job, plan) =>
-        resolveCronReportDestination({ cfg, job, plan, defaultAgentId: "main" }),
-      defaultAgentId: "main",
-      log: cronLogger,
-      listConfiguredChannels: () => ["telegram", "slack"],
-      enqueueSystemEvent: vi.fn(),
-      runIsolatedAgentJob: vi.fn(),
-    });
+    const open = () =>
+      new CronService({
+        scheduler: createTestGatewayScheduler(),
+        storePath,
+        cronEnabled: false,
+        cronConfig: cfg.cron,
+        resolveReportDestination: (job, plan) =>
+          resolveCronReportDestination({ cfg, job, plan, defaultAgentId: "main" }),
+        defaultAgentId: "main",
+        log: cronLogger,
+        listConfiguredChannels: () => ["telegram", "slack"],
+        enqueueSystemEvent: vi.fn(),
+        runIsolatedAgentJob: vi.fn(),
+      });
+    const cron = open();
     const context = createDirectChatContext({ cron, cronStorePath: storePath, getRuntimeConfig });
     const invoke = async (method: "cron.add" | "cron.update", params: Record<string, unknown>) => {
       const respond = vi.fn();
@@ -2177,7 +2180,7 @@ describe("cron method validation", () => {
       return respond;
     };
 
-    return { cron, storePath, invoke };
+    return { cron, storePath, invoke, open };
   }
 
   it("validates a redeclared report against its retained job alert instead of a bare global recipient", async () => {
@@ -2257,13 +2260,15 @@ describe("cron method validation", () => {
   );
 
   it.each([
-    [false, false],
-    [true, false],
-    [false, true],
-    [true, true],
+    [false, false, "default"],
+    [true, false, "default"],
+    [false, true, "default"],
+    [true, true, "default"],
+    [true, true, "embedded"],
+    [true, true, "plain"],
   ] as const)(
-    "saves the selected report during an operator edit (payload=%s, clear topic=%s)",
-    async (changePayload, clearTopic) => {
+    "saves the selected report during an operator edit (payload=%s, clear topic=%s, report=%s)",
+    async (changePayload, clearTopic, report) => {
       const chat = "-1001111111111";
       const target = "-1001111111111:topic:33";
       setRuntimeConfig({
@@ -2273,7 +2278,8 @@ describe("cron method validation", () => {
           failureAlert: { mode: "webhook", to: "https://example.test/global" },
         },
       });
-      const { cron, storePath, invoke } = await storedCronGateway();
+      const { cron, storePath, invoke, open } = await storedCronGateway();
+      let reopened: CronService | undefined;
       try {
         const original = await cron.add(
           createCronJob({
@@ -2281,6 +2287,9 @@ describe("cron method validation", () => {
             enabled: false,
             delivery: {
               mode: "announce",
+              ...(report === "default"
+                ? {}
+                : { channel: "telegram", to: report === "plain" ? chat : target }),
               failureDestination: { mode: "webhook", to: "https://example.test/old" },
             },
           }),
@@ -2301,19 +2310,32 @@ describe("cron method validation", () => {
         });
         expectCronReply(response, expect.objectContaining({ id: original.id }));
         const saved = expectDefined((await loadCronStore(storePath)).jobs[0], "saved switch");
-        expect(saved.delivery?.failureDestination).toStrictEqual({
-          mode: "announce",
-          channel: "telegram",
-          accountId: "default",
-          to: clearTopic ? chat : target,
-          threadId: clearTopic ? undefined : 33,
-        });
-        const targetRoute = await resolveDeliveryTarget(
-          getRuntimeConfig(),
-          "main",
-          expectDefined(saved.delivery?.failureDestination, "stored destination"),
-          { dryRun: true, inheritSessionThread: false },
+        expect(saved.delivery?.failureDestination).toStrictEqual(
+          report === "plain"
+            ? { mode: "announce", to: undefined, threadId: undefined }
+            : {
+                mode: "announce",
+                channel: "telegram",
+                accountId: "default",
+                to: clearTopic ? chat : target,
+                threadId: clearTopic ? undefined : 33,
+              },
         );
+        cron.stop();
+        reopened = open();
+        await reopened.start();
+        const reloaded = expectDefined(await reopened.readJob(original.id), "reloaded switch");
+        const route = expectDefined(
+          resolveFailureAlert(
+            { deps: { cronConfig: getRuntimeConfig().cron, defaultAgentId: "main" } },
+            reloaded,
+          ),
+          "effective failure route",
+        );
+        const targetRoute = await resolveDeliveryTarget(getRuntimeConfig(), "main", route, {
+          dryRun: true,
+          inheritSessionThread: false,
+        });
         expect(targetRoute).toMatchObject({
           ok: true,
           channel: "telegram",
@@ -2323,7 +2345,7 @@ describe("cron method validation", () => {
         expect(saved.payload).toMatchObject(changePayload ? payload : original.payload);
         expect(saved.scheduledToolPolicy).toStrictEqual(original.scheduledToolPolicy);
       } finally {
-        cron.stop();
+        (reopened ?? cron).stop();
       }
     },
   );
