@@ -206,6 +206,23 @@ it.each([
   expect(markdownOwnershipWork.scannedCharacters - before).toBeLessThan(length * 16);
 });
 
+it("skips repeated list parsing while streaming updates add no visible text", () => {
+  using parse = vi.spyOn(markdown, "markdownToIRWithMeta");
+  const label = "x".repeat(4096);
+  const first = `- Build\n\n  - ${label}`;
+  const source = `${first}\n\n   - ${label}`;
+  const stream = createAssistantVisibleStreamText("final_answer");
+  expect(stream.append(source).text).toBe(first);
+  expect(parse).toHaveBeenCalled();
+  parse.mockClear();
+  for (let i = 0; i < 64; i++) {
+    expect(stream.append("")).toEqual({ text: first, delta: "" });
+  }
+  expect(stream.append(" ")).toEqual({ text: first, delta: "" });
+  expect(parse.mock.calls).toHaveLength(0);
+  expect(stream.append("again").text).toBe(source + " again");
+});
+
 function expectBoundedListParsing(source: string, expected: string) {
   using parse = vi.spyOn(markdown, "markdownToIRWithMeta");
   const filter = duplicateParagraphTextFilter;

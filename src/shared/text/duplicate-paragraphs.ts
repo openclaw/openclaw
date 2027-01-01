@@ -305,6 +305,9 @@ export function createDuplicateParagraphProjector(
   let previousSource = "";
   let ownership: ReturnType<typeof findCodeOwnership> | undefined;
   return (input, restore) => {
+    if (input.delta === "" && mode === "stream") {
+      return { text, delta: "" };
+    }
     let appended = input.delta ?? input.text;
     if (!separator) {
       const probe = activationTail + appended;
