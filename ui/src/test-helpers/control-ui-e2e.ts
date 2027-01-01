@@ -792,10 +792,10 @@ function installControlUiMockGateway(
   let seq = 0;
   const configStateKey = "openclaw.control-ui-e2e.configState";
   type MockConfigSnapshot = Record<string, unknown> & {
-    raw: string;
+    raw: string | null;
     config: unknown;
     hash: string;
-    appliedConfigHash: string;
+    appliedConfigHash: string | null;
   };
   let configRevision = 0;
   let configState = readMockSnapshot(scenario.methodResponses["config.get"]);
@@ -824,9 +824,10 @@ function installControlUiMockGateway(
     );
   }
 
-  // A fixture can include defaults that never appeared in the authored config.
-  // Replace authored values, including deletions, without saving those defaults.
-  function projectMockConfig(before: unknown, after: unknown, effective: unknown): unknown {
+  function withFixtureDefaults(before: unknown, after: unknown, effective: unknown): unknown {
+    if (preferenceFixtures.sameValue(before, after)) {
+      return effective;
+    }
     if (!isRecord(effective) || (after !== undefined && !isRecord(after))) {
       return after;
     }
@@ -836,7 +837,7 @@ function installControlUiMockGateway(
       if (!hasOwn(previous, key) && !(after && hasOwn(after, key))) {
         continue;
       }
-      const next = projectMockConfig(previous[key], after?.[key], value);
+      const next = withFixtureDefaults(previous[key], after?.[key], value);
       if (next === undefined) {
         delete projected[key];
       } else {
@@ -854,14 +855,14 @@ function installControlUiMockGateway(
   ) {
     const hash = `mock-config-hash-${++configRevision}`;
     const before = mockConfigSource(snapshot);
-    const saved = {
+    const saved: MockConfigSnapshot = {
       ...snapshot,
       raw,
-      config: projectMockConfig(before, config, snapshot.config),
+      config: withFixtureDefaults(before, config, snapshot.config),
       ...(isRecord(snapshot.sourceConfig) ? { sourceConfig: config } : {}),
       ...(isRecord(snapshot.resolved) ? { resolved: config } : {}),
       ...(isRecord(snapshot.runtimeConfig)
-        ? { runtimeConfig: projectMockConfig(before, config, snapshot.runtimeConfig) }
+        ? { runtimeConfig: withFixtureDefaults(before, config, snapshot.runtimeConfig) }
         : {}),
       valid: true,
       issues: [],
@@ -1274,7 +1275,10 @@ function installControlUiMockGateway(
     sessionMessageEventTimer = window.setInterval(emitRepeatingSessionEvent, intervalMs);
   }
 
-  function parseMockConfig(raw: string, fallback: unknown): unknown {
+  function parseMockConfig(raw: string | null, fallback: unknown): unknown {
+    if (raw === null) {
+      return fallback;
+    }
     try {
       return parseJson5(raw);
     } catch {
@@ -1287,7 +1291,7 @@ function installControlUiMockGateway(
       return null;
     }
     const raw =
-      typeof value.raw === "string"
+      typeof value.raw === "string" || (value.raw === null && value.valid === false)
         ? value.raw
         : forPatch && isRecord(value.config)
           ? JSON.stringify(value.sourceConfig ?? value.resolved ?? value.config)
@@ -1296,14 +1300,20 @@ function installControlUiMockGateway(
       return null;
     }
     const hash = typeof value.hash === "string" ? value.hash : "mock-config-hash-0";
+    const revision =
+      value.configRevisionHash === null || typeof value.configRevisionHash === "string"
+        ? value.configRevisionHash
+        : hash;
     return {
       ...value,
       raw,
       config: value.config ?? parseMockConfig(raw, value.config),
       hash,
-      configRevisionHash: hash,
+      configRevisionHash: revision,
       appliedConfigHash:
-        typeof value.appliedConfigHash === "string" ? value.appliedConfigHash : hash,
+        value.appliedConfigHash === null || typeof value.appliedConfigHash === "string"
+          ? value.appliedConfigHash
+          : revision,
     };
   }
 

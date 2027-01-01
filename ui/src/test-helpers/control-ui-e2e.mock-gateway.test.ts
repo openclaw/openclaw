@@ -535,10 +535,66 @@ it("projects replaced preferences without losing runtime defaults", async ({ gat
   expect(refreshed.appliedConfigHash).toBe(applied.hash);
 });
 
-it.for(["config.set", "config.apply", "replacement"] as const)(
-  "rejects a preference patch until the invalid configuration is repaired by %s",
-  async (repair, { gatewayPage }) => {
-    const invalid = { valid: false, raw: "{", config: {}, hash: "invalid" };
+it("keeps separate raw and applied revisions after an unchanged preference", async ({
+  gatewayPage,
+}) => {
+  const config = { ui: { prefs: { themeMode: "dark" } } };
+  const snapshot = {
+    config,
+    hash: "file",
+    configRevisionHash: "resolved",
+    appliedConfigHash: "resolved",
+  };
+  const script = createControlUiMockGatewayInitScript({
+    methodResponses: { "config.get": snapshot },
+  });
+  gatewayPage.execute(script);
+  const { request } = gatewayPage.connect();
+  await flushMockTimers();
+  expect(await request("repeat", "config.patch", { raw: JSON.stringify(config) })).toMatchObject({
+    noop: true,
+  });
+  expect(await request("read", "config.get", {})).toMatchObject(snapshot);
+  gatewayPage.execute(script);
+  const reloaded = gatewayPage.connect();
+  await flushMockTimers();
+  expect(await reloaded.request("after", "config.get", {})).toMatchObject(snapshot);
+});
+
+it("preserves effective values outside the edited preferences", async ({ gatewayPage }) => {
+  const authored = { ui: { seamColor: "${THEME_COLOR}" } };
+  const config = { ui: { seamColor: "#abcdef" } };
+  const snapshot = { raw: JSON.stringify(authored), config, runtimeConfig: config };
+  gatewayPage.execute(
+    createControlUiMockGatewayInitScript({ methodResponses: { "config.get": snapshot } }),
+  );
+  const { request } = gatewayPage.connect();
+  await flushMockTimers();
+  const prefs = { themeMode: "dark" };
+  const saved = await request("edit", "config.patch", { raw: JSON.stringify({ ui: { prefs } }) });
+  expect(saved.config).toEqual({ ui: { ...authored.ui, prefs } });
+  const read = await request("read", "config.get", {});
+  const effective = { ui: { ...config.ui, prefs } };
+  expect(read.config).toEqual(effective);
+  expect(read.runtimeConfig).toEqual(effective);
+});
+
+it.for([
+  ["config.set", "{"],
+  ["config.apply", "{"],
+  ["replacement", "{"],
+  ["config.set", null],
+  ["config.apply", null],
+] as const)(
+  "rejects a preference patch until the invalid configuration is repaired by %s with initial raw %j",
+  async ([repair, initialRaw], { gatewayPage }) => {
+    const invalid = {
+      valid: false,
+      raw: initialRaw,
+      config: {},
+      hash: "invalid",
+      ...(initialRaw === null ? { configRevisionHash: null, appliedConfigHash: null } : {}),
+    };
     gatewayPage.execute(
       createControlUiMockGatewayInitScript({ methodResponses: { "config.get": invalid } }),
     );
