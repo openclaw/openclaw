@@ -2,16 +2,18 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ApprovalSnapshot } from "../../../packages/gateway-protocol/src/schema/approvals.js";
+import { hasCompleteLoginApprovalWarning } from "../../../src/infra/exec-approvals-core.ts";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import {
   ApprovalChangedError,
-  missingLoginTarget,
-  reviewedLoginOperation,
+  parseApprovalRequested,
+  requiresLoginReview,
   type ExecApprovalDecision,
   type ExecApprovalPromptState,
   type ExecApprovalRequest,
+  type ExecApprovalRequestPayload,
 } from "./exec-approval.ts";
 import { beginControlUiInteraction, classifyControlUiErrorOutcome } from "./interaction-timing.ts";
 
@@ -85,6 +87,54 @@ export async function readApprovalOutcome(
     }
     throw error;
   }
+}
+
+export function missingLoginTarget(
+  kind: string,
+  request: Pick<ExecApprovalRequestPayload, "host" | "nodeId" | "warningText" | "cwd">,
+) {
+  return (
+    requiresLoginReview(kind, request.warningText) &&
+    (!hasCompleteLoginApprovalWarning(request.warningText) ||
+      !request.cwd?.trim() ||
+      request.cwd.includes("…[truncated]") ||
+      request.cwd === "[exec approval command exceeds display size limit; full text suppressed]" ||
+      (request.host !== "gateway" && !(request.host === "node" && request.nodeId?.trim())))
+  );
+}
+
+export function reviewedLoginOperation(
+  kind: string,
+  decision: string,
+  warningText: string | null | undefined,
+) {
+  return decision !== "deny" && kind === "exec" && hasCompleteLoginApprovalWarning(warningText)
+    ? { reviewedOperation: "dynamic-login" as const }
+    : {};
+}
+
+export async function loadSystemAgentApprovalEvidence(
+  client: NonNullable<ExecApprovalPromptState["client"]>,
+  id: string,
+  proposalHash: string,
+): Promise<string | null> {
+  const pending = await client.request("openclaw.approval.list", {});
+  if (!Array.isArray(pending)) {
+    return null;
+  }
+  for (const value of pending) {
+    if (
+      !isRecord(value) ||
+      (value.approvalKind !== undefined && value.approvalKind !== "system-agent")
+    ) {
+      continue;
+    }
+    const approval = parseApprovalRequested("system-agent", value);
+    if (approval?.id === id && approval.proposalHash === proposalHash) {
+      return approval.pluginDescription ?? null;
+    }
+  }
+  return null;
 }
 
 function loginOffer(approval: ExecApprovalRequest) {

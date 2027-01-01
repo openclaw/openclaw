@@ -13,10 +13,10 @@ import {
 import type { GatewaySessionRow } from "../api/types.ts";
 import { CONTROL_UI_DOCUMENT_ROUTE_PATHS, normalizeBasePath } from "../app-route-paths.ts";
 import { grantsForSession } from "../app/approval-presentation.ts";
+import { missingLoginTarget } from "../app/approval-records.ts";
 import {
   canDecideApproval,
   compactApprovalCommand,
-  missingLoginTarget,
   requiresLoginReview,
   type ExecApprovalDecision,
   type ExecApprovalRequest,

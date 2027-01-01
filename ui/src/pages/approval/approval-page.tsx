@@ -22,14 +22,14 @@ import {
 } from "../../../../packages/gateway-protocol/src/approval-result-validators.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { describeUnsavedDecision } from "../../app/approval-records.ts";
-import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import {
+  describeUnsavedDecision,
   loadSystemAgentApprovalEvidence,
   missingLoginTarget,
-  requiresLoginReview,
   reviewedLoginOperation,
-} from "../../app/exec-approval.ts";
+} from "../../app/approval-records.ts";
+import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
+import { requiresLoginReview } from "../../app/exec-approval.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { controlUiPublicAssetPath } from "../../app/public-assets.ts";
 import {
