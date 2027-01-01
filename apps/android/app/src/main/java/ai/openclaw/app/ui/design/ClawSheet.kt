@@ -38,9 +38,10 @@ internal fun ClawSheet(
   modifier: Modifier = Modifier,
   onBack: (() -> Unit)? = null,
   footer: (@Composable () -> Unit)? = null,
+  titleMaxLines: Int = 1,
   content: @Composable ColumnScope.() -> Unit,
 ) {
-  ClawSheet(title, onDismissRequest, rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier, onBack, footer, content)
+  ClawSheet(title, onDismissRequest, rememberModalBottomSheetState(skipPartiallyExpanded = true), modifier, onBack, footer, titleMaxLines, content)
 }
 
 @ExperimentalMaterial3Api
@@ -52,6 +53,7 @@ internal fun ClawSheet(
   modifier: Modifier = Modifier,
   onBack: (() -> Unit)? = null,
   footer: (@Composable () -> Unit)? = null,
+  titleMaxLines: Int = 1,
   content: @Composable ColumnScope.() -> Unit,
 ) {
   AppModalBottomSheet(
@@ -64,7 +66,7 @@ internal fun ClawSheet(
     dragHandle = { ClawSheetHandle() },
   ) {
     onBack?.let { BackHandler(onBack = it) }
-    ClawSheetHeader(title, onClose = onDismissRequest, onBack = onBack)
+    ClawSheetHeader(title, onClose = onDismissRequest, onBack = onBack, titleMaxLines = titleMaxLines)
     Column(
       Modifier
         .fillMaxWidth()
@@ -91,6 +93,7 @@ internal fun ClawSheetHeader(
   onClose: () -> Unit,
   modifier: Modifier = Modifier,
   onBack: (() -> Unit)? = null,
+  titleMaxLines: Int = 1,
 ) {
   Row(
     modifier = modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = if (onBack == null) 16.dp else 8.dp, top = 4.dp, end = 8.dp, bottom = 4.dp),
@@ -98,7 +101,7 @@ internal fun ClawSheetHeader(
     horizontalArrangement = Arrangement.spacedBy(4.dp),
   ) {
     onBack?.let { ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_arrow_back), nativeString("Back"), it) }
-    ClawPageTitle(title, ClawTheme.type.title, Modifier.weight(1f).padding(horizontal = 8.dp))
+    ClawPageTitle(title, ClawTheme.type.title, Modifier.weight(1f).padding(horizontal = 8.dp), titleMaxLines)
     ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_close), nativeString("Close"), onClose)
   }
 }
