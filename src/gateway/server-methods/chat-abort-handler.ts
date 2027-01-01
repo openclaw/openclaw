@@ -49,7 +49,6 @@ import {
 import { captureWorkerInferenceForSession, createChatAbortOps } from "../chat-abort-ops.js";
 import { createChatAbortSignalReason } from "../chat-abort.js";
 import { formatStopRequest } from "../control-plane-audit.js";
-import { isBrowserSessionStop } from "../session-method-policy.js";
 import {
   resolveRequestedSessionAgentId,
   tryResolveSessionCompatibilityOwnerAgentId,
@@ -162,11 +161,7 @@ export async function handleChatAbortRequestWithLifecycle(
   const ops = createChatAbortOps(context);
 
   const abortPointRead = (agentId: string): true | undefined =>
-    lifecycle.pointRead ??
-    (isBrowserSessionStop(options.req.method, params, options.client) &&
-    isConfiguredSessionStoreAgentId(abortCfg, agentId)
-      ? true
-      : undefined);
+    isConfiguredSessionStoreAgentId(abortCfg, agentId) ? true : undefined;
   const prepareAbortSession = (key = canonicalAbortSessionKey, agentId = abortAgentId) => {
     const pointRead = abortPointRead(agentId);
     return prepareChatAbortSessionSnapshot({

@@ -95,10 +95,13 @@ export function prepareGatewaySessionLifecycleEvent(
   }
   const { config, resumeOnShutdown, restartSource } = context;
   const runId = params.event.runId;
+  const pointRead = phase === "end" && params.event.data?.aborted === true ? true : undefined;
   const load = () =>
     loadGatewaySessionEntryReadOnlyInWorker({
       cfg: config,
       key: params.sessionKey,
+      pointRead,
+      reuseAdmittedStore: pointRead,
       excludeInternalEffects: true,
       ...(params.agentId ? { agentId: params.agentId } : {}),
     });
