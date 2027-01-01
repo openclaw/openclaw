@@ -1508,10 +1508,10 @@ it("requires recovery when the original registered shared Podman runtime is miss
       sessionKey: "agent:main:private",
       workspaceDir,
     }),
-    /alternate-podman-shared.*no matching registry owner/su,
+    /old-shared needs recovery.*--original-podman-store <path>/su,
   );
   sdkOnlyLegacy = false;
-  await expect(prepare()).resolves.toBeDefined();
+  await expectSandboxWorkspaceRecovery(prepare(), /--original-podman-store <path>/u);
   await expectSandboxWorkspaceRecovery(
     prepare("agent:shared:chat"),
     /old-shared needs recovery\.\n\nUntil recovery finishes, an older sandbox may still be able to read files created in agent and session workspaces\.\n\nStop the Gateway and restore the original engine.*\nopenclaw sandbox recreate --runtime old-shared --original-podman-store <path>\n\nCheck the original Podman account and storage configuration/su,
@@ -1527,7 +1527,7 @@ it("requires recovery when the original registered shared Podman runtime is miss
   changeAfterLookup = true;
   await expect(confirm()).rejects.toThrow(/does not match --original-podman-store/u);
   expect(await readRegistryEntry(name)).toMatchObject({ containerName: name });
-  expect(await fs.readdir(root)).toEqual([expect.stringMatching(/^workspace-[a-f0-9]{32}$/u)]);
+  expect(await fs.readdir(root)).toEqual([]);
   changeAfterLookup = false;
   activeStore = originalStore;
   listed = true;
@@ -1709,7 +1709,7 @@ it.each(["browser", "container"] as const)(
 );
 
 it.each(["browser", "container"] as const)(
-  "admits private work while a missing previous shared %s awaits original-daemon confirmation",
+  "holds private work while a missing previous shared %s awaits original-daemon confirmation",
   async (kind) => {
     listed = false;
     config.agents!.entries = { main: {}, shared: { sandbox: { scope: "shared" } } };
@@ -1725,10 +1725,8 @@ it.each(["browser", "container"] as const)(
         /--original-docker-daemon <id>/u,
       );
     await expectSharedRecovery();
-    await expect(prepare()).resolves.toBeDefined();
-    vi.mocked(execContainer).mockClear();
-    await expect(prepare()).resolves.toBeDefined();
-    expect(execContainer).not.toHaveBeenCalled();
+    await expectSandboxWorkspaceRecovery(prepare(), /--original-docker-daemon <id>/u);
+    expect(await fs.readdir(root)).toEqual([]);
     await expectSharedRecovery();
     await prune.runSandboxPrune(() => {}, {});
     if (kind === "browser") {
@@ -1742,32 +1740,12 @@ it.each(["browser", "container"] as const)(
   },
 );
 
-it.each(["current", "unlabelled", "unavailable"] as const)(
-  "checks a %s same-name runtime before admitting private work",
-  async (scenario) => {
-    await updateRegistry({ ...legacy(), backendTarget: undefined });
-    hash = `${SHARED_SANDBOX_CONFIG_HASH_PREFIX}current`;
-    listed = scenario === "current";
-    const original = vi.mocked(execContainer).getMockImplementation()!;
-    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
-      if (args[0] === "inspect" && args.at(-1) === name) {
-        if (scenario === "unavailable") {
-          return { code: 1, stdout: "", stderr: "permission denied" };
-        }
-        return result(
-          JSON.stringify({ Id: id, State: { Running: true, Paused: false }, Labels: {} }),
-        );
-      }
-      return original(engine, args, options);
-    });
-    if (scenario === "current") {
-      await expect(prepare()).resolves.toBeDefined();
-    } else {
-      await expectSandboxWorkspaceRecovery(prepare(), /--original-docker-daemon <id>/u);
-    }
-    expect(await readRegistryEntry(name)).toMatchObject({ configHash: "legacy-config" });
-  },
-);
+it("holds an unpinned previous registration when the selected daemon has a current runtime", async () => {
+  await updateRegistry({ ...legacy(), backendTarget: undefined });
+  hash = `${SHARED_SANDBOX_CONFIG_HASH_PREFIX}current`;
+  await expectSandboxWorkspaceRecovery(prepare(), /--original-docker-daemon <id>/u);
+  expect(await readRegistryEntry(name)).toMatchObject({ configHash: "legacy-config" });
+});
 
 it("retires a recorded runtime independently of a previous browser with no recorded daemon", async () => {
   config.agents!.defaults!.sandbox!.backend = "podman";
@@ -1806,7 +1784,7 @@ it("retires a recorded runtime independently of a previous browser with no recor
   });
   await expectSandboxWorkspaceRecovery(prepare(), /owned-stream.*no matching registry owner/u);
   ownedStream = false;
-  await expect(prepare()).resolves.toBeDefined();
+  await expectSandboxWorkspaceRecovery(prepare(), /--original-docker-daemon <id>/u);
   await expectSandboxWorkspaceRecovery(
     prepare("agent:shared:chat"),
     /old-browser-shared.*--original-docker-daemon <id>/su,

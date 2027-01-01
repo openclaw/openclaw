@@ -73,13 +73,12 @@ engine until ordinary sandbox pruning removes them. Save any files
 you need from their writable layers before pruning. If they already qualify, save them before
 upgrading.
 
-If OpenClaw finds a previous shared runtime it can't safely stop, or can't inspect a required
-engine, sandboxed chats and Gateway-local Files and Changes may wait for recovery. If the engine
-can be inspected and the only remaining issue is a missing previous runtime with an unconfirmed
-original Docker daemon or Podman store, agent- and session-scoped sandboxes and their Files and
-Changes can continue. Shared sandboxes still wait for confirmation. If the original engine or
-store changed, a runtime there could still access the old sandbox root and files created under it.
-Restore the original engine or store and complete recovery promptly.
+If OpenClaw can't verify that a previous shared runtime has stopped, sandboxed chats and
+Gateway-local Files and Changes may wait for recovery. This includes a missing runtime whose
+original Docker daemon or Podman store is unconfirmed. A runtime on the original engine could
+still access the old sandbox root and the agent and session workspace files under it.
+Restore the original engine or store and complete recovery. Files served by a node remain
+available.
 Chat replies that need recovery ask for administrator help, including when verbose output is on.
 An administrator can see the runtime names and recovery instructions in the Gateway log or in
 **Files** or **Changes** when the view needs the affected workspace. OpenClaw
@@ -89,7 +88,7 @@ other runtimes that still use the old workspace. Private sandboxes remain eligib
 pruning while the Gateway waits for recovery or active shared work.
 
 Previous shared browsers and Docker sandboxes with no recorded daemon require named recovery
-before shared sandboxes can resume, even when the Docker connection is unchanged. This includes shared browsers and
+before sandboxed work can resume, even when the Docker connection is unchanged. This includes shared browsers and
 shared Docker sandboxes created through TCP or SSH. Stop the Gateway, select the original Docker
 connection for each runtime, and verify the daemon's ID with `docker info --format '{{.ID}}'`. The
 recovery notice lists all known runtimes that need this confirmation. For each one, run

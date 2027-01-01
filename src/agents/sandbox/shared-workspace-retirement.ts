@@ -26,7 +26,7 @@ import {
   validateSandboxContainerEngineTarget,
 } from "./podman-runtime.js";
 import { SandboxWorkspaceRecoveryError } from "./provisioning-error.js";
-import { withSandboxRuntimePrune, type WorkspaceAdmissionCheck } from "./registry-lifecycle.js";
+import { withSandboxRuntimePrune, type WorkspaceEngineCheck } from "./registry-lifecycle.js";
 import {
   assertSandboxRegistryRetirementCurrent,
   readBrowserRegistry,
@@ -558,7 +558,7 @@ export async function retireLegacySharedSandboxes(
   signal: AbortSignal,
   allowPrivatePrune: () => void,
 ): Promise<
-  { error: SandboxWorkspaceRecoveryError; checks: ReadonlySet<WorkspaceAdmissionCheck> } | undefined
+  { error: SandboxWorkspaceRecoveryError; checks: ReadonlySet<WorkspaceEngineCheck> } | undefined
 > {
   const stateOwner = await captureSandboxStateOwner();
   const assertCurrent = () => {
@@ -582,9 +582,8 @@ export async function retireLegacySharedSandboxes(
     allowPrivatePrune();
   }
   let failure: { error: unknown } | undefined;
-  let sharedRecovery: { error: unknown } | undefined;
-  let scopedFailure: { error: unknown; checks: Set<WorkspaceAdmissionCheck> } | undefined;
-  const retainFailure = (error: unknown, check?: WorkspaceAdmissionCheck) => {
+  let scopedFailure: { error: unknown; checks: Set<WorkspaceEngineCheck> } | undefined;
+  const retainFailure = (error: unknown, check?: WorkspaceEngineCheck) => {
     assertCurrent();
     if (check) {
       scopedFailure ??= { error, checks: new Set() };
@@ -623,7 +622,6 @@ export async function retireLegacySharedSandboxes(
   };
   const engines = new Map<string, Engine>();
   const unpinned: Runtime[] = [];
-  let unpinnedPresent = false;
   const unpinnedCurrent = new Map<string, Runtime>();
   const add = (engine: SandboxContainerEngine, target: SandboxContainerEngineTarget) => {
     const key = JSON.stringify([engine.id, target.key]);
@@ -690,32 +688,6 @@ export async function retireLegacySharedSandboxes(
       throw inventoryError(selected.engine.id, selected.owners.values(), error);
     }
   };
-  const checkUnpinned = async (
-    selected: Engine,
-    listed: Awaited<ReturnType<typeof readInventory>>,
-  ) => {
-    if (selected.engine.id !== "docker" || unpinnedPresent) {
-      return;
-    }
-    for (const { entry } of unpinned) {
-      const found = listed.find(({ name }) => name === entry.containerName);
-      if (found?.current) {
-        continue;
-      }
-      if (
-        found ||
-        (
-          await containerState(selected.engine, entry.containerName, {
-            strict: true,
-            signal: deadline(signal),
-          })
-        ).exists
-      ) {
-        unpinnedPresent = true;
-        return;
-      }
-    }
-  };
   for (const runtime of runtimes) {
     if (!runtime.entry.configHash?.startsWith(SHARED_SANDBOX_CONFIG_HASH_PREFIX)) {
       continue;
@@ -749,11 +721,6 @@ export async function retireLegacySharedSandboxes(
       }
       retainFailure(error, selected.engine.id);
       return;
-    }
-    try {
-      await checkUnpinned(selected, listed);
-    } catch (error) {
-      retainFailure(inventoryError("docker", unpinned, error));
     }
     const isDocker = selected.engine.id === "docker";
     const knownOwner = (name: string) =>
@@ -872,15 +839,14 @@ export async function retireLegacySharedSandboxes(
         selected.engine.id === "podman" &&
         !owner.entry.configHash?.startsWith(SHARED_SANDBOX_CONFIG_HASH_PREFIX)
       ) {
-        sharedRecovery ??= {
-          error:
-            selected.target.key === "local"
-              ? missingLocalPodman(owner)
-              : recovery(
-                  owner,
-                  new Error("Check the original Podman account and storage configuration."),
-                ),
-        };
+        retainFailure(
+          selected.target.key === "local"
+            ? missingLocalPodman(owner)
+            : recovery(
+                owner,
+                new Error("Check the original Podman account and storage configuration."),
+              ),
+        );
       }
     }
   };
@@ -893,34 +859,26 @@ export async function retireLegacySharedSandboxes(
   }
   assertCurrent();
   if (unpinned.length) {
-    if (!docker && !selectedEngines.includes("docker") && !unpinnedPresent && !failure) {
+    if (!docker && !selectedEngines.includes("docker") && !failure) {
       try {
         const current = await configuredDocker(signal);
         const selected = add(current.engine, current.target);
         const listed = await readInventory(selected);
-        await checkUnpinned(selected, listed);
         const scope = listed.some(hasPreviousStreamStore) ? await currentStreamScope() : undefined;
         const stream = scope && listed.find((row) => !row.current && row.streamStore === scope);
         if (stream) {
           retainFailure(missingRegistryOwner(stream));
         }
-        docker = selected;
       } catch (error) {
         retainFailure(inventoryError("docker", unpinned, error));
       }
     }
-    if (!docker || unpinnedPresent || failure) {
-      throw new SandboxWorkspaceRecoveryError(
-        unpinnedDockerRecovery(unpinned, failure ?? scopedFailure),
-      );
-    }
-    sharedRecovery = { error: unpinnedDockerRecovery(unpinned, sharedRecovery) };
+    throw new SandboxWorkspaceRecoveryError(
+      unpinnedDockerRecovery(unpinned, failure ?? scopedFailure),
+    );
   }
   if (failure) {
     throw new SandboxWorkspaceRecoveryError(failure.error);
-  }
-  if (sharedRecovery) {
-    retainFailure(sharedRecovery.error, "shared");
   }
   return (
     scopedFailure && {

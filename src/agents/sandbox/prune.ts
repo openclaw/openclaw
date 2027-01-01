@@ -104,7 +104,7 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
           resolveSandboxWorkspaceAdmissionConfig(params.config, entry.backendId ?? "docker"),
           params.assertCurrent ?? (() => {}),
           undefined,
-          "maintenance",
+          true,
         )) !== true
       ) {
         continue;
@@ -325,7 +325,7 @@ export async function runSandboxPrune(
     resolveSandboxWorkspaceAdmissionConfig(getRuntimeConfig()),
     assertCurrent,
     undefined,
-    "maintenance",
+    true,
   );
   if (!admission) {
     return;

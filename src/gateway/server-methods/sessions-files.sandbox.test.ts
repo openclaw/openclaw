@@ -130,7 +130,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
       });
       const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
       const request = async (
-        operation: "list" | "get" | "download" | "assets" | "diff" | "stat",
+        operation: "list" | "get" | "download" | "assets" | "diff" | "stat" | "set",
         params: Record<string, unknown> = {},
         client = owner,
         onHandlerStart?: () => void,
@@ -477,6 +477,9 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         };
         await save(adminKey, adminEntry);
         await expectContent("host-only.txt", "host private bytes", admin, adminKey);
+        const hostFileHash = (
+          await ok("get", { sessionKey: adminKey, path: "host-only.txt" }, admin)
+        ).file.hash;
         {
           const defaults = cfg.agents!.defaults!;
           const previous = defaults.sandbox!;
@@ -547,8 +550,25 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             await save(adminKey, { ...adminEntry, execNode: undefined });
             defaults.sandbox.backend = "ssh";
             previousVisible = false;
-            await expectContent("host-only.txt", "host private bytes", admin, adminKey);
-            await ok("diff", { sessionKey: adminKey }, admin);
+            await expect(
+              request("get", { sessionKey: adminKey, path: "host-only.txt" }, admin),
+            ).rejects.toThrow(/previous-shared/u);
+            await expect(request("diff", { sessionKey: adminKey }, admin)).rejects.toThrow(
+              /previous-shared/u,
+            );
+            const saveHostFile = () =>
+              request(
+                "set",
+                {
+                  sessionKey: adminKey,
+                  path: "host-only.txt",
+                  content: "updated private bytes",
+                  expectedHash: hostFileHash,
+                },
+                admin,
+              );
+            await expect(saveHostFile()).rejects.toThrow(/previous-shared/u);
+            await expect(fs.readFile(hostFile, "utf8")).resolves.toBe("host private bytes");
             defaults.sandbox.scope = "shared";
             await expect(
               request("get", { sessionKey: adminKey, path: "host-only.txt" }, admin),
@@ -562,6 +582,9 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             defaults.sandbox.workspaceAccess = "ro";
             await removeRegistryEntry(prior);
             await expectContent("host-only.txt", "host private bytes", admin, adminKey);
+            expectOkPayload(await saveHostFile());
+            await expectContent("host-only.txt", "updated private bytes", admin, adminKey);
+            await fs.writeFile(hostFile, "host private bytes");
             defaults.sandbox.backend = "docker";
             defaults.sandbox.scope = "shared";
             defaults.sandbox.workspaceAccess = "none";
