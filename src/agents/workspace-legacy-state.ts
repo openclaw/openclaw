@@ -6,6 +6,7 @@ import { formatCliCommand } from "../cli/command-format.js";
 import { resolveLegacyStateDirs, resolveStateDir } from "../config/paths.js";
 import { openRootFile, readFileDescriptorBounded } from "../infra/boundary-file-read.js";
 import { hasErrnoCode, isMissingPathError } from "../infra/errno.js";
+import { root as fsRoot } from "../infra/fs-safe.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { pathMayExistSync } from "../infra/path-existence.js";
 import { StartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
@@ -15,8 +16,13 @@ import { resolveUserPath } from "../utils.js";
 import type {
   LegacyWorkspaceResetPlan,
   LegacyWorkspaceResetResult,
+  WorkspaceFilesystemReply,
+  WorkspaceLegacyResetOperation,
 } from "./workspace-filesystem.types.js";
-import { captureWorkspaceFilesystemEvidence } from "./workspace-state-guard.js";
+import {
+  assertWorkspaceFilesystemEvidence,
+  captureWorkspaceFilesystemEvidence,
+} from "./workspace-state-guard.js";
 import {
   resolveCanonicalWorkspacePath,
   resolveCanonicalWorkspacePathAsync,
@@ -488,6 +494,78 @@ export async function prepareLegacyWorkspaceStateReset(
       },
     ),
   };
+}
+
+export async function applyLegacyWorkspaceReset(
+  operation: WorkspaceLegacyResetOperation,
+  grant: () => void,
+): Promise<Extract<WorkspaceFilesystemReply, { type: "workspace-legacy-reset" }>> {
+  const result: Extract<WorkspaceFilesystemReply, { type: "workspace-legacy-reset" }> = {
+    type: "workspace-legacy-reset",
+    removedPaths: [],
+    warnings: [],
+  };
+  for (const candidate of operation.plan.candidates) {
+    const { root: evidence, sourcePath } = candidate;
+    try {
+      fs.lstatSync(evidence.workspaceDir);
+      if ("error" in evidence) {
+        result.warnings.push({ sourcePath, action: "inspect", error: evidence.error });
+        continue;
+      }
+    } catch (error) {
+      if (!hasErrnoCode(error, "ENOENT")) {
+        result.warnings.push({ sourcePath, action: "inspect", error: String(error) });
+      }
+      continue;
+    }
+    let authorityRefused = false;
+    try {
+      const relativePath = path.relative(evidence.workspaceDir, sourcePath);
+      const sourceRoot = await fsRoot(evidence.canonical, {
+        hardlinks: "reject",
+        maxBytes: LEGACY_WORKSPACE_ATTESTATION_MAX_BYTES,
+        symlinks: "reject",
+      });
+      if (!(await sourceRoot.exists(relativePath))) {
+        continue;
+      }
+      if (candidate.requireAttestationHeader) {
+        const snapshot = await sourceRoot.read(relativePath);
+        if (
+          snapshot.buffer
+            .subarray(0, LEGACY_WORKSPACE_ATTESTATION_HEADER.length + 1)
+            .toString("utf8") !== `${LEGACY_WORKSPACE_ATTESTATION_HEADER}\n`
+        ) {
+          continue;
+        }
+      }
+      if (operation.dryRun) {
+        assertWorkspaceFilesystemEvidence(evidence);
+      } else {
+        await sourceRoot.remove(relativePath, {
+          assertBeforeMutation: () => {
+            assertWorkspaceFilesystemEvidence(evidence);
+            try {
+              grant();
+            } catch (error) {
+              authorityRefused = true;
+              throw error;
+            }
+          },
+        });
+      }
+      result.removedPaths.push(sourcePath);
+    } catch (error) {
+      result.warnings.push({
+        sourcePath,
+        action: "remove",
+        error: String(error),
+        authorityRefused,
+      });
+    }
+  }
+  return result;
 }
 
 export async function removeLegacyWorkspaceStateForReset(

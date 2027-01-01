@@ -1,9 +1,8 @@
-import { closeSync, lstatSync } from "node:fs";
+import { closeSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { openRootFile } from "../infra/boundary-file-read.js";
 import { isHardlinkFallbackError } from "../infra/directory-durability.js";
-import { hasErrnoCode } from "../infra/errno.js";
 import { FsSafeError, openLocalFileSafely, root as fsRoot } from "../infra/fs-safe.js";
 import { lstatIfExists } from "../infra/path-existence.js";
 import { encodeNativeWorkerFailure } from "../infra/worker-native-error.js";
@@ -24,89 +23,13 @@ import { readLocalWorkspaceFileWithGuards } from "./workspace-file-read.js";
 import type {
   WorkspaceFilesystemCommand,
   WorkspaceFilesystemReply,
-  WorkspaceLegacyResetOperation,
 } from "./workspace-filesystem.types.js";
-import {
-  LEGACY_WORKSPACE_ATTESTATION_HEADER,
-  LEGACY_WORKSPACE_ATTESTATION_MAX_BYTES,
-} from "./workspace-legacy-state.js";
+import { applyLegacyWorkspaceReset } from "./workspace-legacy-state.js";
 import { assertWorkspaceFilesystemEvidence } from "./workspace-state-guard.js";
 import { WorkspaceAliasRepointedError } from "./workspace-state-identity.js";
 import { resolveHostWorkspaceRoot } from "./workspace-write-scope.js";
 
 const log = createSubsystemLogger("sandbox-workspace");
-
-async function removeLegacyState(
-  operation: WorkspaceLegacyResetOperation,
-  grant: () => void,
-): Promise<Extract<WorkspaceFilesystemReply, { type: "workspace-legacy-reset" }>> {
-  const result: Extract<WorkspaceFilesystemReply, { type: "workspace-legacy-reset" }> = {
-    type: "workspace-legacy-reset",
-    removedPaths: [],
-    warnings: [],
-  };
-  for (const candidate of operation.plan.candidates) {
-    const { root: evidence, sourcePath } = candidate;
-    try {
-      lstatSync(evidence.workspaceDir);
-      if ("error" in evidence) {
-        result.warnings.push({ sourcePath, action: "inspect", error: evidence.error });
-        continue;
-      }
-    } catch (error) {
-      if (!hasErrnoCode(error, "ENOENT")) {
-        result.warnings.push({ sourcePath, action: "inspect", error: String(error) });
-      }
-      continue;
-    }
-    let authorityRefused = false;
-    try {
-      const relativePath = path.relative(evidence.workspaceDir, sourcePath);
-      const sourceRoot = await fsRoot(evidence.canonical, {
-        hardlinks: "reject",
-        maxBytes: LEGACY_WORKSPACE_ATTESTATION_MAX_BYTES,
-        symlinks: "reject",
-      });
-      if (!(await sourceRoot.exists(relativePath))) {
-        continue;
-      }
-      if (candidate.requireAttestationHeader) {
-        const snapshot = await sourceRoot.read(relativePath);
-        if (
-          snapshot.buffer
-            .subarray(0, LEGACY_WORKSPACE_ATTESTATION_HEADER.length + 1)
-            .toString("utf8") !== `${LEGACY_WORKSPACE_ATTESTATION_HEADER}\n`
-        ) {
-          continue;
-        }
-      }
-      if (operation.dryRun) {
-        assertWorkspaceFilesystemEvidence(evidence);
-      } else {
-        await sourceRoot.remove(relativePath, {
-          assertBeforeMutation: () => {
-            assertWorkspaceFilesystemEvidence(evidence);
-            try {
-              grant();
-            } catch (error) {
-              authorityRefused = true;
-              throw error;
-            }
-          },
-        });
-      }
-      result.removedPaths.push(sourcePath);
-    } catch (error) {
-      result.warnings.push({
-        sourcePath,
-        action: "remove",
-        error: String(error),
-        authorityRefused,
-      });
-    }
-  }
-  return result;
-}
 
 export async function executeWorkspaceFilesystemOperation(
   command: WorkspaceFilesystemCommand,
@@ -116,7 +39,7 @@ export async function executeWorkspaceFilesystemOperation(
   try {
     const { operation, filesystem } = command;
     if (operation.kind === "legacy-reset") {
-      return await removeLegacyState(operation, grant);
+      return await applyLegacyWorkspaceReset(operation, grant);
     }
     const original = filesystem.find(
       (evidence) => evidence.workspaceDir === path.resolve(resolveUserPath(operation.dir)),

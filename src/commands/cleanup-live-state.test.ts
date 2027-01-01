@@ -608,22 +608,63 @@ function runFromRelease(prefix: string) {
   );
 }
 
-it.each(["inactive", "running"])(
+async function writeHistoricalClaims(state: OpenClawTestState, workspace: string) {
+  const key = createHash("sha256").update(workspace).digest("hex");
+  const marker = path.join(state.home, ".clawdbot", "workspace-attestations", `${key}.attested`);
+  const claims = [marker, `${marker}${WORKSPACE_DOCTOR_CLAIM_SUFFIX}`];
+  await fs.mkdir(path.dirname(marker), { recursive: true });
+  for (const claim of claims) {
+    await fs.writeFile(claim, `${LEGACY_WORKSPACE_ATTESTATION_HEADER}\n`);
+  }
+  return claims;
+}
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "keeps historical claims when the running release sweep cannot remove the project",
+  async () => {
+    const state = await makeState();
+    const release = state.statePath("git-install");
+    const workspace = path.join(release, "project");
+    const note = await state.writeText("git-install/project/notes.txt", "selected");
+    const claims = await writeHistoricalClaims(state, workspace);
+    await state.writeConfig({ agents: { defaults: { workspace } } });
+    runFromRelease(release);
+    await fs.chmod(workspace, 0o555);
+    try {
+      await expect(
+        uninstallCommand(quietRuntime(), {
+          state: true,
+          workspace: true,
+          yes: true,
+          nonInteractive: true,
+        }),
+      ).rejects.toMatchObject({ name: "ExitError", code: 1 });
+      await fs.access(note);
+      for (const claim of claims) {
+        await fs.access(claim);
+      }
+    } finally {
+      await fs.chmod(workspace, 0o755);
+    }
+  },
+);
+
+it.each(["inactive", "running", ...(process.platform === "win32" ? [] : ["aliased"])])(
   "removes a workspace inside the %s update installation without reporting a failure",
   async (installation) => {
     const state = await makeState();
     const release = state.statePath("git-install");
-    const workspace = path.join(release, "project");
+    const project = path.join(release, "project");
+    const alias = state.path("release-alias");
+    const workspace = installation === "aliased" ? path.join(alias, "project") : project;
     await state.writeText("git-install/project/notes.txt", "selected");
-    const key = createHash("sha256").update(workspace).digest("hex");
-    const marker = path.join(state.home, ".clawdbot", "workspace-attestations", `${key}.attested`);
-    const claims = [marker, `${marker}${WORKSPACE_DOCTOR_CLAIM_SUFFIX}`];
-    await fs.mkdir(path.dirname(marker), { recursive: true });
-    for (const claim of claims) {
-      await fs.writeFile(claim, `${LEGACY_WORKSPACE_ATTESTATION_HEADER}\n`);
+    const claims = await writeHistoricalClaims(state, project);
+    if (installation === "aliased") {
+      await fs.symlink(release, alias);
+      claims.push(...(await writeHistoricalClaims(state, workspace)));
     }
     await state.writeConfig({ agents: { defaults: { workspace } } });
-    if (installation === "running") {
+    if (installation !== "inactive") {
       runFromRelease(release);
     }
     const runtime = quietRuntime();
@@ -683,15 +724,19 @@ it.skipIf(process.platform === "win32").each(["terminal", "intermediate", "exter
   },
 );
 
-it.skipIf(process.platform === "win32").each(["project", "openclaw"])(
+it
+  .skipIf(process.platform === "win32")
+  .each(["project", "openclaw", "releases/serving/openclaw", "active"])(
   "handles workspace %s while retaining the running macOS service installation",
   async (name) => {
     mockSystemAccountHome();
     const state = await makeState();
     const prefix = state.statePath("git-install");
-    const release = path.join(prefix, "releases", "current", "openclaw");
+    const release = path.join(prefix, "releases", "serving", "openclaw");
     await fs.mkdir(release, { recursive: true });
-    await fs.symlink(release, path.join(prefix, "openclaw"));
+    const active = path.join(prefix, "active");
+    await fs.symlink(release, active);
+    await fs.symlink(active, path.join(prefix, "openclaw"));
     const { writeLauncher } = await import("../update/launcher.js");
     const launcher = await writeLauncher(prefix);
     const workspace = path.join(prefix, name);
@@ -707,21 +752,29 @@ it.skipIf(process.platform === "win32").each(["project", "openclaw"])(
       stderr: "Could not find service",
       termination: "exit",
     });
-    const runtime = quietRuntime();
-    const uninstall = uninstallCommand(runtime, {
-      state: true,
-      workspace: true,
-      yes: true,
-      nonInteractive: true,
-    });
-    if (name === "project") {
-      await uninstall;
-      await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
-    } else {
-      await expect(uninstall).rejects.toMatchObject({ name: "ExitError", code: 1 });
-      expect(runtime.error).toHaveBeenCalledWith(
-        expect.stringContaining("retained update installation"),
-      );
+    for (const dryRun of [true, false]) {
+      const runtime = quietRuntime();
+      const uninstall = uninstallCommand(runtime, {
+        state: true,
+        workspace: true,
+        yes: true,
+        nonInteractive: true,
+        dryRun,
+      });
+      if (name === "project") {
+        await uninstall;
+        if (dryRun) {
+          await fs.access(workspace);
+        } else {
+          await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
+        }
+      } else {
+        await expect(uninstall).rejects.toMatchObject({ name: "ExitError", code: 1 });
+        expect(runtime.error).toHaveBeenCalledWith(
+          expect.stringContaining("retained update installation"),
+        );
+        await fs.access(state.configPath);
+      }
     }
     await fs.access(launcher);
     expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(await fs.realpath(release));
