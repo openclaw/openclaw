@@ -555,6 +555,8 @@ it("keeps separate raw and applied revisions after an unchanged preference", asy
   const config = { ui: { prefs: { themeMode: "dark" } } };
   const snapshot = {
     config,
+    valid: true,
+    raw: null,
     hash: "file",
     configRevisionHash: "resolved",
     appliedConfigHash: "resolved",
@@ -573,15 +575,24 @@ it("keeps separate raw and applied revisions after an unchanged preference", asy
   const reloaded = gatewayPage.connect();
   await flushMockTimers();
   expect(await reloaded.request("after", "config.get", {})).toMatchObject(snapshot);
+  const edited = { ui: { prefs: { themeMode: "light" } } };
+  const write = await reloaded.request("edit", "config.patch", { raw: JSON.stringify(edited) });
+  expect(write.config).toEqual(edited);
+  expect(await reloaded.request("written", "config.get", {})).toMatchObject({
+    raw: null,
+    config: edited,
+    hash: write.hash,
+  });
 });
 
 it("preserves effective values outside the edited preferences", async ({ gatewayPage }) => {
   const authored = { ui: { seamColor: "${THEME_COLOR}" } };
   const config = { ui: { seamColor: "#abcdef" } };
   const snapshot = { raw: JSON.stringify(authored), config, runtimeConfig: config };
-  gatewayPage.execute(
-    createControlUiMockGatewayInitScript({ methodResponses: { "config.get": snapshot } }),
-  );
+  const script = createControlUiMockGatewayInitScript({
+    methodResponses: { "config.get": snapshot },
+  });
+  gatewayPage.execute(script);
   const { request } = gatewayPage.connect();
   await flushMockTimers();
   const prefs = { themeMode: "dark" };
@@ -589,8 +600,15 @@ it("preserves effective values outside the edited preferences", async ({ gateway
   expect(saved.config).toEqual({ ui: { ...authored.ui, prefs } });
   const read = await request("read", "config.get", {});
   const effective = { ui: { ...config.ui, prefs } };
+  expect(read.sourceConfig).toEqual(saved.config);
   expect(read.config).toEqual(effective);
   expect(read.runtimeConfig).toEqual(effective);
+  gatewayPage.execute(script);
+  const reloaded = gatewayPage.connect();
+  await flushMockTimers();
+  const latest = await reloaded.request("reload", "config.get", {});
+  expect(latest.sourceConfig).toEqual(saved.config);
+  expect(latest.config).toEqual(effective);
 });
 
 it.for([

@@ -804,7 +804,7 @@ function installControlUiMockGateway(
     const stored: unknown = raw ? JSON.parse(raw) : null;
     if (isRecord(stored) && typeof stored.revision === "number") {
       configRevision = stored.revision;
-      configState = readMockSnapshot(stored.snapshot);
+      configState = readMockSnapshot(stored.snapshot, true);
     }
   } catch {}
 
@@ -858,7 +858,7 @@ function installControlUiMockGateway(
     const before = mockConfigSource(fixture);
     const saved: MockConfigSnapshot = {
       ...snapshot,
-      raw,
+      raw: method === "config.patch" && snapshot.raw === null ? null : raw,
       config: withFixtureDefaults(before, config, fixture.config),
       ...(isRecord(snapshot.sourceConfig) ? { sourceConfig: config } : {}),
       ...(isRecord(snapshot.resolved) ? { resolved: config } : {}),
@@ -1292,7 +1292,7 @@ function installControlUiMockGateway(
       return null;
     }
     const raw =
-      typeof value.raw === "string" || (value.raw === null && value.valid === false)
+      typeof value.raw === "string" || (value.raw === null && (forPatch || value.valid === false))
         ? value.raw
         : forPatch && isRecord(value.config)
           ? JSON.stringify(value.sourceConfig ?? value.resolved ?? value.config)
@@ -1305,7 +1305,7 @@ function installControlUiMockGateway(
       value.configRevisionHash === null || typeof value.configRevisionHash === "string"
         ? value.configRevisionHash
         : hash;
-    return {
+    const snapshot: MockConfigSnapshot = {
       ...value,
       raw,
       config: value.config ?? parseMockConfig(raw, value.config),
@@ -1316,6 +1316,13 @@ function installControlUiMockGateway(
           ? value.appliedConfigHash
           : revision,
     };
+    if (!hasOwn(value, "sourceConfig") && !hasOwn(value, "resolved")) {
+      const source = mockConfigSource(snapshot);
+      if (isRecord(source) && !preferenceFixtures.sameValue(source, snapshot.config)) {
+        snapshot.sourceConfig = source;
+      }
+    }
+    return snapshot;
   }
 
   function patchPreferences(params: unknown) {
