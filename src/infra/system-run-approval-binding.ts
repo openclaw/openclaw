@@ -458,7 +458,7 @@ export async function prepareLoginOperation(params: {
         inspectionSegments = segmentsForInspection(segments);
         if (
           inspectionSegments.some(
-            (segment) => hasSegmentLoginStartup(segment) || selectsInterpreter(segment),
+            (segment) => hasSegmentLoginStartup(segment) || selectsInterpreter(segment.resolution),
           )
         ) {
           payload = { kind: "segments", segments };
@@ -732,9 +732,8 @@ async function resolveLoginScript(command: string, cwd: string, env: NodeJS.Proc
   if (!name) {
     return undefined;
   }
-  const alias = !selectedInterpreter(argv[0]) && selectedInterpreter(name);
   if (
-    !alias &&
+    !selectsInterpreter(resolution) &&
     !isPosixScriptShell(name) &&
     !isLuaRuntime(name) &&
     name !== "julia" &&
@@ -1085,17 +1084,19 @@ const UNBOUND_DISPATCH = {
 const SHELL_CWD_MUTATORS = new Set(["cd", "chdir", "popd", "pushd"]);
 const SHELL_BUILTIN_DISPATCHERS = new Set(["builtin", "command"]);
 
-function selectsInterpreter({ resolution }: ExecCommandSegment): boolean {
+function selectsInterpreter(resolution: ExecCommandSegment["resolution"] | undefined): boolean {
   const receiver = resolution?.envCommand ?? resolution?.execution;
+  const actual = selectedInterpreter(receiver?.resolvedRealPath);
+  const invoked = selectedInterpreter(receiver?.rawExecutable);
   return Boolean(
-    selectedInterpreter(receiver?.resolvedRealPath) &&
-    !selectedInterpreter(receiver?.rawExecutable),
+    actual &&
+    (!invoked || (POSIX_SHELL_WRAPPERS.has(invoked) && !POSIX_SHELL_WRAPPERS.has(actual))),
   );
 }
 
 function bindingCommand(segment: ExecCommandSegment): BindingCommand {
   const argv = segment.resolution?.effectiveArgv;
-  if (!argv || (segment.shellBinding !== "dispatch" && !selectsInterpreter(segment))) {
+  if (!argv || (segment.shellBinding !== "dispatch" && !selectsInterpreter(segment.resolution))) {
     return segment;
   }
   const offset = segment.argv.length - argv.length;

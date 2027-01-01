@@ -428,6 +428,9 @@ describe("mutable file operand binding", () => {
     ["sed", "-f ./rules.sed -- *.txt", "rules.sed"],
     ["sed", "-f ./rules.sed -- *.txt", "rules.sed", "x=local; /usr/bin/env "],
     ["sed", "-f ./rules.sed -- *.txt", "rules.sed", "x=local; "],
+    ["php", "-l report.php", "report.php"],
+    ["php", "--syntax-check report.php", "report.php"],
+    ["php", "-nlfreport.php", "report.php"],
     ["python3", "-W ' ignore ' task.py", "task.py"],
   ])("revalidates the script after %s options", async (program, args, filename, prefix = "") => {
     await withTempDir("approval-options-", async (cwd) => {

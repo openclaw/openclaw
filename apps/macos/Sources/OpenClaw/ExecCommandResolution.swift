@@ -491,15 +491,14 @@ struct ExecCommandResolution {
               command[1] == "-c",
               let payload = parsed.command,
               self.isStaticShellPayload(payload),
-              !self.hasLeadingShellAssignment(payload),
+              !self.isShellAssignment(self.tokenizeShellWords(payload).first ?? ""),
               splitShellCommandChain(payload)?.count == 1
         else { return nil }
         return payload
     }
 
-    private static func hasLeadingShellAssignment(_ payload: String) -> Bool {
-        guard let first = self.tokenizeShellWords(payload).first else { return false }
-        return first.range(
+    private static func isShellAssignment(_ word: String) -> Bool {
+        word.range(
             of: #"^[A-Za-z_][A-Za-z0-9_]*\+?="#,
             options: .regularExpression) != nil
     }
@@ -515,12 +514,30 @@ struct ExecCommandResolution {
         return Array(words)
     }
 
-    static func loginPayloadCommands(_ command: [String]) -> [[String]]? {
+    static func loginPayloadCommands(_ command: [String]) -> [(words: [String], literal: Bool)]? {
         let flags = ExecShellWrapperParser.posixInlineFlags
         guard let text = ExecInlineCommandParser.extractInlineCommand(command, flags: flags, allowCombinedC: true)
         else { return [] }
         guard let steps = self.splitShellCommandChain(text) else { return nil }
-        return steps.map { self.unwrappingShellDispatch(self.tokenizeShellWords($0)) }
+        var commands: [([String], Bool)] = []
+        for step in steps {
+            let words = self.tokenizeShellWords(step)
+            let prefix = words.prefix(while: self.isShellAssignment)
+            if !prefix.isEmpty {
+                guard step.hasPrefix(prefix.joined(separator: " ") + " "),
+                      prefix.allSatisfy({ assignment in
+                          let name = assignment.prefix { $0 != "=" }
+                          return !name.hasSuffix("+") && !["PATH", "BASH_ENV", "ENV", "ZDOTDIR"].contains(String(name))
+                      }) else { return nil }
+            }
+            let argv = self.unwrappingShellDispatch(Array(words.dropFirst(prefix.count)))
+            guard let first = argv.first, !first.isEmpty else { return nil }
+            let literal = self.isStaticShellPayload(step)
+            guard literal || (argv == words && step.hasPrefix(first + " ") && self.isStaticShellPayload(first))
+            else { return nil }
+            commands.append((argv, literal))
+        }
+        return commands
     }
 
     static func literalShellScriptArgv(_ command: [String], allowDispatch: Bool) -> [String]? {

@@ -253,6 +253,14 @@ struct ExecHostRequestEvaluatorTests {
         for file in files {
             try original.write(to: file)
         }
+        #expect(operation(#"echo "$0""#) != nil)
+        try FileManager.default.createSymbolicLink(
+            atPath: dir.appendingPathComponent("bash").path,
+            withDestinationPath: "/usr/bin/python3")
+        #expect(operation("./bash -W first.sh second.sh") == nil)
+        #expect(operation("PATH=./bin sh first.sh") == nil)
+        #expect(operation(#""MODE=weekly" /bin/sh first.sh"#) == nil)
+        #expect(operation(#"/bin/sh "fi\rst.sh""#) == nil)
         let chain = "/bin/sh first.sh && /bin/sh second.sh"
         let reviewed = try #require(operation(chain))
         for file in files {
@@ -275,6 +283,7 @@ struct ExecHostRequestEvaluatorTests {
         #expect(operation("cd sub && ./env /bin/echo ok") == nil)
         #expect(operation("cd sub && /usr/bin/env ./report") == nil)
         for (payload, argument) in [
+            ("MODE=weekly /bin/sh first.sh", 1),
             ("/bin/sh -c '/bin/sh first.sh'", 1),
             ("./lldb -b -s first.sh", 3),
             ("./gdb --batch --command=first.sh", 2),

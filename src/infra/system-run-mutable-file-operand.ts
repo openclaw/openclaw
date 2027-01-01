@@ -90,7 +90,7 @@ const JSHELL_VALUE_OPTIONS = new Set([
 ]);
 const LUA_VALUE_OPTIONS = new Set(["-e", "-l"]);
 
-const FIRST_ARGUMENT_INTERPRETERS = new Set(["perl", "php", "ruby"]);
+const FIRST_ARGUMENT_INTERPRETERS = new Set(["irb", "perl", "php", "ruby"]);
 
 const GENERIC_MUTABLE_SCRIPT_RUNNERS = new Set([
   "esno",
@@ -581,6 +581,9 @@ export function interpreterReadsTerminalInput(
   if (isDebugger(executable)) {
     return resolveDebuggerInvocation(argv, executable).terminal;
   }
+  if (interpreterNameVariants(executable).includes("irb")) {
+    return !isInformationalInvocation(argv) && (!argv[1] || argv[1].startsWith("-"));
+  }
   if (executable === "deno" && argv[1] === "repl") {
     return true;
   }
@@ -984,8 +987,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   let executable = normalizeExecutableToken(invoked);
   if (
     (params.shellCommand === null || params.execution?.rawExecutable === invoked) &&
-    unwrapped.argv.length > 1 &&
-    !POSIX_SHELL_WRAPPERS.has(executable)
+    unwrapped.argv.length > 1
   ) {
     const execution =
       params.execution?.rawExecutable === invoked
@@ -995,8 +997,11 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
             env: params.env,
             shellCommand: false,
           });
-    executable =
+    const selected =
       selectedInterpreter(execution.resolvedRealPath) ?? selectedInterpreter(invoked) ?? executable;
+    if (!POSIX_SHELL_WRAPPERS.has(executable) || !POSIX_SHELL_WRAPPERS.has(selected)) {
+      executable = selected;
+    }
   }
   if (hasPosixShellCodeLoadingOption(unwrapped.argv, executable)) {
     return {

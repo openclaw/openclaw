@@ -18,18 +18,30 @@ function hasListedOption(argv: string[], options: ReadonlySet<string>): boolean 
 
 function resolvePhpFile(argv: string[]) {
   let inline = false;
+  let lint = false;
   let program: { index: number; file: string } | null = null;
   for (let index = 1; index < argv.length; index++) {
     const token = argv[index] ?? "";
     if (token === "--") {
+      if (lint) {
+        return "ambiguous" as const;
+      }
       break;
     }
     if (!token.startsWith("-")) {
+      if (lint && (program || inline || (index + 1 < argv.length && argv[index + 1] !== "--"))) {
+        return "ambiguous" as const;
+      }
       return program ?? (index > 1 && !inline ? { index, file: token } : null);
     }
-    const match = /^(?:--file(?:=(.*))?|-[nq]*f(.*))$/su.exec(token);
+    if (token === "--syntax-check" || /^-[nq]*l[nql]*$/u.test(token)) {
+      lint = true;
+      continue;
+    }
+    const match = /^(?:--file(?:=(.*))?|-([nql]*)f(.*))$/su.exec(token);
     if (match) {
-      const file = match[1] ?? (match[2] || argv[++index]);
+      lint ||= match[2]?.includes("l") ?? false;
+      const file = match[1] ?? (match[3] || argv[++index]);
       if (program || !file || file === "-") {
         return "ambiguous" as const;
       }
@@ -50,7 +62,7 @@ function resolvePhpFile(argv: string[]) {
       return "ambiguous" as const;
     }
   }
-  return program;
+  return lint && (!program || inline) ? ("ambiguous" as const) : program;
 }
 
 export function resolveRuntimeFileOptions(argv: string[], executable: string) {

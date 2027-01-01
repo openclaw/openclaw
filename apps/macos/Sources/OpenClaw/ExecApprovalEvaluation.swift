@@ -278,13 +278,17 @@ enum ExecLoginApproval {
               let commands = ExecCommandResolution.loginPayloadCommands(login) else { return nil }
         var payload: [ExecCommandResolution] = []
         var changedDirectory = directoryChanged
-        for words in commands {
+        for (words, literal) in commands {
             if let command = words.first, ["cd", "chdir", "popd", "pushd"].contains(command) {
                 changedDirectory = true
             }
             let executables = self.resolveLaunchers(command: words, cwd: cwd, env: env)
-            guard let target = executables.last?.argv else { return nil }
-            if let shell = self.shell(target, selected: executables.last?.resolvedRealPath) {
+            guard let launcher = executables.last, let target = launcher.argv else { return nil }
+            if !literal {
+                guard executables.count == 1, !ExecCommandResolution.isUnsafeReusableExecutionTarget(launcher),
+                      case .absent = self.program(launcher, supplied: nil) else { return nil }
+            }
+            if let shell = self.shell(target, selected: launcher.resolvedRealPath) {
                 guard let inner = self.payloadLaunchers(
                     shell, cwd: cwd, env: env, depth: depth + 1, directoryChanged: changedDirectory)
                 else { return nil }
@@ -429,6 +433,8 @@ enum ExecLoginApproval {
     private static func program(_ launcher: ExecCommandResolution, supplied: Int?) -> Program? {
         guard let argv = launcher.argv, let selected = launcher.resolvedRealPath else { return nil }
         if let shell = self.shell(argv, selected: selected) {
+            guard ExecShellMultiplexer.posixShellNames.contains(ExecShellMultiplexer.normalizedExecutable(selected))
+            else { return nil }
             guard let script = ExecInlineCommandParser.posixLoginStartup(
                 shell, flags: ExecShellWrapperParser.posixInlineFlags).script else { return .absent }
             guard let index = argv.dropFirst().firstIndex(of: script) else { return nil }

@@ -79,7 +79,16 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
 
   function installConsoleFixtures() {
     fs.symlinkSync("/bin/sh", path.join(binDir, "console"));
-    for (const interpreter of ["julia", "deno", "jshell", "gdb", "gdb-multiarch", "lldb"]) {
+    for (const interpreter of [
+      "julia",
+      "deno",
+      "jshell",
+      "irb",
+      "irb3.3",
+      "gdb",
+      "gdb-multiarch",
+      "lldb",
+    ]) {
       fs.symlinkSync("/bin/echo", path.join(binDir, interpreter));
     }
   }
@@ -325,6 +334,8 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     "/bin/sh -lc 'julia --debug-info -i -qE 1'",
     "/bin/sh -lc 'julia -e 1 -i'",
     "/bin/sh -lc 'deno repl'",
+    "/bin/sh -lc irb",
+    "/bin/sh -lc irb3.3",
     "/bin/sh -lc jshell",
     "/bin/sh -lc 'jshell --execution local --no-startup'",
     "/bin/sh -lc 'jshell -'",
@@ -363,6 +374,8 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     { command: "/bin/sh -lc 'lldb --version'", pty: true },
     { command: "/bin/sh -lc 'lldb -b -o help'", pty: true },
     { command: "/bin/sh -lc lldb", pty: false },
+    { command: "/bin/sh -lc irb", pty: false },
+    { command: "/bin/sh -lc 'irb --version'", pty: true },
     { command: "/bin/sh -lc jshell", pty: false },
     { command: "/bin/sh -lc julia", pty: false },
     { command: "/bin/sh -lc 'julia -e 1'", pty: true },
@@ -488,6 +501,9 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     ["gdb", '--batch -ex "cd sub" -x first'],
     ["gdb", '--batch -x first -iex "cd sub"'],
     ["php", "--file=first --define auto_prepend_file=second"],
+    ["php", "-l first second"],
+    ["php", "--syntax-check -f first second"],
+    ["php", "--syntax-check -d precision=7 first"],
     ["php", "-f first -d precision=7"],
     ["php", "-r pass -d precision=7"],
   ])("stops unverified login options before consent for %s %s", async (runtime, args) => {
