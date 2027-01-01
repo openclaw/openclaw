@@ -150,6 +150,11 @@ describe("run-node live Gateway dist fence", () => {
       ],
     },
     {
+      command: "discover",
+      reportScript: "qa/discover-native-e2e.mjs",
+      reportArgs: ["--e2e", "--surface", "gateway", "--json"],
+    },
+    {
       command: "coverage",
       reportScript: "qa-coverage-report.ts",
       reportArgs: [

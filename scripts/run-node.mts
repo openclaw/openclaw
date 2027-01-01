@@ -1560,7 +1560,12 @@ const canUseStampedGatewayClientDist = (deps: RunNodeDeps) => {
   }).shouldSync;
 };
 
-type QaReportScript = "qa-parity-report.ts" | "qa-coverage-report.ts";
+const qaSourceReports = {
+  "parity-report": { script: "qa-parity-report.ts", name: "parity report" },
+  coverage: { script: "qa-coverage-report.ts", name: "coverage report" },
+  discover: { script: "qa/discover-native-e2e.mjs", name: "discovery" },
+} as const;
+type QaReportScript = (typeof qaSourceReports)[keyof typeof qaSourceReports]["script"];
 
 const resolveQaReportSourceScript = (deps: RunNodeDeps, buildRequirement: BuildRequirement) => {
   const sourceEntrypoint = path.join(deps.cwd, "extensions", "qa-lab", "src", "cli.runtime.ts");
@@ -1572,11 +1577,10 @@ const resolveQaReportSourceScript = (deps: RunNodeDeps, buildRequirement: BuildR
   ) {
     return null;
   }
-  return deps.args[1] === "parity-report"
-    ? "qa-parity-report.ts"
-    : deps.args[1] === "coverage"
-      ? "qa-coverage-report.ts"
-      : null;
+  const command = deps.args[1];
+  return command && Object.hasOwn(qaSourceReports, command)
+    ? qaSourceReports[command as keyof typeof qaSourceReports]
+    : null;
 };
 
 const runQaReportFromSource = (deps: RunNodeDeps, script: QaReportScript) => {
@@ -1704,12 +1708,11 @@ export async function runNodeMain(params: RunNodeMainParams = {}): Promise<RunNo
     }
     const qaReportScript = resolveQaReportSourceScript(deps, buildRequirement);
     if (qaReportScript) {
-      const reportName = qaReportScript === "qa-parity-report.ts" ? "parity" : "coverage";
       logRunner(
-        `Running QA ${reportName} report from source without rebuilding private QA dist.`,
+        `Running QA ${qaReportScript.name} from source without rebuilding private QA dist.`,
         deps,
       );
-      exitCode = await runQaReportFromSource(deps, qaReportScript);
+      exitCode = await runQaReportFromSource(deps, qaReportScript.script);
       return await finishRun(exitCode);
     }
     if (!buildRequirement.shouldBuild) {

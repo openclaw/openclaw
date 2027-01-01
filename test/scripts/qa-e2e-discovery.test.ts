@@ -38,8 +38,8 @@ it("discovers renamed native files directly from a source checkout", () => {
   const rows = JSON.parse(
     execFileSync(
       process.execPath,
-      [path.join(repoRoot, "scripts/qa/discover-native-e2e.mjs"), "--json"],
-      { cwd: root, env, encoding: "utf8" },
+      [path.join(repoRoot, "scripts/qa/discover-native-e2e.mjs"), "--e2e", "--json"],
+      { cwd: path.join(root, "test"), env, encoding: "utf8" },
     ),
   );
   expect(rows).toEqual([

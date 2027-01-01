@@ -60,6 +60,7 @@ export async function runQaNativeDiscoveryCommand(opts: {
     process.execPath,
     [
       script,
+      "--e2e",
       ...(opts.json ? ["--json"] : []),
       ...(opts.surface ? ["--surface=" + opts.surface] : []),
     ],
