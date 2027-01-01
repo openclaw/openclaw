@@ -76,7 +76,7 @@ it("keeps the warning about another person's change until the draft is saved", a
   cron.startCronEdit(state, current);
   state.cronForm.name = "Draft";
   state.cronFormEdited = true;
-  const warning = "Saving again replaces their change.";
+  const warning = "except where they clash with yours.";
   const notice = () => cron.getCronFeedback(state, "cronNotice");
 
   await cron.addCronJob(state);

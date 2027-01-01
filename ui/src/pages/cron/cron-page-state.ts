@@ -108,11 +108,13 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       blankForm &&
       cron.cronCreateOpen &&
       !cron.cronEditingJob &&
-      !cron.cronCloningJob &&
       !submittedForms.has(cron.cronForm) &&
       JSON.stringify(cron.cronForm) !== JSON.stringify(blankForm)
     ) {
-      drafts.keepNewCronDraft(draftScope, blankForm.agentId, cron.cronForm);
+      drafts.keepNewCronDraft(draftScope, blankForm.agentId, {
+        form: cron.cronForm,
+        source: cron.cronCloningJob,
+      });
     }
     if (draftScope) {
       drafts.keepCronDraft(draftScope, cron);
@@ -592,9 +594,12 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     routeSelection.select(job.id, runId, settings);
     pendingRunScroll = Boolean(runId);
     setDetailTab(cronRoute.resolveCronDetailTab(job, routeSelection.target));
-    cron.cronCreateOpen = false;
-    if (cron.cronEditingJob !== job) {
+    const opening = cron.cronEditingJob !== job;
+    if (opening) {
       keepDraft();
+    }
+    cron.cronCreateOpen = false;
+    if (opening) {
       draftScope = gatewayPresentationScope(context().gateway);
       const draft = drafts.takeCronDraft(draftScope, job.id);
       if (draft) {
@@ -623,20 +628,29 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       return;
     }
     resetEditor(true);
-    blankForm = cron.cronForm;
-    draftScope = gatewayPresentationScope(context().gateway);
     if (patch) {
+      blankForm = cron.cronForm;
+      draftScope = gatewayPresentationScope(context().gateway);
       patchForm(patch);
       return;
     }
-    const kept = drafts.takeNewCronDraft(draftScope, blankForm.agentId);
-    if (kept) {
-      cron.cronForm = kept;
-      cron.cronFieldErrors = validateCronForm(kept);
+    if (resumeNewDraft()) {
       deliveryDirectory.openEditor();
       ensureEditorCatalog();
     }
     publishCronState();
+  }
+
+  function resumeNewDraft() {
+    blankForm = cron.cronForm;
+    draftScope = gatewayPresentationScope(context().gateway);
+    const kept = drafts.takeNewCronDraft(draftScope, blankForm.agentId, cron.cronCloningJob);
+    if (kept) {
+      cron.cronCloningJob = kept.source;
+      cron.cronForm = kept.form;
+      cron.cronFieldErrors = validateCronForm(kept.form);
+    }
+    return Boolean(kept);
   }
 
   function cloneJob(job: CronJob) {
@@ -646,6 +660,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     keepDraft();
     routeSelection.target = null;
     startCronClone(cron, job);
+    resumeNewDraft();
     cron.cronCreateOpen = true;
     deliveryDirectory.openEditor();
     publishCronState();
