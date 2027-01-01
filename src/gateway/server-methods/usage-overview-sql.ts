@@ -19,10 +19,12 @@ import {
 } from "../../infra/session-cost-usage.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { readWithSessionStoreTopology } from "../../sessions/session-row-changes.js";
+import { hasExactCreatorModelSelection } from "../../shared/usage-creator-model.js";
 import { rankUsageOverviewPageRows, usageOverviewRowKey } from "../../shared/usage-overview.js";
 import type {
   SessionUsageEntry,
   SessionsUsageAggregates,
+  SessionsUsageOverview,
   SessionUsageCreator,
   UsageFilterOptionCounts,
 } from "../../shared/usage-types.js";
@@ -35,6 +37,7 @@ import { projectUsageCreator, type UsageSessionSelection } from "./usage-session
 type AgentOverview = Extract<UsageOverviewSqlLoad, { report: unknown }> & { agentId: string };
 
 export type UsageOverviewSqlSummary = {
+  creatorModelUsage?: SessionsUsageOverview["creatorModelUsage"];
   usage: Array<NonNullable<SessionUsageEntry["usage"]>>;
   attribution: SessionsUsageAggregates;
   population: number;
@@ -238,6 +241,7 @@ export function summarizeUsageOverviewSql(params: {
   page: UsageOverviewSqlPageOrder & { offset: number; limit: number };
 }): UsageOverviewSqlSummary {
   const profiles = new Map<string, SessionActorProfileIdentity | undefined>();
+  const modelTokens = params.page.creatorModel ? new Map<string, number>() : undefined;
   const counts = {
     agent: new Map<string, number>(),
     channel: new Map<string, number>(),
@@ -322,6 +326,12 @@ export function summarizeUsageOverviewSql(params: {
     const creatorKeys = new Map<string, SessionUsageCreator>();
     const creatorOf = (group: UsageOverviewSqlCreator) =>
       projectSqlCreator(group, agent.agentId, creatorKeys, profiles, params.config);
+    if (modelTokens) {
+      for (const group of report.creatorModelTokens ?? []) {
+        const { key } = creatorOf(group);
+        modelTokens.set(key, (modelTokens.get(key) ?? 0) + group.tokens);
+      }
+    }
     type CreatorAggregate = NonNullable<SessionsUsageAggregates["byCreator"]>[number];
     const byCreator = new Map<string, CreatorAggregate>();
     const creatorAggregate = (creator: SessionUsageCreator) => {
@@ -388,6 +398,14 @@ export function summarizeUsageOverviewSql(params: {
   if (longest > 0) {
     attribution.longestSessionDurationMs = longest;
   }
+  if (modelTokens && params.page.creatorModel) {
+    summary.creatorModelUsage = {
+      ...params.page.creatorModel,
+      ...(hasExactCreatorModelSelection(params.page.creatorModel)
+        ? { rows: Array.from(modelTokens, ([key, tokens]) => ({ key, tokens })) }
+        : { unavailable: true as const }),
+    };
+  }
   summary.creatorOptions = [...creatorOptions.values()];
   summary.filterOptionCounts = {
     agent: Object.fromEntries(counts.agent),
@@ -400,7 +418,7 @@ export function summarizeUsageOverviewSql(params: {
   if (days && params.page.selected.length === 0) {
     const matched = summarizeUsageOverviewSql({
       ...params,
-      page: wholePage,
+      page: { ...wholePage, creatorModel: undefined },
       agents: params.agents.map(({ matchedAggregate, aggregate: _aggregate, ...agent }) => ({
         ...agent,
         ...(matchedAggregate ? { aggregate: matchedAggregate } : {}),

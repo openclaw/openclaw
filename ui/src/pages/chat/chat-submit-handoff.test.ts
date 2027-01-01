@@ -438,13 +438,11 @@ describe("chat submission handoff", () => {
       requestHandlers: { "chat.send": { status: "started" } },
     });
     await handleSendChat(host, "After the turn", { followUpMode: "queue" });
-    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
     await handleSendChat(host, "Read this now");
-    expect(findChatSendPayload(host)).toMatchObject({
-      message: "Read this now",
-      queueMode: "steer",
-    });
-    expect(host.chatQueue.map((item) => item.text)).toContain("After the turn");
+    expect(requestCalls(host.request, "chat.send").map((call) => call[1])).toMatchObject([
+      { message: "After the turn", queueMode: "followup" },
+      { message: "Read this now", queueMode: "steer" },
+    ]);
   });
 
   it.each(["server", "reconnect", "startup"] as const)(
@@ -492,13 +490,9 @@ describe("chat submission handoff", () => {
     },
   );
 
-  it.each([
-    { policy: "default", submitting: true },
-    { policy: "steer", submitting: true },
-    { policy: "queue", submitting: false },
-  ] as const)(
+  it.each([{ policy: "default" }, { policy: "steer" }, { policy: "queue" }] as const)(
     "preserves $policy input handoff but only Steer can pass an older offline message",
-    async ({ policy, submitting }) => {
+    async ({ policy }) => {
       const host = makeChatHost({
         chatMessage: "follow up on the active run",
         connected: false,
@@ -522,7 +516,9 @@ describe("chat submission handoff", () => {
       let handoffState: ChatQueueItem["sendState"];
       const accepted = await submitAcrossBrowserInput(host, (queued) => {
         expect(queued).toMatchObject({ sendState: "waiting-idle", sendAttempts: 0 });
-        expect(queued.queueMode).toBe(policy === "steer" ? "steer" : undefined);
+        expect(queued.queueMode).toBe(
+          { default: undefined, steer: "steer", queue: "followup" }[policy],
+        );
         handoffState = host.chatQueue.find((item) => item.id === queued.id)?.sendState;
         expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
       });
@@ -541,7 +537,7 @@ describe("chat submission handoff", () => {
         queueMode: "steer",
       });
       expect(host.chatQueue).toMatchObject([{ id: predecessor.id, sendAttempts: 0 }]);
-      expect(handoffState).toBe(submitting ? "submitting" : "waiting-idle");
+      expect(handoffState).toBe("submitting");
       expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
     },
   );

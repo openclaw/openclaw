@@ -17,6 +17,7 @@ import type {
   ChatSelectionAnnotation,
   ChatSelectionSource,
 } from "../../lib/chat/chat-types.ts";
+import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isSessionRunVisuallyActive } from "../../lib/session-run-state.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
@@ -431,8 +432,13 @@ export function createChatViewFrame(
       ],
       pendingInputs?.cancelling,
     ),
-    ...localQueueRows(inputDisplay.queue, unread),
+    ...localQueueRows(inputDisplay.queue, unread).filter(
+      (item) => !pendingInputs?.cancelling?.has(item.id),
+    ),
   ];
+  const hiddenPausedCount = queuedInputs.filter(
+    (input) => input.paused && !isRealUserInput(input.message),
+  ).length;
   const historyLoadState = props.historyState
     ? getChatHistoryLoadState(props.historyState)
     : undefined;
@@ -462,6 +468,7 @@ export function createChatViewFrame(
     threadProps,
     failureReceipt,
     displayQueue,
+    hiddenPausedCount,
     historyLoadState,
     historyFailed,
     get transcriptEmpty() {
