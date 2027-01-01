@@ -587,11 +587,16 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   protected patchSavedEffort(thinkingLevel: string): SavedModelPatch {
-    const { selected: model, agentRuntime } = this;
+    const { selected, agentRuntime } = this;
+    const shown = this.sharedCatalog()();
+    const model =
+      (selected &&
+        shown?.confirmed &&
+        reconcilePreference({ model: selected, agentRuntime }, shown.options).model) ||
+      selected;
     if (model && !isDraftModelListed(model, this.catalog, agentRuntime)) {
       return () => undefined;
     }
-    const shown = this.sharedCatalog()();
     return (saved) => {
       const savedModel = saved?.model ?? "";
       if (!savedModel || !model) {
