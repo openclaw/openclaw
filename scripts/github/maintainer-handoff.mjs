@@ -260,6 +260,9 @@ export function quotaReadiness(snapshot, now = Date.now()) {
   if (Number.isFinite(snapshot.changeRequestedAt) && snapshot.changeRequestedAt > 0) {
     return no("changes-requested");
   }
+  if (snapshot.requiresConversationResolution && snapshot.reviewThreadsResolved === false) {
+    return no("unresolved-review-threads");
+  }
   const security = securityProtection(snapshot.comments, pr);
   if (security) {
     return security === "security-review-required"
@@ -568,8 +571,14 @@ function requiredQuotaChecks(snapshot, gate, baseChangedAt, ciRun) {
       return result;
     }
   }
-  if (!Array.isArray(snapshot.requiredChecks)) {
+  if (
+    !Array.isArray(snapshot.requiredChecks) ||
+    typeof snapshot.requiresConversationResolution !== "boolean"
+  ) {
     return unknown("missing-required-check-policy");
+  }
+  if (snapshot.requiresConversationResolution && snapshot.reviewThreadsResolved !== true) {
+    return unknown("unverified-review-threads");
   }
   const merge = snapshot.mergeResults;
   if (

@@ -61,6 +61,9 @@ function entry(number, ready = false) {
     bodyEditedAt: null,
     deletedComments: [],
     lastCommentDeletedAt: 0,
+    requiresConversationResolution: false,
+    reviewThreadsResolved: true,
+    reviewThreads: [],
     changeRequestedAt: 0,
     runs: [],
     workflowRuns: [],
@@ -404,6 +407,27 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
         };
       }
       const item = state.get(variables.number);
+      if (query.includes("reviewThreads")) {
+        const offset = Number(variables.after ?? 0);
+        return {
+          rateLimit,
+          repository: {
+            pullRequest: {
+              number: item.pr.number,
+              headRefOid: item.pr.head.sha,
+              baseRefName: item.pr.base.ref,
+              reviewThreads: {
+                totalCount: item.reviewThreads.length,
+                nodes: item.reviewThreads.slice(offset, offset + 100),
+                pageInfo: {
+                  hasNextPage: offset + 100 < item.reviewThreads.length,
+                  endCursor: String(offset + 100),
+                },
+              },
+            },
+          },
+        };
+      }
       if (query.includes("timelineItems")) {
         assert.ok(query.includes("itemTypes:[COMMENT_DELETED_EVENT]"));
         const offset = Number(variables.after ?? 0);
@@ -911,6 +935,123 @@ describe("protected contributor capacity", () => {
         assert.deepEqual(closed(h), [21]);
         assert.equal(policyReads, 0);
         assert.equal(mergeReads, 0);
+      });
+    }
+  }
+  for (const source of ["ruleset", "classic"]) {
+    it(`requires every review thread resolved under ${source} policy`, async () => {
+      const h = harness(inventory(21, 1));
+      const s = h.state.get(1);
+      s.reviewThreads = Array.from({ length: 101 }, (_, index) => ({
+        id: `thread-${index}`,
+        isResolved: index !== 100,
+      }));
+      if (source === "ruleset") {
+        const request = h.github.request;
+        h.github.request = async (route, params) => {
+          const result = await request(route, params);
+          result.data.push({
+            type: "pull_request",
+            parameters: { required_review_thread_resolution: true },
+          });
+          return result;
+        };
+      } else {
+        h.classicProtection = true;
+        const read = h.github.graphql;
+        h.github.graphql = async (query, vars) =>
+          vars.branch
+            ? {
+                rateLimit: { remaining: 5000, cost: 1 },
+                repository: {
+                  ref: {
+                    branchProtectionRule: {
+                      requiresDeployments: false,
+                      requiresConversationResolution: true,
+                      requiresStatusChecks: false,
+                      requiredStatusChecks: null,
+                    },
+                  },
+                },
+              }
+            : read(query, vars);
+      }
+      assert.equal((await h.read()).status, "restrict");
+      s.reviewThreads.at(-1).isResolved = true;
+      assert.equal((await h.read()).status, "admit");
+      s.reviewThreads.at(-1).isResolved = false;
+      await h.run();
+      assert.deepEqual(closed(h), [21]);
+    });
+  }
+  for (const failure of ["unavailable", "partial", "wrong-head", "wrong-base"]) {
+    it(`reconciles required review-thread evidence that is ${failure}`, async () => {
+      const h = harness(inventory(21, 1));
+      h.state.get(1).reviewThreads = [{ id: "thread", isResolved: true }];
+      const request = h.github.request;
+      h.github.request = async (route, params) => {
+        const result = await request(route, params);
+        result.data.push({
+          type: "pull_request",
+          parameters: { required_review_thread_resolution: true },
+        });
+        return result;
+      };
+      const read = h.github.graphql;
+      let broken = true;
+      h.github.graphql = async (query, vars) => {
+        if (broken && query.includes("reviewThreads") && failure === "unavailable") {
+          throw new Error("review threads unavailable");
+        }
+        const result = await read(query, vars);
+        if (broken && query.includes("reviewThreads")) {
+          const pr = result.repository.pullRequest;
+          if (failure === "partial") {
+            pr.reviewThreads.totalCount++;
+          }
+          if (failure === "wrong-head") {
+            pr.headRefOid = "c".repeat(40);
+          }
+          if (failure === "wrong-base") {
+            pr.baseRefName = "release";
+          }
+        }
+        return result;
+      };
+      await h.run();
+      assert.deepEqual(h.writes, []);
+      broken = false;
+      await h.run();
+      assert.match(h.state.get(21).comments[0].body, / admitted -->/);
+    });
+  }
+  for (const status of ["in_progress", "failure"]) {
+    for (const unavailable of ["policy", "merge"]) {
+      it(`uses selected-suite ${status} before optional ${unavailable} reads`, async () => {
+        const h = harness(inventory(21, 1));
+        const s = h.state.get(1);
+        s.runs[0].status = status === "in_progress" ? "in_progress" : "completed";
+        s.runs[0].conclusion = status === "in_progress" ? null : "failure";
+        h.classicProtection = unavailable === "policy";
+        let optionalReads = 0;
+        const branch = h.github.rest.repos.getBranch;
+        h.github.rest.repos.getBranch = async (params) => {
+          optionalReads++;
+          return branch(params);
+        };
+        h.github.rest.checks.listForRef = async (params) => {
+          if (params.ref === s.pr.merge_commit_sha) {
+            optionalReads++;
+            if (unavailable === "merge") {
+              throw new Error("merge unavailable");
+            }
+          }
+          return { data: { check_runs: [], total_count: 0 } };
+        };
+        assert.equal((await h.read()).status, "restrict");
+        assert.equal(optionalReads, 0);
+        await h.run();
+        assert.deepEqual(closed(h), [21]);
       });
     }
   }
@@ -3491,6 +3632,7 @@ describe("protected contributor capacity", () => {
                 repository: {
                   ref: {
                     branchProtectionRule: {
+                      requiresConversationResolution: false,
                       requiresDeployments: false,
                       requiresStatusChecks: true,
                       requiresStrictStatusChecks: true,
@@ -3603,6 +3745,7 @@ describe("protected contributor capacity", () => {
     h.classicProtection = true;
     const read = h.github.graphql;
     let rule = {
+      requiresConversationResolution: false,
       requiresDeployments: false,
       requiresStatusChecks: true,
       requiresStrictStatusChecks: false,
@@ -3633,7 +3776,12 @@ describe("protected contributor capacity", () => {
     assert.equal((await h.read()).status, "reconcile");
     rule.requiresDeployments = false;
     const classicRule = rule;
-    rule = { requiresDeployments: true, requiresStatusChecks: false, requiredStatusChecks: null };
+    rule = {
+      requiresConversationResolution: false,
+      requiresDeployments: true,
+      requiresStatusChecks: false,
+      requiredStatusChecks: null,
+    };
     assert.equal((await h.read()).status, "reconcile");
     rule.requiresDeployments = false;
     assert.equal((await h.read()).status, "admit");
@@ -3663,9 +3811,23 @@ describe("protected contributor capacity", () => {
     null,
     {},
     { branchProtectionRule: {} },
-    { branchProtectionRule: { requiresStatusChecks: false, requiredStatusChecks: null } },
     {
       branchProtectionRule: {
+        requiresConversationResolution: false,
+        requiresStatusChecks: false,
+        requiredStatusChecks: null,
+      },
+    },
+    {
+      branchProtectionRule: {
+        requiresDeployments: false,
+        requiresStatusChecks: false,
+        requiredStatusChecks: null,
+      },
+    },
+    {
+      branchProtectionRule: {
+        requiresConversationResolution: false,
         requiresDeployments: false,
         requiresStatusChecks: true,
         requiresStrictStatusChecks: false,

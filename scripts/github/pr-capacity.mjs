@@ -441,7 +441,14 @@ async function requiredCapacityChecks(io, github, checksGithub, branch) {
   }
   const checks = [];
   let strict = false;
+  let requiresConversationResolution = false;
   for (const rule of data) {
+    if (rule.type === "pull_request") {
+      if (typeof rule.parameters?.required_review_thread_resolution !== "boolean") {
+        throw new Error("Incomplete required review-thread policy");
+      }
+      requiresConversationResolution ||= rule.parameters.required_review_thread_resolution;
+    }
     if (rule.type !== "required_status_checks") {
       continue;
     }
@@ -474,7 +481,7 @@ async function requiredCapacityChecks(io, github, checksGithub, branch) {
   let classic = null;
   if (branchInfo.protection.enabled) {
     const response = await io.graphql(
-      `query($owner:String!,$repo:String!,$branch:String!){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){ref(qualifiedName:$branch){branchProtectionRule{requiresDeployments requiresStatusChecks requiresStrictStatusChecks requiredStatusChecks{context app{databaseId}}}}}}`,
+      `query($owner:String!,$repo:String!,$branch:String!){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){ref(qualifiedName:$branch){branchProtectionRule{requiresConversationResolution requiresDeployments requiresStatusChecks requiresStrictStatusChecks requiredStatusChecks{context app{databaseId}}}}}}`,
       { branch: `refs/heads/${branch}` },
     );
     classic = response.repository?.ref?.branchProtectionRule;
@@ -484,7 +491,8 @@ async function requiredCapacityChecks(io, github, checksGithub, branch) {
   }
   if (
     classic !== null &&
-    (typeof classic?.requiresDeployments !== "boolean" ||
+    (typeof classic?.requiresConversationResolution !== "boolean" ||
+      typeof classic.requiresDeployments !== "boolean" ||
       typeof classic.requiresStatusChecks !== "boolean" ||
       (classic.requiresStatusChecks &&
         (typeof classic.requiresStrictStatusChecks !== "boolean" ||
@@ -492,6 +500,7 @@ async function requiredCapacityChecks(io, github, checksGithub, branch) {
   ) {
     throw new Error("Incomplete classic branch protection");
   }
+  requiresConversationResolution ||= classic?.requiresConversationResolution ?? false;
   if (classic?.requiresDeployments) {
     throw new Error("Unsupported classic required-deployment policy");
   }
@@ -511,6 +520,7 @@ async function requiredCapacityChecks(io, github, checksGithub, branch) {
   }
   return {
     strict,
+    requiresConversationResolution,
     checks: checks
       .filter(
         (check, index) =>
@@ -524,6 +534,64 @@ async function requiredCapacityChecks(io, github, checksGithub, branch) {
           a.context.localeCompare(b.context) || (a.integration_id ?? 0) - (b.integration_id ?? 0),
       ),
   };
+}
+
+async function requiredReviewThreadsResolved(io, pr) {
+  const cursors = new Set();
+  const ids = new Set();
+  let after = null;
+  let total;
+  let resolved = true;
+  for (let page = 0; page < 100; page++) {
+    if (cursors.has(after)) {
+      throw new Error("Repeated review-thread cursor");
+    }
+    cursors.add(after);
+    const response = await io.graphql(
+      `query($owner:String!,$repo:String!,$number:Int!,$after:String){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){pullRequest(number:$number){number headRefOid baseRefName reviewThreads(first:100,after:$after){totalCount nodes{id isResolved} pageInfo{hasNextPage endCursor}}}}}`,
+      { number: pr.number, after },
+    );
+    const current = response.repository?.pullRequest;
+    const threads = current?.reviewThreads;
+    if (
+      current?.number !== pr.number ||
+      current.headRefOid !== pr.head.sha ||
+      current.baseRefName !== pr.base.ref ||
+      !Number.isSafeInteger(threads?.totalCount) ||
+      threads.totalCount < 0 ||
+      !Array.isArray(threads.nodes) ||
+      typeof threads.pageInfo?.hasNextPage !== "boolean"
+    ) {
+      throw new Error("Incomplete or changed review-thread evidence");
+    }
+    total ??= threads.totalCount;
+    if (total !== threads.totalCount) {
+      throw new Error("Review threads changed during pagination");
+    }
+    for (const thread of threads.nodes) {
+      if (
+        typeof thread?.id !== "string" ||
+        !thread.id ||
+        ids.has(thread.id) ||
+        typeof thread.isResolved !== "boolean"
+      ) {
+        throw new Error("Invalid review-thread evidence");
+      }
+      ids.add(thread.id);
+      resolved &&= thread.isResolved;
+    }
+    if (!threads.pageInfo.hasNextPage) {
+      if (ids.size !== total) {
+        throw new Error("Incomplete review-thread inventory");
+      }
+      return resolved;
+    }
+    after = threads.pageInfo.endCursor;
+    if (!after) {
+      throw new Error("Missing review-thread cursor");
+    }
+  }
+  throw new Error("Review-thread pagination limit reached");
 }
 
 async function currentBaseIncluded(io, checksGithub, pr) {
@@ -814,6 +882,9 @@ export async function readContributorCapacity({
             snapshot.baseChangedAt = await capacityBaseChangedAt(io, github, snapshot.pr, now);
           }
           if (PROTECTED_PR_LIMIT > 0 && quotaReadiness(snapshot, now).state !== "not-ready") {
+            await completeCapacityGates(snapshot, io, checksGithub);
+          }
+          if (PROTECTED_PR_LIMIT > 0 && quotaReadiness(snapshot, now).state !== "not-ready") {
             const branch = snapshot.pr.base?.ref;
             if (!requirements.has(branch)) {
               requirements.set(
@@ -824,8 +895,14 @@ export async function readContributorCapacity({
             const policy = requirements.get(branch);
             snapshot.requiredChecks = policy.checks;
             snapshot.strictChecks = policy.strict;
+            snapshot.requiresConversationResolution = policy.requiresConversationResolution;
             snapshot.baseUpToDate =
               !policy.strict || (await currentBaseIncluded(io, checksGithub, snapshot.pr));
+            if (snapshot.baseUpToDate && quotaReadiness(snapshot, now).state !== "not-ready") {
+              snapshot.reviewThreadsResolved =
+                !policy.requiresConversationResolution ||
+                (await requiredReviewThreadsResolved(io, snapshot.pr));
+            }
             if (snapshot.baseUpToDate && quotaReadiness(snapshot, now).state !== "not-ready") {
               snapshot.mergeResults = await capacityMergeResults(
                 snapshot,
@@ -840,9 +917,6 @@ export async function readContributorCapacity({
                 throw new Error("PR changed while reading test merge checks");
               }
             }
-          }
-          if (PROTECTED_PR_LIMIT > 0 && quotaReadiness(snapshot, now).state !== "not-ready") {
-            await completeCapacityGates(snapshot, io, checksGithub);
           }
         } catch (error) {
           snapshot = await snapshotOf(
