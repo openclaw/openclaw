@@ -1,0 +1,569 @@
+// src/gateway/server.agent-tools-029.product.test.ts
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, writeFileSync } from "node:fs";
+import { rename, writeFile } from "node:fs/promises";
+import type { ServerResponse } from "node:http";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
+import { it, vi } from "vitest";
+import { extractToolResultText } from "../../packages/ai/src/providers/tool-result-text.js";
+import { buildOpenAIResponsesParams } from "../../packages/ai/src/transports/openai-responses-params-internal.js";
+import { isCompletionCheckRequest } from "../../test/helpers/openai-responses-sse.js";
+import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import {
+  getFinishedSession,
+  getSession,
+  listUnclaimedExecExits,
+} from "../agents/bash-process-registry.js";
+import { readSenderArrival } from "../agents/date-time.js";
+import { normalizeCurrentPromptTextForLlmBoundary } from "../agents/embedded-agent-runner/run/attempt-llm-boundary.js";
+import * as promptBuild from "../agents/embedded-agent-runner/run/attempt-prompt-build.js";
+import * as promptSubmit from "../agents/embedded-agent-runner/run/attempt-prompt-submit.js";
+import { resolveActiveEmbeddedRunOwnerByRunId } from "../agents/embedded-agent-runner/runs.js";
+import { getSubagentRunByRunId } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
+import * as spawnPrompt from "../agents/subagents/spawn/subagent-system-prompt.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
+import { onAgentEvent } from "../infra/agent-events.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
+import { writeToolCallResponse } from "./gateway-provider-fixture.test-support.js";
+import { buildTimestampPrefix } from "./server-methods/agent-timestamp.js";
+import { KERNEL_TEST_ENV } from "./test-helpers.env.js";
+
+const PRODUCT = "b90c972f2652962af2388d13d90bfd5c72586b5f";
+const TREE = "21ddc61c9e8507e656a02c83e573cbde88959961";
+const TITLE = "returns the natural command exit before yielding for the pending helper";
+const OUTPUT = "folio-029-command-finished";
+const EXIT_TEXT = `${OUTPUT}\n\nProcess exited with code 0.`;
+
+type Obj = Record<string, unknown>;
+function obj(x: unknown): Obj {
+  assert.ok(x !== null && typeof x === "object" && !Array.isArray(x));
+  return x as Obj;
+}
+function str(x: unknown): string {
+  assert.ok(typeof x === "string" && x.length > 0);
+  return x;
+}
+function hash(x: string): string {
+  return createHash("sha256").update(x, "utf8").digest("hex");
+}
+function digest(x: unknown): string {
+  function sort(v: unknown): unknown {
+    if (Array.isArray(v)) return v.map(sort);
+    if (v === null || typeof v !== "object") return v;
+    return Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+      .map(([k, val]) => [k, sort(val)]));
+  }
+  return hash(JSON.stringify(sort(x)));
+}
+
+type Call = {
+  name: string; args: Obj; id: string; item: string; owner?: string;
+};
+function call(name: string, args: Obj): Call {
+  const n = randomUUID().replaceAll("-", "");
+  return { name, args, id: `call_${n}`, item: `fc_${n}` };
+}
+function issue(res: ServerResponse, c: Call, runId: string) {
+  assert.equal(c.owner, undefined, "duplicate model tool request");
+  c.owner = str(runId);
+  writeToolCallResponse(res, {
+    ...{ type: "function_call", name: c.name, call_id: c.id, status: "completed" },
+    id: c.item, arguments: JSON.stringify(c.args),
+  }, `resp_${randomUUID()}`, 12, 3);
+}
+function matchesNativeId(c: Call, id: unknown) {
+  return id === c.id || id === `${c.id}|${c.item}`;
+}
+function textPart(x: unknown): string {
+  if (typeof x === "string") return x;
+  assert.ok(Array.isArray(x) && x.length === 1);
+  const p = obj(x[0]);
+  assert.ok(p.type === "text" || p.type === "input_text");
+  return str(p.text);
+}
+function outputOf(items: Obj[], c: Call): string {
+  const matching = items.filter(i => i.type === "function_call" && i.call_id === c.id);
+  assert.equal(matching.length, 1);
+  assert.equal(matching[0].name, c.name);
+  assert.deepEqual(JSON.parse(str(matching[0].arguments)), c.args);
+  const outputs = items.filter(i => i.type === "function_call_output" && i.call_id === c.id);
+  assert.equal(outputs.length, 1);
+  assert.ok(items.indexOf(outputs[0]) > items.indexOf(matching[0]));
+  return textPart(outputs[0].output);
+}
+
+it(TITLE, { timeout: 240_000, retry: 0 }, async ({ signal }) => {
+  const bind = {
+    validation: process.env.CASE_HEAD, product: process.env.CASE_PRODUCT,
+    tree: process.env.CASE_TREE, run: process.env.CASE_RUN, attempt: process.env.CASE_ATTEMPT,
+  };
+  assert.equal(bind.product, PRODUCT);
+  assert.equal(bind.tree, TREE);
+  assert.equal(bind.attempt, "1");
+  let stage = "setup";
+  try {
+    await withOpenClawTestState({
+      label: "folio-helper-command",
+      env: {
+        ...KERNEL_TEST_ENV, VITEST: process.env.VITEST,
+        OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+        OPENCLAW_EXEC_SHELL_SNAPSHOT: "0",
+      },
+    }, async state => {
+      const nonce = randomUUID();
+      const rootText = `Start the folio requester ${nonce}.`;
+      const middleText = `Coordinate the pending folio helper ${nonce}.`;
+      const leafText = `Hold the folio leaf ${nonce}.`;
+      const rootRun = randomUUID();
+      const releaseFile = path.join(state.workspaceDir, `release-${nonce}`);
+      const releaseCommand = () => {
+        if (!existsSync(releaseFile)) writeFileSync(releaseFile, "release\n", { flag: "wx" });
+      };
+      // Finite even if the observer disappears. No PTY, detached service, input,
+      // polling tool, or operator approval. The normal path uses the release file.
+      const js = `const fs=require("node:fs"),end=Date.now()+45000;` +
+        `const t=setInterval(()=>{if(fs.existsSync(${JSON.stringify(releaseFile)})||Date.now()>=end){` +
+        `clearInterval(t);process.stdout.write(${JSON.stringify(OUTPUT)})}},25)`;
+      const command = "node -e '" + js.replaceAll("'", "'\\''") + "'";
+      const spawn = (task: string) => call("sessions_spawn", {
+        task, runtime: "subagent", context: "isolated", cleanup: "keep",
+        expectsCompletionMessage: true, completionTarget: "parent",
+      });
+      const M = spawn(middleText), H = spawn(leafText);
+      const X = call("exec", { command, yieldMs: 10, timeoutSeconds: 75 });
+      const Y1 = call("sessions_yield", {}), Y2 = call("sessions_yield", {});
+      const calls = [M, H, X, Y1, Y2];
+      type Event = { run: string; data: Obj; at: number };
+      const events: Event[] = [];
+      let clock = 0, closing = false, released = false, leafHeld = false;
+      let error: unknown;
+      const next = () => ++clock;
+      const stopEvents = onAgentEvent(e => {
+        if (e.stream !== "tool" || (e.data.phase !== "start" && e.data.phase !== "result")) return;
+        events.push({run: e.runId, data: e.data, at: next()});
+      });
+      function entries(c: Call, phase: string) {
+        return events.filter(e => e.data.phase === phase && matchesNativeId(c, e.data.toolCallId));
+      }
+      function native(c: Call) {
+        const starts = entries(c, "start"), results = entries(c, "result");
+        assert.equal(starts.length, 1); assert.equal(results.length, 1);
+        const a = starts[0], b = results[0];
+        assert.equal(a.run, str(c.owner)); assert.equal(b.run, a.run);
+        assert.equal(a.data.name, c.name); assert.equal(b.data.name, c.name);
+        assert.deepEqual(a.data.args, c.args);
+        assert.equal(b.data.toolCallId, a.data.toolCallId);
+        assert.equal(b.data.isError, false); assert.ok(a.at < b.at);
+        const result = obj(b.data.result);
+        return { id: str(b.data.toolCallId), run: b.run, result, details: obj(result.details),
+          start: a.at, end: b.at };
+      }
+      async function until<T>(read: () => T | undefined): Promise<T> {
+        const end = Date.now() + 35_000;
+        for (;;) {
+          if (error) throw error;
+          signal.throwIfAborted();
+          if (closing || Date.now() >= end) throw Error("observation unavailable");
+          const v = read();
+          if (v !== undefined) return v;
+          await delay(15);
+        }
+      }
+      function observed(c: Call) {
+        return until(() => entries(c, "result").length ? native(c) : undefined);
+      }
+      let rootKey = "";
+      function owner(run: string, key: string) {
+        const a = resolveActiveEmbeddedRunOwnerByRunId(run);
+        if (!a) return undefined;
+        assert.equal(a.runId, run); assert.equal(a.sessionKey, key);
+        return { run, key, physical: str(a.sessionId) };
+      }
+      async function child(c: Call, parentKey: string, task: string) {
+        const n = await observed(c);
+        assert.equal(n.details.status, "accepted");
+        const run = str(n.details.runId), key = str(n.details.childSessionKey);
+        return until(() => {
+          const row = getSubagentRunByRunId(run);
+          if (!row) return undefined;
+          assert.equal(row.runId, run); assert.equal(row.childSessionKey, key);
+          assert.equal(row.requesterSessionKey, parentKey); assert.equal(row.task, task);
+          assert.equal(row.expectsCompletionMessage, true); assert.equal(row.completionTarget, "parent");
+          assert.notEqual(row.collect, true); assert.equal(row.execution.status, "running");
+          const a = owner(run, key);
+          if (!a) return undefined;
+          if (row.childSessionIdentity) assert.equal(row.childSessionIdentity.sessionId, a.physical);
+          return { ...a, issuer: n.run, spawnCall: n.id };
+        });
+      }
+      type Child = Awaited<ReturnType<typeof child>>;
+      let mid: Child | undefined, helper: Child | undefined;
+      const requester = async () => mid ??= await child(M, rootKey, middleText);
+      const pendingHelper = async () => helper ??= await child(H, (await requester()).key, leafText);
+      function unclaimed() {
+        assert.ok(mid && helper && leafHeld && !released);
+        const r = getSubagentRunByRunId(helper.run);
+        assert.ok(r); assert.equal(r.childSessionKey, helper.key);
+        assert.equal(r.requesterSessionKey, mid.key); assert.equal(r.requesterTurnRunId, mid.run);
+        assert.equal(r.execution.status, "running"); assert.equal(r.execution.outcome, undefined);
+        assert.notEqual(r.requesterTurnYielded, true); assert.notEqual(r.waitForMessage, true);
+        assert.notEqual(r.requesterSettleWake?.requesterYieldBatch, true);
+        assert.equal(owner(helper.run, helper.key)?.physical, helper.physical);
+        return { helper: hash(r.runId), key: hash(r.childSessionKey), issuer: hash(r.requesterTurnRunId),
+          running: r.execution.status === "running", claimed: Boolean(r.requesterTurnYielded),
+          waitBatch: Boolean(r.requesterSettleWake?.requesterYieldBatch), at: next() };
+      }
+      const releaseLeaf = Promise.withResolvers<void>();
+      let handle = "", finished: ReturnType<typeof getFinishedSession>;
+      let handleAt = 0, exitAt = 0, exitCode = -1, rawOutput = "", commandOwner = "";
+      let before: ReturnType<typeof unclaimed> | undefined, after: typeof before;
+      let first: ReturnType<typeof native> | undefined;
+      let appended: { entry: string; call: string; session: string; result: string; at: number } | undefined;
+      let pairedDigest = "", ackAt = 0, y2Issue = 0, midContinued = "";
+      const store = () => resolveSessionStorePathCore(undefined, { agentId: "main" });
+
+      // These observers delegate to the original preparation, submission and model
+      // callbacks. They neither edit a prompt nor supply any tool or provider result.
+      const builds = vi.spyOn(promptBuild, "prepareEmbeddedAttemptPromptContext");
+      const envelopes = vi.spyOn(spawnPrompt, "buildSubagentSpawnEnvelope");
+      type Submit = Parameters<typeof promptSubmit.submitEmbeddedAttemptPrompt>[0];
+      type ModelRequest = NonNullable<Submit["onModelRequest"]>;
+      type Opening = {
+        run: string; key: string; physical: string; model: string;
+        input: unknown; text: string; timestamp: number | undefined;
+      };
+      const openings: Opening[] = [];
+      const submit = promptSubmit.submitEmbeddedAttemptPrompt;
+      const submissions = vi.spyOn(promptSubmit, "submitEmbeddedAttemptPrompt").mockImplementation(p => {
+        const prior = p.onModelRequest;
+        let firstForeground = true;
+        const observe: ModelRequest = (...args) => {
+          if (firstForeground) {
+            firstForeground = false;
+            const reg = p.registration;
+            if (reg?.handle.runId && reg.sessionKey) {
+              const [model, context] = args;
+              // Fresh root and isolated children only. A second untyped user
+              // instruction, even one following the correct task, is ambiguous.
+              const messages = context.messages.map(obj);
+              const typedNeighbor = (m: Obj) => {
+                const op = m.operatorMessage;
+                return (op !== null && typeof op === "object" &&
+                  typeof (op as Obj).turnScoped === "boolean") ||
+                  (m.runtimeContext !== null && typeof m.runtimeContext === "object");
+              };
+              const authored = messages.filter(m => m.role === "user" && !typedNeighbor(m));
+              if (messages.every(m => m.role === "user") && authored.length === 1) {
+                const u = authored[0];
+                const t = typeof u.content === "string" ? u.content :
+                  Array.isArray(u.content) && u.content.length === 1 &&
+                  u.content[0]?.type === "text" ? u.content[0].text : undefined;
+                if (typeof t === "string") {
+                  // Rebuild from the bound typed context, without takeCompactedInput.
+                  // This also accounts for instruction relocation into a user item.
+                  const expected = buildOpenAIResponsesParams(model, context, undefined);
+                  openings.push({ run: reg.handle.runId, key: reg.sessionKey,
+                    physical: reg.sessionId, model: expected.model,
+                    input: JSON.parse(JSON.stringify(expected.input)), text: t,
+                    timestamp: typeof u.timestamp === "number" ? u.timestamp : undefined });
+                }
+              }
+            }
+          }
+          return prior?.(...args);
+        };
+        return submit({ ...p, onModelRequest: observe });
+      });
+
+      async function opening(body: Obj, items: Obj[]) {
+        if (items.some(i => i.type === "function_call" || i.type === "function_call_output")) return;
+        const hits = openings.filter(c => c.model === body.model && isDeepStrictEqual(c.input, items));
+        if (!hits.length) return;
+        assert.equal(hits.length, 1, "opening matched more than one bound request");
+        const c = hits[0];
+        let task: string;
+        const originals = new Set<string>();
+        if (c.run === rootRun && c.key === rootKey) {
+          task = rootText;
+        } else {
+          const es = envelopes.mock.calls.flatMap(([a], i) =>
+            a.childSessionKey === c.key ? [{ a, ret: envelopes.mock.results[i] }] : []);
+          if (!es.length) return;
+          assert.equal(es.length, 1);
+          const { a, ret } = es[0];
+          assert.equal(ret.type, "return");
+          assert.equal(a.spawnMode, "run"); assert.equal(a.completionMode, "announce");
+          task = a.task;
+          if (task !== middleText && task !== leafText) return;
+          const actual = task === middleText ? await requester() : await pendingHelper();
+          assert.equal(actual.run, c.run); assert.equal(actual.key, c.key);
+          assert.equal(actual.physical, c.physical);
+          assert.equal(a.requesterSessionKey, task === middleText ? rootKey : (await requester()).key);
+          // The complete stock envelope for this accepted child, not an envelope
+          // inferred by stripping text from the HTTP request.
+          originals.add(str(obj(ret.value).message));
+        }
+        originals.add(task);
+        assert.equal(owner(c.run, c.key)?.physical, c.physical);
+        const bs = builds.mock.calls.flatMap(([a], i) =>
+          a.attempt.runId === c.run && a.attempt.sessionKey === c.key &&
+          a.attempt.sessionId === c.physical ? [{a, ret: builds.mock.results[i]}] : []);
+        assert.equal(bs.length, 1);
+        const { a, ret } = bs[0];
+        assert.equal(ret.type, "return");
+        const prepared = await ret.value;
+        const recorded = a.preparedUserTurnMessage;
+        assert.ok(!recorded || recorded.role === "user");
+        const arrival = recorded?.role === "user" ? readSenderArrival(recorded) : undefined;
+        const stamp = arrival?.timestamp ?? prepared.currentUserTimestampOverride?.timestamp ?? c.timestamp;
+        assert.ok(typeof stamp === "number" && Number.isFinite(stamp));
+        const zone = arrival?.timezone ?? a.boundaryTimezone;
+        const prefix = a.includeBoundaryTimestamp && zone
+          ? buildTimestampPrefix(new Date(stamp), { timezone: zone }) : undefined;
+        const validSource = (s: string) => [...originals].some(original =>
+          s === original || (!!prefix && s === prefix + original));
+        assert.ok(validSource(prepared.promptForSession), "wrong current transcript instruction");
+        assert.ok(validSource(prepared.promptForModel), "wrong current model instruction");
+
+        // Independently project the checked source. Do not let a saved model-text
+        // override turn a different authored instruction into a matching one.
+        let clean = recorded;
+        if (recorded?.role === "user") {
+          const copy = { ...recorded };
+          const metadata: unknown = Reflect.get(copy, "__openclaw");
+          if (metadata && typeof metadata === "object") {
+            const m = { ...obj(metadata) };
+            delete m.modelPromptProjection;
+            Reflect.set(copy, "__openclaw", m);
+          }
+          clean = copy;
+        }
+        const projected = normalizeCurrentPromptTextForLlmBoundary({
+          prompt: prepared.promptForModel, sessionVersion: a.isRawModelRun ? undefined : a.sessionVersion,
+          supportsTurnInstructionReferences: a.supportsTurnInstructionReferences,
+          timezone: a.boundaryTimezone, includeTimestamp: a.includeBoundaryTimestamp,
+          currentUserTimestamp: stamp, currentUserTranscriptMessage: clean,
+        });
+        assert.equal(c.text, projected, "complete authored HTTP projection does not match this turn");
+        return task;
+      }
+
+      const fixture = createChatFixture("folio-helper-command", {
+        // Exactly the existing server.subagent-yielded-command-reply fixture policy.
+        configure: cfg => ({
+          ...cfg, plugins: { slots: { memory: "none" } },
+          tools: { profile: "coding", toolSearch: false, exec: { host: "gateway", mode: "full" } },
+        }),
+        respond: async (raw, _header, response) => {
+          try {
+            if (closing || error) return "NO_REPLY";
+            if (isCompletionCheckRequest(raw)) return "NO_REPLY";
+            const body = obj(JSON.parse(raw));
+            if (!Array.isArray(body.input)) return "NO_REPLY";
+            const items = body.input.map(obj);
+            const has = (c: Call) => items.some(i => i.type === "function_call_output" && i.call_id === c.id);
+            if (has(Y2)) return "NO_REPLY";
+
+            if (has(Y1)) {
+              stage = "saved-first";
+              const m = await requester();
+              const n = await observed(Y1);
+              assert.equal(n.run, m.run);
+              assert.deepEqual(owner(m.run, m.key), { run: m.run, key: m.key, physical: m.physical });
+              midContinued = m.run;
+              assert.equal(n.details.status, "exec_exited");
+              assert.ok(Array.isArray(n.details.results) && n.details.results.length === 1);
+              const result = obj(n.details.results[0]);
+              assert.equal(result.sessionId, handle); assert.equal(result.exitCode, 0);
+              assert.equal(result.status, "completed"); assert.equal(result.output, EXIT_TEXT);
+              assert.equal(textPart(n.result.content), JSON.stringify(n.details));
+              const pair = JSON.parse(outputOf(items, Y1));
+              assert.deepEqual(pair, n.details); pairedDigest = digest(pair);
+              first = n;
+              after = unclaimed();
+
+              // A second observation: the committed message, not a provider echo,
+              // a tool event, a prepared append, or a call to the acknowledgment hook.
+              const saved = await loadTranscriptEvents({
+                storePath: store(), agentId: "main", sessionKey: m.key,
+                sessionId: m.physical, readConsistency: "latest",
+              });
+              const matches = saved.map(obj).filter(e => {
+                const msg = e.message as Obj | undefined;
+                return e.type === "message" && msg?.role === "toolResult" && msg.toolCallId === n.id;
+              });
+              assert.equal(matches.length, 1);
+              const e = matches[0], msg = obj(e.message);
+              assert.equal(msg.toolName, "sessions_yield"); assert.notEqual(msg.isError, true);
+              assert.deepEqual(msg.details, n.details); assert.deepEqual(msg.content, n.result.content);
+              appended = { entry: hash(str(e.id)), call: hash(str(msg.toolCallId)), session: hash(m.physical),
+                result: digest({ content: msg.content, details: msg.details }), at: next() };
+              assert.ok(finished && finished.id === handle);
+              assert.equal(finished.terminalPollObserved, true);
+              assert.ok(!listUnclaimedExecExits({sessionKey:m.key, agentId:"main"}, finished.scopeKey)
+                .some(p => p.id === handle));
+              ackAt = next();
+              stage = "yield-two"; y2Issue = next();
+              issue(response, Y2, m.run);
+              return undefined;
+            }
+
+            if (has(X)) {
+              stage = "natural-exit";
+              const m = await requester(), x = await observed(X);
+              assert.equal(x.run, m.run); assert.equal(x.details.status, "running");
+              handle = str(x.details.sessionId);
+              assert.ok(Array.isArray(x.result.content) && x.result.content.length === 1);
+              assert.equal(obj(x.result.content[0]).type, "text");
+              const nativeText = extractToolResultText(x.result.content);
+              const pid = x.details.pid ?? "n/a";
+              const statusLine = `Command still running (session ${handle}, pid ${pid})`;
+              assert.equal(nativeText.split("\n").filter(line =>
+                line.startsWith(statusLine + ". ") || line.startsWith(statusLine + ", times out in ")).length, 1);
+              const wireText = outputOf(items, X);
+              assert.equal(wireText, nativeText);
+              const [wireResult] = items.filter(i => i.type === "function_call_output" && i.call_id === X.id);
+              assert.equal(wireResult.output, nativeText, "expected stock text-only Responses serialization");
+              const running = getSession(handle);
+              assert.ok(running && !running.exited);
+              assert.equal(running.command, command); assert.equal(running.startedByRunId, m.run);
+              assert.equal(running.sessionKey, m.key); assert.notEqual(running.independentService, true);
+              handleAt = next(); releaseCommand();
+              finished = await until(() => {
+                const f = getFinishedSession(handle);
+                return f?.exited && !f.finalizing ? f : undefined;
+              });
+              const f = finished;
+              assert.equal(f.id, handle); assert.equal(f.startedByRunId, m.run);
+              assert.equal(f.exitWakeAfterYield, true); assert.equal(f.terminalStatus, "completed");
+              assert.equal(f.exitCode, 0); assert.equal(f.exitReason, "exit"); assert.ok(f.exitSignal == null);
+              assert.ok(!f.cancellationRequested && !f.requestCancelled && !f.finalizationFailed && !f.truncated);
+              assert.notEqual(f.terminalPollObserved, true); assert.equal(f.aggregated, OUTPUT);
+              assert.deepEqual(listUnclaimedExecExits({sessionKey:m.key, agentId:"main"}, f.scopeKey)
+                .filter(p => p.startedByRunId === m.run).map(p => p.id), [handle]);
+              rawOutput = f.aggregated; exitCode = f.exitCode; commandOwner = str(f.startedByRunId);
+              exitAt = next(); before = unclaimed();
+              stage = "yield-one"; issue(response, Y1, m.run);
+              return undefined;
+            }
+
+            if (has(H)) {
+              stage = "helper-admission";
+              const m = await requester();
+              const h = await pendingHelper(), receipt = obj(JSON.parse(outputOf(items, H)));
+              assert.equal(receipt.status, "accepted"); assert.equal(receipt.runId, h.run);
+              assert.equal(receipt.childSessionKey, h.key);
+              await until(() => leafHeld ? true : undefined);
+              unclaimed();
+              stage = "command"; issue(response, X, m.run);
+              return undefined;
+            }
+            if (has(M)) {
+              const n = await observed(M), receipt = obj(JSON.parse(outputOf(items, M)));
+              assert.equal(n.run, rootRun); assert.equal(receipt.runId, n.details.runId);
+              assert.equal(receipt.childSessionKey, n.details.childSessionKey);
+              return "The requester has started.";
+            }
+            const current = await opening(body, items);
+            if (current === leafText) {
+              const h = await pendingHelper();
+              assert.equal(h.issuer, (await requester()).run);
+              assert.equal(leafHeld, false); leafHeld = true;
+              // Closing the Gateway on an inconclusive path does not publish a
+              // fabricated successful completion for this held helper.
+              if (response.destroyed) throw Error("helper response already closed");
+              await Promise.race([releaseLeaf.promise, new Promise<void>(resolve =>
+                response.once("close", () => resolve()))]);
+              return released && !response.destroyed ? "The folio helper is complete." : undefined;
+            }
+            if (current === middleText) {
+              const m = await requester(); issue(response, H, m.run); return undefined;
+            }
+            if (current === rootText) {
+              assert.ok(owner(rootRun, rootKey)); issue(response, M, rootRun); return undefined;
+            }
+            return "NO_REPLY";
+          } catch (e) {
+            error ??= e; return "NO_REPLY";
+          }
+        },
+      });
+
+      await runQaGatewayFixture(async () => {
+        await fixture.start();
+        const created = await fixture.client.request<{key:string}>("sessions.create", {agentId:"main"});
+        rootKey = str(created.key); stage = "requester";
+        const accepted = await fixture.client.request<{runId:string;status:string}>("chat.send", {
+          sessionKey: rootKey, message: rootText, idempotencyKey: rootRun, deliver: false,
+        });
+        assert.equal(accepted.runId, rootRun); assert.equal(accepted.status, "started");
+
+        const second = await observed(Y2);
+        assert.ok(mid && helper && finished && first && before && after && appended);
+        const m = mid, h = helper, y = first;
+        assert.equal(second.run, m.run); assert.notEqual(second.id, y.id);
+        assert.deepEqual(second.details, {status:"yielded"});
+        assert.deepEqual(JSON.parse(textPart(second.result.content)), second.details);
+        stage = "helper-wake";
+        const wake = await until(() => {
+          const row = getSubagentRunByRunId(h.run);
+          assert.ok(row && row.runId === h.run && row.childSessionKey === h.key);
+          assert.equal(row.requesterSessionKey, m.key);
+          assert.equal(row.execution.status, "running"); assert.equal(row.execution.outcome, undefined);
+          const w = row.requesterSettleWake;
+          if (!w?.requesterYieldBatch) return undefined;
+          assert.equal(w.status, "pending"); assert.equal(w.requesterRunId, second.run);
+          assert.deepEqual(w.batchRunIds, [h.run]); assert.equal(w.pauseNotice, undefined);
+          return { helper:hash(row.runId), key:hash(row.childSessionKey), requester:hash(w.requesterRunId),
+            cohort:w.batchRunIds.map(hash), status:w.status, running:true, at:next() };
+        });
+        assert.ok(leafHeld && !released);
+        const midStarts = events.filter(e => e.run === m.run && e.data.phase === "start");
+        const midResults = events.filter(e => e.run === m.run && e.data.phase === "result");
+        for (const list of [midStarts,midResults]) {
+          assert.deepEqual(list.map(e=>e.data.name),["sessions_spawn","exec","sessions_yield","sessions_yield"]);
+          assert.deepEqual(list.map(e=>e.data.toolCallId),[native(H).id,native(X).id,y.id,second.id]);
+        }
+        assert.equal(fixture.errors.length, 0);
+        const releaseAt = next(); released = true; releaseLeaf.resolve();
+        const childWitness = (c: Child) => ({
+          run:hash(c.run), key:hash(c.key), session:hash(c.physical),
+          issuer:hash(c.issuer), spawn:hash(c.spawnCall),
+        });
+        const item = obj((y.details.results as unknown[])[0]);
+        const payload = JSON.stringify({
+          ...bind, root:hash(rootRun), requester:childWitness(m), helper:childWitness(h),
+          command:{ run:hash(commandOwner), call:hash(native(X).id), handle:hash(handle),
+            output:hash(rawOutput), code:exitCode, reason:finished.exitReason, signal:finished.exitSignal ?? null,
+            returnedAt:handleAt, exitAt },
+          before, after,
+          first:{ run:hash(y.run), call:hash(y.id), status:y.details.status, count:(y.details.results as unknown[]).length,
+            handle:hash(str(item.sessionId)), code:item.exitCode, output:hash(str(item.output)),
+            details:digest(y.details), result:digest({content:y.result.content,details:y.details}),
+            start:y.start, end:y.end },
+          appended, continued:hash(midContinued), paired:pairedDigest, ackAt,
+          second:{run:hash(second.run),call:hash(second.id),status:second.details.status,
+            repeat:Object.hasOwn(second.details,"results"),issue:y2Issue,start:second.start,end:second.end},
+          wake, releaseAt, calls:midStarts.length, results:midResults.length,
+        });
+        assert.ok(Buffer.byteLength(payload)<=6000);
+        await writeFile("/evidence/case.tmp",payload,{flag:"wx"});
+        await rename("/evidence/case.tmp","/evidence/case.json"); stage="complete";
+      }, async () => {
+        closing = true; releaseCommand();
+        try { await fixture.close(); } finally {
+          submissions.mockRestore(); envelopes.mockRestore(); builds.mockRestore(); stopEvents();
+        }
+      });
+    });
+  } finally {
+    const diag = JSON.stringify({...bind,stage});
+    assert.ok(Buffer.byteLength(diag)<=1024);
+    await writeFile("/evidence/diagnostic.json",diag,{flag:"wx"});
+  }
+});
