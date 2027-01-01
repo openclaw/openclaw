@@ -210,6 +210,7 @@ it.each(["operator", "photo", "channel", "spawn", "reset", "rewind", "advisor"] 
       fixture.input.attempt.sessionPersistence = "detached";
       fixture.input.attempt.sessionForkRequest = { recentHistory: true, ownOutputLimit: false };
     }
+    const photo = via === "photo" || via === "advisor";
     const reply = createAssistantOutput(model);
     reply.content = [{ type: "text", text: "Blue was chosen." }];
     const original = [
@@ -217,9 +218,7 @@ it.each(["operator", "photo", "channel", "spawn", "reset", "rewind", "advisor"] 
         role: "user" as const,
         content: [
           { type: "text" as const, text: "Archived ledger. ".repeat(2_000) },
-          ...(via === "photo"
-            ? [{ type: "image" as const, data: "aGVsbG8=", mimeType: "image/png" }]
-            : []),
+          ...(photo ? [{ type: "image" as const, data: "aGVsbG8=", mimeType: "image/png" }] : []),
         ],
         timestamp: 1,
       },
@@ -246,7 +245,7 @@ it.each(["operator", "photo", "channel", "spawn", "reset", "rewind", "advisor"] 
     ]);
     if (via === "reset") {
       await manager.appendResetBoundaryAsync("reset", "r3");
-    } else if (via === "photo") {
+    } else if (photo) {
       await manager.appendCustomEntryAsync(IMAGE_OMISSION_CUSTOM_TYPE, {
         omissions: [{ id: "r0", savedBytes: 8 }],
       });

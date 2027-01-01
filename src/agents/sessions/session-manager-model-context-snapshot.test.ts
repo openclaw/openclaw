@@ -5,7 +5,6 @@ import { DatabaseSync } from "node:sqlite";
 import { serialize } from "node:v8";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
-import { IMAGE_OMISSION_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/image-omission.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { makeUserMessage as userMessage } from "../../../test/helpers/user-message.js";
 import { keepSqliteWorkersWarm } from "../../../test/setup-removed-databases.js";
@@ -59,7 +58,6 @@ import {
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { withRestoredMocks } from "../../test-utils/vitest-spies.js";
-import { projectCopiedForkMessages } from "../embedded-agent-runner/run/fork-working-context.js";
 import { createEnteredGate, waitForGate } from "../entered-gate.test-support.js";
 keepSqliteWorkersWarm();
 import {
@@ -67,7 +65,6 @@ import {
   sessionManagerReloadTranscriptCohort,
 } from "./session-manager-core.js";
 import {
-  sessionManagerInheritedMessages,
   sessionManagerPrepareCurrentTurnReplay,
   sessionManagerReadInitialContext,
 } from "./session-manager-current-turn.js";
@@ -652,85 +649,6 @@ it.each([
           { role: "user", content: "follow-up 2" },
         ]);
       });
-    }),
-);
-
-it.each([
-  ["normal", 200],
-  ["over the history limit", 20],
-] as const)(
-  "recognises an inherited message with an omitted photo on a %s load",
-  (name, maxEvents) =>
-    withTranscriptState("fork-photo", async ({ scope: target }) => {
-      const timestamp = "2026-08-30T00:00:00.000Z";
-      const row = (index: number, value: object) => ({
-        type: "message",
-        id: `r${index}`,
-        parentId: index ? `r${index - 1}` : null,
-        timestamp,
-        message: value,
-      });
-      await importSqliteSessionRows({
-        ...target,
-        entry: { sessionId: target.sessionId, updatedAt: 1 },
-        readTranscriptEvents: (append) =>
-          [
-            {
-              type: "session",
-              version: CURRENT_SESSION_VERSION,
-              id: target.sessionId,
-              parentSession: "parent",
-              inheritedThrough: ["r29"],
-            },
-            row(0, {
-              role: "user",
-              content: [
-                { type: "text", text: "photo" },
-                { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
-              ],
-              timestamp: 1,
-            }),
-            ...Array.from({ length: 29 }, (_, index) =>
-              row(
-                index + 1,
-                index % 2 ? userMessage(`old ${index + 1}`, 1) : assistantText(`old ${index + 1}`),
-              ),
-            ),
-            {
-              type: "custom",
-              id: "omission",
-              parentId: "r29",
-              timestamp,
-              customType: IMAGE_OMISSION_CUSTOM_TYPE,
-              data: { omissions: [{ id: "r0", savedBytes: 8 }] },
-            },
-            { ...row(30, userMessage("own", 1)), parentId: "omission" },
-          ].forEach(append),
-      });
-      await waitForSessionTranscriptProjection(target);
-      await withSelectedTranscriptReader(
-        target,
-        async () => {
-          const limits = { maxBytes: 1_000_000, maxEvents };
-          const manager = await SessionManager[sessionManagerOpenTranscriptCohort](
-            target,
-            limits,
-            { sessionKey: target.sessionKey, entryIds: [] },
-            () => {},
-          );
-          const historyGuard = name !== "normal";
-          expect(manager.getHistoryGuardPressure(limits).shouldCompact).toBe(historyGuard);
-          const { messages } = await manager[sessionManagerReadInitialContext]({ historyGuard });
-          expect(JSON.stringify(messages[0])).toContain("image omitted");
-          const inherited = manager[sessionManagerInheritedMessages]?.();
-          expect(inherited).toBeDefined();
-          const recognised = projectCopiedForkMessages(messages, inherited!).map(
-            (message) => Object.getOwnPropertySymbols(message).length > 0,
-          );
-          expect(recognised).toEqual(messages.map((_, index) => index < messages.length - 1));
-        },
-        true,
-      );
     }),
 );
 
