@@ -3958,9 +3958,17 @@ describe("prepareCliRunContext", () => {
     { provider: "claude-cli", requester: true, older: 8, stopped: true },
     { provider: "claude-cli", requester: true, older: 1, longCaption: true },
     { provider: "claude-cli", requester: true, older: 7, longCaption: true, separateOlder: true },
+    {
+      provider: "claude-cli",
+      requester: false,
+      older: 8,
+      stopped: true,
+      separateOlder: true,
+      stoppedFirst: true,
+    },
   ])(
-    "gives a fresh $provider fork screenshots from answered parent turns (requester: $requester, older: $older, stopped: $stopped, caption: $longCaption)",
-    async ({ provider, requester, older, stopped, longCaption, separateOlder }) => {
+    "gives a fresh $provider fork screenshots from answered parent turns (requester: $requester, older: $older, stopped: $stopped, stoppedFirst: $stoppedFirst, caption: $longCaption)",
+    async ({ provider, requester, older, stopped, longCaption, separateOlder, stoppedFirst }) => {
       const { dir, sessionTarget } = fixture.session;
       setCliBackendForPrepareTest(
         provider === "claude-cli"
@@ -3981,9 +3989,31 @@ describe("prepareCliRunContext", () => {
       const olderCaption = longCaption
         ? "What is in this screenshot?".padEnd(11_000, "o")
         : "What is in this screenshot?";
+      const stoppedPng = createSolidPngBuffer(1, 1, { r: 15, g: 125, b: 255 });
+      const appendStopped = async () => {
+        const savedStopped = await saveMediaBuffer(stoppedPng, "image/png");
+        const stoppedMessage = {
+          ...makeUserMessage("Read the stopped screenshot.", stoppedFirst ? 1 : 2),
+          idempotencyKey: "stopped:user",
+          __openclaw: {
+            media: [{ kind: "image", url: `media://inbound/${savedStopped.id}` }],
+            mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+          },
+        };
+        await parent.appendMessageAsync(stoppedMessage);
+        const partial = await appendInjectedAssistantMessageToTranscript({
+          ...sessionTarget,
+          message: "The stopped picture shows",
+          abortMeta: { aborted: true, origin: "rpc", runId: "stopped" },
+        });
+        expect(partial.ok).toBe(true);
+      };
+      if (stopped && stoppedFirst) {
+        await appendStopped();
+      }
       for (const media of separateOlder ? saved.map((image) => [image]) : [saved]) {
         const screenshot = {
-          ...makeUserMessage(olderCaption, 1),
+          ...makeUserMessage(olderCaption, stoppedFirst ? 2 : 1),
           __openclaw: {
             media: media.map((image) => ({ kind: "image", url: `media://inbound/${image.id}` })),
             mediaImageLayout: {
@@ -3998,24 +4028,8 @@ describe("prepareCliRunContext", () => {
         });
         expect(reply.ok).toBe(true);
       }
-      const stoppedPng = createSolidPngBuffer(1, 1, { r: 15, g: 125, b: 255 });
-      if (stopped) {
-        const savedStopped = await saveMediaBuffer(stoppedPng, "image/png");
-        const stoppedMessage = {
-          ...makeUserMessage("Read the stopped screenshot.", 2),
-          idempotencyKey: "stopped:user",
-          __openclaw: {
-            media: [{ kind: "image", url: `media://inbound/${savedStopped.id}` }],
-            mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
-          },
-        };
-        await parent.appendMessageAsync(stoppedMessage);
-        const partial = await appendInjectedAssistantMessageToTranscript({
-          ...sessionTarget,
-          message: "The stopped picture shows",
-          abortMeta: { aborted: true, origin: "rpc", runId: "stopped" },
-        });
-        expect(partial.ok).toBe(true);
+      if (stopped && !stoppedFirst) {
+        await appendStopped();
       }
       const sessionKey = "agent:main:subagent:screenshot-fork";
       const currentPng = createSolidPngBuffer(1, 1, { r: 10, g: 180, b: 240 });
@@ -4062,15 +4076,14 @@ describe("prepareCliRunContext", () => {
       await recorder.persistApproved();
 
       const fresh = await fixture.prepare({ ...child, userTurnTranscriptRecorder: recorder });
-      expect([fresh.openClawHistoryPrompt, fresh.resumeContext].join("\n")).toContain(
-        "What is in this screenshot?",
-      );
+      expect(fresh.openClawHistoryPrompt).toContain("What is in this screenshot?");
       expect([fresh.openClawHistoryPrompt, fresh.resumeContext].join("\n")).toContain(
         requestCaption,
       );
       const images = fresh.historyImages ?? fresh.forkImages;
+      const expectedAnswered = stoppedFirst ? pngs.slice(-7) : pngs;
       expect(images?.map((image) => image.data)).toEqual(
-        [...(requester ? [currentPng] : []), ...(stopped ? [stoppedPng] : []), ...pngs]
+        [...(requester ? [currentPng] : []), ...(stopped ? [stoppedPng] : []), ...expectedAnswered]
           .slice(0, 8)
           .map((png) => png.toString("base64")),
       );
@@ -4083,15 +4096,18 @@ describe("prepareCliRunContext", () => {
         );
         const captions: unknown = JSON.parse(json);
         expect(captions).toMatchObject([
+          ...(stopped && stoppedFirst
+            ? [{ content: expect.stringContaining("Read the stopped screenshot."), images: [1] }]
+            : []),
           ...(separateOlder
-            ? pngs.map((_, index) => ({ images: [index + 1] }))
+            ? expectedAnswered.map((_, index) => ({ images: [index + (stoppedFirst ? 2 : 1)] }))
             : [
                 {
-                  content: expect.stringContaining("What is in this screenshot?"),
+                  reference: "[Image message 1]",
                   images: pngs.map((_, index) => index + 1),
                 },
               ]),
-          ...(stopped
+          ...(stopped && !stoppedFirst
             ? [
                 {
                   content: expect.stringContaining("Read the stopped screenshot."),
