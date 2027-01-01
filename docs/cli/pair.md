@@ -13,9 +13,12 @@ Approve a browser that is showing a pairing code. Choose **Pair this browser** i
 ```bash
 openclaw pair ABCD-EFGH
 openclaw pair work:ABCD-EFGH
+openclaw pair dev:ABCD-EFGH --port 19002
 ```
 
 A code from a Gateway with a named profile starts with that profile, such as `work:`. The command then connects to that profile. If you also pass `--profile`, it must match.
+
+Copy the full command shown in the browser. It includes the running Gateway's port, which can differ from the saved port.
 
 The command shows the browser and asks before it approves:
 

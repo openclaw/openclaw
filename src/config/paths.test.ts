@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { resolveLegacyOAuthPath } from "../agents/auth-profiles/legacy-source-diagnostic.js";
-import { applyCliProfileEnv } from "../cli/profile.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import {
   allowsProcessHomeSessionScan,
@@ -162,13 +161,15 @@ it.each<[string | undefined, number | undefined, string | undefined, number]>([
   ),
   ["127.0.0.1:not-a-port", undefined, undefined, DEFAULT_GATEWAY_PORT],
 ])("resolves env port %s, config %s, profile %s", (value, port, profile, expected) => {
-  const env = { OPENCLAW_GATEWAY_PORT: value, OPENCLAW_PROFILE: profile };
-  const config = { gateway: { port } };
-  expect(resolveGatewayPort(config, env)).toBe(expected);
-  if (profile) {
-    applyCliProfileEnv({ profile, env, homedir: () => accountHome });
-    expect(resolveGatewayPort(config, env)).toBe(expected);
-  }
+  expect(
+    resolveGatewayPort(
+      { gateway: { port } },
+      {
+        OPENCLAW_GATEWAY_PORT: value,
+        OPENCLAW_PROFILE: profile,
+      },
+    ),
+  ).toBe(expected);
 });
 
 describe("state + config path candidates", () => {

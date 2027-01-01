@@ -76,9 +76,14 @@ function verifyBrowserPairProof(action: BrowserPairAction, body: BrowserPairBody
 export function buildBrowserPairCommand(
   code: string,
   env: NodeJS.ProcessEnv = process.env,
+  port?: number,
 ): string {
   const displayCode = formatBrowserPairCode(code, normalizeProfileName(env.OPENCLAW_PROFILE));
-  return formatCliCommand(`openclaw pair ${displayCode}`, { ...env, OPENCLAW_PROFILE: undefined });
+  const portFlag = port === undefined ? "" : ` --port ${port}`;
+  return formatCliCommand(`openclaw pair ${displayCode}${portFlag}`, {
+    ...env,
+    OPENCLAW_PROFILE: undefined,
+  });
 }
 
 function boundedMetadata(value: string | undefined): string | undefined {
@@ -160,7 +165,7 @@ export async function handleBrowserPairHttpRequest(params: {
           requestId,
           code,
           expiresAtMs,
-          command: buildBrowserPairCommand(code),
+          command: buildBrowserPairCommand(code, process.env, req.socket.localPort),
         });
         return;
       }

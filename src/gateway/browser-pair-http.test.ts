@@ -25,14 +25,27 @@ it.each([
   expect(String(res.body).includes("origin_not_allowed")).toBe(status === 403);
 });
 
-it.each([
-  ["the default profile", {}, "openclaw pair ABCD-EFGH"],
-  ["a named profile", { OPENCLAW_PROFILE: "work" }, "openclaw pair work:ABCD-EFGH"],
+it.each<[string, NodeJS.ProcessEnv, number | undefined, string]>([
+  ["the default profile", {}, 18789, "openclaw pair ABCD-EFGH --port 18789"],
+  [
+    "a named profile",
+    { OPENCLAW_PROFILE: "work" },
+    19002,
+    "openclaw pair work:ABCD-EFGH --port 19002",
+  ],
+  [
+    "a dev listener whose port differs from its environment",
+    { OPENCLAW_PROFILE: "dev", OPENCLAW_GATEWAY_PORT: "19001" },
+    19002,
+    "openclaw pair dev:ABCD-EFGH --port 19002",
+  ],
   [
     "a container",
     { OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: "demo" },
-    "openclaw --container demo pair work:ABCD-EFGH",
+    19003,
+    "openclaw --container demo pair work:ABCD-EFGH --port 19003",
   ],
-])("targets the issuing Gateway on %s", (_name, env, command) => {
-  expect(buildBrowserPairCommand("ABCDEFGH", env)).toBe(command);
+  ["a socket without a TCP port", {}, undefined, "openclaw pair ABCD-EFGH"],
+])("targets the issuing Gateway on %s", (_name, env, port, command) => {
+  expect(buildBrowserPairCommand("ABCDEFGH", env, port)).toBe(command);
 });

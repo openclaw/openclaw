@@ -33,7 +33,7 @@ import {
 installGatewayTestHooks({ scope: "suite" });
 
 type Browser = ReturnType<typeof loadDeviceIdentity>;
-type Started = { requestId: string; code: string; expiresAtMs: number };
+type Started = { requestId: string; code: string; expiresAtMs: number; command: string };
 
 let harness: Awaited<ReturnType<typeof createGatewaySuiteHarness>>;
 let adminSocket: WebSocket;
@@ -187,6 +187,7 @@ describe("browser device-code pairing", () => {
     const stranger = newBrowser();
     const started = await start(browser);
     const { requestId, code } = started;
+    expect(started.command).toContain(` --port ${harness.port}`);
     expect(code).toMatch(/^[A-HJ-NP-Z2-9]{8}$/u);
     expect(await start(browser)).toEqual(started);
 
