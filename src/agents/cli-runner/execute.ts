@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { parse as parseSemver } from "semver";
+import { sessionEntryForkedFromParent } from "../../config/sessions/session-entry-lineage.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { isTruthyEnvValue } from "../../infra/env.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
@@ -379,20 +380,35 @@ export async function executePreparedCliRun(
     !encodedInput &&
     inputImages.length > 0
   ) {
-    imagePayload = await prepareCliPromptImagePayload({
-      ...imagePayloadInput,
-      prompt: imageNotice
-        ? composeCliPromptContext(prompt, {
-            appendContext: `${imageNotice.replace("Attached screenshots", "Screenshot file references")} These are file references, not inline images. If their contents are not visible, report the screenshots as unavailable.`,
-          })
-        : prompt,
-      preparedImages: inputImages.map((image) => ({
-        type: "image" as const,
-        data: image.data,
-        mimeType: image.mimeType,
-      })),
-      structuredImages: false,
-    });
+    try {
+      imagePayload = await prepareCliPromptImagePayload({
+        ...imagePayloadInput,
+        prompt: imageNotice
+          ? composeCliPromptContext(prompt, {
+              appendContext: `${imageNotice.replace("Attached screenshots", "Screenshot file references")} These are file references, not inline images. If their contents are not visible, report the screenshots as unavailable.`,
+            })
+          : prompt,
+        preparedImages: inputImages.map((image) => ({
+          type: "image" as const,
+          data: image.data,
+          mimeType: image.mimeType,
+        })),
+        structuredImages: false,
+      });
+    } catch (error) {
+      if (!historyImages?.length || sessionEntryForkedFromParent(params.sessionEntry)) {
+        throw error;
+      }
+      imagePayload = await prepareCliPromptImagePayload({
+        ...imagePayloadInput,
+        prompt: composeCliPromptContext(prompt, {
+          appendContext:
+            "Earlier screenshots are unavailable. Any newly attached images are listed below.",
+        }),
+        preparedImages: imagePayload.images ?? options?.promptImages ?? [],
+        structuredImages: false,
+      });
+    }
     prompt = imagePayload.prompt;
   } else {
     prompt = imagePrompt;
