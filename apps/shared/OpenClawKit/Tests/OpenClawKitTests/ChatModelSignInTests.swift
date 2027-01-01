@@ -291,9 +291,61 @@ struct ChatModelSignInTests {
         await model.cancel()
 
         #expect(statusReads == 3)
-        #expect(model.outcome == (wasSaved ? nil : .ended(status: "cancelled", error: nil)))
+        #expect(model.outcome == nil)
+        #expect(model.authStatus?.providers.first?.profiles?.isEmpty == !wasSaved)
         #expect(model.sessionID == nil)
         #expect(!model.cancelling)
+    }
+
+    enum AccountCheck: CaseIterable {
+        case failed, foundAccount, cancelled
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: AccountCheck.allCases)
+    func `Try again starts a forgotten sign-in over unless the account check settles it`(
+        _ check: AccountCheck) async throws
+    {
+        var logins = 0
+        var statusReads = 0
+        var cancelSignIn: () async -> Void = {}
+        let context = OpenClawChatModelSignInContext(agentID: "fixture-agent", request: { method, params in
+            switch method {
+            case "models.authLogin":
+                logins += 1
+                return try JSONEncoder().encode(WizardStartResult(
+                    sessionid: #require(params["sessionId"]?.stringValue), done: false,
+                    step: WizardStep(id: "code", type: AnyCodable("text"), executor: AnyCodable("client"))))
+            case "models.authStatus":
+                statusReads += 1
+                if statusReads > 1, check != .foundAccount {
+                    if check == .cancelled { await cancelSignIn() }
+                    throw CancellationError()
+                }
+                let profiles = statusReads > 1 ? #"{"profileId":"fixture:new","status":"ok"}"# : ""
+                return Data(#"""
+                {"providers":[{"provider":"fixture","displayName":"Fixture","status":"ok","profiles":[\#(profiles)]}],
+                "providerCapabilities":[{"provider":"fixture","loginOptions":[{"id":"fixture/device","label":"Sign in"}]}]}
+                """#.utf8)
+            case "wizard.cancel":
+                throw GatewayResponseError(
+                    method: method, code: "INVALID_REQUEST", message: "wizard not found",
+                    details: ["code": AnyCodable("WIZARD_NOT_FOUND")])
+            default:
+                throw GatewayResponseError(method: method, code: "UNAVAILABLE", message: "stopped", details: nil)
+            }
+        }, isCurrent: { true })
+        let model = ChatModelSignInModel(context: context, retryDelay: .zero, onAuthChanged: {})
+        cancelSignIn = { await model.cancel() }
+        await model.refresh()
+        try await model.start(#require(model.authStatus?.loginOptions.first))
+        await model.answer()
+        #expect(model.outcome == .stopped)
+        await model.restart()
+
+        #expect(logins == (check == .failed ? 2 : 1))
+        #expect(model.step?.id == (check == .failed ? "code" : nil))
+        #expect(model.outcome == (check == .cancelled ? .unconfirmed : nil))
+        #expect(!model.busy)
     }
 
     enum KeySave: CaseIterable {
@@ -493,7 +545,7 @@ struct ChatModelSignInTests {
         #expect(!asked.contains("2 wizard.next"))
         #expect(model.sessionID == nil)
         if kind != .close {
-            #expect(model.outcome == .ended(status: "cancelled", error: nil))
+            #expect(model.outcome == (kind == .cancelForgotten ? nil : .ended(status: "cancelled", error: nil)))
         }
     }
 
