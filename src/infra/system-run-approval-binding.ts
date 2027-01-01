@@ -450,7 +450,11 @@ export async function prepareLoginOperation(params: {
           shell === argv ? params.authorizationPlan : undefined,
         );
         inspectionSegments = segmentsForInspection(segments);
-        if (inspectionSegments.some(hasSegmentLoginStartup)) {
+        if (
+          inspectionSegments.some(
+            (segment) => hasSegmentLoginStartup(segment) || selectsInterpreter(segment),
+          )
+        ) {
           payload = { kind: "segments", segments };
         }
       }
@@ -1073,9 +1077,17 @@ const UNBOUND_DISPATCH = {
 const SHELL_CWD_MUTATORS = new Set(["cd", "chdir", "popd", "pushd"]);
 const SHELL_BUILTIN_DISPATCHERS = new Set(["builtin", "command"]);
 
+function selectsInterpreter({ resolution }: ExecCommandSegment): boolean {
+  const receiver = resolution?.envCommand ?? resolution?.execution;
+  return Boolean(
+    selectedInterpreter(receiver?.resolvedRealPath) &&
+    !selectedInterpreter(receiver?.rawExecutable),
+  );
+}
+
 function bindingCommand(segment: ExecCommandSegment): BindingCommand {
   const argv = segment.resolution?.effectiveArgv;
-  if (segment.shellBinding !== "dispatch" || !argv) {
+  if (!argv || (segment.shellBinding !== "dispatch" && !selectsInterpreter(segment))) {
     return segment;
   }
   const offset = segment.argv.length - argv.length;

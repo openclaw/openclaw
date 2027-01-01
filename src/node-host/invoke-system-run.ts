@@ -409,11 +409,6 @@ async function evaluateSystemRunPolicyPhase(
     cfg.tools?.exec?.strictInlineEval === true;
   const inspectionSegments = segmentsForInspection(segments);
   const plan = allowlistEvaluation.authorizationPlan;
-  const inlineEvalHit = !strictInlineEval
-    ? null
-    : plan && !plan.ok && plan.inspection === "incomplete"
-      ? "a shell command that could not be fully inspected"
-      : detectInlineEvalInSegments(segments);
   const isWindows = process.platform === "win32";
   const cmdDetectionArgv = resolveShellWrapperTransportArgv(parsed.argv) ?? parsed.argv;
   const cmdBase = normalizeLowercaseStringOrEmpty(
@@ -449,6 +444,12 @@ async function evaluateSystemRunPolicyPhase(
   if (login?.oneShotDirectory && parsed.approvalDecision === "allow-always") {
     return parsed.deny("SYSTEM_RUN_DENIED: this directory requires a one-time login approval.");
   }
+  const inlineEvalHit = !strictInlineEval
+    ? null
+    : plan && !plan.ok && plan.inspection === "incomplete"
+      ? "a shell command that could not be fully inspected"
+      : (detectInlineEvalInSegments(segments) ??
+        (login?.inlineEval ? "the inline program selected by the node" : null));
   const savedLogin =
     login && !login.oneShotDirectory
       ? matchLoginApproval(approvals.allowlist, login.operation)

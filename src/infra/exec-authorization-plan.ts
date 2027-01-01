@@ -1,6 +1,7 @@
 import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { splitShellArgs } from "../utils/shell-argv.js";
 import { resolveProgramFile } from "./command-analysis/inline-eval.js";
 import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
@@ -251,17 +252,22 @@ async function commandSegmentFromStep(
     home &&
     path.isAbsolute(home) &&
     resolved === path.join(home, executable.slice(2));
-  const expansion = assignment
-    ? step.argv.findIndex((_, position) => {
-        const word = sourceAt(position);
-        if (!word) {
-          return hasUnquotedShellExpansionSource(step.text, zshEquals);
-        }
-        const resolvedHome =
-          (homeScript && position === index) || (homeExecutable && position === 0);
-        return hasUnquotedShellExpansionSource(resolvedHome ? word.slice(1) : word, zshEquals);
-      })
-    : -1;
+  const login = context.shellArgv && isLoginShell(context.shellArgv);
+  const expansion =
+    assignment || login
+      ? step.argv.findIndex((_, position) => {
+          const word = sourceAt(position);
+          if (!word) {
+            return hasUnquotedShellExpansionSource(step.text, zshEquals);
+          }
+          const resolvedHome =
+            (homeScript && position === index) || (homeExecutable && position === 0);
+          return (
+            hasUnquotedShellExpansionSource(resolvedHome ? word.slice(1) : word, zshEquals) ||
+            (login && !resolvedHome && !splitShellArgs(word, { rejectShellSyntax: true }))
+          );
+        })
+      : -1;
   let blocked =
     (expansion >= 0 && expansion <= Math.max(offset, index)) ||
     (programIndex !== null &&
@@ -329,9 +335,10 @@ async function commandSegmentFromStep(
       (expansion !== -1 && assignment.kind !== "inert")
     ) {
       segment.shellBinding = "unverified";
-    } else if (expansion > 0) {
-      segment.firstExpansion = expansion;
     }
+  }
+  if (expansion > 0) {
+    segment.firstExpansion = expansion;
   }
   return segment;
 }
@@ -373,7 +380,10 @@ export function shellInspectionSegments(plan: ExecAuthorizationPlan) {
 
 export async function inspectSelectedShell(segment: ExecCommandSegment, context: PlanningContext) {
   const { argv, alias } = resolveSegmentShell(segment);
-  const command = alias ? extractShellWrapperInlineCommand(argv) : null;
+  const command =
+    alias || (!context.shellArgv && isLoginShell(argv))
+      ? extractShellWrapperInlineCommand(argv)
+      : null;
   if (!command) {
     return;
   }

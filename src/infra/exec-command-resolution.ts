@@ -373,6 +373,32 @@ function unresolvedLauncher(
     : undefined;
 }
 
+function inspectEnvReceiver(input: string[], platform: NodeJS.Platform) {
+  let argv = input;
+  let changedLookup = false;
+  while (argv.length > 1) {
+    const { prelude, uncertainCwd, changesLookup } = inspectEnvInvocation(argv);
+    if (!prelude || uncertainCwd) {
+      return undefined;
+    }
+    changedLookup ||= Boolean(changesLookup);
+    const child = prelude.splitArgv ?? argv.slice(prelude.commandIndex);
+    const next = resolveDispatchWrapperTrustPlan(child, undefined, platform);
+    if (
+      changedLookup &&
+      (!path.isAbsolute(next.argv[0] ?? "") ||
+        next.wrapperInvocations.some(({ sourceArgv }) => !path.isAbsolute(sourceArgv[0] ?? "")))
+    ) {
+      return undefined;
+    }
+    if (next.blockedWrapper !== "env") {
+      return next.argv;
+    }
+    argv = next.argv;
+  }
+  return undefined;
+}
+
 export async function resolveCommandResolutionFromArgv(
   argv: string[],
   cwd?: string,
@@ -437,21 +463,11 @@ export async function resolveCommandResolutionFromArgv(
       );
     }
   }
-  let envCommand: ShellLauncher | undefined;
-  if (plan.blockedWrapper === "env") {
-    const { prelude, uncertainCwd, changesLookup } = inspectEnvInvocation(effectiveArgv);
-    if (prelude && !uncertainCwd) {
-      const child = prelude.splitArgv ?? effectiveArgv.slice(prelude.commandIndex);
-      const receiver = resolveDispatchWrapperTrustPlan(child, undefined, platform).argv;
-      if (receiver[0] && (!changesLookup || path.isAbsolute(receiver[0]))) {
-        envCommand = await resolveExternalLauncher(receiver, {
-          cwd,
-          env,
-          shellCommand: !options?.literalArgv,
-        });
-      }
-    }
-  }
+  const receiver = plan.blockedWrapper === "env" && inspectEnvReceiver(effectiveArgv, platform);
+  const envCommand =
+    receiver && receiver[0]
+      ? await resolveExternalLauncher(receiver, { cwd, env, shellCommand: !options?.literalArgv })
+      : undefined;
   return {
     kind: "command",
     execution,

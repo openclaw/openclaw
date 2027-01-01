@@ -630,7 +630,7 @@ export function resolveOptionFilteredPositionalIndex(params: {
   let afterDoubleDash = false;
   for (let i = params.startIndex; i < params.argv.length; i += 1) {
     const token = params.argv[i] ?? "";
-    if (afterDoubleDash || !token || token !== token.trim()) {
+    if (afterDoubleDash || !token) {
       return i;
     }
     if (token === "--") {

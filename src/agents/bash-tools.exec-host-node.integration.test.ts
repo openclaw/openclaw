@@ -2188,19 +2188,35 @@ it.each(["exact-command", "patterns"] as const)(
   },
 );
 
-it.skipIf(process.platform === "win32")(
-  "applies strict review to the interpreter selected by the node",
-  async () => {
+it.skipIf(process.platform === "win32").each([
+  [true, "the inline program selected by the node"],
+  [undefined, "a login the node could not inspect for inline code"],
+  [false, null],
+] as const)(
+  "applies strict review to the node inspection result %s",
+  async (inspection, warning) => {
     nodeHost.platform = "linux";
     onTestCleanup(() => {
       nodeHost.platform = "darwin";
     });
     afterPrepare = async (payload) => {
-      payload.loginInlineEval = true;
+      payload.loginInlineEval = inspection;
     };
     resolveDecision({ decision: "deny" });
-    await expect(execute({ strictInlineEval: true })).rejects.toThrow("user-denied");
-    expect(invokeCount).toBe(0);
+    const execution = execute({ strictInlineEval: true });
+    if (warning) {
+      await expect(execution).rejects.toThrow("user-denied");
+      const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+      expect(approval?.warningText).toContain(warning);
+      expect(invokeCount).toBe(0);
+    } else {
+      expect((await execution).details).toMatchObject({
+        status: "completed",
+        aggregated: "node-policy-proof",
+      });
+      expect(calledRpc("exec.approval.request")).toBe(false);
+      expect(invokeCount).toBe(1);
+    }
   },
 );
 

@@ -1482,6 +1482,103 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "inspects the selected interpreter after successive environment assignments",
+    async () => {
+      const cwd = fixtureDir("env-runtime-");
+      const alias = path.join(cwd, "runner");
+      fs.symlinkSync(executable(cwd, "node"), alias);
+      setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
+      const prefix = ["/usr/bin/env", "LANG=C", "/usr/bin/env", "LC_ALL=C", alias];
+      const inline = [...prefix, "-e", "0"];
+      for (const command of [inline, buildNodeShellCommand(inline.join(" "), "linux")]) {
+        const blocked = await runLocal({ cwd, command });
+        expectError(
+          blocked.sendInvokeResult,
+          "requires explicit approval in strictInlineEval mode",
+        );
+        expect(blocked.runCommand).not.toHaveBeenCalled();
+      }
+      const version = [...prefix, "--version"];
+      expect(runArgv((await runLocal({ cwd, command: version })).runCommand)).toEqual(version);
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each([
+    { text: "runtime -e 0", changed: "strictInlineEval" },
+    { text: "LANG=C runtime report.js", changed: "login" },
+    { text: "LANG=C command runtime report.js *.txt", changed: "login" },
+  ])(
+    "rechecks the selected program before reusing a login for $text",
+    async ({ text, changed }) => {
+      const cwd = fixtureDir("login-reuse-");
+      const bin = fixtureDir("login-bin-");
+      fs.symlinkSync(executable(bin, "node"), path.join(bin, "runtime"));
+      const script = path.join(cwd, "report.js");
+      fs.writeFileSync(script, "console.log(1)");
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "on-miss", "deny", { main: { allowlist: [] } }),
+      );
+      const command = buildNodeShellCommand(text, "linux");
+      const request = { command, cwd, security: "allowlist", ask: "on-miss" } as const;
+      await withEnvAsync({ PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}` }, async () => {
+        const prepared = await buildSystemRunApprovalPlan({
+          command,
+          rawCommand: text,
+          cwd,
+          agentId: "main",
+        });
+        requireApprovalPlan(prepared);
+        const approved = await runLocal({
+          ...request,
+          systemRunPlan: prepared.plan,
+          approvalDecision: "allow-always",
+        });
+        expect(runArgv(approved.runCommand)).toEqual(command);
+        expect(runArgv((await runLocal(request)).runCommand)).toEqual(command);
+        if (changed === "login") {
+          fs.writeFileSync(script, "console.log(2)");
+        } else {
+          setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
+        }
+        const blocked = await runLocal(request);
+        expect(blocked.runCommand).not.toHaveBeenCalled();
+        expectError(blocked.sendInvokeResult, changed);
+        if (changed === "login") {
+          const stale = await runLocal({
+            ...request,
+            systemRunPlan: prepared.plan,
+            approvalDecision: "allow-once",
+          });
+          expect(stale.runCommand).not.toHaveBeenCalled();
+          expectError(stale.sendInvokeResult, "review this login operation again");
+        }
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(['"$REPORT"', "*.py"])(
+    "does not bind a literal namesake of an expanded script %s",
+    async (word) => {
+      const cwd = fixtureDir("login-operand-");
+      const bin = fixtureDir("login-bin-");
+      fs.symlinkSync(executable(bin, "python3"), path.join(bin, "runner"));
+      fs.writeFileSync(path.join(cwd, word.replaceAll('"', "")), "print(1)");
+      const rawCommand = `LANG=C runner ${word}`;
+      await withEnvAsync({ PATH: `${bin}:${process.env.PATH ?? ""}` }, async () => {
+        const prepared = await buildSystemRunApprovalPlan({
+          command: buildNodeShellCommand(rawCommand, "linux"),
+          rawCommand,
+          cwd,
+        });
+        expect(prepared).toMatchObject({
+          ok: false,
+          message: expect.stringContaining("stable script operand"),
+        });
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "reuses a direct login approval only for the reviewed script on a fresh request",
     async () => {
       const cwd = fixtureDir("login-script-");
