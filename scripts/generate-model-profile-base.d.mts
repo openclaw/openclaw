@@ -32,6 +32,12 @@ export type ProfileSource = readonly [
       }
     | {
         provider: string;
+        classId: string;
+        fallback: "defaultMaxOutputTokens";
+        pluginOnly: true;
+      }
+    | {
+        provider: string;
         task: "speech-synthesis";
         voice?: false;
         wireModelId?: string;

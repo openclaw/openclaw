@@ -15,7 +15,7 @@ who contributed, with links to the source changes.
 
 <CardGroup cols={2}>
   <Card title="v2026.12.24" href="/releases/2026.12.24">
-    Review plugin installs yourself, restore earlier Knowledge pages, and request updates for connected OpenClaw nodes.
+    Review plugin installs yourself, restore earlier Knowledge pages, and find old chats more easily.
   </Card>
   <Card title="v2026.12.23" href="/releases/2026.12.23">
     More reliable follow-up messages, chat recovery, plugin updates, and model switching.

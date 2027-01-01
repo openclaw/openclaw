@@ -75,6 +75,7 @@ struct ChatModelAuthStatus: Decodable {
         /// Only saved sign-ins this server can remove carry it.
         let logoutSupported: Bool?
         var source: String?
+        var provider: String?
 
         var isUsable: Bool {
             self.status != "expired" && self.status != "missing"
@@ -187,7 +188,7 @@ final class ChatModelSignInModel {
     private var closed = false
     private var cancelRequested = false
     private var accountsBeforeSignIn: Set<String> = []
-    private var settling = false
+    private var accountLookup: Task<Bool, Never>?
     private let retryDelay: Duration
 
     init(
@@ -324,7 +325,10 @@ final class ChatModelSignInModel {
     func cancel() async {
         guard let id = self.sessionID, !self.cancelling else { return }
         self.cancelRequested = true
-        if self.settling { return }
+        if let accountLookup {
+            accountLookup.cancel()
+            return
+        }
         self.cancelling = true
         if self.outcome == .cancelUnconfirmed { self.outcome = nil }
         defer { self.cancelling = false }
@@ -494,8 +498,6 @@ final class ChatModelSignInModel {
     }
 
     private func readSavedAccounts(reconnect: () async -> Bool) async -> Bool {
-        self.settling = true
-        defer { self.settling = false }
         for _ in 0..<30 where !self.closed {
             if await !(self.context.isCurrent()), await !reconnect() { return false }
             do {
@@ -511,7 +513,8 @@ final class ChatModelSignInModel {
 
     private func usableAccounts(of option: ChatModelAuthStatus.LoginOption) -> Set<String> {
         guard let provider = self.provider(of: option) else { return [] }
-        return Set(self.profiles(of: provider).filter(\.isUsable).map(\.profileId))
+        return Set(self.profiles(of: provider).filter { $0.isUsable && ($0.provider ?? provider) == provider }
+            .map(\.profileId))
     }
 
     private func profiles(of provider: String?) -> [ChatModelAuthStatus.Profile] {
@@ -656,12 +659,15 @@ final class ChatModelSignInModel {
     }
 
     private func finish(_ id: String, _ outcome: ChatModelSignInOutcome) async {
-        guard self.sessionID == id, !self.settling else { return }
+        guard self.sessionID == id, self.accountLookup == nil else { return }
         self.step = nil
         var showsNewAccount = false
-        if outcome == .unconfirmed {
+        if outcome == .unconfirmed, !self.cancelRequested {
             self.outcome = nil
-            let hasRead = await self.readSavedAccounts { await self.reconnect(id) }
+            let lookup = Task { await self.readSavedAccounts { await self.reconnect(id) } }
+            self.accountLookup = lookup
+            let hasRead = await lookup.value
+            self.accountLookup = nil
             if await self.retireIfContextLost(id) { return }
             showsNewAccount = hasRead && self.attempt.map {
                 !self.usableAccounts(of: $0).isSubset(of: self.accountsBeforeSignIn)
@@ -687,7 +693,7 @@ final class ChatModelSignInModel {
         let status = try JSONDecoder().decode(ChatModelAuthStatus.self, from: data)
         guard status.unavailable == nil else {
             // Status is still being prepared; keep the last usable account data.
-            if !self.settling, self.outcome != .unconfirmed { self.outcome = .statusNotReady }
+            if self.accountLookup == nil, self.outcome != .unconfirmed { self.outcome = .statusNotReady }
             return false
         }
         self.authStatus = status

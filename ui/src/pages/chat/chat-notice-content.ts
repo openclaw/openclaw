@@ -145,7 +145,9 @@ export function customNotice(raw: Record<string, unknown>, text: string, key: un
         ? failure(t("chat.systemNotice.snooze"), t("chat.systemNotice.snoozeAgain"))
         : { text: t("chat.systemNotice.checkSnooze") };
     case "session-archive-failed":
-      return { text: t("chat.systemNotice.checkArchive") };
+      return details?.outcome === "failed" || text.startsWith("This session wasn’t archived")
+        ? failure(t("chat.systemNotice.archive"), t("chat.systemNotice.snoozeAgain"))
+        : { text: t("chat.systemNotice.checkArchive") };
     case "cloud-workspace-history-note":
       if (text.startsWith("These files exceed ")) {
         return {

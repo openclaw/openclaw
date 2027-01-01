@@ -67,6 +67,7 @@ function run(options: {
   tools?: string[];
   summaryTokenBudget?: number;
   fileOps?: CompactionPreparation["fileOps"];
+  unseenImageMessages?: string[];
 }) {
   return runCheckpointCompaction({
     preparation: {
@@ -74,7 +75,11 @@ function run(options: {
       summaryTokenBudget: options.summaryTokenBudget,
       fileOps: options.fileOps ?? preparation.fileOps,
     },
-    source: { messages: options.messages ?? region, previousSummary: options.previousSummary },
+    source: {
+      messages: options.messages ?? region,
+      previousSummary: options.previousSummary,
+      unseenImageMessages: options.unseenImageMessages,
+    },
     toolNames: new Set(options.tools ?? []),
     ...(options.warm ? { warm: options.warm } : {}),
     cold: options.cold ?? vi.fn<CheckpointRequest>(async () => reply("", "error")),
@@ -207,6 +212,20 @@ describe("checkpoint compaction", () => {
     expect(
       estimateMessageTokenPressure({ role: "user", content: summary, timestamp: 0 }),
     ).toBeLessThanOrEqual(summaryTokenBudget);
+  });
+
+  it("names removed images without a completed reply, without carrying the note into the next summary", async () => {
+    const warm = vi.fn<CheckpointRequest>(async () => reply(checkpointText({})));
+    const ids = Array.from({ length: 12 }, (_, index) => `photo-${index}`);
+
+    const first = await run({ warm, unseenImageMessages: ids });
+    const second = await run({ warm, previousSummary: first.summary });
+
+    expect(first.summary).toContain("[images omitted, 2 earlier messages]");
+    expect(first.summary).not.toContain("message photo-1]");
+    expect(first.summary).toContain("[image omitted, message photo-11]");
+    expect(warm.mock.calls[1]![0]).not.toContain("image omitted");
+    expect(second.summary).not.toContain("image omitted");
   });
 
   it("regenerates once with the concrete structural problem", async () => {
@@ -1688,6 +1707,20 @@ describe("checkpoint compaction", () => {
           timestamp: 2,
         },
       },
+      {
+        type: "message",
+        id: "e2",
+        parentId: "e1",
+        timestamp: "2026-01-01T00:00:00.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "call-2",
+          toolName: "browser",
+          content: [{ type: "image", mimeType: "image/png", omitted: true }],
+          isError: false,
+          timestamp: 3,
+        },
+      },
     ] as SessionEntry[];
     let sent: AgentMessage[] = [];
     const streamFn: StreamFn = (model, context) => {
@@ -1728,6 +1761,9 @@ describe("checkpoint compaction", () => {
     });
     expect(sent[1]).toMatchObject({
       content: [{ type: "text", text: "[image omitted, message e1]" }],
+    });
+    expect(sent[2]).toMatchObject({
+      content: [{ type: "text", text: "[image omitted, message e2]" }],
     });
   });
 

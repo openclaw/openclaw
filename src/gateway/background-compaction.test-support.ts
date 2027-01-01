@@ -92,6 +92,13 @@ const createDefaultFx = () => ({
   notes: "write" as "write" | "hold" | "fail",
 });
 
+export type ToolStep = {
+  size: number;
+  calls?: number;
+  before?: () => Promise<unknown>;
+  final?: boolean;
+};
+
 export function createBackgroundCompactionHarness() {
   const requests: RequestKind[] = [];
   const answers: string[] = [];
@@ -103,6 +110,7 @@ export function createBackgroundCompactionHarness() {
   const helperReplies = new Map<number, () => void>();
   const pendingEarlySummaries = new Set<Promise<unknown>>();
   const refused: RequestKind[] = [];
+  const toolSteps: ToolStep[] = [];
   const fx = createDefaultFx();
   let acceptingRequests = false;
 
@@ -111,7 +119,7 @@ export function createBackgroundCompactionHarness() {
     text: string,
     promptTokens: number,
     ends?: "breaks" | "stalls",
-    tool?: { name: string; input: object },
+    tool?: { name: string; input: object; calls?: number },
   ) => {
     const send = (type: string, data: object = {}) =>
       response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
@@ -140,19 +148,21 @@ export function createBackgroundCompactionHarness() {
       response.end();
       return;
     }
-    send("content_block_start", {
-      index: 0,
-      content_block: tool
-        ? { type: "tool_use", id: `toolu_${randomUUID()}`, name: tool.name, input: {} }
-        : { type: "text", text: "" },
-    });
-    send("content_block_delta", {
-      index: 0,
-      delta: tool
-        ? { type: "input_json_delta", partial_json: JSON.stringify(tool.input) }
-        : { type: "text_delta", text },
-    });
-    send("content_block_stop", { index: 0 });
+    for (let index = 0; index < (tool?.calls ?? 1); index += 1) {
+      send("content_block_start", {
+        index,
+        content_block: tool
+          ? { type: "tool_use", id: `toolu_${randomUUID()}`, name: tool.name, input: {} }
+          : { type: "text", text: "" },
+      });
+      send("content_block_delta", {
+        index,
+        delta: tool
+          ? { type: "input_json_delta", partial_json: JSON.stringify(tool.input) }
+          : { type: "text_delta", text },
+      });
+      send("content_block_stop", { index });
+    }
     send("message_delta", {
       delta: { stop_reason: tool ? "tool_use" : "end_turn" },
       usage: { output_tokens: fx.outputTokens },
@@ -403,7 +413,17 @@ export function createBackgroundCompactionHarness() {
         );
         return undefined;
       }
-      write(response, fx.answerText, fx.measured);
+      const step = toolSteps.shift();
+      await step?.before?.();
+      if (step && !step.final) {
+        write(response, "", step.size, undefined, {
+          name: "session_status",
+          input: { changesSince: answers.length },
+          calls: step.calls,
+        });
+        return undefined;
+      }
+      write(response, fx.answerText, step?.size ?? fx.measured);
       return undefined;
     },
   });
@@ -506,6 +526,7 @@ export function createBackgroundCompactionHarness() {
     answerKeys.length = 0;
     compactionPhases.length = 0;
     held.length = 0;
+    toolSteps.length = 0;
     helperReplies.clear();
     pendingEarlySummaries.clear();
     const originalStartEarlySummary = promptCacheKeepWarm.startEarlySummary;
@@ -897,6 +918,7 @@ export function createBackgroundCompactionHarness() {
     pendingEarlySummaries,
     helperReplies,
     refused,
+    toolSteps,
     compactionPhases,
     stored,
     compactions,
