@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -94,8 +94,8 @@ function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
-function publish(file, data) {
-  const temporary = file + ".partial";
+function publish(file, data, attempt = "") {
+  const temporary = file + attempt + ".partial";
   const fd = fs.openSync(temporary, "wx", 0o600);
   try {
     fs.writeFileSync(fd, typeof data === "string" ? data : JSON.stringify(data, null, 2));
@@ -393,17 +393,18 @@ async function main() {
     const ready = result + ".ready";
     const commitArm = () => {
       const { summary, receipt } = readJson(ready);
+      const attempt = "." + randomUUID();
       const facts = receiptFacts(JSON.parse(receipt), run, stage);
       reference = validate(summary, fixture, facts, reference);
       if (fs.existsSync(receiptPath)) {
         assert.equal(fs.readFileSync(receiptPath, "utf8"), receipt, "Saved receipt changed");
       } else {
-        publish(receiptPath, receipt);
+        publish(receiptPath, receipt, attempt);
       }
       if (fs.existsSync(result)) {
         assert.deepEqual(readJson(result), summary, "Saved result changed");
       } else {
-        publish(result, summary);
+        publish(result, summary, attempt);
       }
       fs.unlinkSync(ready);
       console.log("DONE", label, Number((summary.elapsedMs / 1000).toFixed(3)), "seconds");
