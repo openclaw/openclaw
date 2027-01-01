@@ -7406,6 +7406,9 @@ extension NodeAppModel {
             messaging: self.watchMessagingService,
             reportStorageWarning: { [weak self] message in
                 self?.updateWatchChatStorageWarning(message, for: journal)
+            },
+            chatChanged: { [weak self] context in
+                Task { await self?.syncWatchAppSnapshot(reason: "watch_chat", includeChat: true, onlyFor: context) }
             })
         self.watchReplyCoordinator = coordinator
         return coordinator
@@ -7528,9 +7531,10 @@ extension NodeAppModel {
         }
     }
 
-    private func syncWatchAppSnapshot(
+    func syncWatchAppSnapshot(
         reason: String,
         includeChat: Bool = false,
+        onlyFor chat: OpenClawWatchChatDeliveryContext? = nil,
         shouldContinue: @MainActor @Sendable () -> Bool = { true }) async
     {
         guard shouldContinue() else { return }
@@ -7542,12 +7546,13 @@ extension NodeAppModel {
         let agentID = self.chatDeliveryAgentId
         let context = await self.makeWatchChatDeliveryContext(
             sessionKey: sessionKey, agentID: agentID, gatewayStableID: self.currentWatchChatGatewayStableID())
+        guard chat == nil || chat == context else { return }
         let chatPreview = includeChat ? await makeWatchChatPreview(sessionKey: sessionKey, agentID: agentID) : nil
         guard shouldContinue() else { return }
         guard deliveryGeneration == self.gatewayConnectGeneration,
               sessionKey.utf8.elementsEqual(self.chatSessionKey.utf8), agentID == self.chatDeliveryAgentId
         else {
-            await self.syncWatchAppSnapshot(reason: "\(reason)_route_repair")
+            await self.syncWatchAppSnapshot(reason: "\(reason)_route_repair", onlyFor: chat)
             return
         }
         let message = self.makeWatchAppSnapshot(chatPreview: chatPreview, chatDeliveryContext: context)
