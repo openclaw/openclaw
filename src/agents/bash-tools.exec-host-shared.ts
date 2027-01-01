@@ -336,6 +336,7 @@ export function execDeniedError(
 }
 
 export function buildHeadlessExecApprovalDeniedMessage(params: {
+  loginRecovery?: string;
   trigger?: string;
   host: "gateway" | "node";
   security: ExecSecurity;
@@ -352,10 +353,14 @@ export function buildHeadlessExecApprovalDeniedMessage(params: {
     `exec denied: ${runLabel} cannot wait for interactive exec approval.`,
     `Effective host exec policy: security=${params.security} ask=${params.ask} askFallback=${params.askFallback}`,
     "Stricter values from tools.exec and the execution host's approvals policy both apply.",
-    "Fix one of these:",
-    '- set tools.exec.mode="full" and align host approvals to security="full" and ask="off" for trusted local automation',
-    "- keep allowlist mode and add an explicit allowlist entry for this command",
-    approvalSurfaceFix,
+    ...(params.loginRecovery
+      ? [params.loginRecovery]
+      : [
+          "Fix one of these:",
+          '- set tools.exec.mode="full" and align host approvals to security="full" and ask="off" for trusted local automation',
+          "- keep allowlist mode and add an explicit allowlist entry for this command",
+          approvalSurfaceFix,
+        ]),
     `Tip: run "openclaw doctor" and "openclaw approvals get ${approvalTarget}" to inspect the effective policy.`,
   ].join("\n");
 }

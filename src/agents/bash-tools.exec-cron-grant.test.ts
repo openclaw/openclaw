@@ -30,6 +30,7 @@ import { createExecApprovalPresentation } from "../gateway/operator-approval-sto
 import { registerCronRunExecSource } from "../infra/cron-run-exec-source.js";
 import { resetDiagnosticEventsForTest } from "../infra/diagnostic-events.js";
 import { readExecApprovalsSnapshot, updateExecApprovals } from "../infra/exec-approvals-store.js";
+import { resolveCommandResolutionFromArgv } from "../infra/exec-command-resolution.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
@@ -57,21 +58,30 @@ const commitExecAuthorizationMock = vi.hoisted(() =>
   vi.fn<typeof import("../infra/exec-approvals.js").commitExecAuthorizationLocked>(),
 );
 const approvalDecisionMock = vi.hoisted(() => vi.fn<() => Promise<string | undefined>>());
-const allowlistSegment = vi.hoisted(() => ({ argv: ["echo", "ok"] }));
+const allowlistSegment = vi.hoisted<{
+  argv: string[];
+  resolution?: Awaited<ReturnType<typeof resolveCommandResolutionFromArgv>>;
+}>(() => ({ argv: ["echo", "ok"] }));
 const callGatewayToolMock = vi.hoisted(() =>
-  vi.fn(async (method: string) => {
-    if (method === "exec.approval.request") {
-      return { status: "accepted" };
-    }
-    if (method !== "exec.approval.waitDecision") {
-      throw new Error(`Unexpected Gateway method: ${method}`);
-    }
-    const decision = await approvalDecisionMock();
-    if (decision === undefined) {
-      throw new Error("approval request failed");
-    }
-    return { decision };
-  }),
+  vi.fn(
+    async (
+      method: string,
+      _options?: unknown,
+      _request?: { loginOperation?: string; unavailableDecisions?: string[]; warningText?: string },
+    ) => {
+      if (method === "exec.approval.request") {
+        return { status: "accepted" };
+      }
+      if (method !== "exec.approval.waitDecision") {
+        throw new Error(`Unexpected Gateway method: ${method}`);
+      }
+      const decision = await approvalDecisionMock();
+      if (decision === undefined) {
+        throw new Error("approval request failed");
+      }
+      return { decision };
+    },
+  ),
 );
 
 vi.mock("../infra/exec-approvals.js", async (importOriginal) => ({
@@ -80,7 +90,13 @@ vi.mock("../infra/exec-approvals.js", async (importOriginal) => ({
     allowlistMatches: [],
     analysisOk: true,
     allowlistSatisfied: true,
-    segments: [{ raw: command, resolution: null, argv: allowlistSegment.argv }],
+    segments: [
+      {
+        raw: command,
+        resolution: allowlistSegment.resolution ?? null,
+        argv: allowlistSegment.argv,
+      },
+    ],
     segmentAllowlistEntries: [{ pattern: "/usr/bin/echo", source: "allow-always" }],
     segmentSatisfiedBy: [],
   }),
@@ -141,6 +157,7 @@ beforeEach(() => {
   approvalDecisionMock.mockReset();
   callGatewayToolMock.mockClear();
   allowlistSegment.argv = ["echo", "ok"];
+  allowlistSegment.resolution = undefined;
 });
 
 const grantTempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -203,9 +220,10 @@ async function mintStandingGrant(
   command = grantCommand,
   loginOperation?: string,
 ): Promise<void> {
+  const id = loginOperation ? "cron-renewal" : "cron-approval-1";
   await insertOperatorApproval({
     approval: {
-      id: "cron-approval-1",
+      id,
       kind: "exec",
       presentation: createExecApprovalPresentation(command),
       source: {
@@ -222,7 +240,7 @@ async function mintStandingGrant(
     databaseOptions: databaseOptions(),
   });
   const resolved = await resolveOperatorApproval({
-    id: "cron-approval-1",
+    id,
     decision: "allow-always",
     resolver: { kind: "device", id: "reviewer-1" },
     databaseOptions: databaseOptions(),
@@ -298,7 +316,7 @@ async function prepareCronRun(
   return { job, receipt };
 }
 
-async function runCron(command = grantCommand) {
+async function runCron(command = grantCommand, nonInteractiveApproval = false) {
   const result = await processGatewayAllowlist({
     env: process.env as Record<string, string>,
     pty: false,
@@ -311,6 +329,7 @@ async function runCron(command = grantCommand) {
     maxOutput: 1000,
     pendingMaxOutput: 1000,
     command,
+    nonInteractiveApproval,
     workdir,
     agentId: "main",
     runId: "cron-run-1",
@@ -414,20 +433,50 @@ it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
       mode: 0o755,
     });
     allowlistSegment.argv = ["/bin/bash", "-lc", "./report.sh"];
-    await prepareCronRun(true, null, undefined, command);
+    allowlistSegment.resolution = await resolveCommandResolutionFromArgv(
+      allowlistSegment.argv,
+      workdir,
+      process.env,
+      process.platform,
+      { useCache: false },
+    );
+    const { job } = await prepareCronRun(true, null, undefined, command);
     approvalDecisionMock.mockResolvedValue("deny");
     const result = await runCron(command);
     expect(result.deniedResult?.details.status).toBe("failed");
-    expect(callGatewayToolMock).toHaveBeenCalledWith(
-      "exec.approval.request",
-      expect.anything(),
-      expect.objectContaining({
-        loginOperation: expect.stringMatching(/^[0-9a-f]{64}$/u),
-        warningText: expect.stringContaining("even if what runs at startup changes."),
-      }),
-      { expectFinal: false },
-    );
+    const [method, , request] = callGatewayToolMock.mock.calls[0]!;
+    expect(method).toBe("exec.approval.request");
+    expect(request?.loginOperation).toMatch(/^[0-9a-f]{64}$/u);
+    expect(request?.warningText).toContain("even if what runs at startup changes.");
+    expect(request?.warningText).toContain("only this automation");
+    expect(request?.unavailableDecisions).toBeUndefined();
     expect(await readGrantUseCounts()).toEqual([0]);
+    const operation = request?.loginOperation;
+    await mintStandingGrant(resolveCronJobConfigRevision(job), null, undefined, command, operation);
+    callGatewayToolMock.mockClear();
+    const granted = await runCron(command);
+    expectApproved(granted);
+    expect(callGatewayToolMock).not.toHaveBeenCalled();
+    await expect(granted.revalidateBeforeExecution?.()).resolves.toBeUndefined();
+    granted.initiateSpawn?.(() => {});
+    const used = await listCronStandingGrants();
+    const old = used.find((grant) => grant.mintedByApprovalId === "cron-approval-1");
+    expect(old?.useCount).toBe(0);
+    expect(used.find((grant) => grant.mintedByApprovalId === "cron-renewal")?.useCount).toBe(1);
+
+    const pending = await runCron(command);
+    expectApproved(pending);
+    fs.appendFileSync(path.join(workdir, "report.sh"), "echo changed\n");
+    expect((await pending.revalidateBeforeExecution?.())?.details.status).toBe("failed");
+    expect(await listCronStandingGrants()).toEqual(used);
+    await revokeCronStandingGrant({ grantId: old!.grantId, revokedBy: "operator" });
+    const stopped = await runCron(command, true);
+    const explanation = stopped.deniedResult?.content[0];
+    expect(explanation).toMatchObject({ text: expect.stringContaining("one run") });
+    expect(explanation).not.toMatchObject({ text: expect.stringContaining("Always allow") });
+    expect(callGatewayToolMock).not.toHaveBeenCalled();
+    await runCron(command);
+    expect(callGatewayToolMock.mock.calls[0]?.[2]?.unavailableDecisions).toEqual(["allow-always"]);
   },
 );
 

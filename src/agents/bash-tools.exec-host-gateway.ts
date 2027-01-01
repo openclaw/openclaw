@@ -44,6 +44,7 @@ import {
 import {
   LOGIN_APPROVAL_WARNING,
   LOGIN_DIRECTORY_WARNING,
+  isBoundLoginScript,
   prepareLoginOperation,
   prepareSystemRunMutableFileBinding,
   type SystemRunMutableFileBinding,
@@ -70,7 +71,10 @@ import {
   buildExecApprovalTurnSourceContext,
   registerExecApprovalRequestForHostOrThrow,
 } from "./bash-tools.exec-approval-request.js";
-import { prepareCronStandingGrantConsumption } from "./bash-tools.exec-cron-grant.js";
+import {
+  prepareCronScriptRenewal,
+  prepareCronStandingGrantConsumption,
+} from "./bash-tools.exec-cron-grant.js";
 import {
   buildGatewayExecApprovalFollowupSummary,
   createGatewayExecDenial,
@@ -442,7 +446,7 @@ export async function processGatewayAllowlist(
     cronExecutionSource !== undefined &&
     cronExecutionSource.agentId === params.agentId &&
     Boolean(cronExecutionSource.jobId.trim() && cronExecutionSource.jobConfigRevision.trim());
-  const renewalHint = () =>
+  const renewalHint = (canSave: boolean) =>
     login?.oneShotDirectory
       ? `\n${LOGIN_DIRECTORY_WARNING}`
       : login?.openLoginInput
@@ -450,19 +454,21 @@ export async function processGatewayAllowlist(
         : login
           ? scheduledLogin && !verifiedJob
             ? "\nConnect a reviewer for one run. To save permission, retry from the registered scheduled job."
-            : cronExecutionSource
-              ? "\nConnect a reviewer and rerun the same job revision. Review login startup and choose Always allow if policy permits."
-              : "\nReview this login operation interactively with the same agent, command, directory and environment. Choose Always allow if policy permits."
+            : !canSave
+              ? "\nConnect a reviewer in Control UI and retry for one run. This command needs approval each time."
+              : cronExecutionSource
+                ? "\nConnect a reviewer and rerun the same job revision. Review login startup and choose Always allow if policy permits."
+                : "\nReview this login operation interactively with the same agent, command, directory and environment. Choose Always allow if policy permits."
           : hasAllowlistMiss
             ? execApprovalRenewalHint(approvals.allowlist)
             : "";
-  const denyHeadlessApproval = (): ProcessGatewayAllowlistResult => {
+  const denyHeadlessApproval = (canSave = false): ProcessGatewayAllowlistResult => {
     const text = params.approvalFollowupText
       ? `${params.approvalFollowupText}\nCommand: ${params.command}`
       : buildNonInteractiveApprovalDeniedText(params.command);
     return {
       deniedResult: buildExecApprovalDeniedToolResult(
-        text + renewalHint(),
+        text + renewalHint(canSave),
         params.workdir,
         "approval_required",
       ),
@@ -478,12 +484,7 @@ export async function processGatewayAllowlist(
       `Warning: allowlist auto-execution is unavailable on ${process.platform}; reviewer or explicit approval is required.`,
     );
   }
-  if (
-    policyRequiresAsk &&
-    params.nonInteractiveApproval &&
-    params.autoReview !== true &&
-    !(login && cronExecutionSource)
-  ) {
+  if (policyRequiresAsk && params.nonInteractiveApproval && params.autoReview !== true && !login) {
     return denyHeadlessApproval();
   }
   if (
@@ -528,26 +529,50 @@ export async function processGatewayAllowlist(
     login?.oneShotDirectory ||
     login?.openLoginInput ||
     mutableFileBinding?.operands.some((operand) => operand.kind === "mutable");
+  const scheduledScript =
+    verifiedJob &&
+    login &&
+    requiresOneShot &&
+    !login.oneShotDirectory &&
+    !params.pty &&
+    !params.approvalTransport &&
+    !allowlistEval.uncertainCwd &&
+    params.command === params.command.trim() &&
+    params.workdir === params.workdir.trim() &&
+    isBoundLoginScript(params.command, login.binding);
+  let checkLegacyGrant: Awaited<ReturnType<typeof prepareCronScriptRenewal>>;
   const cronStandingGrantEligible =
     policyRequiresAsk &&
     hostAsk !== "always" &&
     hostSecurity !== "deny" &&
     verifiedJob &&
-    !requiresOneShot &&
+    (!requiresOneShot || scheduledScript) &&
     !requiresInlineEvalApproval &&
     !requiresHeredocApproval;
   if (cronStandingGrantEligible) {
+    const hostPolicy = { security: hostSecurity, ask: hostAsk };
     let consumeGrant: Awaited<ReturnType<typeof prepareCronStandingGrantConsumption>>;
     try {
       consumeGrant = await prepareCronStandingGrantConsumption(
         params,
         cronExecutionSource,
-        {
-          security: hostSecurity,
-          ask: hostAsk,
-        },
+        hostPolicy,
         login?.operation,
       );
+      if (
+        !consumeGrant &&
+        scheduledScript &&
+        evaluationPolicySnapshot.allowAlways !== false &&
+        allowAlwaysPersistence.kind !== "one-shot" &&
+        !requiresAllowlistPlanApproval
+      ) {
+        checkLegacyGrant = await prepareCronScriptRenewal(
+          params,
+          cronExecutionSource,
+          hostPolicy,
+          login.operation,
+        );
+      }
     } catch {
       consumeGrant = undefined;
     }
@@ -621,9 +646,6 @@ export async function processGatewayAllowlist(
       };
     }
   }
-  if (login && policyRequiresAsk && params.nonInteractiveApproval) {
-    return denyHeadlessApproval();
-  }
   const requiresAsk = policyRequiresAsk || (durableApprovalRequiresBinding && requiresOneShot);
   const autoReviewEnforcedCommand = allowlistEval.segments.some((segment) => segment.inspection)
     ? undefined
@@ -659,7 +681,7 @@ export async function processGatewayAllowlist(
   const approvalAllowAlwaysPersistence =
     params.approvalTransport ||
     (scheduledLogin && !verifiedJob) ||
-    requiresOneShot ||
+    (requiresOneShot && !checkLegacyGrant) ||
     (requiresAllowlistPlanApproval && allowAlwaysPersistence.kind === "patterns")
       ? ONE_SHOT_ALLOW_ALWAYS
       : allowAlwaysPersistence;
@@ -673,6 +695,10 @@ export async function processGatewayAllowlist(
     allowAlways: evaluationPolicySnapshot.allowAlways,
     allowAlwaysPersistence: approvalAllowAlwaysPersistence,
   });
+  const canSave = approvalAllowedDecisions.includes("allow-always");
+  if (login && policyRequiresAsk && params.nonInteractiveApproval) {
+    return denyHeadlessApproval(canSave);
+  }
   const unavailableDecisionRequestParams =
     approvalUnavailableDecisions.length > 0
       ? { unavailableDecisions: approvalUnavailableDecisions }
@@ -839,10 +865,15 @@ export async function processGatewayAllowlist(
       autoReviewRequiresHumanApproval = true;
     }
     if (params.nonInteractiveApproval) {
-      return denyHeadlessApproval();
+      return denyHeadlessApproval(canSave);
     }
 
     if (login) {
+      if (checkLegacyGrant) {
+        params.warnings.unshift(
+          "This renews only this automation at its current revision. Before each unattended run, OpenClaw checks the shell, script path and contents, directory and explicit environment. Startup files the agent can edit can still change what runs. Revoke in Control UI under Settings → Approvals.",
+        );
+      }
       params.warnings.unshift(LOGIN_APPROVAL_WARNING);
       if (login.oneShotDirectory) {
         params.warnings.push(LOGIN_DIRECTORY_WARNING);
@@ -891,7 +922,23 @@ export async function processGatewayAllowlist(
       createApprovalSlug,
       turnSourceChannel: params.turnSourceChannel,
       turnSourceAccountId: params.turnSourceAccountId,
-      register: registerGatewayApproval,
+      register: async (approvalId) => {
+        if (!checkLegacyGrant || !cronExecutionSource) {
+          return registerGatewayApproval(approvalId);
+        }
+        cronExecutionSource.pendingScriptRenewals ??= new Map();
+        const renewals = cronExecutionSource.pendingScriptRenewals;
+        const validate = checkLegacyGrant;
+        renewals.set(
+          approvalId,
+          async (binding) => !(await resolveApprovalDrift()) && (await validate(binding)),
+        );
+        try {
+          return await registerGatewayApproval(approvalId);
+        } finally {
+          renewals.delete(approvalId);
+        }
+      },
       askFallback,
       resolveTimedOut: applyTimedOutAllowlistFallback,
       requiresExplicitApproval: requiresInlineEvalApproval,
@@ -934,6 +981,7 @@ export async function processGatewayAllowlist(
             security: hostSecurity,
             ask: hostAsk,
             askFallback,
+            loginRecovery: login ? renewalHint(canSave).trim() : undefined,
           }),
         );
       }
@@ -1321,7 +1369,9 @@ export async function processGatewayAllowlist(
   }
 
   if (hasAllowlistMiss) {
-    throw execDeniedError(buildGatewayExecAllowlistDeniedMessage(allowlistEval) + renewalHint());
+    throw execDeniedError(
+      buildGatewayExecAllowlistDeniedMessage(allowlistEval) + renewalHint(canSave),
+    );
   }
 
   await commitExecutionAuthorization({

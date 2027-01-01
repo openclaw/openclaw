@@ -49,6 +49,7 @@ import {
 import { resolveSystemRunApprovalRequestContext } from "../../infra/system-run-approval-context.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { normalizeCommandSpans } from "../../shared/exec-approval-command-spans.js";
+import { ApprovalMutationRefusedError } from "../exec-approval-authority.js";
 import type { ExecApprovalManager } from "../exec-approval-manager.js";
 import { prepareExecApprovalParticipation } from "../exec-approval-participation.js";
 import { InvalidApprovalIdError } from "../exec-approval-registration.js";
@@ -418,6 +419,21 @@ export function createExecApprovalHandlers(
             return;
           }
           throw error;
+        }
+        const checkRenewal = cronRunExecSource?.pendingScriptRenewals?.get(record.id);
+        if (checkRenewal) {
+          record.persistAllowAlways = async (guard) => {
+            guard.assertCurrent();
+            if (
+              !request.cronOperationBinding ||
+              !(await checkRenewal(request.cronOperationBinding))
+            ) {
+              throw new ApprovalMutationRefusedError(
+                "This automation or its script approval changed. Run the automation again to review it.",
+              );
+            }
+            guard.assertCurrent();
+          };
         }
         record.participation = await prepareExecApprovalParticipation(
           trustedAgentRuntime,

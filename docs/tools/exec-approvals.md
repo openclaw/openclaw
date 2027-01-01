@@ -536,36 +536,35 @@ grant in its native config; remove that separately.
 
 ## Standing grants for automations
 
-Older script approvals exclude login startup.
-
 <Steps>
-  <Step title="Pause affected schedules before upgrading">
+  <Step title="Pause schedules before upgrading">
     `openclaw approvals grants list --limit 500` can omit grants or truncate commands.
     Cross-check `openclaw automations list --all` and `openclaw automations show <id>`.
     Run `openclaw automations disable <id>`.
   </Step>
-  <Step title="Connect a reviewer after upgrading the Gateway">
+  <Step title="After upgrading, connect a reviewer">
     Use Control UI, Android, iOS, macOS or an API client with `approvals` or `exec-approvals`.
     Chat and TUI can't review automations.
   </Step>
-  <Step title="Resume before reviewing">
+  <Step title="Resume and review">
     Run `openclaw automations enable <id>` when safe.
-    Review startup on the next eligible run. **Always allow** saves this automation's exact command.
-    Review eligible executable rules separately for variations.
+    Review login startup next run. **Always allow** saves this automation's exact command.
+    Writable login scripts need a matching, valid older grant to renew.
+    Otherwise approve each run. Review executable rules separately for variations.
   </Step>
 </Steps>
 
-[Manual runs](/cli/cron#manual-runs) have real effects and triggers can skip them.
+[Manual runs](/cli/cron#manual-runs) have real effects. Triggers can skip them.
 Pausing preserves grants. Enabling drops grants saved while disabled.
 
-### What a grant covers, and when it stops
+### Scope
 
-Schedules can reuse grants silently. Forced noninteractive mode can block saved direct commands.
-Devices can't prompt during automation. Requests without reviewers fail.
-Heredocs, mutable direct scripts, and strict inline evaluation need fresh approval.
+Schedules reuse grants silently. Forced noninteractive mode can block saved direct commands.
+Devices can't prompt. Unanswered requests fail.
+Heredocs, writable direct scripts and strict inline evaluation need fresh approval.
 
-Deleting an automation or changing its definition permanently invalidates grants.
-Command, working directory, and environment must match.
+Deleting or redefining automations invalidates grants.
+Command, directory and environment must match. Renewal also binds shell, script path and contents.
 
 ### Grant lifetime
 

@@ -11,18 +11,21 @@ import { lookupCronRunExecSource, type CronRunExecSource } from "../infra/cron-r
 import { prepareCronExecHostPolicyUse } from "../infra/exec-approvals-cron-policy.js";
 import type { ProcessGatewayAllowlistParams } from "./bash-tools.exec-host-gateway.types.js";
 
-export async function prepareCronStandingGrantConsumption(
-  params: Pick<
-    ProcessGatewayAllowlistParams,
-    | "runId"
-    | "command"
-    | "workdir"
-    | "requestedEnv"
-    | "legacyScratchRequestedEnv"
-    | "bypassHostApprovalFloors"
-  >,
+type GrantParams = Pick<
+  ProcessGatewayAllowlistParams,
+  | "runId"
+  | "command"
+  | "workdir"
+  | "requestedEnv"
+  | "legacyScratchRequestedEnv"
+  | "bypassHostApprovalFloors"
+>;
+type HostPolicy = Pick<Parameters<typeof prepareCronExecHostPolicyUse>[1], "security" | "ask">;
+
+async function findCronGrant(
+  params: GrantParams,
   source: CronRunExecSource,
-  hostPolicy: Pick<Parameters<typeof prepareCronExecHostPolicyUse>[1], "security" | "ask">,
+  hostPolicy: HostPolicy,
   loginOperation?: string,
 ) {
   const authority = source.standingGrantAuthority;
@@ -89,6 +92,53 @@ export async function prepareCronStandingGrantConsumption(
     grantId: initial.grant.grantId,
     mintedByApprovalId: initial.grant.mintedByApprovalId,
   };
+  return { context, policy, lookup, expectedGrant, assertOccurrence };
+}
+
+export async function prepareCronScriptRenewal(
+  params: GrantParams,
+  source: CronRunExecSource,
+  hostPolicy: HostPolicy,
+  loginOperation: string,
+) {
+  const operation = buildCronExecOperationBinding({
+    command: params.command,
+    cwd: params.workdir,
+    env: params.requestedEnv,
+    loginOperation,
+  });
+  const findLegacy = async () => {
+    const match = await findCronGrant(params, source, hostPolicy);
+    match?.policy.release();
+    return match?.expectedGrant;
+  };
+  const legacy = await findLegacy();
+  if (!legacy) {
+    return undefined;
+  }
+  return async (binding: string) => {
+    if (binding !== operation) {
+      return false;
+    }
+    const current = await findLegacy();
+    return (
+      current?.grantId === legacy.grantId &&
+      current.mintedByApprovalId === legacy.mintedByApprovalId
+    );
+  };
+}
+
+export async function prepareCronStandingGrantConsumption(
+  params: GrantParams,
+  source: CronRunExecSource,
+  hostPolicy: HostPolicy,
+  loginOperation?: string,
+) {
+  const match = await findCronGrant(params, source, hostPolicy, loginOperation);
+  if (!match) {
+    return undefined;
+  }
+  const { context, policy, lookup, expectedGrant, assertOccurrence } = match;
   let consumed: CronStandingGrantRecord | undefined;
   let terminal = false;
   let ready = false;

@@ -584,6 +584,41 @@ export async function prepareLoginOperation(params: {
   };
 }
 
+export function isBoundLoginScript(command: string, binding: SystemRunMutableFileBinding): boolean {
+  const [shell] = binding.commands;
+  if (
+    binding.commands.length !== 1 ||
+    !shell ||
+    !hasPosixLoginStartup(shell) ||
+    !hasLiteralShellWords({ raw: command, argv: shell }) ||
+    !binding.operands.some(
+      (item) => item.kind === "identity" && item.snapshot.path && argvMatches(item.argv, shell),
+    )
+  ) {
+    return false;
+  }
+  const scripts = binding.operands.filter((item) => !item.executable);
+  const [script] = scripts;
+  if (!script || scripts.length !== 1) {
+    return false;
+  }
+  const inline = extractShellWrapperInlineCommand(shell);
+  return (
+    (inline === null
+      ? argvMatches(script.argv, shell)
+      : script.snapshot.argvIndex === 0 &&
+        looksLikeExplicitPathToken(script.argv[0] ?? "") &&
+        hasLiteralShellWords({ raw: inline, argv: script.argv })) &&
+    binding.operands.every((item) =>
+      item.kind === "identity"
+        ? Boolean(item.snapshot.path)
+        : item.snapshot.path === script.snapshot.path &&
+          item.snapshot.sha256 === script.snapshot.sha256 &&
+          argvMatches(item.argv, script.argv),
+    )
+  );
+}
+
 function loginScriptPositions(identities: SystemRunMutableFileBinding["operands"]) {
   const launchers = identities
     .filter((item) => item.executable)

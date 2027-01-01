@@ -6,6 +6,7 @@ export type CronRunExecSource = {
   jobConfigRevision: string;
   jobName: string;
   standingGrantAuthority?: CronStandingGrantAuthority;
+  pendingScriptRenewals?: Map<string, (binding: string) => Promise<boolean>>;
 };
 
 const MAX_TRACKED_CRON_RUN_SOURCES = 512;
