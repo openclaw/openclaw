@@ -62,11 +62,6 @@ export const buildKnowledgeMemoryPrompt: Prompt = (params) => {
       `Unprompted and silently, save what the user will still want known after this task ends: their decisions with rationale, preferences, corrections to your work, commitments, explicit remember requests, and final outcomes (something done, chosen, finished, cancelled or abandoned). Prefer what the user said over what you observed or did; save your own observations only when they are such an outcome. Do not save progress toward an outcome (steps taken, intermediate results, routine waiting, or an "as of" snapshot of something still changing) as claims or page content; the conversation already holds it. Constraints and blockers the user states, and anything they ask you to remember, still count.`,
     );
   }
-  if (tools.has("knowledge_remember")) {
-    lines.push(
-      "After an empty Knowledge search, check relevant workspace notes if available. When a file or the user supplies the missing answer, save it with a direct quote. For a file, pass quoteOnly: true.",
-    );
-  }
   if (tools.has("knowledge_correct")) {
     const target = grep
       ? "first use knowledge_grep to find the currently active claim for that subject and task, even if it replaced an earlier claim. Copy its correctionRef unchanged into knowledge_correct, omitting id and expected fields."

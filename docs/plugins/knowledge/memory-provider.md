@@ -49,16 +49,17 @@ Knowledge adds guidance to the agent's system prompt. It asks the agent to:
 
 - search for each entity a task names before planning;
 - save decisions, preferences, corrections, commitments, and final outcomes with
-  `knowledge_remember` before the final reply, without being asked, and save the
-  answer to a search that found nothing once a file or the user supplies it, so
-  the same question finds it next time. Such a save from a file keeps only the
-  quote, not a copy of the file;
+  `knowledge_remember` before the final reply, without being asked;
 - keep a page for ongoing work and for significant people, organizations, and
   projects, and put its own conclusions there (`knowledge_remember` never stores
   agent inference);
 - replace outdated claims instead of adding parallel ones;
 - use the bundled skills for documents, transcripts, and entity work;
 - cite saved records with links to the Knowledge page in the Control UI.
+
+When a search finds nothing, `knowledge_remember` asks the agent to check
+workspace notes and save the answer once a file or the user supplies it.
+An automatic save from a file keeps only the quoted passage.
 
 When writes are disabled or the save tools are missing, the save guidance is left
 out. The prompt excludes secrets and treats retrieved content as evidence, not
