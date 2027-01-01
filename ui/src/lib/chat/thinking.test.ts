@@ -3,6 +3,7 @@ import type { ModelCatalogEntry } from "../../api/types.ts";
 import {
   formatThinkingCommandOptionsForSession,
   isThinkingLevelOptionForSession,
+  resolveThinkingDisplayProfile,
   resolveChatThinkingSelectState,
   resolveCurrentThinkingLevel,
   resolveThinkingCommandArgOptionsForSession,
@@ -265,4 +266,98 @@ it("offers only confirmed effort levels and puts Ultra last once, regardless of 
   expect(
     select({ session: { thinkingDefault: "medium", thinkingLevels: fallback } }).selection,
   ).toMatchObject({ kind: "anchored", index: 0, source: "default", displayLabel: "Default" });
+});
+
+const ladder = (ids: string[]) => ids.map((id) => ({ id, label: id }));
+const placeholder = (ids: string[]) => [
+  ...ladder(ids).map((level) => Object.assign(level, { fallback: true })),
+  ...ladder(["ultra"]),
+];
+const autoSession = (entry: ModelCatalogEntry, levels: ReturnType<typeof placeholder>) => ({
+  ...sessionFor(entry),
+  agentRuntime: { id: "auto", source: "implicit" as const },
+  thinkingLevels: levels,
+});
+const recoveredIds = (session: SelectParams["session"], catalog: ModelCatalogEntry[]) =>
+  resolveThinkingDisplayProfile(session, undefined, catalog)?.thinkingLevels?.map(({ id }) => id);
+
+it.each([
+  { ids: ["low", "medium", "high"], fallback: [] as string[] },
+  { ids: ["off", "low", "high"], fallback: ["off"] },
+])("recovers confirmed catalog levels for New Session %j", ({ ids, fallback }) => {
+  const entry = model({
+    agentRuntime: { id: "harness", source: "implicit" },
+    thinkingLevels: ladder(ids).map((level) =>
+      fallback.includes(level.id) ? Object.assign(level, { fallback: true }) : level,
+    ),
+  });
+  expect(recoveredIds(autoSession(entry, placeholder(["high"])), [entry])).toEqual(ids);
+});
+
+it.each([{ ids: [] as string[] }, { ids: ["ultra"] }])(
+  "does not carry a placeholder default into recovered levels %j",
+  ({ ids }) => {
+    const entry = model({ thinkingLevels: ladder(ids) });
+    const session = {
+      ...autoSession(entry, placeholder(["medium"])),
+      thinkingDefault: "medium",
+    };
+    expect(
+      resolveThinkingDisplayProfile(session, undefined, [entry])?.thinkingDefault,
+    ).toBeUndefined();
+  },
+);
+
+it("does not recover levels of a conflicting concrete runtime", () => {
+  const entry = model({ thinkingLevels: ladder(["low"]) });
+  const session = {
+    ...autoSession(entry, placeholder(["high"])),
+    agentRuntime: { id: "codex", source: "implicit" as const },
+  };
+  expect(recoveredIds(session, [entry])).not.toContain("low");
+});
+
+it.each(["with a session row", "without a session row"])(
+  "keeps Chat and command choices on the roster profile %s",
+  (row) => {
+    const entry = model({
+      agentRuntime: { id: "harness", source: "implicit" },
+      thinkingLevels: ladder(["low", "medium", "high"]),
+    });
+    const session = autoSession(entry, placeholder(["high"]));
+    const state = select(
+      row === "with a session row"
+        ? { session, catalog: [entry] }
+        : {
+            catalog: [entry],
+            sessionsResult: {
+              ...roster(undefined, { ...session, contextTokens: null }),
+              sessions: [],
+            },
+          },
+    );
+    expect(state.options.map(({ value }) => value)).not.toContain("low");
+    expect(isThinkingLevelOptionForSession(session, undefined, "low", [entry])).toBe(false);
+  },
+);
+
+it.each([
+  { keepThinkingReset: true, thinkingLevel: "high", expected: ["", "low", "high"] },
+  { keepThinkingReset: true, thinkingLevel: "", expected: ["low", "high"] },
+  { keepThinkingReset: false, thinkingLevel: "high", expected: ["low", "high"] },
+])("offers a reset beside named stops only for a kept override %j", (input) => {
+  const { options } = resolveChatThinkingSelectState({
+    catalog: [],
+    sessionKey: "new-session:main",
+    sessionsResult: null,
+    session: { thinkingLevel: input.thinkingLevel },
+    defaults: {
+      modelProvider: "openai",
+      model: "sol",
+      contextTokens: null,
+      thinkingLevels: ["low", "high"].map((id) => ({ id, label: id })),
+      keepThinkingReset: input.keepThinkingReset,
+    },
+  });
+  expect(options.map(({ value }) => value)).toEqual(input.expected);
 });
