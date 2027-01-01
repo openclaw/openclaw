@@ -267,6 +267,27 @@ describe("loadCodexBundleMcpThreadConfigCore", () => {
         },
       );
 
+      const client = new AbortController();
+      try {
+        const local = await load({
+          cfg: {},
+          oauthProjection: {
+            allowLiteralOAuthProjection: true,
+            localCodex: { signal: client.signal, bindingKey: "bundle-fixture" },
+          },
+        });
+        expect(local.configPatch?.mcp_servers.atlassian?.url).toEqual(
+          expect.stringContaining("http://127.0.0.1:"),
+        );
+        expect(local.configPatch?.mcp_servers.atlassian?.http_headers).toEqual({
+          Authorization: expect.stringMatching(/^Bearer [A-Za-z0-9_-]{43}$/u),
+        });
+        expect(local.configPatch?.mcp_servers.atlassian?.http_headers).not.toEqual({
+          Authorization: "Bearer saved-access-token",
+        });
+      } finally {
+        client.abort();
+      }
       const unavailable = vi.fn();
       const remote = await load({
         cfg: {},

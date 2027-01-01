@@ -162,6 +162,84 @@ it("generates one exact fallback for a shared profile only when every provider a
   await expect(generate(providers)).rejects.toThrow("Invalid plugin profile fallback owner");
 });
 
+it("validates selector-only chat routes against their complete ancestry scope", async () => {
+  const parent = "extensions/synthetic/model-profiles/parent.yml";
+  const wireModelId = "wire/first";
+  const appliesTo = {
+    providers: [provider, "other"],
+    runtimes: ["embedded"],
+    tasks: ["chat"],
+    modelIds: [{ exact: wireModelId }],
+  };
+  const parentProfile = {
+    ...resource("synthetic-parent"),
+    extends: "openclaw/base",
+    appliesTo,
+    spec: {},
+  };
+  const childProfile = {
+    ...thinkingLeaf,
+    extends: "openclaw/synthetic-parent",
+    appliesTo: undefined,
+  };
+  put(parent, parentProfile);
+  put(thinkingSource, childProfile);
+  const selector = { canonicalModelId: "logical/first" };
+  const route = { provider: [provider, "other"], wireModelId };
+  const generate = (selectedRoute: { provider: string | string[]; wireModelId: string }) =>
+    generateModelProfileModules([
+      ["PARENT", parent],
+      ["DEEP", thinkingSource, { selector, route: selectedRoute }],
+    ]);
+  const untyped = (registration: unknown) =>
+    Reflect.apply(generateModelProfileModules, undefined, [
+      [
+        ["PARENT", parent],
+        ["DEEP", thinkingSource, registration],
+      ],
+    ]);
+
+  await expect(generate(route)).resolves.toBeInstanceOf(Map);
+  await expect(untyped({ selector })).rejects.toThrow("Invalid exact profile selector route");
+  for (const invalidSelector of [
+    { model: selector.canonicalModelId },
+    { ...selector, model: "unvalidated" },
+  ]) {
+    await expect(untyped({ selector: invalidSelector, route })).rejects.toThrow(
+      "Invalid plugin profile binding",
+    );
+  }
+  await expect(generate({ ...route, provider })).rejects.toThrow(
+    "Incomplete exact profile selector route scope",
+  );
+  await expect(generate({ ...route, wireModelId: " " })).rejects.toThrow(
+    "Invalid exact profile selector route",
+  );
+  await expect(
+    generate({ ...route, wireModelId: selector.canonicalModelId }),
+  ).rejects.toMatchObject({
+    issues: ["openclaw/synthetic-parent:mismatch:wireModelId"],
+  });
+
+  put(parent, { ...parentProfile, appliesTo: { ...appliesTo, runtimes: ["embedded", "muse"] } });
+  await expect(generate(route)).rejects.toThrow("Incomplete exact profile selector route scope");
+  put(thinkingSource, { ...childProfile, appliesTo: { runtimes: ["embedded"] } });
+  await expect(generate(route)).resolves.toBeInstanceOf(Map);
+
+  put(parent, { ...parentProfile, appliesTo: { ...appliesTo, tasks: ["chat", "realtime"] } });
+  await expect(generate(route)).rejects.toThrow("Incomplete exact profile selector route scope");
+  put(thinkingSource, { ...childProfile, appliesTo: { tasks: ["chat"] } });
+  await expect(generate(route)).resolves.toBeInstanceOf(Map);
+
+  for (const invalidManifest of [
+    { ...manifest, providers: [provider] },
+    { ...manifest, id: " " },
+  ]) {
+    put(manifestSource, invalidManifest);
+    await expect(generate(route)).rejects.toThrow("Invalid plugin profile selector owner");
+  }
+});
+
 it("generates config-only cache policy without adding a selectable model profile", async () => {
   put(cacheSource, leaf("synthetic-cache", cacheClass, { cache: { retention: "none" } }));
   const outputs = await generateModelProfileModules([
