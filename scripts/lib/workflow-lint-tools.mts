@@ -523,7 +523,7 @@ function readCachedHook(
   return undefined;
 }
 
-export async function stageZizmor(platform: WheelPlatform, timeoutMs: number) {
+export async function stageZizmor(platform: WheelPlatform, downloadTimeoutMs: () => number) {
   const filename = `zizmor-${ZIZMOR_VERSION}-py3-none-${platform}.whl`;
   const cache = join(cacheHome(), "openclaw", "check-workflows");
   const name = platform.startsWith("win") ? "zizmor.exe" : "zizmor";
@@ -547,6 +547,7 @@ export async function stageZizmor(platform: WheelPlatform, timeoutMs: number) {
     bytes = readFileSync(cached);
   } else {
     const url = `https://files.pythonhosted.org/packages/py3/z/zizmor/${filename}`;
+    const timeoutMs = downloadTimeoutMs();
     const { EnvHttpProxyAgent, fetch } = await import("undici");
     const dispatcher = new EnvHttpProxyAgent({
       connectTimeout: timeoutMs,
@@ -561,7 +562,7 @@ export async function stageZizmor(platform: WheelPlatform, timeoutMs: number) {
       }
       bytes = Buffer.from(await response.arrayBuffer());
     } finally {
-      await dispatcher.close();
+      await dispatcher.destroy();
     }
   }
   if (sha256(bytes) !== digests.wheel) {

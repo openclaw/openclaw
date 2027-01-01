@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import {
   chmodSync,
   mkdirSync,
@@ -9,8 +9,10 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { Duplex } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import {
@@ -269,7 +271,16 @@ describe("check-workflows", () => {
         configPath,
         config.replace(
           "- id: actionlint\n",
-          "- id: actionlint\n        files: 'two'\n        args: ['-verbose']\n",
+          [
+            "- id: actionlint",
+            "        files: |",
+            "          (?ix)^\\.github/workflows/ (",
+            "            [T#]wo\\ & [ ]words # literal whitespace",
+            "            |other\\#file",
+            "          )\\.yml$",
+            "        args: ['-verbose']",
+            "",
+          ].join("\n"),
         ),
       );
       const filtered = run();
@@ -327,6 +338,55 @@ describe("check-workflows", () => {
     expect(result.status).toBe(1);
     expectContains(result.stderr, expected, "[check-workflows] FAILED (exit 1)");
   });
+
+  it.skipIf(!zizmorWheel())(
+    "ends a stalled proxy connection at the download deadline",
+    async () => {
+      const { temp } = workflowFixture();
+      const proxy = createServer();
+      let tunnel: Duplex | undefined;
+      proxy.on("connect", (_request, socket) => {
+        tunnel = socket;
+      });
+      await new Promise<void>((resolve, reject) => {
+        proxy.once("error", reject);
+        proxy.listen(0, "127.0.0.1", resolve);
+      });
+      try {
+        const address = proxy.address();
+        if (!address || typeof address === "string") {
+          throw new Error("Missing test proxy address");
+        }
+        const outcome = await new Promise<{ code: unknown; stderr: string }>((resolve) => {
+          execFile(
+            testNodeExecPath,
+            [scriptPath],
+            {
+              cwd: temp,
+              encoding: "utf8",
+              timeout: 4000,
+              env: {
+                HOME: temp,
+                XDG_CACHE_HOME: temp,
+                PRE_COMMIT_HOME: path.join(temp, "hooks"),
+                SKIP: "actionlint",
+                PATH: temp,
+                HTTPS_PROXY: "http://127.0.0.1:" + address.port,
+                npm_config_fetch_timeout: "400",
+              },
+            },
+            (error, _stdout, stderr) => resolve({ code: error?.code, stderr }),
+          );
+        });
+        expect(tunnel).toBeDefined();
+        expect(outcome.code, outcome.stderr).toBe(1);
+        expect(outcome.stderr).toContain("[check-workflows] FAILED (exit 1)");
+      } finally {
+        tunnel?.destroy();
+        await new Promise<void>((resolve) => proxy.close(() => resolve()));
+      }
+    },
+  );
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([0o555, 0o770])(
     "allows the pinned hook to run when Go cannot use a fresh cache with mode %i",
@@ -515,13 +575,15 @@ describe("check-workflows", () => {
     );
     vi.stubEnv("XDG_CACHE_HOME", home);
     try {
-      await expect(stageZizmor("win_amd64", 120_000)).rejects.toThrow("SHA-256 mismatch");
+      const timeout = vi.fn(() => 120_000);
+      await expect(stageZizmor("win_amd64", timeout)).rejects.toThrow("SHA-256 mismatch");
       const installed = path.join(cache, "1.31.1", "win_amd64");
       mkdirSync(installed, { recursive: true });
       writeFileSync(path.join(installed, "zizmor.exe"), "altered published executable");
-      await expect(stageZizmor("win_amd64", 120_000)).rejects.toThrow(
+      await expect(stageZizmor("win_amd64", timeout)).rejects.toThrow(
         "SHA-256 or ownership mismatch",
       );
+      expect(timeout).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllEnvs();
     }

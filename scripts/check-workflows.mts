@@ -84,6 +84,36 @@ const workflowConfig = filters.extend({
   ),
 });
 
+function hookPattern(source: string) {
+  const flags = /^\(\?([imsx]+)\)/u.exec(source);
+  const mode = flags?.[1] ?? "";
+  const pattern = source.slice(flags?.[0].length ?? 0);
+  if (!mode.includes("x")) {
+    return new RegExp(pattern, mode + "u");
+  }
+  let compact = "";
+  let inClass = false;
+  for (let i = 0; i < pattern.length; i++) {
+    const char = pattern[i]!;
+    if (char === "\\" && i + 1 < pattern.length) {
+      const next = pattern[++i]!;
+      compact += /[ \t\v\f\r\n#]/u.test(next) ? next : char + next;
+    } else if (!inClass && char === "#") {
+      const end = pattern.indexOf("\n", i);
+      if (end < 0) {
+        break;
+      }
+      i = end;
+    } else if (inClass || !/[ \t\v\f\r\n]/u.test(char)) {
+      if (char === "[" || char === "]") {
+        inClass = char === "[";
+      }
+      compact += char;
+    }
+  }
+  return new RegExp(compact, mode.replace("x", "") + "u");
+}
+
 function selectPinnedHook(
   config: z.infer<typeof workflowConfig>,
   repo: string,
@@ -101,7 +131,7 @@ function selectPinnedHook(
       .filter((pattern) => pattern !== undefined)
       .map((pattern) => {
         try {
-          return new RegExp(pattern, "u");
+          return hookPattern(pattern);
         } catch (error) {
           throw new Error(`Invalid ${key} pattern for ${id} in ${configPath}`, { cause: error });
         }
@@ -212,7 +242,7 @@ async function runZizmor({ args: hookArgs, selected }: SelectedHook) {
   }
   const platform = zizmorWheel();
   const executable = platform
-    ? await stageZizmor(platform, downloadTimeoutMs())
+    ? await stageZizmor(platform, downloadTimeoutMs)
     : cargoLintTool("zizmor", ZIZMOR_VERSION);
   hookExit(runChecked(executable, args));
 }
