@@ -30,7 +30,11 @@ import type {
 } from "./app-sidebar-session-catalogs.ts";
 import { renderSidebarSessionIndicators } from "./app-sidebar-session-indicators.tsx";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
-import { canWriteSidebarGroups, visibleSessionChildren } from "./app-sidebar-session-types.ts";
+import {
+  canWriteSidebarGroups,
+  sidebarChildReadKeys,
+  visibleSessionChildren,
+} from "./app-sidebar-session-types.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import {
   resolveSidebarSessionSubtitle,
@@ -531,23 +535,7 @@ export function renderSessionTree(params: {
     }),
   );
   // Involvement failures surface on the nearest rendered row; a visible child owns its own.
-  const branchLoadKeys = createMemo(() => {
-    const rendered = new Set<string>();
-    const visit = (rows: readonly SidebarRecentSession[]) =>
-      rows.forEach((child) => {
-        rendered.add(child.key);
-        visit(child.children);
-      });
-    visit(session().children);
-    return [
-      ...new Set([
-        ...(session().childLoadParentKeys?.length
-          ? session().childLoadParentKeys!
-          : [session().key]),
-        ...(session().involvementParentKeys ?? []).filter((key) => !rendered.has(key)),
-      ]),
-    ];
-  });
+  const branchLoadKeys = createMemo(() => sidebarChildReadKeys(session()).branch);
   const involvementKeys = createMemo(
     () => session().involvementParentKeys ?? params.branchInvolvementKeys ?? [],
   );

@@ -3,7 +3,10 @@ import { projectSessionGroupId } from "../lib/sessions/grouping.ts";
 import { runningRow as makeRunningRow } from "../test-helpers/app-sidebar-session-narration.ts";
 import { sidebarVisibleRowsInOrder } from "./app-sidebar-personal-navigation.ts";
 import { markSidebarRoute, NO_SIDEBAR_ROUTE_SELECTION } from "./app-sidebar-route-selection.ts";
-import { SidebarSessionProjection } from "./app-sidebar-session-projection.ts";
+import {
+  runningChildFeedback,
+  SidebarSessionProjection,
+} from "./app-sidebar-session-projection.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { snapshotSections } from "./sidebar-snapshot-model.ts";
 
@@ -156,6 +159,44 @@ it("finds working chats across collapsed groups, page limits and pins without ch
     "running",
   ]);
   expect(project(rows, options).visibleRows).toEqual(original);
+});
+
+it("keeps failed reads with their matching chat when the source of activity changes", () => {
+  const child = runningRow({ key: "notes", label: "Notes", isChild: true });
+  const errors = new Map([
+    ["worker", "Worker unavailable"],
+    ["member", "Membership unavailable"],
+    [child.key, "Notes unavailable"],
+  ]);
+  const feedback = (parent: SidebarRecentSession) => {
+    const { runningChildParents } = project([parent], { runningOnly: true });
+    return runningChildFeedback(
+      {
+        childSessionErrorsByParent: errors,
+        loadingChildSessionKeys: new Set(),
+        loadedChildSessionKeys: new Set([parent.key]),
+      },
+      runningChildParents,
+    );
+  };
+  const chat = runningRow({
+    label: "Review notes",
+    children: [child],
+    childSessionKeys: [child.key],
+    childLoadParentKeys: ["running", "worker"],
+    involvementParentKeys: ["worker", "member", child.key],
+  });
+  const both = {
+    failed: [
+      { label: chat.label, keys: ["worker", "member"] },
+      { label: child.label, keys: [child.key] },
+    ],
+    pending: false,
+  };
+  expect(feedback(chat)).toEqual(both);
+  const idle = { ...chat, hasActiveRun: false, activeRunIds: [] };
+  expect(feedback({ ...idle, hasActiveSubagentRun: true })).toEqual(both);
+  expect(feedback(idle).failed).toEqual([{ label: child.label, keys: [child.key] }]);
 });
 
 it("ignores an open run waiting for its own answer, not independent work", () => {

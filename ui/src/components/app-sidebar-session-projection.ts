@@ -31,6 +31,7 @@ import {
   sidebarSessionPagination,
   isListedInPinnedSection,
   isSidebarRunWorking,
+  sidebarChildReadKeys,
   type SidebarPinZone,
   visibleSessionChildren,
   type SidebarEmptyGroupsMode,
@@ -104,7 +105,11 @@ type SidebarProjectionInput = {
   };
 };
 
-type RunningChildParent = { label: string; keys: readonly string[] };
+type RunningChildParent = {
+  label: string;
+  activityKeys: readonly string[];
+  retryKeys: readonly string[];
+};
 
 export type SidebarVisibleSections = {
   grouping?: SidebarSessionsGrouping;
@@ -185,20 +190,20 @@ export function runningChildFeedback(
   >,
   parents?: SidebarVisibleSections["runningChildParents"],
 ) {
-  const failed: RunningChildParent[] = [];
+  const failed: { label: string; keys: string[] }[] = [];
   let pending = false;
-  for (const { keys, label } of parents ?? []) {
-    let errors: string[] | undefined;
-    for (const key of keys) {
-      if (data.childSessionErrorsByParent.has(key)) {
-        (errors ??= []).push(key);
-      } else if (data.loadingChildSessionKeys.has(key) || !data.loadedChildSessionKeys.has(key)) {
-        pending = true;
+  for (const { label, activityKeys, retryKeys } of parents ?? []) {
+    if (data.childSessionErrorsByParent.size) {
+      const keys = retryKeys.filter((key) => data.childSessionErrorsByParent.has(key));
+      if (keys.length) {
+        failed.push({ keys, label });
       }
     }
-    if (errors) {
-      failed.push({ keys: errors, label });
-    }
+    pending ||= activityKeys.some(
+      (key) =>
+        !data.childSessionErrorsByParent.has(key) &&
+        (data.loadingChildSessionKeys.has(key) || !data.loadedChildSessionKeys.has(key)),
+    );
   }
   return { failed, pending };
 }
@@ -686,13 +691,17 @@ export class SidebarSessionProjection {
       observed.add(session.key);
       if (running) {
         const directlyRunning = isSidebarRunWorking(session);
-        if (session.hasActiveSubagentRun && !directlyRunning) {
+        const matches = directlyRunning || session.subagentSummary?.hasRunningDescendant;
+        const checkActivity = session.hasActiveSubagentRun && !directlyRunning;
+        if (matches || checkActivity) {
+          const { parents, branch } = sidebarChildReadKeys(session);
           runningChildParents?.push({
             label: session.label,
-            keys: session.childLoadParentKeys?.length ? session.childLoadParentKeys : [session.key],
+            activityKeys: checkActivity ? parents : [],
+            retryKeys: branch,
           });
         }
-        if (directlyRunning || session.subagentSummary?.hasRunningDescendant) {
+        if (matches) {
           running.push(
             session.childSessionKeys.length || session.children.length
               ? { ...session, childSessionKeys: [], children: [] }

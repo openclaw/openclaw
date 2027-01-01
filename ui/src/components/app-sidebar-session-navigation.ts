@@ -432,7 +432,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     if (this.sessionsRunningOnly) {
       const rows = this.selectedAgentSessionRows(this.getSessionNavigationState());
       for (const parent of this.zonedVisibleSections(rows).runningChildParents ?? []) {
-        for (const key of parent.keys) {
+        for (const key of parent.activityKeys) {
           parents.add(key);
         }
       }
