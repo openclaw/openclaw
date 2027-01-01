@@ -32,7 +32,7 @@ enum ExecEnvInvocationUnwrapper {
         var usesModifiers = false
         var optionsAllowed = true
         while idx < command.count {
-            let token = command[idx].trimmingCharacters(in: .whitespacesAndNewlines)
+            let token = loginPayload ? command[idx] : command[idx].trimmingCharacters(in: .whitespacesAndNewlines)
             if token.isEmpty {
                 guard skippingEmptyArguments else { return nil }
                 idx += 1
@@ -69,6 +69,7 @@ enum ExecEnvInvocationUnwrapper {
             if optionsAllowed, token.hasPrefix("-") {
                 let lower = token.lowercased()
                 let flag = lower.split(separator: "=", maxSplits: 1).first.map(String.init) ?? lower
+                if loginPayload, lower.hasPrefix("-s") || flag == "--split-string" { return nil }
                 if ExecEnvOptions.withValue.contains(flag), !ExecEnvOptions.flagOnly.contains(flag) {
                     expectsOptionValue = !lower.contains("=")
                 } else if !ExecEnvOptions.flagOnly.contains(flag),
@@ -81,6 +82,9 @@ enum ExecEnvInvocationUnwrapper {
                 continue
             }
             break
+        }
+        if loginPayload, !expectsOptionValue, idx == command.count {
+            return UnwrapResult(command: [], usesModifiers: usesModifiers)
         }
         guard !expectsOptionValue,
               idx < command.count,

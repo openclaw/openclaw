@@ -233,35 +233,55 @@ enum ExecLoginApproval {
             shell, flags: ExecShellWrapperParser.posixInlineFlags).applies
     }
 
+    private static func lookupChanges(
+        in launchers: [ExecCommandResolution],
+        inherited: Bool) -> Bool?
+    {
+        var changed = inherited
+        for launcher in launchers {
+            guard !changed || launcher.rawExecutable.hasPrefix("/") else { return nil }
+            changed = changed || launcher.changesLoginLookup
+        }
+        return changed
+    }
+
     static func launchers(
         command: [String],
         cwd: String,
         env: [String: String],
-        depth: Int = 0) -> [ExecCommandResolution]?
+        depth: Int = 0,
+        lookupChanged: Bool = false) -> [ExecCommandResolution]?
     {
         let outer = self.resolveLaunchers(command: command, cwd: cwd, env: env)
+        guard let invocation = outer.last?.argv else { return [] }
+        let lookup = self.lookupChanges(in: outer, inherited: lookupChanged)
         if self.applies(to: command, selected: outer.last) {
-            guard let shell = outer.last?.argv else { return [] }
-            if let script = ExecCommandResolution.literalShellScriptArgv(shell, allowDispatch: depth > 0) {
+            guard let lookup else { return [] }
+            if let script = ExecCommandResolution.literalShellScriptArgv(invocation, allowDispatch: depth > 0) {
                 let inner = self.resolveLaunchers(command: script, cwd: cwd, env: env)
-                return inner.isEmpty ? [] : outer + inner
+                guard !inner.isEmpty, self.lookupChanges(in: inner, inherited: lookup) != nil else { return [] }
+                return outer + inner
             }
             guard depth == 0 else { return outer }
-            guard let payload = self.payloadLaunchers(shell, cwd: cwd, env: env) else { return [] }
+            guard let payload = self.payloadLaunchers(invocation, cwd: cwd, env: env, lookupChanged: lookup)
+            else { return [] }
             return outer + payload
         }
-        let shell = ExecShellWrapperParser.extractForAllowlist(command: command, rawCommand: nil)
-        let nested = ExecCommandResolution.allowlistCommands(command: command, shell: shell)
-        for step in nested where step != command {
+        let shell = ExecShellWrapperParser.extractForAllowlist(command: invocation, rawCommand: nil)
+        let nested = ExecCommandResolution.allowlistCommands(command: invocation, shell: shell)
+        for step in nested where step != invocation {
             guard depth < ExecEnvInvocationUnwrapper.maxWrapperDepth else { return [] }
             let words = ExecCommandResolution.unwrappingShellDispatch(step)
-            guard let target = self.launchers(command: words, cwd: cwd, env: env, depth: depth + 1)
+            guard !words.isEmpty else { continue }
+            guard let target = self.launchers(
+                command: words, cwd: cwd, env: env, depth: depth + 1, lookupChanged: lookup ?? true)
             else { continue }
-            guard nested.count == 1, !target.isEmpty else { return [] }
-            guard !outer.isEmpty else { return [] }
+            guard nested.count == 1, !target.isEmpty, let lookup else { return [] }
             guard depth == 0, let login = target.last?.argv,
                   self.applies(to: login, selected: target.last) else { return outer + target }
-            guard let payload = self.payloadLaunchers(login, cwd: cwd, env: env) else { return [] }
+            guard let changed = self.lookupChanges(in: target, inherited: lookup),
+                  let payload = self.payloadLaunchers(login, cwd: cwd, env: env, lookupChanged: changed)
+            else { return [] }
             return outer + payload + target
         }
         return nil
@@ -272,7 +292,8 @@ enum ExecLoginApproval {
         cwd: String,
         env: [String: String],
         depth: Int = 0,
-        directoryChanged: Bool = false) -> [ExecCommandResolution]?
+        directoryChanged: Bool = false,
+        lookupChanged: Bool) -> [ExecCommandResolution]?
     {
         guard depth < ExecEnvInvocationUnwrapper.maxWrapperDepth,
               let commands = ExecCommandResolution.loginPayloadCommands(login) else { return nil }
@@ -283,14 +304,21 @@ enum ExecLoginApproval {
                 changedDirectory = true
             }
             let executables = self.resolveLaunchers(command: words, cwd: cwd, env: env)
-            guard let launcher = executables.last, let target = launcher.argv else { return nil }
+            guard let launcher = executables.last, let target = launcher.argv,
+                  let lookup = self.lookupChanges(in: executables, inherited: lookupChanged) else { return nil }
             if !literal {
                 guard executables.count == 1, !ExecCommandResolution.isUnsafeReusableExecutionTarget(launcher),
-                      case .absent = self.program(launcher, supplied: nil) else { return nil }
+                      let program = self.program(launcher, supplied: nil),
+                      program.file == nil, !program.readsCommands else { return nil }
             }
             if let shell = self.shell(target, selected: launcher.resolvedRealPath) {
                 guard let inner = self.payloadLaunchers(
-                    shell, cwd: cwd, env: env, depth: depth + 1, directoryChanged: changedDirectory)
+                    shell,
+                    cwd: cwd,
+                    env: env,
+                    depth: depth + 1,
+                    directoryChanged: changedDirectory,
+                    lookupChanged: lookup)
                 else { return nil }
                 payload.append(contentsOf: inner)
             }
@@ -355,27 +383,26 @@ enum ExecLoginApproval {
         }
     }
 
-    private enum Program: Equatable {
-        case absent
-        case console
-        case file(Int, String)
+    private struct Program {
+        var file: (Int, String)?
+        var readsCommands = false
     }
 
     private static func phpProgram(_ argv: [String]) -> Program? {
-        var selected = Program.absent
+        var selected = Program()
         var index = 1
         while index < argv.count {
             let token = argv[index]
             defer { index += 1 }
             if token == "--" { break }
             if !token.hasPrefix("-") {
-                if case .absent = selected { return .file(index, token) }
+                if selected.file == nil { return Program(file: (index, token)) }
                 break
             }
             if token == "--no-php-ini" || token.range(of: #"^-[nq]+$"#, options: .regularExpression) != nil {
                 continue
             }
-            guard case .absent = selected else { return nil }
+            guard selected.file == nil else { return nil }
             guard let prefix = token.range(of: #"^(?:--file(?==|$)|-[nq]*f)"#, options: .regularExpression)
             else { return nil }
             let file: String
@@ -387,13 +414,16 @@ enum ExecLoginApproval {
                 file = String(token[prefix.upperBound...].dropFirst(token.hasPrefix("--") ? 1 : 0))
             }
             guard !file.isEmpty, file != "-" else { return nil }
-            selected = .file(index, file)
+            selected.file = (index, file)
         }
         return selected
     }
 
     private static func debuggerProgram(_ argv: [String], lldb: Bool) -> Program? {
-        var selected = Program.absent
+        var selected = Program()
+        var batch = false
+        var hasCommand = !lldb
+        var informational = false
         var firstCommand = Int.max
         var relativeFile = -1
         var index = 1
@@ -405,10 +435,19 @@ enum ExecLoginApproval {
             let parts = token.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
             let flag = String(parts[0].dropFirst(token.hasPrefix("--") ? 2 : 1))
             if !lldb, flag == "args" { break }
+            if ["-h", "-v", "--help", "--version"].contains(token) {
+                informational = true
+                continue
+            }
+            let batchOptions = lldb ? ["-b", "--batch"] : ["-batch", "--batch", "-batch-silent", "--batch-silent"]
+            if batchOptions.contains(token) {
+                batch = true
+                continue
+            }
             let switches = lldb
-                ? ["b", "batch", "x", "Q", "no-lldbinit", "source-quietly"]
-                : ["batch", "batch-silent", "q", "quiet", "silent", "nx", "nh", "nowindows", "nw"]
-            if switches.contains(flag) || ["h", "v", "help", "version"].contains(flag) { continue }
+                ? ["x", "Q", "no-lldbinit", "source-quietly"]
+                : ["q", "quiet", "silent", "nx", "nh", "nowindows", "nw"]
+            if switches.contains(flag) { continue }
             let files = lldb
                 ? ["s", "S", "K", "source", "source-before-file", "source-on-crash"]
                 : ["x", "ix", "eix", "command", "init-command", "early-init-command"]
@@ -418,18 +457,20 @@ enum ExecLoginApproval {
             let phase = self.debuggerPhase(flag)
             if parts.count == 1 { index += 1 }
             guard index < argv.count else { return nil }
+            hasCommand = hasCommand || phase != 3
             if commands.contains(flag) {
                 guard phase >= relativeFile else { return nil }
                 firstCommand = min(firstCommand, phase)
                 continue
             }
-            guard files.contains(flag), case .absent = selected else { return nil }
+            guard files.contains(flag), selected.file == nil else { return nil }
             let file = parts.count == 2 ? String(parts[1]) : argv[index]
             guard !file.isEmpty, file != "-" else { return nil }
             if !file.hasPrefix("/") { relativeFile = phase }
             guard firstCommand > relativeFile else { return nil }
-            selected = .file(index, file)
+            selected.file = (index, file)
         }
+        selected.readsCommands = !informational && !(batch && hasCommand)
         return selected
     }
 
@@ -445,9 +486,10 @@ enum ExecLoginApproval {
         if let shell = self.shell(argv, selected: selected) {
             guard ExecShellMultiplexer.posixShellNames.contains(ExecShellMultiplexer.normalizedExecutable(selected))
             else { return nil }
-            guard let index = ExecInlineCommandParser.posixLoginStartup(
-                shell, flags: ExecShellWrapperParser.posixInlineFlags).scriptIndex else { return .absent }
-            return .file(index, argv[index])
+            let startup = ExecInlineCommandParser.posixLoginStartup(
+                shell,
+                flags: ExecShellWrapperParser.posixInlineFlags)
+            return Program(file: startup.scriptIndex.map { ($0, argv[$0]) }, readsCommands: startup.readsCommands)
         }
         let name = ExecCommandToken.basenameLower(selected).replacingOccurrences(
             of: #"-?\d+(?:\.\d+)*t?$"#, with: "", options: .regularExpression)
@@ -463,26 +505,27 @@ enum ExecLoginApproval {
             if argv.indices.contains(index), argv[index] == "--" {
                 index += 1
             } else if argv.indices.contains(index), argv[index].hasPrefix("-") {
-                return ["-v", "-h", "--version", "--help"].contains(argv[index]) ? .absent : nil
+                return ["-v", "-h", "--version", "--help"].contains(argv[index]) ? Program() : nil
             }
-            return argv.indices.contains(index) ? .file(index, argv[index]) : .console
+            return argv.indices.contains(index) ? Program(file: (index, argv[index])) : Program(readsCommands: true)
         }
-        if let supplied, supplied > 0, argv.indices.contains(supplied) { return .file(supplied, argv[supplied]) }
+        if let supplied, supplied > 0,
+           argv.indices.contains(supplied) { return Program(file: (supplied, argv[supplied])) }
         let python = name == "python" || name == "pypy"
         guard python || ["node", "nodejs", "perl", "ruby", "lua", "luajit", "julia", "jshell"].contains(name)
         else {
-            return ExecCommandResolution.isInterpreterLikePersistentGrantTarget(launcher) ? nil : .absent
+            return ExecCommandResolution.isInterpreterLikePersistentGrantTarget(launcher) ? nil : Program()
         }
         var argument = 1
         if python {
             while argv.indices.contains(argument), argv[argument] == "-u" {
                 argument += 1
             }
-            if argv.indices.contains(argument), argv[argument] == "-c" { return .absent }
+            if argv.indices.contains(argument), argv[argument] == "-c" { return Program() }
         }
         guard argv.indices.contains(argument), !argv[argument].hasPrefix("-"),
               name != "jshell" || argument + 1 == argv.count else { return nil }
-        return .file(argument, argv[argument])
+        return Program(file: (argument, argv[argument]))
     }
 
     static func operation(
@@ -533,8 +576,8 @@ enum ExecLoginApproval {
         for (index, launcher) in launchers.enumerated() {
             let hint = supplied?.first { $0.launcher == index }
             guard let program = self.program(launcher, supplied: hint?.argument) else { return nil }
-            hasConsole = hasConsole || program == .console
-            guard case let .file(argument, file) = program else { continue }
+            hasConsole = hasConsole || program.readsCommands
+            guard let (argument, file) = program.file else { continue }
             guard hint == nil || hint?.argument == argument,
                   !launcher.loginDirectoryChanged || file.hasPrefix("/") else { return nil }
             scripts.append((hint?.position ?? launchers.count + scripts.count, index, file))

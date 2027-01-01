@@ -85,6 +85,20 @@ struct ExecHostRequestEvaluatorTests {
             let wrappers = prefix.split(separator: " ").filter { $0 == "/usr/bin/env" }.map(String.init)
             #expect(launchers?.map(\.rawExecutable) == ["/bin/sh"] + wrappers + ["/bin/echo"])
         }
+        func launchers(_ child: String) -> [ExecCommandResolution]? {
+            ExecLoginApproval.launchers(
+                command: ["/usr/bin/env", "PATH=/bin", child, "-lc", "/bin/echo ok"],
+                cwd: "/",
+                env: ["PATH": "/usr/bin:/bin"])
+        }
+        #expect(launchers("sh")?.isEmpty == true)
+        #expect(launchers("/bin/sh")?.last?.resolvedRealPath == "/bin/echo")
+        #expect(ExecLoginApproval.launchers(
+            command: ["/usr/bin/env", "PATH=/bin", "echo", "ok"], cwd: "/", env: [:]) == nil)
+        #expect(ExecLoginApproval.launchers(
+            command: ["/usr/bin/env", "-i", "LANG=C"], cwd: "/", env: [:]) == nil)
+        #expect(ExecLoginApproval.launchers(
+            command: ["/bin/sh", "-c", "command -v echo"], cwd: "/", env: [:]) == nil)
         let wrapped = ["/usr/bin/env"] + command
         #expect(operation(wrapped) == "31d7c5e0415c22aac14245e14bc63138a375ceff2bd30fcb0084b801c1da8b9b")
         #expect(operation(["/usr/bin/env"] + wrapped) ==
@@ -268,6 +282,14 @@ struct ExecHostRequestEvaluatorTests {
         #expect(operation(#"/bin/sh "fi\rst.sh""#) == nil)
         #expect(operation("/usr/bin/env PATH=./bin:/bin echo ok") == nil)
         #expect(operation("/usr/bin/env PATH=./bin:/bin /bin/echo ok") != nil)
+        #expect(operation("/usr/bin/env PATH=./bin /bin/sh -c daily-report") == nil)
+        #expect(operation("/usr/bin/env PATH=./bin /bin/sh -c '/bin/echo ok'") != nil)
+        #expect(operation("/usr/bin/env -S '/bin/sh first.sh' /bin/echo") == nil)
+        #expect(operation("/usr/bin/env -S'/bin/sh first.sh' /bin/echo") == nil)
+        #expect(operation("/usr/bin/env --split-string='/bin/sh first.sh' /bin/echo") == nil)
+        #expect(operation("if true; then . first.sh; fi") == nil)
+        #expect(operation("while true; do . first.sh; done") == nil)
+        #expect(operation("/bin/echo if then . first.sh") != nil)
         #expect(operation("source first.sh") == nil)
         #expect(operation("command . first.sh") == nil)
         let chain = "/bin/sh first.sh && /bin/sh second.sh"
@@ -283,7 +305,10 @@ struct ExecHostRequestEvaluatorTests {
         for name in ["report", "env", "php", "gdb", "lldb", "irb"] {
             try FileManager.default.copyItem(atPath: "/bin/echo", toPath: dir.appendingPathComponent(name).path)
         }
-        for payload in ["./irb", "./irb -f"] {
+        for payload in [
+            "./irb", "./irb -f", "/bin/bash --login", "/bin/bash -ls data",
+            "./lldb -x", "./lldb -s first.sh", "./lldb -b", "./gdb -q -x first.sh",
+        ] {
             let console = try #require(operation(payload, terminal: true))
             #expect(console.marker == nil)
             #expect(operation(payload)?.marker != nil)
@@ -298,7 +323,13 @@ struct ExecHostRequestEvaluatorTests {
             }
             #expect(error.reason == "allow-always-disabled")
         }
-        for payload in ["exec -a worker /bin/sh first.sh", "./irb first.sh", "./irb -f first.sh"] {
+        for payload in ["/bin/bash --login --version", "./lldb --version", "./gdb --help", "/bin/bash -lc true"] {
+            #expect(operation(payload, terminal: true)?.marker != nil)
+        }
+        for payload in [
+            "exec -a worker /bin/sh first.sh", "./irb first.sh", "./irb -f first.sh",
+            "/bin/bash -l first.sh", "./lldb -b -s first.sh", "./gdb --batch -x first.sh",
+        ] {
             let before = try #require(operation(payload))
             #expect(operation(payload, terminal: true) == before)
             try Data("echo changed".utf8).write(to: files[0])
@@ -309,6 +340,10 @@ struct ExecHostRequestEvaluatorTests {
         #expect(operation("cd sub && ./report") == nil)
         #expect(operation("cd sub && /bin/sh -c './report'") == nil)
         #expect(operation("cd sub && /bin/sh -c '/bin/sh first.sh'") == nil)
+        let nonBatch = try #require(operation("./lldb -s first.sh", terminal: true))
+        try Data("echo other".utf8).write(to: files[0])
+        #expect(operation("./lldb -s first.sh", terminal: true) != nonBatch)
+        try original.write(to: files[0])
         #expect(operation("./gdb -x first.sh -iex 'cd sub'") == nil)
         #expect(operation("./gdb -x first.sh -ex 'echo done'") != nil)
         #expect(operation("./php --file=first.sh --define precision=7") == nil)

@@ -191,6 +191,7 @@ struct ExecCommandResolution {
     private(set) var sandboxProfile: SandboxProfile?
     var retainsInvocation = false
     var loginDirectoryChanged = false
+    var changesLoginLookup = false
     var aliasPath: String? {
         self.retainsInvocation && self.resolvedPath != self.resolvedRealPath ? self.resolvedPath : nil
     }
@@ -279,13 +280,17 @@ struct ExecCommandResolution {
         for command in commands {
             var current = command
             var transparent: [ExecCommandResolution] = []
-            var changedLookup = false
+            var envOnly = false
             var retained = resolutions.first?.retainsInvocation == true
             for _ in 0..<ExecEnvInvocationUnwrapper.maxWrapperDepth {
                 var profile: String?
                 guard let index = self.childIndex(in: current, mode: mode, profile: &profile),
                       var launcher = self.resolveInvocation(current, cwd: cwd, env: env)
                 else { break }
+                if index == current.count {
+                    envOnly = true
+                    break
+                }
                 if mode == .login, launcher.rawExecutable != current.first { return [] }
                 let name = ExecCommandToken.basenameLower(launcher.rawExecutable)
                 if let target = launcher.resolvedRealPath.map(ExecCommandToken.basenameLower),
@@ -295,11 +300,10 @@ struct ExecCommandResolution {
                 }
                 if mode == .login, name == "env" {
                     let modifiers = current[1..<index]
-                    changedLookup = changedLookup || modifiers.contains {
+                    launcher.changesLoginLookup = modifiers.contains {
                         $0.hasPrefix("PATH=") || ($0.hasPrefix("-") && $0 != "--")
                     }
                 }
-                if changedLookup, !current[index].hasPrefix("/") { return [] }
                 if let profile, bindProfiles {
                     let root = cwd ?? FileManager.default.currentDirectoryPath
                     launcher.sandboxProfile = SandboxProfile(profile.hasPrefix("/") ? profile : "\(root)/\(profile)")
@@ -319,7 +323,7 @@ struct ExecCommandResolution {
             guard var resolution = self.resolveInvocation(current, cwd: cwd, env: env) else { return [] }
             if mode == .login {
                 guard resolution.rawExecutable == current.first else { return [] }
-                if ExecCommandToken.basenameLower(resolution.rawExecutable) == "env", current.count > 1 {
+                if !envOnly, ExecCommandToken.basenameLower(resolution.rawExecutable) == "env", current.count > 1 {
                     return []
                 }
             }
@@ -532,6 +536,11 @@ struct ExecCommandResolution {
         return Array(words)
     }
 
+    private static let unsupportedLoginCommands: Set<String> = [
+        "source", ".", "builtin", "eval", "if", "then", "elif", "else", "fi", "for", "in", "do", "done",
+        "while", "until", "case", "esac", "select", "function", "coproc", "!", "{", "}",
+    ]
+
     static func loginPayloadCommands(_ command: [String]) -> [(words: [String], literal: Bool)]? {
         let flags = ExecShellWrapperParser.posixInlineFlags
         guard let text = ExecInlineCommandParser.extractInlineCommand(command, flags: flags, allowCombinedC: true)
@@ -549,7 +558,7 @@ struct ExecCommandResolution {
                       }) else { return nil }
             }
             let argv = self.unwrappingShellDispatch(Array(words.dropFirst(prefix.count)))
-            guard let first = argv.first, !first.isEmpty, !["source", ".", "builtin", "eval"].contains(first)
+            guard let first = argv.first, !first.isEmpty, !self.unsupportedLoginCommands.contains(first)
             else { return nil }
             let literal = self.isStaticShellPayload(step)
             guard literal || (argv == words && step.hasPrefix(first + " ") && self.isStaticShellPayload(first))
