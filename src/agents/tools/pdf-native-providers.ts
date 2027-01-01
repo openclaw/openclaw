@@ -24,6 +24,8 @@ import { unwrapSecretSentinelsForProviderEgress } from "../provider-secret-egres
 const NATIVE_PDF_PROVIDER_FETCH_TIMEOUT_MS = 120_000;
 const NATIVE_PDF_ERROR_BODY_MAX_BYTES = 8 * 1024;
 const NATIVE_PDF_ERROR_BODY_MAX_CHARS = 400;
+const OUTPUT_LIMIT_NOTICE =
+  "[Partial answer: the model reached its output limit. Put the next page range in `prompt` and omit `pages`.]";
 
 type NativePdfProviderRequestConfig = {
   headers?: Record<string, string>;
@@ -213,7 +215,7 @@ export async function anthropicAnalyzePdf(
     throw new Error("Anthropic PDF returned no text.");
   }
 
-  return text.trim();
+  return json.stop_reason === "max_tokens" ? `${OUTPUT_LIMIT_NOTICE}\n${text.trim()}` : text.trim();
 }
 
 export async function geminiAnalyzePdf(params: NativePdfAnalysisParams): Promise<string> {
@@ -273,5 +275,7 @@ export async function geminiAnalyzePdf(params: NativePdfAnalysisParams): Promise
     throw new Error("Gemini PDF returned no text.");
   }
 
-  return text.trim();
+  return isRecord(candidate) && candidate.finishReason === "MAX_TOKENS"
+    ? `${OUTPUT_LIMIT_NOTICE}\n${text.trim()}`
+    : text.trim();
 }

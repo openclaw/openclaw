@@ -199,7 +199,7 @@ function createHttpCaptureEventBase(params: {
   };
 }
 
-/** @deprecated Use initializeDebugProxyCaptureAsync for worker-backed capture. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use initializeDebugProxyCaptureAsync for worker-backed capture. Removal is pending until published plugins have migrated. */
 export function initializeDebugProxyCapture(
   mode: string,
   resolved?: DebugProxySettings,
@@ -232,7 +232,7 @@ export function initializeDebugProxyCapture(
   installDebugProxyGlobalFetchPatch(owner, captureInstalledFetch, deps);
 }
 
-/** @deprecated Use captureHttpExchangeAsync and await capture finalization at shutdown. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use captureHttpExchangeAsync and await capture finalization at shutdown. Removal is pending until published plugins have migrated. */
 export function captureHttpExchange(
   params: HttpCaptureParams,
   resolved?: DebugProxySettings,
@@ -550,7 +550,7 @@ function captureOwnedWsEvent(
   );
 }
 
-/** @deprecated Use captureWsEventAsync and await capture finalization at shutdown. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use captureWsEventAsync and await capture finalization at shutdown. Removal is pending until published plugins have migrated. */
 export function captureWsEvent(
   params: WsCaptureParams,
   resolved?: DebugProxySettings,

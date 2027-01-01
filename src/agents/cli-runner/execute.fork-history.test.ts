@@ -26,7 +26,7 @@ import { requireArgAfter } from "../cli-runner.test-helpers.js";
 import { persistCliCompactionCheckpoint } from "../cli-session-store.js";
 import { FailoverError } from "../failover-error.js";
 import { SessionManager } from "../sessions/session-manager.js";
-import { resolveCliAssistantRows } from "./assistant-identity.js";
+import { resolveCliAssistantRows } from "./assistant-rows.js";
 import { runCliRecovery } from "./cli-run-recovery.js";
 import { collectCliNativeReplies, persistCliAssistantTranscript } from "./cli-run-transcript.js";
 import {

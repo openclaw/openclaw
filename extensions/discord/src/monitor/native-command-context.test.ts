@@ -93,7 +93,12 @@ describe("buildDiscordNativeInteractionContext", () => {
     expect(ctx.OwnerAllowFrom).toBeUndefined();
   });
 
-  it.each([true, false])("builds guild slash command context (thread: %s)", async (isThread) => {
+  const guildRooms = [
+    [true, undefined],
+    [true, "café"],
+    [false, undefined],
+  ] as const;
+  it.each(guildRooms)("builds guild slash command context (%s, %s)", async (isThread, parent) => {
     vi.spyOn(Date, "now").mockReturnValue(456);
     const { interaction, user } = createContextInteraction({
       id: "interaction-1",
@@ -147,8 +152,8 @@ describe("buildDiscordNativeInteractionContext", () => {
         isGroupDm: false,
         isThreadChannel: isThread,
         threadParentId: isThread ? "parent-1" : undefined,
-        threadParentName: undefined,
-        threadParentSlug: "",
+        threadParentName: parent,
+        threadParentSlug: parent ? "caf" : "",
       },
       channelConfig: {
         allowed: true,
@@ -201,6 +206,7 @@ describe("buildDiscordNativeInteractionContext", () => {
         groupSpace: ctx.GroupSpace,
       }),
     ).toEqual(isThread ? undefined : { deny: ["exec"] });
+    expect(ctx.GroupPolicyChannel).toBe(isThread ? "parent-1" : undefined);
     expect(ctx.MessageThreadId).toBe(isThread ? "chan-1" : undefined);
     expect(ctx.ThreadParentId).toBe(isThread ? "parent-1" : undefined);
     expect(ctx.ChannelPromptContext).toBeUndefined();

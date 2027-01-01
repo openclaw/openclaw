@@ -109,6 +109,10 @@ export type {
   TranscriptEntryAnchor,
   TranscriptTurnAdmission,
 } from "../config/sessions/session-accessor.js";
+export {
+  createSessionTurnHistory,
+  type SessionTurnHistory,
+} from "../config/sessions/session-turn-history.js";
 export { markDirectChannelUserMessage } from "../sessions/channel-input-origin.js";
 export { scopeCommandTranscriptId } from "../config/sessions/command-transcript.js";
 export { hasPromptImageInput } from "../media/prompt-image-input.js";
@@ -123,7 +127,7 @@ export {
   type SessionTranscriptCatalogPage,
 } from "../gateway/session-transcript-catalog.js";
 
-/** @deprecated Await readSessionTranscriptCatalogTitleAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await readSessionTranscriptCatalogTitleAsync. Removal is pending until published plugins have migrated. */
 export function readSessionTranscriptCatalogTitle(
   params: Parameters<typeof readLegacySessionTranscriptCatalogTitle>[0],
 ): string | undefined {
@@ -537,7 +541,7 @@ export async function appendSessionTranscriptMessageByIdentityStrict<TMessage>(
   params: SessionTranscriptAppendMessageParams<TMessage> & {
     runId?: string;
     updateMode?: SessionTranscriptUpdateMode;
-    /** @deprecated Use preparation.prepareMessage outside the transaction. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+    /** @deprecated Use preparation.prepareMessage outside the transaction. Removal is pending until published plugins have migrated. */
     prepareMessageAfterIdempotencyCheck?: (message: TMessage) => TMessage | undefined;
     prepareMessageAfterIdempotencyCheckAsync?: (message: TMessage) => Promise<TMessage | undefined>;
   },
@@ -637,7 +641,7 @@ export async function publishSessionTranscriptUpdateByIdentity(
 
 /**
  * Runs transcript work under the write lock for the resolved scoped target.
- * @deprecated Use withSessionTranscriptWrite and preparation options. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release.
+ * @deprecated Use withSessionTranscriptWrite and preparation options. Removal is pending until published plugins have migrated.
  */
 export async function withSessionTranscriptWriteLock<T>(
   params: SessionTranscriptWriteLockParams,

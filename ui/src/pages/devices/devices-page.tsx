@@ -187,6 +187,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   });
   const approvalsSnapshot = createMemo(() => pageData.read().execApprovalsSnapshot);
   const configRead = createMemo(() => configProjection.read());
+  const canEditBindings = () => canAdmin && Boolean(context.runtimeConfig.state.configForm);
   const policyActions = createDevicePolicyActions({
     scope: () => ({
       state: pageData.read(),
@@ -195,7 +196,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       target: execApprovalsTarget === "node" ? execApprovalsTargetNodeId : null,
     }),
     canSave: () => canAdmin && gatewayBinding.connected,
-    canEdit: () => canAdmin,
+    canEdit: canEditBindings,
     runtimeConfig: () => context.runtimeConfig,
     isCurrent: (view) =>
       view.state === dataState &&
@@ -402,11 +403,13 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     canManagePairing = nextPairing;
     if (!canRead) {
       dataState.nodes = [];
+      dataState.nodesLoadError = null;
       clearInventorySamples();
     }
     if (!canManagePairing) {
       dataState.devicesList = null;
       dataState.devicesError = null;
+      dataState.devicesLoadError = null;
       dialogs.cancel();
     }
     if (!canAdmin) {
@@ -652,13 +655,16 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       gatewaySystemInfo: gatewaySystemInfo(),
       desktopEnvironments: desktopEnvironments(),
       lastError: devices.lastError,
+      nodesLoadError: devices.nodesLoadError,
       devicesLoading: devices.devicesLoading,
       devicesError: devices.devicesError,
+      devicesLoadError: devices.devicesLoadError,
       devicesList: devices.devicesList,
       devicesDeciding: devices.devicesDeciding,
       canPairDevice: canAdmin,
       canManagePairing,
       canAdmin,
+      canEditBindings: canEditBindings(),
       roleAllowsAdmin,
       configForm: bindingConfig(config),
       sshConfig:

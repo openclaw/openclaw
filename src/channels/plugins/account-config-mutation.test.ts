@@ -46,8 +46,9 @@ it("prepares, validates, applies, and reports lifecycle changes in order", async
         record("prepare", { ...input, token: "prepared-token" }),
       validateInput: ({ input }: { input: Record<string, unknown> }) =>
         record("validate", input.token === "prepared-token" ? null : "input was not prepared"),
-      applyAccountConfig: ({ cfg: inputCfg, accountId, input }) => {
+      applyAccountConfig: ({ cfg: inputCfg, previousCfg, accountId, input }) => {
         callOrder.push("apply");
+        expect(previousCfg).toBe(cfg);
         const accounts: Record<string, { token: string }> =
           inputCfg.channels?.["test-chat"]?.accounts ?? {};
         const updated = { ...accounts, [accountId]: { token: (input as { token: string }).token } };

@@ -152,7 +152,7 @@ The bundled `skill-workshop` plugin is on by default. Until Doctor runs, old Wor
 
 ### Group allowlist fallback
 
-For channels where group access used to follow the DM list, Doctor copies `allowFrom` into an absent `groupAllowFrom`. Explicit lists, including `[]`, are kept. Nothing is copied when `groupPolicy` disables groups.
+For channels where group access used to follow the DM list, Doctor copies `allowFrom` into an absent `groupAllowFrom`. Explicit lists, including `[]`, are kept. Nothing is copied when `groupPolicy` disables groups, or for an account that uses `dmPolicy: "open"` with an `allowFrom` list that names senders but has no `"*"`. Doctor only warns about that list. If the list is empty or missing, Doctor still sets it to `["*"]` where `dmPolicy: "open"` is set directly. An account that only inherits `open` keeps its empty list. For a Telegram account, an `"*"` that Telegram ignores because `channels.telegram.allowFrom` names senders is not copied either.
 
 ### Copied model allowlists
 
@@ -346,25 +346,26 @@ See [llama.cpp](/plugins/llama-cpp).
 
 ## Retention policy
 
-OpenClaw migrates formats written by releases published on or after July 1, 2026. For an older format, Doctor changes nothing and names a release to upgrade through first. See [upgrading very old versions](/install/updating#upgrading-very-old-versions).
+OpenClaw migrates formats written by releases published on or after July 1, 2026. For an older format, Doctor names a release to upgrade through first. See [upgrading very old versions](/install/updating#upgrading-very-old-versions).
 
 <a id="retired-state-and-config-formats" />
 <a id="workspace-setup" />
 
 ### Retired inputs
 
-| Retired input                                                                                      | Upgrade through | Current form or action                                                          |
-| -------------------------------------------------------------------------------------------------- | --------------- | ------------------------------------------------------------------------------- |
-| `<workspace>/.openclaw/workspace-state.json` (last written by `2026.6.8`)                          | `2026.9.7`      | `<workspace>/openclaw-workspace-state.json`                                     |
-| `openclaw.extension.json` npm stubs                                                                | `2026.9.7`      | `openclaw plugins install npm:<package>`; update `plugins.load.paths`           |
-| Discord `voice.tts.<provider>`, guild-channel `allow` and `agentId`                                | `2026.9.7`      | `voice.tts.providers.<provider>`, guild-channel `enabled`, top-level `bindings` |
-| Matrix and Mattermost flat `allowPrivateNetwork`                                                   | `2026.9.7`      | `network.dangerouslyAllowPrivateNetwork`                                        |
-| Voice Call JSONL call logs                                                                         | `2026.9.7`      | SQLite                                                                          |
-| Telegram pre-July JSON sidecars (bot info, stickers, thread bindings, offsets, messages, topics)   | `2026.9.5`      | Restore a pre-update backup, run Doctor there                                   |
-| Device Pair `device-pair-notify.json`                                                              | `2026.9.5`      | Move the file out of the state directory after import                           |
-| Discord JSON model preferences and thread bindings; iMessage reply-cache, sent-echo, catchup files | `2026.9.5`      | Move retained files out of the state directory after import                     |
-| Per-agent SQLite session layouts below schema 8                                                    | —               | See [agent schema history](/reference/database-schemas/agent-schema-history)    |
-| Config keys listed below                                                                           | `2026.9.5`      | Run its Doctor, then install the latest version                                 |
+| Retired input                                                                                    | Upgrade through | Current form or action                                                          |
+| ------------------------------------------------------------------------------------------------ | --------------- | ------------------------------------------------------------------------------- |
+| `<workspace>/.openclaw/workspace-state.json` (last written by `2026.6.8`)                        | `2026.9.7`      | `<workspace>/openclaw-workspace-state.json`                                     |
+| `openclaw.extension.json` npm stubs                                                              | `2026.9.7`      | `openclaw plugins install npm:<package>`; update `plugins.load.paths`           |
+| Discord `voice.tts.<provider>`, guild-channel `allow` and `agentId`                              | `2026.9.7`      | `voice.tts.providers.<provider>`, guild-channel `enabled`, top-level `bindings` |
+| Matrix and Mattermost flat `allowPrivateNetwork`                                                 | `2026.9.7`      | `network.dangerouslyAllowPrivateNetwork`                                        |
+| Voice Call JSONL call logs                                                                       | `2026.9.7`      | SQLite                                                                          |
+| Telegram pre-July JSON sidecars (bot info, stickers, thread bindings, offsets, messages, topics) | `2026.9.5`      | Restore a pre-update backup, run Doctor there                                   |
+| Device Pair `device-pair-notify.json`                                                            | `2026.9.5`      | Move the file out of the state directory after import                           |
+| Discord pre-July JSON files                                                                      | `2026.9.5`      | See [Discord](/channels/discord)                                                |
+| iMessage reply-cache, sent-echo, catchup files                                                   | `2026.9.5`      | Move retained files out of the state directory after import                     |
+| Per-agent SQLite session layouts below schema 8                                                  | —               | See [agent schema history](/reference/database-schemas/agent-schema-history)    |
+| Config keys listed below                                                                         | `2026.9.5`      | Run its Doctor, then install the latest version                                 |
 
 Retired config keys that Doctor refuses:
 
@@ -452,7 +453,7 @@ Doctor imports recoverable Codex child work from old task records. Work that it 
 
   </Accordion>
   <Accordion title="2. Legacy config key migrations">
-    Doctor migrates a single-file config when the result is valid. Configs with includes, and configs that another tool manages or a newer version wrote, need `openclaw doctor --fix` or a manual edit.
+    Doctor migrates old keys in one file when the result is valid. Other split configs, and configs that another tool manages or a newer version wrote, need `openclaw doctor --fix` or a manual edit.
 
     If the config changed while Doctor ran, rerun it. Restore an old backup through Doctor so that its keys are migrated too.
 

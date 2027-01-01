@@ -15,7 +15,7 @@ export type VideoGenerationProviderConfiguredContext = {
 
 export type VideoGenerationModelCapabilitiesContext = Pick<
   VideoGenerationRequest,
-  "provider" | "model" | "cfg" | "agentDir" | "authStore" | "timeoutMs"
+  "provider" | "model" | "cfg" | "agentDir" | "authStore" | "timeoutMs" | "providerOptions"
 > & {
   inputImageRoles?: ReadonlyArray<VideoGenerationSourceAsset["role"]>;
 };
@@ -49,7 +49,7 @@ export type VideoGenerationProvider = {
   models?: string[];
   capabilities: VideoGenerationProviderCapabilities;
   catalogByModel?: Readonly<Record<string, VideoGenerationCatalogModelEntry>>;
-  /** @deprecated Use isConfiguredAsync so credential reads run in the database worker. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use isConfiguredAsync so credential reads run in the database worker. Removal is pending until published plugins have migrated. */
   isConfigured?: (ctx: VideoGenerationProviderConfiguredContext) => boolean;
   isConfiguredAsync?: (ctx: VideoGenerationProviderConfiguredContext) => Promise<boolean>;
   resolveModelCapabilities?: (

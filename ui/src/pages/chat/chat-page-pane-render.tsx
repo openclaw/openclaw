@@ -8,6 +8,7 @@ import type { GatewayStatusProps } from "../../components/gateway-status.ts";
 import type { BoardFace } from "../../lib/board/settings.ts";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { projectSource } from "../../lib/reactive/projection.ts";
 import {
   areUiSessionKeysEquivalent,
   parseAgentSessionKey,
@@ -66,6 +67,7 @@ type ChatPagePaneRenderOptions = {
   panePosition: { column: number; row: number };
   sessionSlots: readonly (string | undefined)[];
   splitMode: boolean;
+  shownSessionKeys: readonly string[];
   unbound: boolean;
   weight: number;
 };
@@ -145,7 +147,13 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
   const splitAction = createMemo(() => props.options.onOpenSplitView);
   const drawerOpen = createMemo(() => props.options.navDrawerOpen && active());
   const gatewayStatus = createMemo(() => (active() ? (props.options.gatewayStatus ?? null) : null));
+  const shownSessionKeys = createMemo(() => props.options.shownSessionKeys, {
+    equals: (a, b) => a.length === b.length && a.every((key, index) => key === b[index]),
+  });
   const viewport = {
+    get shownSessionKeys() {
+      return shownSessionKeys();
+    },
     get narrow() {
       return narrow();
     },
@@ -177,10 +185,29 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
     active()
       ? routeDraft(props.options.data, props.options.consumedDraftData, props.sessionKey)
       : undefined;
-  const pending = () =>
-    props.options.context &&
-    (routeData()?.creation?.admitted === false ||
-      readDeletedSessionStartup(props.options.context, props.sessionKey));
+  const creations = createMemo(() => {
+    const context = props.options.context;
+    return (
+      context &&
+      projectSource(context.chatSubmissions, {
+        read: (owner) => owner,
+        subscribe: (owner, notify) => owner.subscribeCreate(notify),
+        equality: "revision",
+      })
+    );
+  });
+  const pending = () => {
+    const context = props.options.context;
+    if (!context) {
+      return false;
+    }
+    creations()?.read();
+    return (
+      routeData()?.creation?.admitted === false ||
+      context.chatSubmissions.creationFor(props.sessionKey)?.admitted === false ||
+      Boolean(readDeletedSessionStartup(context, props.sessionKey))
+    );
+  };
   const className = () => [
     "chat-pane-cache__pane",
     {

@@ -78,6 +78,10 @@ sidebarTitle: "Setup"
       qualifies. If the installed models cannot chat, setup stops instead. Pull a
       chat model or sign in, then retry.
     - If the model you name is missing, setup downloads it.
+    - If a download fails without `--reset`, setup prefers installed fallback models meeting
+      the 4,000-token chat minimum. Unknown context windows use the usual default. If none
+      qualify, setup keeps the first chat model and warns you to pull a larger one before
+      chatting. Reset keeps its existing download and fallback behavior.
     - If Ollama cannot be reached, setup stops without saving.
     - Cloud tags such as `gemma4:cloud` need `ollama signin` on the Ollama host.
     - Embedding-only models cannot be the chat default.
@@ -105,13 +109,15 @@ sidebarTitle: "Setup"
         export OLLAMA_API_KEY="ollama-local"
         ```
 
+        Or in config, for a server on this machine that needs no key: `openclaw config set models.providers.ollama.apiKey "ollama-local"`.
+
         For `https://ollama.com`, use the real key instead:
 
         ```bash
         export OLLAMA_API_KEY="your-real-key"
         ```
 
-        Or in config: `openclaw config set models.providers.ollama.apiKey "OLLAMA_API_KEY"`.
+        In config, the `apiKey` value `OLLAMA_API_KEY` means "read this environment variable", so the variable must be set.
       </Step>
       <Step title="Select the model">
         ```bash

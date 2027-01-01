@@ -46,6 +46,7 @@ type UserTurnBeforeMessageWrite = (params: {
 export type UserTurnTranscriptTarget = {
   sessionId: string;
   expectedSessionId?: string;
+  recordingLeaf?: string | null;
   initialSessionEntry?: SessionEntry;
   sessionKey: string;
   sessionEntry: SessionEntry | undefined;
@@ -84,6 +85,11 @@ export type UserTurnTranscriptPersistResult = {
 export type UserTurnTranscriptTargetResolver =
   | UserTurnTranscriptTarget
   | (() => UserTurnTranscriptTarget | undefined | Promise<UserTurnTranscriptTarget | undefined>);
+
+export type UserTurnCommittedEntry = {
+  entryId: string;
+  target: Pick<TranscriptEntryAnchor, "agentId" | "sessionId" | "sessionKey" | "storePath">;
+};
 
 export type PersistUserTurnTranscriptParams = UserTurnTranscriptTarget & {
   prepareMentionInvitation?: (
@@ -172,7 +178,7 @@ export type UserTurnTranscriptRecorder = {
     recoverQueuedInput?: Pick<
       import("../config/sessions/session-pending-input.types.js").SessionPendingInputRow,
       "input_id" | "request_hash" | "message_json"
-    >;
+    > & { failedTask?: true };
     retryCancelled?: boolean;
     storageTarget?: UserTurnPersistenceOptions["storageTarget"];
     lifecycleAdmission?: SessionInputLifecycleAdmission;
@@ -182,7 +188,7 @@ export type UserTurnTranscriptRecorder = {
     authority?: import("../config/sessions/session-pending-input-authority.js").SessionPendingInputAuthority;
   }) => Promise<boolean>;
   getProcessingCompletion?: () => AgentRunTerminalOutcome | undefined;
-  /** @deprecated Await completeProcessingAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await completeProcessingAsync. Removal is pending until published plugins have migrated. */
   completeProcessing?: (outcome: AgentRunTerminalOutcome) => AgentRunTerminalOutcome | undefined;
   completeProcessingAsync?: (
     outcome: AgentRunTerminalOutcome,
@@ -223,7 +229,7 @@ export type UserTurnTranscriptRecorder = {
   markRuntimePersisted: (
     message?: PersistedUserTurnMessage,
     anchor?: TranscriptEntryAnchor | UserTurnTranscriptAdmissionReceipt,
-    persistence?: { appended: boolean },
+    persistence?: { appended: boolean; committed?: UserTurnCommittedEntry },
   ) => void;
   markBlocked: () => void;
   hasPersisted: () => boolean;
