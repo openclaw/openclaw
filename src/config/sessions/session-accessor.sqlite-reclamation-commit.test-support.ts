@@ -53,7 +53,6 @@ try {
   database.exec("COMMIT");
 } catch (error) {
   if (fixture.failWait) {
-    // Let the owner handle the queued message after withdrawal but before rollback.
     Atomics.store(progress, 0, 1);
     Atomics.notify(progress, 0);
     Atomics.wait(progress, 0, 1, 5_000);

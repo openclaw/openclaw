@@ -233,8 +233,6 @@ export function runSqliteMutationWorkerRequest<Result>(params: {
     let validation: OpenClawAgentDatabaseValidation | undefined;
     let workerError: Error | undefined;
     let transportError: Error | undefined;
-    // A queued commit request can outlive the worker's wait. Its failed gate transition
-    // is secondary to the worker's actual failure. Keep genuine owner refusals first.
     const requestFailure = () =>
       workerError instanceof SqliteReclamationCommitNotPendingError
         ? (transportError ?? workerError)
