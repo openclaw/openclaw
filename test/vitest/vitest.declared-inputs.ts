@@ -160,6 +160,12 @@ export const vitestDeclaredInputs = [
     "scripts/perf/fixture-path.mts",
     "scripts/perf/sandbox-podman-measure.mjs",
   ].map((input) => ["test/scripts/sandbox-tmpfs-retention-measure.test.ts", input] as const),
+  ...[
+    "scripts/perf/schema-crossing-series.mjs",
+    "scripts/perf/schema-crossing-child-observer.cjs",
+    "scripts/perf/fixture-path.mts",
+    "scripts/lib/managed-child-process.mts",
+  ].map((input) => ["test/scripts/schema-crossing-series.test.ts", input] as const),
   [
     "test/scripts/upgrade-survivor-candidate-identity.test.ts",
     "scripts/e2e/lib/upgrade-survivor/run.sh",

@@ -7,6 +7,7 @@ import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.app.Application
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
@@ -96,10 +97,10 @@ class ChatAudioSeekAccessibilityTest {
           }
         }
       }
-      val seek = composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo))
+      val seek = composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
       seek.assertIsDisplayed()
       seek.assert(SemanticsMatcher.expectValue(SemanticsProperties.ContentDescription, listOf("Audio position")))
-      seek.assertIsNotEnabled()
+      seek.assertIsEnabled()
       composeRule.onNodeWithContentDescription("Play audio").performClick()
       composeRule.waitForIdle()
       seek.assertIsEnabled()
