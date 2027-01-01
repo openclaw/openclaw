@@ -487,6 +487,15 @@ it.for(["config.set", "config.apply"] as const)(
       error: { code: "INVALID_REQUEST" },
     });
     expect(await request("unchanged", "config.get", {})).toEqual(replacement);
+    const scripted = { ok: true, hash: "scripted", config: replacement.config };
+    const scriptedRaw = JSON.stringify(replacement.config);
+    getGateway(gatewayPage.window).setMethodResponse(method, {
+      cases: [{ match: { raw: scriptedRaw }, response: scripted }],
+    });
+    expect(
+      await request("custom", method, { baseHash: replacement.hash, raw: scriptedRaw }),
+    ).toEqual(scripted);
+    expect(await request("after-custom", "config.get", {})).toEqual(replacement);
     const saved = await request("write", method, { baseHash: replacement.hash, raw: "{}" });
     expect(saved).toEqual({ ok: true, config: {}, hash: "mock-config-hash-2" });
     gatewayPage.execute(script);
@@ -627,6 +636,7 @@ it("keeps separate raw and applied revisions after an unchanged preference", asy
     config,
     valid: true,
     raw: null,
+    parsed: null,
     hash: "file",
     configRevisionHash: "resolved",
     appliedConfigHash: "resolved",
@@ -650,6 +660,7 @@ it("keeps separate raw and applied revisions after an unchanged preference", asy
   expect(write.config).toEqual(edited);
   expect(await reloaded.request("written", "config.get", {})).toMatchObject({
     raw: null,
+    parsed: null,
     config: edited,
     hash: write.hash,
   });
@@ -735,7 +746,9 @@ it.for([
       raw: initialRaw,
       config: {},
       hash: "invalid",
-      ...(initialRaw === null ? { configRevisionHash: null, appliedConfigHash: null } : {}),
+      ...(initialRaw === null
+        ? { parsed: null, configRevisionHash: null, appliedConfigHash: null }
+        : {}),
     };
     gatewayPage.execute(
       createControlUiMockGatewayInitScript({ methodResponses: { "config.get": invalid } }),
@@ -764,15 +777,19 @@ it.for([
       expect(await request("repair", repair, { baseHash: invalid.hash, raw: "{}" })).toMatchObject({
         ok: true,
       });
-      expect(await request("repaired", "config.get", {})).toMatchObject({
-        valid: true,
-        issues: [],
-      });
+      const repaired = await request("repaired", "config.get", {});
+      expect(repaired).toMatchObject({ valid: true, issues: [] });
+      if (initialRaw === null) {
+        expect(repaired.parsed).toEqual({});
+      }
     }
     expect(await request("save", "config.patch", { raw })).toMatchObject({
       ok: true,
       hash: repair === "replacement" ? "mock-config-hash-1" : "mock-config-hash-2",
     });
+    if (initialRaw === null) {
+      expect(await request("edited", "config.get", {})).toMatchObject({ parsed: JSON.parse(raw) });
+    }
   },
 );
 

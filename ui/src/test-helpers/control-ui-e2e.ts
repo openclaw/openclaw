@@ -863,7 +863,10 @@ function installControlUiMockGateway(
       ...snapshot,
       exists: true,
       raw,
-      ...(isRecord(snapshot.parsed) ? { parsed } : {}),
+      // Invalid files regain their parsed contents on repair. A valid read-only view keeps them hidden.
+      ...(isRecord(snapshot.parsed) || (snapshot.valid === false && snapshot.parsed === null)
+        ? { parsed }
+        : {}),
       config: withFixtureDefaults(before, config, fixture.config),
       ...(isRecord(snapshot.sourceConfig) ? { sourceConfig: config } : {}),
       ...(isRecord(snapshot.resolved) ? { resolved: config } : {}),
@@ -1430,9 +1433,9 @@ function installControlUiMockGateway(
           };
         }
         const configured = responseFixtures.select(method, params);
-        const configuredAck = isRecord(configured.value) ? configured.value : {};
-        if (fixtureRejected(configuredAck)) {
-          return configuredAck;
+        // A parsed-only fixture can script the whole reply until a default write owns the snapshot.
+        if ((!configState && configured.found) || fixtureRejected(configured.value)) {
+          return configured.value;
         }
         const raw = isRecord(params) ? params.raw : undefined;
         const config = typeof raw === "string" ? parseMockConfig(raw, null) : null;
@@ -1443,7 +1446,7 @@ function installControlUiMockGateway(
         }
         const saved = writeMockConfig(snapshot, method, config, raw);
         return {
-          ...configuredAck,
+          ...(isRecord(configured.value) ? configured.value : {}),
           ok: true,
           path: saved.path,
           hash: saved.hash,
