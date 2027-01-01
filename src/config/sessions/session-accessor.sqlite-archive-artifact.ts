@@ -28,7 +28,12 @@ export function sqliteArchiveTemporaryPath(
   archivePath: string,
   suffix: "jsonl-stage" | "stage" | "tmp",
 ): string {
-  return path.join(path.dirname(archivePath), `.${randomUUID()}.${suffix}`);
+  const extension = `.${suffix}`;
+  let stem = `.${randomUUID()}`;
+  if (suffix === "stage") {
+    stem = stem.padEnd(Buffer.byteLength(path.basename(archivePath)) - extension.length, "_");
+  }
+  return path.join(path.dirname(archivePath), stem + extension);
 }
 
 export function trackSqliteArchiveTemporaryFile(filePath: string, retained: boolean): void {
