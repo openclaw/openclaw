@@ -309,6 +309,23 @@ it("trims a padded environment key before building the credential header", async
   expect(new Headers(requestInit()?.headers).get("api-key")).toBe("fake");
 });
 
+it("masks the request key while preserving the native refusal and retry details", async () => {
+  const key = "A1b2C3_native_speech_fixture_D4e5F6";
+  vi.mocked(globalThis.fetch).mockResolvedValueOnce(
+    Response.json(
+      { error: { message: `Request refused ${key}; check account access.`, code: "denied" } },
+      { status: 403, headers: { "retry-after": "2" } },
+    ),
+  );
+  await expect(synthesize({ providerConfig: { apiKey: key } })).rejects.toMatchObject({
+    message: "Xiaomi TTS API error (403): Request refused ***; check account access.",
+    statusCode: 403,
+    code: "denied",
+    retryAfterMs: 2000,
+  });
+  expect(new Headers(requestInit()?.headers).get("api-key")).toBe(key);
+});
+
 it.each([
   ["missing", "Xiaomi TTS API returned no audio data"],
   ["malformed", "Xiaomi TTS API returned malformed base64 audio data"],

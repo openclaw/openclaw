@@ -147,14 +147,15 @@ export function buildXiaomiSpeechProvider(): SpeechProviderPlugin {
         trimToUndefined(style) ??
         (voiceDesign ? XIAOMI_VOICEDESIGN_DEFAULTS.prompt.text : undefined);
       let audioBuffer: Buffer;
+      const requestHeaders = {
+        "api-key": config.apiKey,
+        "Content-Type": "application/json",
+      };
       const { response, release } = await fetchWithSsrFGuard({
         url: `${config.baseUrl}/chat/completions`,
         init: {
           method: "POST",
-          headers: {
-            "api-key": config.apiKey,
-            "Content-Type": "application/json",
-          },
+          headers: requestHeaders,
           body: JSON.stringify({
             model,
             messages: [
@@ -170,8 +171,10 @@ export function buildXiaomiSpeechProvider(): SpeechProviderPlugin {
         auditContext: "xiaomi.tts",
       });
       try {
-        await assertOkOrThrowProviderError(response, "Xiaomi TTS API error");
-        const body = await readProviderJsonResponse<unknown>(response, "Xiaomi TTS API");
+        await assertOkOrThrowProviderError(response, "Xiaomi TTS API error", { requestHeaders });
+        const body = await readProviderJsonResponse<unknown>(response, "Xiaomi TTS API", {
+          requestHeaders,
+        });
         const root = asOptionalRecord(body);
         const choices = Array.isArray(root?.choices) ? root.choices : [];
         const firstChoice = asOptionalRecord(choices[0]);

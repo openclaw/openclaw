@@ -172,19 +172,28 @@ describe("speech with saved API keys", () => {
       ),
   );
 
-  it.each(["QZ719", "A1b2C3_native_speech_fixture_D4e5F6"])(
-    "fully redacts recovered key %s from native errors and attempt records",
-    (key) =>
+  it.each([
+    { provider: "azure-speech", key: "QZ719" },
+    { provider: "azure-speech", key: "A1b2C3_native_speech_fixture_D4e5F6" },
+    { provider: "openai", key: "A1b2C3_native_speech_fixture_D4e5F6" },
+  ] as const)(
+    "fully redacts recovered $provider key $key from native errors and attempt records",
+    ({ provider, key }) =>
       withSpeech(
         {
-          provider: "azure-speech",
-          apiProvider: "azure-speech",
+          provider: provider === "openai" ? "unavailable" : provider,
+          apiProvider: provider,
           reflectedError: "Request refused " + key + "; check account access.",
         },
         async ({ cfg, keys, state }) => {
+          if (provider === "openai") {
+            cfg.agents = { defaults: { voiceModel: { fallbacks: ["openai/tts-1"] } } };
+            await state.writeConfig(cfg);
+            setRuntimeConfigSnapshot(cfg, cfg);
+          }
           await state.writeAuthProfiles({
             version: 1,
-            profiles: { "azure-speech:manual": apiKey(key, "azure-speech") },
+            profiles: { [provider + ":manual"]: apiKey(key, provider) },
           });
           const result = await synthesizeSpeech({ text, cfg });
           expect(result).toMatchObject({

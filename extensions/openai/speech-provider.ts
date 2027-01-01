@@ -265,7 +265,7 @@ async function requestOpenAISpeech(
         .catch(() => {});
     }
 
-    await assertOkOrThrowProviderError(response, "OpenAI TTS API error");
+    await assertOkOrThrowProviderError(response, "OpenAI TTS API error", { requestHeaders });
 
     const format = normalizeOptionalLowercaseString(payload.response_format);
     const outputFormat = format && /^[a-z0-9][a-z0-9_-]*$/.test(format) ? format : "audio";
