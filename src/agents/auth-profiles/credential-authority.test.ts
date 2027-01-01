@@ -43,8 +43,17 @@ import {
 import type { WorkerWriteOperationContext } from "../../state/worker-operation-registry.js";
 import { withEnv } from "../../test-utils/env.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
+import {
+  continueAuthProfileAuthorization,
+  prepareAuthProfileAuthorizationWrite,
+  readAuthProfileAuthorizationLifetime,
+} from "./authorization-lifetime.js";
 import { createExternalAuthRuntime } from "./external-auth.js";
-import { createFailedOAuthRefreshFence, createOAuthRefreshFence } from "./oauth-refresh-marker.js";
+import {
+  createFailedOAuthRefreshFence,
+  createOAuthRefreshFence,
+  isPendingOAuthRefreshFence,
+} from "./oauth-refresh-marker.js";
 import { noteCommittedSharedAuthStoreOwnership } from "./path-resolve.js";
 import { coercePersistedAuthProfileStore } from "./persisted-store.js";
 import { deleteAuthProfileJsonCell, writeAuthProfileJsonCell } from "./sqlite-json-write.js";
@@ -337,9 +346,30 @@ describe.each(["shared-state", "agent"] as const)("%s credential authority", (ki
   });
 });
 
+function delayedCredentialCommit(current: Fixture, snapshot: unknown) {
+  const stage = vi
+    .spyOn(authProfileCredentialPublication, "stagePostimages")
+    .mockImplementationOnce(() => {});
+  try {
+    current.transact(({ db }) => writeAuthProfileJsonCell(db, "store", current.kind, snapshot));
+  } finally {
+    stage.mockRestore();
+  }
+  return authProfileCredentialPublication.bound(
+    authProfileCredentialPublication.receipt(
+      current.database.db,
+      new Map([["store", { kind: "postimage", value: snapshot }]]),
+    ),
+  );
+}
+
 it.each([
   "catalog",
   "native",
+  "peer",
+  "no-email",
+  "secret-ref",
+  "changed-ref",
   "unknown",
   "replaced",
   "mismatch",
@@ -366,7 +396,17 @@ it.each([
     const lifetime = "11111111-1111-4111-8111-111111111111";
     const image = (value: AuthProfileCredential, generation = lifetime) => ({
       version: 1,
-      profiles: { [profileId]: value, other: retired },
+      profiles: {
+        [profileId]: value,
+        other: retired,
+        ...((outcome === "secret-ref" || outcome === "changed-ref") && {
+          sibling: {
+            type: "api_key",
+            provider: "fixture",
+            keyRef: { source: "env", provider: "default", id: "SYNTHETIC_KEY" },
+          },
+        }),
+      },
       authorizationLifetimes: { [profileId]: generation },
     });
     const native = (value: AuthProfileCredential) =>
@@ -378,27 +418,17 @@ it.each([
       if (outcome === "retired" && generation) {
         snapshot.profiles.other = { ...retired, accountId: "changed" };
       }
-      const stage = vi
-        .spyOn(authProfileCredentialPublication, "stagePostimages")
-        .mockImplementationOnce(() => {});
-      try {
-        current.transact(({ db }) =>
-          writeAuthProfileJsonCell(db, "store", "shared-state", snapshot),
-        );
-      } finally {
-        stage.mockRestore();
+      if (outcome === "changed-ref" && generation && snapshot.profiles.sibling) {
+        snapshot.profiles.sibling.keyRef.id = "DIFFERENT_KEY";
       }
-      return authProfileCredentialPublication.bound(
-        authProfileCredentialPublication.receipt(
-          current.database.db,
-          new Map([["store", { kind: "postimage", value: snapshot }]]),
-        ),
-      );
+      return delayedCredentialCommit(current, snapshot);
     };
+    const peer = outcome === "peer" ? fixture("agent", current.env.OPENCLAW_STATE_DIR) : undefined;
     native(original);
     const batch = beginAuthProfileCredentialBatch(current.context);
     const refreshed = { ...original, access: "new", idToken: "new-id", expires: 200 };
     const later = { ...refreshed, access: "later" };
+    const result = outcome === "no-email" ? { ...refreshed, email: undefined } : refreshed;
     if (outcome !== "native") {
       native({ ...original, access: "concurrent" });
     }
@@ -408,7 +438,7 @@ it.each([
         ? createOAuthRefreshFence({ profileId, credential: refreshed })
         : outcome === "account"
           ? { ...refreshed, accountId: "changed" }
-          : refreshed,
+          : result,
       outcome === "replaced" ? "22222222-2222-4222-8222-222222222222" : lifetime,
     );
     if (outcome === "native") {
@@ -416,16 +446,100 @@ it.each([
     } else if (outcome === "mismatch") {
       worker(later);
     }
-    batch.committed(structuredClone([claim, settled]));
+    const receipts = [claim, settled];
+    if (peer) {
+      receipts.push(delayedCredentialCommit(peer, store("local")));
+    }
+    batch.committed(structuredClone(receipts));
     current.denied();
     batch.finish(outcome !== "unknown");
-    if (outcome === "catalog" || outcome === "native") {
-      const expected = outcome === "catalog" ? refreshed : later;
+    if (peer) {
+      expectCredential(peer, "local");
+    }
+    if (["catalog", "native", "peer", "secret-ref", "no-email"].includes(outcome)) {
+      const expected = outcome === "native" ? later : refreshed;
       expect(current.readPersisted()).toEqual(expected);
       expect(current.read()).toEqual(expected);
     } else {
       current.denied();
     }
+  },
+);
+
+it.each(["enrolled", "first renewal", "unrelated claim"] as const)(
+  "checks the installed store when the delayed worker saw a pending peer (%s)",
+  (scenario) => {
+    const current = fixture("shared-state");
+    const first = {
+      type: "oauth" as const,
+      provider: "openai",
+      authFlow: "chatgpt-token-sharing",
+      accountId: "first",
+      access: "first-original",
+      refresh: "first-refresh",
+      idToken: "first-id",
+      expires: 100,
+    };
+    const second = {
+      ...first,
+      accountId: "second",
+      access: "second-original",
+      refresh: "second-refresh",
+    };
+    const next = { ...first, access: "first-updated", refresh: "first-rotated", expires: 200 };
+    const last = { ...second, access: "second-updated", refresh: "second-rotated", expires: 200 };
+    const profiles: Record<string, AuthProfileCredential> = { [profileId]: first, second };
+    const initial = {
+      version: 1,
+      profiles: { ...profiles },
+      ...(scenario === "enrolled" && {
+        authorizationLifetimes: {
+          [profileId]: "11111111-1111-4111-8111-111111111111",
+          second: "22222222-2222-4222-8222-222222222222",
+        },
+      }),
+    };
+    current.transact(({ db }) => writeAuthProfileJsonCell(db, "store", "shared-state", initial));
+    let raw: unknown = initial;
+    const commit = (id: string, value: AuthProfileCredential) => {
+      profiles[id] = continueAuthProfileAuthorization(profiles[id], value, {
+        enroll: value.type === "oauth" && isPendingOAuthRefreshFence(value),
+      });
+      raw = prepareAuthProfileAuthorizationWrite(raw, { version: 1, profiles: { ...profiles } });
+      const snapshot = structuredClone(raw);
+      return delayedCredentialCommit(current, snapshot);
+    };
+    const a = beginAuthProfileCredentialBatch(current.context);
+    const b = beginAuthProfileCredentialBatch(current.context);
+    const aClaim = commit(profileId, createOAuthRefreshFence({ profileId, credential: first }));
+    const grant = readAuthProfileAuthorizationLifetime(raw, profileId);
+    const bClaim = commit(
+      "second",
+      createOAuthRefreshFence({
+        profileId: "second",
+        credential:
+          scenario === "unrelated claim" ? { ...second, refresh: "other-generation" } : second,
+      }),
+    );
+    const aFinal = commit(profileId, next);
+    const bFinal = commit("second", last);
+    b.committed([bClaim, bFinal]);
+    b.finish(true);
+    current.denied();
+    a.committed([aClaim, aFinal]);
+    a.finish(true);
+    if (scenario === "unrelated claim") {
+      current.denied();
+      return;
+    }
+    if (scenario === "enrolled") {
+      expect(grant).toBe(initial.authorizationLifetimes?.[profileId]);
+    }
+    expect(current.read()).toEqual(next);
+    expect(current.readPersisted()).toEqual(next);
+    expect(grant).toBeDefined();
+    expect(readAuthProfileAuthorizationLifetime(raw, profileId)).toBe(grant);
+    expect(readAuthProfileAuthorizationLifetime(raw, "second")).toBeDefined();
   },
 );
 

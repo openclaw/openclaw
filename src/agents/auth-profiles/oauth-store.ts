@@ -222,6 +222,13 @@ export async function persistOAuthRefreshClaim(params: {
       store.profiles[params.profileId] = continueAuthProfileAuthorization(
         params.expected,
         params.fence,
+        {
+          enroll:
+            !params.agentDir &&
+            !params.personalStore &&
+            params.expected.provider === "openai" &&
+            params.expected.authFlow === "chatgpt-token-sharing",
+        },
       );
       claimed = true;
       return true;

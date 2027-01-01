@@ -6,7 +6,7 @@ import type { AuthProfileCredential, AuthProfileSecretsStore } from "./types.js"
 export type AuthProfileAuthorizationLifetimes = Record<string, string>;
 type AuthorizationWriteIntent =
   | { kind: "replace" }
-  | { kind: "refresh"; previous: AuthProfileCredential | undefined }
+  | { kind: "refresh"; previous: AuthProfileCredential | undefined; enroll?: boolean }
   | { kind: "display-name"; previous: AuthProfileCredential };
 type WriteIntent = AuthorizationWriteIntent & { used: boolean };
 export type AuthProfileAuthorizationWriteIntents = Array<{
@@ -40,8 +40,14 @@ export function copyAuthProfileAuthorizationInheritance(source: object, target: 
 export function continueAuthProfileAuthorization<T extends AuthProfileCredential>(
   previous: AuthProfileCredential | undefined,
   next: T,
+  options?: { enroll: boolean },
 ): T {
-  intents.set(next, { kind: "refresh", previous: structuredClone(previous), used: false });
+  intents.set(next, {
+    kind: "refresh",
+    previous: structuredClone(previous),
+    used: false,
+    ...options,
+  });
   return next;
 }
 
@@ -147,9 +153,9 @@ export function prepareAuthProfileAuthorizationWrite(
   existing: unknown,
   incoming: unknown,
 ): unknown {
-  const lifetimes = readAuthProfileAuthorizationLifetimes(existing);
+  const lifetimes = new Map(Object.entries(readAuthProfileAuthorizationLifetimes(existing)));
   if (!isRecord(incoming) || !isRecord(incoming.profiles)) {
-    if (Object.keys(lifetimes).length) {
+    if (lifetimes.size) {
       throw new Error("Invalid auth profile credential payload");
     }
     return incoming;
@@ -157,19 +163,9 @@ export function prepareAuthProfileAuthorizationWrite(
   if (prepared.has(incoming) && isDeepStrictEqual(prepared.get(incoming), existing)) {
     return incoming;
   }
-  if (Object.keys(lifetimes).length === 0) {
-    for (const credential of Object.values(incoming.profiles)) {
-      const intent = isRecord(credential) ? intents.get(credential) : undefined;
-      if (intent) {
-        intent.used = true;
-      }
-    }
-    const { authorizationLifetimes: _untrusted, ...payload } = incoming;
-    return payload;
-  }
   const previousProfiles =
     isRecord(existing) && isRecord(existing.profiles) ? existing.profiles : {};
-  for (const profileId of Object.keys(lifetimes)) {
+  for (const profileId of new Set([...lifetimes.keys(), ...Object.keys(incoming.profiles)])) {
     const previous = previousProfiles[profileId];
     const next = incoming.profiles[profileId];
     const intent = isRecord(next)
@@ -184,17 +180,25 @@ export function prepareAuthProfileAuthorizationWrite(
         (isRecord(previous) &&
           isRecord(next) &&
           isDeepStrictEqual(withoutDisplayName(previous), withoutDisplayName(next))));
-    if (
+    if (!lifetimes.has(profileId)) {
+      if (continuing && intent.kind === "refresh" && intent.enroll && previous) {
+        lifetimes.set(profileId, randomUUID());
+      }
+    } else if (
       (intent && !intent.used && intent.kind === "replace") ||
       (!isDeepStrictEqual(previous, next) && !continuing)
     ) {
-      lifetimes[profileId] = randomUUID();
+      lifetimes.set(profileId, randomUUID());
     }
     if (intent) {
       intent.used = true;
     }
   }
-  const payload = { ...incoming, authorizationLifetimes: lifetimes };
+  if (!lifetimes.size) {
+    const { authorizationLifetimes: _untrusted, ...payload } = incoming;
+    return payload;
+  }
+  const payload = { ...incoming, authorizationLifetimes: Object.fromEntries(lifetimes) };
   prepared.set(payload, existing);
   return payload;
 }

@@ -5,8 +5,11 @@ import { inlineAuthProfileCredentialSchema } from "../agents/auth-profiles/crede
 import {
   isFailedOAuthRefreshFence,
   isPendingOAuthRefreshFence,
+  isSameOAuthRefreshGeneration,
 } from "../agents/auth-profiles/oauth-refresh-marker.js";
+import { parseAuthProfileCredential } from "../agents/auth-profiles/persisted-store.js";
 import { inspectAuthProfileJsonCell } from "../agents/auth-profiles/sqlite-json.js";
+import type { OAuthCredential } from "../agents/auth-profiles/types.js";
 import {
   readSqliteCommitReceipt,
   type SqliteCommitReceipt,
@@ -14,7 +17,13 @@ import {
 import { withExistingOpenClawStateDatabaseReadOnly } from "./openclaw-state-db-readonly.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
 
-function refreshImage(raw: unknown) {
+type Grant = { lifetime?: string; original?: OAuthCredential; claim?: OAuthCredential };
+function refreshImage(postimage: unknown, grants: Map<string, Grant>) {
+  const storedJson = JSON.stringify(postimage);
+  if (!storedJson) {
+    return undefined;
+  }
+  const raw: unknown = JSON.parse(storedJson);
   if (!isRecord(raw) || raw.version !== 1 || !isRecord(raw.profiles)) {
     return undefined;
   }
@@ -22,26 +31,55 @@ function refreshImage(raw: unknown) {
   const profiles = new Map<string, unknown>();
   let pending = false;
   for (const [id, value] of Object.entries(raw.profiles)) {
-    const parsed = inlineAuthProfileCredentialSchema.safeParse(value);
-    if (!id.trim() || !parsed.success || !isRecord(value)) {
+    if (!id.trim() || !isRecord(value)) {
       return undefined;
     }
-    const credential = parsed.data;
-    if (
-      credential.type !== "oauth" ||
-      !Object.hasOwn(lifetimes, id) ||
-      credential.provider !== "openai" ||
-      credential.authFlow !== "chatgpt-token-sharing" ||
-      !credential.accountId ||
-      isFailedOAuthRefreshFence(credential)
-    ) {
-      if (credential.type === "oauth" && isPendingOAuthRefreshFence(credential)) {
+    if (value.type !== "oauth") {
+      const sibling = parseAuthProfileCredential(value);
+      if (
+        !(sibling?.type === "api_key" && (sibling.key || sibling.keyRef)) &&
+        !(sibling?.type === "token" && (sibling.token || sibling.tokenRef))
+      ) {
         return undefined;
       }
       profiles.set(id, value);
       continue;
     }
+    const credential = inlineAuthProfileCredentialSchema.parse(value);
+    if (credential.type !== "oauth") {
+      return undefined;
+    }
     const claim = isPendingOAuthRefreshFence(credential);
+    if (
+      credential.provider !== "openai" ||
+      credential.authFlow !== "chatgpt-token-sharing" ||
+      !credential.accountId ||
+      isFailedOAuthRefreshFence(credential)
+    ) {
+      if (claim) {
+        return undefined;
+      }
+      profiles.set(id, value);
+      continue;
+    }
+    const grant = grants.get(id) ?? {};
+    const lifetime = Object.hasOwn(lifetimes, id) ? lifetimes[id] : undefined;
+    if (lifetime) {
+      if (grant.lifetime && grant.lifetime !== lifetime) {
+        return undefined;
+      }
+      grant.lifetime = lifetime;
+      delete lifetimes[id];
+      if (claim) {
+        grant.claim ??= credential;
+      }
+    } else {
+      if (claim || (grant.original && !isDeepStrictEqual(grant.original, credential))) {
+        return undefined;
+      }
+      grant.original = credential;
+    }
+    grants.set(id, grant);
     if (claim ? value.idToken !== undefined : !credential.idToken) {
       return undefined;
     }
@@ -55,16 +93,29 @@ function refreshImage(raw: unknown) {
     } = value;
     profiles.set(id, binding);
   }
-  const store = { ...raw };
-  for (const key of ["order", "lastGood", "usageStats"]) {
-    if (store[key] === undefined) {
-      delete store[key];
+  return { raw, pending, binding: { ...raw, profiles, authorizationLifetimes: lifetimes } };
+}
+
+function hasContinuousGrants(grants: Map<string, Grant>, stored: unknown) {
+  const current = readAuthProfileAuthorizationLifetimes(stored);
+  for (const [profileId, grant] of grants) {
+    if (grant.lifetime && grant.lifetime !== current[profileId]) {
+      return false;
+    }
+    if (
+      grant.original &&
+      grant.lifetime &&
+      (!grant.claim ||
+        !isSameOAuthRefreshGeneration({ profileId, left: grant.original, right: grant.claim }))
+    ) {
+      return false;
     }
   }
-  return { raw: store, pending, binding: { ...store, profiles } };
+  return true;
 }
 
 export function trackSharedOAuthRefresh(identity: string) {
+  const grants = new Map<string, Grant>();
   const seen = new Set<string>();
   let installed: ReturnType<typeof refreshImage>;
 
@@ -87,7 +138,7 @@ export function trackSharedOAuthRefresh(identity: string) {
       }
       seen.add(receipt.operationId);
       const fact = receipt.facts.get("store");
-      const image = refreshImage(fact?.kind === "postimage" ? fact.value : undefined);
+      const image = refreshImage(fact?.kind === "postimage" ? fact.value : undefined, grants);
       if (image && (!installed || isDeepStrictEqual(installed.binding, image.binding))) {
         return image;
       }
@@ -115,7 +166,7 @@ export function trackSharedOAuthRefresh(identity: string) {
         }
         claimed ||= latest.pending;
       }
-      if (!claimed || !latest || latest.pending) {
+      if (!claimed || !latest) {
         return undefined;
       }
       try {
@@ -124,13 +175,13 @@ export function trackSharedOAuthRefresh(identity: string) {
           { path: admission.databasePath },
         );
         admission.assertCurrent();
-        if (cell?.status !== "readable") {
+        if (cell?.status !== "readable" || !hasContinuousGrants(grants, cell.raw)) {
           return undefined;
         }
         if (!installed.pending && isDeepStrictEqual(cell.raw, installed.raw)) {
           return "installed";
         }
-        if (isDeepStrictEqual(cell.raw, latest.raw)) {
+        if (!latest.pending && isDeepStrictEqual(cell.raw, latest.raw)) {
           return "incoming";
         }
         return undefined;

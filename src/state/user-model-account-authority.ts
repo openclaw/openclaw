@@ -546,7 +546,7 @@ export function beginAuthProfileCredentialBatch(context: OpenClawStateWorkerCont
       return;
     }
     const source = change.kind === "committed" ? change.receipt.source.identity : change.identity;
-    if (source !== identity || change.kind !== "committed" || !overlap?.observe(change.receipt)) {
+    if (source === identity && (change.kind !== "committed" || !overlap?.observe(change.receipt))) {
       overlap = undefined;
     }
     if (typeof source === "string" && !publications.has(source)) {
@@ -555,6 +555,7 @@ export function beginAuthProfileCredentialBatch(context: OpenClawStateWorkerCont
   });
   return {
     committed(receipts: AuthProfileCredentialReceipts) {
+      let sharedResolved = false;
       const concurrent = overlap;
       overlap = undefined;
       if (
@@ -564,10 +565,12 @@ export function beginAuthProfileCredentialBatch(context: OpenClawStateWorkerCont
         !root.canonicalPath &&
         !authCapture.getStore()
       ) {
-        const match = concurrent.resolve(context, receipts);
-        if (match === "installed") {
-          return;
-        }
+        const shared = receipts.filter(
+          (receipt) =>
+            ("source" in receipt ? receipt.source.identity : receipt.identity) === identity,
+        );
+        const match = concurrent.resolve(context, shared);
+        sharedResolved = match !== undefined;
         if (match === "incoming") {
           const verified = nativeAuthProfileCredentialPublication.begin({
             identity,
@@ -575,15 +578,17 @@ export function beginAuthProfileCredentialBatch(context: OpenClawStateWorkerCont
             publishPending: false,
           });
           try {
-            verified.committed(receipts.at(-1));
+            verified.committed(shared.at(-1));
           } finally {
             verified.finish(true);
           }
-          return;
         }
       }
       for (const receipt of receipts) {
         const source = "source" in receipt ? receipt.source.identity : receipt.identity;
+        if (sharedResolved && source === identity) {
+          continue;
+        }
         if (typeof source === "string") {
           if (receipt.canonicalPath) {
             ownerFor(source).canonicalPath = receipt.canonicalPath;
