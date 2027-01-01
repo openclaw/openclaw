@@ -28,6 +28,10 @@ struct ChatMessageQueue: Equatable {
         self.released = [next.id]
     }
 
+    mutating func release(_ messageIDs: Set<UUID>) {
+        self.released.formUnion(messageIDs)
+    }
+
     func holds(_ messageID: UUID) -> Bool {
         self.held.contains { $0.id == messageID }
     }
@@ -70,11 +74,15 @@ extension OpenClawChatViewModel {
             waiting.insert(id)
             unsent.insert(id)
         }
-        let inFlight = self.messages.filter { self.outboxStatesByMessageID[$0.id].map { !$0.isFailed } ?? false }
-        let sessionMode = self.currentSessionEntry()?.effectiveQueueMode
-        let joinsReply = Set(inFlight.filter {
-            let mode = self.outboxSendContextByMessageID[$0.id]?.mode?.rawValue ?? sessionMode
-            return mode == "steer" || mode == "interrupt"
+        let inFlight = self.messages.filter { message in
+            message.steerTargetRunID == nil && self.outboxStatesByMessageID[message.id].map { !$0.isFailed } ?? false
+        }
+        let startsAtOnce = Set(inFlight.filter { message in
+            let mode = self.queueMode(of: message.id)
+            return mode == "interrupt" || mode == "steer" &&
+                self.outboxSendContextByMessageID[message.id]?.waitsForReply != true && message.workRunID.map {
+                    self.sendWaitsForReply(runID: $0, queueMode: .steer)
+                } != true
         }.map(\.id))
         for message in inFlight {
             let state = self.outboxStatesByMessageID[message.id]
@@ -91,7 +99,7 @@ extension OpenClawChatViewModel {
                 waiting.insert(message.id)
                 continue
             }
-            if !joinsReply.contains(message.id), context?.waitsForReply == true || message.workRunID.map({
+            if !startsAtOnce.contains(message.id), context?.waitsForReply == true || message.workRunID.map({
                 self.sendWaitsForReply(runID: $0, queueMode: context?.mode)
             }) == true {
                 waiting.insert(message.id)
@@ -99,21 +107,53 @@ extension OpenClawChatViewModel {
         }
         let gatewayHoldsOldest = inFlight.first?.workRunID.map(self.gatewayHeldInputRunIDs.contains) == true
         let earlierOnItsWay = gatewayHoldsOldest || inFlight.count > 1 && !waiting.contains(inFlight[0].id)
-        waiting.formUnion(inFlight.dropFirst().map(\.id).filter { !joinsReply.contains($0) })
+        waiting.formUnion(inFlight.dropFirst().map(\.id).filter { !startsAtOnce.contains($0) })
         guard !waiting.isEmpty else { return .empty }
+        let started = waiting.intersection(inFlight.filter { $0.workRunID.map(self.runStarted) == true }.map(\.id))
+        waiting.subtract(started)
         let rows = self.messages.filter { waiting.contains($0.id) }
-        return ChatMessageQueue(
+        var queue = ChatMessageQueue(
             waiting: rows,
             offline: !self.healthOK,
             replyAhead: earlierOnItsWay || self.hasReplyAhead(of: rows),
             unsent: unsent)
+        queue.release(started)
+        return queue
+    }
+
+    private func queueMode(of messageID: UUID) -> String? {
+        let mode = self.outboxSendContextByMessageID[messageID]?.mode ??
+            (self.optimisticSendMessageID == messageID ? self.optimisticSendQueueMode : nil)
+        return mode?.rawValue ?? self.activeSessionEntry()?.effectiveQueueMode
+    }
+
+    func isSteering(_ message: OpenClawChatMessage) -> Bool {
+        self.healthOK && self.queueMode(of: message.id) == "steer" &&
+            message.workRunID.map(self.gatewayHeldInputRunIDs.contains) != true &&
+            message.workRunID.map { self.sendWaitsForReply(runID: $0, queueMode: .steer) } != false
     }
 
     /// A run other than the queued messages' own, or session activity whose run is not named yet.
     private func hasReplyAhead(of queued: [OpenClawChatMessage]) -> Bool {
+        self.awaitsPromisedResult || self.hasRunActivity(besides: queued)
+    }
+
+    private func hasRunActivity(besides queued: [OpenClawChatMessage]) -> Bool {
         let live = self.liveLocalRunIDs.union(self.liveAdvertisedRunIDs)
         let queuedRuns = Set(queued.compactMap(\.workRunID))
-        return !live.subtracting(queuedRuns).isEmpty || live.isEmpty && self.hasBlockingRunActivity
+        return !live.subtracting(queuedRuns).isEmpty || live.isEmpty && self.hasPendingRunActivity
+    }
+
+    var awaitsPromisedResult: Bool {
+        self.activeSessionEntry()?.awaitsPromisedResult == true
+    }
+
+    var hasOnlyHeldRuns: Bool {
+        guard self.optimisticSendMessageID != nil || !self.outboxStatesByMessageID.isEmpty,
+              self.awaitsPromisedResult
+        else { return false }
+        let held = self.messageQueue.held
+        return !held.isEmpty && !self.hasRunActivity(besides: held)
     }
 }
 
@@ -134,6 +174,7 @@ enum ChatQueuedMessagesMetrics {
 /// show as one stacked bubble that opens all of them.
 struct ChatQueuedMessagesStrip: View {
     let viewModel: OpenClawChatViewModel
+    let bottomGap: CGFloat
     let onEdit: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsList = false
@@ -144,7 +185,7 @@ struct ChatQueuedMessagesStrip: View {
             if let newest = held.last {
                 self.front(newest, count: held.count)
                     .transition(Self.entrance(reduceMotion: self.reduceMotion))
-                Text(Self.caption(count: held.count))
+                Text(Self.caption(count: held.count, steering: self.viewModel.isSteering(newest)))
                     .font(OpenClawChatTypography.caption2)
                     .foregroundStyle(.secondary)
                     .contentTransition(self.reduceMotion ? .opacity : .numericText(countsDown: false))
@@ -153,7 +194,7 @@ struct ChatQueuedMessagesStrip: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.bottom, held.isEmpty ? 0 : ChatQueuedMessagesMetrics.bottomGap)
+        .padding(.bottom, held.isEmpty ? 0 : self.bottomGap)
         .animation(Self.animation(reduceMotion: self.reduceMotion), value: held.map(\.id))
         .onChange(of: held.count < 2) { _, single in
             if single { self.showsList = false }
@@ -162,29 +203,32 @@ struct ChatQueuedMessagesStrip: View {
         .accessibilityIdentifier("chat-queued-messages")
     }
 
-    @ViewBuilder
+    /// One view for one or many: swapping views would leave the old bubble fading where the composer was, and the
+    /// transcript blurred up to it.
     private func front(_ newest: OpenClawChatMessage, count: Int) -> some View {
-        if count == 1 {
-            ChatQueuedBubble(message: newest, lineLimit: 3)
-                .modifier(ChatQueuedMessageMenu(viewModel: self.viewModel, messageID: newest.id, onEdit: self.onEdit))
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel(Text("Queued") + Text(verbatim: ", ") + Text(Self.spokenText(newest)))
-        } else {
-            Button {
-                self.showsList = true
-            } label: {
-                ChatQueuedBubble(message: newest, lineLimit: 1, stacked: true)
+        let isSingle = count == 1
+        return Button {
+            self.showsList = !isSingle
+        } label: {
+            ChatQueuedBubble(message: newest, lineLimit: isSingle ? 3 : 1, stacked: !isSingle)
+        }
+        .buttonStyle(ChatQueuedStackButtonStyle(dips: !isSingle))
+        .modifier(ChatQueuedMessageMenu(
+            viewModel: self.viewModel,
+            messageID: isSingle ? newest.id : nil,
+            onEdit: self.onEdit))
+        .accessibilityLabel(isSingle
+            ? Text(Self.caption(count: 1, steering: self.viewModel.isSteering(newest))) +
+            Text(verbatim: ", ") + Text(Self.spokenText(newest))
+            : Text(Self.caption(count: count)))
+        .accessibilityHint(isSingle ? Text(verbatim: "") : Text("Shows the queued messages."))
+        .accessibilityRemoveTraits(isSingle ? .isButton : [])
+        .popover(isPresented: self.$showsList, arrowEdge: .bottom) {
+            ChatQueuedMessagesList(viewModel: self.viewModel) {
+                self.showsList = false
+                self.onEdit()
             }
-            .buttonStyle(ChatQueuedStackButtonStyle())
-            .accessibilityLabel(Text(Self.caption(count: count)))
-            .accessibilityHint(Text("Shows the queued messages."))
-            .popover(isPresented: self.$showsList, arrowEdge: .bottom) {
-                ChatQueuedMessagesList(viewModel: self.viewModel) {
-                    self.showsList = false
-                    self.onEdit()
-                }
-                .presentationCompactAdaptation(.popover)
-            }
+            .presentationCompactAdaptation(.popover)
         }
     }
 
@@ -194,8 +238,8 @@ struct ChatQueuedMessagesStrip: View {
         return text.isEmpty ? ChatQueuedBubble.attachmentSummary(message) : text
     }
 
-    static func caption(count: Int) -> String {
-        count == 1 ? String(localized: "Queued")
+    static func caption(count: Int, steering: Bool = false) -> String {
+        count == 1 ? steering ? String(localized: "Steering…") : String(localized: "Queued")
             : String(format: String(localized: "%lld queued"), Int64(count))
     }
 
@@ -385,37 +429,37 @@ struct ChatQueuedMessagesList: View {
 /// the Gateway already holds can only be deleted, through the Gateway.
 private struct ChatQueuedMessageMenu: ViewModifier {
     let viewModel: OpenClawChatViewModel
-    let messageID: UUID
+    let messageID: UUID?
     let onEdit: () -> Void
 
     func body(content: Content) -> some View {
-        if self.viewModel.canWithdrawQueuedMessage(self.messageID) {
-            content.chatActionContextMenu {
-                Button(role: .destructive) {
-                    self.viewModel.withdrawQueuedMessage(self.messageID)
-                } label: {
-                    chatActionLabel("Delete", systemImage: "trash")
+        content.chatActionContextMenu {
+            if let messageID {
+                if self.viewModel.canWithdrawQueuedMessage(messageID) {
+                    Button(role: .destructive) {
+                        self.viewModel.withdrawQueuedMessage(messageID)
+                    } label: {
+                        chatActionLabel("Delete", systemImage: "trash")
+                    }
+                } else if let state = self.viewModel.outboxState(for: messageID) {
+                    ChatOutboxMessageActions(
+                        viewModel: self.viewModel,
+                        messageID: messageID,
+                        state: state,
+                        onEdit: self.onEdit)
                 }
             }
-        } else if let state = self.viewModel.outboxState(for: self.messageID) {
-            content.chatActionContextMenu {
-                ChatOutboxMessageActions(
-                    viewModel: self.viewModel,
-                    messageID: self.messageID,
-                    state: state,
-                    onEdit: self.onEdit)
-            }
-        } else {
-            content
         }
     }
 }
 
 /// The stacked bubble dips slightly while pressed, like a bubble does when held.
 private struct ChatQueuedStackButtonStyle: ButtonStyle {
+    let dips: Bool
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.97 : 1, anchor: .bottomTrailing)
+            .scaleEffect(self.dips && configuration.isPressed ? 0.97 : 1, anchor: .bottomTrailing)
             .animation(.smooth(duration: 0.15), value: configuration.isPressed)
     }
 }

@@ -54,6 +54,7 @@ import {
   type LocalWorkspaceStore,
 } from "./local-workspace-store.js";
 import type { LocalWorkspaceCustody, LocalWorkspaceOwner } from "./local-workspace-types.js";
+import { gitFileMode } from "./workspace-manifest.js";
 
 type PendingWorkspaceOperation<T> = {
   result: Promise<T>;
@@ -452,9 +453,11 @@ async function hasSameSetupInputs(sourceDir: string, copyDir: string, cwd: strin
   };
   const lockfile = async (directory: string) => {
     const filePath = path.join(directory, "pnpm-lock.yaml");
-    return (await kind(directory, "pnpm-lock.yaml"))
-      ? (await readRegularFile({ filePath, maxBytes: 16 * 1024 ** 2 })).buffer
-      : undefined;
+    if (!(await kind(directory, "pnpm-lock.yaml"))) {
+      return undefined;
+    }
+    const { buffer, stat } = await readRegularFile({ filePath, maxBytes: 16 * 1024 ** 2 });
+    return { buffer, mode: gitFileMode(stat.mode) };
   };
   const createdBySetup = new Set(["skills", ".agents", path.join(".agents", "skills")]);
   const docs = path.join("docs", "docs.json");
@@ -467,13 +470,12 @@ async function hasSameSetupInputs(sourceDir: string, copyDir: string, cwd: strin
           kind(sourceDir, relative),
           kind(copyDir, relative),
         ]);
-        return (
-          source === copy ||
-          (source === undefined && copy === "directory" && createdBySetup.has(relative))
-        );
+        return (createdBySetup.has(relative) ? (source ?? "directory") : source) === copy;
       }),
       Promise.all([lockfile(sourceDir), lockfile(copyDir)]).then(([source, copy]) =>
-        source && copy ? source.equals(copy) : source === copy,
+        source && copy
+          ? source.mode === copy.mode && source.buffer.equals(copy.buffer)
+          : source === copy,
       ),
     ]);
     return same.every(Boolean);
@@ -482,11 +484,7 @@ async function hasSameSetupInputs(sourceDir: string, copyDir: string, cwd: strin
   }
 }
 
-/** Returns the sandbox copy when only its unchanged check is left, without taking the workspace lease. */
-export async function readSettledLocalWorkspaceProjection(
-  owner: LocalWorkspaceOwner,
-  cwd = "",
-): Promise<string | undefined> {
+async function readLocalWorkspaceRow(owner: LocalWorkspaceOwner) {
   const context = captureWorktreeRunEndContext(owner.env ?? process.env);
   const reply = await executeExistingOpenClawStateRead(
     { path: context.admission.databasePath, env: context.environment },
@@ -498,7 +496,19 @@ export async function readSettledLocalWorkspaceProjection(
   if (reply && (!reply.ok || reply.type !== "localWorkspace.get")) {
     throw new Error("Unexpected local workspace lookup");
   }
-  const row = reply?.row;
+  return reply?.row;
+}
+
+export async function hasUnsavedLocalWorkspaceChanges(owner: LocalWorkspaceOwner) {
+  const row = await readLocalWorkspaceRow(owner);
+  return Boolean(row?.pending_ref || row?.rejectedResult);
+}
+
+export async function readSettledLocalWorkspaceProjection(
+  owner: LocalWorkspaceOwner,
+  cwd = "",
+): Promise<string | undefined> {
+  const row = await readLocalWorkspaceRow(owner);
   if (
     !row?.baseline_ref ||
     !row.tree_root_digest ||

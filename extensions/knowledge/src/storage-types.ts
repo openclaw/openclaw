@@ -41,7 +41,12 @@ export type Plan = {
   records?: LoadedRecord[];
   rememberPlan?: PlannedItem[];
   source?: SourceIdentity;
-  conversationWindow?: { sessionKey: string; through: number };
+  conversationWindow?: {
+    sessionKey: string;
+    through: number;
+    partialBefore?: number;
+    coveredFrom?: number;
+  };
   restored?: string[];
 };
 export type Prepared = {

@@ -19,6 +19,7 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
   evaluateWorkflow,
   readCiWorkflow,
+  readWorkflow,
   requiredWorkflowStep,
   testNodeExecPath,
 } from "./ci-workflow.test-support.js";
@@ -361,6 +362,86 @@ it("downloads only an artifact produced in the current workflow attempt", () => 
     ).toBe(runAttempt === 1);
   }
   expect(evaluateWorkflow(producer.outputs.attempt, { runAttempt: 1 })).toBe(1);
+});
+
+it("shares the planner's build only after the selected revision admits it", () => {
+  const { jobs } = readWorkflow(".github/workflows/qa-profile-evidence.yml");
+  const planner = jobs.plan_qa_profile;
+  expect(planner.outputs.runtime_id).toBe("${{ steps.upload.outputs.artifact-id }}");
+  expect(evaluateWorkflow(planner.outputs.runtime_attempt, { runAttempt: 2 })).toBe(2);
+  const pack = requiredWorkflowStep(planner.steps, "Pack shared private QA runtime");
+  expect(pack["working-directory"]).toBe("selected");
+  const packCondition = `\${{ ${pack.if} }}`;
+  expect(evaluateWorkflow(packCondition)).toBe(false);
+  expect(
+    evaluateWorkflow(packCondition, { fileHashes: { "scripts/ci-qa-runtime.mts": "present" } }),
+  ).toBe(false);
+  expect(
+    evaluateWorkflow(packCondition, {
+      fileHashes: { "selected/scripts/ci-qa-runtime.mts": "present" },
+    }),
+  ).toBe(true);
+  const upload = requiredWorkflowStep(planner.steps, "Upload shared private QA runtime");
+  const directory = "selected/.artifacts/ci-qa-runtime";
+  expect(String(upload.with?.path).trim().split("\n")).toEqual([
+    `${directory}/manifest.json`,
+    `${directory}/runtime.tgz`,
+  ]);
+  expect(upload.with?.name).toContain(
+    "${{ needs.validate_selected_ref.outputs.selected_revision }}",
+  );
+
+  for (const { steps } of [jobs.run_qa_profile_shard, jobs.aggregate_qa_profile]) {
+    const download = requiredWorkflowStep(steps, "Download shared private QA runtime");
+    expect(download.with).toMatchObject({
+      "artifact-ids": "${{ needs.plan_qa_profile.outputs.runtime_id }}",
+      path: directory,
+      "merge-multiple": true,
+    });
+    for (const [id, runAttempt, enabled] of [
+      ["", 1, false],
+      ["42", 2, false],
+      ["42", 1, true],
+    ] as const) {
+      const outputs = { runtime_id: id, runtime_attempt: "1" };
+      expect(
+        evaluateWorkflow(`\${{ ${download.if} }}`, {
+          runAttempt,
+          additionalNeeds: { plan_qa_profile: { result: "success", outputs } },
+        }),
+      ).toBe(enabled);
+    }
+    const restore = requiredWorkflowStep(steps, "Admit shared private QA runtime");
+    const build = requiredWorkflowStep(steps, "Build private QA runtime");
+    expect(restore["working-directory"]).toBe("selected");
+    expect(restore).toMatchObject({ "continue-on-error": true });
+    expect(restore).not.toHaveProperty("timeout-minutes");
+    for (const step of [pack, upload, download]) {
+      expect(step).toMatchObject({ "continue-on-error": true, "timeout-minutes": 2 });
+    }
+    expect(steps.indexOf(restore)).toBeLessThan(steps.indexOf(build));
+    for (const outcome of ["failure", "skipped", "success"] as const) {
+      // A failed optional transfer concludes successfully under continue-on-error.
+      const step = {
+        outcome,
+        conclusion: outcome === "failure" ? "success" : outcome,
+        outputs: {},
+      };
+      expect(evaluateWorkflow(`\${{ ${upload.if} }}`, { steps: { pack: step } })).toBe(
+        outcome === "success",
+      );
+      expect(
+        evaluateWorkflow(`\${{ ${restore.if} }}`, { steps: { "runtime-download": step } }),
+      ).toBe(outcome === "success");
+      for (const restored of ["", "true"]) {
+        expect(
+          evaluateWorkflow(`\${{ ${build.if} }}`, {
+            steps: { "runtime-restore": { outcome, outputs: { restored } } },
+          }),
+        ).toBe(outcome !== "success" || restored !== "true");
+      }
+    }
+  }
 });
 
 it("uses the qualified smoke runner pool for each automatic plan", () => {

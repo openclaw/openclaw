@@ -8,10 +8,13 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { throwIfSettledRejected } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
+import { holdSessionControllerSourceWithdrawal } from "../../sessions/session-controller.mailbox.js";
 import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
   getRpcSourceStartedAt,
+  isRpcSourceWaitingForTurn,
+  isRpcSourceRegistered,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { hasReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
@@ -40,7 +43,6 @@ export async function stopExactClientRun(params: {
   assertCurrent?: () => void;
   hookContext: Omit<SessionStopHookContext, "sessionKey" | "sessionId">;
   afterParent?: () => void;
-  onAbortPrepared?: () => (() => void) | void;
   stoppedSession?: { agentId?: string; sessionKey: string };
   notifyStoppedSubagents?: boolean;
   onAborted?: () => void;
@@ -64,14 +66,31 @@ export async function stopExactClientRun(params: {
       params.onAborted?.();
     }
   };
-  const assertCurrent = () => {
+  const assertCurrent = (requireQueued = false) => {
     params.assertCurrent?.();
     const replacement = getRpcSourceForGateway(runId, getGatewayContextResolver(active.input));
-    if (replacement && replacement !== active) {
+    if (
+      (replacement && replacement !== active) ||
+      (requireQueued && (!isRpcSourceRegistered(active) || !isRpcSourceWaitingForTurn(active)))
+    ) {
       throw new Error("Run changed before cancellation; retry Stop.");
     }
   };
+  let hold: ReturnType<typeof holdSessionControllerSourceWithdrawal> | undefined;
   try {
+    if (
+      params.stoppedSession &&
+      !accessLoss &&
+      active.adapter.stopQueuedInput &&
+      isRpcSourceWaitingForTurn(active)
+    ) {
+      hold = holdSessionControllerSourceWithdrawal(active.input);
+      if (!(await active.adapter.stopQueuedInput(() => assertCurrent(true)))) {
+        return result;
+      }
+      assertCurrent();
+      markAborted();
+    }
     await stopSession({
       source: accessLoss ? "access-loss" : "client-run",
       capture,
@@ -80,13 +99,23 @@ export async function stopExactClientRun(params: {
       hookContext: { ...params.hookContext, sessionKey, sessionId },
       afterParent: params.afterParent,
       continueChildStop: () => result.aborted,
+      beforeInputAbort: () => {
+        if (params.stoppedSession) {
+          notifySessionRunStopped({
+            source: "client-run",
+            sessions: [params.stoppedSession],
+            runIds: [runId],
+          });
+        }
+      },
       onCancelled: (target) => {
         if (target === active.input) {
           markAborted();
         }
       },
-      cancelInput: (_input, cancel) =>
-        abortChatRunById(ops, {
+      cancelInput: (_input, cancel) => {
+        hold?.release();
+        return abortChatRunById(ops, {
           runId,
           expectedEntry: active,
           cancel,
@@ -99,18 +128,9 @@ export async function stopExactClientRun(params: {
             active.input.phase === "injecting"
               ? "user-stop"
               : undefined,
-          onAbortPrepared: () => {
-            if (params.stoppedSession) {
-              notifySessionRunStopped({
-                source: "client-run",
-                sessions: [params.stoppedSession],
-                runIds: [runId],
-              });
-            }
-            return params.onAbortPrepared?.();
-          },
           onAbortCommitted: markAborted,
-        }).aborted,
+        }).aborted;
+      },
       stopChildren: async (applyParentStop) => {
         const operation = active.input.claim?.operation;
         const stopPreparing =
@@ -156,6 +176,8 @@ export async function stopExactClientRun(params: {
     } else {
       result.failure = { error };
     }
+  } finally {
+    hold?.release();
   }
   if (result.aborted && !accessLoss) {
     mcpRetirements.forEach(startSessionMcpRuntimeRetirement);

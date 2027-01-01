@@ -21,6 +21,7 @@ export function createCommandMaintenanceFollowup(params: {
   model: string;
   thinkLevel: FollowupRun["run"]["thinkLevel"];
   thinkingCatalog: FollowupRun["run"]["thinkingCatalog"];
+  fastMode: FollowupRun["run"]["fastMode"];
   profiles: CommandMaintenanceProfiles;
   senderIsOwner: boolean | undefined;
   operatorAuthority?: FollowupRun["operatorAuthority"];
@@ -42,6 +43,8 @@ export function createCommandMaintenanceFollowup(params: {
       skillsSnapshot: params.embeddedSessionState.skillsSnapshot,
       thinkingCatalog: params.thinkingCatalog,
       thinkLevel: params.thinkLevel,
+      fastMode: params.fastMode,
+      fastModeOverride: params.fastMode !== undefined,
       verboseLevel: params.embeddedSessionState.resolvedVerboseLevel ?? "off",
       timeoutMs: prepared.timeoutMs,
       senderIsOwner: params.senderIsOwner,

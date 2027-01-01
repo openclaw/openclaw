@@ -753,7 +753,7 @@ class RootScreenFoldTest {
   fun bookKeepsUnsavedProfileSelectionFocusAndTypingAcrossRtlAndFlat() {
     withRoot(completed = true) { model ->
       val savedName = model.displayName.value
-      composeRule.onNodeWithContentDescription("Open profile").performClick()
+      composeRule.onNodeWithText("Device profile").performClick()
       val editor = composeRule.onNode(hasSetTextAction())
       editor.performClick().performTextReplacement("Unsaved device")
       editor.assertIsFocused()
@@ -945,10 +945,7 @@ class RootScreenFoldTest {
       composeRule.onNodeWithTag("chat-composer-surface").assertIsDisplayed()
       composeRule.onNodeWithTag("sidebar-permanent").assertIsDisplayed()
       composeRule.onNodeWithContentDescription("Settings").assertIsDisplayed().performClick()
-      composeRule
-        .onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
-        .performScrollToNode(hasText("Appearance"))
-      composeRule.onNodeWithText("Appearance").performClick()
+      composeRule.onNodeWithText("Appearance").performScrollTo().performClick()
       composeRule.onNodeWithText("Theme family").assertIsDisplayed()
       emit(emptyList())
       emit(listOf(testFold(hinge)))
@@ -1013,7 +1010,7 @@ class RootScreenFoldTest {
         val inactiveSheet = composeRule.onNodeWithTag("sidebar-drawer").assertIsNotDisplayed()
         assertTrue("The inactive sheet must retain real measured anchors", windowBounds(inactiveSheet).width() > 0)
         composeRule.onNodeWithContentDescription("Close navigation menu").assertDoesNotExist()
-        composeRule.onNodeWithContentDescription("Open profile").performTouchInput { click() }
+        composeRule.onNodeWithText("Device profile").performTouchInput { click() }
         composeRule.onNodeWithText("Save Profile").assertIsDisplayed()
         composeRule.runOnIdle { backDispatcher.onBackPressed() }
         composeRule.onNodeWithContentDescription("Search settings").assertIsDisplayed()
@@ -1039,7 +1036,7 @@ class RootScreenFoldTest {
       composeRule.onNodeWithTag("sidebar-permanent").assertIsDisplayed()
       assertEquals(hinge.left, windowBounds(composeRule.onNodeWithTag("sidebar-permanent")).right)
       emit(listOf(testFold(Rect(300, 0, 300, view.height))))
-      assertEquals("Use the actual plane even below the modal drawer's maximum width", 300, windowBounds(composeRule.onNodeWithTag("sidebar-permanent")).right)
+      assertEquals("Use the actual plane, less half the hinge gap, even below the modal drawer's maximum width", 294, windowBounds(composeRule.onNodeWithTag("sidebar-permanent")).right)
       emit(listOf(testFold(hinge, separating = false, state = FoldingFeature.State.FLAT)))
       composeRule.onNodeWithTag("sidebar-permanent").assertDoesNotExist()
       composeRule.onNodeWithTag("sidebar-open-settings").assertIsDisplayed()

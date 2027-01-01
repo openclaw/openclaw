@@ -36,10 +36,17 @@ Other runtimes:
 - The structured controls `tool_search`, `tool_describe`, and `dispatch_action`.
 - Full schemas for direct-only tools (`catalogMode: "direct-only"`), core coding primitives, and tools the run's delivery policy requires.
 - `web_search`, when configured, enabled, and allowed. Local models on the native Ollama transport also keep `web_fetch`, `memory_search`, and `memory_get` direct.
-- `progress_card` on the default runner, and the `message` tool, when enabled.
+- `progress_card` on the default runner, and the `message` tool, when enabled. On the default runner, `message` lists its everyday fields and names the rest; `tool_describe` returns its full schema. Calls are checked against the full schema. If `tools.toolSearch` selectors keep `message` out of the catalog, its full schema is listed.
 - In `tools` mode, a separate [MCP tool directory](#mcp-tool-directory).
 
 Client-provided tools can only be found by search.
+
+OpenClaw applies the `web_search` and native Ollama defaults above while
+`tools.toolSearch` is unset or sets only `exclude`, which adds to them. Other explicit
+settings take precedence: `true` restores normal deferral, an object applies its mode,
+limits and selectors, and `false` presents admitted tools directly. To keep `web_search`
+direct with one of those settings, add `{ "source": "openclaw", "name": "web_search" }`
+to `exclude`.
 
 The optional [usage-ranked tool index](/concepts/experimental-features#usage-ranked-tool-index)
 can prioritize frequently and recently used tools in both directories. It is off by
@@ -84,8 +91,9 @@ defers MCP tools but keeps the read tools of the `github` server direct:
 Use the **registered tool name**. Tools from `mcp.servers` register as
 `<safe-server>__<safe-tool>`, such as `github__read_file`. Unsupported characters become
 `-`, names that do not start with a letter get an `mcp-` or `tool-` prefix, and long or
-colliding names are shortened or get a numeric suffix. `openclaw mcp probe --json` previews
-names, but collision suffixes can differ at run time.
+colliding names are shortened or get a numeric suffix. To preview names, stop the Gateway, run
+`openclaw mcp probe --json`, then start the Gateway again. Collision suffixes can differ at run
+time.
 
 Each selector needs `source`, `name`, or both. Empty selectors, blank names, unsupported
 sources, and unknown fields are rejected.
@@ -123,7 +131,9 @@ This applies to the plugin's own servers, not an operator-configured replacement
 Marked tools from all plugins share a 13,000-byte budget. A tool that does not fit stays
 deferred, and the Gateway log names it.
 
-When `tools.toolSearch` sets `include` or `exclude`, plugin hints are ignored.
+When `tools.toolSearch` sets `include`, plugin hints are ignored. With only `exclude`,
+native plugin tools keep their hints and excluded tools stay loaded as well. Marked tools
+from a plugin's MCP servers stay deferred unless excluded.
 
 ## MCP tool directory
 

@@ -6,6 +6,7 @@ const BROWSER_NAVIGATION_BLOCKED_MESSAGE = "browser navigation blocked by policy
 export const BROWSER_ERROR_REASONS = {
   noDisplayForHeadedProfile: "no_display_for_headed_profile",
   navigationBlocked: "navigation_blocked",
+  attachUnavailable: "browser_attach_unavailable",
 } as const;
 
 export const BROWSER_ACT_ERROR_CODES = {
@@ -45,7 +46,11 @@ export type BrowserNoDisplayErrorMetadata = {
 
 export type BrowserErrorMetadata =
   | BrowserNoDisplayErrorMetadata
-  | { reason: typeof BROWSER_ERROR_REASONS.navigationBlocked };
+  | {
+      reason:
+        | typeof BROWSER_ERROR_REASONS.navigationBlocked
+        | typeof BROWSER_ERROR_REASONS.attachUnavailable;
+    };
 
 type WithBrowserErrorMetadata<T> = T | (T & BrowserErrorMetadata);
 export type BrowserErrorResponse = WithBrowserErrorMetadata<{
@@ -69,6 +74,18 @@ export class BrowserError extends Error {
     this.name = new.target.name;
     this.status = status;
   }
+}
+
+export class BrowserAttachUnavailableError extends BrowserError {
+  readonly reason = BROWSER_ERROR_REASONS.attachUnavailable;
+}
+
+export function isBrowserAttachUnavailableError(error: unknown): error is Error {
+  return (
+    error instanceof Error &&
+    "reason" in error &&
+    error.reason === BROWSER_ERROR_REASONS.attachUnavailable
+  );
 }
 
 export class BrowserActionError extends BrowserError {
@@ -147,6 +164,9 @@ export function toBrowserErrorResponse(err: unknown): BrowserErrorResponse | nul
   if (err instanceof BrowserActionError) {
     return { status: err.status, message: err.message, code: err.code };
   }
+  if (err instanceof BrowserAttachUnavailableError) {
+    return { status: err.status, message: err.message, reason: err.reason };
+  }
   if (err instanceof BrowserProfileUnavailableError && err.metadata) {
     return {
       status: err.status,
@@ -219,7 +239,10 @@ export function parseBrowserErrorPayload(value: unknown): BrowserErrorPayload | 
     : unrecognizedCode
       ? { unrecognizedCode: true }
       : {};
-  if (body.reason === BROWSER_ERROR_REASONS.navigationBlocked) {
+  if (
+    body.reason === BROWSER_ERROR_REASONS.navigationBlocked ||
+    body.reason === BROWSER_ERROR_REASONS.attachUnavailable
+  ) {
     return { error: body.error, ...actionCode, reason: body.reason };
   }
   if (body.reason === BROWSER_ERROR_REASONS.noDisplayForHeadedProfile) {
