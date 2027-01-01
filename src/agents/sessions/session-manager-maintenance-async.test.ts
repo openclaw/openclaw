@@ -15,6 +15,11 @@ import {
   resolveSessionTranscriptDatabasePath,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import * as coldStorage from "../../config/sessions/session-cold-storage.js";
+import {
+  createSessionColdStorageFixture,
+  maintenanceConfig,
+} from "../../config/sessions/session-cold-storage.test-support.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "../../config/sessions/session-message-rewrite.js";
 import * as transcriptHydration from "../../config/sessions/session-transcript-hydration.js";
 import { markSessionTranscriptIndexDirtyInTransaction } from "../../config/sessions/session-transcript-index.js";
@@ -25,11 +30,13 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { holdsOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import { withRestoredMocks } from "../../test-utils/vitest-spies.js";
 import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
 import { customData, opaqueEntry, sessionScope } from "./session-manager-fixtures.test-support.js";
 import * as metadataRuntime from "./session-manager-metadata-runtime.js";
 import { keepPendingResults } from "./session-manager-view-types.js";
+import { withSessionManagerRewrite } from "./session-manager-write-admission.js";
 import { SessionManager } from "./session-manager.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -544,6 +551,68 @@ it("preserves a steer acknowledgment committed after rewrite preparation", async
   expect(reopened.getEntry(source.entryId)).toMatchObject({
     message: { __openclaw: { steerTargetRunId: "steered-run" } },
   });
+});
+
+it("rejects navigation while a rewrite queues for its first durable admission", async () => {
+  const { manager } = await openSession();
+  await appendUser(manager, "original");
+  const pending = manager.prepareTranscriptRewriteAsync();
+  manager.resetLeaf();
+  await expect(pending).rejects.toThrow("Session transcript navigation changed before publication");
+  expect(manager.getLeafId()).toBeNull();
+});
+
+it("restores a cold rewrite suffix outside the writer before repeating its read", async () => {
+  const storePath = path.join(tempDirs.make("openclaw-rewrite-cold-"), "agent.sqlite");
+  const { scope, options } = await createSessionColdStorageFixture(storePath);
+  const manager = await SessionManager.openAsync(scope, undefined, {
+    maxBytes: 64_000,
+    maxEvents: 1,
+  });
+  expect(manager.getLeafId()).toBe("history-assistant");
+  await expect(
+    coldStorage.runSessionColdStorageMaintenance({ config: maintenanceConfig(storePath) }),
+  ).resolves.toMatchObject({ archivedTranscripts: 1 });
+  const original = coldStorage.restoreSessionColdTranscript;
+  const held: boolean[] = [];
+  using restore = vi
+    .spyOn(coldStorage, "restoreSessionColdTranscript")
+    .mockImplementation((...args) => {
+      held.push(holdsOpenClawAgentWriteAdmission(options));
+      return original(...args);
+    });
+  const staged = await manager.prepareTranscriptRewriteAsync({
+    firstChangedEntryId: "history-assistant",
+  });
+  expect(restore).toHaveBeenCalledOnce();
+  expect(held).toEqual([false]);
+  expect(staged.sessionManager.getLeafId()).toBe("history-assistant");
+});
+
+it("reports the committed rewrite when cancellation lands after the worker receipt", async () => {
+  const { scope, manager } = await openSession();
+  const sourceId = await appendUser(manager, "original");
+  const controller = new AbortController();
+  const observer = afterWorkerCommand("session.transcript.rewrite", () => controller.abort());
+  const failure = await withRestoredMocks([observer], () =>
+    withSessionManagerRewrite(
+      manager,
+      async () => {
+        const { replacementId, ...rewrite } = await prepareUserRewrite(manager);
+        await rewrite.commit(new Map([[sourceId, replacementId]]));
+      },
+      { abortSignal: controller.signal },
+    ).catch((error: unknown) => error),
+  );
+  expect(controller.signal.aborted).toBe(true);
+  expect(failure).toMatchObject({
+    name: "SessionManagerActorCommittedError",
+    committedCommand: "session.transcript.rewrite",
+    committedReply: { ok: true },
+  });
+  expect(isRecordedModelFallbackStop(failure)).toBe(true);
+  const reopened = await SessionManager.openAsync(scope);
+  expect(reopened.getBranch()).toMatchObject([{ message: { content: "replacement" } }]);
 });
 
 it("adopts only the submitted rewrite snapshot when the prepared manager changes during its receipt", async () => {

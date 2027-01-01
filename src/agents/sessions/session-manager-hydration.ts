@@ -8,12 +8,12 @@ import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/sessi
 import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec.js";
 import type { SessionEntryCohortRequest } from "../../config/sessions/session-entry-read.types.js";
 import { captureSessionModelContextView } from "../../config/sessions/session-model-context-view.js";
+import { SessionTranscriptColdError } from "../../config/sessions/session-transcript-cold-error.js";
 import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
 import {
   assertTranscriptRewriteVersion,
   REWRITE_PAGE_ROWS,
 } from "../../config/sessions/session-transcript-maintenance-suffix.js";
-import { recoverSessionTranscriptProjection } from "../../config/sessions/session-transcript-projection-recovery.js";
 import { isRebuildingSessionTranscript } from "../../config/sessions/session-transcript-projection-unavailable.js";
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
@@ -46,6 +46,7 @@ import type {
   PreparedSessionTranscriptReload,
   SessionManagerTranscriptCohort,
 } from "./session-manager-view-types.js";
+import { TranscriptRewriteReadPending } from "./session-manager-write-admission.js";
 
 function isPreparedCheckpoint(event: unknown, entryId: string): event is CompactionEntry {
   if (!isIndexedSessionEntry(event) || event.type !== "compaction" || event.id !== entryId) {
@@ -89,7 +90,6 @@ export class SessionManagerHydration extends SessionManagerCore {
     let parentId: string | null = null;
     let previous: string | undefined;
     const pendingLeaf = this.pendingDeliberateAppend ? this.leafId : null;
-    let recovered = false;
     let entryId: string | undefined = firstId;
     while (entryId !== undefined) {
       const retained = visible.slice(cursor, cursor + REWRITE_PAGE_ROWS);
@@ -112,21 +112,21 @@ export class SessionManagerHydration extends SessionManagerCore {
           return [kept];
         }),
       };
-      const page = await reader.readMaintenance(request).catch(async (error: unknown) => {
-        if (recovered || !isRebuildingSessionTranscript(error, target)) {
+      const page = await reader.readMaintenance(request).catch((error: unknown) => {
+        const cold =
+          error instanceof SessionTranscriptColdError && error.sessionId === target.sessionId;
+        if (!cold && !isRebuildingSessionTranscript(error, target)) {
           throw error;
         }
-        recovered = true;
-        const signal = AbortSignal.timeout(3_000);
-        const assertRecovery = () => {
-          signal.throwIfAborted();
-          assertCurrent();
-          reader.assertCurrent();
-        };
-        assertRecovery();
-        await recoverSessionTranscriptProjection(target, signal, assertRecovery);
-        assertRecovery();
-        return reader.readMaintenance(request);
+        throw new TranscriptRewriteReadPending(
+          this,
+          cold ? "cold" : "projection",
+          () => {
+            assertCurrent();
+            reader.assertCurrent();
+          },
+          error,
+        );
       });
       assertCurrent();
       reader.assertCurrent();

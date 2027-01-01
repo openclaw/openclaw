@@ -75,7 +75,10 @@ import {
   readSessionManagerContextAsync,
   readSessionManagerModelContextAsync,
 } from "./session-manager-incognito.js";
-import { receiveSessionManagerCommit } from "./session-manager-persistence-error.js";
+import {
+  receiveSessionManagerCommit,
+  SessionManagerActorCommittedError,
+} from "./session-manager-persistence-error.js";
 import * as reload from "./session-manager-reload.js";
 import type {
   SessionLeafControl,
@@ -332,9 +335,10 @@ export class SessionManager extends SessionManagerBranching {
   }
 
   async prepareTranscriptRewriteAsync(options?: { firstChangedEntryId?: string }) {
+    const assertNavigation = this.captureTranscriptNavigationAssertion();
     return withSessionManagerRewrite(this, async (writeAdmission) => {
       this.assertTranscriptWriteActive();
-      const assertNavigation = this.captureTranscriptNavigationAssertion();
+      assertNavigation();
       const target = this.persistenceTarget;
       if (!target) {
         const { pendingWritableTranscriptEntries: _preparedOwnership, ...detachedView } =
@@ -446,10 +450,15 @@ export class SessionManager extends SessionManagerBranching {
               }
               adopt(committed.version);
             } catch (cause) {
-              const error = new Error(
-                "Session transcript rewrite committed but view publication failed",
-                { cause },
-              );
+              // Cancellation after acknowledgement cannot roll back the rewrite.
+              // Retain its receipt so a caller cannot mistake it for a safe retry.
+              const error =
+                receipt.failure ??
+                new SessionManagerActorCommittedError(
+                  "session.transcript.rewrite",
+                  { ok: true, value: committed },
+                  cause,
+                );
               this.invalidateTranscriptView(error);
               throw error;
             }

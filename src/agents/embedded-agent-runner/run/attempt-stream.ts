@@ -124,24 +124,27 @@ export function installEmbeddedAttemptStreamGuards(
   }
   const repairRejectedThinkingReplay = async (): Promise<void> => {
     try {
-      await withSessionManagerRewrite(sessionManager, async () => {
-        abortSignal.throwIfAborted();
-        const repair = await repairRejectedThinkingReplayInSessionManager({
-          sessionManager,
-          sessionFile: attempt.sessionFile,
-          sessionId: attempt.sessionId,
-          sessionKey: attempt.sessionKey,
-          agentId: sessionAgentId,
-        });
-        if (repair.repaired) {
-          callbacks.onRejectedProviderReplayRepaired();
-          return;
-        }
-        log.warn(
-          `[session-recovery] provider rejected thinking replay but transcript repair made no changes: ` +
-            `sessionId=${session.sessionId} reason=${repair.reason ?? "unknown"}`,
-        );
-      });
+      await withSessionManagerRewrite(
+        sessionManager,
+        async () => {
+          const repair = await repairRejectedThinkingReplayInSessionManager({
+            sessionManager,
+            sessionFile: attempt.sessionFile,
+            sessionId: attempt.sessionId,
+            sessionKey: attempt.sessionKey,
+            agentId: sessionAgentId,
+          });
+          if (repair.repaired) {
+            callbacks.onRejectedProviderReplayRepaired();
+            return;
+          }
+          log.warn(
+            `[session-recovery] provider rejected thinking replay but transcript repair made no changes: ` +
+              `sessionId=${session.sessionId} reason=${repair.reason ?? "unknown"}`,
+          );
+        },
+        { abortSignal },
+      );
     } catch (error) {
       log.warn(
         `[session-recovery] unable to repair rejected thinking replay: ` +

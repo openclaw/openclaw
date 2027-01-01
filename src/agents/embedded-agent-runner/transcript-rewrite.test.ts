@@ -3,7 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   appendTranscriptMessage,
@@ -24,10 +24,12 @@ import { replaceTranscriptEventsSync } from "../../config/sessions/session-acces
 import { capturePreparedTranscriptModelPromptProjection } from "../../config/sessions/session-message-rewrite.js";
 import { readSessionPendingInputReceiptsInWorker } from "../../config/sessions/session-pending-input-receipts.js";
 import { markSessionTranscriptIndexDirtyInTransaction } from "../../config/sessions/session-transcript-index.js";
+import * as projectionRecovery from "../../config/sessions/session-transcript-projection-recovery.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-transcript-reconcile.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
+import * as writeAdmission from "../../state/openclaw-agent-write-admission.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { installSessionToolResultGuard } from "../session-tool-result-guard.js";
 import { sessionManagerReadInitialContext } from "../sessions/session-manager-current-turn.js";
@@ -658,6 +660,7 @@ it.each([
   "omitted rewind",
   "omitted tail",
   "rebuilding tail",
+  "navigation after rebuild",
   "branch before visible",
   "branch before hidden",
   "resident sibling",
@@ -704,13 +707,9 @@ it.each([
       resolveEmbeddedSessionContextLimits({}),
     );
     const pending = scenario === "branch before visible" || scenario === "branch before hidden";
-    const selectedTail = scenario === "omitted tail" || scenario === "rebuilding tail";
-    if (scenario === "rebuilding tail") {
-      runOpenClawAgentWriteTransaction(
-        (database) => markSessionTranscriptIndexDirtyInTransaction(database.db, target.sessionId),
-        { agentId: target.agentId, path: resolveSessionTranscriptDatabasePath(target) },
-      );
-    } else if (scenario === "resident sibling") {
+    const rebuilding = scenario === "rebuilding tail" || scenario === "navigation after rebuild";
+    const selectedTail = scenario === "omitted tail" || rebuilding;
+    if (scenario === "resident sibling") {
       const question = expectDefined(questionId, "question");
       await view.appendLeafControlAsync({ targetId: question, appendParentId: question });
       await view.appendMessageAsync(asAppendMessage(makeUserMessage("alternative", 2)));
@@ -738,6 +737,43 @@ it.each([
       persisted.push("user");
     }
     expect(roles(await SessionManager.openAsync(target, directory))).toEqual(persisted);
+    if (rebuilding) {
+      runOpenClawAgentWriteTransaction(
+        (database) => markSessionTranscriptIndexDirtyInTransaction(database.db, target.sessionId),
+        { agentId: target.agentId, path: resolveSessionTranscriptDatabasePath(target) },
+      );
+    }
+    if (scenario === "navigation after rebuild") {
+      let recovered = false;
+      const recover = projectionRecovery.recoverSessionTranscriptProjection;
+      using recovery = vi
+        .spyOn(projectionRecovery, "recoverSessionTranscriptProjection")
+        .mockImplementation(async (...args) => {
+          await recover(...args);
+          recovered = true;
+        });
+      const admit = writeAdmission.runOpenClawAgentWriteAdmission;
+      using writer = vi
+        .spyOn(writeAdmission, "runOpenClawAgentWriteAdmission")
+        .mockImplementation((...args) => {
+          if (recovered && args[5] === "session-manager.write") {
+            recovered = false;
+            view.resetLeaf();
+          }
+          return admit(...args);
+        });
+      await expect(
+        repairRejectedThinkingReplayInSessionManager({
+          sessionManager: view,
+          sessionKey: target.sessionKey,
+        }),
+      ).rejects.toThrow("Session transcript navigation changed before publication");
+      expect(recovery).toHaveBeenCalledOnce();
+      expect(writer).toHaveBeenCalled();
+      expect(view.getLeafId()).toBeNull();
+      expect(roles(await SessionManager.openAsync(target, directory))).toEqual(persisted);
+      return;
+    }
     await expect(
       repairRejectedThinkingReplayInSessionManager({
         sessionManager: view,

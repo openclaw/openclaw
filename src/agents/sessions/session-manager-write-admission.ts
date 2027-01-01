@@ -11,6 +11,7 @@ import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/sessi
 import type { SessionManagerIncognitoDatabase } from "../../config/sessions/session-manager-write-contract.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target-paths.js";
 import { captureSessionStoreReadCandidate } from "../../config/sessions/session-store-read-candidates.js";
+import { recoverSessionTranscriptProjection } from "../../config/sessions/session-transcript-projection-recovery.js";
 import {
   captureSessionTranscriptStorageEnvironment,
   captureSessionTranscriptTargetBinding,
@@ -35,7 +36,10 @@ import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import type { OpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution-contract.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
-import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
+import {
+  holdsOpenClawAgentWriteAdmission,
+  runOpenClawAgentWriteAdmission,
+} from "../../state/openclaw-agent-write-admission.js";
 import {
   captureOpenClawStateDatabaseReadAdmission,
   registerOpenClawStateDatabaseAsyncResource,
@@ -137,18 +141,45 @@ export function withSessionManagerWrite<T>(
   return trackAsyncWork(() => withSessionManagerAdmission(manager, { write, afterWriteAdmission }));
 }
 
+// Only a failed suffix read can yield the writer. No staged write or caller
+// callback after publication may be replayed when the writer is reacquired.
+export class TranscriptRewriteReadPending extends Error {
+  constructor(
+    readonly manager: object,
+    readonly reason: "cold" | "projection",
+    readonly assertSelection: () => void,
+    cause: unknown,
+  ) {
+    super("Transcript rewrite needs a readable suffix", { cause });
+  }
+}
+
 export function withSessionManagerRewrite<T>(
   manager: SessionManagerOwner,
   rewrite: RewriteWork<T>,
+  owner?: { abortSignal?: AbortSignal; assertActive?: () => void },
 ): Promise<T> {
-  return trackAsyncWork(() => withSessionManagerAdmission(manager, { rewrite }));
+  const run = () =>
+    trackAsyncWork(() =>
+      withSessionManagerAdmission(manager, { rewrite, signal: owner?.abortSignal }),
+    );
+  return owner
+    ? withSessionManagerWriteAssertion(
+        manager,
+        () => {
+          owner.abortSignal?.throwIfAborted();
+          owner.assertActive?.();
+        },
+        run,
+      )
+    : run();
 }
 
 async function withSessionManagerAdmission<T>(
   manager: SessionManagerOwner,
   work:
     | { write: AdmittedWork<T>; afterWriteAdmission?: AfterWrite<T> }
-    | { rewrite: RewriteWork<T> },
+    | { rewrite: RewriteWork<T>; signal?: AbortSignal },
 ): Promise<T> {
   const write = "rewrite" in work ? work.rewrite : work.write;
   const afterWriteAdmission = "write" in work ? work.afterWriteAdmission : undefined;
@@ -208,12 +239,6 @@ async function withSessionManagerAdmission<T>(
       }),
     );
   }
-  if ("rewrite" in work) {
-    return runSessionManagerWrite(manager, async () => {
-      assertManager();
-      return work.rewrite({ assertCurrent });
-    });
-  }
   const options = toDatabaseOptions(resolveSqliteReadScope(identity));
   options.env = captureSessionTranscriptStorageEnvironment(options.env ?? process.env);
   options.path = resolveOpenClawAgentSqlitePath(options);
@@ -228,9 +253,9 @@ async function withSessionManagerAdmission<T>(
     ));
   try {
     return await runSessionManagerWrite(manager, async () => {
-      let written: T;
-      try {
-        written = await runOpenClawAgentWriteAdmission(
+      const signal = "rewrite" in work ? work.signal : undefined;
+      const admit = (assertSelection?: () => void) =>
+        runOpenClawAgentWriteAdmission(
           options,
           async () => {
             const acquired = await captured;
@@ -238,13 +263,55 @@ async function withSessionManagerAdmission<T>(
               throw acquired.error;
             }
             assertManager();
+            // Navigation is synchronous and may change while the writer queues.
+            assertSelection?.();
             return write({ database: acquired.value, options, assertCurrent });
           },
           true,
           undefined,
-          undefined,
+          signal,
           "session-manager.write",
         );
+      let written: T;
+      try {
+        let selected: (() => void) | undefined;
+        let recovered: Set<"cold" | "projection"> | undefined;
+        for (;;) {
+          try {
+            written = await admit(selected);
+            break;
+          } catch (error) {
+            // Only the outer admission can yield this writer. A cold restore
+            // can require projection rebuild, but each prerequisite runs once.
+            if (
+              !("rewrite" in work) ||
+              !(error instanceof TranscriptRewriteReadPending) ||
+              error.manager !== manager ||
+              holdsOpenClawAgentWriteAdmission(options) ||
+              recovered?.has(error.reason)
+            ) {
+              throw error;
+            }
+            (recovered ??= new Set()).add(error.reason);
+            selected = error.assertSelection;
+            const check = () => {
+              assertManager();
+              error.assertSelection();
+            };
+            check();
+            if (error.reason === "cold") {
+              const { restoreSessionColdTranscript } =
+                await import("../../config/sessions/session-cold-storage.js");
+              await restoreSessionColdTranscript(identity, check, undefined, undefined, signal);
+            } else {
+              const timeout = AbortSignal.timeout(3_000);
+              const recovery = signal ? AbortSignal.any([signal, timeout]) : timeout;
+              await recoverSessionTranscriptProjection(identity, recovery, check);
+              recovery.throwIfAborted();
+            }
+            check();
+          }
+        }
       } finally {
         await releaseCaptured();
       }

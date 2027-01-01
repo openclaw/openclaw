@@ -86,14 +86,15 @@ function buildContextEngineMaintenanceRuntimeContext(
           );
         }
         const manager = sessionManager;
-        return await withSessionManagerRewrite(manager, () => {
-          abortSignal?.throwIfAborted();
-          assertActive?.();
-          return rewriteTranscriptEntriesInSessionManager({
-            sessionManager: manager,
-            replacements: request.replacements,
-          });
-        });
+        return await withSessionManagerRewrite(
+          manager,
+          () =>
+            rewriteTranscriptEntriesInSessionManager({
+              sessionManager: manager,
+              replacements: request.replacements,
+            }),
+          { abortSignal, assertActive },
+        );
       };
       const result = await (params.withSessionManagerRewriteLock
         ? params.withSessionManagerRewriteLock(rewriteSessionManagerEntries)
