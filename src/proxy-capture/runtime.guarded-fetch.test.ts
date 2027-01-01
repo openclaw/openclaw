@@ -190,7 +190,7 @@ describe("guarded capture ownership", () => {
 
   it("persists redacted JSON from a bounded Responses request byte view", async () => {
     const secret = "synthetic-responses-capture-secret";
-    const wire = JSON.stringify({ input: "synthetic 🦞", credential: secret, route: "mint" });
+    const wire = JSON.stringify({ input: "synthetic 🦞", credential: secret, route: "minted" });
     const expected = '{"input":"synthetic 🦞","credential":"[REDACTED]","route":"***"}';
     const bytes = new TextEncoder().encode(`!${wire}!`);
     const fixture = await captureRoots();
@@ -198,7 +198,7 @@ describe("guarded capture ownership", () => {
     try {
       await withServer(
         (request, response) => {
-          response.statusCode = request.headers.authorization === "Bearer mint" ? 200 : 401;
+          response.statusCode = request.headers.authorization === "Bearer minted" ? 200 : 401;
           request.pipe(response);
         },
         async (baseUrl) => {
@@ -210,7 +210,7 @@ describe("guarded capture ownership", () => {
               method: "POST",
               headers: [
                 ["content-type", "application/json"],
-                ["Authorization", "Bearer mint"],
+                ["Authorization", "Bearer minted"],
               ],
               body: bytes.subarray(1, -1),
             },
@@ -254,7 +254,7 @@ describe("guarded capture ownership", () => {
     const controller = new AbortController();
     const secret = "fixture-transport-secret";
     registerSecretValueForRedaction(secret);
-    const reason = new Error(`caller abort ${secret}: local-mint`);
+    const reason = new Error(`caller abort ${secret}: local-minted`);
     try {
       await withServer(
         (request, response) => {
@@ -263,8 +263,8 @@ describe("guarded capture ownership", () => {
         },
         async (baseUrl) => {
           const operation = fetchWithSsrFGuard({
-            url: `${baseUrl}/rejection/mint`,
-            init: { headers: { Cookie: "route=mint; region=west" } },
+            url: `${baseUrl}/rejection/minted`,
+            init: { headers: { Cookie: "route=minted; region=west" } },
             pinDns: false,
             policy: { allowPrivateNetwork: true },
             signal: controller.signal,
