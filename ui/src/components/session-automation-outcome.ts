@@ -60,21 +60,27 @@ export async function reportArchivedAutomations(
   }
   const warn = (
     message: string,
-    onAction?: () => void,
+    retry?: { ids?: ReadonlySet<string> },
     actionLabel = t("sessionsView.automationsTryAgain"),
   ) =>
     showToast({
       severity: "warning",
       message,
+      description: targets.length === 1 ? targets[0]?.label : undefined,
       durationMs: null,
       dedupeKey: JSON.stringify([
         message,
-        ...targets.map(({ key, sessionId }) => [key, sessionId]),
+        targets.map(({ key, sessionId }) => [key, sessionId]),
+        [...(retry?.ids ?? [])],
       ]),
-      ...(onAction ? { actionLabel, onAction } : {}),
+      ...(retry
+        ? {
+            actionLabel,
+            onAction: () =>
+              void reportArchivedAutomations(scope, targets, result, presentation, retry.ids),
+          }
+        : {}),
     });
-  const again = (ids?: ReadonlySet<string>) => () =>
-    void reportArchivedAutomations(scope, targets, result, presentation, ids);
   const client = liveClient(scope, presentation);
   const current = () => client !== null && liveClient(scope, presentation) === client;
   const read = async () => {
@@ -115,14 +121,14 @@ export async function reportArchivedAutomations(
   }
   if (!jobs) {
     if (chosen || result?.reason !== "requires-admin") {
-      warn(t("sessionsView.automationsUnchecked"), again(chosen));
+      warn(t("sessionsView.automationsUnchecked"), { ids: chosen });
     } else if (linked) {
       warn(t("sessionsView.archiveAutomationSkipped"));
     }
     return;
   }
   if (unknown.size) {
-    warn(t("sessionsView.automationsUnchecked"), again(unknown));
+    warn(t("sessionsView.automationsUnchecked"), { ids: unknown });
   }
   for (const own of [false, true]) {
     const group = left.filter((job) => canManageCronJob(scope.gateway, job) === own);
@@ -130,7 +136,7 @@ export async function reportArchivedAutomations(
     if (names && own) {
       warn(
         t("sessionsView.automationsStillOn", { names }),
-        again(new Set(group.map(({ id }) => id))),
+        { ids: new Set(group.map(({ id }) => id)) },
         t("sessionsView.automationsPause"),
       );
     } else if (names) {

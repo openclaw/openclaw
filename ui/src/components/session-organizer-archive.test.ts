@@ -726,7 +726,11 @@ describe("confirmed automation outcomes", () => {
         return { session: { archived: true, sessionId: row?.sessionId } };
       }
       if (method === "cron.list") {
-        return { jobs: jobs.map((job) => ({ ...job })), total: jobs.length };
+        assert(params && typeof params === "object" && "sessionId" in params);
+        const listed = jobs.filter(
+          ({ id }) => !id.startsWith("session-") || id === params.sessionId,
+        );
+        return { jobs: listed.map((job) => ({ ...job })), total: listed.length };
       }
       assert(params && typeof params === "object" && "id" in params);
       const job = jobs.find(({ id }) => id === params.id);
@@ -745,7 +749,8 @@ describe("confirmed automation outcomes", () => {
     });
     const archive = (index: number) => {
       const { key, sessionId } = sessionRow(index);
-      return reportArchivedAutomations(scope, [{ key, sessionId, hasAutomation: true }], {
+      const label = `Chat ${index}`;
+      return reportArchivedAutomations(scope, [{ key, sessionId, label, hasAutomation: true }], {
         status: "failed",
         reason: "update",
         paused: 0,
@@ -781,14 +786,19 @@ describe("confirmed automation outcomes", () => {
   });
 
   it("keeps the notice of each archived chat when their automations share a name", async () => {
-    const { archive } = failedPause("check");
+    const ids = [0, 1].map((index) => sessionRow(index).sessionId ?? "");
+    const { archive, jobs } = failedPause(...ids);
     await archive(0);
     await archive(1);
     await archive(1);
     const [first, second, repeated] = vi.mocked(showToast).mock.calls.map(([toast]) => toast);
     expect(second?.message).toBe(first?.message);
+    expect([first?.description, second?.description]).toEqual(["Chat 0", "Chat 1"]);
     expect(second?.dedupeKey).not.toBe(first?.dedupeKey);
     expect(repeated?.dedupeKey).toBe(second?.dedupeKey);
+    second?.onAction?.();
+    await waitForFast(() => expect(lastToast()).toMatchObject({ severity: "success" }));
+    expect(jobs.map(({ enabled }) => enabled)).toEqual([true, false]);
   });
 
   it.each([
