@@ -27,6 +27,7 @@ import {
 import {
   CHAT_HISTORY_RETRY_WINDOW_MS,
   formatChatHistoryLoadError,
+  isChatHistoryDenied,
   isChatSubscriptionTargetChanged,
   isRetryableChatReadError,
 } from "./chat-history-retry.ts";
@@ -34,6 +35,7 @@ import {
   chatHistoryRequests,
   shouldRequestCompactOpening,
   getChatHistoryLoadState,
+  resetChatHistoryProjection,
   setChatHistoryLoad,
   setChatHistoryRetrying,
   type InitialChatHistoryReceipt,
@@ -250,6 +252,11 @@ async function synchronizeSelectedSessionMessageSubscription(
     const failure = { message, outcome: classifyControlUiErrorOutcome(error) };
     paneRequests.subscriptionError = failure;
     const load = paneRequests.historyLoad;
+    if (isChatHistoryDenied(error)) {
+      paneRequests.accessDenied = true;
+      resetChatHistoryProjection(state, nextSubscriptionAgentId ?? undefined);
+      state.chatVerboseLevel = null;
+    }
     setChatHistoryLoad(state, {
       phase: "failed",
       sessionKey: nextKey,

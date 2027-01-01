@@ -29,6 +29,36 @@ function bootDocument(chat = true) {
   return document.getElementById("openclaw-boot-composer") as HTMLTextAreaElement;
 }
 
+function identifyDocument(profileId: string | null) {
+  document.documentElement.setAttribute(
+    CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE,
+    JSON.stringify({ basePath: "", preferences: { profileId } }),
+  );
+}
+
+function cacheWriter(profileId: string | null) {
+  const scope = gatewayCredentialScope(loadSettings().gatewayUrl);
+  localStorage.setItem(
+    `openclaw.control.bootRecord.v1:${scope}`,
+    JSON.stringify(
+      makeBootRecord(scope, {
+        authMethod: "trusted-proxy",
+        credential: "",
+        profileId,
+        recoveryScope: `${profileId ?? "account-a"}-scope`,
+      }),
+    ),
+  );
+}
+
+function adoptStartupDraft() {
+  const textarea = bootDocument();
+  textarea.value = "Synthetic private startup draft";
+  textarea.setAttribute("data-submit-queued", "");
+  adoptBootComposer(prepareApplicationStartup());
+  return textarea;
+}
+
 afterEach(() => {
   retireBootComposer();
   document.documentElement.removeAttribute("data-openclaw-boot-chat");
@@ -47,34 +77,14 @@ describe("boot composer", () => {
     { source: "document", current: "account-a", accepted: true },
   ])("admits a $source startup draft for $current: $accepted", ({ source, current, accepted }) => {
     const gatewayUrl = loadSettings().gatewayUrl;
-    const scope = gatewayCredentialScope(gatewayUrl);
     if (source === "cached") {
-      localStorage.setItem(
-        `openclaw.control.bootRecord.v1:${scope}`,
-        JSON.stringify(
-          makeBootRecord(scope, {
-            authMethod: "trusted-proxy",
-            recoveryScope: "account-a-scope",
-            credential: "",
-            profileId: "account-a",
-          }),
-        ),
-      );
+      cacheWriter("account-a");
     }
     if (source === "document") {
-      document.documentElement.setAttribute(
-        CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE,
-        JSON.stringify({ basePath: "", preferences: { profileId: "account-a" } }),
-      );
+      identifyDocument("account-a");
     }
-    const textarea = bootDocument();
-    textarea.value = "Synthetic private startup draft";
-    textarea.setAttribute("data-submit-queued", "");
-    adoptBootComposer(prepareApplicationStartup());
-    document.documentElement.setAttribute(
-      CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE,
-      JSON.stringify({ basePath: "", preferences: { profileId: current } }),
-    );
+    adoptStartupDraft();
+    identifyDocument(current);
     const result = takeBootComposer(current, gatewayUrl);
     expect(result).toEqual(
       accepted
@@ -99,24 +109,10 @@ describe("boot composer", () => {
     "requires matching recovery scope without a profile: $currentScope",
     ({ currentScope, accepted }) => {
       const gatewayUrl = loadSettings().gatewayUrl;
-      const scope = gatewayCredentialScope(gatewayUrl);
-      localStorage.setItem(
-        `openclaw.control.bootRecord.v1:${scope}`,
-        JSON.stringify(
-          makeBootRecord(scope, {
-            authMethod: "trusted-proxy",
-            credential: "",
-            profileId: null,
-            recoveryScope: "account-a-scope",
-          }),
-        ),
-      );
-      const textarea = bootDocument();
-      textarea.value = "Synthetic private startup draft";
-      textarea.setAttribute("data-submit-queued", "");
-      adoptBootComposer(prepareApplicationStartup());
+      cacheWriter(null);
+      adoptStartupDraft();
       const result = takeBootComposer(null, gatewayUrl, currentScope);
-      expect(result?.text ?? null).toBe(accepted ? textarea.value : null);
+      expect(result?.text ?? null).toBe(accepted ? "Synthetic private startup draft" : null);
       expect(result?.submit ?? false).toBe(false);
       expect(bootComposerElement()).toBeNull();
     },
@@ -126,25 +122,13 @@ describe("boot composer", () => {
     "keeps the adopted owner when another tab replaces it: %s",
     (current) => {
       const gatewayUrl = loadSettings().gatewayUrl;
-      const scope = gatewayCredentialScope(gatewayUrl);
-      const key = `openclaw.control.bootRecord.v1:${scope}`;
-      const recordFor = (profileId: string) =>
-        JSON.stringify(
-          makeBootRecord(scope, {
-            authMethod: "trusted-proxy",
-            credential: "",
-            profileId,
-            recoveryScope: `${profileId}-scope`,
-          }),
-        );
-      localStorage.setItem(key, recordFor("account-a"));
-      const textarea = bootDocument();
-      textarea.value = "Synthetic private startup draft";
-      textarea.setAttribute("data-submit-queued", "");
-      adoptBootComposer(prepareApplicationStartup());
-      localStorage.setItem(key, recordFor("account-b"));
+      cacheWriter("account-a");
+      adoptStartupDraft();
+      cacheWriter("account-b");
       const result = takeBootComposer(current, gatewayUrl, `${current}-scope`);
-      expect(result?.text ?? null).toBe(current === "account-a" ? textarea.value : null);
+      expect(result?.text ?? null).toBe(
+        current === "account-a" ? "Synthetic private startup draft" : null,
+      );
       expect(result?.submit ?? false).toBe(false);
       expect(bootComposerElement()).toBeNull();
     },
@@ -159,10 +143,7 @@ describe("boot composer", () => {
   });
 
   it("carries the static composer through a frame swap and hands it to one pane", () => {
-    document.documentElement.setAttribute(
-      CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE,
-      JSON.stringify({ basePath: "", preferences: { profileId: "account-a" } }),
-    );
+    identifyDocument("account-a");
     const textarea = bootDocument();
     textarea.value = "Ship it";
     textarea.setAttribute("data-submit-queued", "");
@@ -191,10 +172,7 @@ describe("boot composer", () => {
   });
 
   it("captures the connected viewport before a frame move without waiting for scroll events", () => {
-    document.documentElement.setAttribute(
-      CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE,
-      JSON.stringify({ basePath: "", preferences: { profileId: "account-a" } }),
-    );
+    identifyDocument("account-a");
     const textarea = bootDocument();
     textarea.value = "First line\nSecond line\nThird line";
     textarea.setAttribute("data-focused", "");
@@ -242,10 +220,7 @@ describe("boot composer", () => {
   });
 
   it("does not steal focus the operator moved elsewhere", () => {
-    document.documentElement.setAttribute(
-      CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE,
-      JSON.stringify({ basePath: "", preferences: { profileId: "account-a" } }),
-    );
+    identifyDocument("account-a");
     const textarea = bootDocument();
     adoptBootComposer(prepareApplicationStartup());
     settleBootComposer();

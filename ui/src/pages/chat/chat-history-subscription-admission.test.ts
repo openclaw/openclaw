@@ -4,7 +4,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { useFakeClock } from "../../test-helpers/fake-clock.ts";
-import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import { chatHistoryRequests, getChatHistoryLoadState } from "./chat-history-state.ts";
 import {
   disposeSelectedSessionMessageSubscription,
   syncSelectedSessionMessageSubscription,
@@ -129,6 +129,33 @@ it.each<[string, boolean]>([
   } else if (change === "disposed") {
     expect(state.chatSessionMessageSubscription).toBeNull();
   }
+});
+
+it("withdraws accepted history when the current subscription is denied", async () => {
+  const key = "agent:main:selected";
+  const state = makeChatHost({
+    sessionKey: key,
+    requestHandlers: {
+      "chat.history": () => ({
+        sessionInfo: { key, sessionId: "accepted" },
+        messages: [{ role: "assistant", content: "Earlier reply" }],
+      }),
+      "sessions.messages.subscribe": () => {
+        throw new GatewayRequestError({ code: "FORBIDDEN", message: "History denied" });
+      },
+    },
+  });
+  onTestFinished(() => state.sessions.dispose());
+  await loadChatHistory(state, { deferBranches: true });
+  const requests = chatHistoryRequests(state);
+  const before = requests.acceptedHistory?.sessionId;
+  await syncSelectedSessionMessageSubscription(state);
+  expect([before, requests.acceptedHistory, requests.accessDenied, state.chatMessages]).toEqual([
+    "accepted",
+    undefined,
+    true,
+    [],
+  ]);
 });
 
 it.each([false, true])(

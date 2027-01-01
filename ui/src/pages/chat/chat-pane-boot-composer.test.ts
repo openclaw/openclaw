@@ -17,6 +17,40 @@ import { adoptBootComposer as adoptPaneBootComposer } from "./chat-pane-boot-com
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { getChatComposerState, resetChatComposerState } from "./components/chat-composer-state.ts";
 
+function createStartupHandoff() {
+  const gatewayUrl = loadSettings().gatewayUrl;
+  document.documentElement.setAttribute("data-openclaw-boot-chat", "");
+  const textarea = document.createElement("textarea");
+  textarea.id = "openclaw-boot-composer";
+  textarea.value = "Synthetic private startup draft";
+  textarea.setAttribute("data-submit-queued", "");
+  document.body.append(textarea);
+  adoptBootComposer(prepareApplicationStartup());
+
+  const { pane, state } = createTestChatPane();
+  const draftChanged = vi.fn();
+  state.handleChatDraftChange = draftChanged;
+  const context = {
+    ...pane.context,
+    gateway: {
+      ...pane.context.gateway,
+      connection: { ...pane.context.gateway.connection, gatewayUrl },
+    },
+  };
+  const composer = createRoot((dispose) => {
+    onTestFinished(dispose);
+    return getChatComposerState("startup-handoff");
+  });
+  const handoff = {
+    ownsRouteComposer: true,
+    presentationId: "startup-handoff",
+    context,
+    state,
+    awaitDomCommit: pane.awaitDomCommit.bind(pane),
+  };
+  return { textarea, draftChanged, context, composer, handoff };
+}
+
 it.each([
   { currentScope: "account-a-scope", staleScope: "account-b-scope", accepted: true },
   { currentScope: "account-b-scope", staleScope: "account-a-scope", accepted: false },
@@ -36,43 +70,17 @@ it.each([
         }),
       ),
     );
-    document.documentElement.setAttribute("data-openclaw-boot-chat", "");
-    const textarea = document.createElement("textarea");
-    textarea.id = "openclaw-boot-composer";
-    textarea.value = "Synthetic private startup draft";
-    textarea.setAttribute("data-submit-queued", "");
-    document.body.append(textarea);
-    adoptBootComposer(prepareApplicationStartup());
-
-    const { pane, state } = createTestChatPane();
-    const currentClient = pane.context.gateway.snapshot.client!;
+    const { textarea, draftChanged, context, composer, handoff } = createStartupHandoff();
+    const currentClient = context.gateway.snapshot.client!;
     const staleClient = createTestChatPane().pane.context.gateway.snapshot.client!;
     vi.spyOn(currentClient, "offlineRecoveryScope", "get").mockReturnValue(staleScope);
     vi.spyOn(currentClient, "recoveryScope", "get").mockReturnValue(currentScope);
     let scopeReady = false;
     vi.spyOn(currentClient, "recoveryScopeReady", "get").mockImplementation(() => scopeReady);
     vi.spyOn(staleClient, "offlineRecoveryScope", "get").mockReturnValue(staleScope);
-    const draftChanged = vi.fn();
-    const context = {
-      ...pane.context,
-      gateway: {
-        ...pane.context.gateway,
-        connection: { ...pane.context.gateway.connection, gatewayUrl },
-      },
-    };
+    handoff.state = { ...handoff.state, client: staleClient };
     context.gateway.snapshot.phase = "connected";
     context.gateway.snapshot.selfUser = null;
-    const composer = createRoot((dispose) => {
-      onTestFinished(dispose);
-      return getChatComposerState("startup-handoff");
-    });
-    const handoff = {
-      ownsRouteComposer: true,
-      presentationId: "startup-handoff",
-      context,
-      state: { ...state, client: staleClient, handleChatDraftChange: draftChanged },
-      awaitDomCommit: pane.awaitDomCommit.bind(pane),
-    };
     adoptPaneBootComposer(handoff);
     expect(bootComposerElement()).toBe(textarea);
     expect(draftChanged).not.toHaveBeenCalled();
@@ -80,7 +88,7 @@ it.each([
     adoptPaneBootComposer(handoff);
     flush();
     if (accepted) {
-      expect(draftChanged).toHaveBeenCalledExactlyOnceWith(textarea.value, []);
+      expect(draftChanged).toHaveBeenCalledExactlyOnceWith("Synthetic private startup draft", []);
     } else {
       expect(draftChanged).not.toHaveBeenCalled();
     }
@@ -125,39 +133,8 @@ it.each([
         JSON.stringify({ basePath: "", preferences: { profileId: "account-a" } }),
       );
     }
-    document.documentElement.setAttribute("data-openclaw-boot-chat", "");
-    const gatewayUrl = loadSettings().gatewayUrl;
-    const textarea = document.createElement("textarea");
-    textarea.id = "openclaw-boot-composer";
-    textarea.value = "Synthetic private startup draft";
-    textarea.setAttribute("data-submit-queued", "");
-    document.body.append(textarea);
-    adoptBootComposer(prepareApplicationStartup());
-
-    const { pane, state } = createTestChatPane();
-    const draftChanged = vi.fn();
-    state.handleChatDraftChange = draftChanged;
-    vi.spyOn(pane.context.gateway.snapshot.client!, "recoveryScopeReady", "get").mockReturnValue(
-      true,
-    );
-    const context = {
-      ...pane.context,
-      gateway: {
-        ...pane.context.gateway,
-        connection: { ...pane.context.gateway.connection, gatewayUrl },
-      },
-    };
-    const handoff = {
-      ownsRouteComposer: true,
-      presentationId: "startup-handoff",
-      context,
-      state,
-      awaitDomCommit: pane.awaitDomCommit.bind(pane),
-    };
-    const composer = createRoot((dispose) => {
-      onTestFinished(dispose);
-      return getChatComposerState("startup-handoff");
-    });
+    const { textarea, draftChanged, context, composer, handoff } = createStartupHandoff();
+    vi.spyOn(context.gateway.snapshot.client!, "recoveryScopeReady", "get").mockReturnValue(true);
     context.gateway.snapshot.phase = "connecting";
     context.gateway.snapshot.selfUser = { id: current };
     adoptPaneBootComposer(handoff);

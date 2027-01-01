@@ -41,7 +41,9 @@ export function startEarlyApplicationGateway(
       token: settings.token,
       password: startup.password ?? "",
       bootstrapToken: startup.pendingBootstrapToken ?? "",
-      bootstrapProfile: startup.pendingBootstrapProfile ?? undefined,
+      ...(startup.pendingBootstrapProfile
+        ? { bootstrapProfile: startup.pendingBootstrapProfile }
+        : {}),
     },
     false,
     null,
@@ -66,6 +68,7 @@ export function startEarlyApplicationGateway(
     {
       ...connection,
       chatTimeouts: initial.chatTimeoutsFor(connection.url),
+      clientName: "openclaw-control-ui",
       clientVersion: CONTROL_UI_BUILD_INFO.version ?? "dev",
       clientBuildId: CONTROL_UI_BUILD_INFO.buildId,
       mode: "webchat",

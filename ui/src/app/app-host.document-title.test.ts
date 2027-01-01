@@ -30,18 +30,17 @@ function roster(defaultId: string, agents: GatewayAgentRow[]): AgentsListResult 
   return { defaultId, mainKey: "main", scope: "per-sender", agents };
 }
 
+function titledSession(key: string, derivedTitle: string): GatewaySessionRow {
+  return { key, kind: "direct", updatedAt: 1, derivedTitle };
+}
+
 setupSidebarTest();
 
 async function createConnectedSessionShell() {
   vi.useFakeTimers();
   vi.stubGlobal("sessionStorage", createStorageMock());
   vi.stubGlobal("requestIdleCallback", vi.fn());
-  const active: GatewaySessionRow = {
-    key: "agent:main:quarterly-launch",
-    kind: "direct",
-    updatedAt: 1,
-    derivedTitle: "Quarterly launch plan",
-  };
+  const active = titledSession("agent:main:quarterly-launch", "Quarterly launch plan");
   const background: GatewaySessionRow = {
     key: "agent:main:background-task",
     kind: "direct",
@@ -169,12 +168,7 @@ describe("OpenClaw shell document title", () => {
   );
 
   it("uses the active session's derived title for a non-main chat", () => {
-    const session: GatewaySessionRow = {
-      key: "agent:main:dashboard:quarterly-launch",
-      kind: "direct",
-      updatedAt: 1,
-      derivedTitle: "Quarterly launch plan",
-    };
+    const session = titledSession("agent:main:dashboard:quarterly-launch", "Quarterly launch plan");
     const shell = createShell(createContext({ sessions: [session] }));
     shell.routeState = { routeId: "chat", renderedSessionKey: session.key };
     shell.activeSessionKey = session.key;
@@ -190,18 +184,8 @@ describe("OpenClaw shell document title", () => {
   ])(
     "uses the rendered title only after confirmation with $activeState",
     ({ activeSessionKey }) => {
-      const active: GatewaySessionRow = {
-        key: "agent:main:active-thread",
-        kind: "direct",
-        updatedAt: 1,
-        derivedTitle: "Active conversation",
-      };
-      const rendered: GatewaySessionRow = {
-        key: "agent:main:rendered-thread",
-        kind: "direct",
-        updatedAt: 1,
-        derivedTitle: "Rendered conversation",
-      };
+      const active = titledSession("agent:main:active-thread", "Active conversation");
+      const rendered = titledSession("agent:main:rendered-thread", "Rendered conversation");
       const client = { recoveryScopeReady: false };
       const context = createContext({ phase: "connecting", client, sessions: [active, rendered] });
       const shell = createShell(context);
@@ -226,12 +210,7 @@ describe("OpenClaw shell document title", () => {
   );
 
   it.each([undefined, ""])("keeps an absent rendered key (%s) neutral", (renderedSessionKey) => {
-    const active: GatewaySessionRow = {
-      key: "agent:main:active-thread",
-      kind: "direct",
-      updatedAt: 1,
-      derivedTitle: "Active conversation",
-    };
+    const active = titledSession("agent:main:active-thread", "Active conversation");
     const shell = createShell(createContext({ sessions: [active] }));
     shell.routeState = { routeId: "chat", renderedSessionKey };
     shell.activeSessionKey = active.key;

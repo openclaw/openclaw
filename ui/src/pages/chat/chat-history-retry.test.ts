@@ -3422,7 +3422,7 @@ describe("shared chat history transient recovery", () => {
       }
       await pending;
       expect(state.chatMessages).toEqual(
-        lost ? [] : [expect.objectContaining({ content: "Question" })],
+        changed ? [expect.objectContaining({ content: "Question" })] : [],
       );
     },
   );

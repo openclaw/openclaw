@@ -561,6 +561,7 @@ const startupEnglish = {
     staleSubtitle:
       "Some interface files could not be downloaded. Check your connection, then reload.",
     bootDraftRecovery: "Copy the draft below before clearing it and reloading.",
+    bootDraftUnsent: "Text typed before sign-in wasn’t sent. Copy it now or dismiss to discard.",
     reloading: "Reloading…",
     retry: "Retry",
     stylesFailed: "Styles failed to load, so the page may look broken.",

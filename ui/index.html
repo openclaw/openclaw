@@ -1561,7 +1561,16 @@
           event.preventDefault();
           input.toggleAttribute("data-submit-queued", input.value.trim() !== "");
         });
-        input.addEventListener("input", function () {
+        var editing;
+        input.addEventListener("beforeinput", function (event) {
+          editing =
+            event.isTrusted &&
+            !event.inputType.startsWith("history") &&
+            (!input.value || input.value === input.bootInput);
+        });
+        input.addEventListener("input", function (event) {
+          input.bootInput = editing && event.isTrusted ? input.value : undefined;
+          editing = false;
           input.removeAttribute("data-submit-queued");
         });
         input.addEventListener("focus", function () {

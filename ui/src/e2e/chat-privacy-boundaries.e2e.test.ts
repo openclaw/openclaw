@@ -4,8 +4,12 @@ import { expect, it } from "vitest";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
-import { twoFrames } from "./chat-presentation.test-support.ts";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { exactButton, polledClipboard, twoFrames } from "./chat-presentation.test-support.ts";
+import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
+import {
+  createControlUiE2eSuite,
+  holdModuleResponse,
+} from "./control-ui-e2e-suite.test-support.ts";
 import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Chat privacy boundaries" });
@@ -105,8 +109,24 @@ async function seen(page: Page) {
   return page.evaluate(() => Reflect.get(window, "previousContentSeen")() as string[]);
 }
 
+const denial = "Synthetic access denied";
+async function mountFirstChat(page: Page) {
+  const gateway = await installMockGateway(page, {
+    sessionKey: first.key,
+    sessions: [first, second],
+    sessionTranscripts: {
+      [first.key]: transcript(firstBody),
+      [second.key]: transcript(secondBody),
+    },
+    subscriptionInitialHistory: false,
+  });
+  await page.goto(controlUiSessionUrl(suite.server.baseUrl, first.key));
+  await page.getByText(firstBody, { exact: true }).waitFor({ state: "visible" });
+  return gateway;
+}
+
 suite.define(() => {
-  it.each(["different", "same"] as const)(
+  it.each(["different", "same", "newly cached"] as const)(
     "keeps an unidentified startup submission unsent for the %s account",
     async (account) => {
       await suite.withPage(
@@ -131,14 +151,50 @@ suite.define(() => {
           expect(hello).toBeTruthy();
 
           await page.addInitScript(watchPreviousContent, { title: "", body: "", draft });
-          await page.goto(`${suite.server.baseUrl}chat/main/12345678`, {
-            waitUntil: "domcontentloaded",
-          });
+          const entry =
+            account === "newly cached"
+              ? await holdModuleResponse(page, controlUiE2eBuiltModuleRequest("ui/src/main.ts"))
+              : null;
+          try {
+            await page.goto(`${suite.server.baseUrl}chat/main/12345678`, {
+              waitUntil: entry ? "commit" : "domcontentloaded",
+            });
+            await entry?.request;
+            const boot = page.locator("#openclaw-boot-composer");
+            await boot.fill(draft);
+            await boot.press("Enter");
+            expect(await boot.inputValue()).toBe(draft);
+            if (entry) {
+              const peer = await context.newPage();
+              await peer.goto(`${suite.server.baseUrl}favicon.svg`);
+              const previous = await peer.evaluate(() => {
+                const key = Object.keys(localStorage).find((name) =>
+                  name.startsWith("openclaw.control.bootRecord.v1:"),
+                );
+                if (!key) {
+                  throw new Error("Expected the first account's saved sign-in");
+                }
+                const saved: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
+                if (!saved || typeof saved !== "object" || !("profileId" in saved)) {
+                  throw new Error("Expected a saved account");
+                }
+                localStorage.setItem(
+                  key,
+                  JSON.stringify({
+                    ...saved,
+                    profileId: "account-b",
+                    recoveryScope: "account-b-scope",
+                  }),
+                );
+                return saved.profileId;
+              });
+              expect(previous).toBe("account-a");
+              await peer.close();
+            }
+          } finally {
+            entry?.release();
+          }
           const auth = await gateway.waitForRequest("connect");
-          const boot = page.locator("#openclaw-boot-composer");
-          await boot.fill(draft);
-          await boot.press("Enter");
-          expect(await boot.inputValue()).toBe(draft);
           expect(await gateway.getRequests("chat.send")).toEqual([]);
           await gateway.deferNext("sessions.resolve");
           const client = isRecord(auth.params) ? auth.params.client : null;
@@ -155,7 +211,7 @@ suite.define(() => {
               ],
             },
           };
-          if (account === "different") {
+          if (account !== "same") {
             await gateway.setMethodResponse("connect", switchedHello);
             await gateway.resolveDeferred("connect", switchedHello);
           } else {
@@ -164,7 +220,7 @@ suite.define(() => {
           await gateway.waitForRequest("sessions.resolve");
           await expect
             .poll(() => evaluateControlUiContext(page, (ctx) => ctx.gateway.snapshot.selfUser?.id))
-            .toBe(account === "different" ? "account-b" : "account-a");
+            .toBe(account === "same" ? "account-a" : "account-b");
           expect(await gateway.getRequests("chat.send")).toEqual([]);
           await gateway.resolveDeferred("sessions.resolve");
           await page.getByText(firstBody, { exact: true }).waitFor();
@@ -173,7 +229,6 @@ suite.define(() => {
           );
           await expect.poll(() => composer.isEditable()).toBe(true);
           await twoFrames(page);
-          await page.screenshot({ path: `${suite.artifactDir}/unidentified-${account}.png` });
           expect(await gateway.getRequests("chat.send")).toEqual([]);
           if (account === "same") {
             expect(await composer.inputValue()).toBe(draft);
@@ -190,6 +245,11 @@ suite.define(() => {
               JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]),
             ),
           ).not.toContain(draft);
+          await context.grantPermissions(["clipboard-read", "clipboard-write"], {
+            origin: new URL(suite.server.baseUrl).origin,
+          });
+          await exactButton(page.getByRole("status"), "Copy").click();
+          await polledClipboard(page).toBe(draft);
           await page.reload({ waitUntil: "domcontentloaded" });
           const reconnect = await gateway.waitForRequest("connect");
           const reconnectClient = isRecord(reconnect.params) ? reconnect.params.client : null;
@@ -281,6 +341,138 @@ suite.define(() => {
         await twoFrames(page);
         expect(await seen(page)).toEqual([]);
         expect(await gateway.getRequests("chat.send")).toEqual([]);
+      },
+    );
+  });
+  it("does not show stale transcript or roster while reconnect reads are held", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
+      async ({ page }) => {
+        const gateway = await mountFirstChat(page);
+        const sidebar = page.locator("openclaw-app-sidebar");
+        const oldRow = sidebar.locator(`[data-session-key="${first.key}"]`);
+        await oldRow.waitFor({ state: "visible" });
+        expect(await page.locator(".chat-pane__session-title-text").textContent()).toBe(
+          first.label,
+        );
+        await gateway.setMethodDelay("sessions.describe", "forever");
+        const startupAfter = await gateway.deferNext("chat.startup", {
+          sessionKey: first.key,
+        });
+        const rosterAfter = await gateway.deferNext("sessions.list");
+        await gateway.setOnline(false);
+        await gateway.setSessionsListResponse({ sessions: [second] });
+        await gateway.setOnline(true);
+        await gateway.waitForRequest("chat.startup", {
+          after: startupAfter,
+          match: { sessionKey: first.key },
+        });
+        await gateway.waitForRequest("sessions.list", { after: rosterAfter });
+        await twoFrames(page);
+        const header = page.locator(".chat-pane-cache__pane--active .chat-pane__header");
+        expect(await header.textContent()).not.toContain(first.label);
+        expect(await page.title()).not.toContain(first.label);
+        expect(await page.getByText(firstBody, { exact: true }).isVisible()).toBe(false);
+        expect((await oldRow.textContent())?.trim()).toBe("chat:…1111");
+        expect(await sidebar.textContent()).not.toContain(first.label);
+        expect(await sidebar.textContent()).not.toContain(second.label);
+        expect(
+          await page
+            .locator(
+              ".loading-skeleton, .chat-pane__connection-state, .chat-thread :is(openclaw-panel-loading-skeleton, .lazy-view-state--loading)",
+            )
+            .count(),
+        ).toBeGreaterThan(0);
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
+        await gateway.rejectDeferred(
+          "chat.startup",
+          { code: "FORBIDDEN", message: denial },
+          { match: { sessionKey: first.key } },
+        );
+        await gateway.resolveDeferred("sessions.list");
+        await sidebar.locator(`[data-session-key="${second.key}"]`).waitFor({ state: "visible" });
+        expect(await sidebar.textContent()).not.toContain(first.label);
+        expect(await header.textContent()).not.toContain(first.label);
+        await sidebar
+          .locator(`[data-session-key="${second.key}"] a.sidebar-recent-session__link`)
+          .click();
+        await page.getByText(secondBody, { exact: true }).waitFor({ state: "visible" });
+        expect(await oldRow.isVisible()).toBe(false);
+        expect(await header.textContent()).toContain(second.label);
+        expect(await page.getByText(firstBody, { exact: true }).isVisible()).toBe(false);
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
+      },
+    );
+  });
+
+  it("removes a mounted transcript after access denial without affecting another chat", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
+      async ({ page }) => {
+        const gateway = await mountFirstChat(page);
+        const after = await gateway.deferNext("chat.startup", { sessionKey: first.key });
+        await gateway.setMethodDelay("sessions.describe", "forever");
+        await gateway.setSessionsListResponse({ sessions: [second] });
+        await gateway.setOnline(false);
+        await gateway.setOnline(true);
+        await gateway.waitForRequest("chat.startup", {
+          after,
+          match: { sessionKey: first.key },
+        });
+        await gateway.rejectDeferred(
+          "chat.startup",
+          { code: "FORBIDDEN", message: denial },
+          { match: { sessionKey: first.key } },
+        );
+        await page.getByText(denial, { exact: false }).first().waitFor({ state: "visible" });
+        expect(await page.locator(".chat-pane__header").textContent()).not.toContain(first.label);
+        expect(await page.title()).not.toContain(first.label);
+        expect(await page.getByText(firstBody, { exact: true }).isVisible()).toBe(false);
+        await gateway.emitGatewayEvent("chat", {
+          sessionKey: first.key,
+          runId: "synthetic-denied-run",
+          state: "delta",
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Synthetic denied stream" }],
+          },
+        });
+        await gateway.emitGatewayEvent("agent", {
+          sessionKey: first.key,
+          runId: "synthetic-denied-run",
+          seq: 1,
+          ts: 1000,
+          stream: "tool",
+          data: {
+            phase: "result",
+            toolCallId: "synthetic-tool",
+            name: "read",
+            result: { content: [{ type: "text", text: "Synthetic denied tool result" }] },
+          },
+        });
+        await gateway.emitGatewayEvent("chat", {
+          sessionKey: first.key,
+          runId: "synthetic-denied-run",
+          state: "error",
+          errorMessage: "Synthetic denied run error",
+        });
+        await twoFrames(page);
+        for (const text of [
+          firstBody,
+          "Synthetic denied stream",
+          "Synthetic denied tool result",
+          "Synthetic denied run error",
+        ]) {
+          expect(await page.getByText(text, { exact: true }).isVisible(), text).toBe(false);
+        }
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
+        await page
+          .locator(
+            `openclaw-app-sidebar [data-session-key="${second.key}"] a.sidebar-recent-session__link`,
+          )
+          .click();
+        await page.getByText(secondBody, { exact: true }).waitFor({ state: "visible" });
+        expect(await page.getByText(firstBody, { exact: true }).isVisible()).toBe(false);
       },
     );
   });

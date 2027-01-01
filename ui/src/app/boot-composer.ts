@@ -18,6 +18,7 @@ let ownerScope = "";
 let ownerProfileId: string | null = null;
 let ownerRecoveryScope: string | undefined;
 let identifiedWriter = false;
+let recovery: AbortController | undefined;
 let scroll: readonly [left: number, top: number] = [0, 0];
 let stopHistory: (() => void) | undefined;
 let stopReloadGuard: (() => void) | undefined;
@@ -41,7 +42,8 @@ export function adoptBootComposer(initial: ReturnType<typeof prepareApplicationS
     candidate.remove();
     return;
   }
-  const { bootRecord } = initial;
+  const typedBeforeAdoption = candidate.value !== "" && "bootInput" in candidate;
+  const bootRecord = typedBeforeAdoption ? null : initial.bootRecord;
   ownerScope = gatewayCredentialScope(initial.settings.gatewayUrl);
   const profileId =
     ownerScope === initial.documentGatewayScope ? initial.embedded?.preferences?.profileId : null;
@@ -93,17 +95,33 @@ export function takeBootComposer(
   profileId: string | null,
   gatewayUrl: string,
   recoveryScope?: string,
+  recover?: (text: string, signal: AbortSignal) => void,
 ): BootComposerDraft | null {
   const textarea = element;
   if (!textarea) {
     return null;
   }
+  const sameGateway = ownerScope === gatewayCredentialScope(gatewayUrl);
   if (
     ownerProfileId !== profileId ||
-    ownerScope !== gatewayCredentialScope(gatewayUrl) ||
+    !sameGateway ||
     (!profileId && (!ownerRecoveryScope || ownerRecoveryScope !== recoveryScope))
   ) {
-    retireBootComposer();
+    if (
+      sameGateway &&
+      !identifiedWriter &&
+      recover &&
+      textarea.value &&
+      "bootInput" in textarea &&
+      textarea.bootInput === textarea.value
+    ) {
+      textarea.remove();
+      element = null;
+      recovery = new AbortController();
+      recover(textarea.value, recovery.signal);
+    } else {
+      retireBootComposer();
+    }
     return null;
   }
   const draft: BootComposerDraft = {
@@ -118,6 +136,8 @@ export function takeBootComposer(
 }
 
 export function retireBootComposer(): void {
+  recovery?.abort();
+  recovery = undefined;
   stopReloadGuard?.();
   stopReloadGuard = undefined;
   stopHistory?.();

@@ -981,11 +981,11 @@ export async function hydrateChatHistory(
   }
 
   async function fail(err: unknown): Promise<void> {
-    if (!isCurrent()) {
+    if (!isCurrent() || (retainedHistory && isChatHistoryDenied(err) && !ownsTurn())) {
       return;
     }
     const missingReadScope = isMissingOperatorReadScopeError(err);
-    if (isChatHistoryDenied(err) || missingReadScope) {
+    if (isChatHistoryDenied(err)) {
       requests.accessDenied = true;
       resetChatHistoryProjection(state, requestAgentId);
       state.chatVerboseLevel = null;
