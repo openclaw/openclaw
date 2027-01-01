@@ -10,6 +10,7 @@ import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { recordModelFallbackStop } from "./failover-error.js";
 import { isSchedulerOwnedRequesterYield } from "./openclaw-tools.requester-yield.js";
 import { createSessionPlacementSettlementClosedAbortError } from "./run-termination.js";
+import { personAwaitsRunReply } from "./subagents/hidden-helper-turn.js";
 import {
   markRequesterTurnYielded,
   settleRequesterAfterSessionSpawns,
@@ -122,6 +123,7 @@ export async function settleRequesterRun(
     const settled = await settleRequesterAfterSessionSpawns({
       ...requester,
       requesterYielded,
+      personAwaitsReply: personAwaitsRunReply(params.runId),
       acceptedSessionSpawns: result.acceptedSessionSpawns ?? [],
     });
     if (requesterYielded) {

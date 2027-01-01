@@ -3,6 +3,7 @@ import { listOwnedYieldWaits } from "../../agents/bash-process-registry.js";
 import { adoptExecProgressDraft } from "../../agents/exec-progress-draft.js";
 import { adoptMediaGenerationProgressDraft } from "../../agents/media-generation-activity.js";
 import { isRequiredReplyExpectation, type ReplyCompletion } from "../../agents/reply-completion.js";
+import { personAwaitsRunReply } from "../../agents/subagents/hidden-helper-turn.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
   SubagentRegistryWriteError,
@@ -12,7 +13,6 @@ import {
   type ProgressContinuationCapability,
   type ProgressContinuationDraft,
 } from "../../channels/progress-continuation.js";
-import { captureNotificationRunFacts } from "../../gateway/notification-run-facts.js";
 import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
@@ -206,7 +206,7 @@ export async function prepareWaitingStatusContinuation(params: {
     }
   };
   assertRequesterCurrent();
-  const personAwaitsReply = captureNotificationRunFacts(runId)?.hiddenHelper !== true;
+  const personAwaitsReply = personAwaitsRunReply(runId);
   let settlementPromise: Promise<void> | undefined;
   const settlement: PendingContinuationSettlement = {
     settle: (statusDelivered) =>

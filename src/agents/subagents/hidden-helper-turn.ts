@@ -1,3 +1,4 @@
+import { captureNotificationRunFacts } from "../../gateway/notification-run-facts.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 
@@ -32,4 +33,13 @@ export function isAgentDrivenHelperTurn(params: {
     sourceTool !== undefined &&
     PRIVATE_HELPER_COORDINATION_SOURCES[provenance.kind]?.has(sourceTool) === true
   );
+}
+
+/**
+ * Whether a person is owed the reply of the turn a run carries, read when that turn yields so
+ * the settle wake that resumes it keeps the person's alert. Every run not marked as a hidden
+ * helper turn is owed to a person, so a run with no recorded context keeps its alert too.
+ */
+export function personAwaitsRunReply(runId: string): boolean {
+  return captureNotificationRunFacts(runId)?.hiddenHelper !== true;
 }

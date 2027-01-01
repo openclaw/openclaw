@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
   mergeAcceptedSessionSpawnsForRun,
   retireAcceptedSessionSpawnCompletionForRun,
@@ -37,6 +38,7 @@ function expectSettled(
     acceptedSessionSpawns: spawns,
     assertCurrent: expect.any(Function),
     requesterYielded,
+    personAwaitsReply: true,
   });
 }
 function createAdmission(assertSourceCurrent?: () => void) {
@@ -91,6 +93,22 @@ it.each([
   expect(registry.settle).toHaveBeenCalledTimes(
     ["revoked", "implicit", "cancelled", "aborted"].includes(outcome) ? 0 : 1,
   );
+});
+
+it.each([
+  { name: "a person's turn", hiddenHelper: false, owed: true },
+  { name: "a helper turn an agent drives", hiddenHelper: true, owed: false },
+])("tells the settle wake whether $name that yields is owed to a person", async (row) => {
+  registerAgentRunContext(requester.runId, {
+    sessionKey: requester.sessionKey,
+    ...(row.hiddenHelper ? { hiddenHelper: true } : {}),
+  });
+  onTestFinished(() => clearAgentRunContext(requester.runId));
+  const result = makeResult({ yielded: true });
+  await settleRequesterRun(requester, result, assertCurrent);
+  expect(registry.settle).toHaveBeenCalledOnce();
+  expect(registry.settle.mock.calls[0]?.[0]?.personAwaitsReply).toBe(row.owed);
+  expect(result.requesterContinuationSettled).toBe(true);
 });
 
 it("transfers producer-owned completion after a partial harness receipt", async () => {
