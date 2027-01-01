@@ -1,0 +1,133 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { rename, writeFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
+import { addApprovalReactionHintToText } from "openclaw/plugin-sdk/approval-reaction-runtime";
+import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
+import { it, vi } from "vitest";
+import type { IMessageChatDbOperations } from "./chat-db.js";
+import { loadFreshIMessageReplyCacheForTest } from "./test-support/runtime.js";
+
+const TITLE="reads the inclusive outgoing chat cutoff and recovers a sent approval GUID through one polling reader";
+type Row={id:number;chat:number;out:0|1;date:bigint;text:string;guid:string};
+const sha=(x:string)=>createHash("sha256").update(x,"utf8").digest("hex");
+const cutoff=(ms:number)=>BigInt(Math.max(0,Math.floor((ms-978307200000-5000)*1000000)));
+const chats=[42,43] as const;
+function init(path:string){
+  const db=new DatabaseSync(path);
+  try{db.exec("PRAGMA journal_mode=WAL; CREATE TABLE message(ROWID INTEGER PRIMARY KEY,guid TEXT,text TEXT,date INTEGER,is_from_me INTEGER,handle_id INTEGER); CREATE TABLE chat(ROWID INTEGER PRIMARY KEY,guid TEXT,chat_identifier TEXT); CREATE TABLE chat_message_join(chat_id INTEGER,message_id INTEGER); CREATE TABLE handle(ROWID INTEGER PRIMARY KEY,id TEXT,uncanonicalized_id TEXT); INSERT INTO chat VALUES(42,'folio-one','folio-one'),(43,'folio-two','folio-two'); INSERT INTO handle VALUES(1,'one','one'),(2,'two','two');")}finally{db.close()}
+}
+function insert(path:string,rows:Row[]){
+  const db=new DatabaseSync(path);
+  try{db.exec("BEGIN IMMEDIATE");
+    const m=db.prepare("INSERT INTO message VALUES(?,?,?,?,?,?)"),j=db.prepare("INSERT INTO chat_message_join VALUES(?,?)");
+    for(const r of rows){m.run(r.id,r.guid,r.text,r.date,r.out,r.chat===42?1:2);j.run(r.chat,r.id)}
+    db.exec("COMMIT");
+  }finally{db.close()}
+}
+function disk(path:string){
+  const db=new DatabaseSync(path,{readOnly:true});
+  try{return db.prepare("SELECT m.ROWID AS id,j.chat_id AS chat,m.is_from_me AS out,CAST(m.date AS TEXT) AS date,m.text,m.guid FROM message m JOIN chat_message_join j ON j.message_id=m.ROWID ORDER BY m.ROWID").all().map(r=>({
+    id:r.id,chat:r.chat,out:r.out,date:String(r.date),text:sha(String(r.text)),guid:sha(String(r.guid)),
+  }))}finally{db.close()}
+}
+const row=(id:number,chat:number,out:0|1,date:bigint,text:string):Row=>({id,chat,out,date,text,guid:randomUUID()});
+const saved=(r:Row)=>({...r,date:r.date.toString(),text:sha(r.text),guid:sha(r.guid)});
+it(TITLE,{timeout:80000,retry:0},async({signal})=>{
+  const bind={validation:process.env.CASE_HEAD,product:process.env.CASE_PRODUCT,tree:process.env.CASE_TREE,run:process.env.CASE_RUN,attempt:process.env.CASE_ATTEMPT};
+  let stage="setup",broken=false,opens=0,reads=0,closes=0,starts=0,rpcs=0,seq=0;
+  const order:Record<string,number>={};const mark=(k:string)=>{assert.ok(!Object.hasOwn(order,k));order[k]=++seq};
+  const state=await createOpenClawTestState({label:"folio-imessage",layout:"split"});
+  try{
+    await loadFreshIMessageReplyCacheForTest();
+    const sqlite=await import("openclaw/plugin-sdk/sqlite-runtime");
+    const {openIMessageChatDbReader}=await import("./chat-db.js");
+    const {sendMessageIMessage}=await import("./send.js");
+    const {IMessageRpcClient}=await import("./client.js");
+    const {sanitizeIMessageFinalOutboundText}=await import("./monitor/sanitize-outbound.js");
+    const db1=state.path("cutoff.sqlite"),db2=state.path("poll.sqlite");init(db1);init(db2);
+    const text="The folio card is ready.",sentAfterMs=978307200000+6005,C=cutoff(sentAfterMs),target={kind:"chat_id" as const,chatId:42};
+    const [old,inc,other,at]=[row(1,42,1,C-1n,text),row(2,42,0,C+2n,text),row(3,43,1,C+3n,text),row(4,42,1,C,text)];
+    insert(db1,[old,inc,other]);const before=disk(db1);assert.deepEqual(before,[old,inc,other].map(saved));
+    stage="cutoff";const boundary=await openIMessageChatDbReader(db1);assert.ok(boundary);
+    const tags:(string|null)[]=[];
+    try{
+      const query=async(ms:number)=>{const v=await boundary.execute({type:"latestSentGuid",input:{target,text,sentAfterMs:ms}});tags.push(v===null?null:sha(v));return v};
+      // Direct store promises must fulfill. The convenience wrapper's error-to-null is not evidence of a miss.
+      assert.equal(await query(sentAfterMs-1),old.guid);mark("control1");
+      assert.equal(await query(sentAfterMs),null);mark("cutoffMiss");
+      assert.equal(await query(sentAfterMs-1),old.guid);mark("control2");
+      insert(db1,[at]);mark("cutoffCommit");assert.equal(await query(sentAfterMs),at.guid);mark("cutoffHit");
+    }finally{await boundary.close()}
+    mark("cutoffClosed");const after=disk(db1);assert.deepEqual(after,[old,inc,other,at].map(saved));
+    const prompt="Review the folio card.";
+    const approvalPrompt={approvalKind:"exec" as const,approvalId:randomUUID(),allowedDecisions:["deny"] as const};
+    const expected=sanitizeIMessageFinalOutboundText(addApprovalReactionHintToText({text:prompt,allowedDecisions:approvalPrompt.allowedDecisions}),{formatMarkdown:true}).text;
+    assert.ok(expected.trim() && expected!==prompt);assert.deepEqual(disk(db2),[]);
+    let wire="",rpcAt=0,sendBefore=0,noFile=false,noReply=false,sentAfter=0,missReader=0,hitReader=0,closeReader=0,closeOk=false,published=false,hit="",missValue:unknown=undefined;
+    const first=Promise.withResolvers<void>();const restores:(()=>void)[]=[];
+    const client=new IMessageRpcClient({dbPath:db2});
+    const start=vi.spyOn(IMessageRpcClient.prototype,"start").mockImplementation(async()=>{starts++;throw Error("Native start out of scope")});
+    const request=vi.spyOn(client,"request").mockImplementation(async<T,>(method:string,params?:Record<string,unknown>):Promise<T>=>{
+      assert.equal(++rpcs,1);assert.equal(method,"send");assert.ok(params);
+      assert.equal(params.chat_id,target.chatId);assert.equal(params.text,expected);assert.equal(params.file,undefined);assert.equal(params.reply_to,undefined);
+      wire=String(params.text);rpcAt=Date.now();noFile=params.file===undefined;noReply=params.reply_to===undefined;mark("rpc");return {status:"sent"} as T;
+    });
+    type Reader=NonNullable<Awaited<ReturnType<typeof openIMessageChatDbReader>>>;
+    const failed=()=>{broken=true};
+    function observe<T>(pending:Promise<T>,ok:(v:T)=>void){
+      // Register before the production await; return the original promise, not a replacement.
+      void pending.then(v=>{try{ok(v)}catch{failed()}},failed);return pending;
+    }
+    function attach(store:Reader,rid:number){
+      const exec=store.execute,close=store.close;
+      const er=vi.spyOn(store,"execute").mockImplementation(new Proxy(exec,{apply(fn,self,args){
+        assert.equal(self,store);assert.equal(rid,1);const number=++reads;
+        const cmd=args[0] as {type:keyof IMessageChatDbOperations;input:{target:unknown;text:string;sentAfterMs:number}};
+        try{
+          assert.ok(number<=2 && !closeReader && !published);assert.equal(cmd.type,"latestSentGuid");assert.deepEqual(cmd.input.target,target);
+          assert.equal(cmd.input.text,wire);assert.equal(cmd.input.text,expected);assert.ok(Number.isSafeInteger(cmd.input.sentAfterMs)&&cmd.input.sentAfterMs>0);
+          if(number===1){sentAfter=cmd.input.sentAfterMs;mark("query1")}else{assert.equal(cmd.input.sentAfterMs,sentAfter);mark("query2")}
+        }catch(e){failed();throw e}
+        const original=Reflect.apply(fn,self,args) as Promise<unknown>;
+        return observe(original,value=>{
+          if(number===1){assert.equal(value,null);missValue=value;missReader=rid;mark("realMiss");first.resolve()}
+          else{assert.equal(typeof value,"string");hit=value as string;hitReader=rid;mark("realHit")}
+        });
+      }}));
+      const cr=vi.spyOn(store,"close").mockImplementation(new Proxy(close,{apply(fn,self,args){
+        assert.equal(self,store);assert.ok(!published);closes++;closeReader=rid;mark("closing");
+        return observe(Reflect.apply(fn,self,args) as Promise<void>,()=>{assert.ok(!published);closeOk=true;mark("closed")});
+      }}));restores.push(()=>er.mockRestore(),()=>cr.mockRestore());
+    }
+    const open=sqlite.openSqliteWorkerStore;
+    const op=vi.spyOn(sqlite,"openSqliteWorkerStore").mockImplementation(new Proxy(open,{apply(fn,self,args){
+      const original=Reflect.apply(fn,self,args) as Promise<Reader|undefined>;
+      if(args[0]?.databasePath===db2){
+        const rid=++opens;observe(original,s=>{assert.ok(s && rid===1);assert.equal(args[0].existingOnly,true);assert.equal(args[0].isolation,"external");attach(s,rid);mark("reader")});
+      }
+      return original;
+    }}));
+    let sending:ReturnType<typeof sendMessageIMessage>|undefined;
+    try{
+      stage="poll-miss";
+      sendBefore=Date.now();sending=sendMessageIMessage("chat_id:42",prompt,{config:{channels:{imessage:{dbPath:db2}}},dbPath:db2,client,approvalPrompt}).then(r=>{published=true;mark("published");return r});
+      await Promise.race([first.promise,sending.then(()=>{throw Error("Published before real miss")})]);signal.throwIfAborted();
+      assert.ok(sendBefore<=sentAfter && sentAfter<=rpcAt);assert.equal(missValue,null);assert.equal(reads,1);assert.equal(opens,1);assert.equal(closes,0);assert.ok(!broken && !published);
+      assert.deepEqual(disk(db2),[]);stage="poll-hit";
+      const match=row(1,chats[0],1,cutoff(sentAfter),wire);insert(db2,[match]);const committed=disk(db2);
+      assert.deepEqual(committed,[saved(match)]);mark("pollCommit");
+      const out=await sending;stage="receipt";assert.ok(closeOk && !broken);assert.equal(starts,0);assert.equal(rpcs,1);
+      assert.equal(opens,1);assert.equal(reads,2);assert.equal(closes,1);assert.deepEqual([missReader,hitReader,closeReader],[1,1,1]);
+      assert.equal(out.guid,match.guid);assert.equal(out.guid,hit);assert.equal(out.messageId,"ok");assert.deepEqual(out.receipt.platformMessageIds,[]);
+      assert.equal(out.sentText,wire);assert.equal(out.receipt.replyToId,undefined);assert.ok(order.realHit<order.closing && order.closed<order.published);
+      const data=JSON.stringify({...bind,boundary:{sentAfterMs,cutoff:C.toString(),text:sha(text),before,after,queries:tags},
+        poll:{target:target.chatId,opens,reads,closes,readers:[missReader,hitReader,closeReader],rpcs,starts,response:"sent",rpcText:sha(wire),formatted:sha(expected),
+          sentText:sha(out.sentText),sendBefore,sentAfter,rpcAt,noFile,noReply,committed:committed[0],miss:missValue,hit:sha(hit),guid:sha(out.guid),messageId:out.messageId,platformMessageIds:out.receipt.platformMessageIds,closeOk},order});
+      assert.ok(Buffer.byteLength(data)<=6000);await writeFile("/evidence/case.tmp",data,{flag:"wx"});await rename("/evidence/case.tmp","/evidence/case.json");stage="complete";
+    }finally{try{if(sending)await Promise.allSettled([sending])}finally{op.mockRestore();for(const restore of restores)restore();request.mockRestore();start.mockRestore()}}
+  }finally{
+    try{await writeFile("/evidence/diagnostic.json",JSON.stringify({...bind,stage,broken,opens:Math.min(3,opens),reads:Math.min(4,reads),closes:Math.min(3,closes),rpcs:Math.min(3,rpcs),starts:Math.min(2,starts)}),{flag:"wx"})}
+    finally{await state.cleanup()}
+  }
+});
