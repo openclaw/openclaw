@@ -1801,6 +1801,11 @@ const nodeTestShards = targetNodeTestShards
         ["src/agents/code-mode-node.test.ts"],
         (plan) => plan.configs?.includes("test/vitest/vitest.agents-core.config.ts") ?? false,
       ),
+      requires_7zip: shardRequiresTests(
+        shard,
+        ["test/scripts/mantis-request-proof.test.ts"],
+        (plan) => plan.configs?.includes(goToolingConfig) ?? false,
+      ),
       requires_sandbox_image: shardRequiresTests(
         shard,
         [
@@ -1819,6 +1824,7 @@ const nodeTestShards = targetNodeTestShards
         "requires_ripgrep",
         "requires_native_secret_service",
         "requires_strace",
+        "requires_7zip",
         "requires_sandbox_image",
       ]) {
         if (row[key] === false) {

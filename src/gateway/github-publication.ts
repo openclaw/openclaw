@@ -531,7 +531,7 @@ export function createGitHubPublicationCoordinator(params: {
   return {
     ...methods,
     ...personal,
-    /** @deprecated Use requestForClaimV2; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Use requestForClaimV2; removal is pending until published plugins have migrated. */
     requestForClaim: async (
       _request: GitHubPublicationClaimRequest,
     ): Promise<SessionGitHubPublicationResult> => {
@@ -558,14 +558,14 @@ export function createGitHubPublicationCoordinator(params: {
       await params.placements.closeWorkerTurnToolAdmission(claim);
       await repository.prepareClaimWorkspace(claim);
     },
-    /** @deprecated Use deferClaimPreparationAsync; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Use deferClaimPreparationAsync; removal is pending until published plugins have migrated. */
     deferClaimPreparation(_claim: WorkerSessionTurnClaim): void {
       return refuseLegacyPublication("deferClaimPreparation", "deferClaimPreparationAsync");
     },
     async deferClaimPreparationAsync(claim: WorkerSessionTurnClaim) {
       await runGitHubPublicationMaintenanceAsync({ operation: "deferClaim", claim }, assertCurrent);
     },
-    /** @deprecated Use requestForSessionV2; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Use requestForSessionV2; removal is pending until published plugins have migrated. */
     async requestForSession(
       _input: GitHubPublicationSessionRequest,
     ): Promise<SessionGitHubPublicationResult> {
@@ -584,7 +584,7 @@ export function createGitHubPublicationCoordinator(params: {
         repository,
       });
     },
-    /** @deprecated Use requestPersonalForSessionV2; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Use requestPersonalForSessionV2; removal is pending until published plugins have migrated. */
     async requestPersonalForSession(
       ..._args: Parameters<typeof personal.requestPersonalForSession>
     ): Promise<SessionGitHubPublicationResult> {
@@ -617,7 +617,7 @@ export function createGitHubPublicationCoordinator(params: {
     async personalPending(...args: Parameters<typeof personal.personalPending>) {
       return (await repository.personalPending(...args)) ?? personal.personalPending(...args);
     },
-    /** @deprecated Use confirmPersonalV2; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Use confirmPersonalV2; removal is pending until published plugins have migrated. */
     confirmPersonal(
       ..._args: Parameters<typeof personal.confirmPersonal>
     ): Promise<SessionGitHubPublicationResult> {
@@ -652,7 +652,7 @@ export function createGitHubPublicationCoordinator(params: {
         throw new AggregateError(failures, failures.map((error) => String(error)).join("; "));
       }
     },
-    /** @deprecated Use deferOrphanedRequestsAsync; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Use deferOrphanedRequestsAsync; removal is pending until published plugins have migrated. */
     deferOrphanedRequests(): void {
       return refuseLegacyPublication("deferOrphanedRequests", "deferOrphanedRequestsAsync");
     },
@@ -666,7 +666,7 @@ export function createGitHubPublicationCoordinator(params: {
         await repository.deferOrphanedRequestsAsync();
       }
     },
-    /** @deprecated Use listUnreportedResultsAsync; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Use listUnreportedResultsAsync; removal is pending until published plugins have migrated. */
     listUnreportedResults(): GitHubPublicationTranscriptReport[] {
       return refuseLegacyPublication("listUnreportedResults", "listUnreportedResultsAsync");
     },
@@ -699,7 +699,7 @@ export function createGitHubPublicationCoordinator(params: {
       }
       return binding.lifecycle_revision;
     },
-    /** @deprecated Use markReportedAsync; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
+    /** @deprecated Use markReportedAsync; removal is pending until published plugins have migrated. */
     markReported(_requestId: string): void {
       return refuseLegacyPublication("markReported", "markReportedAsync");
     },

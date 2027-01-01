@@ -249,6 +249,9 @@ export function registerAgentTurnRunAbort(
   if (registration.entry) {
     const queued = readQueuedChatInputAdmission(runId);
     registration.entry.adapter.stopQueuedInput = queued?.stopQueuedInput;
+    if (inputProvenance?.sourceTool === "sessions_send") {
+      registration.entry.input.sentByChat = true;
+    }
     if (queued?.recoverQueuedInput) {
       registration.entry.adapter.initiatingPersonalOperator = queued.operatorAuthority;
     }
