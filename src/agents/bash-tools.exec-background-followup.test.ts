@@ -2023,6 +2023,36 @@ test.for([
   },
 );
 
+test("a failure the chat app showed once does not stop the next tries", async ({ signal }) => {
+  const wait = await startYieldedWait("shown-failure", ["only"], signal);
+  let tries = 0;
+  model.mockImplementation(async (params) => {
+    await admitModelTurn(params);
+    if (++tries < 3) {
+      throw new Error(
+        JSON.stringify({
+          type: "error",
+          error: { type: "invalid_request_error", message: "Model refused this." },
+        }),
+      );
+    }
+    return {
+      payloads: [{ text: "Finished." }],
+      meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
+    };
+  });
+  await wait.exit("only");
+  await vi.waitFor(() => expect(wait.sent).toContainEqual(expect.stringContaining("Finished.")), {
+    timeout: 20_000,
+  });
+  await wait.settled();
+  expect(tries).toBe(3);
+  expect(wait.sent).toEqual([
+    expect.stringContaining("Model refused this."),
+    expect.stringContaining("Finished."),
+  ]);
+});
+
 test("an answer the chat app refused is sent again", async ({ signal }) => {
   const wait = await startYieldedWait("refused", ["only"], signal);
   expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);

@@ -52,7 +52,7 @@ it.skipIf(process.platform === "win32").for([{ restart: false }, { restart: true
             } else if (text.includes("COMMAND_RESULT_READY")) {
               if (!answering) {
                 refusals++;
-                answering = !restart;
+                answering = !restart && refusals === 2;
                 response.writeHead(400, { "content-type": "application/json" });
                 response.end(
                   JSON.stringify({
@@ -114,7 +114,10 @@ it.skipIf(process.platform === "win32").for([{ restart: false }, { restart: true
         });
         await Promise.race([
           failed.promise,
-          vi.waitFor(() => expect(refusals).toBeGreaterThan(0), { timeout: 60_000, interval: 20 }),
+          vi.waitFor(() => expect(refusals).toBeGreaterThan(restart ? 0 : 1), {
+            timeout: 60_000,
+            interval: 20,
+          }),
         ]);
         if (restart) {
           await setTimeout(700, undefined, { signal });
@@ -134,6 +137,9 @@ it.skipIf(process.platform === "win32").for([{ restart: false }, { restart: true
           shown.filter((message) => JSON.stringify(message).includes("RESULT_ANSWERED")),
         ).toHaveLength(1);
         expect(commands).toBe(1);
+        expect(
+          shown.filter((message) => JSON.stringify(message).includes("Model refused this once")),
+        ).toHaveLength(1);
       },
       async () => {
         await client?.stopAndWait();
