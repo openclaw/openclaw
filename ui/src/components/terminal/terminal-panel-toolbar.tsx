@@ -1,0 +1,246 @@
+import { Show, createMemo, createSignal, onSettled } from "solid-js";
+import type { NativeTerminalHost } from "../../app/native-terminal-toolbar.ts";
+import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
+import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { listen } from "../../lib/reactive/listener.ts";
+import type { TabFocus } from "../../lib/tabs.ts";
+import { PanelTabStrip } from "../panel-tab-strip-solid.tsx";
+import type { PanelTabStripTab } from "../panel-tab-strip-types.ts";
+import { MaterialIcon, type MaterialIconName } from "../solid/material-icon.tsx";
+import { PhoneSheet } from "../solid/phone-sheet.tsx";
+import type { PopoverHandle } from "../solid/popover.tsx";
+import { terminalTabStatusLabel, type TerminalPanelTab } from "./terminal-panel-tabs.tsx";
+import type { TerminalPanelViewState } from "./terminal-panel-view-types.ts";
+
+registerEnglishCatalog(registerTerminalEnglish);
+
+function toolbarStatus(tab: TerminalPanelTab): string {
+  return tab.status === "connecting"
+    ? t("terminal.connecting")
+    : tab.status === "exited"
+      ? t("terminal.statusExited")
+      : t("terminal.statusRunning");
+}
+
+function TabMark(props: { tab: TerminalPanelTab; active: boolean }) {
+  return (
+    <Show
+      when={props.tab.status === "exited"}
+      fallback={
+        <Show when={props.active && props.tab.status === "live"}>
+          <span class="tp-toolbar__light" />
+        </Show>
+      }
+    >
+      <MaterialIcon name="stop" size={16} />
+    </Show>
+  );
+}
+
+function exitLabel(tab: TerminalPanelTab): string | null {
+  return tab.status === "exited" ? terminalTabStatusLabel(tab) : null;
+}
+
+function SheetRow(props: { icon: MaterialIconName; label: string; onClick: () => void }) {
+  return (
+    <button class="tp-sheet__row" type="button" onClick={() => props.onClick()}>
+      <MaterialIcon name={props.icon} size={22} />
+      <span>{props.label}</span>
+    </button>
+  );
+}
+
+export function TerminalToolbar(props: {
+  state: TerminalPanelViewState;
+  tabs: PanelTabStripTab[];
+  focusOwner: TabFocus;
+  idPrefix: string;
+  viewportId: string;
+}) {
+  const [nativeHost, setNativeHost] = createSignal<NativeTerminalHost>({});
+  const keyboardOpen = () => nativeHost().keyboardVisible === true;
+  const gatewayName = () => nativeHost().gatewayName ?? "";
+  let sheet: PopoverHandle | undefined;
+  let afterSheet: (() => void) | undefined;
+  const sessions = createMemo(() => props.state.tabs.map((tab) => ({ ...tab })));
+  const active = () => sessions().find((tab) => tab.id === props.state.activeId);
+  const name = (tab: TerminalPanelTab) =>
+    props.tabs.find((entry) => entry.id === tab.id)?.label ?? t("terminal.title");
+  const hideKeyboard = () => {
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement) {
+      focused.blur();
+    }
+  };
+  const chooseFromSheet = (action: () => void) => {
+    afterSheet = action;
+    sheet?.hide();
+  };
+  const tabs = () =>
+    props.tabs.map((tab) => {
+      const session = sessions().find((entry) => entry.id === tab.id);
+      const selected = tab.id === props.state.activeId;
+      return Object.assign({}, tab, {
+        closable: selected,
+        statusLabel: session ? toolbarStatus(session) : null,
+        icon: session ? <TabMark tab={session} active={selected} /> : undefined,
+      });
+    });
+
+  onSettled(() => {
+    const { toolbar } = props.state;
+    if (!toolbar) {
+      return undefined;
+    }
+    const stops = [
+      toolbar.onHost(setNativeHost),
+      listen(window, "openclaw:native-file-back", (event) => {
+        if (props.state.onCancelClose() || sheet?.hide()) {
+          event.preventDefault();
+        }
+      }),
+    ];
+    toolbar.setVisible(true);
+    return () => {
+      stops.forEach((stop) => stop());
+      toolbar.setVisible(false);
+    };
+  });
+
+  return (
+    <header class="tp-toolbar">
+      <div class="tp-toolbar__bar">
+        <button
+          class="tp-toolbar__button"
+          type="button"
+          aria-label={t("common.back")}
+          onClick={() => (keyboardOpen() ? hideKeyboard() : props.state.toolbar?.back())}
+        >
+          <MaterialIcon name="arrow_back" size={24} />
+        </button>
+        <h2 id={`${props.idPrefix}-title`} class="tp-toolbar__title">
+          <Show
+            when={props.state.tabs.length > 1}
+            fallback={
+              <Show when={active()} fallback={<span>{t("terminal.title")}</span>}>
+                {(tab) => (
+                  <>
+                    <span>{name(tab())}</span>
+                    <TabMark tab={tab()} active />
+                    <span class="sr-only">{toolbarStatus(tab())}</span>
+                  </>
+                )}
+              </Show>
+            }
+          >
+            <span>{t("terminal.sessionCount", { count: String(props.state.tabs.length) })}</span>
+          </Show>
+        </h2>
+        <button
+          class="tp-toolbar__button"
+          type="button"
+          aria-label={t("terminal.newSession")}
+          disabled={!props.state.connected || props.state.booting}
+          onClick={() => props.state.onNew()}
+        >
+          <MaterialIcon name="add" size={24} />
+        </button>
+        <Show when={active()}>
+          {(tab) => (
+            <PhoneSheet
+              id={`${props.idPrefix}-options`}
+              label={t("terminal.title")}
+              class="tp-sheet"
+              triggerClass="tp-toolbar__button"
+              triggerTitle={t("terminal.options")}
+              trigger={<MaterialIcon name="more_vert" size={24} />}
+              ref={(handle) => {
+                sheet = handle;
+              }}
+              onOpenChange={(open) => {
+                const action = afterSheet;
+                if (!open && action) {
+                  afterSheet = undefined;
+                  queueMicrotask(action);
+                }
+              }}
+            >
+              <div class="tp-sheet__info">
+                <strong>{name(tab())}</strong>
+                <small>
+                  {[tab().shellName, gatewayName(), exitLabel(tab()) ?? toolbarStatus(tab())]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </small>
+                <small>{tab().cwd}</small>
+              </div>
+              <Show when={tab().status === "live"}>
+                <SheetRow
+                  icon={keyboardOpen() ? "keyboard_hide" : "keyboard"}
+                  label={t(keyboardOpen() ? "terminal.hideKeyboard" : "terminal.showKeyboard")}
+                  onClick={() => {
+                    const { terminal } = tab().controller;
+                    const hide = keyboardOpen();
+                    chooseFromSheet(() => {
+                      hideKeyboard();
+                      if (!hide) {
+                        terminal.focus();
+                      }
+                    });
+                  }}
+                />
+              </Show>
+              <Show
+                when={
+                  tab().status === "exited" ||
+                  (props.state.connected && props.state.tabs.length === 1)
+                }
+              >
+                <SheetRow
+                  icon="close"
+                  label={t("terminal.closeSessionAction")}
+                  onClick={() => {
+                    const { id } = tab();
+                    chooseFromSheet(() => void props.state.onClose(id, gatewayName()));
+                  }}
+                />
+              </Show>
+            </PhoneSheet>
+          )}
+        </Show>
+      </div>
+      <Show when={props.state.tabs.length > 1}>
+        <PanelTabStrip
+          ariaLabel={t("terminal.sessions")}
+          focusOwner={props.focusOwner}
+          tabs={tabs()}
+          activeId={props.state.activeId}
+          ariaControls={props.viewportId}
+          onSelect={props.state.onSelect}
+          onClose={(id) => props.state.onClose(id, gatewayName())}
+          closeIcon={() => <MaterialIcon name="close" size={18} />}
+          onNew={props.state.onNew}
+          newLabel={t("terminal.newSession")}
+          newControl={null}
+        />
+      </Show>
+    </header>
+  );
+}
+
+export function TerminalToolbarEmpty(props: { state: TerminalPanelViewState }) {
+  return (
+    <div class="tp-toolbar-empty" role="status">
+      <MaterialIcon name="terminal" size={36} />
+      <h3>{t("terminal.noSessionsHeading")}</h3>
+      <button
+        class="tp-toolbar-empty__action"
+        type="button"
+        disabled={!props.state.connected}
+        onClick={() => props.state.onNew()}
+      >
+        {t("terminal.newSession")}
+      </button>
+    </div>
+  );
+}

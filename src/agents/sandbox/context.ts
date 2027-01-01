@@ -67,7 +67,7 @@ import { createStartingSandboxContext } from "./starting-context.js";
 import { captureSandboxStateOwner } from "./state-owner.js";
 import { bindStreamSandboxContext } from "./stream-context.js";
 import type { SandboxBrowserContext, SandboxContext, SandboxWorkspaceInfo } from "./types.js";
-import { ensureSandboxWorkspaceLayout } from "./workspace-layout.js";
+import { ensureSandboxWorkspaceLayout, type SandboxSkillDelivery } from "./workspace-layout.js";
 
 const sandboxLog = createSubsystemLogger("agent/sandbox");
 
@@ -334,6 +334,11 @@ async function resolveSandboxContextWithAuthority(
             ensureSandboxWorkspaceLayout(
               {
                 ...ownedParams,
+                deferRuntimeAdmission: true,
+                abortSignal:
+                  ownedParams.abortSignal && operatorAuthority?.signal
+                    ? AbortSignal.any([ownedParams.abortSignal, operatorAuthority.signal])
+                    : (ownedParams.abortSignal ?? operatorAuthority?.signal),
                 dockerDaemonId: preparedDocker?.target?.daemonId,
                 dockerNamespace,
                 readOnlyResourceMounts,
@@ -343,17 +348,15 @@ async function resolveSandboxContextWithAuthority(
               lifetime,
             ),
           );
-          const {
-            agentWorkspaceDir,
-            ensureSkillMounts,
-            scopeKey,
-            skillsWorkspaceDir,
-            workspaceDir,
-          } = layout;
+          const { agentWorkspaceDir, scopeKey, skillsWorkspaceDir, workspaceDir } = layout;
+          let delivery: SandboxSkillDelivery = layout;
           localWorkspace?.assertCurrent();
-          if (cfg.backend === "docker" || cfg.backend === "podman") {
-            lifetime.defer(retainSandboxContainerUsage(scopeKey));
-          }
+          const setupUse =
+            cfg.backend === "docker" ||
+            cfg.backend === "podman" ||
+            (cfg.backend === "ssh" && cfg.workspaceAccess === "rw")
+              ? lifetime.adopt(retainSandboxContainerUsage(scopeKey), (release) => release())
+              : undefined;
 
           phases.mark("attempt.setup.sandbox.mounts");
           const docker = await resolveSandboxDockerUser({
@@ -422,7 +425,8 @@ async function resolveSandboxContextWithAuthority(
             browser?: SandboxBrowserContext,
             preparation?: SandboxContext["fsPreparation"],
           ) => {
-            const { skillsEligibility, skillUsagePaths } = layout;
+            const { skillsEligibility, skillUsagePaths, skillsSelectionBound, skillsPending } =
+              delivery;
             const sandboxContext = {
               [Symbol.dispose]: () => lifetime.dispose(),
               enabled: true as const,
@@ -441,6 +445,8 @@ async function resolveSandboxContextWithAuthority(
               skillsWorkspaceDir,
               ...(skillsEligibility ? { skillsEligibility } : {}),
               ...(skillUsagePaths ? { skillUsagePaths } : {}),
+              ...(skillsSelectionBound ? { skillsSelectionBound } : {}),
+              ...(skillsPending ? { skillsPending } : {}),
               ...(readOnlyResourceMounts ? { readOnlyResourceMounts } : {}),
               workspaceAccess: resolvedCfg.workspaceAccess,
               runtimeId: backend.runtimeId,
@@ -470,13 +476,18 @@ async function resolveSandboxContextWithAuthority(
           const start = async (preparation?: SandboxContext["fsPreparation"]) => {
             const rechecked = await localWorkspace?.reuseChecked();
             if (rechecked) {
-              await ensureSkillMounts();
+              await layout.ensureSkillMounts();
             }
             using startPhases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend");
             const backend = await timeWorktreePreparationPhase("containerStart", () =>
               localWorkspace ? localWorkspace.provision(provisionBackend) : provisionBackend(),
             );
             ownedParams.assertCurrent?.();
+
+            if (layout.completeSkillRuntime) {
+              delivery = await layout.completeSkillRuntime(backend, setupUse);
+              ownedParams.assertCurrent?.();
+            }
 
             startPhases.mark("attempt.setup.sandbox.browser");
             const resolvedBrowserConfig = resolvedCfg.browser.enabled
@@ -555,6 +566,7 @@ async function resolveSandboxContextWithAuthority(
             !startInBackground ||
             layout.temporarySkills ||
             localWorkspace?.unsaved ||
+            layout.completeSkillRuntime ||
             resolvedCfg.browser.enabled ||
             // A setup command may outlast a short reply, whose end would discard the new container.
             executionCfg.docker.setupCommand?.trim() ||
@@ -662,7 +674,7 @@ export async function prepareSandboxWorkspaceForSession(
       const { rawSessionKey, cfg } = selected;
 
       const { agentWorkspaceDir, scopeKey, workspaceDir, ...workspace } =
-        await ensureSandboxWorkspaceLayout(ownedParams, selected);
+        await ensureSandboxWorkspaceLayout(ownedParams, selected, undefined, resources);
       assertCurrent();
       const containerWorkdir = getSandboxBackendWorkdirResolver(cfg.backend)?.({
         cfg,
@@ -673,6 +685,7 @@ export async function prepareSandboxWorkspaceForSession(
         skillsWorkspaceDir: workspace.skillsWorkspaceDir,
       });
       return {
+        backendId: cfg.backend,
         workspaceDir,
         ...(containerWorkdir ? { containerWorkdir } : {}),
         ...workspace,

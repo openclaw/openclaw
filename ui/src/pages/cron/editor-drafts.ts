@@ -1,3 +1,4 @@
+import type { CronJob } from "../../api/types.ts";
 import type { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { hasUnsavedCronEdit } from "../../lib/cron/index.ts";
 import type { CronDraft, CronFormState, CronState } from "../../lib/cron/types.ts";
@@ -33,16 +34,26 @@ export function dropSavedCronDraft(scope: Scope, jobId: string, form: CronFormSt
   }
 }
 
-const newDrafts = new WeakMap<Scope, Map<string, CronFormState>>();
+type NewCronDraft = { form: CronFormState; source: CronJob | null };
 
-export function keepNewCronDraft(scope: Scope, agentId: string, form: CronFormState): void {
-  const kept = newDrafts.get(scope) ?? new Map<string, CronFormState>();
+const newDrafts = new WeakMap<Scope, Map<string, NewCronDraft>>();
+
+const newDraftKey = (agentId: string, source: CronJob | null) =>
+  source ? `copy:${source.id}` : `agent:${agentId}`;
+
+export function keepNewCronDraft(scope: Scope, agentId: string, draft: NewCronDraft): void {
+  const kept = newDrafts.get(scope) ?? new Map<string, NewCronDraft>();
   newDrafts.set(scope, kept);
-  kept.set(agentId, form);
+  kept.set(newDraftKey(agentId, draft.source), draft);
 }
 
-export function takeNewCronDraft(scope: Scope, agentId: string): CronFormState | undefined {
-  const form = newDrafts.get(scope)?.get(agentId);
-  newDrafts.get(scope)?.delete(agentId);
-  return form;
+export function takeNewCronDraft(
+  scope: Scope,
+  agentId: string,
+  source: CronJob | null,
+): NewCronDraft | undefined {
+  const key = newDraftKey(agentId, source);
+  const draft = newDrafts.get(scope)?.get(key);
+  newDrafts.get(scope)?.delete(key);
+  return draft;
 }

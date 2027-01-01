@@ -264,6 +264,34 @@ it("folds a shared turn's owed results into one stored row in one write", () =>
     });
   }));
 
+it("stores an edited message in the original's place and keeps only one of them", () =>
+  withFixture(async ({ rows, stage }) => {
+    const original = await stage("original");
+    await stage("later");
+    const replace = (runId: string) =>
+      stageSessionPendingInput(scope, {
+        runId,
+        message: message(runId),
+        replacesIdempotencyKey: "original:user",
+        assertCurrent() {},
+      });
+    const [before] = rows("session_pending_inputs ORDER BY seq", "seq, accepted_at");
+    await replace("edited");
+    const snapshot = () =>
+      rows("session_pending_inputs ORDER BY seq", "run_id, state, end_cause") as object[];
+    const stored = [
+      { run_id: "edited", state: "queued", end_cause: null },
+      { run_id: "later", state: "queued", end_cause: null },
+      { run_id: "original", state: "cancelled", end_cause: "delete" },
+    ];
+    expect(snapshot()).toEqual(stored);
+    expect(rows("session_pending_inputs ORDER BY seq", "seq, accepted_at")[0]).toEqual(before);
+    await expect(replace("second-edit")).rejects.toBeInstanceOf(SessionPendingInputCustodyError);
+    original.finish("cancelled", "failed");
+    await original.settled?.();
+    expect(snapshot()).toEqual(stored);
+  }));
+
 it("recognizes a combined command result after losing its commit confirmation", () =>
   withFixture(async ({ rows }) => {
     const storePath = resolveSessionStorePathCore(undefined, { agentId: scope.agentId });
