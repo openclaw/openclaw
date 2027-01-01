@@ -85,5 +85,4 @@ export type ProfileSource = readonly [
 
 export function generateModelProfileModules(
   sources?: readonly ProfileSource[],
-  options?: { compileHostRegistry?: boolean },
 ): Promise<Map<string, string>>;
