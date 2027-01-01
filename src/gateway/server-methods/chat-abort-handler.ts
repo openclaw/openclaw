@@ -602,7 +602,7 @@ export async function handleChatAbortRequestWithLifecycle(
         hookContext: stopHookContext,
         afterParent: cancelWorker,
         persist: createSessionAbortPersistence({
-          persist: context.chatRunState.persistSessionAbort,
+          chatRunState: context.chatRunState,
           stopRequested: true,
           sessionKey: canonicalAbortSessionKey,
           agentId: abortAgentId,

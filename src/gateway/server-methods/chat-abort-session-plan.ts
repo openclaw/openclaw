@@ -280,7 +280,7 @@ export function prepareChatSessionAbort(
   );
   const terminalWrites: Promise<unknown>[] = [];
   const persistSessionAbort = createSessionAbortPersistence({
-    persist: params.context.chatRunState.persistSessionAbort,
+    chatRunState: params.context.chatRunState,
     stopRequested: isRequestedChatStop(params.diagnosticReason),
     sessionKey: params.sessionKey,
     agentId: params.agentId,

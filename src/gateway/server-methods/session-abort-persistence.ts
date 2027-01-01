@@ -7,10 +7,11 @@ import {
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
 import { recordYieldedAgentJobStop } from "../agent-turn/agent-job.js";
+import type { ChatRunState } from "../server-chat-state.js";
 import { persistGatewaySessionLifecycleEvent } from "../session-lifecycle-state.js";
 
 export function createSessionAbortPersistence(params: {
-  persist: typeof persistGatewaySessionLifecycleEvent | undefined;
+  chatRunState: ChatRunState | undefined;
   sessionKey: string;
   stopRequested: boolean;
   agentId?: string;
@@ -20,6 +21,7 @@ export function createSessionAbortPersistence(params: {
   stopReason?: string;
   assertCurrent?: () => void;
 }) {
+  const persist = params.chatRunState?.persistSessionAbort ?? persistGatewaySessionLifecycleEvent;
   return async (
     owner: Pick<ActiveEmbeddedRunOwner, "runId" | "sessionId" | "startedAtMs">,
     yielded?: { chat: ChatRef; lifecycleRevision?: string; publish: () => void },
@@ -59,7 +61,6 @@ export function createSessionAbortPersistence(params: {
         lease?.release();
       }
     }
-    const persist = params.persist ?? persistGatewaySessionLifecycleEvent;
     await persist({
       stopRequested: params.stopRequested,
       sessionKey: yielded?.chat.sessionKey ?? params.sessionKey,
