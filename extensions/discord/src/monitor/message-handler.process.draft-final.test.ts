@@ -2,7 +2,7 @@ import { Routes } from "discord-api-types/v10";
 import { projectAgentToolActivity } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { DiscordAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   notifyDiscordActiveTurnThreadCreated,
   notifyDiscordActiveTurnThreadReplyDelivered,
@@ -553,7 +553,7 @@ describe("processDiscordMessage draft streaming recovery", () => {
     { mode: "block", previewFirst: false, delivered: true },
   ] as const)(
     "keeps live previews after completed delivery ($mode, preview=$previewFirst, delivered=$delivered)",
-    async ({ mode, previewFirst, delivered }, { onTestFinished }) => {
+    async ({ mode, previewFirst, delivered }) => {
       const { createDiscordDraftStream: createRealDraft } =
         await vi.importActual<typeof import("../draft-stream.js")>("../draft-stream.js");
       const visible = new Map<string, string>();

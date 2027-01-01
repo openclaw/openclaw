@@ -398,7 +398,7 @@ function setupFeishuTrace(recorder: WireRecorder, scenario: DeliveryTraceScenari
         await options.onReplyStart?.();
         break;
       case "partial":
-        created.replyOptions.onPartialReply?.({ text: `${completedText}${step.text}` });
+        await created.replyOptions.onPartialReply?.({ text: `${completedText}${step.text}` });
         break;
       case "block-final":
         await created.delivery.deliver({ text: step.text }, { kind: "block" });
@@ -615,7 +615,7 @@ describe("feishu delivery trace goldens", () => {
           return async () => {
             await created.dispatcherOptions.onReplyStart?.();
             created.replyOptions.onAssistantMessageStart?.(completedBlocks ? undefined : 1);
-            created.replyOptions.onPartialReply?.({ text: "I will check." });
+            await created.replyOptions.onPartialReply?.({ text: "I will check." });
             if (completedBlocks) {
               await created.delivery.deliver(
                 { text: "I will check." },
@@ -634,8 +634,8 @@ describe("feishu delivery trace goldens", () => {
             });
             created.replyOptions.onAssistantMessageStart?.(completedBlocks ? undefined : 2);
             if (withPartials) {
-              created.replyOptions.onPartialReply?.({ text: answer.slice(0, 5) });
-              created.replyOptions.onPartialReply?.({ text: answer });
+              await created.replyOptions.onPartialReply?.({ text: answer.slice(0, 5) });
+              await created.replyOptions.onPartialReply?.({ text: answer });
             }
             if (completedBlocks) {
               await created.delivery.deliver(
@@ -707,13 +707,13 @@ describe("feishu delivery trace goldens", () => {
         return async () => {
           await created.dispatcherOptions.onReplyStart?.();
           try {
-            created.replyOptions.onPartialReply?.({ text: accepted });
+            await created.replyOptions.onPartialReply?.({ text: accepted });
             await created.delivery.deliver(
               { text: accepted },
               { kind: "block", assistantMessageIndex: 0, completedReply: true },
             );
-            await created.replyOptions.onAssistantMessageStart?.();
-            created.replyOptions.onPartialReply?.({ text: rejected });
+            created.replyOptions.onAssistantMessageStart?.();
+            await created.replyOptions.onPartialReply?.({ text: rejected });
             await rejectedVisible.promise;
             writes.set(accepted, withdrawn);
             await created.replyOptions.onPartialReply?.({ text: "", replace: true });
@@ -721,7 +721,7 @@ describe("feishu delivery trace goldens", () => {
             expect([...traceState.cardContents.values()].map((text) => text.trim())).toEqual([
               accepted,
             ]);
-            created.replyOptions.onPartialReply?.({ text: rewrite });
+            await created.replyOptions.onPartialReply?.({ text: rewrite });
             await rewritten.promise;
             await created.delivery.deliver(
               { text: rewrite },

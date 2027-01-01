@@ -470,7 +470,7 @@ describe("Discord draft preview REST lifecycle", () => {
     const text = `\`\`\`text\n${"const value = 1;\n".repeat(60)}\`\`\``;
     const { controller, visible } = createContinuationHarness({ mode: "block", realTimers: true });
     try {
-      controller.updateFromPartial(text);
+      await controller.updateFromPartial(text);
       await controller.flush();
       expect([...visible.values()]).toEqual([text]);
       await controller.lifecycle.observeDelivery({ visibleReplySent: true });
