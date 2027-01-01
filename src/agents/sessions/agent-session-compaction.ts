@@ -72,6 +72,7 @@ import {
   requiredReplyTokens,
 } from "./compaction/request-budget.js";
 import { SAFETY_MARGIN, estimateCompactionHistoryTokens } from "./context-token-pressure.js";
+import { findUnseenImageMessages } from "./image-omission.js";
 import { createSessionCompactionEntry } from "./session-compaction-persistence.js";
 import { generateSessionEntryId } from "./session-manager-id.js";
 import type { CompactionEntry } from "./session-manager-types.js";
@@ -719,6 +720,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           historyDropped:
             this.sessionManager.startsAfterOmittedHistory() &&
             !pathEntries.some((entry) => entry.type === "compaction"),
+          unseenImageMessages: findUnseenImageMessages(pathEntries, preparation.firstKeptEntryId),
         },
         toolNames: recoveryTools(),
         additionalInstructions: buildCoreCompactionInstructions(
@@ -727,6 +729,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         ),
         ...(warmSummary ? { warm: warmSummary } : {}),
         optional: writer !== undefined,
+        lastingFacts: writer?.lastingFacts,
         cold: bound(
           writer
             ? writer.createRequest(async (toolResultMaxChars) =>

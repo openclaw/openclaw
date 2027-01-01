@@ -1,6 +1,9 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatHistoryPaging
+import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
@@ -9,6 +12,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -86,7 +90,7 @@ internal fun createChatReaderStateSaver(expectedSessionKey: String? = null) =
           readingItemKey = (saved.getOrNull(11) as? String)?.takeIf(String::isNotEmpty),
           readingOffset = saved.getOrNull(12) as? Int ?: 0,
         )
-      restored.takeIf { expectedSessionKey == null || it.ownerSessionKey == expectedSessionKey }
+      if (expectedSessionKey == null || restored.ownerSessionKey == expectedSessionKey) restored else ChatReaderState(ownerSessionKey = expectedSessionKey)
     },
   )
 
@@ -226,6 +230,7 @@ internal fun rememberChatReaderScrollController(
   val listState = checkNotNull(anchors.listState)
   val scope = key(sessionKey) { rememberCoroutineScope() }
   val targetTolerancePx = with(LocalDensity.current) { 24.dp.roundToPx() }
+  val jumpDistancePx = with(LocalDensity.current) { 48.dp.roundToPx() }
   val itemIndexOffset = if (historyPaging.hasNewer) 1 else 0
   val currentOnLoadOlderHistory by rememberUpdatedState(onLoadOlderHistory.takeIf { historyPaging.hasOlder && !historyPaging.loading && !historyPaging.failed })
   val currentTimeline by rememberUpdatedState(timeline)
@@ -236,6 +241,7 @@ internal fun rememberChatReaderScrollController(
       mutableStateOf(ChatReaderState(ownerSessionKey = sessionKey))
     }
   var isUserScrolling by remember(sessionKey) { mutableStateOf(false) }
+  var jumping by remember(sessionKey) { mutableStateOf(false) }
   var transcriptDrag by remember(listState) { mutableStateOf<DragInteraction.Start?>(null) }
   var restoring by remember(sessionKey) { mutableStateOf(readerState.readingItemKey != null && readerState.followTarget == null) }
 
@@ -305,7 +311,7 @@ internal fun rememberChatReaderScrollController(
       navigation
         .launch(this, automatic = true) {
           if (transition.animated) {
-            listState.animateScrollToItem(index + currentItemIndexOffset)
+            listState.glideToItem(index + currentItemIndexOffset)
           } else {
             listState.scrollToItem(index + currentItemIndexOffset)
           }
@@ -331,16 +337,20 @@ internal fun rememberChatReaderScrollController(
     if (index >= 0 || !historyLoading) restoring = false
   }
 
-  // Loading only changes empty-timeline transitions. A populated-history refresh
-  // must not cancel a moving scroll after its content version has been recorded.
-  LaunchedEffect(sessionKey, timeline, historyLoading && timeline.items.isEmpty()) {
-    val transition =
-      if (readerState.initialized) {
-        readerState.onTimelineChanged(timeline, historyLoading)
-      } else {
-        initialChatReaderTransition(timeline, ownerSessionKey = sessionKey)
+  if (!readerState.initialized) {
+    val initial = initialChatReaderTransition(timeline, ownerSessionKey = sessionKey)
+    if (!restoring && initial.scrollIndex != null) {
+      SideEffect {
+        listState.requestScrollToItem(initial.scrollIndex + itemIndexOffset)
+        readerState = initial.state
       }
-    applyTransition(transition)
+    }
+  } else {
+    // Loading only changes empty-timeline transitions. A populated-history refresh
+    // must not cancel a moving scroll after its content version has been recorded.
+    LaunchedEffect(sessionKey, timeline, historyLoading && timeline.items.isEmpty()) {
+      applyTransition(readerState.onTimelineChanged(timeline, historyLoading))
+    }
   }
 
   LaunchedEffect(sessionKey) {
@@ -404,28 +414,60 @@ internal fun rememberChatReaderScrollController(
     }
   }
 
-  // reverseLayout puts the latest tail at the viewport start. Scrolling within
-  // content padding does not hide text; this geometry must not change follow intent.
-  val latestContentHidden by
-    remember(listState) {
+  // reverseLayout puts the latest tail at the viewport start.
+  // This geometry must not change follow intent.
+  val awayFromLatest by
+    remember(listState, jumpDistancePx) {
       derivedStateOf {
         val layoutInfo = listState.layoutInfo
         val latestItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == currentTimeline.latestContentIndex?.plus(currentItemIndexOffset) }
-        latestItem?.let { it.offset < layoutInfo.viewportStartOffset } ?: listState.canScrollBackward
+        latestItem?.let { -it.offset > jumpDistancePx } ?: listState.canScrollBackward
       }
     }
   return ChatReaderScrollController(
     listState = listState,
-    showJumpToLatest = readerState.hasNewerContent && timeline.items.isNotEmpty() && latestContentHidden,
+    showJumpToLatest =
+      readerState.initialized && timeline.items.isNotEmpty() && awayFromLatest &&
+        (readerState.hasNewerContent || readerState.followTarget == null || jumping),
     jumpToLatest = {
       navigation.retire()
       scope.launch(start = CoroutineStart.UNDISPATCHED) {
-        applyTransition(readerState.jumpToLatest(currentTimeline))
+        jumping = true
+        try {
+          applyTransition(readerState.jumpToLatest(currentTimeline))
+        } finally {
+          jumping = false
+        }
       }
     },
     navigation = navigation,
     nestedScrollConnection = nestedScroll,
   )
+}
+
+private val JumpEasing = Easing { 1f - (1f - it) * (1f - it) * (1f - it) }
+private const val JumpGlideItems = 12
+
+private suspend fun LazyListState.glideToItem(index: Int) {
+  if (firstVisibleItemIndex - index > JumpGlideItems) scrollToItem(index + JumpGlideItems)
+  scroll {
+    var progress = 0f
+    animate(initialValue = 0f, targetValue = 1f, animationSpec = tween(durationMillis = 260, easing = JumpEasing)) { value, _ ->
+      if (value > progress) {
+        scrollBy(-layoutInfo.distanceTo(index) * (value - progress) / (1f - progress))
+        progress = value
+      }
+    }
+  }
+  scrollToItem(index)
+}
+
+private fun LazyListLayoutInfo.distanceTo(index: Int): Float {
+  visibleItemsInfo.firstOrNull { it.index == index }?.let { return -it.offset.toFloat() }
+  val first = visibleItemsInfo.firstOrNull() ?: return 0f
+  val last = visibleItemsInfo.last()
+  val averageSize = (last.offset + last.size - first.offset).toFloat() / visibleItemsInfo.size
+  return (first.index - index) * averageSize - first.offset
 }
 
 internal fun initialChatReaderTransition(

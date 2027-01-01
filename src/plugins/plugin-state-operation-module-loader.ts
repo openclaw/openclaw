@@ -11,7 +11,10 @@ import type {
   PluginModuleLoaderOwner,
   PluginModuleLoaderRecovery,
 } from "./plugin-instance.types.js";
-import { getSharedPluginCodeReloadWarning } from "./plugin-shared-module-loader.js";
+import {
+  createBundledModuleRecovery,
+  getSharedPluginCodeReloadWarning,
+} from "./plugin-shared-module-loader.js";
 import { bindPluginStateOperationModuleSource } from "./plugin-state-operation-source.js";
 import {
   preparePluginLoaderAliases,
@@ -173,24 +176,11 @@ export function captureBundledPluginStateOperationModules(params: {
     },
     capture(): PluginModuleLoaderRecovery {
       retain();
-      let available = true;
-      let disposal: Promise<void> | undefined;
-      return {
-        bind(instance) {
-          if (!available) {
-            throw new Error("Plugin operation module recovery was already consumed or released");
-          }
-          available = false;
-          bind(instance);
-        },
-        async dispose() {
-          if (available) {
-            available = false;
-            disposal = release();
-          }
-          await disposal;
-        },
-      };
+      return createBundledModuleRecovery({
+        bind,
+        release,
+        consumedMessage: "Plugin operation module recovery was already consumed or released",
+      });
     },
   };
 }

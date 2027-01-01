@@ -8,7 +8,6 @@ import ai.openclaw.app.chat.MessageSpeechState
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
 import ai.openclaw.app.gateway.GatewayMediaKind
-import ai.openclaw.app.gateway.GatewaySourcePreviewConfig
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawTheme
 import android.icu.text.BreakIterator
@@ -44,6 +43,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -115,9 +115,7 @@ internal fun ChatBubble(
   loadImageArtifact: suspend (String) -> GatewayLoadedImage?,
   loadMediaArtifact: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   codeReaders: ChatCodeReaderRow? = null,
-  sourcePreviews: List<ChatSourcePreview> = emptyList(),
-  sourcePreviewConfig: GatewaySourcePreviewConfig? = null,
-  loadSourceFavicon: suspend (GatewaySourcePreviewConfig, String) -> GatewayLoadedImage? = { _, _ -> null },
+  inboundMediaBasePath: String? = null,
   senderLabel: String? = null,
   metadata: List<Pair<String, String>> = emptyList(),
   interrupted: Boolean = false,
@@ -242,7 +240,7 @@ internal fun ChatBubble(
           firstImageIndex = groupImageOffset,
           imagePage = currentImagePage,
           resolverReady = inlineWidgetResolverReady,
-          inboundMediaBasePath = sourcePreviewConfig?.basePath,
+          inboundMediaBasePath = inboundMediaBasePath,
           loadImage = loadImageArtifact,
           loadMedia = loadMediaArtifact,
         )
@@ -317,10 +315,6 @@ internal fun ChatBubble(
       onPageChange = { imagePage = it },
     )
     Column(Modifier.padding(horizontal = CHAT_MESSAGE_TEXT_INSET_DP.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-      if (messageId != null) {
-        ChatSourcePreviews(sourcePreviews, sourcePreviewConfig, loadSourceFavicon)
-        ChatMessageLinkPreview(messageId = messageId, role = normalizedRole, content = attachmentMessage.linkPreviewContent, excludedUrls = sourcePreviews.flatMap { it.aliases }.toSet())
-      }
       disclosure()
       if (interrupted) {
         Text(text = nativeString("Interrupted"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)

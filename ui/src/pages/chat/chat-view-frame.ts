@@ -7,6 +7,7 @@ import type {
   SessionSuggestion,
   SessionSuggestionResolution,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { CHAT_SEND_REPLACES_QUEUED } from "../../../../packages/gateway-protocol/src/server-capabilities.ts";
 import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import type { ExecApprovalDecision, ExecApprovalRequest } from "../../app/exec-approval.ts";
 import { openCommandPaletteWithAttachments } from "../../components/command-palette-contract.ts";
@@ -17,7 +18,9 @@ import type {
   ChatSelectionAnnotation,
   ChatSelectionSource,
 } from "../../lib/chat/chat-types.ts";
+import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { isGatewayCapabilityAdvertised } from "../../lib/gateway-methods.ts";
 import { isSessionRunVisuallyActive } from "../../lib/session-run-state.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -29,6 +32,7 @@ import {
   isPendingInputDismissHidden,
   mutateChatPendingInput,
   pageOrderedQueuedInputs,
+  replaceQueuedInput,
 } from "./chat-pending-inputs.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { chatStartupStatusLabel } from "./chat-run-startup.ts";
@@ -50,7 +54,7 @@ import { getTranscriptState, type ChatThreadProps } from "./components/chat-thre
 import type { ChatTranscript } from "./components/chat-transcript-controller.ts";
 import type { WidgetCommentEditorScope } from "./components/widget-comment-intent.ts";
 import { selectChatInputDisplay } from "./history-merge.ts";
-import { chatFailureRunId } from "./run-lifecycle.ts";
+import { canRetryChatRun, chatFailureRunId } from "./run-lifecycle.ts";
 import type { ProviderPolicyNotice } from "./tool-stream-contract.ts";
 import {
   workspaceResultConflictFromTranscript,
@@ -189,7 +193,19 @@ export function createChatViewFrame(
       )
     : undefined;
   const pendingInputs = props.historyState ? getChatPendingInputs(props.historyState) : undefined;
-  const queuedInputs = pendingInputs ? pageOrderedQueuedInputs(pendingInputs) : [];
+  const edits = new Map(
+    props.queue
+      .filter((item) => item.sendState !== "failed" && item.sendState !== "held")
+      .map((item) => [item.replacesQueued, item]),
+  );
+  const queuedInputs = (pendingInputs ? pageOrderedQueuedInputs(pendingInputs) : []).map(
+    (input) => {
+      const edit = input.runId && edits.get(input.runId);
+      return edit
+        ? Object.assign(replaceQueuedInput(input, edit), { unconfirmed: true as const })
+        : input;
+    },
+  );
   const displayedPendingInputs = pendingInputs
     ? [
         ...pendingInputs.page.items.filter(
@@ -203,7 +219,11 @@ export function createChatViewFrame(
     : undefined;
   const { read, unread } = splitUnreadSteers(props.messages, props);
   const inputDisplay = selectChatInputDisplay(read, props.queue, displayedPendingInputs ?? []);
-  const steers = collectUnreadSteers(unread, inputDisplay.pendingInputs, props.runId);
+  const steers = collectUnreadSteers(
+    unread,
+    [...inputDisplay.pendingInputs, ...inputDisplay.queuedInputs],
+    props.runId,
+  );
   const commentSourceBubbles = () => props.transcript.messageElements?.elements.values();
   const openSelectionComment = async (
     selection: ChatSelectionSource,
@@ -305,7 +325,7 @@ export function createChatViewFrame(
   });
   const failureActionsRunId = props.runActive
     ? undefined
-    : chatFailureRunId(props.runError, props.selectedSession);
+    : chatFailureRunId(props.runError, props.selectedSession, props.messages);
   const failureReceipt = createMemo(() => {
     const runId = props.runError ? props.runError.runId : failureActionsRunId;
     if (runId) {
@@ -349,6 +369,11 @@ export function createChatViewFrame(
     },
     readUsageLimitDetails,
     failureActionsRunId,
+    get onRetryRun() {
+      return failureActionsRunId && canRetryChatRun(threadMessages(), failureActionsRunId)
+        ? props.onRetryRun
+        : undefined;
+    },
     failureRetirement: (runId) => retiredFailures()(runId),
     questionPrompts: props.gatewayQuestionPrompts,
     agents: props.agentsList?.agents,
@@ -425,9 +450,16 @@ export function createChatViewFrame(
         ) ?? []),
       ],
       pendingInputs?.cancelling,
+      Boolean(
+        props.historyState &&
+        isGatewayCapabilityAdvertised(props.historyState, CHAT_SEND_REPLACES_QUEUED),
+      ),
     ),
     ...localQueueRows(inputDisplay.queue, unread),
   ];
+  const hiddenPausedCount = queuedInputs.filter(
+    (input) => input.paused && !isRealUserInput(input.message),
+  ).length;
   const historyLoadState = props.historyState
     ? getChatHistoryLoadState(props.historyState)
     : undefined;
@@ -457,6 +489,7 @@ export function createChatViewFrame(
     threadProps,
     failureReceipt,
     displayQueue,
+    hiddenPausedCount,
     historyLoadState,
     historyFailed,
     get transcriptEmpty() {
