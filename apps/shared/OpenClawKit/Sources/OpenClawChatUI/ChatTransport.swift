@@ -406,29 +406,6 @@ public struct OpenClawChatTransportRouteLease: Sendable {
 
     public func sendMessage(
         sessionKey: String,
-        agentID: String? = nil,
-        expectedSessionSettings: OpenClawChatSessionSettingsExpectation? = nil,
-        queueMode: OpenClawChatQueueMode? = nil,
-        message: String,
-        thinking: String,
-        idempotencyKey: String,
-        attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    {
-        try await self.sendMessage(
-            sessionKey: sessionKey,
-            target: OpenClawChatSendTarget(
-                agentID: agentID,
-                expectedSessionRoutingContract: self.sessionRoutingContract,
-                expectedSessionSettings: expectedSessionSettings,
-                queueMode: queueMode),
-            message: message,
-            thinking: thinking,
-            idempotencyKey: idempotencyKey,
-            attachments: attachments)
-    }
-
-    public func sendMessage(
-        sessionKey: String,
         target: OpenClawChatSendTarget,
         message: String,
         thinking: String,
