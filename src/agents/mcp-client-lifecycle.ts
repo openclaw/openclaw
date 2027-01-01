@@ -1,5 +1,4 @@
 import { SdkHttpError, type Client, type Transport } from "@modelcontextprotocol/client";
-import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { logWarn } from "../logger.js";
 import { settlesWithin } from "../shared/settle-within.js";
@@ -28,9 +27,6 @@ export function isMcpConnectTimeout(error: unknown): boolean {
   );
 }
 
-// Remote session termination (streamable-http DELETE) is best-effort server-side cleanup. It runs
-// inside the local close budget, so give it a short slice of its own: a server that holds or
-// ignores the DELETE must not make a completed local close look unconfirmed.
 const REMOTE_SESSION_TERMINATION_BUDGET_MS = 1_000;
 
 export function isMcpHttpSessionExpired(
@@ -112,6 +108,16 @@ export async function connectMcpClient(params: {
   }
 }
 
+export function getMcpStdioLaunchHint(
+  transport: Transport,
+  error: unknown,
+  diagnostic: string,
+): string | undefined {
+  return transport instanceof OpenClawStdioClientTransport
+    ? transport.launchFailureHint(error, diagnostic)
+    : undefined;
+}
+
 export async function ensureMcpSessionConnected(
   session: {
     client: Pick<Client, "connect" | "close">;
@@ -177,25 +183,15 @@ export async function disposeMcpClient(
   try {
     const graceful = (async () => {
       if (session.transportType === "streamable-http") {
-        const remoteTermination = (async (): Promise<"terminated" | "rejected"> => {
-          try {
-            await session.transport.terminateSession?.();
-            return "terminated";
-          } catch {
-            return "rejected";
+        try {
+          const termination = session.transport.terminateSession?.();
+          const budgetMs = Math.min(timeoutMs, REMOTE_SESSION_TERMINATION_BUDGET_MS);
+          if (termination && !(await settlesWithin(termination, budgetMs))) {
+            logWarn(
+              "bundle-mcp: remote session termination did not settle in time; continuing local cleanup",
+            );
           }
-        })();
-        const termination = await raceWithTimeout(
-          remoteTermination,
-          Math.min(timeoutMs, REMOTE_SESSION_TERMINATION_BUDGET_MS),
-          () => "timed-out" as const,
-          { ref: false },
-        );
-        if (termination === "timed-out") {
-          logWarn(
-            "bundle-mcp: remote session termination did not settle in time; continuing local cleanup",
-          );
-        } else if (termination === "rejected") {
+        } catch {
           logWarn(
             "bundle-mcp: remote session termination was not confirmed; continuing local cleanup",
           );

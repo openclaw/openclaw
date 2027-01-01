@@ -9,6 +9,10 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 writeFileSync("fixture.pid", String(process.pid));
 const scenario = process.env.CLAUDE_FIXTURE_SCENARIO;
+const checkMcp = scenario.startsWith("startup-mcp-");
+const starts = existsSync("mcp.starts") ? Number(readFileSync("mcp.starts", "utf8")) + 1 : 1;
+if (checkMcp) writeFileSync("mcp.starts", String(starts));
+const mcpStatus = starts === 1 || scenario === "startup-mcp-down" ? "failed" : "connected";
 const replayReceipts = process.env.CLAUDE_FIXTURE_REPLAY_RECEIPTS !== "0";
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 const request = (id, request) => send({ type: "control_request", request_id: id, request });
@@ -111,8 +115,16 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ type: "control_response", response: {
       subtype: "success", request_id: message.request_id, response: { commands: [], models: [] },
     } });
+  } else if (message.type === "control_request" && message.request.subtype === "mcp_status") {
+    const status = hostFrames.length === 2 ? "pending" : mcpStatus;
+    send({ type: "control_response", response: { subtype: "success", request_id: message.request_id,
+      response: { mcpServers: [{ name: "openclaw", status }] } } });
   } else if (message.type === "user") {
     assert.ok(hooks);
+    if (checkMcp) {
+      writeFileSync("mcp.inputs", String(starts), { flag: "a" });
+      system("init", { mcp_servers: [{ name: "openclaw", status: mcpStatus }] });
+    }
     turn++;
     user = message.message.content;
     synthetic = message.isSynthetic === true;

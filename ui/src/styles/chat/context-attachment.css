@@ -1,7 +1,7 @@
 .chat-context-attachment {
   color: var(--muted);
   font-size: 12px;
-  margin: 6px 0 10px;
+  padding: 6px 0 10px;
   max-width: 100%;
   min-width: 0;
 }

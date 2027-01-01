@@ -67,6 +67,7 @@ const excludedHandles = new Set([
   "cursoragent",
   "hugin-bot",
   "roboclaw-bot",
+  "seb989241-bot",
   "tideclaw-bot",
   "steipete-oai",
 ]);

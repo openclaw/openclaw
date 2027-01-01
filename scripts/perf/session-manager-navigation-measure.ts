@@ -20,6 +20,7 @@ const { values } = parseArgs({
     samples: { type: "string", default: "5" },
     baseline: { type: "string" },
     counts: { type: "boolean" },
+    "cache-ttl": { type: "boolean" },
   },
 });
 assert(values.root, "--root must name an existing scratch directory");
@@ -29,6 +30,7 @@ const replacements = [
   "agents/sessions/session-manager-core",
   "agents/sessions/session-manager-append",
   "config/sessions/session-actor-transcript-replica",
+  ...(values["cache-ttl"] ? ["config/sessions/session-cache-ttl-prefix"] : []),
 ].map((name) =>
   registerPerfOwnerReplacement(
     new URL(`../../src/${name}.ts`, import.meta.url).href,
@@ -87,6 +89,19 @@ const events: SessionTranscriptBoundedActiveContext["events"] = [
   { type: "session", id: target.sessionId, version: 4, timestamp, cwd: "/synthetic" },
 ];
 const parents = new Map<string, string | null>();
+const cacheTtlPrefix = {
+  anchorIds: ["entry-2"],
+  entries: [
+    {
+      type: "custom",
+      customType: "openclaw.cache-ttl",
+      id: "entry-1",
+      parentId: null,
+      timestamp,
+      data: { prunedToolResults: [], frozenToolResults: [], ambiguousToolResultBaseKeys: [] },
+    },
+  ],
+};
 function message(index: number): SessionEntry {
   return {
     type: "message",
@@ -99,24 +114,27 @@ function message(index: number): SessionEntry {
 function createSnapshot(
   length: number,
 ): SessionManagerBoundedContext & SessionTranscriptBoundedActiveContext {
-  while (events.length <= length) {
-    const entry = message(events.length);
+  const omitted = values["cache-ttl"] ? 1 : 0;
+  while (events.length + omitted <= length) {
+    const entry = message(events.length + omitted);
     events.push(entry);
     parents.set(entry.id, entry.parentId);
   }
   return freezeTranscriptSnapshot({
     events: structuredClone(events),
     parents: new Map(parents),
-    opaqueParents: new Map(),
+    opaqueParents: new Map(omitted ? [["entry-1", null]] : []),
     firstKeptRanges: new Map(),
     activeLeafEntryId: `entry-${length}`,
     version: { generation: "synthetic-generation", rawSeq: length, updatedAt: length },
     totalEvents: length,
-    persistedSuffixStartSeq: 1,
+    persistedSuffixStartSeq: 1 + omitted,
     boundaryCount: 0,
     serializedBytes: 0,
-    truncated: false,
-    completeActivePath: true,
+    truncated: Boolean(omitted),
+    ...(omitted
+      ? { cacheTtlProjectionPrefixes: [cacheTtlPrefix] }
+      : { completeActivePath: true as const }),
     transcriptMutationAt: length,
     limits,
   });
@@ -315,6 +333,9 @@ async function countWork(operation: () => unknown) {
 try {
   const results = [];
   for (const [name, prepare] of operations) {
+    if (values["cache-ttl"] && name !== "reload") {
+      continue;
+    }
     if (values.counts) {
       results.push({ name, work: await countWork(prepare()) });
       continue;

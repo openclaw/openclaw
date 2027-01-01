@@ -214,6 +214,9 @@ export async function resolveEmbeddedRunTerminal(input: {
   const continuationPending =
     hasPendingSessionToolHandoff(runParams.replyOperation) ||
     shouldContinueInteractiveAcceptedSessionSpawns({ attempt, run: runParams });
+  const toolUseWithoutCall =
+    input.attemptAssistant?.stopReason === "toolUse" &&
+    !input.attemptAssistant.content.some((block) => block.type === "toolCall");
   const replyRecoverySuppressed =
     continuationPending ||
     input.prepared.replyDeliveryState !== "missing" ||
@@ -221,7 +224,9 @@ export async function resolveEmbeddedRunTerminal(input: {
     (!authoredSilenceRequiresResult &&
       ((replyExpectation === "optional" &&
         !textToolCallAttempt &&
-        !isRejectedBeforeDispatch(attempt)) ||
+        !isRejectedBeforeDispatch(attempt) &&
+        !toolUseWithoutCall &&
+        retryState.emptyResponseAttempts === 0) ||
         emptyAssistantReplyIsSilent));
   const replyRecoveryAllowed = !replyRecoverySuppressed && !settledTurnFinalizationAttempted;
   const [nextReasoningOnlyRetryInstruction, nextEmptyResponseRetryInstruction] =

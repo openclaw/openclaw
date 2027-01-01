@@ -32,11 +32,13 @@ To set up your first reminder, follow the [Automations quick start](/automation/
 | ---------- | ------------------------------------------------------------------ |
 | `announce` | Send the result, then record confirmed delivery in the destination |
 | `webhook`  | POST finished event payload to a URL                               |
-| `none`     | No automatic notification or delivery to another chat              |
+| `none`     | Skip automatic delivery                                            |
+
+Main-chat reminders can still reply to the last chat saved for that session even with `none` or `webhook`. For quiet runs, use an isolated agent turn with `none`.
 
 ### Webhook results
 
-- A successful run with an empty summary skips the POST and records `deliverySuppressionReason: "empty"`. Execution errors send the error event; trigger script errors can only send a [failure alert](#failure-notifications).
+- A successful run with an empty summary skips the POST and records `deliverySuppressionReason: "empty"`. Execution errors send the error event. Without an event, a [failure alert](#failure-notifications) can still use the same URL.
 - HTTP 2xx records **Delivered**. A rejection records **Not delivered**. Lost or timed-out responses record **Unknown** and are not retried.
 - If a Gateway restart interrupts a script before delivery, OpenClaw tries once to send a `finished` / `error` event. The script is not rerun. Operator cancellation sends no event.
 
@@ -46,12 +48,11 @@ When `gateway.publicOrigin` is configured and the Control UI is enabled, chat no
 
 With `cron.labelResults: true` (default off), an announced result with text opens with a `[job name]` line (the job id when it has no name).
 
-With `announce`, the delivered result also becomes an assistant message in the receiving chat's history, so the next reply can use it as context.
+With `announce`, the receiving chat saves the result as an assistant message for later replies.
 
 - Delivery to a different chat or topic writes the result **only in the destination**.
 - With no external route, such as a WebChat-created job, the creating conversation receives the result.
 - With `session:<key>` and delivery `none`, the final reply still appears in the conversation where the job ran.
-- `none` and `webhook` add no message to a separate destination chat.
 - If the destination chat belongs to a different agent, the result is sent but not added to either agent’s conversation.
 - A result with no text, such as a channel-native card, is sent without a conversation entry and records a warning. Without an external route, it is **Not delivered**.
 
@@ -187,8 +188,8 @@ Failure notification routes resolve in this order:
 
 | Setting                               | Effect                                                                                                  |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `job.failureAlert: false`             | Disables execution and required-delivery failure alerts for the job                                     |
-| `cron.failureAlert.enabled: false`    | Disables inherited notifications; a per-job `failureAlert` object re-enables the job                    |
+| `job.failureAlert: false`             | Disables start, execution and required-delivery failure alerts. Renewal reminders still arrive.         |
+| `cron.failureAlert.enabled: false`    | Disables inherited alerts, not renewal reminders. A job’s `failureAlert` object re-enables alerts.      |
 | `failureAlert` object (job or global) | Activates and tunes the policy even without an existing route                                           |
 | `failureAlert.after`                  | Consecutive-failure threshold                                                                           |
 | `failureAlert.cooldownMs`             | Cooldown between alerts for changed failures (default 1 hour)                                           |
@@ -218,7 +219,7 @@ In the Control UI, leave threshold or cooldown blank, or choose **Default** mode
 
 #### Owner-conversation repair
 
-When a job created from a conversation fails, the first failure goes to that conversation as a repair request instead of a chat alert. The agent sees the job and its error. It can stay silent about a temporary outage, fix the job, or tell you what it needs. For a one-shot that failed for good, it can also finish the work or schedule a corrected job.
+The first failure sends a repair request to the job's creating conversation. The agent sees the job, its error, and any prior failure notification outcome. It can stay silent during a temporary outage, repair the job, or ask for help. For a failed one-shot, it can finish the work or schedule a corrected job.
 
 - You get the normal alert if the next run fails too, or if the repair cannot start or fails without a reply. A successful run resets this.
 - `failureAlert: false` disables both the repair and the alert.

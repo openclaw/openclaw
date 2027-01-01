@@ -35,6 +35,33 @@ function createMentionContext(autoThread = true) {
   return { guildInfo, channelConfig };
 }
 
+it("matches an ID entry by channel ID only", () => {
+  const resolveConfig = (channelId: string, parentId?: string) =>
+    resolveDiscordChannelConfigWithFallback({
+      guildInfo: { channels: { "*": {}, "222222222222222222": {} } },
+      channelId,
+      channelName: "222222222222222222",
+      channelSlug: "222222222222222222",
+      ...(parentId ? { parentId, parentName: "222222222222222222", scope: "thread" } : {}),
+    })?.matchSource;
+
+  expect(resolveConfig("246")).toBe("wildcard");
+  expect(resolveConfig("357", "246")).toBe("wildcard");
+  expect(resolveConfig("222222222222222222")).toBe("direct");
+  expect(resolveConfig("357", "222222222222222222")).toBe("parent");
+});
+
+it("matches a numeric name that is too long for an ID", () => {
+  const name = "222222222222222222222";
+  const config = resolveDiscordChannelConfigWithFallback({
+    guildInfo: { channels: { "*": {}, [name]: { enabled: false } } },
+    channelId: "246",
+    channelName: name,
+    channelSlug: name,
+  });
+  expect(config).toMatchObject({ enabled: false, matchSource: "direct" });
+});
+
 describe("discord mention gating", () => {
   it("requires mention by default", () => {
     const { guildInfo, channelConfig } = createMentionContext(false);

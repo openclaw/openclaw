@@ -12,6 +12,8 @@ function session(overrides: {
   transportType?: "stdio" | "sse" | "streamable-http";
 }): DisposeSession {
   const transport = {
+    start: async () => {},
+    send: async () => {},
     close: overrides.closeTransport ?? (async () => {}),
     ...(overrides.terminateSession ? { terminateSession: overrides.terminateSession } : {}),
   };
@@ -19,7 +21,7 @@ function session(overrides: {
     client: { close: overrides.closeClient ?? (async () => {}) },
     transport,
     transportType: overrides.transportType ?? "streamable-http",
-  } as unknown as DisposeSession;
+  };
 }
 
 function never(): Promise<void> {
@@ -33,17 +35,23 @@ describe("disposeMcpClient", () => {
     onTestFinished(() => warn.mockRestore());
     const closeTransport = vi.fn(async () => {});
     const closeClient = vi.fn(async () => {});
-    const outcome = await disposeMcpClient(
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const pending = disposeMcpClient(
       session({ terminateSession: () => termination.promise, closeTransport, closeClient }),
-      50,
     );
-    // A held DELETE is server-side cleanup that never confirms; it must not keep the local
-    // close from confirming, or an idle HTTP runtime looks like a failed teardown forever.
+    await vi.advanceTimersByTimeAsync(999);
+    expect(closeTransport).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    const outcome = await pending;
     expect(outcome).toBe("closed");
     expect(closeTransport).toHaveBeenCalledOnce();
     expect(closeClient).toHaveBeenCalledOnce();
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("did not settle in time"));
     termination.reject(new Error("remote termination deadline expired"));
+    await vi.advanceTimersByTimeAsync(0);
     await expect(termination.promise).rejects.toThrow("remote termination deadline expired");
     expect(warn).toHaveBeenCalledOnce();
   });
@@ -68,7 +76,6 @@ describe("disposeMcpClient", () => {
       session({ terminateSession: async () => {}, closeClient: never }),
       50,
     );
-    // Uncertain local closure is the case that must still stop a replay: keep it.
     expect(outcome).toBe("uncertain");
   });
 

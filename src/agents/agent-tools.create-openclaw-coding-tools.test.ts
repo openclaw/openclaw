@@ -733,6 +733,10 @@ describe("createOpenClawCodingTools", () => {
     );
   });
 
+  it.each(["constructor", "__proto__"])("ignores inherited provider key %s", (messageProvider) => {
+    expectToolSurface({ config: testConfig, messageProvider }, ["read", "write"]);
+  });
+
   it("separates the canonical message provider from transport tool policy", () => {
     vi.mocked(createOpenClawTools).mockClear();
 

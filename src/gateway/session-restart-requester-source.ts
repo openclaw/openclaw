@@ -1,10 +1,15 @@
+import { isDeepStrictEqual } from "node:util";
+import { omitUndefinedFields } from "@openclaw/normalization-core/record-coerce";
+import { narrowSessionEventSettings } from "../auto-reply/reply/session-event-policy-inheritance.js";
+import { intersectSessionEventToolsAllow } from "../auto-reply/reply/session-event-target.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
 import { readReplyOperationPermissionCeiling } from "../sessions/session-controller.message-injection.js";
+import { captureRunSourcePolicy } from "../sessions/source-policy.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureOrdinaryOperatorRecoverySource } from "./operator-run-recovery-source.js";
 
-export function captureSessionRestartOperatorSource(
+function captureSessionRestartOperatorSource(
   operation: ReplyOperation | undefined,
 ): QueuedOperatorRecoverySource | undefined {
   if (!operation) {
@@ -41,3 +46,28 @@ export function captureSessionRestartOperatorSource(
     return { kind: "unavailable", reason: "no-source" };
   }
 }
+
+export function captureSessionRestartSourcePolicy(operation: ReplyOperation) {
+  try {
+    const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
+    return claim?.operation === operation && claim.sources.length
+      ? claim.sources.map(captureRunSourcePolicy).reduce((left, right) => ({
+          toolsAllow: intersectSessionEventToolsAllow(left.toolsAllow, right.toolsAllow),
+          settings: narrowSessionEventSettings(left.settings, right.settings),
+          sender:
+            isDeepStrictEqual(left.sender, right.sender) ||
+            (left.sender?.senderId && left.sender.senderId === right.sender?.senderId)
+              ? { ...left.sender, ...omitUndefinedFields({ ...right.sender }) }
+              : undefined,
+        }))
+      : undefined;
+  } catch {
+    return { toolsAllow: [] };
+  }
+}
+
+export const captureSessionRestartSource = (operation: ReplyOperation | undefined) =>
+  operation && {
+    operatorSource: captureSessionRestartOperatorSource(operation),
+    sourcePolicy: captureSessionRestartSourcePolicy(operation),
+  };

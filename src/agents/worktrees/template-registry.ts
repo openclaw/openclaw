@@ -40,6 +40,7 @@ export type ManagedTemplateRequest = {
   >;
   initialBuild?: true;
   sourceOnly: boolean;
+  pinnedCommit?: string;
   targetCommit?: string;
   backgroundUsedAt?: number;
 };
@@ -47,7 +48,10 @@ export type ManagedTemplateRequest = {
 export type RecentWorktreeTemplate = {
   request: ManagedTemplateRequest;
   usedAt: number;
-  discovery: { nextFetchAt: number };
+  discovery: {
+    nextFetchAt: number;
+    pin?: { commit: string; retryAt: number };
+  };
   targetCommit: string;
   preparedCommit?: string;
 };
