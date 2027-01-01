@@ -608,7 +608,7 @@ describe("Agents API native session receipts", () => {
     });
   }
 
-  async function startPendingMessage() {
+  async function startPendingMessage(onReconcileHistory?: () => Promise<void>) {
     const posted = deferred<void>();
     const receipt = deferred<Response>();
     post = (type) => {
@@ -621,7 +621,7 @@ describe("Agents API native session receipts", () => {
     const onFirstEvent = vi.fn();
     const observed: string[] = [];
     const { session, result } = startSession(
-      createSession({ onFirstEvent }, (event) => {
+      createSession({ onFirstEvent, onReconcileHistory }, (event) => {
         observed.push(event.type);
         stream.observe(event);
       }),
@@ -629,6 +629,65 @@ describe("Agents API native session receipts", () => {
     await posted.promise;
     return { session, result, receipt, onFirstEvent, observed };
   }
+
+  it.each(
+    (["session", "turn", "prior input", "idle"] as const).flatMap((source) =>
+      [false, true].map((buffered) => ({ source, buffered })),
+    ),
+  )(
+    "requires current input while prior history is held after a joined receipt: $source (buffered=$buffered)",
+    async ({ source, buffered }) => {
+      const prior = createTurn({ id: "previous" });
+      const joined = createTurn({ status: "in_progress", completed_at: null });
+      const oldInput = createInput("old", joined.id);
+      const input = createInput("new", joined.id);
+      savedTurns = [prior, joined];
+      savedItems = [oldInput];
+      const history = deferred<void>();
+      const { session, result, receipt, onFirstEvent, observed } = await startPendingMessage(
+        () => history.promise,
+      );
+      try {
+        const activity = {
+          session: { type: "agent.session.in_progress" },
+          turn: { type: "agent.session.turn.in_progress", turn_id: joined.id },
+          "prior input": { type: "agent.session.turn.item.done", item: oldInput },
+          idle: { type: "agent.session.idle" },
+        }[source];
+        if (buffered) {
+          void stream.send(activity);
+          await flushEvents();
+          expect(onFirstEvent).not.toHaveBeenCalled();
+        }
+        if (source === "idle") {
+          savedItems.push(input);
+        }
+        receipt.resolve(Response.json({}));
+        await submitted.promise;
+        if (!buffered) {
+          void stream.send(activity);
+        }
+        if (source !== "idle") {
+          await flushEvents();
+          expect(onFirstEvent).not.toHaveBeenCalled();
+          void stream.send({ type: "agent.session.turn.item.added", item: input });
+        }
+        await vi.waitFor(() => expect(onFirstEvent).toHaveBeenCalledOnce());
+        expect(observed).toEqual([]);
+        savedItems = [oldInput, input];
+        savedTurns = [prior, createTurn()];
+        savedSession = createHostedSession("idle");
+        history.resolve();
+        await expect(result).resolves.toMatchObject({ turn: { id: joined.id } });
+        expect(inputTypes).toEqual(["agent.session.input.message"]);
+        expect(onFirstEvent).toHaveBeenCalledOnce();
+      } finally {
+        receipt.resolve(Response.json({}));
+        history.resolve();
+        await abortSession(session, result);
+      }
+    },
+  );
 
   it.each(["turn", "item", "prior input", "session", "settled root"] as const)(
     "requires new input for %s progress on a joined turn before the receipt",

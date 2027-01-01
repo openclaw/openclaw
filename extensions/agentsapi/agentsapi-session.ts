@@ -240,7 +240,7 @@ export function createAgentsApiSession(options: {
         assertCurrent();
         signal.throwIfAborted();
         let submissionFence = submission;
-        await awaitReceipt(submissionFence);
+        await bufferUntil(submissionFence);
         assertCurrent();
         const inputCount = admittedMessageCount;
         const calls = await client.pendingFunctionCalls(sessionId, signal);
@@ -300,7 +300,7 @@ export function createAgentsApiSession(options: {
           });
           void submission.catch(() => {});
           const acknowledgementFence = submission;
-          await awaitReceipt(acknowledgementFence);
+          await bufferUntil(acknowledgementFence);
           submissionFence = acknowledgementFence;
           await options.onFunctionResult?.(call, result);
           assertCurrent();
@@ -330,11 +330,13 @@ export function createAgentsApiSession(options: {
         sessionId,
         AbortSignal.any([signal, streamController.signal]),
       );
+      const progressProbe = new AbortController();
       let onFirstEvent = options.onFirstEvent;
       const markFirstEvent = () => {
         assertCurrent();
         onFirstEvent?.();
         onFirstEvent = undefined;
+        progressProbe.abort();
       };
       if (alreadyAnswered) {
         markFirstEvent();
@@ -449,96 +451,113 @@ export function createAgentsApiSession(options: {
         items ??= await client.items(sessionId, turn.id, readSignal);
         return items.some((item) => item.turn_id === turn.id && isNewInput(item));
       };
-      const awaitReceipt = async (receipt: Promise<void>) => {
-        const acknowledged = receipt.then(
-          () => ({ kind: "acknowledged" as const }),
+      const readSignal = AbortSignal.any([signal, progressProbe.signal]);
+      const observeActivity = async (event?: AgentsApiEvent) => {
+        const confirmed = await racePromiseWithAbortSignal(
+          () => hasNewSessionInput(readSignal, event),
+          readSignal,
+        ).catch(() => false);
+        if (confirmed && !readSignal.aborted && onFirstEvent) {
+          markFirstEvent();
+        }
+      };
+      const createActivityObserver = () => {
+        const pending: Array<AgentsApiEvent | undefined> = [];
+        let checking: Promise<void> | undefined;
+        const check = async () => {
+          while (pending.length && !readSignal.aborted) {
+            await observeActivity(pending.shift());
+          }
+          checking = undefined;
+        };
+        return (event?: AgentsApiEvent) => {
+          if (event || !pending.length) {
+            pending.push(event);
+          }
+          if (!checking) {
+            checking = check();
+            void checking.catch(() => {});
+          }
+        };
+      };
+      const checkStatus = createActivityObserver();
+      const checkJoinedTurn = createActivityObserver();
+      const checkNewTurn = createActivityObserver();
+      const checkItem = createActivityObserver();
+      const observeProgress = async (event: AgentsApiEvent, afterReceipt: boolean) => {
+        if (!submitted || !onFirstEvent) {
+          return;
+        }
+        if (event.type === "agent.session.idle") {
+          if (afterReceipt) {
+            checkStatus();
+          }
+          return;
+        }
+        const turnId = event.turn?.id ?? event.turn_id ?? event.item?.turn_id;
+        if (turnId && turnId === joinedTurnId) {
+          if (event.item && isNewInput(event.item)) {
+            await observeActivity(event);
+          } else {
+            checkJoinedTurn(event);
+          }
+        } else if (turnId) {
+          checkNewTurn(event);
+        } else if (event.item || event.item_id) {
+          checkItem(event);
+        } else if (
+          event.type === "agent.session.in_progress" ||
+          event.type === "agent.session.requires_action"
+        ) {
+          checkStatus();
+        }
+      };
+      const bufferUntil = async (
+        pending: Promise<void>,
+        phase: "receipt" | "history" = "receipt",
+      ) => {
+        const ready = pending.then(
+          () => ({ kind: "ready" as const }),
           (error: unknown) => ({ kind: "failed" as const, error }),
         );
-        const probe = new AbortController();
-        const readSignal = AbortSignal.any([signal, probe.signal]);
-        const observeActivity = async (event?: AgentsApiEvent) => {
-          const confirmed = await racePromiseWithAbortSignal(
-            () => hasNewSessionInput(readSignal, event),
-            readSignal,
-          ).catch(() => false);
-          if (confirmed && !readSignal.aborted && onFirstEvent) {
-            markFirstEvent();
-            probe.abort();
+        while (true) {
+          if (phase === "history" && !onFirstEvent) {
+            break;
           }
-        };
-        const createActivityObserver = () => {
-          const pending: Array<AgentsApiEvent | undefined> = [];
-          let checking: Promise<void> | undefined;
-          const check = async () => {
-            while (pending.length && !readSignal.aborted) {
-              await observeActivity(pending.shift());
-            }
-            checking = undefined;
-          };
-          return (event?: AgentsApiEvent) => {
-            if (event || !pending.length) {
-              pending.push(event);
-            }
-            if (!checking) {
-              checking = check();
-              void checking.catch(() => {});
-            }
-          };
-        };
-        const checkStatus = createActivityObserver();
-        const checkJoinedTurn = createActivityObserver();
-        const checkNewTurn = createActivityObserver();
-        const checkItem = createActivityObserver();
-        try {
-          while (true) {
-            signal.throwIfAborted();
-            let chunk: IteratorResult<AgentsApiEvent> | Awaited<typeof acknowledged>;
-            try {
-              chunk = await Promise.race([acknowledged, nextEvent]);
-            } catch (error) {
-              chunk = disconnectedEvent(error);
-            }
-            if ("kind" in chunk) {
-              if (chunk.kind === "failed") {
-                throw chunk.error;
-              }
-              return;
-            }
-            if (chunk.done) {
-              await reconnectEvents();
-              continue;
-            }
-            const event = chunk.value;
-            bufferedEvents.push(event);
-            if (submitted && onFirstEvent && event.type !== "agent.session.idle") {
-              const turnId = event.turn?.id ?? event.turn_id ?? event.item?.turn_id;
-              if (turnId && turnId === joinedTurnId) {
-                if (event.item && isNewInput(event.item)) {
-                  await observeActivity(event);
-                } else {
-                  checkJoinedTurn(event);
-                }
-              } else if (turnId) {
-                checkNewTurn(event);
-              } else if (event.item || event.item_id) {
-                checkItem(event);
-              } else if (
-                event.type === "agent.session.in_progress" ||
-                event.type === "agent.session.requires_action"
-              ) {
-                checkStatus();
-              }
-            }
-            nextEvent = events.next();
-            void nextEvent.catch(() => {});
+          signal.throwIfAborted();
+          let chunk: IteratorResult<AgentsApiEvent> | Awaited<typeof ready>;
+          try {
+            chunk = await Promise.race([ready, nextEvent]);
+          } catch (error) {
+            chunk = disconnectedEvent(error);
           }
-        } finally {
-          probe.abort();
+          if ("kind" in chunk) {
+            if (chunk.kind === "failed") {
+              throw chunk.error;
+            }
+            return;
+          }
+          if (phase === "history" && (chunk.done || !onFirstEvent)) {
+            break;
+          }
+          if (chunk.done) {
+            await reconnectEvents();
+            continue;
+          }
+          const event = chunk.value;
+          if (phase === "history") {
+            eventIdentity(event);
+          }
+          bufferedEvents.push(event);
+          await observeProgress(event, phase === "history");
+          nextEvent = events.next();
+          void nextEvent.catch(() => {});
         }
+        await pending;
       };
       const settleFromSavedState = async (recover = false): Promise<void> => {
         const submissionFence = submission;
-        await awaitReceipt(submissionFence);
+        await bufferUntil(submissionFence);
         assertCurrent();
         const admittedCount = admittedMessageCount;
         const snapshot = await history.readSavedState(client, signal);
@@ -624,10 +643,24 @@ export function createAgentsApiSession(options: {
           }
         });
         if (!options.initialInputSubmitted && !alreadyAnswered) {
-          await awaitReceipt(submit(prompt));
+          await bufferUntil(submit(prompt));
         }
         onSubmitted();
         assertCurrent();
+        if (!joinedTurnId) {
+          progressProbe.abort();
+        } else if (onFirstEvent) {
+          for (const event of bufferedEvents) {
+            eventIdentity(event);
+          }
+          if (bufferedEvents.length > 0) {
+            checkStatus();
+          }
+          await bufferUntil(pendingHistory, "history");
+          pendingHistory = undefined;
+          signal.throwIfAborted();
+          assertCurrent();
+        }
         while (true) {
           if (settled) {
             break;
@@ -677,7 +710,13 @@ export function createAgentsApiSession(options: {
           if (!admission) {
             continue;
           }
-          markFirstEvent();
+          if (onFirstEvent) {
+            if (!joinedTurnId || observedInputItems.size > 0) {
+              markFirstEvent();
+            } else if (!buffered) {
+              await observeProgress(event, true);
+            }
+          }
           if (pendingHistory) {
             await pendingHistory;
             pendingHistory = undefined;
@@ -770,6 +809,7 @@ export function createAgentsApiSession(options: {
           }
         }
       } finally {
+        progressProbe.abort();
         streamController.abort();
         await events.return(undefined);
       }
