@@ -171,41 +171,45 @@ describe("update run response races", () => {
   });
 
   it.each([
-    { ending: "stops reconnecting", text: unknownOutcome },
+    { ending: "stops reconnecting", text: unknownOutcome, phase: "offline" },
+    { ending: "needs a page refresh", text: unknownOutcome, phase: "reload-required" },
     { ending: "never returns", text: expect.stringContaining("openclaw gateway status --deep") },
-  ])("ends the wait when the Gateway $ending and still finds a later result", async (testCase) => {
-    vi.useFakeTimers();
-    try {
-      const found = finishedRun({ after: { version: "2.0.0" } });
-      const { harness, overlays, expectState, admission, request } = admissionTest((sent) =>
-        sent ? { lastRun: found } : {},
-      );
-      await flushMicrotasks();
-      const operation = settleAtCleanup(overlays.runUpdate());
-      await flushMicrotasks();
-      await vi.dynamicImportSettled();
-      harness.update({ phase: "reconnecting" });
-      admission.reject(new Error("socket closed"));
-      await operation;
-      vi.advanceTimersByTime(4 * 60_000);
-      expectState({ updateReconciliationPending: true, updateStatusBanner: null });
-      if (testCase.ending === "never returns") {
-        vi.advanceTimersByTime(60_000);
-      } else {
-        harness.update({ phase: "offline" });
+  ] as const)(
+    "ends the wait when the Gateway $ending and still finds a later result",
+    async (testCase) => {
+      vi.useFakeTimers();
+      try {
+        const found = finishedRun({ after: { version: "2.0.0" } });
+        const { harness, overlays, expectState, admission, request } = admissionTest((sent) =>
+          sent ? { lastRun: found } : {},
+        );
+        await flushMicrotasks();
+        const operation = settleAtCleanup(overlays.runUpdate());
+        await flushMicrotasks();
+        await vi.dynamicImportSettled();
+        harness.update({ phase: "reconnecting" });
+        admission.reject(new Error("socket closed"));
+        await operation;
+        vi.advanceTimersByTime(4 * 60_000);
+        expectState({ updateReconciliationPending: true, updateStatusBanner: null });
+        if (testCase.phase) {
+          harness.update({ phase: testCase.phase });
+        } else {
+          vi.advanceTimersByTime(60_000);
+        }
+        expectState({
+          updateReconciliationPending: false,
+          updateStatusBanner: { tone: "danger", text: testCase.text },
+        });
+        harness.update({ phase: "connected" });
+        await flushMicrotasks();
+        expectState({ updateRun: found, updateStatusBanner: null });
+        expect(requestCalls(request, "update.run")).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
       }
-      expectState({
-        updateReconciliationPending: false,
-        updateStatusBanner: { tone: "danger", text: testCase.text },
-      });
-      harness.update({ phase: "connected" });
-      await flushMicrotasks();
-      expectState({ updateRun: found, updateStatusBanner: null });
-      expect(requestCalls(request, "update.run")).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+    },
+  );
 
   it.each([
     { running: "2.0.0", tone: "info", text: "OpenClaw is now running 2.0.0." },

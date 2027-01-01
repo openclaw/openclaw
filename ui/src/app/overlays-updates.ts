@@ -515,7 +515,7 @@ export function createApplicationUpdateOverlays(
       };
       updateCampaignPoller.stop();
       if (awaitsGateway()) {
-        if (next.phase === "offline" || next.phase === "stopped") {
+        if (["offline", "stopped", "reload-required"].includes(next.phase)) {
           snapshot = { ...snapshot, updateStatusBanner: resolveUnknownUpdateOutcomeBanner() };
         } else if (connectedSourceChanged) {
           gatewayReturnTimer = globalThis.setTimeout(() => {
