@@ -1449,6 +1449,10 @@ describe("mutable file operand binding", () => {
           ["bash", "sh report.sh $>>report.log", "report.sh"],
           ["bash", "sh $<input", "$"],
           ["bash", "sh $&>report.log", "$"],
+          ["dash", 'sh report.sh "&>" >report.log 2>&1', "report.sh"],
+          ["dash", "sh 12>report.log second.sh", "12"],
+          ["bash", "sh 12>report.log second.sh", "second.sh"],
+          ["zsh", "sh report.sh &>>report.log", "report.sh"],
           ["bash", "sh >report.log $;", "$"],
           ["bash", 'sh "cost $ report.sh" >report.log', "cost $ report.sh"],
           ["zsh", 'sh report.sh "cost $ today" >report.log', "report.sh"],
@@ -1496,6 +1500,57 @@ describe("mutable file operand binding", () => {
       });
     },
   );
+
+  it("rechecks the directory and script selected by a redirected env command", async () => {
+    await withTempDir("exec-report-", async (root) => {
+      const cwd = fs.realpathSync(root);
+      const dir = path.join(cwd, "sub");
+      const file = path.join(dir, "report.sh");
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(cwd, "report.sh"), "echo neighbor");
+      for (const prefix of [
+        `/usr/bin/env -C "${dir}"`,
+        "env --chdir=sub",
+        "env -C ignored -C sub",
+        "env -C . env -C sub",
+        "command env -Csub",
+        "command env env -C sub",
+      ]) {
+        const command = {
+          kind: "argv" as const,
+          argv: ["bash", "-lc", `${prefix} /bin/sh ./report.sh >out`],
+        };
+        fs.writeFileSync(file, "echo original");
+        const binding = await bind(command, cwd);
+        expect(scriptPaths(binding)).toEqual([file]);
+        await expectRevalidation(binding, cwd);
+        fs.writeFileSync(file, "echo revised");
+        await expectRevalidation(binding, cwd, false);
+      }
+      const command = {
+        kind: "argv" as const,
+        argv: ["bash", "-lc", "env -C sub /bin/sh ./report.sh >out"],
+      };
+      const binding = await bind(command, cwd);
+      fs.renameSync(dir, path.join(cwd, "previous"));
+      fs.mkdirSync(dir);
+      fs.writeFileSync(file, "echo revised");
+      await expectRevalidation(binding, cwd, false);
+      await expectRevalidation(await bind(command, cwd), cwd);
+    });
+  });
+
+  it("refuses a background boundary instead of binding one redirected dash command", async () => {
+    await withTempDir("exec-report-", async (cwd) => {
+      fs.writeFileSync(path.join(cwd, "report.sh"), "echo report");
+      for (const operator of ["&>", "&>>", "&\\\n>"]) {
+        const argv = ["dash", "-lc", `sh report.sh ${operator}out sh other.sh`];
+        expect(
+          await prepareSystemRunMutableFileBinding({ command: { kind: "argv", argv }, cwd }),
+        ).toMatchObject({ ok: false });
+      }
+    });
+  });
 
   it("rechecks both scripts when a login shell computes an argument or destination", async () => {
     await withTempDir("exec-report-", async (root) => {
@@ -2188,11 +2243,9 @@ describe("mutable file operand binding", () => {
         ["bash", "-x", "./-link/../-x", "report"],
         ["bash", "-lc", 'sh - "./-x " > report.log'],
         ["bash", "-lc", "sh - ./-link/../-x > report.log"],
-        ["bash", "-lc", "env -C sub /bin/sh ./-x > report.log"],
-        ["bash", "-lc", "env -C . env -C sub /bin/sh ./-x > report.log"],
+        ["bash", "-lc", "env -C ./-link/.. /bin/sh ./-x > report.log"],
+        ["bash", "-lc", 'env -C "$PWD/sub" /bin/sh ./-x > report.log'],
         ["bash", "-lc", "env env -C . env -u PATH sh ./-x > report.log"],
-        ["bash", "-lc", "command env -C sub /bin/sh ./-x > report.log"],
-        ["bash", "-lc", "command env env -C sub /bin/sh ./-x > report.log"],
         ["bash", "-lc", "command env -C . env PATH=./bin sh ./-x > report.log"],
         ["bash", "-lc", "command env env BASH_ENV=profile /bin/bash ./-x > report.log"],
         ["bash", "-lc", "command -p env /bin/sh ./-x > report.log"],

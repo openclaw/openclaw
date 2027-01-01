@@ -1,6 +1,6 @@
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
-import { readRegularFile } from "@openclaw/fs-safe/advanced";
+import { readRegularFile, sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
@@ -37,6 +37,7 @@ import {
   hasPosixShellStartupBeforeInlineCommand,
 } from "./shell-wrapper-resolution.js";
 import { extractShellCommandFromArgv } from "./system-run-command.js";
+import { captureApprovedCwdSnapshot, type ApprovedCwdSnapshot } from "./system-run-cwd-binding.js";
 import { snapshotFileOperandAtPath } from "./system-run-file-snapshot.js";
 import {
   APPROVAL_UNBOUND_LAUNCHER_MESSAGE,
@@ -544,6 +545,7 @@ export async function revalidateApprovedMutableFileOperand(params: {
 
 export type SystemRunMutableFileBinding = {
   commands: string[][];
+  directories?: ApprovedCwdSnapshot[];
   operands: Array<
     { argv: string[]; pathSearch?: { path?: string; pathExt?: string } } & (
       | {
@@ -596,23 +598,26 @@ function bindingCommand(segment: ExecCommandSegment): BindingCommand {
   };
 }
 
-function preservesEnvLookup(name: string, value: string | undefined, cwd?: string): boolean {
+function preservesEnvLookup(name: string, value: string | undefined): boolean {
   if (!value) {
     return false;
   }
   if (name === "-u" || name === "--unset") {
     return !/^PATH(?:EXT)?$/iu.test(value);
   }
-  return (
-    (name === "-C" || name === "--chdir") &&
-    (/^\.(?:\/+\.)*\/*$/u.test(value) || (value === cwd && path.isAbsolute(value)))
-  );
+  return name === "-C" || name === "--chdir";
 }
 
 function redirectedLoginCommand(
   words: string[],
-  cwd?: string,
+  directories: string[],
 ): string[] | SystemRunBindingFailure | null {
+  const recordDirectory = (options: { name: string; value?: string }[]) => {
+    const directory = options.findLast(({ name }) => name === "-C" || name === "--chdir")?.value;
+    if (directory && !/^\.(?:\/+\.)*\/*$/u.test(directory)) {
+      directories.push(directory);
+    }
+  };
   let first = 0;
   for (const word of words) {
     const assignment = word.replace(/^(\w+)\+=/u, "$1=");
@@ -642,7 +647,7 @@ function redirectedLoginCommand(
     assignments.push(...argv.slice(1, env.commandIndex).filter(isEnvAssignmentToken), ...entries);
     child = argv.slice(index);
     for (const { name, value } of env.options) {
-      if (preservesEnvLookup(name, value, cwd)) {
+      if (preservesEnvLookup(name, value)) {
         continue;
       }
       if (
@@ -658,6 +663,7 @@ function redirectedLoginCommand(
         break;
       }
     }
+    recordDirectory(env.options);
   }
   if (env || SHELL_BUILTIN_DISPATCHERS.has(argv[0] ?? "") || argv[0] === "exec") {
     let normalized = child;
@@ -679,13 +685,14 @@ function redirectedLoginCommand(
         prelude.splitArgv ||
         prelude.assignmentKeys.length ||
         !prelude.options.length ||
-        !prelude.options.every(({ name, value }) => preservesEnvLookup(name, value, cwd))
+        !prelude.options.every(({ name, value }) => preservesEnvLookup(name, value))
       ) {
         if (!env) {
           return null;
         }
         break;
       }
+      recordDirectory(prelude.options);
       normalized = normalized.toSpliced(
         normalized.length - plan.argv.length + 1,
         prelude.commandIndex - 1,
@@ -874,6 +881,7 @@ async function prepareMutableFileBindingsForArgv(params: {
 }): Promise<SystemRunMutableFileBindingResult> {
   const operands: SystemRunMutableFileBinding["operands"] = [];
   const commands: string[][] = [];
+  const directories: ApprovedCwdSnapshot[] = [];
   const unique = new Map<string, BindingCommand>();
   for (const command of params.commands) {
     const key = JSON.stringify(command.argv);
@@ -917,6 +925,8 @@ async function prepareMutableFileBindingsForArgv(params: {
       const operand = redirects ? resolvePosixShellOperand(shell.argv, shell.executable) : null;
       const raw = operand?.inline ? shell.argv[operand.index] : undefined;
       let redirectedLogin = false;
+      let unsupportedRedirect = false;
+      let payloadCwd = params.cwd;
       let needsExpansionSpans = false;
       let uncertainLiteral = false;
       const splitPayload = (source: string, spans?: ReadonlyMap<number, ShellSpan>) =>
@@ -925,7 +935,10 @@ async function prepareMutableFileBindingsForArgv(params: {
           allowLiteralTilde: redirects,
           fileRedirects: redirects
             ? {
-                zsh,
+                shell: shell.executable,
+                onUnsupported: () => {
+                  unsupportedRedirect = true;
+                },
                 expansion: (start, index) => {
                   needsExpansionSpans = true;
                   const span = spans?.get(start);
@@ -969,13 +982,39 @@ async function prepareMutableFileBindingsForArgv(params: {
         payloadArgv = splitPayload(text);
       }
       const sourceArgv = payloadArgv ?? undefined;
+      if (unsupportedRedirect) {
+        return {
+          ok: false,
+          message:
+            "SYSTEM_RUN_DENIED: approval cannot verify this shell redirection. Use separate commands or an explicit output file with 2>&1.",
+        };
+      }
       if (redirectedLogin && payloadArgv) {
-        const command = redirectedLoginCommand(payloadArgv, params.cwd);
+        const changes: string[] = [];
+        const command = redirectedLoginCommand(payloadArgv, changes);
         if (command && !Array.isArray(command)) {
           return command;
         }
         if (!command) {
           return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+        }
+        for (const directory of changes) {
+          if (
+            (expansions.values().next().value ?? Infinity) < payloadArgv.length - command.length ||
+            (process.platform === "win32" && /^(?:[\\/]|[a-z]:(?![\\/]))/iu.test(directory))
+          ) {
+            return { ok: false, message: APPROVAL_CWD_CHANGE_DENIED_MESSAGE };
+          }
+          const resolved = await resolveShellScriptPath(directory, payloadCwd, true);
+          if (!resolved) {
+            return { ok: false, message: APPROVAL_CWD_CHANGE_DENIED_MESSAGE };
+          }
+          const captured = await captureApprovedCwdSnapshot(resolved);
+          if (!captured.ok) {
+            return captured;
+          }
+          directories.push(captured.snapshot);
+          payloadCwd = captured.snapshot.cwd;
         }
         if (expansions.size) {
           const { policyArgv } = resolveExecWrapperTrustPlan(command);
@@ -984,7 +1023,7 @@ async function prepareMutableFileBindingsForArgv(params: {
             argv: policyArgv,
             sourceArgv: payloadArgv,
             literalPath: true,
-            cwd: params.cwd,
+            cwd: payloadCwd,
             env: params.env,
             shellCommand: null,
             expansions: new Set(Array.from(expansions, (index) => index - offset)),
@@ -993,6 +1032,9 @@ async function prepareMutableFileBindingsForArgv(params: {
             target.ok &&
             target.argvIndex !== null &&
             (expansions.values().next().value ?? 0) > offset + target.argvIndex;
+          if (!redirectedLogin && changes.length) {
+            return { ok: false, message: APPROVAL_CWD_CHANGE_DENIED_MESSAGE };
+          }
           if (!redirectedLogin && uncertainLiteral) {
             return {
               ok: false,
@@ -1084,7 +1126,7 @@ async function prepareMutableFileBindingsForArgv(params: {
             sourceArgv: redirectedLogin ? sourceArgv : undefined,
             literalPath: redirectedLogin,
             env: params.env,
-            cwd: params.cwd,
+            cwd: payloadCwd,
             shellCommand: null,
             expansions: offset
               ? new Set(Array.from(expansions, (index) => index - offset))
@@ -1111,7 +1153,7 @@ async function prepareMutableFileBindingsForArgv(params: {
   }
   return {
     ok: true,
-    binding: { commands, operands },
+    binding: { commands, operands, directories },
   };
 }
 
@@ -1234,7 +1276,7 @@ async function prepareMutableFileBindingsForSegments(params: {
   return {
     ok: true,
     binding: {
-      commands: ordinary.binding.commands,
+      ...ordinary.binding,
       operands: [...ordinary.binding.operands, ...executables.binding.operands],
     },
   };
@@ -1449,7 +1491,17 @@ export async function revalidateSystemRunMutableFileBinding(params: {
     cwd: params.cwd,
     env: params.env,
   });
-  if (!current.ok) {
+  const directories = params.binding.directories ?? [];
+  if (
+    !current.ok ||
+    directories.length !== (current.binding.directories?.length ?? 0) ||
+    directories.some((expected, index) => {
+      const actual = current.binding.directories?.[index];
+      return (
+        !actual || actual.cwd !== expected.cwd || !sameFileIdentity(expected.stat, actual.stat)
+      );
+    })
+  ) {
     return { ok: false, message: APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE };
   }
   const signature = (binding: SystemRunMutableFileBinding) =>
