@@ -9,11 +9,12 @@ import { hasSlackThreadParticipationWithPersistence } from "../../sent-thread-ca
 import type { SlackMessageEvent } from "../../types.js";
 import type { SlackChannelConfigResolved } from "../channel-config.js";
 import type { SlackMonitorContext } from "../context.js";
+import { hasAddressedSlackSessionRun } from "../session-run-targets.js";
 import type { SlackThreadStarter } from "../thread.js";
 import { isSlackThreadAuthorCurrentBot } from "./prepare-thread-context-root.js";
 
 export async function resolveSlackThreadMentionPolicy(params: {
-  ctx: Pick<SlackMonitorContext, "cfg" | "botUserId" | "botId" | "defaultRequireMention">;
+  ctx: Pick<SlackMonitorContext, "app" | "cfg" | "botUserId" | "botId" | "defaultRequireMention">;
   account: Pick<ResolvedSlackAccount, "accountId" | "config">;
   message: SlackMessageEvent;
   conversation: {
@@ -35,15 +36,15 @@ export async function resolveSlackThreadMentionPolicy(params: {
   });
   const requireMentionInBotThreads =
     channelConfig?.requireMentionInBotThreads ?? account.config.requireMentionInBotThreads;
+  const broadcastRoot = message.subtype === "thread_broadcast" ? message.root : undefined;
   const parentUserId =
-    normalizeOptionalString(message.parent_user_id) ??
-    (message.subtype === "thread_broadcast"
-      ? normalizeOptionalString(message.root?.user)
-      : undefined);
-  const repliesToBot = Boolean(ctx.botUserId && parentUserId === ctx.botUserId);
+    normalizeOptionalString(message.parent_user_id) ?? normalizeOptionalString(broadcastRoot?.user);
+  const repliesToBot = parentUserId
+    ? parentUserId === ctx.botUserId
+    : Boolean(ctx.botId && broadcastRoot?.bot_id === ctx.botId);
   let isBotOwnedThread = false;
   if (isRoom && thread.isThreadReply && requireMentionInBotThreads !== undefined) {
-    if (parentUserId) {
+    if (parentUserId || repliesToBot) {
       isBotOwnedThread = repliesToBot;
     } else {
       const starter = await params.getThreadStarter();
@@ -68,12 +69,17 @@ export async function resolveSlackThreadMentionPolicy(params: {
     if (
       implicitMentions.threadParticipation &&
       !(repliesToBot && implicitMentions.replyToBot) &&
-      (await hasSlackThreadParticipationWithPersistence({
-        accountId: account.accountId,
+      (hasAddressedSlackSessionRun(ctx, {
         channelId: message.channel,
         threadTs: message.thread_ts,
-        teamId: params.teamId,
-      }))
+        eventScope: params.teamId ? { teamId: params.teamId } : undefined,
+      }) ||
+        (await hasSlackThreadParticipationWithPersistence({
+          accountId: account.accountId,
+          channelId: message.channel,
+          threadTs: message.thread_ts,
+          teamId: params.teamId,
+        })))
     ) {
       implicitMentionKinds.push("bot_thread_participant");
     }

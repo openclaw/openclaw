@@ -43,11 +43,8 @@ type ReuseOptions = {
   signal?: AbortSignal;
 };
 
-// These are optimization budgets, never capture/update admission limits. An
-// incomplete comparison simply takes the existing fresh-capture path.
 const MAX_REUSE_ENTRIES = 4096;
 
-/** Equality is content and inventory, not the age, size, or mtime of a capture. */
 export async function findReusableDoctorCapture(
   params: ReuseOptions,
 ): Promise<UpdateRecoveryBaselineRef | undefined> {
@@ -64,15 +61,12 @@ export async function findReusableDoctorCapture(
   try {
     return await withArtifactPreservingStateReads(async () => {
       check();
-      // Do not prepare shared-state bytes when there is no retained capture to compare.
       const root = await fs
         .lstat(resolveUpdateCaptureRoot(params.stateDir))
         .catch(ignoreMissingPath);
       if (!root?.isDirectory()) {
         return undefined;
       }
-      // The collector reads recovery/update ledgers synchronously. Prepare its
-      // private view asynchronously so large sources remain cancellable here too.
       const { captures, warnings } = await withOpenClawStateDatabaseReadSnapshot(
         async () => collectStandaloneDoctorCaptures(params),
         { env: params.env, signal: params.signal },
@@ -88,8 +82,6 @@ export async function findReusableDoctorCapture(
       const source = await safeRoot(directory, { symlinks: "reject", hardlinks: "reject" });
       const raw = await source.readText("manifest.json", { maxBytes: 8 * 1024 * 1024 });
       const preview = parseUpdateRecoveryBackupManifest(raw);
-      // This is only an early rejection. A chosen capture still goes through
-      // the verified reader and current-source comparison below.
       if (
         preview.runId !== path.basename(directory) ||
         preview.generation?.kind !== "baseline" ||
@@ -104,8 +96,6 @@ export async function findReusableDoctorCapture(
       if (preview.entries.length > MAX_REUSE_ENTRIES || (await hasVisibleSourceChange(preview))) {
         return undefined;
       }
-      // Large originals are the reason to reuse, not a reason to allocate another
-      // full copy. Stream their digests with the existing size-aware I/O allowance.
       const bytes = preview.entries.reduce(
         (total, entry) => total + (entry.kind === "file" ? entry.size : 0),
         0,
@@ -113,8 +103,6 @@ export async function findReusableDoctorCapture(
       deadline =
         performance.now() +
         resolveSqliteInspectionBudget("Doctor capture comparison", directory, bytes).timeoutMs;
-      // Refuse oversized or replaced payloads before the existing verifier
-      // streams them. Its own digest proof remains mandatory for every reuse.
       for (const entry of preview.entries) {
         check();
         if (entry.kind === "file") {
@@ -156,8 +144,6 @@ export async function findReusableDoctorCapture(
       });
     });
   } catch (error) {
-    // Revoked maintenance and unjoined readers still belong to their caller;
-    // unavailable evidence or exhausted comparison budgets are just cache misses.
     params.assertCurrent();
     if (hasCommandProcessCleanupError(error)) {
       throw error;
@@ -167,11 +153,6 @@ export async function findReusableDoctorCapture(
   }
 }
 
-/**
- * Metadata the full comparison requires of every recorded entry. A Gateway that ran
- * since the capture usually grows a database, so this rejects such a capture before
- * hashing its payloads or imaging the current databases. Passing proves nothing.
- */
 async function hasVisibleSourceChange(manifest: UpdateRecoveryBackupManifest): Promise<boolean> {
   for (const entry of manifest.entries) {
     const stat = await fs.lstat(entry.sourcePath).catch(ignoreMissingPath);
@@ -221,12 +202,6 @@ function hasFullAutoVacuum(header: Buffer): boolean {
   return header.readUInt32BE(52) !== 0 && header.readUInt32BE(64) === 0;
 }
 
-/**
- * Capture images copy every page after the first verbatim and change only the
- * journal mode on page 1; FULL auto-vacuum is excluded because that change may
- * rewrite pages. A differing later page therefore proves the fresh image would
- * differ too. Smallest databases first, so a changed state database is cheap.
- */
 async function hasChangedSqlitePages(
   directory: string,
   manifest: UpdateRecoveryBackupManifest,
@@ -288,8 +263,6 @@ async function compareCurrentSources(
     pluginValidation: "core-only",
   }).readConfigFileSnapshotForWrite();
   check();
-  // An anchor digest cannot prove external PostgreSQL contents. Rehearsal
-  // exclusions and unknown plugin coverage likewise need a fresh capture.
   if (
     Object.values(resolveDatabaseFamilyEngines(configuration.snapshot.sourceConfig)).includes(
       "postgres",
@@ -337,12 +310,6 @@ async function compareCurrentSources(
   for (const resource of plugins.resources) {
     declare(resource.path, resource.kind);
   }
-  if (!isDeepStrictEqual([...resources.keys()].toSorted(), manifest.protectedPaths)) {
-    throw changed();
-  }
-
-  // Rediscovery includes configured, on-disk, registered, and retained plugin
-  // databases. Reading only yesterday's roots would miss a newly created store.
   const databaseSourceStats = new Map<string, BigIntStats | undefined>();
   for (const entry of manifest.entries) {
     if (entry.kind === "file" && entry.sqlite) {
@@ -376,6 +343,14 @@ async function compareCurrentSources(
     }),
   );
   check();
+  for (const owner of sqliteImages.databaseOwners ?? []) {
+    if (owner.role === "agent") {
+      declare(owner.path + ".trajectories", "directory");
+    }
+  }
+  if (!isDeepStrictEqual([...resources.keys()].toSorted(), manifest.protectedPaths)) {
+    throw changed();
+  }
   const roots = new Set(resources.keys());
   const databasePaths = new Set([
     ...sqliteImages.sourcePaths.map(canonicalEntryPath),
@@ -501,7 +476,6 @@ async function compareCurrentSources(
     }
   };
   for (const [pathname, kind] of resources) {
-    // Capture records declared sidecar roots through their database image.
     if (sidecars.has(pathname)) {
       roots.delete(pathname);
       continue;
@@ -521,10 +495,6 @@ async function compareCurrentSources(
   }
   await config.revalidate();
   plugins.assertCurrent();
-  // Compare exactly the same consolidated image format used by capture. WAL
-  // mode changes header bytes during private normalization even without data
-  // changes; never mask those bytes or compare only logical rows. Still reject
-  // durable sidecar content. SHM is a disposable index, not data.
   for (const pathname of sqlitePaths) {
     for (const suffix of ["-wal", "-journal"]) {
       const stat = await fs.lstat(pathname + suffix).catch(ignoreMissingPath);
@@ -533,8 +503,6 @@ async function compareCurrentSources(
       }
     }
   }
-  // These fingerprints prove stability during this comparison only; they are
-  // never substituted for a content witness across Doctor invocations.
   for (const [pathname, before] of observed) {
     check();
     const after = await fs.lstat(pathname, { bigint: true }).catch(ignoreMissingPath);

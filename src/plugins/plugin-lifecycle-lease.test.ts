@@ -9,7 +9,10 @@ import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import { runCliProcessChild } from "../cli/cli-process-child.test-helpers.js";
 import { createPluginLifecycleLeaseTestClock } from "../gateway/config-reload.test-support.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import {
+  closeOpenClawStateDatabaseByPathAsync,
+  closeOpenClawStateDatabaseForTest,
+} from "../state/openclaw-state-db.js";
 import { OpenClawStateLeaseError } from "../state/openclaw-state-lease.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { expectCollected } from "../test-utils/retention.js";
@@ -158,7 +161,6 @@ describe("plugin lifecycle lease", () => {
   it("keeps ownership when synchronous plugin work blocks past the lease duration", async () => {
     await withOpenClawTestState({ label: "plugin-lifecycle-blocked-parent" }, async (state) => {
       await withPluginLifecycleLease({ env: state.env, leaseMs: 1_000 }, async (lease) => {
-        // Finalize/repair can synchronously admit a large database while holding this lease.
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_500);
         lease.assertOwned();
         expect(lease.signal.aborted).toBe(false);
@@ -187,7 +189,6 @@ describe("plugin lifecycle lease", () => {
             retained.push(
               await withLease({ env: state.env }, async (lease) => {
                 Object.assign(getPluginCache(), { facts: createCacheFacts() });
-                // A service drops caller cache scope but still inherits the lifecycle lease.
                 const resource = runOutsidePluginCache(
                   () => new AsyncResource("retained-plugin-lease", { requireManualDestroy: true }),
                 );
@@ -398,9 +399,10 @@ describe("plugin lifecycle lease", () => {
       const firstEntered = createDeferred();
       const releaseFirst = createDeferred();
       const events: string[] = [];
+      const databasePath = state.path("shared-plugin-lifecycle.sqlite");
       const leaseOptions = (caller: string) => ({
         env: { ...state.env, OPENCLAW_STATE_DIR: state.path(caller) },
-        path: state.path("shared-plugin-lifecycle.sqlite"),
+        path: databasePath,
         leaseMs: 1_000,
         waitMs: 3_000,
       });
@@ -422,7 +424,10 @@ describe("plugin lifecycle lease", () => {
         expect(events).toEqual(["first-enter"]);
       } finally {
         releaseFirst.resolve();
-        await Promise.all([first, second]);
+        const leases = [first, second];
+        await Promise.allSettled(leases);
+        await closeOpenClawStateDatabaseByPathAsync(databasePath);
+        await Promise.all(leases);
       }
       expect(events).toEqual(["first-enter", "first-exit", "second-enter"]);
     });
@@ -457,7 +462,6 @@ describe("plugin lifecycle lease", () => {
         const alphaGoMarker = state.path("alpha-go");
         const betaGoMarker = state.path("beta-go");
         const releaseAlphaMarker = state.path("release-alpha");
-        // A missing database skips worker startup, so prime an existing empty index.
         await seedInstalledPluginIndex({}, { env: state.env, candidates: [] });
         const childScript = `
           import assert from "node:assert/strict";
@@ -538,7 +542,6 @@ describe("plugin lifecycle lease", () => {
         await fs.writeFile(alphaGoMarker, "go");
         await alpha.waitForPhase("acquired");
         await fs.writeFile(betaGoMarker, "go");
-        // Observe real contention before alpha commits; acquisition itself is asynchronous.
         await beta.waitForPhase("held");
         await beta.waitForPhase("attempted");
         expect(beta.phases.has("acquired")).toBe(false);
@@ -622,7 +625,6 @@ describe("plugin lifecycle lease", () => {
                 withPluginLifecycleLease({}, async (lease) => {
                   preparing.resolve();
                   await prepared.promise;
-                  // The nested writer has already entered; only commit-time authority can fence it.
                   return writeRecords(lease, "demo@2.0.0");
                 }),
             ),
@@ -670,7 +672,6 @@ describe("plugin lifecycle lease", () => {
             }),
         ),
       ).rejects.toMatchObject({ code: "OPENCLAW_STATE_LEASE_ABORTED" });
-      // Assert outside the owner callback: its abort normalization must not mask a failed assertion.
       expect(ownershipError).toMatchObject({ code: "OPENCLAW_STATE_LEASE_ABORTED" });
       expect(commitError).toMatchObject({ code: "OPENCLAW_STATE_LEASE_ABORTED" });
       expect(assertCurrent).toHaveBeenCalled();

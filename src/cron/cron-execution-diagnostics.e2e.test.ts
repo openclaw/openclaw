@@ -9,7 +9,6 @@ import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-cloc
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { acquireTestPortBlock, type TestPortClaim } from "../test-utils/port-claims.js";
 import { admitScheduledOccurrence } from "./execution-context-admission.js";
-import { CRON_INFERENCE_ACCOUNT_RETIRED_CODE } from "./inference-binding.js";
 import {
   dispatchCronDeliveryMock,
   loadRunCronIsolatedAgentTurn,
@@ -25,7 +24,6 @@ import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import { CronService, type CronEvent } from "./service.js";
 import { createNoopLogger } from "./service.test-harness.js";
 import { cronStoreKey } from "./store/key.js";
-// Keep lazy execution imports outside cron's setup deadline.
 import "./isolated-agent/run-executor.runtime.js";
 
 vi.doUnmock("./isolated-agent/model-preflight.runtime.js");
@@ -165,7 +163,6 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
       let drained: Awaited<ReturnType<typeof abortAndDrainEmbeddedAgentRun>> | undefined;
       removeCronRunContinuationSessionIfIdleMock.mockImplementation(async (sessionKey) => {
         const sessionId = sessionKey.slice(sessionKey.lastIndexOf(":run:") + 5);
-        // Exercise the native deletion drain with a virtual deadline, without a paid provider.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
         try {
           const cleanup = abortAndDrainEmbeddedAgentRun({ sessionId, settleMs: 100 });
@@ -203,7 +200,9 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
       status: "skipped",
       provider: "ollama",
       model: "diagnostic-model",
-      error: expect.stringContaining("Start the local provider or correct its configured endpoint"),
+      error: expect.stringContaining(
+        "Start the local provider or correct its configured endpoint. If this automation has no further scheduled run, use Run Now.",
+      ),
       diagnostics: diagnostic(
         "model-preflight",
         "warn",
@@ -254,26 +253,6 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
       lastErrorReason: "model_not_found",
     });
     expect(history.errorReason).toBe("model_not_found");
-  });
-
-  it("keeps a missing fallback model from labeling a retired primary account", async () => {
-    const message = "The recorded account was removed or signed out.";
-    runWithModelFallbackMock.mockRejectedValueOnce(
-      new FailoverError(message, {
-        reason: "model_not_found",
-        attempts: [
-          { ...defaultModel, reason: "unknown", code: CRON_INFERENCE_ACCOUNT_RETIRED_CODE },
-          { provider: "clawrouter", model: "not-offered", reason: "model_not_found" },
-        ],
-      }),
-    );
-    const { history, lastErrorReason } = await runCase("retired account, missing fallback");
-    expect(history).toMatchObject({
-      status: "error",
-      error: message,
-      errorReason: "auth_permanent",
-    });
-    expect(lastErrorReason).toBe("auth_permanent");
   });
 
   it("persists the coded superseded-run reason instead of reporting a timeout", async () => {
@@ -362,6 +341,32 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
         summary: unresolvedTool,
         ...diagnostic("tool", "error", unresolvedTool, "exec"),
       },
+    });
+  });
+
+  it("records a configured MCP tool the server no longer offers as the run's error", async () => {
+    agentReply(
+      {
+        terminalToolFailure: {
+          source: "tool",
+          toolName: "dispatch_action",
+          code: "UNKNOWN_TOOL_ID",
+          configuredToolName: "granola__list_meetings",
+        },
+      },
+      [{ text: "⚠️ Granola List Meetings failed", isError: true, toolName: "dispatch_action" }],
+    );
+    const cause =
+      "MCP tool granola__list_meetings is in this automation's toolsAllow, but its MCP server no longer offers it or the server's toolFilter.include hides it. Replace the name in both lists with the server's current tool name.";
+
+    const { finished, history, lastError } = await runCase("renamed mcp tool");
+
+    expect(lastError).toBe(cause);
+    expectOutcomes([finished, history], {
+      status: "error",
+      error: cause,
+      summary: cause,
+      diagnostics: { summary: cause, ...diagnostic("tool", "error", cause, "dispatch_action") },
     });
   });
 });

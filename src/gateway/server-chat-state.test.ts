@@ -6,6 +6,7 @@ import {
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import type { AgentAssistantSourceReceipt } from "../infra/agent-events.js";
 import * as codeRegions from "../shared/text/code-regions.js";
+import { createAssistantTextStream } from "./agent-event-assistant-text.js";
 import { projectInFlightRunSnapshot } from "./chat-inflight-snapshot.js";
 import {
   createChatAbortMarker,
@@ -301,6 +302,76 @@ describe("createChatRunState", () => {
       { seq: 5, stream: "compaction", data: { phase: "end", completed: false } },
       { seq: 6, stream: "lifecycle", data: { phase: "finishing" } },
     ]);
+  });
+
+  it.each(["full", "summary"] as const)(
+    "replays the running backup before a provider wait (%s)",
+    (mode) => {
+      const { event, events, wire } = progressHarness(mode);
+      const backup = {
+        phase: "fallback",
+        selectedProvider: "example",
+        selectedModel: "primary",
+        activeProvider: "example",
+        activeModel: "backup",
+      };
+      event(1, "lifecycle", { ...backup, reason: "capacity", attempts: ["private diagnostic"] });
+      event(2, "run_status", { phase: "waiting_for_model", reason: "response" });
+      expect(events()).toEqual([
+        wire(1, "lifecycle", backup),
+        wire(2, "run_status", { phase: "waiting_for_model", reason: "response" }),
+      ]);
+      event(3, "run_status", { phase: "starting_model" });
+      expect(events()).toEqual([
+        wire(1, "lifecycle", backup),
+        wire(3, "run_status", { phase: "starting_model" }),
+      ]);
+      event(4, "lifecycle", { ...backup, activeModel: "next" });
+      expect(events()).toEqual([wire(4, "lifecycle", { ...backup, activeModel: "next" })]);
+      event(5, "assistant", { text: "Answer" });
+      expect(events()).toEqual([wire(5, "assistant", {})]);
+    },
+  );
+
+  it.each(["full", "summary"] as const)(
+    "does not replay a completed switch as a running backup (%s)",
+    (mode) => {
+      const { event, events, wire } = progressHarness(mode);
+      const backup = {
+        phase: "fallback",
+        selectedProvider: "example",
+        selectedModel: "primary",
+        activeProvider: "example",
+        activeModel: "backup",
+      };
+      event(1, "lifecycle", backup);
+      event(2, "run_status", { phase: "waiting_for_model", reason: "response" });
+      event(3, "lifecycle", { ...backup, attempts: [], attemptSummaries: [] });
+      expect(events()).toEqual([]);
+      event(4, "lifecycle", { phase: "finishing" });
+      event(5, "lifecycle", {
+        ...backup,
+        attempts: [{ reason: "capacity" }],
+        attemptSummaries: ["example/primary capacity"],
+      });
+      expect(events()).toEqual([wire(4, "lifecycle", { phase: "finishing" })]);
+    },
+  );
+
+  it("retires the running backup on restoration without replaying a composer notice", () => {
+    const { event, events } = progressHarness();
+    event(1, "lifecycle", {
+      phase: "fallback",
+      selectedModel: "example/primary",
+      activeModel: "example/backup",
+    });
+    event(2, "run_status", { phase: "waiting_for_model", reason: "slot" });
+    event(3, "lifecycle", {
+      phase: "fallback_cleared",
+      selectedModel: "example/primary",
+      activeModel: "example/primary",
+    });
+    expect(events()).toEqual([]);
   });
 
   const fallbackTransition = {
@@ -686,6 +757,7 @@ describe("assistant text projection", () => {
       " context\nVisible",
     ],
     ["media directive", "Opening\nMEDIA", ":./model.png\nVisible"],
+    ["speech after publication", "Opening", "[[tts:text]]Spoken only.[[/tts:text]]Done", "Done"],
     ["code literal", "`", "[[reply_to_current]]`", "`"],
     ["media URL", "Opening\nMEDIA:prose ./model.png ", "https://example.com/a.png\n"],
   ])("preserves prepared source for %s", (_name, prefix, suffix, expected = suffix) => {
@@ -713,6 +785,53 @@ describe("assistant text projection", () => {
     state.retireBuffer("reply", ["selected"]);
     expectUpdate({ itemId: "selected", text: "Same.", replace: true, replaceable: true }, "");
     expectUpdate({ itemId: "new", text: "Same.", replace: true, replaceable: true }, "Same.");
+  });
+
+  it("replaces pre-tool narration on a shared item ID and retires the saved answer completely", () => {
+    const runId = "acp-pretool-replace";
+    const itemId = "req-1:acp:assistant";
+    const events = [
+      {
+        itemId,
+        text: "Checking reminders...",
+        delta: "Checking reminders...",
+        replaceable: true,
+      },
+      {
+        itemId,
+        text: "Set for ",
+        delta: "",
+        replace: true,
+        replaceable: true,
+      },
+      {
+        itemId,
+        text: "Set for 8:00 AM.",
+        delta: "8:00 AM.",
+        replaceable: true,
+      },
+    ];
+    const httpStream = createAssistantTextStream(false);
+    for (const event of events) {
+      state.updateBuffer(runId, event);
+      expect(httpStream.update(event).replacement).not.toBe("unrepresentable");
+    }
+    expect(state.resolveBuffer(runId)).toMatchObject({
+      text: "Set for 8:00 AM.",
+      suppress: false,
+    });
+    expect(projectInFlightRunSnapshot({ chatRunState: state, runId }).text).toBe(
+      "Set for 8:00 AM.",
+    );
+    expect(httpStream.complete("Set for 8:00 AM.", "")).toBe("Set for 8:00 AM.");
+
+    state.retireBuffer(runId, [itemId]);
+    expect(state.resolveBuffer(runId)).toMatchObject({ text: "", suppress: true });
+    expect(projectInFlightRunSnapshot({ chatRunState: state, runId }).text ?? "").toBe("");
+    expect(state.resolveBuffer(runId, { final: true })).toMatchObject({
+      text: "Set for 8:00 AM.",
+      displayText: "",
+    });
   });
 
   it.each(["anonymous", "native"])("aligns %s deltas after empty items", (kind) => {
@@ -885,6 +1004,11 @@ describe("assistant text projection", () => {
   });
 
   it.each([
+    {
+      name: "speech-only block across updates",
+      frames: ["[[tt", "[[tts:text]]Spoken only.", "[[tts:text]]Spoken only.[[/tts:text]]Done"],
+      visible: ["", "", "Done"],
+    },
     {
       name: "closing backtick",
       frames: ["before `[[reply_to_current]]", `before ${directive} after`],

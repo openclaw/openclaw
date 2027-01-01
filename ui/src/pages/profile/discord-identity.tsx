@@ -7,7 +7,6 @@ import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { DiscordIdentityState } from "./discord-identity-state.ts";
 
-// The shared width of lone value controls in settings rows.
 const PICKER_WIDTH = "width:340px;max-width:100%;min-width:0";
 
 export function DiscordIdentity() {
@@ -57,6 +56,16 @@ export function DiscordIdentity() {
               ) : linked() ? (
                 <span class="settings-row__meta">
                   <SettingsStatus kind="ok" label={t("profilePage.discord.verified")} />
+                  <Show when={view.read().selected?.roleDmAccess !== undefined}>
+                    <SettingsStatus
+                      kind={view.read().selected?.roleDmAccess ? "ok" : "muted"}
+                      label={
+                        view.read().selected?.roleDmAccess
+                          ? t("profilePage.discord.roleAllowsDms")
+                          : t("profilePage.discord.noRoleDms")
+                      }
+                    />
+                  </Show>
                   <span class="identity-account">{view.read().selected?.senderIds.join(", ")}</span>
                 </span>
               ) : unavailable() ? (
@@ -66,7 +75,6 @@ export function DiscordIdentity() {
                   t("profilePage.discord.unavailable")
                 )
               ) : (
-                // Holds the line while the status is pending or failed; the failure has its own row.
                 <span
                   class="settings-row__meta"
                   style={{
@@ -101,7 +109,6 @@ export function DiscordIdentity() {
                   <Show
                     when={view.read().flow}
                     fallback={
-                      // Linking that isn't set up has no action here; the description says why.
                       <Show
                         when={!unavailable()}
                         fallback={

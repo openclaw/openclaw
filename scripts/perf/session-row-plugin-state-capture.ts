@@ -1,9 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-row-plugin-state-capture.ts
- * Use --counts for cold/warm projection and overlapping-write work counts.
- * Use --allocation separately from the default uninstrumented timing.
- * --baseline points to a directory containing the original changed source files by basename.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -47,7 +41,6 @@ Object.assign(globalThis, {
 });
 registerHooks({
   load(url, context, nextLoad) {
-    // Both arms use the same loader so transforms and source URLs match.
     const sourcePath = paths.get(url);
     const countCapture = values.counts && url === root + sources[0];
     const countCheck = values.counts && url === root + "src/gateway/session-row-database-facts.ts";

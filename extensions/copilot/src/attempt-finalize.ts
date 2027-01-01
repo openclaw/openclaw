@@ -82,8 +82,6 @@ export async function completeCopilotAttempt(params: {
   const assistantTexts = bridge?.finalizeAssistantTexts() ?? [];
   const lastAssistant = bridge?.buildAssistantMessage({ modelRef, now });
   const transcript = transcriptJournal?.snapshot();
-  // Pre-journal failures keep the prepared input snapshot. Reconstructing a
-  // user/assistant mirror here would restore the deleted dual-write owner.
   const recorder = input.userTurnTranscriptRecorder;
   const currentRunUserKey = `${input.runId}:user`;
   const messagesSnapshot =
@@ -93,7 +91,7 @@ export async function completeCopilotAttempt(params: {
       : includePreparedUser(
           messages,
           recorder?.message,
-          input.trigger === "memory",
+          input.privateCompletion === true || input.trigger === "memory",
           currentRunUserKey,
         ));
   const result = createResult(input, {

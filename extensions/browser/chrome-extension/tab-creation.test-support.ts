@@ -43,8 +43,6 @@ export async function assertRelayTabCreation(params: {
     await expect.poll(() => createdPages.length, { message: JSON.stringify(opened) }).toBe(1);
     const created = createdPages[0];
     assert(created);
-    // Playwright reports the page before the extension's tab index lists it;
-    // a single query here raced and saw zero new tabs on hosted runners.
     const queryNewTabs = async () => {
       const tabs = await extensionPage.evaluate(async () => await chrome.tabs.query({}));
       return { tabs, newTabs: tabs.filter((tab) => !existingTabs.some((e) => e.id === tab.id)) };

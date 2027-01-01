@@ -35,7 +35,10 @@ import {
   createTestRegistry,
 } from "../../../test-utils/channel-plugins.js";
 import { normalizeSessionDeliveryState } from "../../../utils/delivery-context.shared.js";
-import { createOperationalRunInstanceRef } from "../../admitted-run-context.js";
+import {
+  createOperationalRunInstanceRef,
+  type AdmittedRunOperatorAuthority,
+} from "../../admitted-run-context.js";
 import { reserveChildAdmissionSlot } from "../../child-admission.js";
 import { expectRecordFields } from "../../subagent-test-fixtures.test-helpers.js";
 import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
@@ -149,7 +152,6 @@ vi.mock("./acp-spawn-parent-stream.js", () => ({
 
 vi.mock("../registry/subagent-registry.js", () => ({
   countActiveRunsForSession: hoisted.countActiveRunsForSessionMock,
-  // ACP registration deliberately moved behind the shared spawn pipeline.
   registerSubagentRun: hoisted.registerSubagentRunMock,
 }));
 
@@ -410,6 +412,49 @@ function trackActiveAcpTurn(sessionKey: string, ownerSessionKey: string) {
 
 describe("spawnAcpDirect", () => {
   it.each([
+    { requested: "reviewer", allowed: ["main"], owner: "reviewer", denied: true },
+    { requested: undefined, allowed: ["main"], owner: "reviewer", denied: true },
+    { requested: "reviewer", allowed: ["main", "reviewer"], owner: "reviewer", denied: false },
+    { requested: "codex", allowed: ["main"], owner: "main", denied: false },
+  ])(
+    "admits the configured ACP owner before effects ($requested, denied=$denied)",
+    async ({ requested, allowed, owner, denied }) => {
+      configureAgents({ main: {}, reviewer: acpAgent() });
+      hoisted.state.cfg.acp = { ...hoisted.state.cfg.acp, defaultAgent: "reviewer" };
+      const operatorAuthority: AdmittedRunOperatorAuthority = {
+        profileId: "operator",
+        canonicalIdentity: { profileId: "operator" },
+        scopes: ["operator.admin"],
+        grant: {
+          owner: true,
+          automations: "manage",
+          skillAuthoring: true,
+          questionReplace: true,
+          commands: "all",
+        },
+        rolePolicy: { sessionAccessCap: "write", sandboxRequired: false, agents: allowed },
+      };
+      const result = await withGatewayToolCallerIdentity(
+        { agentId: "main", sessionKey: "agent:main:main", operatorAuthority },
+        () => spawn({ agentId: requested, mode: "run" }),
+      );
+      if (denied) {
+        expect(result).toMatchObject({
+          status: "forbidden",
+          errorCode: "agent_forbidden",
+          error: expect.stringContaining("does not include this agent"),
+        });
+        expect(hoisted.upsertSessionEntryMock).not.toHaveBeenCalled();
+        expect(hoisted.initializeSessionMock).not.toHaveBeenCalled();
+        expectGatewayMethodNotCalled("agent");
+      } else {
+        expectAcceptedSpawn(result);
+        expectInitializeSessionFields({ agentId: owner, agent: "codex" });
+      }
+    },
+  );
+
+  it.each([
     { agent: "codex", exists: true, denied: false },
     { agent: "claude-code", exists: true, denied: false },
     { agent: "claude-code", exists: false, denied: false },
@@ -514,7 +559,7 @@ describe("spawnAcpDirect", () => {
         meta: {
           backend: "acpx",
           agent: args.agent,
-          ...(args.cwd ? { runtimeOptions: { cwd: args.cwd } } : {}),
+          runtimeOptions: { ...args.runtimeOptions, cwd: args.cwd },
         },
       }));
 
@@ -652,6 +697,22 @@ describe("spawnAcpDirect", () => {
     });
   });
 
+  it.each([60, 0])(
+    "shows the ACP turn limit when spawn tracking is disabled (default %s)",
+    async (timeoutSeconds) => {
+      expectDefined(hoisted.state.cfg.agents?.defaults, "agent defaults").timeoutSeconds =
+        timeoutSeconds;
+      expectAcceptedSpawn(await spawn({ runTimeoutSeconds: 0 }));
+      const request = gatewayRequest("agent").params;
+      expect(request?.timeout).toBe(0);
+      if (timeoutSeconds === 0) {
+        expect(request?.message).toBe("Investigate flaky tests");
+      } else {
+        expect(request?.message).toContain("Run budget: at most 60 seconds");
+      }
+    },
+  );
+
   it("caps configured ACP runtime timeout without shortening spawn tracking", async () => {
     configureSubagentDefaults({ runTimeoutSeconds: 172_800 });
 
@@ -662,6 +723,7 @@ describe("spawnAcpDirect", () => {
     expectInitializeSessionFields({ agent: "codex", runtimeOptions: { timeoutSeconds: 86_400 } });
     const agentCall = gatewayRequest("agent");
     expect(agentCall?.params?.timeout).toBe(172_800);
+    expect(agentCall.params?.message).toContain("Run budget: at most 86400 seconds");
   });
 
   it("rejects OpenClaw config agent ids when runtime=acp targets a native agent", async () => {

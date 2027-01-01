@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { readChannelAllowFromStore } from "../pairing/pairing-store.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import * as stateReader from "../state/openclaw-state-read-worker.js";
 import { createGatewayMetadataCloseFixture } from "./server-close.metadata.test-support.js";
@@ -11,9 +11,8 @@ it("joins an accepted pairing reader through the real Gateway close prelude", as
   signal,
 }) => {
   const fixture = await createGatewayMetadataCloseFixture("gateway-pairallow-close");
-  const cleanupEntered = createDeferredCore();
-  const releaseCleanup = createDeferredCore();
-  const preludeEntered = createDeferredCore();
+  const cleanupGate = createEnteredGate();
+  const preludeEntered = createTestCheckpoint();
   let reading: Promise<unknown> | undefined;
   let closing: Promise<void> | undefined;
   const observed: unknown[] = [];
@@ -46,8 +45,7 @@ it("joins an accepted pairing reader through the real Gateway close prelude", as
             },
             startClose() {
               return (cleanup ??= (async () => {
-                cleanupEntered.resolve();
-                await releaseCleanup.promise;
+                await cleanupGate.hold();
                 await transport.startClose();
               })());
             },
@@ -58,14 +56,7 @@ it("joins an accepted pairing reader through the real Gateway close prelude", as
     reading = readChannelAllowFromStore("demo", fixture.state.env, "alpha").catch(
       (error: unknown) => error,
     );
-    await withinTest(
-      awaitGateBeforeSettlement(
-        cleanupEntered.promise,
-        reading,
-        "Pairing read bypassed retained cleanup",
-      ),
-      signal,
-    );
+    await cleanupGate.waitForEntry(reading, "Pairing read bypassed retained cleanup", signal);
     expect(observed).toMatchObject([
       { value: { ok: true, type: "pairing.allowFrom", entries: [] } },
     ]);
@@ -76,17 +67,14 @@ it("joins an accepted pairing reader through the real Gateway close prelude", as
     closing = server.close({ reason: "pairing read close regression" }).then(() => {
       closed = true;
     });
-    await withinTest(
-      awaitGateBeforeSettlement(preludeEntered.promise, closing, "Gateway skipped close prelude"),
-      signal,
-    );
+    await preludeEntered.waitBefore(closing, "Gateway skipped close prelude", signal);
     expect(closed).toBe(false);
     expect(shared.isOpen).toBe(true);
-    releaseCleanup.resolve();
+    cleanupGate.release();
     await withinTest(Promise.all([reading, closing]), signal);
     expect(shared.isOpen).toBe(false);
   } finally {
-    releaseCleanup.resolve();
+    cleanupGate.release();
     await Promise.allSettled([reading, closing]);
     vi.restoreAllMocks();
     await fixture.cleanup();

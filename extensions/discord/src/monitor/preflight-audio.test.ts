@@ -20,16 +20,24 @@ vi.mock("openclaw/plugin-sdk/media-understanding-runtime", async (importOriginal
 import { resolveDiscordPreflightAudioMentionContext } from "./preflight-audio.js";
 
 const cfg = {} as import("openclaw/plugin-sdk/config-contracts").OpenClawConfig;
+const scopeFacts = {
+  Provider: "discord",
+  Surface: "discord",
+  ChatType: "direct",
+  SessionKey: "agent:main:discord:direct:1",
+};
 
 function preflight(
   message: Parameters<typeof resolveDiscordPreflightAudioMentionContext>[0]["message"],
+  overrideCfg = cfg,
 ) {
   return resolveDiscordPreflightAudioMentionContext({
     message,
-    isDirectMessage: true,
+    chatType: "direct",
+    sessionKey: scopeFacts.SessionKey,
     shouldRequireMention: false,
     mentionRegexes: [],
-    cfg,
+    cfg: overrideCfg,
   });
 }
 
@@ -43,7 +51,7 @@ describe("resolveDiscordPreflightAudioMentionContext", () => {
     transcribeFirstAudioMock.mockResolvedValue("hello from dm");
     const result = await preflight({ attachments: [{ url, filename: "voice.opus" }] });
     expect(transcribeFirstAudioMock).toHaveBeenCalledWith({
-      ctx: { media: [{ url, contentType: "audio/opus" }] },
+      ctx: { media: [{ url, contentType: "audio/opus" }], ...scopeFacts },
       cfg,
       agentDir: undefined,
     });
@@ -95,9 +103,26 @@ describe("resolveDiscordPreflightAudioMentionContext", () => {
     });
 
     expect(transcribeFirstAudioMock).toHaveBeenCalledWith({
-      ctx: { media: [{ url, contentType: "audio/ogg" }] },
+      ctx: { media: [{ url, contentType: "audio/ogg" }], ...scopeFacts },
       cfg,
       agentDir: undefined,
     });
+  });
+
+  it("defers echo without mutating config", async () => {
+    const c = { tools: { media: { audio: { echoTranscript: true } } } };
+    transcribeFirstAudioMock.mockResolvedValue("hello from dm");
+    const attachments = [
+      { url: "https://cdn.example/p.png", content_type: "image/png" },
+      { url: "https://cdn.example/v.ogg", content_type: "application/ogg", waveform: "AAAA" },
+    ];
+    expect(await preflight({ attachments }, c)).toEqual({
+      hasTypedText: false,
+      transcript: "hello from dm",
+    });
+    expect(
+      transcribeFirstAudioMock.mock.calls[0]?.[0]?.cfg?.tools?.media?.audio?.echoTranscript,
+    ).toBe(false);
+    expect(c.tools.media.audio.echoTranscript).toBe(true);
   });
 });

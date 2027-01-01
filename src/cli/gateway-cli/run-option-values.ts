@@ -32,7 +32,6 @@ export function extractGatewayMiskeys(parsed: unknown): {
   hasGatewayToken: boolean;
   hasRemoteToken: boolean;
 } {
-  // Detect common token misplacements before startup falls back to unauthenticated mode.
   const gateway = asOptionalObjectRecord(asOptionalObjectRecord(parsed)?.gateway);
   const remote = asOptionalObjectRecord(gateway?.remote);
   return {

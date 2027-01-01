@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.chat.ChatHistoryPaging
 import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
@@ -8,6 +9,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -24,11 +26,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -113,10 +117,10 @@ private data class ChatReaderViewport(
 
 internal class ChatReaderNavigation(
   private val scope: CoroutineScope,
-  private val listState: LazyListState? = null,
+  val anchors: ChatReaderAnchors = ChatReaderAnchors(null),
   private val pauseFollowing: () -> Unit = {},
 ) {
-  val anchors = ChatReaderAnchors(listState)
+  private val listState = anchors.listState
 
   private data class Request(
     val job: Job,
@@ -202,17 +206,29 @@ internal fun rememberChatReaderAction(): ChatReaderAction {
   return action
 }
 
+private const val ChatHistoryPrefetchThresholdItems = 6
+
+@Composable
+internal fun rememberChatReaderAnchors(sessionKey: String): ChatReaderAnchors {
+  val listState = key(sessionKey) { rememberLazyListState() }
+  return remember(listState) { ChatReaderAnchors(listState) }
+}
+
 @Composable
 internal fun rememberChatReaderScrollController(
   sessionKey: String,
   timeline: ChatTimeline,
   historyLoading: Boolean,
   localSendAdmission: String? = null,
-  itemIndexOffset: Int = 0,
+  anchors: ChatReaderAnchors = rememberChatReaderAnchors(sessionKey),
+  historyPaging: ChatHistoryPaging = ChatHistoryPaging(),
+  onLoadOlderHistory: () -> Unit = {},
 ): ChatReaderScrollController {
-  val listState = key(sessionKey) { rememberLazyListState() }
+  val listState = checkNotNull(anchors.listState)
   val scope = key(sessionKey) { rememberCoroutineScope() }
   val targetTolerancePx = with(LocalDensity.current) { 24.dp.roundToPx() }
+  val itemIndexOffset = if (historyPaging.hasNewer) 1 else 0
+  val currentOnLoadOlderHistory by rememberUpdatedState(onLoadOlderHistory.takeIf { historyPaging.hasOlder && !historyPaging.loading && !historyPaging.failed })
   val currentTimeline by rememberUpdatedState(timeline)
   val currentItemIndexOffset by rememberUpdatedState(itemIndexOffset)
   val readerStateSaver = remember(sessionKey) { createChatReaderStateSaver(sessionKey) }
@@ -221,14 +237,16 @@ internal fun rememberChatReaderScrollController(
       mutableStateOf(ChatReaderState(ownerSessionKey = sessionKey))
     }
   var isUserScrolling by remember(sessionKey) { mutableStateOf(false) }
+  var transcriptDrag by remember(listState) { mutableStateOf<DragInteraction.Start?>(null) }
   var restoring by remember(sessionKey) { mutableStateOf(readerState.readingItemKey != null && readerState.followTarget == null) }
 
   val navigation =
-    remember(scope) {
-      ChatReaderNavigation(scope, listState) {
+    remember(scope, anchors) {
+      ChatReaderNavigation(scope, anchors) {
         // Explicit reading replaces the gesture; its idle must not restore following.
         // The viewport still hides Jump while the latest content remains visible.
         isUserScrolling = false
+        transcriptDrag = null
         restoring = false
         readerState = readerState.copy(followTarget = null, hasNewerContent = true)
       }
@@ -242,7 +260,12 @@ internal fun rememberChatReaderScrollController(
   }
   LaunchedEffect(navigation) {
     listState.interactionSource.interactions.collect { interaction ->
-      if (interaction is DragInteraction.Start) navigation.pause()
+      if (interaction is DragInteraction.Start) {
+        navigation.pause()
+        transcriptDrag = interaction
+      } else if (interaction is DragInteraction.Cancel && interaction.start === transcriptDrag) {
+        transcriptDrag = null
+      }
     }
   }
 
@@ -263,6 +286,14 @@ internal fun rememberChatReaderScrollController(
             navigation.cancelAutomatic()
           }
           return Offset.Zero
+        }
+
+        override suspend fun onPreFling(available: Velocity): Velocity {
+          val drag = transcriptDrag ?: return Velocity.Zero
+          currentCoroutineContext().job.invokeOnCompletion {
+            if (transcriptDrag === drag) transcriptDrag = null
+          }
+          return Velocity.Zero
         }
       }
     }
@@ -301,16 +332,20 @@ internal fun rememberChatReaderScrollController(
     if (index >= 0 || !historyLoading) restoring = false
   }
 
-  // Loading only changes empty-timeline transitions. A populated-history refresh
-  // must not cancel a moving scroll after its content version has been recorded.
-  LaunchedEffect(sessionKey, timeline, historyLoading && timeline.items.isEmpty()) {
-    val transition =
-      if (readerState.initialized) {
-        readerState.onTimelineChanged(timeline, historyLoading)
-      } else {
-        initialChatReaderTransition(timeline, ownerSessionKey = sessionKey)
+  if (!readerState.initialized) {
+    val initial = initialChatReaderTransition(timeline, ownerSessionKey = sessionKey)
+    if (!restoring && initial.scrollIndex != null) {
+      SideEffect {
+        listState.requestScrollToItem(initial.scrollIndex + itemIndexOffset)
+        readerState = initial.state
       }
-    applyTransition(transition)
+    }
+  } else {
+    // Loading only changes empty-timeline transitions. A populated-history refresh
+    // must not cancel a moving scroll after its content version has been recorded.
+    LaunchedEffect(sessionKey, timeline, historyLoading && timeline.items.isEmpty()) {
+      applyTransition(readerState.onTimelineChanged(timeline, historyLoading))
+    }
   }
 
   LaunchedEffect(sessionKey) {
@@ -341,6 +376,14 @@ internal fun rememberChatReaderScrollController(
         navigation.anchors.clearReading()
         isUserScrolling = true
         readerState = readerState.copy(followTarget = null)
+        if (transcriptDrag == null || !listState.lastScrolledForward) return@collect
+        val oldestVisible =
+          viewport.layout.visibleItemsInfo
+            .lastOrNull()
+            ?.index ?: return@collect
+        if (viewport.layout.totalItemsCount - 1 - oldestVisible <= ChatHistoryPrefetchThresholdItems) {
+          currentOnLoadOlderHistory?.invoke()
+        }
         return@collect
       } else if (isUserScrolling || resizedToFit) {
         isUserScrolling = false
@@ -352,9 +395,12 @@ internal fun rememberChatReaderScrollController(
       }
       if (readerState.followTarget != null) {
         navigation.anchors.clearReading()
-      } else if (navigation.anchors.needsCorrection()) {
+      } else {
+        val replyIndex = navigation.anchors.offscreenReplyIndex(currentTimeline)
+        if (replyIndex == null && !navigation.anchors.needsCorrection()) return@collect
         navigation
           .launch(this, automatic = true) {
+            if (replyIndex != null) listState.scrollToItem(replyIndex + currentItemIndexOffset)
             listState.scroll {
               if (readerState.followTarget == null) navigation.anchors.correct(::scrollBy)
             }
@@ -444,7 +490,7 @@ internal fun ChatReaderState.onTimelineChanged(
     timeline.latestUserMessageVersion != null && timeline.latestUserMessageVersion != latestUserMessageVersion
   if (hasNewUserTurn && followTarget != null) {
     // A live turn follows the bottom so the reply streams into view (parity with the
-    // iOS reader, #108692/#108693). Re-pinning the prompt here would hide the reply
+    // iOS reader). Re-pinning the prompt here would hide the reply
     // below the fold behind a jump pill.
     return updated.jumpToLatest(timeline)
   }

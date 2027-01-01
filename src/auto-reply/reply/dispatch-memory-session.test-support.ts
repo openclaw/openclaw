@@ -22,7 +22,6 @@ afterEach(async () => {
   }
 });
 
-/** Dispatch uses fixed transport fixtures while the real actor owns delivery settlement. */
 export async function createDispatchMemorySession(entry: InternalSessionEntry) {
   const scope = dispatchMemorySessionScope;
   const owner = createMemorySessionActorOwner({ agentId: scope.agentId, path: scope.storePath });
@@ -55,15 +54,6 @@ export async function createDispatchMemorySession(entry: InternalSessionEntry) {
         { actor, authority, agentId: scope.agentId, path: scope.storePath },
         consume,
       );
-    },
-    async patch(patch: Partial<InternalSessionEntry>): Promise<void> {
-      readSessionActorStorageResult(
-        await storage.mutate(
-          { type: "session.entry.patch", input: { operation: { kind: "fields", patch } } },
-          authority,
-        ),
-      );
-      sessionStoreMocks.currentEntry = { ...read() };
     },
   };
 }

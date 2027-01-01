@@ -1,10 +1,7 @@
-// Maps one transcript message entry to trajectory bundle events. Nested Code Mode calls become
-// standard tool.call/tool.result events owned by the assistant entry that issued their outer
-// call, so bundle readers see every tool call the run made.
 import type { AgentMessage } from "../agents/runtime/index.js";
 import { readOwnNestedToolActivity } from "../sessions/nested-tool-activity.js";
 
-type TranscriptMessageEvent = [type: string, data: Record<string, unknown>];
+type TranscriptMessageEvent = [type: string, data: Record<string, unknown>, timestamp?: number];
 
 function resolveMessageEventType(message: AgentMessage): string {
   if (message.role === "user") {
@@ -54,7 +51,6 @@ function extractAssistantToolCalls(
   });
 }
 
-/** `assistantEntryByCallId` carries call ownership across the entries of one branch. */
 export function transcriptMessageEvents(
   entryId: string,
   message: AgentMessage,
@@ -71,6 +67,7 @@ export function transcriptMessageEvents(
       [
         "tool.call",
         { toolCallId, name: toolName, arguments: nested.input, assistantEntryId, parentToolCallId },
+        nested.startedAt,
       ],
       [
         "tool.result",
@@ -85,6 +82,7 @@ export function transcriptMessageEvents(
             timestamp: nested.timestamp,
           },
         },
+        nested.timestamp,
       ],
     ];
   }

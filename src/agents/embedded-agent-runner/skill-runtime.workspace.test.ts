@@ -19,7 +19,6 @@ import { createInstalledSkillTools } from "../tools/installed-skill-tools.js";
 import { registerAgentWorkspaceAccess } from "../workspace-access.js";
 import { prepareEmbeddedSkills } from "./skill-runtime.js";
 
-// The skill-workshop plugin's manifest `agentSkillsDir`.
 const resolveWorkshopSkillsDir = (config: OpenClawConfig, agentId: string) =>
   resolveAgentSkillsRoot({ config, agentId, dirName: "workshop-skills" });
 
@@ -55,7 +54,7 @@ function prepare(
     sandbox: undefined,
     sessionAgentId: "main",
     includeCodeModeSkills,
-    applySkillEnvironment: false,
+    resolveSkillEnvironment: false,
   });
 }
 
@@ -114,7 +113,6 @@ it("keeps Code Mode file ownership despite an unavailable same-name pin", async 
     description: "Unavailable Library guide",
     metadata: JSON.stringify({ openclaw: { os: ["unsupported-test-platform"] } }),
   });
-  // Resolve the fixture pin without a Library database; instruction reads still use real files.
   libraryFixture.entries = loadWorkspaceSkills(library, { workspaceOnly: true });
   const config = {
     plugins: { allow: ["skill-workshop"] },

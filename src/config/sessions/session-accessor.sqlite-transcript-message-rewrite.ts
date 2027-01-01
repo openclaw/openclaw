@@ -37,7 +37,6 @@ type TranscriptMessageAnchorRewriteResult<TMessage> = {
   message: TMessage;
 };
 
-/** Worker and offline-maintenance adapter; runtime callers use the prepared worker operation. */
 export async function rewriteNativeTranscriptMessageAtAnchor<TMessage>(
   anchor: TranscriptEntryAnchor,
   rewriteMessage: (message: unknown) => TMessage | undefined,
@@ -68,14 +67,14 @@ export async function rewriteNativeTranscriptMessageAtAnchor<TMessage>(
           if (message === undefined) {
             return null;
           }
-          rewriteSqliteTranscriptEventRowsInTransaction(database, resolved, [
-            {
-              event: { ...event, message },
-              expectedEventJson: row.event_json,
-              seq: anchor.rawSeq,
-            },
-          ]);
-          const generation = readTranscriptGenerationInTransaction(database, resolved.sessionId);
+          const generation =
+            rewriteSqliteTranscriptEventRowsInTransaction(database, resolved, [
+              {
+                event: { ...event, message },
+                expectedEventJson: row.event_json,
+                seq: anchor.rawSeq,
+              },
+            ]) ?? readTranscriptGenerationInTransaction(database, resolved.sessionId);
           return generation ? { generation, message } : null;
         },
         toDatabaseOptions(resolved),
@@ -85,7 +84,6 @@ export async function rewriteNativeTranscriptMessageAtAnchor<TMessage>(
   );
 }
 
-/** Worker and offline-maintenance adapter; process-held incognito retains its native owner. */
 export async function rewriteNativeAssistantTranscriptMessageForRun(
   params: {
     scope: SessionTranscriptAccessScope;

@@ -26,6 +26,7 @@ export function registerModelRuntimeDirectiveTests({
       providerOverride: "openai",
       modelOverride: "gpt-5",
       agentRuntimeOverride: "codex",
+      agentRuntimeOverrideSource: "user",
     });
     const before = { ...sessionEntry };
     await vi.mocked(preparePublishedModelRuntimeChoice).withImplementation(
@@ -62,9 +63,32 @@ export function registerModelRuntimeDirectiveTests({
     expect(persistStickyModelSelection).not.toHaveBeenCalled();
   });
 
+  it("lets an explicit model choice load the native catalog", async () => {
+    const sessionEntry = createSessionEntry({
+      agentRuntimeOverride: "codex",
+      agentRuntimeOverrideSource: "user",
+    });
+    const load = vi.fn(async () => undefined);
+    await vi.mocked(preparePublishedModelRuntimeChoice).withImplementation(
+      async ({ prepareNativeCatalog }) => {
+        await prepareNativeCatalog?.(load);
+        return { kind: "ready", runtimeId: "codex", validate: () => undefined };
+      },
+      () =>
+        runHandleCommand("/model openai/gpt-4o", {
+          sessionEntry,
+          provider: "openai",
+          model: "gpt-5",
+        }),
+    );
+    expect(load).toHaveBeenCalledOnce();
+    expect(sessionEntry.modelOverride).toBe("gpt-4o");
+  });
+
   it("preserves an explicit runtime pin for a model switch within the same provider", async () => {
     const sessionEntry = createSessionEntry({
       agentRuntimeOverride: "codex",
+      agentRuntimeOverrideSource: "user",
       nativeRuntimeConsent: "codex",
     });
     await runHandleCommand("/model openai/gpt-4o", {

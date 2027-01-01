@@ -22,11 +22,9 @@ export type TemplatePluginRuntimeOptions = OpenClawStateDatabaseOptions & {
   reloadPlugins?: PluginInstallBatchReload;
   config?: OpenClawConfig;
   getCurrentConfig?: () => OpenClawConfig;
-  /** Keep the same required owners current before the enclosing installer's later effects. */
   onPluginRuntimeReady?: (assertCurrent: () => Promise<void>) => void;
   prepareEffect?: () => Promise<void>;
   assertForwardCurrent?: () => void;
-  /** The enclosing requirement phase owns nested package installs and compensation. */
   runtimeBatch?: PluginInstallRuntimeBatch;
   runtime?: RuntimeEnv;
 };
@@ -130,8 +128,6 @@ export async function runTemplatePluginBatch<T>(
       result = err(error);
     }
     completed = result;
-    // The callback has already completed its compensation. Capture final retained owners
-    // before releasing the lease; this package owner validates them again after activation.
     options.assertForwardCurrent?.();
     if (result.ok) {
       owners = await snapshotTemplatePluginInstallOwners(pluginIds, lease);

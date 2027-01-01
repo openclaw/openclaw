@@ -90,7 +90,11 @@ it.each([
               fs.copyFileSync(path.join(pluginRoot, file.name), path.join(fixtureRoot, file.name));
             }
           }
-          // The owning plugin, not config or upstream modalities, declares this route.
+          const profiles = path.join(pluginRoot, "model-profiles");
+          fs.cpSync(profiles, path.join(fixtureRoot, "model-profiles"), {
+            recursive: true,
+            filter: (file) => file === profiles || file.endsWith(".generated.ts"),
+          });
           const declared = readOpenRouterManifest();
           const models = declared.modelCatalog?.providers?.openrouter?.models;
           if (!models) {
@@ -105,7 +109,6 @@ it.each([
           );
           pluginRoot = fixtureRoot;
         } else {
-          // Keep the shipped manifest and actual SSRF/host boundary. Only HTTP I/O is synthetic.
           mockFetch(baseUrl + "/systemone");
         }
         const credential =
@@ -183,7 +186,6 @@ it.each([
           }),
           async () => {
             if (auth === "oauth-key") {
-              // PKCE persists an API key selected through the normal profile owner.
               await state.writeAuthProfiles({
                 version: 1,
                 profiles: {
@@ -209,8 +211,6 @@ it.each([
             if (!runtime) {
               throw new Error("Missing registered decision SDK");
             }
-            // Warm the lazy import before ProviderHost starts its operation deadline.
-            await import("./decision-inference.js");
             const options = () =>
               harness.decisionOptions({
                 agentId: "main",
@@ -250,6 +250,8 @@ it.each([
             });
             expect({ received, events }).toEqual({ received: [], events: [] });
             setRuntimeConfigSnapshot(cfg, sourceConfig);
+            await harness.warmPreparedDecisionHttp(registry, cfg, batch, options());
+            expect({ received, events }).toEqual({ received: [], events: [] });
             const outcome = await evaluate();
             expect(outcome, JSON.stringify({ outcome, received })).toMatchObject({
               status: "ok",
@@ -307,10 +309,18 @@ it.each([
             expect(events).toHaveLength(2);
             expect(events[1]?.costUsd).toBe(0);
             const legacy = { state: "Synthetic evidence", questions: batch.questions };
-            expect(await runtime.evaluate(legacy, options())).toMatchObject({
-              status: "unavailable",
-              reason: "unsupported-input",
+            const projected = await runtime.evaluate(legacy, options());
+            expect(projected).toMatchObject({
+              status: "ok",
+              result: { answers: { q: { probabilityTrue: 0.37 } } },
             });
+            expect(projected).not.toHaveProperty("result.metadata");
+            expect(projected).toHaveProperty("result.usage", {
+              inputTokens: 476,
+              outputTokens: 70,
+            });
+            expect(events).toHaveLength(3);
+            expect(events[2]).toMatchObject({ usage: { input: 476, output: 70 }, costUsd: 0 });
             cost = undefined;
             upstreamProvider = undefined;
             expect(await runtime.evaluate(legacy, options())).toMatchObject({
@@ -343,7 +353,6 @@ it.each([
               const providerEvaluate = provider.evaluate.bind(provider);
               let closedDuringPreparation = false;
               vi.spyOn(provider, "evaluate").mockImplementationOnce((offered, context) => {
-                // Revoke authority after preparation yields, before physical dispatch.
                 queueMicrotask(() => {
                   closedDuringPreparation = true;
                   selectModel("");
@@ -354,7 +363,6 @@ it.each([
               expect(closedDuringPreparation).toBe(true);
               setRuntimeConfigSnapshot(cfg, sourceConfig);
             }
-            // Authentication latches the generation; test it last so other errors prove recovery.
             for (const code of [413, 401]) {
               status = code;
               expect(await evaluate()).toMatchObject({

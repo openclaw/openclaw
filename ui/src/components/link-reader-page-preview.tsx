@@ -78,7 +78,6 @@ const renderPageContent = createPreviewRenderer<{
   ({ href, fallbackTitle, preview }) => preview.title || fallbackTitle || new URL(href).host,
 );
 
-/** Presentation only; the shared hover owner controls lifetime, focus and requests. */
 export function renderPagePreview(
   card: HTMLDivElement,
   href: string,

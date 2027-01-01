@@ -1,14 +1,42 @@
+import { visibleMessagingToolEvidence } from "../../embedded-agent-messaging-evidence.js";
 import { MAX_MESSAGING_HISTORY_ENTRIES } from "../../embedded-agent-messaging-history.js";
 import { hasAsyncActivity } from "./attempt-terminal-evidence.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
-/** Project settled facts, retaining prior generations without collapsing repeated sends. */
+export function copyMessagingToolHistory(
+  attempt: Pick<
+    EmbeddedRunAttemptResult,
+    | "messagingToolSentTargets"
+    | "messagingToolSentTexts"
+    | "messagingToolSentMediaUrls"
+    | "messagingToolSourceReplyPayloads"
+  >,
+  previous?: Partial<EmbeddedRunAttemptResult>,
+) {
+  const append = <T>(current: T[], before: T[] | undefined): T[] =>
+    previous ? [...(before ?? []), ...current].slice(-MAX_MESSAGING_HISTORY_ENTRIES) : current;
+  return {
+    ...visibleMessagingToolEvidence(
+      append(attempt.messagingToolSentTargets, previous?.messagingToolSentTargets),
+      append(attempt.messagingToolSentTexts, previous?.messagingToolSentTexts),
+    ),
+    messagingToolSentMediaUrls: append(
+      attempt.messagingToolSentMediaUrls,
+      previous?.messagingToolSentMediaUrls,
+    ),
+    messagingToolSourceReplyPayloads: previous
+      ? append(
+          attempt.messagingToolSourceReplyPayloads ?? [],
+          previous.messagingToolSourceReplyPayloads,
+        )
+      : attempt.messagingToolSourceReplyPayloads,
+  };
+}
+
 export function copyAttemptDeliveryState(
   attempt: EmbeddedRunAttemptResult & { asyncWorkStarted?: true },
   previous?: Partial<EmbeddedRunAttemptResult> & { asyncWorkStarted?: true },
 ) {
-  const append = <T>(current: T[], before: T[] | undefined): T[] =>
-    previous ? [...(before ?? []), ...current].slice(-MAX_MESSAGING_HISTORY_ENTRIES) : current;
   return {
     latestMcpAppChannelView: attempt.latestMcpAppChannelView ?? previous?.latestMcpAppChannelView,
     latestMcpConnectAction: attempt.latestMcpConnectAction ?? previous?.latestMcpConnectAction,
@@ -21,24 +49,7 @@ export function copyAttemptDeliveryState(
       attempt.didDeliverSourceReplyViaMessageTool === true,
     didSendDeterministicApprovalPrompt:
       previous?.didSendDeterministicApprovalPrompt || attempt.didSendDeterministicApprovalPrompt,
-    messagingToolSentTexts: append(
-      attempt.messagingToolSentTexts,
-      previous?.messagingToolSentTexts,
-    ),
-    messagingToolSentMediaUrls: append(
-      attempt.messagingToolSentMediaUrls,
-      previous?.messagingToolSentMediaUrls,
-    ),
-    messagingToolSentTargets: append(
-      attempt.messagingToolSentTargets,
-      previous?.messagingToolSentTargets,
-    ),
-    messagingToolSourceReplyPayloads: previous
-      ? append(
-          attempt.messagingToolSourceReplyPayloads ?? [],
-          previous.messagingToolSourceReplyPayloads,
-        )
-      : attempt.messagingToolSourceReplyPayloads,
+    ...copyMessagingToolHistory(attempt, previous),
     successfulCronAdds: previous?.successfulCronAdds
       ? previous.successfulCronAdds + (attempt.successfulCronAdds ?? 0)
       : attempt.successfulCronAdds,

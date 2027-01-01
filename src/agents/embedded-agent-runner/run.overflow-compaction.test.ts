@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
-import { delegateCompactionToRuntime } from "../../context-engine/delegate.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../context-engine/host-compat.js";
 import { buildContextEngineRuntimeSettings } from "../../context-engine/runtime-settings.js";
 import type {
@@ -12,6 +11,9 @@ import type {
   ContextEngineSessionTarget,
 } from "../../context-engine/types.js";
 import { getAgentRunLifecycleGeneration } from "../../infra/agent-run-registry.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import {
   prepareSystemAgentRunAdmission,
@@ -63,10 +65,7 @@ const baseRunParams = {
 
 const recoveryRequest = {
   tokenBudget: 200_000,
-  trigger: "overflow",
   diagId: "diag-1",
-  attempt: 1,
-  maxAttempts: 3,
 } satisfies Parameters<typeof compactForRecovery>[1];
 
 function makeContextEngine(
@@ -158,6 +157,109 @@ function recover(
 describe("compactEmbeddedRunForRecovery", () => {
   beforeEach(() => vi.resetAllMocks());
 
+  const originalRequest = { role: "user" as const, content: "original request", timestamp: 1 };
+  const requestAdmission: UserTurnTranscriptAdmissionReceipt = {
+    agentId: "main",
+    sessionKey: "agent:main:session-1",
+    sessionId: "session-1",
+    storePath: "/tmp/workspace/openclaw-agent.sqlite",
+    generation: "generation-1",
+    entryId: "original-user-entry",
+    rawSeq: 1,
+    effectiveParentId: null,
+    activeMessagePosition: 0,
+    logicalTurnId: "turn-1",
+    role: "user",
+  };
+
+  function recorderWithAdmission(admission?: UserTurnTranscriptAdmissionReceipt) {
+    const recorder = createUserTurnTranscriptRecorder({
+      message: originalRequest,
+      target: () => undefined,
+    });
+    if (admission) {
+      recorder.markRuntimePersisted(originalRequest, admission);
+    }
+    return recorder;
+  }
+
+  it.each(["budget", "overflow"] as const)(
+    "exposes the original admitted user entry during forced %s recovery",
+    async (reason) => {
+      const notification: PersistedUserTurnMessage = {
+        role: "user",
+        content: "inter-session notification",
+        timestamp: 2,
+        provenance: { kind: "inter_session" },
+      };
+      const compact = vi.fn<ContextEngine["compact"]>(async () => ({
+        ok: true,
+        compacted: false,
+      }));
+      await recover(
+        {
+          runParams: {
+            ...baseRunParams,
+            userTurnTranscriptRecorder: recorderWithAdmission(requestAdmission),
+          },
+          attempt: makeAttemptResult({
+            messagesSnapshot: [originalRequest, notification],
+          }),
+          contextEngine: makeContextEngine(compact),
+        },
+        reason === "budget" ? { trigger: "budget" } : {},
+      );
+      expect(compact).toHaveBeenCalledOnce();
+      const params = compact.mock.calls[0]![0];
+      expect(params).toMatchObject({
+        force: true,
+        reason,
+        compactionTarget: "budget",
+        runtimeContext: { requestFromEntryId: "original-user-entry" },
+      });
+      expect(readCompactionAccountingRecorder(params.runtimeContext)?.requestFromEntryId).toBe(
+        "original-user-entry",
+      );
+      for (const key of [
+        "requestAdmission",
+        "admission",
+        "userTurnTranscriptRecorder",
+        "storePath",
+      ]) {
+        expect(params.runtimeContext).not.toHaveProperty(key);
+      }
+    },
+  );
+
+  it.each([
+    { name: "no recorder" },
+    { name: "no receipt", recorder: true },
+    { name: "another agent", receipt: { agentId: "other" } },
+    { name: "another session key", receipt: { sessionKey: "agent:main:other" } },
+    { name: "a stale session ID", receipt: { sessionId: "previous-session" } },
+    { name: "another store", receipt: { storePath: "/tmp/other/openclaw-agent.sqlite" } },
+    { name: "an empty entry ID", receipt: { entryId: "" } },
+    { name: "a blank entry ID", receipt: { entryId: " \t " } },
+  ])("omits the public request entry with $name", async ({ receipt, recorder }) => {
+    const compact = vi.fn<ContextEngine["compact"]>(async () => ({
+      ok: true,
+      compacted: false,
+    }));
+    await recover({
+      runParams: {
+        ...baseRunParams,
+        userTurnTranscriptRecorder: receipt
+          ? recorderWithAdmission({ ...requestAdmission, ...receipt })
+          : recorder
+            ? recorderWithAdmission()
+            : undefined,
+      },
+      contextEngine: makeContextEngine(compact),
+    });
+    expect(compact).toHaveBeenCalledOnce();
+    expect(compact.mock.calls[0]![0].runtimeContext).not.toHaveProperty("requestFromEntryId");
+  });
+
   it("carries locked model, auth, fallback, cache, and overflow facts into compaction", async () => {
     const qualityFacts = { qualityDegraded: true, summaryRefused: true } as const;
     const onAgentEvent = vi.fn();
@@ -232,37 +334,6 @@ describe("compactEmbeddedRunForRecovery", () => {
     });
   });
 
-  it("lets delegated native timeout recovery use its progress-aware watchdog", async () => {
-    vi.useFakeTimers();
-    try {
-      compactRuntimeMocks.compactEmbeddedAgentSessionOnDemand.mockImplementationOnce(
-        (params: { compactionTimeoutReset?: () => void }) =>
-          new Promise((resolve) => {
-            setTimeout(() => params.compactionTimeoutReset?.(), 900);
-            setTimeout(() => resolve({ ok: true, compacted: false }), 1_100);
-          }),
-      );
-      const pending = recover(
-        {
-          runParams: {
-            ...baseRunParams,
-            config: { agents: { defaults: { compaction: { timeoutSeconds: 1 } } } },
-          },
-          contextEngine: makeContextEngine(delegateCompactionToRuntime, false),
-        },
-        { trigger: "timeout_recovery", diagId: "diag-timeout_recovery" },
-      );
-      const assertion = expect(pending).resolves.toMatchObject({
-        result: { ok: true, compacted: false },
-      });
-      await vi.advanceTimersByTimeAsync(1_100);
-      await assertion;
-      expect(compactRuntimeMocks.compactEmbeddedAgentSessionOnDemand).toHaveBeenCalledOnce();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it("does not trust the active run fallback during recovery compaction", async () => {
     const compact = vi.fn(async (params: { runtimeContext?: ContextEngineRuntimeContext }) => {
       await params.runtimeContext?.llm?.complete({
@@ -319,7 +390,6 @@ describe("compactEmbeddedRunForRecovery", () => {
         recorder?.recordCompaction?.({
           tokensBefore: 120,
           tokensAfter: 40,
-          compactionKind: "context-engine",
         });
         state.observeContextAccounting({ kind: "model", contextTokens: 20, successful: false });
         if (outcome === "failed") {

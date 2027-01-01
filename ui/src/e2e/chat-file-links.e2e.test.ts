@@ -64,7 +64,6 @@ suite.define(() => {
         download: { mode: "url" },
       };
       const gateway = await installMockGateway(page, {
-        // The original row need not be in the rendered history window.
         historyMessages: [chatMessage("assistant", `[Original survey](${href})`)],
         methodResponses: {
           "artifacts.list": {
@@ -83,6 +82,7 @@ suite.define(() => {
       await page.route("**/api/chat/media/outgoing/**", (route) =>
         route.fulfill({ status: 200, contentType: "application/json", body: original }),
       );
+      await page.setViewportSize({ width: 390, height: 844 });
       await page.goto(`${suite.server.baseUrl}chat`);
       const composer = page.getByRole("textbox", { name: "Chat composer", exact: true });
       await composer.fill("Keep this unsent note.");
@@ -91,6 +91,11 @@ suite.define(() => {
       await link.click();
       const fileView = page.locator(".sidebar-file-view:visible");
       await polledText(fileView).toContain("Canal survey");
+      await page
+        .locator(".chat-mobile-host__header")
+        .getByRole("button", { name: "Close" })
+        .click();
+      await page.setViewportSize({ width: 1280, height: 900 });
       expect(page.url()).toBe(chatUrl);
       expect(await composer.inputValue()).toBe("Keep this unsent note.");
       expect(await gateway.getRequests("sessions.files.get")).toHaveLength(0);
@@ -551,7 +556,6 @@ suite.define(() => {
       expect((await gateway.getRequests("sessions.files.get"))[1]?.params).toMatchObject({
         path: "README.md",
       });
-      // The unified catalog keeps session origin; an authored absolute link exercises alias deduplication.
       await page
         .locator('a.markdown-file-link[data-file-path="/workspace/packages/app/README.md"]')
         .click();
@@ -768,7 +772,6 @@ suite.define(() => {
           expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(viewport.width);
           expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(viewport.height);
           expect(await code.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
-          // The hover bridge keeps the preview available for selection and scrolling.
           await code.hover();
           await code.click();
           await page.keyboard.press("End");

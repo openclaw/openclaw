@@ -11,7 +11,6 @@ it("reuses matchers across distinct structured and text diagnostic values", () =
   };
   redact(0);
   let constructed = 0;
-  // Preserve native instanceof behavior while counting allocations at the public entry points.
   vi.stubGlobal(
     "RegExp",
     new Proxy(RegExp, {

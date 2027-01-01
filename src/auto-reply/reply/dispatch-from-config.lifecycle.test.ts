@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import "./dispatch-from-config.abort-and-dedupe.test-utils.js";
 import "./dispatch-from-config.lifecycle-and-bindings.test-utils.js";
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import type {
   ReplyOperation,
   ReplyOperationRunState,
 } from "../../sessions/session-controller.contracts.js";
+import { expectPartialCall } from "../../test-utils/expect-partial-call.js";
 import {
   createDispatcher,
   diagnosticMocks,
@@ -26,6 +28,23 @@ import { buildTestCtx } from "./test-ctx.js";
 
 describe("dispatchReplyFromConfig", () => {
   beforeEach(describe0BeforeEach0);
+
+  it("does not report a queued reply as successful when a reset cancels it before dispatch", async () => {
+    setNoAbort();
+    const reset = createAgentRunDirectAbortError("reset");
+    await expect(
+      dispatchReplyFromConfig({
+        ctx: buildTestCtx({
+          Provider: "webchat",
+          ChatType: "direct",
+          SessionKey: "agent:main:main",
+        }),
+        cfg: emptyConfig,
+        dispatcher: createDispatcher(),
+        replyOptions: { abortSignal: AbortSignal.abort(reset) },
+      }),
+    ).rejects.toBe(reset);
+  });
 
   it("audits an aborted prepared-runtime wait as a skipped reply operation", async () => {
     setNoAbort();
@@ -67,12 +86,10 @@ describe("dispatchReplyFromConfig", () => {
       outcome: "skipped",
       reasonCode: "reply_operation_aborted",
     });
-    expect(diagnosticMocks.logMessageProcessed).toHaveBeenCalledWith(
-      expect.objectContaining({
-        outcome: "skipped",
-        reason: "reply_operation_aborted",
-      }),
-    );
+    expectPartialCall(diagnosticMocks.logMessageProcessed, {
+      outcome: "skipped",
+      reason: "reply_operation_aborted",
+    });
     const preparedSignal = preparedLookup.mock.calls[0]?.[0].abortSignal;
     expect(preparedSignal).toBeInstanceOf(AbortSignal);
     expect(preparedSignal?.aborted).toBe(true);
@@ -110,26 +127,20 @@ describe("dispatchReplyFromConfig message session identity", () => {
   };
 
   it("stamps the admitted agent turn session id on the processed message event", async () => {
-    // A /new continuation admits a fresh session mid-turn; the pre-admission
-    // capture on the lifecycle would group the message with the prior conversation.
     await dispatchWithAdmittedOwner(admittedOwnerFor("agent:main:main", "admitted-session-id"));
-    expect(diagnosticMocks.logMessageProcessed).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: "admitted-session-id",
-        sessionKey: "agent:main:main",
-        outcome: "completed",
-      }),
-    );
+    expectPartialCall(diagnosticMocks.logMessageProcessed, {
+      sessionId: "admitted-session-id",
+      sessionKey: "agent:main:main",
+      outcome: "completed",
+    });
   });
 
   it("keeps the captured id when the admitted owner targets another session key", async () => {
     await dispatchWithAdmittedOwner(admittedOwnerFor("agent:other:main", "admitted-other"));
-    expect(diagnosticMocks.logMessageProcessed).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionKey: "agent:main:main",
-        sessionId: undefined,
-        outcome: "completed",
-      }),
-    );
+    expectPartialCall(diagnosticMocks.logMessageProcessed, {
+      sessionKey: "agent:main:main",
+      sessionId: undefined,
+      outcome: "completed",
+    });
   });
 });

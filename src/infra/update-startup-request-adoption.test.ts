@@ -6,16 +6,6 @@ import {
   resetUpdateFixtureModules,
 } from "./update-fixture.test-support.js";
 
-let { createTestGatewayScheduler } = await import("../test-utils/gateway-scheduler-clock.js");
-let { createOpenClawTestState } = await import("../test-utils/openclaw-test-state.js");
-let { createUpdateRun } = await import("./update-run-ledger.js");
-
-async function importUpdateFixtureModules() {
-  ({ createTestGatewayScheduler } = await import("../test-utils/gateway-scheduler-clock.js"));
-  ({ createOpenClawTestState } = await import("../test-utils/openclaw-test-state.js"));
-  ({ createUpdateRun } = await import("./update-run-ledger.js"));
-}
-
 const checkUpdateStatus = vi.hoisted(() =>
   vi.fn<typeof import("./update-check.js").checkUpdateStatus>(),
 );
@@ -32,15 +22,15 @@ it.each(["complete", "attached-close", "before-ready-close"])(
   "preserves early discovery through scheduler adoption: %s",
   async (outcome) => {
     await resetUpdateFixtureModules();
-    await importUpdateFixtureModules();
+    const { createTestGatewayScheduler } = await import("../test-utils/gateway-scheduler-clock.js");
+    const { createOpenClawTestState } = await import("../test-utils/openclaw-test-state.js");
     const state = await createOpenClawTestState({ label: "update-request-adoption" });
     const startup = await import("./update-startup.js");
     const updateScheduler = await import("./update-startup-scheduler.js");
     const { createGatewayUpdateLifecycle } = await import("./update-check-lifecycle.js");
     const { createDeferredGatewayUpdateCheck } =
       await import("../gateway/server-startup-update-check.js");
-    const { resolveGatewayUpdateAdmission } =
-      await import("../gateway/server-methods/update-admission.js");
+    const { updateRunHandler } = await import("../gateway/server-methods/update-run.js");
     const scheduler = createTestGatewayScheduler();
     const ready = createDeferred();
     const started = createDeferred<AbortSignal | undefined>();
@@ -71,7 +61,7 @@ it.each(["complete", "attached-close", "before-ready-close"])(
     const requests: Promise<unknown>[] = [
       startup.getUpdateEffectiveChannel(),
       deferred
-        ? resolveGatewayUpdateAdmission(createUpdateRun({ trigger: "api" }).runId)
+        ? Promise.resolve(updateRunHandler({ params: {}, respond: vi.fn() } as never))
         : lifecycle.initialize(),
     ];
     try {

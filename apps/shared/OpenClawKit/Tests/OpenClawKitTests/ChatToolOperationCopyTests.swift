@@ -136,6 +136,15 @@ struct ChatToolOperationCopyTests {
             #"{"ok":false,"reason":"disabled"}"#,
             nil,
             "Clear reactions"),
+        ("knowledge_merge", #"{"undo":true}"#, .succeeded, #"{"state":"published"}"#, nil, nil, "Undid a page merge"),
+        ("knowledge_history", #"{"sequence":2}"#, .succeeded, nil, nil, nil, "Inspected knowledge revision"),
+        ("knowledge_status", #"{"view":"diagnostics"}"#, .succeeded, nil, nil, nil, "Checked knowledge vault"),
+        (
+            "knowledge_timeline", #"{"mode":"last_seen","entity":"notebook"}"#, .succeeded, nil, nil, nil,
+            "Read latest dated context"),
+        (
+            "knowledge_timeline", #"{"mode":"day","date":"2026-12-04"}"#, .succeeded, nil, nil, nil,
+            "Read knowledge for a day"),
         (
             "knowledge_attach",
             #"{"final":true}"#,
@@ -390,6 +399,86 @@ struct ChatToolOperationCopyTests {
             "Research",
             "Read chat Research"),
         ("sessions_history", #"{"sessionKey":"agent:main:subagent:x"}"#, .succeeded, nil, nil, nil, "Read chat"),
+        (
+            "dismiss_task",
+            #"{"task_id":"t"}"#,
+            .succeeded,
+            #"{"task_id":"t","dismissed":false}"#,
+            nil,
+            nil,
+            "Dismiss task"),
+        (
+            "dismiss_task",
+            #"{"task_id":"t"}"#,
+            .succeeded,
+            nil,
+            nil,
+            nil,
+            "Dismiss task"),
+        (
+            "dismiss_task",
+            #"{"task_id":"t"}"#,
+            .succeeded,
+            nil,
+            #"{"task_id":"t","dismissed":true}"#,
+            nil,
+            "Dismissed task"),
+        (
+            "session_project",
+            #"{"action":"move"}"#,
+            .succeeded,
+            #"{"status":"started"}"#,
+            nil,
+            nil,
+            "Move chat to project"),
+        (
+            "session_project",
+            #"{"action":"move"}"#,
+            .succeeded,
+            #"{"status":"moved"}"#,
+            nil,
+            nil,
+            "Moved chat to project"),
+        (
+            "crabbox",
+            #"{"action":"create"}"#,
+            .succeeded,
+            #"{"reused":true}"#,
+            nil,
+            nil,
+            "Create Crabbox"),
+        (
+            "crabbox",
+            #"{"action":"create"}"#,
+            .succeeded,
+            nil,
+            #"Created Crabbox box-1."#,
+            nil,
+            "Created Crabbox"),
+        (
+            "crabbox",
+            #"{"action":"stop"}"#,
+            .succeeded,
+            #"{"stopped":true}"#,
+            nil,
+            nil,
+            "Stop Crabbox"),
+        (
+            "crabbox",
+            #"{"action":"stop"}"#,
+            .succeeded,
+            nil,
+            #"Crabbox box-1 is detached from this conversation."#,
+            nil,
+            "Stopped Crabbox"),
+        (
+            "workboard_board_archive",
+            #"{"dryRun":true}"#,
+            .succeeded,
+            nil,
+            nil,
+            nil,
+            "Archive workboard"),
         ("agents_wait", #"{"ids":["run"]}"#, .succeeded, nil, nil, nil, "Waited for agents"),
         ("read", #"{"path":"Sources/Header.swift"}"#, .succeeded, nil, nil, nil, "Read Header.swift"),
         ("read", #"{"path":"Sources/Header.swift"}"#, .failed, nil, nil, nil, "Couldn't read Header.swift"),
@@ -408,7 +497,7 @@ struct ChatToolOperationCopyTests {
         case .running: .running
         case .succeeded: .finished
         case .failed: .failed
-        case .other: .unavailable
+        case .other, .unknown: .unavailable
         }
         for (field, prefix) in [("arguments", ""), ("input", "mcp__openclaw__"), ("args", "mcp_openclaw_")] {
             let name = prefix + item.name

@@ -20,7 +20,6 @@ import type {
   SessionTranscriptWorkerValues,
 } from "./session-transcript-worker.types.js";
 
-/** A later display reset may leave this failed visibility lookup unconsumed. */
 export class SessionHistoryDeltaPreparationError extends Error {
   constructor(
     readonly partial: SessionHistoryDelta,
@@ -65,7 +64,6 @@ export function encodeSessionTranscriptRequestError(
     request.kind === "history-page" &&
     request.request.kind === "delta"
   ) {
-    // Auxiliary readers may need retirement before the host consumes partial visibility facts.
     return { kind: "delta-visibility", partial: error.partial };
   }
   if (
@@ -73,6 +71,7 @@ export function encodeSessionTranscriptRequestError(
     request.kind === "history-page" &&
     (request.request.kind === "message-lookup" ||
       request.request.kind === "message-by-id" ||
+      request.request.kind === "messages-by-ids" ||
       request.request.kind === "rpc-message" ||
       request.request.kind === "message-count" ||
       request.request.kind === "artifacts" ||
@@ -98,7 +97,6 @@ export function unwrapSessionTranscriptWorkerReply<
   throw decodeSessionTranscriptWorkerReadError(reply.error);
 }
 
-/** Decode a positively identified domain failure without classifying transport rejections. */
 export function decodeSessionTranscriptWorkerReadError(
   failure: SessionTranscriptWorkerReadError,
 ): Error {
@@ -125,7 +123,6 @@ export function decodeSessionTranscriptWorkerReadError(
   return new SessionTranscriptReadFenceError(failure.message);
 }
 
-/** Keep read and cleanup failures together through the worker error graph. */
 export function sessionHistoryCleanupError(
   error: unknown,
   cleanupError: unknown,

@@ -78,6 +78,13 @@ it("fences response completion from a closed Google provider generation", async 
 });
 
 describe("Google lazy realtime voice", () => {
+  it("declares before the provider module loads that Live never announces response starts", () => {
+    const { bridge } = createLazyRealtimeBridge();
+
+    expect(createRealtimeBridgeMock).not.toHaveBeenCalled();
+    expect(bridge.announcesResponseStart).toBe(false);
+  });
+
   it("evicts the oldest lazy audio when the startup chunk limit is reached", async () => {
     const { bridge } = createLazyRealtimeBridge();
 

@@ -1,7 +1,7 @@
-import { stripCompactionReplayCheckpoint } from "../../../../ai/src/transports/provider-compaction-checkpoint.js";
 import {
   getOpenClawSystemUpdateKind,
   isSystemPromptUpdateBoundary,
+  retireRuntimeContextPromptUpdate,
 } from "../../operator-messages.js";
 import type { AgentMessage } from "../../types.js";
 import {
@@ -15,6 +15,12 @@ import {
   projectPlacedBackgroundResultMessage,
   readBackgroundResultPlacement,
 } from "./background-result-placement.js";
+import {
+  collectImageOmissions,
+  type ImageOmission,
+  omitMessageImages,
+  readImageOmissions,
+} from "./image-omission.js";
 import { selectResetKeptMessageFacts, type ToolPairingMessageFact } from "./tool-pairing-facts.js";
 import { collectToolPairingMessageFact, selectResetKeptEntries } from "./tool-result-pairing.js";
 import { isTranscriptArtifactProvider } from "./transcript-model.js";
@@ -22,11 +28,9 @@ import { isTranscriptArtifactProvider } from "./transcript-model.js";
 const SESSION_HISTORY_PRELUDE = Symbol.for("openclaw.sessionHistoryPrelude");
 
 function isExcludedCustomMessage(entry: Extract<SessionTreeEntry, { type: "custom_message" }>) {
-  // Existing failure receipts predate the generic context exclusion marker.
   return entry.excludeFromContext === true || entry.customType === "run-failed-before-reply";
 }
 
-/** The same semantic cut is used before payload acquisition and when building messages. */
 function resolveSessionContextWindow(
   entries: readonly { id: string; type: string; firstKeptEntryId?: string }[],
 ): { boundaryIndex: number; firstKeptIndex: number } {
@@ -43,11 +47,9 @@ function resolveSessionContextWindow(
   };
 }
 
-/** Project persisted session entries into the message shared by replay and summarization. */
 export function projectSessionEntryMessage(entry: SessionTreeEntry): AgentMessage | undefined {
   switch (entry.type) {
     case "message":
-      // Display-only history stays persisted but never enters replay or summarization.
       return "excludeFromContext" in entry.message && entry.message.excludeFromContext === true
         ? undefined
         : entry.message;
@@ -71,7 +73,6 @@ export function projectSessionEntryMessage(entry: SessionTreeEntry): AgentMessag
   }
 }
 
-/** Payload-free context selection; invalid placements are validated only when selected. */
 export type SessionContextEntryFact = {
   id: string;
   type: SessionTreeEntry["type"];
@@ -82,17 +83,19 @@ export type SessionContextEntryFact = {
   excluded: boolean;
   promptBoundary: boolean;
   promptUpdate: boolean;
-  placementResultIds?: readonly string[] | "invalid";
+  placementResultIds?: readonly string[] | { invalid: string };
+  imageOmissions?: readonly ImageOmission[];
 };
 
 export function collectSessionContextEntryFact(entry: SessionTreeEntry): SessionContextEntryFact {
   let placementResultIds: SessionContextEntryFact["placementResultIds"];
   try {
     placementResultIds = readBackgroundResultPlacement(entry)?.resultEntryIds.slice();
-  } catch {
-    placementResultIds = "invalid";
+  } catch (error) {
+    placementResultIds = { invalid: error instanceof Error ? error.message : String(error) };
   }
   const message = entry.type === "message" ? entry.message : undefined;
+  const imageOmissions = readImageOmissions(entry);
   return {
     id: entry.id,
     type: entry.type,
@@ -110,6 +113,7 @@ export function collectSessionContextEntryFact(entry: SessionTreeEntry): Session
     promptBoundary: isSystemPromptUpdateBoundary(entry),
     promptUpdate: getOpenClawSystemUpdateKind(entry) === "prompt-update",
     placementResultIds,
+    ...(imageOmissions.length ? { imageOmissions } : {}),
   };
 }
 
@@ -141,9 +145,9 @@ type ContextSelectionSource<T> = {
   resetKept: (entries: T[]) => ReadonlySet<ContextEntry>;
   promptUpdate: (entry: T) => boolean;
   excluded: (entry: T) => boolean;
+  imageOmissions: (entries: readonly T[]) => ReadonlyMap<string, ImageOmission>;
 };
 
-/** Array callers preserve entry identities and lazy projection/validation timing. */
 export function* iterateSessionContextEntries<T extends SessionTreeEntry>(
   pathEntries: readonly T[],
 ) {
@@ -159,18 +163,18 @@ export function* iterateSessionContextEntries<T extends SessionTreeEntry>(
         : entry.type === "message" &&
           "excludeFromContext" in entry.message &&
           entry.message.excludeFromContext === true,
+    imageOmissions: collectImageOmissions,
   });
 }
 
-/** Select the canonical window using only navigation and tool-pairing facts. */
 export function* iterateSessionContextEntryFacts<T extends SessionContextEntryFact>(
   pathEntries: readonly T[],
 ) {
   yield* iterateContextSource(pathEntries, {
     promptBoundary: (entry) => entry.promptBoundary,
     placement: (entry) => {
-      if (entry.placementResultIds === "invalid") {
-        throw new Error("Invalid background result placement marker");
+      if (entry.placementResultIds && "invalid" in entry.placementResultIds) {
+        throw new Error(entry.placementResultIds.invalid);
       }
       return entry.placementResultIds;
     },
@@ -178,15 +182,27 @@ export function* iterateSessionContextEntryFacts<T extends SessionContextEntryFa
     resetKept: (entries) => new Set(selectResetKeptContextEntryFacts(entries)),
     promptUpdate: (entry) => entry.promptUpdate,
     excluded: (entry) => entry.excluded,
+    imageOmissions: (entries) =>
+      new Map(
+        entries.flatMap((entry) =>
+          (entry.imageOmissions ?? []).map((omission) => [omission.id, omission] as const),
+        ),
+      ),
   });
 }
 
 function* iterateContextSource<T extends ContextEntry>(
   pathEntries: readonly T[],
   source: ContextSelectionSource<T>,
-): Generator<{ entry: T; placement?: T; context: "current" | "retained" | "reset-retained" }> {
+): Generator<{
+  entry: T;
+  placement?: T;
+  context: "current" | "retained" | "reset-retained";
+  beforePromptBoundary?: true;
+  imageOmission?: ImageOmission;
+}> {
+  const imageOmissions = source.imageOmissions(pathEntries);
   const { boundaryIndex, firstKeptIndex } = resolveSessionContextWindow(pathEntries);
-  // A rebuilt prefix retires prompt overrides; retained turns still own their runtime facts.
   const operatorBoundaryIndex = pathEntries.findLastIndex(source.promptBoundary);
   const boundary = pathEntries[boundaryIndex];
   let byId: Map<string, T> | undefined;
@@ -260,11 +276,16 @@ function* iterateContextSource<T extends ContextEntry>(
     ) {
       continue;
     }
-    yield { entry, context };
+    const imageOmission = imageOmissions.get(entry.id);
+    yield {
+      entry,
+      context,
+      ...(index < operatorBoundaryIndex ? { beforePromptBoundary: true } : {}),
+      ...(imageOmission ? { imageOmission } : {}),
+    };
   }
 }
 
-/** Hydrate selected messages lazily so bounded consumers can stop before later payloads. */
 export function* iterateSessionContextMessages<T extends SessionTreeEntry>(
   pathEntries: readonly T[],
   readEntry: (entry: T) => SessionTreeEntry = (entry) => entry,
@@ -277,13 +298,20 @@ export function* iterateSessionContextMessages<T extends SessionTreeEntry>(
   }
 }
 
-/** Project one selected entry without changing its canonical position or retained context. */
 export function projectSessionContextMessage<T extends SessionTreeEntry>(
   {
     entry,
     placement,
     context,
-  }: { entry: T; placement?: T; context: "current" | "retained" | "reset-retained" },
+    beforePromptBoundary,
+    imageOmission,
+  }: {
+    entry: T;
+    placement?: T;
+    context: "current" | "retained" | "reset-retained";
+    beforePromptBoundary?: true;
+    imageOmission?: ImageOmission;
+  },
   readEntry: (entry: T) => SessionTreeEntry = (selected) => selected,
 ): AgentMessage | undefined {
   if (entry.type === "reset") {
@@ -293,18 +321,20 @@ export function projectSessionContextMessage<T extends SessionTreeEntry>(
   if (hydrated.type === "branch_summary" && !hydrated.summary) {
     return undefined;
   }
-  // Explicit reset retention can include otherwise excluded user/assistant messages.
   let message =
     placement && hydrated.type === "message"
       ? projectPlacedBackgroundResultMessage(hydrated.message)
       : context === "reset-retained" && hydrated.type === "message"
         ? hydrated.message
         : projectSessionEntryMessage(hydrated);
+  if (message && beforePromptBoundary && message.role === "custom") {
+    message = retireRuntimeContextPromptUpdate(message);
+  }
   if (!message) {
     return undefined;
   }
-  if (context !== "current" && message.role === "assistant") {
-    message = stripCompactionReplayCheckpoint(message);
+  if (imageOmission) {
+    message = omitMessageImages(message, imageOmission);
   }
   if (context === "reset-retained" && (message.role === "user" || message.role === "assistant")) {
     message = { ...message };
@@ -317,7 +347,6 @@ export function projectSessionContextMessage<T extends SessionTreeEntry>(
   return message;
 }
 
-/** Build model context from an ordered session branch and its latest state markers. */
 export function buildSessionContext(pathEntries: readonly SessionTreeEntry[]): SessionContext {
   let thinkingLevel = "off";
   let model: { provider: string; modelId: string } | null = null;

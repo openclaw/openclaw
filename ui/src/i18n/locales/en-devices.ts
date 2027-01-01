@@ -2,8 +2,6 @@ import type { TranslationMap } from "../lib/types.ts";
 import { registerRouteSubtitlesEnglish } from "./en-route-subtitles.ts";
 import { en } from "./en.ts";
 
-// Devices-page and pairing-dialog copy follows those lazy consumers, rather
-// than making every Control UI startup pay for controls it may never open.
 const enDevices = {
   devices: {
     readOnly: {
@@ -16,6 +14,43 @@ const enDevices = {
       pairingAndAdminRequired:
         "You can view devices, command approvals, and device bindings, but only admins can change them.",
     },
+    ssh: {
+      pair: "Pair a device",
+      use: "Use SSH",
+      description:
+        "Let agents run commands over SSH without installing OpenClaw on the other computer. After saving, choose which agents can use it.",
+      noAccess: "No agent can use it yet",
+      accessHint:
+        "Agents need permission to use this machine. Choose an agent, then open Tools → SSH machines.",
+      accessAction: "Choose an agent",
+      name: "Machine name",
+      example: "Try asking “How much disk space is left on {name}?”",
+      host: "Host name or IP address",
+      port: "Port",
+      user: "SSH username",
+      keyHint:
+        "Without a password or private key, OpenClaw signs in with the SSH keys already on its own computer. Your command approval rules still apply.",
+      credentials: "Password or private key (optional)",
+      credentialsHint:
+        "Add either one, or both if the machine asks for both. You can enter an environment variable such as {example}. Set other SecretRefs in the config file.",
+      password: "Password",
+      privateKey: "Private key",
+      passphrase: "Private key passphrase",
+      credentialSaved: "Saved. Leave blank to keep it.",
+      credentialRemove: "Remove saved value: {name}",
+      renameSecrets:
+        "Enter the saved password or private key again to rename this machine, or rename it in the config file.",
+      checking: "Checking connection",
+      save: "Verify and save",
+      edit: "Edit SSH machine",
+      editAction: "Edit",
+      removeTitle: "Remove {name}?",
+      removeHint: "Agents will no longer be able to use this saved name to run commands.",
+      duplicate: "Another SSH machine has this name. Choose a different name.",
+      changed:
+        "This machine changed while you were editing it. Reopen it to see the latest settings.",
+      failed: "Couldn’t save the SSH settings. Check the connection and try again.",
+    },
     binding: {
       loadConfigHint: "Load settings to edit bindings.",
       formModeHint: "Switch Settings to Form mode to edit bindings here.",
@@ -25,15 +60,23 @@ const enDevices = {
       defaultBindingHint: "Used when agents don’t have their own device binding.",
       node: "Device",
       anyNode: "Any device",
-      noNodes: "No devices can run commands yet.",
+      noNodes: "No paired devices can run commands yet.",
       defaultAgent: "Default agent",
       binding: "Binding",
       useDefaultValue: "Use default ({node})",
       loadFailed: "Couldn’t load bindings. Try again.",
       unavailable: "Unavailable",
     },
+    errors: {
+      editor: {
+        title: "Device name editor unavailable",
+        description:
+          "OpenClaw couldn’t open the field for editing this device’s name. Reload the page, then select Edit alias again.",
+      },
+    },
     inventory: {
       title: "Paired devices",
+      withSsh: "Paired devices and SSH machines",
       connected: "Connected",
       desktop: "Desktop",
       openDesktop: "Open desktop",
@@ -73,13 +116,22 @@ const enDevices = {
       autoPaired: "auto-paired",
       openclawIdLabel: "Access",
       openclawIdManaged:
-        "Connects through OpenClaw ID. Manage people on the Access page, and your own browsers under Your devices in the account menu.",
+        "Connects through OpenClaw ID. Manage people on the Access page, and your own browsers under Signed-in devices in the account menu.",
       openclawIdOpen: "Open Access",
       versionDrift: "Version drift",
       versionDriftTitle:
-        "Device {nodeVersion}; Gateway {gatewayVersion}. Update the older version to match.",
+        "Device {nodeVersion}; Gateway {gatewayVersion}. A matching release may not be available.",
       workerVersion: "Device software {version}",
       workerMissing: "Device software missing",
+      backgroundStopUnavailable: "Can’t confirm command stops",
+      backgroundStopUnavailableTitle:
+        "If someone loses access, this device can’t confirm that their background commands have stopped.",
+      backgroundStopUpdateCli:
+        "If the node runs as a service, run openclaw node stop, openclaw update, then openclaw node start, even if the update fails. If you installed it with npx or started it in a terminal, follow the steps in the docs.",
+      backgroundStopUpdateMac:
+        "In the OpenClaw Mac app, go to Dashboard → Settings → Updates → This Mac and choose Check for Updates. Reopen the app if it doesn’t relaunch.",
+      backgroundStopUpdateOther: "Update OpenClaw on this device, then reconnect it.",
+      backgroundStopUpdateGuide: "Update instructions",
       workerMissingTitle:
         "Required device software is missing. Start a new session on this device to reinstall it.",
       manualWake: "Manual wake required",
@@ -96,6 +148,7 @@ const enDevices = {
       deviceToken: "Device token",
       capabilities: "Capabilities",
       commands: "Commands",
+      permissions: "Permissions",
       offline: "Disconnected",
       approve: "Approve",
       approveName: "Approve {name}",
@@ -162,7 +215,7 @@ const enDevices = {
       host: "Device",
       gateway: "Computer running OpenClaw",
       selectNode: "Select device",
-      noNodes: "No devices support command approvals yet.",
+      noNodes: "No paired devices support command approvals yet.",
       defaults: "Host defaults",
       security: "Security",
       useDefaultValue: "Use default ({value})",

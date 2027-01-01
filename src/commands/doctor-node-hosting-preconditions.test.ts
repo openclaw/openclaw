@@ -1,4 +1,3 @@
-// Doctor node-hosting precondition tests cover browser-only auth and unreachable onboarding.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { registerAgentHarness } from "../agents/harness/registry.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";

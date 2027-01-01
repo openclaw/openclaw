@@ -15,6 +15,7 @@ import type {
 } from "./session-menu-actions.ts";
 import type { CompactSessionMenuView } from "./session-menu-compact.ts";
 import { useSessionMenuDetails } from "./session-menu-details-solid.tsx";
+import { sessionMenuIcon, sessionMenuItem } from "./session-menu-item.tsx";
 import { useSessionSnoozeEntries } from "./session-menu-snooze.tsx";
 import { HeaderSearch } from "./solid/header-search.tsx";
 import { Icon, type IconName } from "./solid/icon.tsx";
@@ -70,17 +71,12 @@ export function useSessionMenuEntries(
     options.controls?.ref,
   );
   const details = useSessionMenuDetails(actions, readState, disabled, options.controls);
-  const multipleOwners = actions.ownerMenu.multipleOwners;
+  const ownerStatus = actions.ownerMenu.snapshot;
   const involvementAvailable = createMemo(() => actions.involvementAvailable);
   const appearanceContent = createMemo(() => appearance.render(), { lazy: true });
   const snoozeEntries = createMemo(() => useSessionSnoozeEntries(actions, readState), {
     lazy: true,
   });
-  const icon = (name: IconName) => (
-    <span class="session-menu__icon" aria-hidden="true">
-      <Icon name={name} />
-    </span>
-  );
   const content = (id: string, value: JSX.Element): MenuEntry => ({
     kind: "content",
     id,
@@ -92,28 +88,26 @@ export function useSessionMenuEntries(
   const involvementDivider = separator("involvement-divider");
   const deleteDivider = separator("delete-divider");
   const groupActionsDivider = separator("group-actions-divider");
-  const item = (entry: ItemOptions): MenuItem => ({
-    id: entry.kind,
-    label: entry.label,
-    class: ["session-menu__item", { "session-menu__item--destructive": entry.kind === "delete" }],
-    variant: entry.kind === "delete" ? "danger" : undefined,
-    disabled: disabled(entry.kind),
-    attributes: {
-      title: state.actionDisabledReasons[entry.kind] ?? entry.title,
-      "data-shortcut": entry.shortcut,
-      "aria-keyshortcuts": entry.shortcut?.toUpperCase(),
-      "data-new-tab-action":
-        entry.kind === "open-new-tab" || entry.kind === "open-new-window" ? "" : undefined,
-    },
-    icon: icon(entry.icon),
-    content: <span class="session-menu__text">{entry.label}</span>,
-    details: entry.shortcut ? (
-      <MenuShortcut
-        shortcut={entry.shortcut}
-        alias={entry.kind === "toggle-archived" ? archiveShortcut() : undefined}
-      />
-    ) : undefined,
-  });
+  const item = (entry: ItemOptions): MenuItem =>
+    sessionMenuItem({
+      id: entry.kind,
+      label: entry.label,
+      icon: entry.icon,
+      disabled: disabled(entry.kind),
+      attributes: {
+        title: state.actionDisabledReasons[entry.kind] ?? entry.title,
+        "data-shortcut": entry.shortcut,
+        "aria-keyshortcuts": entry.shortcut?.toUpperCase(),
+        "data-new-tab-action":
+          entry.kind === "open-new-tab" || entry.kind === "open-new-window" ? "" : undefined,
+      },
+      details: entry.shortcut ? (
+        <MenuShortcut
+          shortcut={entry.shortcut}
+          alias={entry.kind === "toggle-archived" ? archiveShortcut() : undefined}
+        />
+      ) : undefined,
+    });
   const submenu = (entry: SubmenuOptions): MenuItem => {
     const shortcut = !state.compact && entry.view === "icon" ? "i" : undefined;
     return {
@@ -133,7 +127,7 @@ export function useSessionMenuEntries(
         "data-shortcut": shortcut,
         "aria-keyshortcuts": shortcut?.toUpperCase(),
       },
-      icon: icon(entry.icon),
+      icon: sessionMenuIcon(entry.icon),
       details: (
         <>
           {shortcut ? <MenuShortcut shortcut={shortcut} /> : undefined}
@@ -192,7 +186,6 @@ export function useSessionMenuEntries(
       shortcut: "d",
     });
   const [groupQuery, setGroupQuery] = createSignal("");
-  // Each opening starts from the full list.
   function prepareView(view: CompactSessionMenuView) {
     if (view === "group") {
       setGroupQuery("");
@@ -263,7 +256,6 @@ export function useSessionMenuEntries(
       };
     };
     return [
-      // Short lists stay plain; search appears once the list can scroll.
       ...(state.groups.length > GROUP_SEARCH_MIN_COUNT ? [groupSearchEntry] : []),
       ...(groups.length || !state.groups.length
         ? choices.map(row)
@@ -346,7 +338,7 @@ export function useSessionMenuEntries(
       case "group":
         return groupOptions();
       case "assign-owner":
-        return details.ownerOptions();
+        return ownerStatus().owners.length > 1 ? details.ownerOptions() : details.ownerStatus();
       case "root":
         break;
     }
@@ -428,19 +420,19 @@ export function useSessionMenuEntries(
     ...(batch() ? [archive()] : []),
   ];
   function organization(): MenuEntry[] {
+    const owners = ownerStatus();
+    const canAssign = owners.owners.length > 1;
     return [
-      ...(!batch()
-        ? multipleOwners()
-          ? [
-              submenu({
-                view: "assign-owner",
-                label: t("sessionsView.assignTo"),
-                icon: "users",
-                disabled: actions.actionDisabled("assign-owner"),
-                title: state.actionDisabledReasons["assign-owner"],
-              }),
-            ]
-          : details.ownerStatus()
+      ...(!batch() && actions.ownerMenu.showAssignmentRow()
+        ? [
+            submenu({
+              view: "assign-owner",
+              label: t(!canAssign && owners.loading ? "common.loading" : "sessionsView.assignTo"),
+              icon: "users",
+              disabled: canAssign ? actions.actionDisabled("assign-owner") : !owners.error,
+              title: state.actionDisabledReasons["assign-owner"],
+            }),
+          ]
         : []),
       submenu({
         view: "group",
@@ -493,7 +485,7 @@ export function useSessionMenuEntries(
       id: view === "icon" || view === "copy" ? "compact:back-advanced" : "compact:back",
       label: t("common.back"),
       class: "session-menu__item session-menu__back",
-      icon: icon("arrowLeft"),
+      icon: sessionMenuIcon("arrowLeft"),
       closeOnSelect: false,
     },
     backDivider,

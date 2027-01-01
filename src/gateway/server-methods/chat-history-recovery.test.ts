@@ -6,9 +6,11 @@ import {
   attachActiveEmbeddedRun,
 } from "../../agents/embedded-agent-runner/runs.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
+import { registerRpcSource } from "../../sessions/session-controller.rpc-sources.js";
 import { projectInFlightRunSnapshot } from "../chat-inflight-snapshot.js";
 import { selectInFlightRun } from "../chat-inflight-snapshot.runtime.js";
 import { createChatRunState } from "../server-chat-state.js";
+import { createRpcSourceForTest } from "../test-helpers.rpc-source.js";
 import { broadcastChatDelta } from "./chat-broadcast.js";
 import { captureHistoryRunCut, selectEmbeddedAgentRecoveryRun } from "./chat-history-recovery.js";
 import { registerActiveRpcSourceForTest } from "./rpc-source-fixtures.test-support.js";
@@ -49,6 +51,73 @@ it("retries history when a buffered command reply retires", async () => {
   const pending = captureHistoryRunCut(scope);
   chatRunState.clearRun("starting");
   expect(pending(undefined)).toBe("run-changed");
+});
+
+it("names the running announce turn, not a follow-up queued behind it", async () => {
+  const sessionKey = "agent:main:queued-behind-announce";
+  const sessionId = "queued-behind-announce-session";
+  const storePath = "/synthetic/queued-behind-announce.sqlite";
+  const target = { sessionKey, sessionId, agentId: "main", storeScope: storePath };
+  const announce = await registerActiveRpcSourceForTest(
+    "announce:v1:helper",
+    { kind: "agent" },
+    target,
+  );
+  const handle: EmbeddedAgentQueueHandle = {
+    runId: "announce:v1:helper",
+    startedAtMs: 1_700_000_000_000,
+    abort: vi.fn(),
+    isAborted: () => false,
+    isCompacting: () => false,
+    isStreaming: () => false,
+    queueMessage: async () => undefined,
+  };
+  attachActiveEmbeddedRun(
+    sessionId,
+    handle,
+    sessionKey,
+    undefined,
+    "main",
+    expectDefined(announce.input.claim?.operation, "running announce turn"),
+  );
+  try {
+    registerRpcSource(
+      "queued-followup",
+      createRpcSourceForTest(
+        { controlUiVisible: true },
+        { ...target, runId: "queued-followup", phase: "waiting", accepted: true },
+      ),
+    );
+    const cut = captureHistoryRunCut({
+      chatRunState: createChatRunState(),
+      storePath,
+      requestedSessionKey: sessionKey,
+      canonicalSessionKey: sessionKey,
+      agentId: "main",
+    });
+    expect(cut(undefined)).toMatchObject({ runId: "announce:v1:helper" });
+  } finally {
+    detachActiveEmbeddedRun(sessionId, handle);
+  }
+});
+
+it("keeps naming a claimed turn while it waits for global capacity", async () => {
+  const sessionKey = "agent:main:global-lane-wait";
+  const storePath = "/synthetic/global-lane-wait.sqlite";
+  const source = await registerActiveRpcSourceForTest(
+    "global-lane-turn",
+    { controlUiVisible: true },
+    { sessionKey, agentId: "main", storeScope: storePath },
+  );
+  expectDefined(source.input.claim?.operation, "claimed turn").markWaitingForGlobalLane();
+  expect(
+    selectInFlightRun({
+      storePath,
+      requestedSessionKey: sessionKey,
+      canonicalSessionKey: sessionKey,
+      agentId: "main",
+    }),
+  ).toMatchObject({ runId: "global-lane-turn" });
 });
 
 it.each(["native", "quiet-native", "rpc"] as const)(
@@ -128,7 +197,6 @@ it.each(["native", "quiet-native", "rpc"] as const)(
         expect(projectInFlightRunSnapshot({ chatRunState, ...selected })).toMatchObject({
           runId: `${kind}-local`,
           text: "local partial",
-          ...(kind === "native" ? { sessionAbortable: true } : {}),
         });
       }
       expect(resolve({ ...params, physicalPaths: undefined })).toBeUndefined();

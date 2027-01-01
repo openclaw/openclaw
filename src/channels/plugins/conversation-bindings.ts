@@ -11,7 +11,7 @@ function warnLegacyBindingMethod(method: string): void {
 }
 
 /**
- * @deprecated Use setChannelConversationBindingIdleTimeoutBySessionKeyAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release.
+ * @deprecated Use setChannelConversationBindingIdleTimeoutBySessionKeyAsync; removal is pending until published plugins have migrated.
  *
  * Missing plugin support is a no-op because session commands fan out through
  * generic channel helpers while only some channels keep conversation bindings.
@@ -36,7 +36,7 @@ export function setChannelConversationBindingIdleTimeoutBySessionKey(params: {
 }
 
 /**
- * @deprecated Use setChannelConversationBindingMaxAgeBySessionKeyAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release.
+ * @deprecated Use setChannelConversationBindingMaxAgeBySessionKeyAsync; removal is pending until published plugins have migrated.
  *
  * Returns the modified binding snapshots so command handlers can report the
  * concrete sessions affected by the generic channel command.
@@ -60,7 +60,6 @@ export function setChannelConversationBindingMaxAgeBySessionKey(params: {
   });
 }
 
-/** Joins async lifecycle updates, with a synchronous fallback for legacy adapters. */
 export async function setChannelConversationBindingIdleTimeoutBySessionKeyAsync(
   params: Parameters<typeof setChannelConversationBindingIdleTimeoutBySessionKey>[0],
 ): Promise<ReturnType<typeof setChannelConversationBindingIdleTimeoutBySessionKey>> {
@@ -80,7 +79,6 @@ export async function setChannelConversationBindingIdleTimeoutBySessionKeyAsync(
   return [];
 }
 
-/** Joins async lifecycle updates, with a synchronous fallback for legacy adapters. */
 export async function setChannelConversationBindingMaxAgeBySessionKeyAsync(
   params: Parameters<typeof setChannelConversationBindingMaxAgeBySessionKey>[0],
 ): Promise<ReturnType<typeof setChannelConversationBindingMaxAgeBySessionKey>> {

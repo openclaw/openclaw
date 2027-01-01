@@ -1,15 +1,15 @@
-/** Exact recovered-parent Stop owns its descendants, not other turns or queues. */
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../../agents/embedded-agent-runner/runs.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
   registerTestEmbeddedRun as setActiveEmbeddedRun,
   createEmbeddedRunHandle,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
+import { runAgentEndSideEffects } from "../../agents/harness/agent-end-side-effects.js";
 import { resolveAgentRunAbortLifecycleFields } from "../../agents/run-termination.js";
 import { getSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { releaseSwarmRun, isSwarmRunActive } from "../../agents/subagents/swarm/swarm-scheduler.js";
@@ -19,14 +19,19 @@ import * as sessions from "../../config/sessions/session-accessor.js";
 import * as sessionEntryRead from "../../config/sessions/session-entry-read-runtime.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { withExecRequestTurn } from "../../infra/exec-request-context.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
 import { withSessionControllerSource } from "../../sessions/session-controller.context.js";
 import {
   claimSessionControllerTask,
   releaseSessionControllerClaim,
 } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
+import * as stopController from "../../sessions/session-controller.stop.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
@@ -200,7 +205,7 @@ it.for(["controller", "reply-only"] as const)(
           resetTriggered: false,
           target: parentTarget(),
         });
-    const aborted = createDeferredCore();
+    const aborted = createTestCheckpoint();
     operation.abortSignal.addEventListener("abort", () => aborted.resolve(), { once: true });
     let drain: SessionLifecycleDrain | undefined;
     const pending = drainParent("delete", context).then((result) => {
@@ -209,10 +214,7 @@ it.for(["controller", "reply-only"] as const)(
     });
     const settled = Promise.allSettled([pending]);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(aborted.promise, pending, "Delete skipped the reply owner"),
-        signal,
-      );
+      await aborted.waitBefore(pending, "Delete skipped the reply owner", signal);
       expect(operation.result).toEqual({ kind: "aborted", code: "aborted_by_user" });
       expect(drain).toBeUndefined();
       if (registration) {
@@ -541,7 +543,7 @@ it.each([false, true])(
     );
     const respond = vi.fn();
     try {
-      await requestStop("sessions.abort", client, context, respond);
+      await requestStop("sessions.abort", client, context, respond, { clearQueued: true });
       await successorRegistration;
       expect(queued.input.abortSignal.aborted).toBe(true);
       expect(abort).not.toHaveBeenCalled();
@@ -577,6 +579,45 @@ async function seedChild(id: string, turn: string, queued = true, requester = pa
     queued,
   });
 }
+
+it("clearQueued stops the parent queue while the child is held and before reading its session", async () => {
+  await seedParent();
+  await seedChild("queued-child", "parent");
+  const dispatch = vi.fn(async () => {});
+  enqueueCollector("stop-order", "queued-child", dispatch, "capacity");
+  const context = abortContext();
+  const queued = createActiveRun(parentKey, {
+    ...parentIdentity,
+    queued: true,
+    owner: { connId: "operator" },
+  });
+  rpcSourceTesting.set("queued-parent", queued);
+  const onAbort = vi.fn(() => releaseSwarmRun("capacity"));
+  queued.input.abortSignal.addEventListener("abort", onAbort, { once: true });
+  let parentStoppedAtFirstChildRead: boolean | undefined;
+  const read = sessionEntryRead.withSessionEntryReadOnlyInWorker;
+  const reader = vi
+    .spyOn(sessionEntryRead, "withSessionEntryReadOnlyInWorker")
+    .mockImplementation((scope, assertCurrent, consume) => {
+      if (scope.sessionKey === childKey("queued-child")) {
+        parentStoppedAtFirstChildRead ??= queued.input.abortSignal.aborted;
+      }
+      return read(scope, assertCurrent, consume);
+    });
+  const respond = vi.fn();
+  try {
+    await stopSession(parentKey, respond, context, { clearQueued: true });
+    expectStopResponse(respond, { ok: true, abortedRunId: "queued-parent", status: "aborted" });
+    expect(parentStoppedAtFirstChildRead).toBe(true);
+    expect(onAbort).toHaveReturnedWith(true);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(await getSubagentRunByChildSessionKey(childKey("queued-child"))).toMatchObject({
+      endedReason: "subagent-killed",
+    });
+  } finally {
+    reader.mockRestore();
+  }
+});
 
 it("exact embedded Stop cancels running and queued collectors without dispatching the queued sibling", async () => {
   await seedParent();
@@ -755,6 +796,21 @@ it.each([true, false])(
     );
     setActiveEmbeddedRun(parentId, parent, parentKey, undefined, "main", operation);
     setActiveEmbeddedRun("running", child, childKey("running"));
+    const hooks: string[] = [];
+    initializeGlobalHookRunner(
+      createMockPluginRegistry(
+        ["run_stopped", "agent_end"].map((hookName) => ({
+          hookName,
+          handler: () => hooks.push(hookName),
+        })),
+      ),
+    );
+    operation.abortSignal.addEventListener("abort", () =>
+      runAgentEndSideEffects({
+        event: { messages: [], success: false },
+        ctx: { runId: "parent", ...parentIdentity },
+      }),
+    );
     try {
       if (finalizing) {
         operation.freezeAbort();
@@ -770,6 +826,7 @@ it.each([true, false])(
       });
       expect(registration.controller.signal.aborted).toBe(!finalizing);
       expect(parentAbort).toHaveBeenCalledTimes(finalizing ? 0 : 1);
+      expect(hooks).toEqual(finalizing ? [] : ["run_stopped", "agent_end"]);
       await fixture.settle();
       expect.soft(childAbort).toHaveBeenCalledTimes(finalizing ? 0 : 1);
       expect(dispatch).not.toHaveBeenCalled();
@@ -792,6 +849,7 @@ it.each([true, false])(
         expect(isSwarmRunActive("running")).toBe(false);
       }
     } finally {
+      resetGlobalHookRunner();
       clearActiveEmbeddedRun(parentId, parent, parentKey);
       clearActiveEmbeddedRun("running", child, childKey("running"));
       operation.complete();
@@ -800,3 +858,111 @@ it.each([true, false])(
     }
   },
 );
+
+const insideRun = (runId: string, run: () => Promise<unknown>) =>
+  withExecRequestTurn({ identity: { runId, ...parentIdentity } }, run);
+const adminClient = () => sharingPolicyClient({ scopes: ["operator.admin"] });
+
+it.each([
+  ["restart-resumed", "resumed-run"],
+  ["cron conversation target", "cron:nightly-digest:run-1"],
+  ["goal continuation", "goal-continuation-run"],
+])("exact chat.abort stops a %s run with one controller capture", async (_kind, runId) => {
+  const target = await seedEmbeddedSession(runId);
+  const context = createDirectChatContext({ getRuntimeConfig });
+  const abort = vi.fn(() => clearActiveEmbeddedRun(parentId, handle, parentKey));
+  const handle = createEmbeddedRunHandle({ runId, abort });
+  setActiveEmbeddedRun(parentId, handle, parentKey, undefined, "main");
+  const capture = vi.spyOn(stopController, "captureSessionControllerStop");
+  let responseEntry: ReturnType<typeof sessions.loadSessionEntry>;
+  const respond = vi.fn(() => {
+    responseEntry = sessions.loadSessionEntry(target);
+  });
+  try {
+    await insideRun(runId, () =>
+      requestStop("chat.abort", adminClient(), context, respond, { runId }),
+    );
+    expect(abort).toHaveBeenCalledOnce();
+    expect(capture).toHaveBeenCalledOnce();
+    expectStopResponse(respond, { ok: true, aborted: true, runIds: [runId] });
+    expectCancelledSession(responseEntry, runId);
+  } finally {
+    capture.mockRestore();
+    clearActiveEmbeddedRun(parentId, handle, parentKey);
+  }
+});
+
+it("exact chat.abort of a finalizing run does not report a stop", async () => {
+  const runId = "finalizing-run";
+  await seedEmbeddedSession(runId);
+  const context = createDirectChatContext({ getRuntimeConfig });
+  const abort = vi.fn();
+  const handle = createEmbeddedRunHandle({ runId, abort, isAbortable: false });
+  setActiveEmbeddedRun(parentId, handle, parentKey, undefined, "main");
+  const respond = vi.fn();
+  try {
+    await insideRun(runId, () =>
+      requestStop("chat.abort", adminClient(), context, respond, { runId }),
+    );
+    expect(abort).not.toHaveBeenCalled();
+    expectStopResponse(respond, { ok: true, aborted: false, runIds: [] });
+  } finally {
+    clearActiveEmbeddedRun(parentId, handle, parentKey);
+  }
+});
+
+it("exact chat.abort on an idle session says nothing was stopped", async () => {
+  await seedEmbeddedSession("idle-run");
+  const respond = vi.fn();
+  await requestStop(
+    "chat.abort",
+    adminClient(),
+    createDirectChatContext({ getRuntimeConfig }),
+    respond,
+    { runId: "idle-run" },
+  );
+  expectStopResponse(respond, { ok: true, aborted: false, runIds: [] });
+});
+
+it("exact chat.abort leaves another agent's run on a shared key running", async () => {
+  const runId = "other-agent-run";
+  await seedEmbeddedSession(runId);
+  const abort = vi.fn();
+  const handle = createEmbeddedRunHandle({ runId, abort });
+  setActiveEmbeddedRun(parentId, handle, parentKey, undefined, "work");
+  const respond = vi.fn();
+  try {
+    await requestStop(
+      "chat.abort",
+      adminClient(),
+      createDirectChatContext({ getRuntimeConfig }),
+      respond,
+      { runId },
+    );
+    expect(abort).not.toHaveBeenCalled();
+    expectStopResponse(respond, { ok: true, aborted: false, runIds: [] });
+  } finally {
+    clearActiveEmbeddedRun(parentId, handle, parentKey);
+  }
+});
+
+it("a second Stop right after a successful one says nothing was stopped", async () => {
+  const runId = "double-stop-run";
+  await seedEmbeddedSession(runId);
+  const context = createDirectChatContext({ getRuntimeConfig });
+  const abort = vi.fn(() => clearActiveEmbeddedRun(parentId, handle, parentKey));
+  const handle = createEmbeddedRunHandle({ runId, abort });
+  setActiveEmbeddedRun(parentId, handle, parentKey, undefined, "main");
+  const first = vi.fn();
+  const second = vi.fn();
+  try {
+    await insideRun(runId, async () => {
+      await requestStop("chat.abort", adminClient(), context, first);
+      await requestStop("chat.abort", adminClient(), context, second);
+    });
+    expectStopResponse(first, { ok: true, aborted: true, runIds: [runId] });
+    expectStopResponse(second, { ok: true, aborted: false, runIds: [] });
+  } finally {
+    clearActiveEmbeddedRun(parentId, handle, parentKey);
+  }
+});

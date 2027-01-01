@@ -38,8 +38,6 @@ export async function removePublicationStagingDirectory(
     if (errorCode !== "EBUSY" && errorCode !== "ENOTEMPTY") {
       throw error;
     }
-    // NFS may keep .nfs aliases until the last native handle closes. Never
-    // unlink those aliases; retry only empty-directory removal at process exit.
     registerProcessExitCleanup(() => {
       const current = fsSync.lstatSync(stagingDir, { bigint: true, throwIfNoEntry: false });
       if (current?.isDirectory() && sameFileIdentity(expectedIdentity, current)) {
@@ -51,8 +49,6 @@ export async function removePublicationStagingDirectory(
         { path: stagingDir, errorCode },
         "SQLite publication staging cleanup deferred until open files are released. If the directory remains after exit, remove it once no process holds its files open.",
       );
-    } catch {
-      // Diagnostics must not discard an already verified backup.
-    }
+    } catch {}
   }
 }

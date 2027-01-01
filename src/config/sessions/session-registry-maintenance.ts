@@ -1,4 +1,3 @@
-// Storage-neutral session registry maintenance for cron run cleanup.
 import fs from "node:fs";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import {
@@ -18,6 +17,12 @@ import { pruneStaleEntries, shouldPreserveMaintenanceEntry } from "./store-maint
 import type { SessionStoreTarget } from "./targets.js";
 import type { SessionEntry } from "./types.js";
 
+export class SessionAncestryChangedError extends Error {
+  constructor() {
+    super("Session ancestry changed before cron registry cleanup");
+  }
+}
+
 type SessionRegistryMaintenanceStoreSummary = {
   preservedRunning: number;
   pruned: number;
@@ -25,13 +30,9 @@ type SessionRegistryMaintenanceStoreSummary = {
 };
 
 type SessionRegistryMaintenanceStoreOptions = SessionStoreTarget & {
-  /** Whether to commit the selected removals to the backing store. */
   apply: boolean;
-  /** Retention window for cron-run session entries. */
   retentionMs: number;
-  /** Currently running cron job ids, normalized to lowercase. */
   runningCronJobIds: ReadonlySet<string>;
-  /** All discovered stores, including children spawned into another agent. */
   childStores?: readonly SessionStoreTarget[];
   assertCurrent?: () => void;
 };
@@ -69,7 +70,6 @@ async function pruneSessionRegistryStore(
         keys,
       );
       params.assertCurrent?.();
-      // Lookup excludes its input keys, so include links among the candidates too.
       for (const { sessionKey, entry } of [...candidates, ...children]) {
         const parent = entry.spawnedBy;
         if (!parent || !keys.includes(parent)) {
@@ -85,7 +85,6 @@ async function pruneSessionRegistryStore(
       }
     }
   }
-  // Admission follows archived intermediates; retain every ancestor of a live descendant.
   for (const key of preserveKeys) {
     const parent = parents.get(key);
     if (parent) {
@@ -110,7 +109,6 @@ async function pruneSessionRegistryStore(
     ) {
       continue;
     }
-    // Expired protected rows retry after running work or child dependencies settle.
     const expiresAt = entry.updatedAt + params.retentionMs + 1;
     const deadline = expiresAt <= now ? now + 60_000 : expiresAt;
     nextSweepAtMs = Math.min(nextSweepAtMs ?? Infinity, deadline);
@@ -118,11 +116,6 @@ async function pruneSessionRegistryStore(
   return { preservedRunning, pruned: removals.length, nextSweepAtMs, removals };
 }
 
-/**
- * Runs session-registry maintenance for one resolved agent store.
- * Preview and apply consume bounded snapshots under one physical reader owner.
- * The lifecycle owner commits removals without running generic session maintenance.
- */
 export async function runSessionRegistryMaintenanceForStore(
   params: SessionRegistryMaintenanceStoreOptions,
 ): Promise<SessionRegistryMaintenanceStoreSummary> {
@@ -174,9 +167,8 @@ export async function runSessionRegistryMaintenanceForStore(
             skipMaintenance: true,
             commitGuard() {
               assertCurrent();
-              // Child creation/restoration and store discovery must still match the read.
               if (rowRevision !== revision) {
-                throw new Error("Session ancestry changed before cron registry cleanup");
+                throw new SessionAncestryChangedError();
               }
             },
           });

@@ -1,7 +1,6 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-// Explicit test builds use the same checkout ownership and live-dist fence as pnpm build.
 import { runBuildAllSteps } from "./build-all.mts";
 import { runCancelableCommand } from "./lib/cancelable-command.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
@@ -51,8 +50,6 @@ export async function prepareTestRuntime(
                 signal,
                 requireVerifiedGatewayFence: true,
               });
-              // Only a completed compiler generation can replace the E2E AI writer.
-              // Reused output and postbuild-only preparation cannot prove it ran.
               builtAi =
                 result.exitCode === 0 &&
                 result.timings.some(
@@ -97,8 +94,6 @@ export async function prepareTestRuntime(
   ) {
     return status;
   }
-  // Without an explicit declaration mode, qaRuntime builds JS only while AI needs
-  // its default typings. Release runtime ownership before that standalone writer.
   signal?.throwIfAborted();
   return runManagedCommand({
     bin: process.execPath,

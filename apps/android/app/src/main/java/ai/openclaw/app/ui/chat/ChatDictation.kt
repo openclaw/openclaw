@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.chat.ComposerMicPermission
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.voice.SpeechRecognitionListenerAdapter
@@ -209,14 +210,17 @@ internal class ChatDictationController(
   private val _partialTranscript = MutableStateFlow("")
   val partialTranscript: StateFlow<String> = _partialTranscript.asStateFlow()
 
+  private var pendingPermission: ComposerMicPermission? = null
   private var completion: CompletableDeferred<String?>? = null
   private var ownsMic = false
   private var generation = 0L
 
   suspend fun start(): String? {
+    val permission = ComposerMicPermission()
     val operation =
       synchronized(lock) {
         if (_state.value.isActive) return null
+        pendingPermission = permission
         generation += 1
         _partialTranscript.value = ""
         _state.value = ChatDictationState.Starting
@@ -228,7 +232,7 @@ internal class ChatDictationController(
     }
     val permitted =
       try {
-        requestPermission()
+        permission.await(requestPermission)
       } catch (error: CancellationException) {
         cancel(operation)
         throw error
@@ -241,6 +245,7 @@ internal class ChatDictationController(
     val pending =
       synchronized(lock) {
         if (operation != generation || _state.value !is ChatDictationState.Starting) return null
+        pendingPermission = null
         if (!acquireMic()) {
           _state.value = ChatDictationState.Failure(ChatDictationFailure.Busy)
           return null
@@ -292,6 +297,8 @@ internal class ChatDictationController(
     }
   }
 
+  fun interrupt() = settle(null, ChatDictationState.Idle, keepPartial = true)
+
   fun cancel() = cancel(null)
 
   private fun cancel(operation: Long?) = settle(operation, ChatDictationState.Idle)
@@ -321,8 +328,10 @@ internal class ChatDictationController(
       }
 
       is ChatDictationRecognitionEvent.PartialTranscript -> {
+        val transcript = event.text.trim()
+        if (transcript.isEmpty()) return
         synchronized(lock) {
-          if (operation == generation && _state.value.isActive) _partialTranscript.value = event.text.trim()
+          if (operation == generation && _state.value.isActive) _partialTranscript.value = transcript
         }
       }
 
@@ -346,12 +355,18 @@ internal class ChatDictationController(
     nextState: ChatDictationState,
     transcript: String? = null,
     requireCompletion: Boolean = false,
+    keepPartial: Boolean = false,
   ) {
+    val permission: ComposerMicPermission?
+    val result: String?
     val pending =
       synchronized(lock) {
         if (operation != null && operation != generation) return
         generation += 1
         if (requireCompletion && completion == null) return
+        permission = pendingPermission
+        pendingPermission = null
+        result = if (keepPartial) _partialTranscript.value else transcript
         completion.also {
           completion = null
           _partialTranscript.value = ""
@@ -368,7 +383,8 @@ internal class ChatDictationController(
         true
       }
     if (shouldRelease) releaseMic()
-    pending?.complete(transcript?.trim()?.takeIf(String::isNotEmpty))
+    permission?.cancel()
+    pending?.complete(result?.trim()?.takeIf(String::isNotEmpty))
   }
 }
 
@@ -410,7 +426,7 @@ internal fun rememberChatDictationController(viewModel: MainViewModel): ChatDict
   DisposableEffect(controller, lifecycleOwner) {
     val observer =
       LifecycleEventObserver { _, event ->
-        if (event == Lifecycle.Event.ON_STOP) controller.cancel()
+        if (event == Lifecycle.Event.ON_STOP) controller.interrupt()
       }
     lifecycleOwner.lifecycle.addObserver(observer)
     onDispose {

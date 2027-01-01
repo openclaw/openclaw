@@ -178,7 +178,6 @@ it.each([
       } else if (message.kind === "mutate") {
         mutate();
       } else {
-        // Only an actual pending refusal or acquired lease can reach this checkpoint.
         checkpoints.push({
           kind: message.kind,
           exists: existsSync(requestedPath),

@@ -189,7 +189,6 @@ it("offline reads consume canonical config without reading pending migrations or
           expect(snapshot).toMatchObject({ valid: true, raw });
           return snapshot.config;
         });
-      // Plain loads use their caller's inspection scope; snapshot APIs own theirs.
       const config = await (method === "load" || method === "policy"
         ? withArtifactPreservingStateReads(read)
         : read());
@@ -254,7 +253,6 @@ it("uses the same fresh-install defaults for a missing async configuration", asy
   const config = await cached(() => io.loadConfigAsync());
   const legacy = cached(() => io.loadConfig());
   expect(config).toEqual(legacy);
-  expect(config.agents?.defaults?.compaction?.mode).toBe("safeguard");
 });
 
 it.each(["full", "core-only"] as const)(

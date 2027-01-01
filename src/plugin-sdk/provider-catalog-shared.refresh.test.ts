@@ -156,7 +156,6 @@ describe("catalog acquisition budget sharing", () => {
         const [original, sibling] = await Promise.all([first, sameBudgetSibling]);
         expect([original.value, sibling.value]).toEqual(["older", "older"]);
         expect(original.providerExpiries.get("fixture")).toBeGreaterThan(Date.now());
-        // Older completion returns to its observers but cannot replace the newer cache generation.
         expect((await read(firstBudget, false)).value).toBe("newer");
         expect(load).toHaveBeenCalledTimes(2);
       } finally {

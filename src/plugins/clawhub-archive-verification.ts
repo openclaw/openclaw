@@ -89,9 +89,7 @@ export async function verifyClawHubExtractedFiles(params: {
     const extracted = await root(params.extractDir);
     const actualFiles = new Map<string, string | undefined>();
     const validatedGeneratedPaths: string[] = [];
-    // Successful extraction into the fresh workspace publishes only observed files.
     for (const [relativePath, kind] of params.archiveEntries) {
-      // Unsupported named records remain digest-less even when extraction omits them.
       actualFiles.set(relativePath, undefined);
       if (kind !== "file") {
         continue;
@@ -109,7 +107,6 @@ export async function verifyClawHubExtractedFiles(params: {
         actualFiles.delete(relativePath);
         continue;
       }
-      // Archive names are literal; Root expands unprefixed ~/ inputs.
       await using opened = await extracted.open(`./${relativePath}`);
       const { digest } = await sha256File(opened.handle, { maxBytes: DEFAULT_MAX_ENTRY_BYTES });
       actualFiles.set(relativePath, digest);

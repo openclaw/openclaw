@@ -1,4 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createServer } from "node:http";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  closeHttpServer,
+  listenLoopback,
+} from "../../test/helpers/gateway-integration-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveRequestUrl } from "../plugin-sdk/request-url.js";
@@ -7,6 +12,7 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "../state/openclaw-state-db.js";
 import * as leaseAcquisition from "../state/openclaw-state-lease-acquisition.js";
+import { buildMcpOAuthHttpFetch } from "./mcp-http-fetch.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { readMcpOAuthStore } from "./mcp-oauth-store.js";
 import * as oauthStore from "./mcp-oauth-store.js";
@@ -174,6 +180,67 @@ describe("real MCP SDK token HTTP and durable owner", () => {
     expect(fetchFn).toHaveBeenCalledOnce();
   });
 
+  it.each(["before", "after"])(
+    "retains a rotation across a local error %s commit",
+    async (when) => {
+      seed();
+      let interrupted = false;
+      const mutate = oauthStore.mutateMcpOAuthStore;
+      using spy = vi
+        .spyOn(oauthStore, "mutateMcpOAuthStore")
+        .mockImplementation(async (...args) => {
+          if (args[1].kind !== "tokens") {
+            return mutate(...args);
+          }
+          spy.mockRestore();
+          if (when === "after") {
+            await mutate(...args);
+          }
+          interrupted = true;
+          throw new Error("synthetic local write interruption");
+        });
+      const requests: string[] = [];
+      const body = await tokens().text();
+      const server = createServer((request, response) => {
+        requests.push(request.method ?? "");
+        request.resume();
+        response.writeHead(200, { "content-type": "application/json" }).end(body);
+      });
+      const resourceUrl = await listenLoopback(server);
+      onTestFinished(() => closeHttpServer(server));
+      const guarded = buildMcpOAuthHttpFetch({ resourceUrl, dedicatedConnection: true });
+      const fetchFn = vi.fn<typeof fetch>(async (url, init) => {
+        expect(resolveRequestUrl(url)).toBe(endpoint);
+        return guarded(resourceUrl, init);
+      });
+      await expect(refresh(fetchFn)).resolves.toBe("synthetic-new-access");
+      expect(interrupted).toBe(true);
+      await reopen();
+      expect((await read()).tokens?.refresh_token).toBe("synthetic-new-refresh");
+      await expect(refresh(fetchFn)).resolves.toBe("synthetic-new-access");
+      expect(fetchFn).toHaveBeenCalledOnce();
+      expect(requests).toEqual(["POST"]);
+    },
+  );
+
+  it("never republishes a rotation after the original grant was cleared", async () => {
+    seed();
+    const mutate = oauthStore.mutateMcpOAuthStore;
+    using spy = vi.spyOn(oauthStore, "mutateMcpOAuthStore").mockImplementation(async (...args) => {
+      if (args[1].kind !== "tokens") {
+        return mutate(...args);
+      }
+      spy.mockRestore();
+      await oauthStore.clearMcpOAuthStore(args[0]);
+      throw new Error("synthetic authorization ended");
+    });
+    const fetchFn = vi.fn<typeof fetch>(async () => tokens());
+    await expect(refresh(fetchFn)).rejects.toThrow("synthetic authorization ended");
+    await reopen();
+    expect((await read()).tokens).toBeUndefined();
+    expect(fetchFn).toHaveBeenCalledOnce();
+  });
+
   it.each([
     { code: "EAI_AGAIN", syscall: "getaddrinfo" },
     { code: "ECONNREFUSED", syscall: "connect" },
@@ -191,7 +258,52 @@ describe("real MCP SDK token HTTP and durable owner", () => {
     expect(fetchFn).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["lost-response", "503", "nested-rejection", "invalid-success", "rejected-fresh"])(
+  it.each([false, true])("settles a local refusal after redirect=%s", async (redirect) => {
+    seed();
+    let requests = 0;
+    const server = createServer((request, response) => {
+      requests++;
+      request.resume();
+      response.writeHead(307, { location: "/second" }).end();
+    });
+    const resourceUrl = await listenLoopback(server);
+    onTestFinished(() => closeHttpServer(server));
+    let attempts = 0;
+    const guarded = buildMcpOAuthHttpFetch({
+      resourceUrl,
+      dedicatedConnection: true,
+      beforeRequest() {
+        if (++attempts > Number(redirect)) {
+          throw redirect
+            ? Object.assign(new Error("refused"), { code: "ECONNREFUSED", syscall: "connect" })
+            : new Error("local admission withdrawn");
+        }
+      },
+    });
+    const fetchFn = vi.fn<typeof fetch>(async (_url, init) => guarded(resourceUrl, init));
+    if (redirect) {
+      await expectFenced(fetchFn);
+    } else {
+      await expect(refresh(fetchFn)).rejects.toMatchObject({
+        oauthRefreshOutcome: { phase: "before-dispatch", outcome: "not-attempted" },
+      });
+      await reopen();
+      expect((await read()).refreshClaim).toBeUndefined();
+      fetchFn.mockImplementation(async () => tokens());
+      await expect(refresh(fetchFn)).resolves.toBe("synthetic-new-access");
+    }
+    expect(attempts).toBe(redirect ? 2 : 1);
+    expect(requests).toBe(redirect ? 1 : 0);
+  });
+
+  it.each([
+    "lost-response",
+    "body-error",
+    "503",
+    "nested-rejection",
+    "invalid-success",
+    "rejected-fresh",
+  ])(
     "fences %s without SDK fallback deleting client provenance or replaying a grant",
     async (failure) => {
       seed(failure === "rejected-fresh" ? Date.now() + 3_600_000 : undefined);
@@ -199,6 +311,17 @@ describe("real MCP SDK token HTTP and durable owner", () => {
         expect(resolveRequestUrl(url)).toBe(endpoint);
         if (failure === "lost-response" || failure === "rejected-fresh") {
           throw new TypeError("synthetic consumed response lost");
+        }
+        if (failure === "body-error") {
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(
+                  Object.assign(new Error("refused"), { code: "ECONNREFUSED", syscall: "connect" }),
+                );
+              },
+            }),
+          );
         }
         if (failure === "503") {
           return Response.json({ error: "temporarily_unavailable" }, { status: 503 });
@@ -295,7 +418,6 @@ describe("real MCP SDK token HTTP and durable owner", () => {
     await using held = heldRefresh();
     const { fetchFn, first: holder, entered, release } = held;
     await entered();
-    // The waiter first checks for a reusable token without the lease; cancel once it waits.
     const waiting = createDeferred();
     const acquire = leaseAcquisition.acquireOpenClawStateLease;
     using acquisition = vi
@@ -309,7 +431,6 @@ describe("real MCP SDK token HTTP and durable owner", () => {
     await waiting.promise;
     acquisition.mockRestore();
     controller.abort();
-    // Rejects while the holder still owns the lease.
     await expect(waiter).rejects.toMatchObject({ code: "OPENCLAW_STATE_LEASE_ABORTED" });
     release();
     await expect(holder).resolves.toBe("synthetic-new-access");

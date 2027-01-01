@@ -1,12 +1,22 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.i18n.joinedNativeText
 import ai.openclaw.app.i18n.nativeText
+import ai.openclaw.app.i18n.verbatimText
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -20,9 +30,142 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URL
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProviderAuthControllerTest {
+  @Test
+  fun onlyALoopbackRedirectWithAPortIsCaughtByThePhone() {
+    fun loopback(
+      redirect: String,
+      type: String = "text",
+      state: String = "&state=made-up",
+      authChoice: String = "google/google-ai-ultra",
+    ): ProviderLoopbackRedirect? {
+      val page = "https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=$redirect$state"
+      val step = """{"id":"paste","type":"$type","executor":"client","externalUrl":"$page"}"""
+      return providerLoopbackRedirect(authChoice, Json.parseToJsonElement(step).jsonObject)
+    }
+    assertEquals(
+      ProviderLoopbackRedirect("paste", 8787, "/oauth2callback", "made-up"),
+      loopback("http%3A%2F%2F127.0.0.1%3A8787%2Foauth2callback"),
+    )
+    assertNull(loopback("http%3A%2F%2F127.0.0.1%3A1456%2Foauth-callback", authChoice = "chutes/chutes"))
+    assertNull(loopback("http%3A%2F%2F127.0.0.1%3A8787%2Foauth2callback", state = ""))
+    assertNull(loopback("http%3A%2F%2F127.0.0.1%2Foauth2callback"))
+    assertNull(loopback("https%3A%2F%2Fgateway.example%2Foauth%2Fprovider%2Fcallback"))
+    assertNull(loopback("com.googleusercontent.apps.1-x%3A%2Foauth2redirect"))
+    assertNull(loopback("http%3A%2F%2F127.0.0.1%3A8787%2Foauth2callback", type = "note"))
+  }
+
+  @Test
+  fun loopbackOnlyAnswersTheCurrentAttemptEvenWithABrowserPreconnection() =
+    runBlocking {
+      bindLoopbackRedirect(0)!!.use { server ->
+        val port = server.localPort
+        val expected = ProviderLoopbackRedirect("paste", port, "/oauth2callback", "s1")
+        val answer = async { server.awaitLoopbackRedirect(expected, closeAuthTab = true) }
+
+        suspend fun get(target: String) =
+          withContext(Dispatchers.IO) {
+            val connection = URL("http://127.0.0.1:$port$target").openConnection() as HttpURLConnection
+            try {
+              connection.instanceFollowRedirects = false
+              connection.readTimeout = 3000
+              connection.responseCode to connection.getHeaderField("Location")
+            } finally {
+              connection.disconnect()
+            }
+          }
+
+        Socket("127.0.0.1", port).use {
+          for (target in listOf("/favicon.ico", "/oauth2callback?code=test", "/oauth2callback?code=test&state=old", "/oauth2callback?state=s1")) {
+            assertEquals(404 to null, get(target))
+          }
+          val current = "/oauth2callback?code=test&state=s1"
+          assertEquals(302 to "ai.openclaw.signin://done", get(current))
+          assertEquals("http://127.0.0.1:$port$current", answer.await())
+          assertTrue(server.isClosed)
+        }
+      }
+    }
+
+  @Test
+  fun cancellingAfterBindReleasesThePortBeforeTheCallerResumes() =
+    runBlocking {
+      val address = InetAddress.getByName("127.0.0.1")
+      val port = ServerSocket(0, 1, address).use { it.localPort }
+      val io = StandardTestDispatcher()
+      val binding =
+        launch(start = CoroutineStart.UNDISPATCHED) {
+          bindLoopbackRedirect(port, io).use { error("Cancelled bind returned to its caller") }
+        }
+
+      io.scheduler.runCurrent()
+      Socket(address, port).close()
+      binding.cancelAndJoin()
+      ServerSocket(port, 1, address).close()
+    }
+
+  @Test
+  fun googleDenialReturnsToTheAppWithoutAnnouncingSuccess() =
+    runBlocking {
+      bindLoopbackRedirect(0)!!.use { server ->
+        val port = server.localPort
+        val page = "https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=http%3A%2F%2F127.0.0.1%3A$port%2Foauth2callback&state=current"
+        val step = Json.parseToJsonElement("""{"id":"paste","type":"text","executor":"client","externalUrl":"$page"}""").jsonObject
+        val expected = requireNotNull(providerLoopbackRedirect("google/google-ai-ultra", step))
+        val answer = async { server.awaitLoopbackRedirect(expected, closeAuthTab = false) }
+        val denial = "http://127.0.0.1:$port/oauth2callback?error=access_denied&state=current"
+        val body =
+          withContext(Dispatchers.IO) {
+            URL(denial)
+              .openConnection()
+              .apply { readTimeout = 3000 }
+              .getInputStream()
+              .bufferedReader()
+              .use { it.readText() }
+          }
+        assertTrue(body.contains("Return to OpenClaw to check your sign-in."))
+        assertEquals(denial, answer.await())
+      }
+    }
+
+  @Test
+  fun billingRouteNoticeShowsWithASuccessfulSaveInsteadOfARefreshPrompt() =
+    runTest {
+      val fixture = Fixture(this)
+      val notice = "Billing route changed for fixture/model: subscription -> metered API key."
+      fixture.reply = { method, _ ->
+        when (method) {
+          "models.authStatus" -> {
+            """{"ts":1,"providers":[{"provider":"fixture","displayName":"Fixture","status":"static","profiles":[]}],"providerCapabilities":[{"provider":"fixture","apiKeySupported":true,"quickApiKeySetup":true}]}"""
+          }
+
+          "models.authSetApiKey" -> {
+            """{"provider":"fixture","profileId":"fixture:manual","billingRouteWarnings":["$notice"]}"""
+          }
+
+          else -> {
+            error("Unexpected method: $method")
+          }
+        }
+      }
+      fixture.controller.refresh()
+      runCurrent()
+      fixture.controller.setApiKey("fixture", "fixture-secret")
+      runCurrent()
+      assertEquals(
+        joinedNativeText("\n", listOf(nativeText("API key saved"), verbatimText(notice))),
+        fixture.controller.state.value.noticeText,
+      )
+      assertNull(fixture.controller.state.value.errorText)
+    }
+
   @Test
   fun advertisedApiKeyWriteWaitsForAcknowledgementAndReadsPublishedState() =
     runTest {

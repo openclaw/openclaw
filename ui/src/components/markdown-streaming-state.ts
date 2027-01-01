@@ -4,9 +4,7 @@ export type FenceMarker = { length: number; marker: "`" | "~"; container: boolea
 const STREAMING_CACHE_LIMIT = 8;
 
 export type StreamingMarkdownSplit = {
-  /** End of the stable prefix, outside unfinished block containers. */
   boundary: number;
-  /** Absolute offset where remend may start, or null while a fence remains open. */
   tailRepairStart: number | null;
 };
 
@@ -18,9 +16,25 @@ export type StreamingMarkdownCursor = {
   lastLiteralOffset: number;
   lineMode: "fence" | "plain" | null;
   openFence: FenceMarker | null;
+  mathCloser: "$$" | "\\]" | null;
+  mathScanEnd: number;
+};
+
+export type StreamingMarkdownTable = {
+  options: string;
+  initialMath: number;
+  math: number;
+  markdown: string;
+  header: string;
+  prefix: string;
+  suffix: string;
+  direct: boolean;
+  version: symbol;
+  cells: number;
 };
 
 type StreamingMarkdownState = {
+  table?: StreamingMarkdownTable;
   input?: { source: string; normalized: string };
   split?: {
     cursor: StreamingMarkdownCursor;
@@ -28,7 +42,13 @@ type StreamingMarkdownState = {
     rawTail: boolean;
     result: StreamingMarkdownSplit;
   };
-  rendered?: { options: string; markdown: string; html: string; hasHtml: boolean };
+  rendered?: {
+    options: string;
+    markdown: string;
+    html: string;
+    hasHtml: boolean;
+    mathExpressions: number;
+  };
 };
 const streamingCache = new Map<string, StreamingMarkdownState>();
 

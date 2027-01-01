@@ -4,7 +4,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { clearNodeSqliteKyselyCacheForDatabase } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
-import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import {
+  openOpenClawAgentDatabase,
+  runOpenClawAgentWriteTransaction,
+} from "../../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { captureRuntimeConfigAsyncReader } from "../io.js";
@@ -27,6 +30,7 @@ import {
 } from "./session-accessor.sqlite-history-events.test-support.js";
 import { readActiveTranscriptStats } from "./session-accessor.sqlite-history.test-support.js";
 import { readTranscriptEventRows } from "./session-accessor.sqlite-read.js";
+import { updateSqliteTranscriptEventJsonInTransaction } from "./session-accessor.sqlite-transcript-rewrite.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import type { SessionTranscriptRuntimeScope } from "./session-accessor.types.js";
 import {
@@ -69,7 +73,25 @@ function budgetDatabase() {
 }
 const messageEvent = (id: string, parentId: string | null, content: string, role = "user") =>
   createMessageEvent(id, parentId, { role, content });
+function fileToolEvent(id: string, parentId: string | null, name: string, path: string) {
+  return createMessageEvent(id, parentId, {
+    role: "assistant",
+    content: [{ type: "toolCall", name, arguments: { path } }],
+  });
+}
 const eventBytes = (event: unknown) => Buffer.byteLength(JSON.stringify(event)) + 1;
+function countPayloadReads(scope: SessionTranscriptRuntimeScope & { agentId: string }) {
+  return trackSqliteStatementExecutions(
+    requireNativeSqliteDatabase(openOpenClawAgentDatabase(scope).db),
+    ["payload"],
+    (sql) =>
+      !sql.includes("skip_payload") &&
+      sql.includes("event_zstd") &&
+      sql.includes("message_position")
+        ? "payload"
+        : null,
+  );
+}
 function countMetadata(
   scope: SessionTranscriptRuntimeScope & { agentId: string },
   ...terms: string[]
@@ -192,8 +214,6 @@ it.each(readers)("sizes %s without reading transcript overflow payloads", async 
           continue;
         }
         sizingCalls++;
-        // Header discovery may also read JSON in this query. The sizing function's input
-        // must use SQLite's OPFLAG_BYTELENARG so it never reads overflow payload pages.
         const input = expectDefined(instructions[index - 1], "byte-length input instruction");
         expect(input).toMatchObject({ opcode: "Column", p2: column?.cid, p3: op.p2 });
         expect(transcriptCursors.has(input.p1)).toBe(true);
@@ -201,6 +221,197 @@ it.each(readers)("sizes %s without reading transcript overflow payloads", async 
       }
       expect(sizingCalls).toBeGreaterThan(0);
     }
+  });
+});
+
+it("advances Files over non-assistant and non-file-tool rows without counting them against maxBytes", async () => {
+  await withByteSizeScope(async (scope) => {
+    const result = messageEvent("result", null, "x".repeat(16384), "toolResult");
+    const user = messageEvent("user", "result", "read this file ".repeat(200), "user");
+    const custom = messageEvent("custom", "user", "write something ".repeat(200), "custom");
+    const plainAssistant = messageEvent("plain", "custom", "just thinking", "assistant");
+    const readTool = fileToolEvent("read-tool", "plain", "read", "a.ts");
+    const raw = messageEvent("raw", "read-tool", "small", "toolResult");
+    await replaceTranscriptEvents(scope, [result, user, custom, plainAssistant, readTool, raw]);
+    const normal = readVisible(scope, { maxMessages: 1 });
+    assert(normal.kind === "page");
+    expect(normal.events.map(({ event }) => event)).toEqual([result]);
+    const files = { projection: "touched-files" } as const;
+    const reads = countPayloadReads(scope);
+    using _ = { [Symbol.dispose]: reads.restore };
+    const firstPage = readVisible(scope, { ...files, maxMessages: 3, maxBytes: 64 });
+    assert(firstPage.kind === "page");
+    expect(firstPage).toEqual({
+      ...page([], true, { serializedBytes: 0 }),
+      cursor: firstPage.cursor,
+    });
+    expect(reads.blobBytes.payload).toBe(0);
+    const secondPage = readVisible(scope, {
+      ...files,
+      cursor: firstPage.cursor,
+      maxMessages: 3,
+      maxBytes: 4_096,
+    });
+    assert(secondPage.kind === "page");
+    expect(secondPage).toMatchObject(page([{ event: readTool, parentId: "plain", seq: 5 }], false));
+    // Unprojected reads still return the exact same full pages as before.
+    expect(readVisible(scope, { maxMessages: 1 })).toEqual(normal);
+    expect(reads.blobBytes.payload).toBeGreaterThan(0);
+  });
+});
+
+it("keeps assistant file moves when the first stored role says tool result", async () => {
+  await withByteSizeScope(async (scope) => {
+    const move = {
+      type: "message",
+      id: "move",
+      parentId: null,
+      message: {
+        role: "assistant",
+        content: [
+          {
+            type: "toolCall",
+            name: "apply_patch",
+            arguments: { input: "*** Update File: old.txt\n*** Move to: new.txt" },
+          },
+        ],
+      },
+      padding: "x".repeat(16384),
+    };
+    await replaceTranscriptEvents(scope, [move]);
+    const original = readVisible(scope);
+    assert(original.kind === "page");
+    const seq = expectDefined(original.events[0], "move event").eventSeq;
+    for (const eventJson of [
+      JSON.stringify(move).replace('"role":', '"role":"toolResult","role":'),
+      JSON.stringify(move).replace('"message":', '"message":{"role":"toolResult"},"message":'),
+    ]) {
+      runOpenClawAgentWriteTransaction(
+        (database) =>
+          updateSqliteTranscriptEventJsonInTransaction(database, scope.sessionId, [
+            { seq, eventJson },
+          ]),
+        scope,
+      );
+      const files = readVisible(scope, { projection: "touched-files" });
+      expect(files).toEqual(readVisible(scope));
+      expect(files).toMatchObject(page([{ event: move }], false));
+    }
+  });
+});
+
+it("keeps unicode-escaped tool names, long compressed assistant tool calls, concurrent appends, and rewinds", async () => {
+  await withByteSizeScope(async (scope) => {
+    const escapedRead = fileToolEvent("escaped-read", null, "read", "escaped.ts");
+    const formFeedRead = fileToolEvent("form-feed-read", "escaped-read", "\fread", "ff.ts");
+    function paddedWrite(
+      id: string,
+      parentId: string,
+      path: string,
+      before: string,
+      after: string,
+    ) {
+      return createMessageEvent(id, parentId, {
+        role: "assistant",
+        content: [
+          { type: "text", text: before.repeat(20_000) },
+          { type: "toolCall", name: "write", arguments: { path } },
+          { type: "text", text: after.repeat(20_000) },
+        ],
+      });
+    }
+    const longWrite = paddedWrite("long-write", "form-feed-read", "middle.ts", "a", "b");
+    const secondLongWrite = paddedWrite("long-write-2", "long-write", "second.ts", "c", "d");
+    const filler = messageEvent("filler", "long-write-2", "x".repeat(16_384), "toolResult");
+    await replaceTranscriptEvents(scope, [
+      escapedRead,
+      formFeedRead,
+      longWrite,
+      secondLongWrite,
+      filler,
+    ]);
+    const original = readVisible(scope);
+    assert(original.kind === "page");
+    const escapedSeq = expectDefined(original.events[0], "escaped event").eventSeq;
+    runOpenClawAgentWriteTransaction(
+      (database) =>
+        updateSqliteTranscriptEventJsonInTransaction(database, scope.sessionId, [
+          {
+            seq: escapedSeq,
+            eventJson: JSON.stringify(escapedRead).replace('"read"', '"\\u0072ead"'),
+          },
+        ]),
+      scope,
+    );
+    const files = { projection: "touched-files" } as const;
+    // Page 1 returns escapedRead and formFeedRead, then stops before longWrite because of maxBytes.
+    const p1 = readVisible(scope, { ...files, maxMessages: 10, maxBytes: 1_000 });
+    assert(p1.kind === "page");
+    expect(p1).toMatchObject(
+      page(
+        [
+          { event: escapedRead, parentId: null, seq: 1 },
+          { event: formFeedRead, parentId: "escaped-read", seq: 2 },
+        ],
+        true,
+      ),
+    );
+    // Page 2 reports requiredBytes for oversized longWrite without reading secondLongWrite's payload.
+    const payloadReads = countPayloadReads(scope);
+    using payloadReadsGuard = { [Symbol.dispose]: payloadReads.restore };
+    void payloadReadsGuard;
+    const p2Oversized = readVisible(scope, {
+      ...files,
+      cursor: p1.cursor,
+      maxMessages: 10,
+      maxBytes: 1_000,
+    });
+    assert(p2Oversized.kind === "page");
+    expect(p2Oversized.events).toEqual([]);
+    expect(p2Oversized.hasMore).toBe(true);
+    expect(p2Oversized.requiredBytes).toBeGreaterThan(40_000);
+    expect(payloadReads.rowCounts.payload).toBe(0);
+    // Page 2 retry with exact budget for longWrite fetches only longWrite, not secondLongWrite.
+    const p2Fit = readVisible(scope, {
+      ...files,
+      cursor: p1.cursor,
+      maxMessages: 10,
+      maxBytes: p2Oversized.requiredBytes!,
+    });
+    assert(p2Fit.kind === "page");
+    expect(p2Fit.events.map(({ event }) => event)).toEqual([longWrite]);
+    expect(p2Fit.hasMore).toBe(true);
+    expect(payloadReads.rowCounts.payload).toBe(1);
+    // Append a new edit message in place while paging is in progress (same generation).
+    const appendedEditMessage = {
+      role: "assistant" as const,
+      content: [{ type: "toolCall" as const, name: "Edit", arguments: { path: "late.ts" } }],
+    };
+    await persistTurn(scope, {
+      touchSessionEntry: false,
+      messages: [transcriptMessage("appended-edit", "filler", appendedEditMessage)],
+    });
+    const p3Continued = readVisible(scope, {
+      ...files,
+      cursor: p2Fit.cursor,
+      maxMessages: 10,
+      maxBytes: p2Oversized.requiredBytes! + 4_096,
+    });
+    assert(p3Continued.kind === "page");
+    expect(p3Continued.events.map(({ event }) => event)).toMatchObject([
+      secondLongWrite,
+      { type: "message", id: "appended-edit", message: appendedEditMessage },
+    ]);
+    expect(p3Continued.hasMore).toBe(false);
+    // Rewind to escapedRead with a new side branch -> old cursor resets, new scan drops later writes.
+    const rewoundEdit = fileToolEvent("rewound-edit", "escaped-read", "edit", "rewound.ts");
+    await replaceTranscriptEvents(scope, [escapedRead, longWrite, filler, rewoundEdit]);
+    const afterRewind = readVisible(scope, { ...files, cursor: p3Continued.cursor });
+    assert(afterRewind.kind === "reset");
+    const rewoundFull = readVisible(scope, { ...files, cursor: afterRewind.cursor });
+    assert(rewoundFull.kind === "page");
+    expect(rewoundFull.events.map(({ event }) => event)).toEqual([escapedRead, rewoundEdit]);
+    expect(rewoundFull.hasMore).toBe(false);
   });
 });
 
@@ -339,21 +550,18 @@ it.each([
 it("bounds history tail sizing while retaining an oversized newest event", async () => {
   const read = readHistory;
   await withByteSizeScope(async (scope) => {
-    await persistTurn(scope, {
-      messages: [
-        ...Array.from({ length: 1_000 }, (_, index) => `old-${index}`),
-        "large",
-        "new",
-      ].map((eventId, index, ids) => ({
-        eventId,
-        parentId: ids[index - 1] ?? null,
-        message: {
-          role: "assistant",
-          content: eventId === "large" || eventId === "new" ? "🦞".repeat(1024) : eventId,
-        },
-      })),
-      touchSessionEntry: false,
-    });
+    await replaceTranscriptEvents(
+      scope,
+      [...Array.from({ length: 1_000 }, (_, index) => `old-${index}`), "large", "new"].map(
+        (eventId, index, ids) =>
+          messageEvent(
+            eventId,
+            ids[index - 1] ?? null,
+            eventId === "large" || eventId === "new" ? "🦞".repeat(1024) : eventId,
+            "assistant",
+          ),
+      ),
+    );
     const options = { maxBytes: 1024, maxLines: 1_000, maxMessages: 1_000 };
     read(scope, options);
     const counter = countMetadata(scope, "session_transcript_active_events", "message_position");
@@ -365,8 +573,6 @@ it("bounds history tail sizing while retaining an oversized newest event", async
         expect.objectContaining({ event: expect.objectContaining({ id: "new" }) }),
       ]);
     }
-    // Each read sizes the newest event and its rejecting predecessor, then releases
-    // its SQLite iterator so the same connection can commit the next transcript write.
     expect(counter.rowCounts.metadata).toBeLessThanOrEqual(6);
     await persistTurn(scope, {
       messages: [transcriptMessage("next", "new", { role: "user", content: "next" })],

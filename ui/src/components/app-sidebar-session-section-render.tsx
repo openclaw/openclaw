@@ -1,9 +1,10 @@
-import { createMemo, For, lazy, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, lazy, onSettled, Show, useContext } from "solid-js";
 import { presenceUserKey } from "../../../src/shared/presence-user.ts";
 import { pathForRoute } from "../app-route-paths.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { presenceActivityLabel, presenceViewerLabel } from "../lib/presence-users.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { projectSessionGroupId, splitSidebarProjectRows } from "../lib/sessions/grouping.ts";
 import { renderHoverMarquee } from "../lib/solid/hover-marquee.tsx";
 import type {
   RenderableSessionSection,
@@ -18,19 +19,18 @@ import {
   RowVisibilityReason,
   type SidebarRecentSession,
 } from "./app-sidebar-session-types.ts";
-import {
-  createSidebarRenameScope,
-  SidebarRenameScope,
-  orderWhileRenaming,
-} from "./sidebar-rename-order.ts";
+import { showsSessionActivity } from "./session-leading-indicator.ts";
+import { SidebarOrderScope, SidebarScrollContext } from "./sidebar-context-controller.ts";
+import type { SidebarOrderHold } from "./sidebar-session-order.ts";
 import { createSidebarSessionWindow } from "./sidebar-session-window.tsx";
 import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { renderNewSessionLink as NewSessionLink } from "./solid/new-session-link.tsx";
 
-// Most sections fit their first page, so Show more/Collapse load on first need.
 const SessionPagination = lazy(() => import("./app-sidebar-session-pagination.tsx"));
-export function renderSessionSection(params: {
+export { SessionSection as renderSessionSection };
+
+function SessionSection(params: {
   host: SidebarSessionListHost;
   section: RenderableSessionSection;
   personHeaders: PersonHeaders | undefined;
@@ -38,15 +38,29 @@ export function renderSessionSection(params: {
   const host = createMemo(() => params.host),
     section = createMemo(() => params.section),
     personHeaders = createMemo(() => params.personHeaders);
-  const renameScope = createSidebarRenameScope();
-  const displayRows = createMemo((previous: readonly SidebarRecentSession[] | undefined) =>
-    orderWhileRenaming(section().rows, previous, renameScope.editing),
+  const scroll = useContext(SidebarScrollContext);
+  const [editing, setEditing] = createSignal<SidebarOrderHold>();
+  const orderHold = () => {
+    const pointer = scroll?.pointerHold();
+    return editing() ?? (pointer?.section === section().id ? pointer : undefined);
+  };
+  const projectRows = createMemo(() =>
+    section().project && host().sessionsNestProjectGroups
+      ? splitSidebarProjectRows(section().rows)
+      : undefined,
   );
-  const sessionWindow = createSidebarSessionWindow(
-    displayRows,
-    host,
-    () => !(section().renderHeader && host().collapsedSessionSections.has(section().id)),
+  const directRows = () => projectRows()?.direct ?? section().rows;
+  const displayRows: () => readonly SidebarRecentSession[] = createMemo(
+    (previous: readonly SidebarRecentSession[] | undefined) =>
+      orderHold()?.arrange(directRows(), previous ?? []) ?? directRows(),
   );
+  const collapsed = createMemo(
+    () =>
+      (section().renderHeader || section().id.startsWith("agent:")) &&
+      host().collapsedSessionSections.has(section().id),
+  );
+  const sessionWindow = createSidebarSessionWindow(displayRows, host, () => !collapsed());
+  const toggle = () => host().toggleSection(section().id);
   const group = createMemo(() => section().category);
   const personOwner = createMemo(() => section().personOwner);
   const personIdentity = createMemo(() => personOwner()?.identity);
@@ -72,8 +86,6 @@ export function renderSessionSection(params: {
     const presenceValue = presence();
     return presenceValue ? presenceActivityLabel(presenceValue) : undefined;
   });
-  // The person button's explicit aria-label hides descendant text, so the live
-  // state is exposed as its accessible description via this indicator id.
   const presenceId = createMemo(() => {
     const presenceValue = presence();
     const personIdentityValue = personIdentity();
@@ -81,11 +93,6 @@ export function renderSessionSection(params: {
       ? `sidebar-person-presence-${personIdentityValue.id}`
       : undefined;
   });
-  // renderHeader records whether this list section owns collapse UI or sits
-  // directly below the global toolbar.
-  const collapsed = createMemo(
-    () => section().renderHeader && host().collapsedSessionSections.has(section().id),
-  );
   const label = createMemo(() => {
     const personOwnerValue = personOwner();
     const personIdentityValue = personIdentity();
@@ -100,15 +107,15 @@ export function renderSessionSection(params: {
         : personOwnerValue.label || personOwnerValue.id
       : sectionValue.id === "pinned"
         ? t("chat.sidebar.pinned")
-        : sectionValue.project
-          ? sectionValue.project.name
-          : sectionValue.groups
-            ? t("chat.sidebar.groups")
-            : sectionValue.work
-              ? t("chat.sidebar.coding")
-              : groupValue
-                ? groupValue
-                : t("chat.sidebar.otherSessions");
+        : sectionValue.id === "agent:multi"
+          ? t("chat.sidebar.multiAgent")
+          : sectionValue.project
+            ? sectionValue.project.name
+            : sectionValue.groups
+              ? t("chat.sidebar.groups")
+              : sectionValue.work
+                ? t("chat.sidebar.coding")
+                : (sectionValue.projectCategory ?? groupValue ?? t("chat.sidebar.otherSessions"));
   });
   const zone = createMemo(() => {
     const personOwnerValue = personOwner();
@@ -126,14 +133,15 @@ export function renderSessionSection(params: {
               ? "coding"
               : groupValue
                 ? "category"
-                : "threads";
+                : sectionValue.projectCategory
+                  ? "project-category"
+                  : "threads";
   });
-  // Collapsed Coding still signals live runs so background work stays visible.
   const collapsedRunningDot = createMemo(
     () =>
       collapsed() &&
-      section().work &&
-      section().rows.some((row) => rowDemandsVisibility(row, RowVisibilityReason.ActiveRun)),
+      (section().work || section().id === "ungrouped") &&
+      (section().collapsedRunning ?? section().rows.some(showsSessionActivity)),
   );
   const collapsedAttentionDot = createMemo(
     () =>
@@ -142,13 +150,15 @@ export function renderSessionSection(params: {
   );
   const newSessionAccess = createMemo(() => host().readNewSessionAccess());
   const canWriteGroups = createMemo(() => canWriteSidebarGroups(host()));
-  // Pinned holds personal pins: it accepts session drops without group write
-  // access and is never reordered among the stored sections.
   const pinned = createMemo(() => section().id === "pinned");
-  // Person/project/agent sections are derived, not stored: dropping a session on
-  // them cannot persist anything, so they take no drags at all.
   const derivedSection = createMemo(() =>
-    Boolean(pinned() || personOwner() || section().project || section().id.startsWith("agent:")),
+    Boolean(
+      pinned() ||
+      personOwner() ||
+      section().project ||
+      section().projectCategory ||
+      section().id.startsWith("agent:"),
+    ),
   );
   const sectionDrag = (event: DragEvent) => {
     if (pinned() || !derivedSection()) {
@@ -158,7 +168,7 @@ export function renderSessionSection(params: {
   const chevron = (
     <span class="sidebar-session-group-toggle__lead" aria-hidden="true">
       <span class="sidebar-session-group-toggle__icon">
-        {collapsed() ? <Icon name="chevronRight" /> : <Icon name="chevronDown" />}
+        <Icon name={collapsed() ? "chevronRight" : "chevronDown"} />
       </span>
     </span>
   );
@@ -232,8 +242,6 @@ export function renderSessionSection(params: {
           `sidebar-recent-sessions__group--section-drop-${host().sessionOrganizer.sidebarSectionDropTarget?.position}`,
         {
           "sidebar-recent-sessions__group--headless": !section().renderHeader,
-          // A headerless Person catch-all shares the selected owner's title column,
-          // even when older rows lack identity metadata for a named Person section.
           "sidebar-recent-sessions__group--inline-owner":
             !section().renderHeader &&
             (section().id.startsWith("person:") ||
@@ -245,6 +253,9 @@ export function renderSessionSection(params: {
             host().sessionOrganizer.sessionDropTarget === section().id,
         },
       ]}
+      style={
+        section().projectCategory ? { "margin-inline-start": "var(--sidebar-inset)" } : undefined
+      }
       data-session-section={section().id}
       data-zone={zone()}
       onDragOver={sectionDrag}
@@ -254,20 +265,18 @@ export function renderSessionSection(params: {
       {section().renderHeader ? (
         <SessionSectionHeader
           sectionId={section().id}
-          sectionHeaders={host().sessionOrganizer.sectionHeaders}
+          organizer={host().sessionOrganizer}
           status={
             headerStatus()
               ? {
                   content: headerStatus(),
                   label: label(),
                   expanded: !collapsed(),
-                  onToggle: () => host().toggleSection(section().id),
+                  onToggle: toggle,
                 }
               : undefined
           }
           draggable={!derivedSection() && canWriteGroups()}
-          onStartDrag={(sectionId) => host().sessionOrganizer.startSidebarSectionDrag(sectionId)}
-          onFinishDrag={() => host().sessionOrganizer.finishSidebarSectionDrag()}
           onContextMenu={(() => {
             const currentGroup = group();
             return currentGroup
@@ -291,7 +300,7 @@ export function renderSessionSection(params: {
                     class="sidebar-session-group-toggle sidebar-session-group-toggle--lead"
                     aria-expanded={collapsed() ? "false" : "true"}
                     aria-label={label()}
-                    onClick={() => host().toggleSection(section().id)}
+                    onClick={toggle}
                   >
                     {chevron}
                   </button>
@@ -321,8 +330,16 @@ export function renderSessionSection(params: {
                   class="sidebar-session-group-toggle"
                   aria-expanded={collapsed() ? "false" : "true"}
                   aria-label={label()}
+                  aria-description={
+                    [
+                      collapsedRunningDot() && t("sessionsView.activeRun"),
+                      collapsedAttentionDot() && t("sessionsView.attentionRequired"),
+                    ]
+                      .filter(Boolean)
+                      .join(", ") || undefined
+                  }
                   title={section().project?.path ?? undefined}
-                  onClick={() => host().toggleSection(section().id)}
+                  onClick={toggle}
                 >
                   {chevron}
                   {ownerAvatar()}
@@ -375,8 +392,7 @@ export function renderSessionSection(params: {
                   </button>
                 )}
               </Show>
-              {/* Opens the Sessions page beside this list, which stays open. Sections derived
-                  from a person keep their actions in the shared toolbar. */}
+              {}
               <Show when={!derivedSection()}>
                 <a
                   class="sidebar-session-group-actions sidebar-session-group-open"
@@ -396,7 +412,7 @@ export function renderSessionSection(params: {
       ) : undefined}
       {collapsed() ? undefined : (
         <>
-          {section().rows.length > 0 ? (
+          {directRows().length > 0 ? (
             <div class="sidebar-recent-sessions__list" role="list" aria-label={label()}>
               <div
                 ref={sessionWindow.bind}
@@ -404,7 +420,7 @@ export function renderSessionSection(params: {
                 role="presentation"
                 style={{ "padding-block-end": sessionWindow.trailingSpace() }}
               >
-                <SidebarRenameScope value={renameScope}>
+                <SidebarOrderScope value={setEditing}>
                   <For each={sessionWindow.rows()} keyed={(session) => session.key}>
                     {(session) => (
                       <SessionTree
@@ -414,19 +430,40 @@ export function renderSessionSection(params: {
                         window={sessionWindow}
                         listPosition={{
                           index: displayRows().indexOf(session()),
-                          count: section().rows.length,
+                          count: directRows().length,
                         }}
                       />
                     )}
                   </For>
-                </SidebarRenameScope>
+                </SidebarOrderScope>
               </div>
             </div>
           ) : undefined}
+          <For each={projectRows()?.groups ?? []} keyed={([name]) => name}>
+            {(slice) => {
+              const subgroup = createMemo((): RenderableSessionSection => {
+                const [name, rows] = slice();
+                return {
+                  id: projectSessionGroupId(section().project!.path, name),
+                  projectCategory: name,
+                  rows,
+                  totalRowCount: rows.length,
+                  visibleRowCount: rows.length,
+                  visibleLimit: rows.length,
+                  collapsedVisibleRowCount: rows.length,
+                  renderHeader: true,
+                };
+              });
+              return (
+                <SessionSection host={host()} section={subgroup()} personHeaders={undefined} />
+              );
+            }}
+          </For>
           <Show
             when={
-              section().visibleRowCount < section().totalRowCount ||
-              section().visibleRowCount > section().collapsedVisibleRowCount
+              section().id !== "work" &&
+              (section().visibleRowCount < section().totalRowCount ||
+                section().visibleRowCount > section().collapsedVisibleRowCount)
             }
           >
             <SidebarViewBoundary fallback={false}>

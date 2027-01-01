@@ -7,7 +7,11 @@ import { renderPublicSessionDocument } from "./control-ui-public-session-render.
 const readers: JSDOM[] = [];
 afterEach(() => readers.splice(0).forEach((dom) => dom.window.close()));
 
-type ProbeResponse = { status: number; type?: string };
+type ProbeResponse = { status: number; type?: string; headers?: Headers };
+const clientAuthProbe: ProbeResponse = {
+  status: 200,
+  headers: new Headers({ "X-OpenClaw-Session-Entry-Auth": "client" }),
+};
 type ReaderOptions = {
   url?: string;
   basePath?: string;
@@ -41,7 +45,6 @@ function openReader(options: ReaderOptions) {
     { url: options.url ?? "https://gateway.test/control/chat/main/private" },
   );
   const { document, localStorage, sessionStorage, location } = dom.window;
-  // The script runs below; match a browser with JavaScript enabled.
   document.querySelectorAll("noscript").forEach((node) => node.remove());
   const scope =
     options.storedScope ??
@@ -53,7 +56,7 @@ function openReader(options: ReaderOptions) {
     localStorage.setItem(`openclaw.device.auth.v1:${scope}`, options.device);
   }
   const replace = vi.fn();
-  const fetch = vi.fn().mockReturnValue(options.probe ?? Promise.resolve({ status: 401 }));
+  const fetch = vi.fn().mockReturnValue(options.probe ?? Promise.resolve(clientAuthProbe));
   const storage = options.blockedStorage
     ? {
         getItem() {
@@ -61,7 +64,7 @@ function openReader(options: ReaderOptions) {
         },
       }
     : undefined;
-  runInNewContext(document.querySelector("script")!.textContent!, {
+  runInNewContext(document.body.querySelector("script")!.textContent!, {
     document,
     window: dom.window,
     location: { protocol: location.protocol, host: location.host, hash: location.hash, replace },
@@ -89,6 +92,16 @@ function expectUnavailable(f: ReturnType<typeof openReader>) {
   expect(f.document.querySelector("main")!.hasAttribute("data-entry-pending")).toBe(false);
   expect(f.document.title).toBe("Conversation unavailable · OpenClaw");
   expect(f.loginVisibility()).toBe("visible");
+  const login = f.document.querySelector(".entry-actions > #session-login")!;
+  expect(login?.classList.contains("primary")).toBe(true);
+  expect(f.document.querySelector(".topbar #session-login")).toBeNull();
+  expect(f.window.getComputedStyle(f.document.querySelector(".app-frame")!).display).toBe("flex");
+  expect(f.window.getComputedStyle(f.document.querySelector(".entry-actions")!).display).toBe(
+    "flex",
+  );
+  expect(f.window.getComputedStyle(f.document.querySelector("[data-public-reload]")!).display).toBe(
+    "none",
+  );
   expect(f.replace).not.toHaveBeenCalled();
 }
 
@@ -133,25 +146,30 @@ describe("public reader operator handoff", () => {
     expect(frame!.style.height).toBe("8000px");
     expect(other!.style.height).toBe("500px");
   });
-  it.each(["network", "server"])("does not present %s failures as denied access", async (kind) => {
-    const probe = createDeferred<{ status: number }>();
-    const f = openReader({ probe: probe.promise });
-    if (kind === "server") {
-      probe.resolve({ status: 503 });
-    } else {
-      probe.reject(new Error(kind));
-    }
-    await probe.promise.catch(() => {});
-    await Promise.resolve();
-    expect(f.document.querySelector("main")!.hasAttribute("data-entry-pending")).toBe(true);
-    expect(f.document.querySelector(".entry-status")?.textContent).toContain(
-      "Could not check access",
-    );
-    expect(f.document.querySelector(".entry-status")?.textContent).toContain("reload or log in");
-    expect(f.document.title).not.toContain("unavailable");
-    expect(f.loginVisibility()).toBe("visible");
-    expect(f.replace).not.toHaveBeenCalled();
-  });
+  it.each(["network", "server", "unmarked-200"])(
+    "does not present %s failures as denied access",
+    async (kind) => {
+      const probe = createDeferred<ProbeResponse>();
+      const f = openReader({ probe: probe.promise, token: "synthetic-token" });
+      if (kind === "server") {
+        probe.resolve({ status: 503 });
+      } else if (kind === "unmarked-200") {
+        probe.resolve({ status: 200 });
+      } else {
+        probe.reject(new Error(kind));
+      }
+      await probe.promise.catch(() => {});
+      await Promise.resolve();
+      expect(f.document.querySelector("main")!.hasAttribute("data-entry-pending")).toBe(true);
+      expect(f.document.querySelector(".entry-status")?.textContent).toContain(
+        "Could not check access",
+      );
+      expect(f.document.querySelector(".entry-status")?.textContent).toContain("reload or log in");
+      expect(f.document.title).not.toContain("unavailable");
+      expect(f.loginVisibility()).toBe("visible");
+      expect(f.replace).not.toHaveBeenCalled();
+    },
+  );
 
   it("leaves a public transcript readable while the optional handoff is pending", () => {
     const probe = createDeferred<{ status: number }>();
@@ -199,11 +217,17 @@ describe("public reader operator handoff", () => {
       undefined,
       { status: 403 },
     ],
+    [
+      "unauthenticated HTTP 401 despite cached credentials",
+      { token: "synthetic-token", device },
+      undefined,
+      { status: 401 },
+    ],
   ])("resolves %s only after the access probe", async ([_name, options, redirect, response]) => {
     const probe = createDeferred<ProbeResponse>();
     const f = openReader({ ...options, probe: probe.promise });
     expectPending(f);
-    probe.resolve(response ?? { status: 401 });
+    probe.resolve(response ?? clientAuthProbe);
     await probe.promise;
     if (redirect) {
       expect(f.replace).toHaveBeenCalledWith(redirect);

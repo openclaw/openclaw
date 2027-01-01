@@ -33,12 +33,13 @@ import { createAgentRuntimeMetadataPluginIdScope } from "./harness/runtime-plugi
 import { resolveProviderModelAuthPolicy } from "./model-auth-policy.js";
 import { resolveSelectedModelCredential } from "./model-auth-selected-credential.js";
 import {
-  applySecretRefHeaderSentinels,
+  applyAuthHeaderOverride,
   applyLocalNoAuthHeaderOverride,
   formatMissingAuthError,
   getApiKeyForModelCore,
   type ResolvedProviderAuth,
 } from "./model-auth.js";
+import { applyAccountModelServiceTiers } from "./model-catalog-service-tiers.js";
 import { resolveModelRouteIntent } from "./model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "./model-selection.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "./prepared-model-runtime-generation-scope.js";
@@ -96,7 +97,6 @@ function resolveSimpleCompletionWorkerBlock(
   );
 }
 
-/** Prepares a model within the exact generation already held by its caller. */
 export async function prepareSimpleCompletionModel(
   params: PrepareSimpleCompletionModelParams & {
     preparedModelRuntime: PreparedModelRuntimeSnapshot;
@@ -118,10 +118,6 @@ export async function prepareSimpleCompletionModel(
   return prepared;
 }
 
-/**
- * Shares credential routing and materialization, not sessionless-helper admission. Image
- * operations retain their existing entry-point policy; completion helpers use the gate above.
- */
 export async function prepareModelWithCredentials(
   params: PrepareModelWithCredentialsParams & {
     preparedModelRuntime: PreparedModelRuntimeSnapshot;
@@ -217,7 +213,6 @@ async function prepareModelWithCredentialsCore(
         workspaceDir,
         pluginMetadataSnapshot: context.preparedModelRuntime.metadataSnapshot,
       }) === "plugin";
-    // Plugin-owned credentials must not depend on opening an agent store or its health state.
     authStore = await resolveSimpleCompletionAuthStore({
       ...params,
       pluginOwnedAuth,
@@ -327,6 +322,7 @@ async function prepareModelWithCredentialsCore(
     if (preparedAuth && (authStore || pluginOwnedAuth)) {
       const resolvedAuth = await resolvePreparedRuntimeAuthAttempts({
         attempts: preparedAuth.attempts,
+        authAliasLookupParams: authParams,
         store: authStore,
         modelId: initialModel.id,
         model: initialModel,
@@ -345,7 +341,13 @@ async function prepareModelWithCredentialsCore(
         errorMessage: "Simple completion auth attempts could not be resolved.",
       });
       auth = resolvedAuth.auth;
-      resolvedModel = resolvedAuth.model;
+      resolvedModel = await applyAccountModelServiceTiers({
+        model: resolvedAuth.model,
+        runtime: context.preparedModelRuntime,
+        profileId: auth.profileId,
+        credential: auth.profileId ? authStore?.profiles[auth.profileId] : undefined,
+        route: resolvedAuth.plan.modelRoute,
+      });
       if (authStore) {
         params.onAuthProfiles?.(authStore, [
           ...new Set(
@@ -381,6 +383,7 @@ async function prepareModelWithCredentialsCore(
   } catch (err) {
     return {
       error: `Auth lookup failed for provider "${initialModel.provider}": ${formatErrorMessage(err)}`,
+      cause: err,
     };
   }
   assertCurrent?.();
@@ -395,6 +398,7 @@ async function prepareModelWithCredentialsCore(
 
   resolvedModel = attachProviderAuthAuthority(resolvedModel, getProviderAuthAuthority(auth));
   let authValue = rawApiKey;
+  let hasRuntimeAuthExchange = false;
   if (rawApiKey) {
     const runtimeAuth = await prepareProviderRuntimeAuth({
       provider: resolvedModel.provider,
@@ -420,6 +424,7 @@ async function prepareModelWithCredentialsCore(
       provider: resolvedModel.provider,
       preparedAuth: runtimeAuth,
     });
+    hasRuntimeAuthExchange = Boolean(preparedAuth?.apiKey);
     authValue = preparedAuth?.apiKey?.trim() || rawApiKey;
     resolved.authStorage.setRuntimeApiKey(resolvedModel.provider, authValue);
     resolvedModel = applyPreparedRuntimeAuthToModel(resolvedModel, preparedAuth);
@@ -432,7 +437,6 @@ async function prepareModelWithCredentialsCore(
   if (assertAgentAdmitted) {
     const assertCredentialCurrent = getProviderAuthAuthority(auth);
     const assertRuntimeCredentialCurrent = getProviderAuthAuthority(resolvedModel);
-    // Request-scoped copies retain live agent admission through every transport projection.
     resolvedAuth = attachProviderAuthAuthority(resolvedAuth, () => {
       assertAgentAdmitted();
       assertCredentialCurrent?.();
@@ -459,8 +463,9 @@ async function prepareModelWithCredentialsCore(
   assertCurrent?.();
   params.signal?.throwIfAborted();
   const modelRuntime = getModelRegistryRuntime(resolved.modelRegistry);
-  const model = applySecretRefHeaderSentinels(
+  const model = applyAuthHeaderOverride(
     applyLocalNoAuthHeaderOverride(resolvedModel, resolvedAuth),
+    hasRuntimeAuthExchange ? null : resolvedAuth,
     params.cfg,
   );
   const providerRuntimeHandle = resolveProviderRuntimePluginHandle({
@@ -472,8 +477,6 @@ async function prepareModelWithCredentialsCore(
     pluginMetadataSnapshot: context.preparedModelRuntime.metadataSnapshot,
   });
   const preparedModel = attachModelProviderRuntimePluginHandle(model, providerRuntimeHandle);
-  // Direct completions retain this generation's transport. Embedded stream callers
-  // construct their own transport and must not run direct-completion factories.
   const completionTransport =
     params.transport === "provider-stream"
       ? undefined
@@ -484,6 +487,7 @@ async function prepareModelWithCredentialsCore(
             cfg: params.cfg,
             auth: { mode: resolvedAuth.mode, authFlow: resolvedAuth.authFlow },
             agentId: params.agentId,
+            agentDir: params.agentDir,
           }),
           providerRuntimeHandle,
         );
@@ -518,29 +522,31 @@ type AcquiredSimpleCompletionModelForAgent =
       AsyncDisposable & { authProfiles?: SimpleCompletionAuthProfiles })
   | Extract<PreparedSimpleCompletionModelForAgent, { error: string }>;
 
-/** Keeps prepared facts in use until the internal completion owner releases its lease. */
 export async function acquireSimpleCompletionModelForAgent(
-  params: PrepareSimpleCompletionModelForAgentParams & { profileFailover?: boolean },
+  params: PrepareSimpleCompletionModelForAgentParams &
+    Pick<SimpleCompletionAcquisitionParams, "profileFailover" | "assertSelectionAllowed">,
 ): Promise<AcquiredSimpleCompletionModelForAgent> {
   return await acquireSimpleCompletionModelWithSelection(params, (manifestPlugins) =>
-    resolveSimpleCompletionSelectionRequest({ ...params, manifestPlugins }),
+    resolveSimpleCompletionSelectionRequest(
+      { ...params, manifestPlugins },
+      manifestPlugins === undefined ? "tentative" : "selected",
+    ),
   );
 }
 
 type SimpleCompletionAcquisitionParams = Omit<
   PrepareSimpleCompletionModelForAgentParams,
   "agentId" | "modelRef" | "useUtilityModel" | "useAsyncModelResolution"
-> & { agentId?: string; profileFailover?: boolean };
+> & {
+  agentId?: string;
+  profileFailover?: boolean;
+  assertSelectionAllowed?: (selection: AgentSimpleCompletionSelection) => void;
+};
 
 type SimpleCompletionRequestResolver = (
   manifestPlugins?: PluginMetadataSnapshot,
 ) => ReturnType<typeof resolveSimpleCompletionSelectionRequest>;
 
-/**
- * Captures metadata before the caller selects the model to materialize.
- * Each acquisition is new work: retained callers, such as context engines that restore a
- * predecessor turn's context, select from the committed inventory instead of a retired one.
- */
 export async function acquireSimpleCompletionModelWithSelection(
   params: SimpleCompletionAcquisitionParams,
   resolveRequest: SimpleCompletionRequestResolver,
@@ -552,7 +558,6 @@ export async function acquireSimpleCompletionModelWithSelection(
   );
 }
 
-// Selection, metadata, and the prepared lease all come from the caller's current inventory.
 async function acquireCommittedSimpleCompletionModel(
   params: SimpleCompletionAcquisitionParams,
   resolveRequest: SimpleCompletionRequestResolver,
@@ -597,22 +602,18 @@ async function acquireCommittedSimpleCompletionModel(
   if (!selection) {
     return { error: `No model configured for agent ${agentId}.` };
   }
-  const canonicalPluginIdScope = resolvePluginIdScope(
-    selection,
-    selection.provider === tentativeSelection.provider &&
-      selection.modelId === tentativeSelection.modelId
-      ? tentativeRequest.shorthandModelId
-      : undefined,
-  );
-  if (canonicalPluginIdScope.key !== pluginIdScope.key) {
-    metadataSnapshot = resolveMetadata(canonicalPluginIdScope);
+  if (
+    selection.provider !== tentativeSelection.provider ||
+    selection.modelId !== tentativeSelection.modelId
+  ) {
+    metadataSnapshot = resolveMetadata(resolvePluginIdScope(selection));
     selection = resolveSelection();
     if (!selection) {
       return { error: `No model configured for agent ${agentId}.` };
     }
   }
+  params.assertSelectionAllowed?.(selection);
   const { cfg: config, signal, modelResolver } = params;
-  const requestedWorkspaceDir = resolveAgentWorkspaceDir(config, agentId);
   let releaseRuntime: (() => Promise<void>) | undefined;
   let setupSettled = false;
   let callerReleased = true;
@@ -625,7 +626,6 @@ async function acquireCommittedSimpleCompletionModel(
     return releaseCompletion;
   };
   const acquired = await runWithAsyncWorkResources(async (onAcquired, captureWorkContext) => {
-    // Host work includes setup only; host close releases adopted model claims after drainage.
     onAcquired({
       release: () => {
         setupSettled = true;
@@ -638,7 +638,7 @@ async function acquireCommittedSimpleCompletionModel(
         config,
         agentId,
         agentDir,
-        workspaceDir: requestedWorkspaceDir,
+        workspaceDir,
         loadRuntimePlugins: true,
         runtimePluginPurpose: "isolated-completion",
         runtimePluginSelections: [
@@ -665,7 +665,7 @@ async function acquireCommittedSimpleCompletionModel(
       });
     const context = createPreparedSimpleCompletionResolverContext({
       preparedModelRuntime: lease.snapshot,
-      workspaceDir: lease.snapshot.workspaceDir ?? requestedWorkspaceDir,
+      workspaceDir: lease.snapshot.workspaceDir ?? workspaceDir,
       modelResolver,
       selectedModelStores: !modelResolver,
     });
@@ -723,7 +723,6 @@ async function acquireCommittedSimpleCompletionModel(
       ...(authProfiles ? { authProfiles } : {}),
       async [Symbol.asyncDispose]() {
         callerReleased = true;
-        // Caller disposal joins setup tails; setup drainage never waits for an unreleased caller.
         await setupCompletion.promise;
         await releaseWhenUnused();
       },

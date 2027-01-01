@@ -16,7 +16,6 @@ const refreshHandoffs = new WeakMap<
   (onStarted: () => void) => Promise<void>
 >();
 
-/** Join caller admission before handing asynchronous refresh to the provider owner. */
 export function refreshMemoryProviderWithHandoff(
   provider: MemoryProviderHandle,
   onStarted: () => void,
@@ -28,10 +27,22 @@ export function refreshMemoryProviderWithHandoff(
   return refresh(onStarted);
 }
 
-/** Recheck both caller and provider lifetime after every asynchronous boundary. */
 const MAX_MEMORY_STORE_TEXT = 64 * 1024;
+const MAX_MEMORY_STORE_EXCERPT = 16 * 1024;
+const MAX_MEMORY_STORE_FIELD = 1000;
 
-/** Rejects store input every provider would otherwise have to re-validate. */
+function assertOptionalStoreString(value: unknown, field: string, maxChars: number) {
+  if (value === undefined) {
+    return;
+  }
+  if (typeof value !== "string") {
+    throw new Error(`memory store ${field} must be a string`);
+  }
+  if (value.length > maxChars) {
+    throw new Error(`memory store ${field} exceeds ${maxChars} characters`);
+  }
+}
+
 function assertMemoryStoreRequest(request: MemoryStoreRequest) {
   if (typeof request?.text !== "string" || !request.text.trim()) {
     throw new Error("memory store requires non-empty text");
@@ -42,6 +53,11 @@ function assertMemoryStoreRequest(request: MemoryStoreRequest) {
   if (request.tags !== undefined && !request.tags.every((tag) => typeof tag === "string")) {
     throw new Error("memory store tags must be strings");
   }
+  assertOptionalStoreString(request.title, "title", MAX_MEMORY_STORE_TEXT);
+  assertOptionalStoreString(request.excerpt, "excerpt", MAX_MEMORY_STORE_EXCERPT);
+  assertOptionalStoreString(request.kind, "kind", MAX_MEMORY_STORE_FIELD);
+  assertOptionalStoreString(request.subject, "subject", MAX_MEMORY_STORE_FIELD);
+  assertOptionalStoreString(request.attribution, "attribution", MAX_MEMORY_STORE_FIELD);
 }
 
 export function bindMemoryProvider(
@@ -55,7 +71,6 @@ export function bindMemoryProvider(
   const instance =
     getPluginValueInstance(provider) ??
     (runtimeOwner ? getPluginValueInstance(runtimeOwner) : undefined);
-  // Quiesce closes admission only: a call admitted before it may still complete.
   const assertCurrent = (admitting: boolean) => {
     if (closed) {
       throw new Error("memory provider handle is closed");
@@ -195,7 +210,6 @@ export function bindMemoryProvider(
         return;
       }
       closed = true;
-      // Lease release is teardown and must remain possible after caller revocation.
       await runPluginCleanup(provider, () => provider.close());
     },
   };

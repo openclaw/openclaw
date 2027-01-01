@@ -1,14 +1,12 @@
 import type { StreamGroupOptions } from "./chat-message-stream-view.tsx";
 import type { ChatThreadProps, ChatThreadState } from "./chat-thread-interactions.ts";
 
-/** Retained rows dispatch through the current pane owner, with availability tracked separately. */
 export function createTranscriptActions(
   context: ChatThreadState["transcriptRenderContext"],
   props: ChatThreadProps,
 ) {
   context.actions = props;
   const displayFacts = props.displayFacts;
-  // Retained parts keep these dispatchers; each call uses the current pane owner.
   const actions: NonNullable<typeof context.actions> = {
     onOpenSidebar: props.onOpenSidebar
       ? (content) => context.actions?.onOpenSidebar?.(content)
@@ -37,7 +35,9 @@ export function createTranscriptActions(
     onRetryQueuedMessage: props.onRetryQueuedMessage
       ? (id) => context.actions?.onRetryQueuedMessage?.(id)
       : undefined,
-    onSteerNow: props.onSteerNow ? (runId) => context.actions?.onSteerNow?.(runId) : undefined,
+    onDiscardQueuedMessage: props.onDiscardQueuedMessage
+      ? (id) => context.actions?.onDiscardQueuedMessage?.(id)
+      : undefined,
     onFocusComposer: props.onFocusComposer ? () => context.actions?.onFocusComposer?.() : undefined,
     onOpenImage: props.onOpenImage
       ? (item, requestVersion) => context.actions?.onOpenImage?.(item, requestVersion)
@@ -69,7 +69,6 @@ export function createTranscriptActions(
                   write: (update) => {
                     const current = context.actions?.displayFacts?.forRow(id);
                     const scope = original.read()?.scope;
-                    // An old row must not write into a different session's display cache.
                     if (scope && current?.read()?.scope === scope) {
                       current.write(update);
                     }
@@ -120,10 +119,12 @@ export function createTranscriptMessageOptions(
     | "showAssistantAvatar"
     | "bubbleMode"
     | "interruptedRunIds"
+    | "contextGrowth"
   >,
 ): StreamGroupOptions {
   return {
     ...presentation,
+    channelAvatar: props.channelAvatar,
 
     onReply: props.onSetReply ? (target) => context.onSetReply?.(target) : undefined,
     onOpenReply: (replyToId: string) => context.onOpenReply?.(replyToId),
@@ -141,6 +142,7 @@ export function createTranscriptMessageOptions(
     onPermissionRetry: actions.onPermissionRetry,
     mediaOwner: props.mediaOwner,
     toolMessageSource: props.toolMessageSource,
+    retainGroupedToolOutput: props.retainGroupedToolOutput,
     mediaReadAllowed: props.mediaReadAllowed,
     resourceBasePath: props.resourceBasePath,
     connectionEpoch: props.connectionEpoch,
@@ -153,6 +155,7 @@ export function createTranscriptMessageOptions(
     canvasPluginSurfaceUrl: props.canvasPluginSurfaceUrl,
     embedSandboxMode: props.embedSandboxMode ?? "scripts",
     allowExternalEmbedUrls: props.allowExternalEmbedUrls ?? false,
+    linkFavicons: props.linkFavicons,
     fetchLinkFavicon: props.fetchLinkFavicon,
     pluginToolIcons: props.pluginToolIcons,
   };

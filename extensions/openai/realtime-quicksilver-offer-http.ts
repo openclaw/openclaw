@@ -27,10 +27,6 @@ export function createResponseDeliveryWaiter(res: ServerResponse, onDelivered: (
 
 const OFFER_TEXT_CONTENT_TYPE = "text/plain; charset=utf-8";
 
-/**
- * The one writer for every offer-endpoint response, error text and SDP answer
- * alike, so no caller sets the security headers by hand and forgets one.
- */
 export function respondRealtimeOffer(
   res: ServerResponse,
   statusCode: number,
@@ -66,13 +62,6 @@ export function readOfferBearerToken(req: IncomingMessage): string | undefined {
   return authorization?.match(/^Bearer\s+([^\s]+)$/i)?.[1];
 }
 
-/**
- * Answer an over-limit or stalled offer through the connection owner.
- *
- * The reader defers destruction for those two codes, so the connection is already fenced
- * and only the owner can still write; responding directly would race the teardown and the
- * browser would see a reset instead of the status.
- */
 export async function rejectOversizedOffer(
   req: IncomingMessage,
   res: ServerResponse,

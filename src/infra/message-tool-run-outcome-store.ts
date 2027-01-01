@@ -7,7 +7,6 @@ import { readSessionActorStorageResult } from "../config/sessions/session-actor-
 import { IncognitoSessionMissingError } from "../state/incognito-session-error.js";
 import type { MessageToolRunOutcomeInsert } from "./message-tool-run-outcome-store.kernel.js";
 
-/** Keeps incognito side data; durable diagnostic outcomes have no reader. */
 export async function recordMessageToolRunOutcome(params: {
   runId: string;
   sessionKey: string;
@@ -54,7 +53,6 @@ export async function recordMessageToolRunOutcome(params: {
       return true;
     },
   );
-  // Closing an incognito session discards late bookkeeping; the run owner records the warning.
   if (!recorded) {
     throw new IncognitoSessionMissingError();
   }

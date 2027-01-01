@@ -30,7 +30,6 @@ import { withUpdateStateReleasedAcrossRestart } from "./update-command-state-han
 
 const dirs = useAutoCleanupTempDirTracker(afterAll);
 afterAll(() => closeOpenClawStateDatabaseAsync());
-// Each case owns its state directory; no worker owner may carry into the next case.
 afterEach(() => closeOpenClawStateDatabaseAsync());
 
 it.each([0, 23])("readmits the baseEnv database after Doctor exits with %s", async (exitCode) => {
@@ -44,7 +43,7 @@ it.each([0, 23])("readmits the baseEnv database after Doctor exits with %s", asy
       "-e",
       `const {DatabaseSync}=require('node:sqlite');
        const db=new DatabaseSync(process.argv[1]);
-       db.exec(${JSON.stringify(`BEGIN IMMEDIATE; PRAGMA user_version=${OPENCLAW_STATE_SCHEMA_VERSION + 1}; UPDATE schema_meta SET schema_version=${OPENCLAW_STATE_SCHEMA_VERSION + 1} WHERE meta_key='primary'; COMMIT;`)});
+       db.exec(${JSON.stringify(`BEGIN IMMEDIATE; PRAGMA user_version=${OPENCLAW_STATE_SCHEMA_VERSION + 2}; UPDATE schema_meta SET schema_version=${OPENCLAW_STATE_SCHEMA_VERSION + 2} WHERE meta_key='primary'; COMMIT;`)});
        db.close(); process.exitCode=${exitCode};`,
       resolveOpenClawStateSqlitePath(env),
     ],
@@ -66,7 +65,6 @@ it("keeps live progress observation from refusing the Doctor's exclusive state c
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
   const presentation = createUpdateProgress(true, { runId: run.runId, env });
   try {
-    // The first committed phase proves the parent's reader is open before the child starts.
     await vi.waitFor(() => expect(log).toHaveBeenCalledWith("Phase: requested"), {
       timeout: 10_000,
     });
@@ -96,7 +94,6 @@ it("keeps live progress observation from refusing the Doctor's exclusive state c
   }
 });
 
-// Gateway restart also hands exclusive shared-state custody to another process.
 const successorUrl = resolveRuntimeWorkerUrl(
   createTestEntrypoint(
     import.meta.url,
@@ -108,7 +105,6 @@ async function startUpdate() {
   const env = { OPENCLAW_STATE_DIR: dirs.make("update-state-handoff-") };
   const options = { env };
   const { runId } = await createUpdateRunAsync({ trigger: "cli" }, options);
-  // The installed updater writes through its retained shared-state worker owner.
   await recordUpdateRunPhaseAsync(runId, "restarting", {}, options);
   return {
     runId,
@@ -118,10 +114,8 @@ async function startUpdate() {
   };
 }
 
-/** Another process applies a compatible schema step under exclusive custody. */
 async function migrateInSuccessor(live: string): Promise<void> {
   const child = fork(successorUrl, [live], {
-    // fork() supplies the entry path itself; keep only the loader arguments.
     execArgv: resolveRuntimeWorkerArgv(successorUrl).slice(0, -1),
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
@@ -155,7 +149,6 @@ it("releases readers for in-place boot migration and records the remaining updat
   await recordUpdateRunPhaseAsync(runId, "verifying", {}, options);
   await withUpdateStateReleasedAcrossRestart({ runId, env }, async () => {
     await migrateInSuccessor(live);
-    // Readiness receipts use one-shot ledger writes after migration releases custody.
     recordUpdateRunStep(runId, { step: "gateway verification", status: "completed" }, options);
   });
 
@@ -166,7 +159,6 @@ it("releases readers for in-place boot migration and records the remaining updat
   );
   await finishUpdateRunAsync(runId, { status: "succeeded" }, options);
 
-  // Migration preserves history written before the restart.
   expect(readRun(live, runId)).toMatchObject({
     status: "succeeded",
     phase: "finished",
@@ -191,7 +183,6 @@ it("readmits state after an in-place migration when the restart fails", async ()
     }),
   ).rejects.toBe(failure);
 
-  // Failure recovery can still record its outcome after migration.
   await finishUpdateRunAsync(runId, { status: "failed", reason: "restart-unhealthy" }, options);
   expect(readRun(live, runId)).toMatchObject({ status: "failed", phase: "finished" });
 });

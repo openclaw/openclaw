@@ -25,7 +25,6 @@ export function isInterruptedGitStep(step: UpdateStepResult): boolean {
   );
 }
 
-/** Git can time out during history inspection, before it has a rebase to abort. */
 export async function abortGitPreflightRebase(
   options: RunStepOptions,
 ): Promise<UpdateStepResult | null> {
@@ -43,7 +42,6 @@ export async function abortGitPreflightRebase(
       fs.stat(path.join(normalizeGitPathForFilesystem(gitDir), name)).catch(ignoreMissingPath),
     ),
   );
-  // Permission and other inspection errors propagate; only ENOENT certifies absence.
   if (!active.some(Boolean)) {
     return null;
   }
@@ -122,7 +120,6 @@ export async function resolveExplicitGitPreflightTarget(params: {
   return null;
 }
 
-/** Publish completion only after the Git owner classifies its result. */
 export async function runClassifiedGitStep<T>(
   options: RunStepOptions,
   classify: (result: UpdateStepResult) => T,
@@ -140,7 +137,6 @@ export async function runClassifiedGitStep<T>(
   return classified;
 }
 
-/** Git config exits 1 without output for an unset key: a complete answer, not a failed read. */
 export function runGitConfigReadStep(options: RunStepOptions) {
   return runClassifiedGitStep(options, (result) => {
     if (
@@ -158,7 +154,6 @@ export function runGitConfigReadStep(options: RunStepOptions) {
   });
 }
 
-// A successful Git status command does not imply a clean checkout.
 export function runGitCleanCheckStep(options: RunStepOptions) {
   return runClassifiedGitStep(options, (result) => {
     const dirty = !isFailedUpdateStep(result) && Boolean(result.stdoutTail?.trim());

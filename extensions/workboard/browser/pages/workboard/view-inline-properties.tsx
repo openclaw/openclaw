@@ -66,8 +66,6 @@ function PropertyPicker<T extends string>(params: {
     if (value !== params.value) {
       await params.onSelect(value);
     }
-    // A pending mutation disables the trigger. Restore keyboard position
-    // after it renders enabled, unless the operator has focused elsewhere.
     requestAnimationFrame(() => {
       if (
         trigger instanceof HTMLElement &&
@@ -369,11 +367,9 @@ export function InlineText(props: InlineTextProps) {
         patch,
       });
       if (field === "labels") {
-        // Keep the submitted draft for retry, not the popover while saving.
         popover?.hidePopover();
         saved = await pending;
       } else {
-        // Publish the owner's busy state before joining the text editor's saving transition.
         await Promise.resolve();
         saved = await presentSaving(pending);
       }

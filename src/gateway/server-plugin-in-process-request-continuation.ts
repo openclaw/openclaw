@@ -4,7 +4,6 @@ import {
   resolveInProcessGatewayDispatch,
 } from "./server-plugin-in-process-authority.js";
 
-/** Authorize one fixed request before the turn yields, then retain only its source. */
 export async function captureOperatorToolGatewayRequestContinuationContext(
   target: { sessionKey: string; agentId?: string },
   request: { method: string; params: Record<string, unknown> },

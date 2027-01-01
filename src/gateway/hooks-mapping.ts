@@ -40,7 +40,6 @@ export type HookMappingResolved = {
   timeoutSeconds?: number;
   transform?: HookMappingTransformResolved;
   forEach?: string;
-  /** Path-scoped request body bound derived from the producer contract (e.g. gog gmail batches). */
   maxBodyBytes?: number;
 };
 
@@ -91,28 +90,11 @@ type HookMappingResult =
   | { ok: true; actions: HookAction[]; fanout: boolean; dropped: number }
   | { ok: false; error: string };
 
-// Bounded fan-out: gog gmail watch serve batches at most ~100 messages per push
-// (gogcli defaultHistoryMaxResults); anything beyond 2x that contract is a
-// pathological payload whose tail is dropped with a recorded reason instead of
-// spawning unbounded agent runs from one authenticated request.
 export const HOOK_MAPPING_FAN_OUT_MAX_ITEMS = 200;
 
-// Body bound for gmail-path hooks, derived from the producer contract OpenClaw
-// itself provisions: gog posts up to 100 history records per push (gogcli
-// internal/cmd/gmail_watch_types.go defaultHistoryMaxResults) with each body
-// truncated to hooks.gmail.maxBytes. Reserve JSON-escaping (up to ~3x for
-// escaped control chars) plus header/snippet/label overhead per message. A
-// rejected batch is never retried smaller: gog rewinds its history cursor and
-// Pub/Sub redelivers the same batch forever, so undersizing this bound wedges
-// inbound mail permanently (#120278).
 const GMAIL_HOOK_BATCH_MAX_MESSAGES = 100;
 const GMAIL_HOOK_JSON_ESCAPING_FACTOR = 3;
 const GMAIL_HOOK_PER_MESSAGE_OVERHEAD_BYTES = 8 * 1024;
-// Hard ceiling on the derived allowance: hooks.gmail.maxBytes is
-// operator-controlled and unbounded, and the batch multiplier would otherwise
-// amplify a large-but-valid setting into a hundreds-of-megabytes in-memory
-// request buffer for authenticated callers. 32 MiB covers ~100 KB per-message
-// settings; larger configs fall back to this bound.
 const GMAIL_HOOK_MAX_BODY_BYTES_CEILING = 32 * 1024 * 1024;
 
 function resolveGmailHookMaxBodyBytes(maxBytes: number): number {
@@ -131,9 +113,6 @@ const hookPresetMappings: Record<string, HookMappingConfig[]> = {
       action: "agent",
       wakeMode: "now",
       name: "Gmail",
-      // forEach dispatches one isolated run per pushed message; the templates
-      // below render against a payload holding only the current message, so
-      // messages[0] means "this message", not "the first of the batch".
       forEach: "messages",
       sessionKey: "hook:gmail:{{messages[0].id}}",
       messageTemplate:
@@ -174,7 +153,6 @@ type HookTransformFn = (
   ctx: HookMappingContext,
 ) => HookTransformResult | Promise<HookTransformResult>;
 
-/** Resolve configured hook mappings plus preset mappings into normalized matcher entries. */
 export function resolveHookMappings(hooks?: HooksConfig): HookMappingResolved[] {
   const presets = hooks?.presets ?? [];
   const gmailAllowUnsafe = hooks?.gmail?.allowUnsafeExternalContent;
@@ -215,9 +193,6 @@ export function resolveHookMappings(hooks?: HooksConfig): HookMappingResolved[] 
   );
   return mappings.map((mapping, index) => {
     const normalized = normalizeHookMapping(mapping, index, transformsDir);
-    // Every gmail-path mapping (preset or the documented custom restricted
-    // reader) receives gog's batch payloads, so all of them inherit the
-    // producer-derived body bound.
     if (normalized.matchPath === "gmail") {
       normalized.maxBodyBytes = gmailMaxBodyBytes;
     }
@@ -283,18 +258,12 @@ async function applyFanOutMapping(
   const items = allItems.slice(0, HOOK_MAPPING_FAN_OUT_MAX_ITEMS);
   const actions: HookAction[] = [];
   for (const item of items) {
-    // Each item renders against a payload where the fan-out array holds only
-    // that item, so single-message templates like {{messages[0].id}} keep
-    // working per item and transforms see a per-item payload.
     const itemCtx: HookMappingContext = {
       ...ctx,
       payload: { ...ctx.payload, [forEachKey]: [item] },
     };
     const result = await applyMappingToContext(mapping, itemCtx);
     if (!result.ok) {
-      // A render/validation failure is a mapping bug affecting the whole
-      // batch; failing it keeps the producer retrying visibly instead of
-      // silently dropping the item.
       return result;
     }
     if (result.action) {
@@ -356,8 +325,6 @@ function normalizeForEachKey(raw: string | undefined): string | undefined {
   if (!key) {
     return undefined;
   }
-  // Fan-out replaces one top-level payload key with a single-item array per
-  // dispatch; nested paths would require rebuilding arbitrary object graphs.
   if (/[.[\]]/.test(key) || isBlockedObjectKey(key)) {
     throw new Error(`Hook mapping forEach must be a top-level payload key: ${raw}`);
   }
@@ -499,8 +466,6 @@ function resolveMergedSessionKeySource(
   if (typeof override.sessionKey === "string") {
     const normalizedSessionKey = normalizeOptionalString(override.sessionKey);
     if (!normalizedSessionKey) {
-      // Empty transform overrides behave like an absent sessionKey and fall
-      // through to the default/generated key path later in hook dispatch.
       return undefined;
     }
     return override.sessionKeySource === "static" ? "static" : "templated";
@@ -519,7 +484,6 @@ async function loadTransform(transform: HookMappingTransformResolved): Promise<H
     return cached;
   }
   const generation = transformCacheBustVersion;
-  // Native ESM jobs never unload; unchanged code must retain its module identity across reloads.
   const revision = createHash("sha256")
     .update(await readFile(transform.modulePath))
     .digest("hex");
@@ -546,17 +510,11 @@ function resolveContainedPath(baseDir: string, target: string, label: string): s
   if (!trimmed) {
     throw new Error(`${label} module path is required`);
   }
-  // Drive-less rooted Windows paths resolve on the process drive, not the hook root's drive.
   const resolved = path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(base, trimmed);
-  // Compare where the path really lands, in the containment owner's spelling: an aliased
-  // absolute path to an in-root module is allowed, and an in-root link (dangling or not) that
-  // points outside is refused before the module is ever created or imported.
   const canonical = realpathViaExistingPrefixSync(resolved);
   if (!canonical || !isPathInside(canonicalizeContainmentRootSync(base), canonical)) {
     throw new Error(`${label} module path must be within ${base}: ${target}`);
   }
-  // Load the location that was checked: an alias spelling could be retargeted outside before
-  // the first matching hook imports it.
   return canonical;
 }
 

@@ -107,7 +107,6 @@ describe("Mention Inbox worker snapshots", () => {
         },
       );
       syncBuiltinESMExports();
-      // An absent receipt must reach the real asynchronous reader without creating a database.
       expect(await readMentionSnapshot(context, 0)).toBeUndefined();
       expect(reads).toHaveBeenCalledOnce();
       expect(fs.existsSync(context.admission.databasePath)).toBe(false);
@@ -164,7 +163,6 @@ describe("Mention Inbox worker snapshots", () => {
         new Proxy(original, {
           apply(target, receiver: StatementSync, args) {
             const result = Reflect.apply(target, receiver, args);
-            // Finish the native read before committing during delivery on either query path.
             const rows = method === "iterate" ? [...result] : result;
             if (!committed && receiver.sourceSQL.includes('from "config_machine_state"')) {
               committed = true;

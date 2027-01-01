@@ -1,4 +1,3 @@
-// Shared reaction lifecycle coverage for adapters with multiple reaction slots.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createStatusReactionController,

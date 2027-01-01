@@ -12,6 +12,7 @@ import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-s
 import { sessionProjectGuidanceSource } from "../../agents/session-project-guidance.js";
 import { buildConfiguredAgentSystemPrompt } from "../../agents/system-prompt-config.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { listRegisteredPluginAgentPromptGuidance } from "../../plugins/command-registry-state.js";
 import { resolveSessionSkillExecutionWorkspace } from "../../skills/loading/workspace-skill-roots.js";
@@ -20,7 +21,6 @@ import { resolveReusableWorkspaceSkillSnapshot } from "../../skills/runtime/sess
 import type { SkillSnapshot } from "../../skills/types.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import type { HandleCommandsParams } from "./commands-types.js";
-import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 
 const log = createSubsystemLogger("auto-reply/commands-system-prompt");
 
@@ -41,12 +41,7 @@ export async function resolveCommandsSystemPromptBundle(params: HandleCommandsPa
       warn: (message) => log.warn(message),
     }),
   });
-  const toolPolicySessionKey = resolveRuntimePolicySessionKey({
-    agentId: sessionAgentId,
-    cfg: params.cfg,
-    ctx: params.ctx,
-    sessionKey: params.sessionKey,
-  });
+  const toolPolicySessionKey = params.runtimePolicySessionKey;
   const sandboxRuntime = await resolveSandboxRuntimeStatusAsync({
     cfg: params.cfg,
     agentId: sessionAgentId,
@@ -87,8 +82,6 @@ export async function resolveCommandsSystemPromptBundle(params: HandleCommandsPa
       watch: false,
     });
     if (sandboxed) {
-      // Sandboxed prompt inspection must not fall back to host skill snapshots:
-      // those paths can be unreadable inside the container.
       const sandboxWorkspace = await ensureSandboxWorkspaceForSession({
         skillsSnapshot,
         config,
@@ -116,8 +109,6 @@ export async function resolveCommandsSystemPromptBundle(params: HandleCommandsPa
         });
         return prompt;
       }
-      // Existing third-party backends may not expose the optional workdir
-      // resolver yet. Preserve their previous host-snapshot inspection path.
     }
 
     return skillsSnapshot.prompt;
@@ -132,7 +123,7 @@ export async function resolveCommandsSystemPromptBundle(params: HandleCommandsPa
     groupId: targetSessionEntry?.groupId,
     groupChannel: targetSessionEntry?.groupChannel,
     groupSpace: targetSessionEntry?.space,
-    spawnedBy: targetSessionEntry?.spawnedBy,
+    spawnedBy: resolveSessionLimitSource(targetSessionEntry).sessionKey,
     senderId: params.command.senderId,
     senderName: params.ctx.SenderName,
     senderUsername: params.ctx.SenderUsername,

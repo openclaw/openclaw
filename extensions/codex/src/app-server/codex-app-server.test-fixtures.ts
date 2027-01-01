@@ -55,8 +55,6 @@ export function createCodexRequestRecorder() {
 export function createCronAuthorityCapabilityFixture(
   runId: string,
 ): NonNullable<EmbeddedRunAttemptParams["cronCreatorAuthorityCapability"]> {
-  // Mirror the gateway-minted capability instead of casting a partial fixture;
-  // transcript tools consume callerOrigin and future contract drift must type-fail.
   const abortController = new AbortController();
   return {
     active: true,
@@ -93,16 +91,17 @@ export function buildConnectorPluginApprovalElicitation(overrides: Record<string
   };
 }
 
-export function mockClientRuntimeMethods() {
+export function mockClientRuntimeMethods(disconnect = new AbortController()) {
   const getServerVersion = () => CODEX_APP_SERVER_VERSION;
   const waitForCloseWork: CodexAppServerClient["waitForCloseWork"] = async () => {};
-  const closeAndWait: CodexAppServerClient["closeAndWait"] = async () => ({
-    exited: true,
-    cleanup: "closed",
-  });
+  const closeAndWait: CodexAppServerClient["closeAndWait"] = async () => {
+    disconnect.abort();
+    return { exited: true, cleanup: "closed" };
+  };
   const protectPrivateTransportSecret =
     vi.fn<CodexAppServerClient["protectPrivateTransportSecret"]>();
   return {
+    disconnectSignal: disconnect.signal,
     closeAndWait,
     waitForCloseWork,
     protectPrivateTransportSecret,
@@ -164,19 +163,25 @@ export function turnStartResult(turnId = "turn-1", status = "inProgress") {
 }
 
 export function createFakeCodexAppServerClient(
-  requestImpl: (method: string, params?: unknown, options?: unknown) => unknown = async () =>
-    undefined,
+  requestImpl: (
+    method: string,
+    params?: unknown,
+    options?: NonNullable<Parameters<CodexAppServerClient["request"]>[2]>,
+  ) => unknown = async () => undefined,
 ) {
+  const disconnect = new AbortController();
   const notificationHandlers = new Set<NotificationHandler>();
   const requestHandlers = new Set<ServerRequestHandler>();
   const closeHandlers = new Set<(client: CodexAppServerClient) => void>();
+  const exitHandlers = new Set<(client: CodexAppServerClient) => void>();
   const notificationHandlerReady = createDeferred<void>();
   const requestHandlerReady = createDeferred<void>();
   let closeError: Error | undefined;
+  let exited = false;
   let modelCatalogRevision = 0;
   const request = vi.fn(requestImpl);
   const client = {
-    ...mockClientRuntimeMethods(),
+    ...mockClientRuntimeMethods(disconnect),
     request,
     addNotificationHandler(handler: NotificationHandler) {
       notificationHandlers.add(handler);
@@ -191,6 +196,14 @@ export function createFakeCodexAppServerClient(
     addCloseHandler(handler: (client: CodexAppServerClient) => void) {
       closeHandlers.add(handler);
       return () => closeHandlers.delete(handler);
+    },
+    addTransportExitHandler(handler: (client: CodexAppServerClient) => void) {
+      if (exited) {
+        handler(client);
+        return () => {};
+      }
+      exitHandlers.add(handler);
+      return () => exitHandlers.delete(handler);
     },
     getCloseError: () => closeError,
     getModelCatalogRevision: () => modelCatalogRevision,
@@ -226,7 +239,12 @@ export function createFakeCodexAppServerClient(
     },
     close(this: void, error?: Error) {
       closeError = error;
+      disconnect.abort();
       for (const handler of closeHandlers) {
+        handler(client);
+      }
+      exited = true;
+      for (const handler of exitHandlers) {
         handler(client);
       }
     },
