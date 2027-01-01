@@ -1,4 +1,3 @@
-import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -23,6 +22,7 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 type CommitOptions = {
   holdAfterApproval?: boolean;
+  failWait?: boolean;
   expireBeforeDecision?: boolean;
   outcome?: "rollback" | "exit-before-commit";
 };
@@ -43,10 +43,12 @@ function createCommitFixture(options: CommitOptions = {}) {
       execArgv: ["--import", `data:text/javascript,${encodeURIComponent(register)}`],
     },
   );
-  const exited = once(worker, "exit");
+  const exited = new Promise<[number]>((resolve) => {
+    worker.once("exit", (code) => resolve([code]));
+  });
   const accepted = createDeferredCore();
   const release = () => {
-    Atomics.store(progress, 0, 1);
+    Atomics.store(progress, 0, 2);
     Atomics.notify(progress, 0);
   };
   const databaseOptions = { agentId: "main", path: databasePath };
@@ -72,8 +74,17 @@ function createCommitFixture(options: CommitOptions = {}) {
             if (options.expireBeforeDecision) {
               Atomics.store(new BigInt64Array(gate, 8, 1), 0, process.hrtime.bigint() - 1n);
             }
+            if (options.failWait) {
+              Atomics.wait(progress, 0, 0, 5_000);
+            }
             gateStateBeforeDecision = Atomics.load(new Int32Array(gate), 0);
-            authorize();
+            try {
+              authorize();
+            } finally {
+              if (options.failWait) {
+                release();
+              }
+            }
             accepted.resolve();
           },
           withWriteAdmission: async (run) => {
@@ -151,6 +162,13 @@ test.each(["authority", "revocation"])(
   },
 );
 
+test("preserves the worker wait failure when the owner handles an abandoned commit", async () => {
+  await using fixture = createCommitFixture({ failWait: true });
+  await expect(fixture.run()).rejects.toThrow("injected commit wait failure");
+  expect(fixture.gateStateBeforeDecision()).toBe(2);
+  expect(fixture.value()).toBe(1);
+});
+
 test("refuses an expired commit while the worker gate is still REQUESTED", async () => {
   await using fixture = createCommitFixture({ expireBeforeDecision: true });
   await expect(fixture.run()).rejects.toThrow("checkpoint expired");
@@ -177,3 +195,30 @@ test("bounds a commit decision by one five-second shared monotonic deadline", ()
     wait.mockRestore();
   }
 });
+
+test.each(["request", "wait"])(
+  "withdraws a pending commit if the worker's %s throws",
+  async (step) => {
+    const gate = createSqliteReclamationCommitGate();
+    const failure = new Error("worker stopped waiting");
+    const fail = () => {
+      throw failure;
+    };
+    const wait = vi.spyOn(Atomics, "wait").mockImplementationOnce(fail);
+    try {
+      await withSqliteReclamationAuthorization(
+        gate,
+        "proof.sqlite",
+        () => {},
+        async (authorize) => {
+          const request = step === "request" ? fail : () => {};
+          expect(() => waitForSqliteReclamationCommit(gate, request)).toThrow(failure);
+          expect(wait).toHaveBeenCalledTimes(step === "request" ? 0 : 1);
+          expect(authorize).toThrow("checkpoint expired");
+        },
+      );
+    } finally {
+      wait.mockRestore();
+    }
+  },
+);
