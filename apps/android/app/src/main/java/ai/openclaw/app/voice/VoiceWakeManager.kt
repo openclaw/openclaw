@@ -384,7 +384,9 @@ internal class VoiceWakeManager(
       !enabled -> nativeText("Off")
       !recognizer.isAvailable -> nativeText("On-device speech recognition unavailable")
       !hasRecordAudioPermission() -> nativeText("Microphone permission required")
-      !(foreground || backgroundListeningAllowed) || suppressionReasons.isNotEmpty() -> nativeText("Paused")
+      !(foreground || backgroundListeningAllowed) -> nativeText("Paused")
+      suppressionReasons.any { it != VoiceWakeSuppressionReason.GatewaySync } -> nativeText("Paused until other voice activity ends")
+      suppressionReasons.isNotEmpty() -> nativeText("Paused")
       else -> null
     }
 

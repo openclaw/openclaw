@@ -63,6 +63,13 @@ function findSummaryProviderError(error: unknown) {
   return undefined;
 }
 
+export const ACCOUNT_FAILURES: ReadonlySet<string> = new Set([
+  "auth",
+  "auth_permanent",
+  "billing",
+  "model_not_found",
+]);
+
 export function describeCompactionFailure(
   error: unknown,
 ): ReturnType<typeof describeFailoverError> {

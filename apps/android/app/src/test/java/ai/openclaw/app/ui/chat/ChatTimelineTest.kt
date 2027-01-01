@@ -11,6 +11,8 @@ import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.ChatTranscriptMarker
 import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
+import ai.openclaw.app.chat.parseChatNodePermission
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -326,7 +328,7 @@ class ChatTimelineTest {
         "message:assistant-1",
         "system-notice:13:4",
         "system-notice:12:3",
-        "system-notice:11:2",
+        "divider:gateway-restart:11:2",
         "system-notice:10:1",
         "message:user-1",
       ),
@@ -337,12 +339,13 @@ class ChatTimelineTest {
       listOf(
         "System · restart recovery" to
           "Turn interrupted by a gateway restart — asked the agent to resume and finish the response.",
-        "System · gateway restarted" to "Gateway restarted during update.",
         "System" to "Keep the raw fallback copy.",
         "System" to "Exact matching matters.",
       ),
       notices.map { it.label to it.body },
     )
+    val restart = timeline.items.filterIsInstance<ChatTimelineItem.SystemDivider>().first()
+    assertEquals("Gateway restarted" to "Gateway restarted during update.", restart.label to restart.secondary)
     assertEquals("user-1", timeline.latestUserMessageId)
   }
 
@@ -359,7 +362,7 @@ class ChatTimelineTest {
           timestampMs = 10L,
           provenance = ChatMessageProvenance("internal_system", "cli_harness_context"),
         ),
-        textMessage(id = "restart", role = "user", text = "[System] Gateway restarted during update.")
+        textMessage(id = "restart", role = "user", text = "[System] Gateway restarted.")
           .copy(
             timestampMs = 11L,
             provenance = ChatMessageProvenance("internal_system", "restart-sentinel"),
@@ -377,13 +380,13 @@ class ChatTimelineTest {
     assertEquals(
       listOf(
         "message:assistant-1",
-        "system-notice:11:2",
+        "divider:gateway-restart:11:2",
         "message:user-1",
       ),
       timeline.items.map(::chatTimelineItemKey),
     )
-    val notices = timeline.items.filterIsInstance<ChatTimelineItem.SystemNotice>()
-    assertEquals(listOf("System · gateway restarted" to "Gateway restarted during update."), notices.map { it.label to it.body })
+    val restart = timeline.items.filterIsInstance<ChatTimelineItem.SystemDivider>().single()
+    assertEquals("Gateway restarted" to null, restart.label to restart.secondary)
   }
 
   @Test
@@ -770,4 +773,27 @@ class ChatTimelineTest {
       content = listOf(ChatMessageContent(type = "text", text = text)),
       timestampMs = null,
     )
+
+  @Test
+  fun nodePermissionStaysInItsTurnUntilThePersonAnswers() {
+    val details = Json.parseToJsonElement("""{"permissionMissing":{"nodeId":"mac","nodeName":"Workshop","command":"screen.snapshot","capabilities":["screenRecording"],"state":"denied"}}""")
+    val permission = checkNotNull(parseChatNodePermission(details))
+    val refused =
+      listOf(
+        ChatMessage(id = "ask", role = "user", content = listOf(ChatMessageContent(text = "Take a screenshot")), timestampMs = 1),
+        ChatMessage(
+          id = "refused",
+          role = "toolResult",
+          content = listOf(ChatMessageContent(type = "toolResult", toolActivity = ChatToolActivity("call", "computer", null, "blocked", true, nodePermission = permission))),
+          timestampMs = 2,
+        ),
+      )
+
+    fun shown(messages: List<ChatMessage>): List<String?> {
+      val items = prepareChatHistory(messages, "main", "main").buildTimeline(0, emptyList(), null).items
+      return items.filterIsInstance<ChatTimelineItem.NodePermission>().map { it.permission.nodeName }
+    }
+    assertEquals(listOf("Workshop"), shown(refused))
+    assertEquals(emptyList<String>(), shown(refused + ChatMessage(id = "again", role = "user", content = listOf(ChatMessageContent(text = "I allowed it")), timestampMs = 3)))
+  }
 }

@@ -70,7 +70,7 @@ class ChatQuestionCardAccessibilityTest {
     }
     val context = composeRule.onNodeWithText("Confirm dinner.pdf.\n\nDetails receipt").assertIsDisplayed().assertHasNoClickAction()
     val rendered = context.fetchSemanticsNode().config[SemanticsProperties.Text].single()
-    assertTrue(rendered.spanStyles.any { it.item.fontWeight == FontWeight.SemiBold && rendered.text.substring(it.start, it.end) == "dinner.pdf" })
+    assertTrue(rendered.spanStyles.any { it.item.fontWeight == FontWeight.Bold && rendered.text.substring(it.start, it.end) == "dinner.pdf" })
     assertTrue(rendered.getLinkAnnotations(0, rendered.length).isEmpty())
     val field = composeRule.onNodeWithText("What would you like for dinner?")
     assertTrue(context.fetchSemanticsNode().boundsInRoot.bottom <= field.fetchSemanticsNode().boundsInRoot.top)

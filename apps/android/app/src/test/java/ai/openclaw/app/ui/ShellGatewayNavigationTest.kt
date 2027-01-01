@@ -102,20 +102,20 @@ class ShellGatewayNavigationTest {
       val searchResults = hasScrollAction() and hasAnyDescendant(hasSetTextAction())
       val providersResult =
         composeRule.onNode(
-          hasText("Providers & Models") and hasClickAction() and hasAnyAncestor(searchResults),
+          hasText("Providers & models") and hasClickAction() and hasAnyAncestor(searchResults),
         )
       providersResult.performScrollTo()
       providersResult.performClick()
       composeRule.waitForIdle()
-      composeRule.onNodeWithText("Review provider readiness\nand configured models.").assertIsDisplayed()
+      composeRule.onNodeWithContentDescription("Refresh providers").assertIsDisplayed()
 
       composeRule.onNodeWithTag("sidebar-gateway-control").performClick()
       composeRule.waitForIdle()
       if (gatewayCount > 1) {
-        composeRule.onNodeWithText("Manage Gateways").performClick()
+        composeRule.onNodeWithText("Manage").performClick()
         composeRule.waitForIdle()
       }
-      composeRule.onNodeWithText("Connection between this phone and OpenClaw.").assertIsDisplayed()
+      composeRule.onNodeWithText("Scan QR code").assertIsDisplayed()
       composeRule.runOnIdle {
         assertNull(model.requestedHomeDestination.value)
         assertNull(model.requestedSettingsRoute.value)
@@ -126,7 +126,7 @@ class ShellGatewayNavigationTest {
         composeRule.onNodeWithContentDescription("Back").performClick()
       }
       composeRule.waitForIdle()
-      composeRule.onNodeWithText("Review provider readiness\nand configured models.").assertIsDisplayed()
+      composeRule.onNodeWithContentDescription("Refresh providers").assertIsDisplayed()
 
       // A plain Settings tab request must still clear the previous detail origin.
       composeRule.runOnIdle { model.requestHomeDestination(HomeDestination.Settings) }
@@ -135,7 +135,7 @@ class ShellGatewayNavigationTest {
       composeRule.runOnIdle { backDispatcher.onBackPressed() }
       composeRule.waitForIdle()
       composeRule.onNodeWithContentDescription("Search").assertIsDisplayed()
-      composeRule.onNodeWithText("Review provider readiness\nand configured models.").assertDoesNotExist()
+      composeRule.onNodeWithContentDescription("Refresh providers").assertDoesNotExist()
     } finally {
       composeRule.runOnIdle { mounted.value = false }
       models.clear()
