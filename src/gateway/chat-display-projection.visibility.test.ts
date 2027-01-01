@@ -463,7 +463,7 @@ it("projects recorded subagent completions without exposing the private continua
   expect(projectChatDisplayMessages(projected)).toEqual(projected);
   for (const source of [
     { ...input.provenance, sourceTool: "subagent_settle" },
-    { kind: "internal_system", sourceTool: "exec" },
+    { kind: "internal_system", sourceTool: "exec", sourceRole: "subagent" },
   ]) {
     expect(projectChatDisplayMessages([{ ...input, provenance: source }])).toMatchObject([
       { subagentCompletions: [completion], __openclaw: { continuation: { source: "subagent" } } },

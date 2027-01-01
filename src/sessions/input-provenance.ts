@@ -59,11 +59,14 @@ export function isSubagentResultInputProvenance(provenance: InputProvenance | un
   return isExecCompletionInputProvenance(provenance) && provenance?.sourceRole === "subagent";
 }
 
-export type HiddenWakeSource = "exec" | "restart";
+export type HiddenWakeSource = "exec" | "restart" | "subagent";
 
 export function readHiddenWakeSource(
   provenance: InputProvenance | undefined,
 ): HiddenWakeSource | undefined {
+  if (isSubagentResultInputProvenance(provenance)) {
+    return "subagent";
+  }
   const sourceTool = provenance?.kind === "internal_system" ? provenance.sourceTool : undefined;
   return sourceTool === "exec" || sourceTool === "restart" ? sourceTool : undefined;
 }
