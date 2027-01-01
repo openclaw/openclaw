@@ -4,8 +4,6 @@ import ai.openclaw.app.hasPermission
 import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeText
 import android.Manifest
-import android.content.Intent
-import android.provider.Settings
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,7 +18,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.app.ActivityCompat
-import androidx.core.net.toUri
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.mlkit.vision.common.InputImage
 
@@ -241,7 +238,7 @@ internal fun GatewaySetupMethods(
           cameraRefused = cameraRefused || cameraNeedsRationale()
           permission.launch(Manifest.permission.CAMERA)
         },
-        onOpenSettings = { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())) },
+        onOpenSettings = context::openAppSettings,
         onResult = { if (active && state.page == SetupMethodPage.Scan && !reviewing) accept(it, SetupCodeSource.Scanner) },
         onCameraError = { if (active) state.failCamera() },
         onRetry = state::retryScan,

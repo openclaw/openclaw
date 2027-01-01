@@ -4,7 +4,6 @@ import ai.openclaw.app.GatewayConnectionProblem
 import ai.openclaw.app.GatewayNodeCapabilityApproval
 import ai.openclaw.app.LocationMode
 import ai.openclaw.app.gateway.GatewayEndpoint
-import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.ui.design.MascotMood
 import android.Manifest
@@ -36,22 +35,8 @@ class OnboardingFlowLogicTest {
       OnboardingStep.Gateway to onboardingStepAfterBack(OnboardingStep.Recovery, OnboardingGatewayInputSource.SetupCode),
       OnboardingStep.Manual to onboardingStepAfterBack(OnboardingStep.Recovery, OnboardingGatewayInputSource.Manual),
       OnboardingStep.Recovery to onboardingStepAfterBack(OnboardingStep.NodeApproval),
-      OnboardingStep.NodeApproval to onboardingStepAfterBack(OnboardingStep.Permissions),
-      OnboardingStep.Recovery to onboardingStepAfterBack(OnboardingStep.Permissions, accessStage = OnboardingAccessStage.DirectPermissions),
-      OnboardingStep.Permissions to onboardingStepAfterBack(OnboardingStep.NodeApproval, accessStage = OnboardingAccessStage.PermissionReapproval),
-      OnboardingStep.Recovery to onboardingStepAfterBack(OnboardingStep.Permissions, accessStage = OnboardingAccessStage.PermissionReapproval),
-    )
-  }
-
-  @Test
-  fun nodeApprovalSuccessUsesTheAccessStage() {
-    assertEquals(
-      OnboardingNodeApprovalSuccess.ShowPermissions,
-      OnboardingAccessStage.InitialApproval.nodeApprovalSuccess,
-    )
-    assertEquals(
-      OnboardingNodeApprovalSuccess.CompleteOnboarding,
-      OnboardingAccessStage.PermissionReapproval.nodeApprovalSuccess,
+      OnboardingStep.Recovery to onboardingStepAfterBack(OnboardingStep.Permissions),
+      OnboardingStep.Permissions to onboardingStepAfterBack(OnboardingStep.NodeApproval, accessStage = OnboardingAccessStage.PermissionChange),
     )
   }
 
@@ -84,15 +69,6 @@ class OnboardingFlowLogicTest {
         ),
       )
     }
-  }
-
-  @Test
-  fun deviceCapabilityRowDistinguishesAndroidPermissionFromCapabilityOptIn() {
-    assertEqualsCases(
-      "Allow" to deviceCapabilityRowStatusText(capabilityEnabled = false, androidPermissionGranted = false).resolveNativeText(),
-      "Off" to deviceCapabilityRowStatusText(capabilityEnabled = false, androidPermissionGranted = true).resolveNativeText(),
-      "Enabled" to deviceCapabilityRowStatusText(capabilityEnabled = true, androidPermissionGranted = true).resolveNativeText(),
-    )
   }
 
   @Test
@@ -186,17 +162,13 @@ class OnboardingFlowLogicTest {
   }
 
   @Test
-  fun nearbyGatewayManualPortUsesResolvedDiscoveryEndpointPort() {
-    val endpoint =
-      GatewayEndpoint(
-        stableId = "_openclaw-gw._tcp.|local.|Home",
-        name = "Home",
-        host = "192.168.1.12",
-        port = 53122,
-        gatewayPort = 18789,
-      )
-
-    assertEquals("53122", nearbyGatewayManualPort(endpoint))
+  fun aSecretTypedForOneAddressNeverFollowsAnotherOne() {
+    val form = ManualGatewayFormState()
+    form.editAddress("192.168.1.20:18789")
+    form.editSecret("synthetic-token")
+    form.prefill("192.168.1.12:53122", tls = false)
+    assertEquals("192.168.1.12:53122", form.address)
+    assertEquals("", form.token)
   }
 
   @Test
@@ -700,32 +672,15 @@ class OnboardingFlowLogicTest {
   }
 
   @Test
-  fun recoveryProgressStartsAtGatewayEndpointWhileConnecting() {
-    assertEquals(
-      listOf(
-        GatewayRecoveryProgressItem(nativeText("Opening Gateway connection"), GatewayRecoveryProgressStatus.Current),
-        GatewayRecoveryProgressItem(nativeText("Checking pairing access"), GatewayRecoveryProgressStatus.Pending),
-        GatewayRecoveryProgressItem(nativeText("Checking node access"), GatewayRecoveryProgressStatus.Pending),
-      ),
-      gatewayRecoveryProgressItems(
-        state = GatewayRecoveryUiState.Finishing,
-        statusText = "Connecting…",
-      ),
-    )
-  }
-
-  @Test
-  fun recoveryProgressMovesDownToNodeAccessAfterGatewayConnects() {
-    assertEquals(
-      listOf(
-        GatewayRecoveryProgressItem(nativeText("Opening Gateway connection"), GatewayRecoveryProgressStatus.Complete),
-        GatewayRecoveryProgressItem(nativeText("Checking pairing access"), GatewayRecoveryProgressStatus.Complete),
-        GatewayRecoveryProgressItem(nativeText("Checking node access"), GatewayRecoveryProgressStatus.Current),
-      ),
-      gatewayRecoveryProgressItems(
-        state = GatewayRecoveryUiState.Finishing,
-        statusText = "Connected (node offline)",
-      ),
+  fun pairingKeepsFinishedChecksVisible() {
+    fun statuses(
+      reached: Boolean,
+      paired: Boolean,
+    ) = gatewayPairingChecks(reached, paired).map { it.status }
+    assertEqualsCases(
+      listOf(GatewayPairingStatus.Current, GatewayPairingStatus.Pending, GatewayPairingStatus.Pending) to statuses(reached = false, paired = false),
+      listOf(GatewayPairingStatus.Complete, GatewayPairingStatus.Current, GatewayPairingStatus.Pending) to statuses(reached = true, paired = false),
+      listOf(GatewayPairingStatus.Complete, GatewayPairingStatus.Complete, GatewayPairingStatus.Current) to statuses(reached = true, paired = true),
     )
   }
 
