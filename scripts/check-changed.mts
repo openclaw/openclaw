@@ -492,8 +492,7 @@ export function createChangedCheckPlan(
   const typechecks = new Map<ChangedCheckCommand, readonly string[]>();
   const lintChecks = new Set<ChangedCheckCommand>();
   const baseEnv = resolveLocalCheckEnv(options.env ?? process.env);
-  const controllerGuardArgs = [
-    "check:control-ui-controllers",
+  const ratchetArgs = [
     ...(options.staged ? ["--staged"] : []),
     ...(!options.staged && baseEnv.CHECKOUT_BASE_SHA
       ? ["--base", baseEnv.CHECKOUT_BASE_SHA, "--no-merge-base"]
@@ -501,6 +500,8 @@ export function createChangedCheckPlan(
         ? ["--base", options.base]
         : []),
   ];
+  const controllerGuardArgs = ["check:control-ui-controllers", ...ratchetArgs];
+  const profileGuardArgs = ["check:model-profiles-lint", ...ratchetArgs];
   const cwd = process.cwd();
   const lanes = result.lanes;
   const runAll =
@@ -639,6 +640,7 @@ export function createChangedCheckPlan(
             }
             if (command.args[0] === "lint") {
               return [
+                { ...command, name: "model profile lint", args: profileGuardArgs },
                 { ...command, name: "Control UI controller guard", args: controllerGuardArgs },
                 {
                   ...command,
@@ -865,6 +867,7 @@ export function createChangedCheckPlan(
     ]);
   }
   if (
+    !runAll &&
     result.paths.some(
       (file) =>
         file === SHRINK_RATCHET_OWNER_PATH ||
@@ -873,12 +876,7 @@ export function createChangedCheckPlan(
         /model-profiles\/|profile.*\.(?:generated|test)\.ts$/u.test(file),
     )
   ) {
-    add("model profile lint", [
-      "check:model-profiles-lint",
-      ...(options.staged ? ["--staged"] : []),
-      "--base",
-      options.base ?? (options.staged ? "HEAD" : "origin/main"),
-    ]);
+    addLint("model profile lint", profileGuardArgs);
   }
   add("changelog attributions", ["check:changelog-attributions"]);
   add("doctor deprecation registry", ["check:doctor-deprecation-registry"]);

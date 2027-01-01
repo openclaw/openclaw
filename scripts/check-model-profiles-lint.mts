@@ -7,6 +7,7 @@ import { parse as parseYaml } from "yaml";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import {
   compareRatchetCounts,
+  listRatchetRenames,
   loadRatchetReference,
   loadRatchetSnapshot,
   loadRatchetSources,
@@ -30,7 +31,7 @@ const fixes = {
   "no-tautological-profile-mirror-test":
     "Schema, bindings, and generated code freshness are checked globally. Test observable runtime/wire behavior (request payload, precedence, tool schema, cache prefix or fallback) instead of mirroring YAML literals.",
   "profile-leaf-count-ratchet":
-    "Consolidate into the provider's family profile instead of minting another leaf YAML. Use demand-driven layering: family -> gen/route -> rare model delta only when real data diverges.",
+    "Consolidate into the provider's family profile instead of minting another leaf YAML. Use demand-driven layering: family -> gen/route -> rare model delta only when real data diverges. A new provider family needs intentional baseline review; --prune cannot grant new allowances.",
 };
 
 type Rule = keyof typeof fixes;
@@ -96,6 +97,13 @@ function mirrorTests(file: string, source: string) {
         call.arguments.some((arg) => /["'`]openclaw:[\w.-]+["'`]/u.test(text(arg)))
       ) {
         mirror = true;
+      }
+      if (
+        /(?:^|\.)(?:resolve|prepare|select|build|apply|dispatch|send|stream|generate)[A-Z]/u.test(
+          name,
+        )
+      ) {
+        behavior = true;
       }
       if (name !== "expect" || !call.arguments[0]) {
         return;
@@ -241,6 +249,30 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
       args.prune && reference && !fs.existsSync(path.join(root, baselinePath))
         ? reference
         : loadRatchetSnapshot(root, baselinePath, args.staged, parseBaseline);
+    if (ref && reference) {
+      for (const { from, to } of listRatchetRenames(root, ref, args.staged, inputs)) {
+        if (path.posix.dirname(from) !== path.posix.dirname(to)) {
+          continue;
+        }
+        for (const rule of Object.keys(fixes)) {
+          if (rule === "profile-leaf-count-ratchet") {
+            continue;
+          }
+          const previous = `${rule} ${from}`;
+          const next = `${rule} ${to}`;
+          if (!current.has(next) || current.has(previous)) {
+            continue;
+          }
+          for (const counts of args.prune ? [reference, baseline] : [reference]) {
+            const allowed = counts.get(previous);
+            if (allowed && !counts.has(next)) {
+              counts.delete(previous);
+              counts.set(next, allowed);
+            }
+          }
+        }
+      }
+    }
     const delta = compareRatchetCounts(current, baseline);
     const expanded = reference ? compareRatchetCounts(baseline, reference).increased : [];
     if (

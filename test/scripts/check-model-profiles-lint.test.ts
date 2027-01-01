@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
+import { detectChangedLanes } from "../../scripts/changed-lanes.mts";
+import { createChangedCheckPlan } from "../../scripts/check-changed.mts";
 import { main } from "../../scripts/check-model-profiles-lint.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
@@ -66,6 +68,7 @@ it("reports actionable corrections for each new profile violation, including unt
     "test/scripts/demo-profile.test.ts",
     `it('checks YAML', () => expect(parseYaml(input).spec).toEqual({}));
     it('checks class', () => expect(classes).toEqual(['openclaw:demo']));
+    it('selects a route', () => expect(resolveModelProfileClasses(input)).toEqual(['caller', 'openclaw:demo']));
     it('checks actual request', () => { const p = parseYaml(input); expect(buildRequest(p).body).toEqual({}); });`,
   );
   const output = check(1);
@@ -131,4 +134,51 @@ it("isolates staged sources and requires pruning without allowing a provider tra
   check(0);
   write(family, chat + behavior);
   expect(check(1)).toContain("[profile-leaf-count-ratchet]");
+});
+
+it("moves existing mirror debt only with a verified rename in the same directory", () => {
+  const { write, check, read, commit, git } = repo();
+  const before = "test/scripts/old-profile.test.ts";
+  const after = "test/scripts/new-profile.test.ts";
+  const mirror = `it('checks class', () => expect(classes).toEqual(['openclaw:demo']));`;
+  write(before, mirror);
+  write(baseline, `no-tautological-profile-mirror-test ${before}\t1\n`);
+  commit();
+  git("mv", before, after);
+  check(0, "--prune");
+  expect(read(baseline)).toContain(`${after}\t1`);
+  git("add", baseline);
+  check(0, "--staged");
+  write(after, mirror + mirror);
+  expect(check(1)).toContain(`${after}: 2 > 1`);
+});
+
+it("runs the profile guard once in changed, hosted central and full lint plans", () => {
+  const changed = detectChangedLanes([family]);
+  const full = detectChangedLanes([family, "package.json"]);
+  const hosted = {
+    lintOnly: true,
+    env: { CHECKOUT_BASE_SHA: "prepared" },
+    lintSelection: {
+      central: true,
+      files: [],
+      coreStripes: [],
+      extensionStripes: [],
+      groups: [],
+      fullGroups: [],
+    },
+  };
+  const guard = "check:model-profiles-lint";
+  const lint = (plan: ReturnType<typeof createChangedCheckPlan>) =>
+    plan.commands
+      .filter(({ args }) => args[0] === guard || args[0] === "lint")
+      .map(({ args }) => args);
+  expect(lint(createChangedCheckPlan(changed, { staged: true }))).toEqual([[guard, "--staged"]]);
+  expect(lint(createChangedCheckPlan(changed, hosted))).toEqual([
+    [guard, "--base", "prepared", "--no-merge-base"],
+  ]);
+  expect(lint(createChangedCheckPlan(full, hosted))).toEqual([
+    [guard, "--base", "prepared", "--no-merge-base"],
+  ]);
+  expect(lint(createChangedCheckPlan(full, { env: {} }))).toEqual([["lint"]]);
 });

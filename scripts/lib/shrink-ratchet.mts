@@ -210,7 +210,12 @@ export function loadRatchetSources(
   return sources;
 }
 
-function listRatchetRenames(root: string, baseRef: string, staged: boolean, sourceRoots: string[]) {
+export function listRatchetRenames(
+  root: string,
+  baseRef: string,
+  staged: boolean,
+  sourceRoots: string[],
+) {
   const args = ["diff", "--name-status", "-z", "--find-renames"];
   if (staged) {
     args.push("--cached");
