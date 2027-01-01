@@ -404,8 +404,11 @@ reuses a protected, completed environment in `PRE_COMMIT_HOME` before it needs
 a writable general cache. This lets a primed
 `entry: zizmor --offline` run without downloading another copy. Both the
 base checkout that supplies the [manifest](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/repository.py#L155-L178)
-and each dependency checkout must match the configured revision. The checker
-resolves YAML merges before selecting hooks and preserves the runner's
+and each dependency checkout must match the configured revision and use their
+physical paths. For active hooks the checker verifies the files in the script
+or environment tree. A Python virtual environment can link to a protected
+interpreter or the matching interpreter installed on PATH.
+The checker resolves YAML merges before selecting hooks and preserves the runner's
 interpretation of filters such as `files: 0129`. It asks for the `pre-commit`
 stage explicitly. A hook restricted to `pre-push` cannot satisfy this check.
 Skipped aliases, other stages and languages that run without an installed

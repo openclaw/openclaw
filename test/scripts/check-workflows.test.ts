@@ -1256,6 +1256,31 @@ describe("check-workflows", () => {
       };
       expect(run()).toBe("warmed " + realpathSync(home));
       expect(run(dependencies, language, undefined, selector)).toBe("warmed " + realpathSync(home));
+      if (!go && !extras) {
+        const python = path.join(caller, "python3");
+        writeFileSync(python, "", { mode: 0o700 });
+        symlinkSync(python, path.join(bin, "python"));
+        symlinkSync("python", path.join(bin, "python3"));
+        expect(run()).toBe("warmed " + realpathSync(home));
+        for (const helper of [python, path.join(bin, "alternate")]) {
+          writeFileSync(helper, "");
+          chmodSync(helper, 0o770);
+          expect(run()).toMatch(/^private /u);
+          chmodSync(helper, 0o700);
+        }
+        const alias = path.join(temp, "previous-checkout");
+        symlinkSync(base, alias);
+        const index = new DatabaseSync(path.join(home, "db.db"));
+        try {
+          const move = index.prepare("UPDATE repos SET path = ? WHERE repo = ?");
+          move.run(alias, repo.repo);
+          expect(run()).toMatch(/^private /u);
+          move.run(base, repo.repo);
+        } finally {
+          index.close();
+        }
+        expect(run()).toBe("warmed " + realpathSync(home));
+      }
       const cold = () => run(dependencies, "uninstalled").replace(/^private /u, "");
       const fallback = cold();
       expect(fallback).not.toContain("warmed ");

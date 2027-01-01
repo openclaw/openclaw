@@ -788,11 +788,53 @@ function protectedGitMetadata(checkout: string) {
   return protectedCacheTree(dir);
 }
 
-function protectedCacheTree(dir: string) {
+const pythonLauncher = /^python(?:\d+(?:\.\d+)?)?t?$/u;
+
+function protectedVenvLink(checkout: string, file: string) {
+  const bin = dirname(file);
+  const env = dirname(bin);
+  if (
+    process.platform === "win32" ||
+    dirname(env) !== checkout ||
+    !basename(env).startsWith("py_env-") ||
+    basename(bin) !== "bin" ||
+    !pythonLauncher.test(basename(file))
+  ) {
+    return false;
+  }
+  const link = readlinkSync(file);
+  const target = realpathSync(file);
+  const stat = lstatSync(target);
+  if (!stat.isFile() || !cacheEntryAllowed(target, stat, "execute")) {
+    return false;
+  }
+  if (!isAbsolute(link)) {
+    return link === basename(link);
+  }
+  const name = basename(link);
+  if (!pythonLauncher.test(name)) {
+    return false;
+  }
+  if (cachePathAllowed(link, dirname(link))) {
+    return true;
+  }
+  for (const directory of (process.env.PATH ?? "").split(delimiter)) {
+    const installed = join(directory, name);
+    if (isAbsolute(directory) && existsSync(installed)) {
+      return realpathSync(installed) === target;
+    }
+  }
+  return false;
+}
+
+function protectedCacheTree(dir: string, virtualenvs = false) {
   const pending = [dir];
   while (pending.length > 0) {
     const file = pending.pop()!;
     const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (virtualenvs && stat?.isSymbolicLink() && protectedVenvLink(dir, file)) {
+      continue;
+    }
     if (!stat || !cacheEntryAllowed(file, stat, "execute")) {
       return false;
     }
@@ -1411,7 +1453,7 @@ function indexedCheckout(
       return undefined;
     }
   }
-  return { checkout, trusted };
+  return { checkout, trusted, recordedPath: row.path };
 }
 
 function configuredPreCommitHome(hooks: readonly ConfiguredHook[], home?: string) {
@@ -1434,7 +1476,11 @@ function configuredPreCommitHome(hooks: readonly ConfiguredHook[], home?: string
     }
     if (base !== "uncloned") {
       const manifest = join(base.checkout, ".pre-commit-hooks.yaml");
-      if (!cachePathAllowed(manifest, root) || !lstatSync(manifest).isFile()) {
+      if (
+        base.recordedPath !== base.checkout ||
+        !cachePathAllowed(manifest, root) ||
+        !lstatSync(manifest).isFile()
+      ) {
         return undefined;
       }
     }
@@ -1447,16 +1493,18 @@ function configuredPreCommitHome(hooks: readonly ConfiguredHook[], home?: string
       if (row === "uncloned") {
         continue;
       }
-      if (hook.requirement === "environment") {
-        if (readCachedHook(row, root, hook, "execute", () => true)?.command) {
-          continue;
-        }
-        if (!home || hookEnvironments(row.checkout, hook).length) {
-          return undefined;
-        }
+      if (row.recordedPath !== row.checkout) {
+        return undefined;
+      }
+      if (
+        hook.requirement === "environment" &&
+        !readCachedHook(row, root, hook, "execute", () => true)?.command &&
+        (!home || hookEnvironments(row.checkout, hook).length)
+      ) {
+        return undefined;
       }
       if (hook.requirement !== "checkout" && !checkedTrees.has(row.checkout)) {
-        if (!protectedCacheTree(row.checkout)) {
+        if (!protectedCacheTree(row.checkout, true)) {
           return undefined;
         }
         checkedTrees.add(row.checkout);
