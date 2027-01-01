@@ -477,6 +477,7 @@ describe("shared memory gateway", () => {
       const key = `agent:main:long-turn-facts-${compacted}`;
       fx.summaries = "write";
       const expire = async () => {
+        expect(stored(key)?.idleSummary).toMatchObject({ applied: true, notesOwed: true });
         const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
         await patchSessionEntryCore({ agentId: "main", sessionKey: key, storePath }, (entry) => ({
           idleSummary: entry.idleSummary && { ...entry.idleSummary, expiresAt: Date.now() - 1 },
@@ -484,8 +485,10 @@ describe("shared memory gateway", () => {
       };
       await runLongTurn(key, [
         { size: ABOVE_TRIGGER },
-        { size: 20_000, calls: 4, before: compacted === 1 ? expire : undefined },
-        ...(compacted === 1 ? [] : [{ size: 60_000, calls: 4 }, { size: ABOVE_TRIGGER }]),
+        { size: ABOVE_TRIGGER + 1_000 },
+        ...(compacted === 1
+          ? [{ size: 20_000, before: expire }]
+          : [{ size: 60_000, calls: 4, reads: true as const }, { size: ABOVE_TRIGGER }]),
         { size: 21_000 },
       ]);
       await until(() => expect(notesBodies).toHaveLength(1));

@@ -99,6 +99,7 @@ const createDefaultFx = () => ({
 export type ToolStep = {
   size: number;
   calls?: number;
+  reads?: true;
   before?: () => Promise<unknown>;
   final?: boolean;
 };
@@ -436,7 +437,7 @@ export function createBackgroundCompactionHarness() {
       await step?.before?.();
       if (step && !step.final) {
         write(response, "", step.size, undefined, {
-          ...(fx.helpers > 0
+          ...(fx.helpers > 0 || step.reads
             ? {
                 name: "read",
                 input: { path: path.resolve("package.json"), offset: answers.length, limit: 100 },
