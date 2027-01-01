@@ -631,7 +631,7 @@ extension OpenClawChatViewModel {
         incarnation: String? = nil,
         update: @escaping (inout OpenClawChatSessionEntry) -> Void,
         mutation: @escaping @MainActor (OpenClawChatSessionMutationRouteLease) async throws
-            -> OpenClawChatSessionPatchReceipt?) -> Task<Void, Never>
+            -> OpenClawChatSessionPatchReceipt?) -> Task<Bool, Never>
     {
         let transport = self.transport
         let presentation = self.currentSessionSnapshot()
@@ -662,14 +662,16 @@ extension OpenClawChatViewModel {
                 let receipt = try await mutation(routeLease)
                 owner?.finishMutation(token, receipt: receipt)
                 self.refreshSessions()
+                return true
             } catch {
                 owner?.finishMutation(token, receipt: nil)
-                guard self.isCurrentSession(presentation) else { return }
+                guard self.isCurrentSession(presentation) else { return false }
                 self.undoSessionMutation(field, originals: originals, update: update)
                 self.reportFailure(String(localized: "Couldn’t update this chat."), error, while: "update chat")
                 let failure = error.localizedDescription
                 chatSessionActionsLogger.error(
                     "sessions.patch(\(field.rawValue, privacy: .public)) failed \(failure, privacy: .public)")
+                return false
             }
         }
     }
@@ -1195,9 +1197,9 @@ extension OpenClawChatViewModel {
             })
     }
 
-    /// The returned task ends once the Gateway has answered, whether or not the change was accepted.
+    /// The returned task ends once the Gateway has answered, with whether it accepted the change.
     @discardableResult
-    public func setSessionArchived(_ session: OpenClawChatSessionEntry, archived: Bool) -> Task<Void, Never>? {
+    public func setSessionArchived(_ session: OpenClawChatSessionEntry, archived: Bool) -> Task<Bool, Never>? {
         let key = session.key
         let target = self.sessionMutationTarget(key: key, agentID: session.agentId)
         guard archived else {

@@ -38,6 +38,22 @@ const rowArchive = (page: Page, title: string) =>
     .and(page.getByLabel(`Archive ${title}`));
 const undo = (page: Page) => page.locator(".app-toast__action:visible").last();
 const dismiss = (page: Page) => page.locator(".app-toast__dismiss:visible").last();
+const attachNotes = async (page: Page) => {
+  await page
+    .locator(".agent-chat__file-input")
+    .last()
+    .setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Notes") });
+  const file = page.getByText("notes.txt").filter({ visible: true }).first();
+  await file.waitFor();
+  return file;
+};
+const sessionList = (sessions: unknown[]) => ({
+  count: sessions.length,
+  defaults: { contextTokens: null, model: "gpt-5.5", modelProvider: "openai" },
+  path: "",
+  sessions,
+  ts: now,
+});
 const titled = (page: Page, title: string) =>
   page.locator(".chat-pane__session-title:visible", { hasText: title }).first();
 
@@ -226,7 +242,97 @@ suite.define(() => {
       await page.goto(new URL(controlUiSessionPath(latest.key), suite.server.baseUrl).href);
       await openMenu(page);
       await rowArchive(page, "Latest question").click();
-      await expect.poll(() => page.url()).not.toContain("latest");
+      await expect
+        .poll(() => new URL(page.url()).pathname)
+        .toBe(new URL(controlUiSessionPath(parentKey), suite.server.baseUrl).pathname);
+      await undo(page).waitFor();
+      expect(await titled(page, "Latest question").count()).toBe(0);
+    });
+  });
+
+  it("keeps an attached file when another side chat was opened and closed before Undo", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessionKey: parentKey,
+        sessions: [parent, latest, older],
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await openChatSidePanelType(page, "Side chat");
+      await expect.poll(() => page.url()).toContain("latest");
+      const file = await attachNotes(page);
+      await archiveCurrent(page).click();
+      await expect.poll(() => visibleChats(page).count()).toBe(1);
+      await openChatSidePanelType(page, "Side chat");
+      await expect.poll(() => page.url()).toContain("older");
+      await page.getByRole("button", { name: "Close pane" }).last().click();
+      await expect.poll(() => visibleChats(page).count()).toBe(1);
+      await undo(page).click();
+      await expect.poll(() => page.url()).toContain("latest");
+      await file.waitFor();
+      await page
+        .getByRole("button", { name: "Send message" })
+        .filter({ visible: true })
+        .last()
+        .click();
+      await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(1);
+      const sent = (await gateway.getRequests("chat.send"))[0]?.params;
+      expect(JSON.stringify(sent)).toContain(Buffer.from("Notes").toString("base64"));
+    });
+  });
+
+  it("brings the side chat and its file back when the Gateway refuses the archive", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessionKey: parentKey,
+        sessions: [parent, latest],
+        deferredMethods: ["sessions.patch"],
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await openChatSidePanelType(page, "Side chat");
+      await expect.poll(() => page.url()).toContain("latest");
+      const file = await attachNotes(page);
+      await archiveCurrent(page).click();
+      await expect.poll(() => visibleChats(page).count()).toBe(1);
+      await dismiss(page).click();
+      await expect.poll(async () => (await gateway.getRequests("sessions.patch")).length).toBe(1);
+      expect(await visibleChats(page).count()).toBe(1);
+      await gateway.rejectDeferred("sessions.patch", {
+        code: "INVALID_REQUEST",
+        message: "Session changed",
+      });
+      await expect.poll(() => visibleChats(page).count()).toBe(2);
+      await expect.poll(() => page.url()).toContain("latest");
+      await file.waitFor();
+    });
+  });
+
+  it("lists a side chat again after Undo when only a lookup knows it", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      await installMockGateway(page, {
+        sessionKey: parentKey,
+        sessions: [parent, latest, older],
+        methodResponses: {
+          "sessions.list": {
+            cases: [
+              {
+                match: { spawnedBy: parentKey, limit: 200 },
+                response: sessionList([latest, older]),
+              },
+              { match: {}, response: sessionList([parent]) },
+            ],
+          },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await openChatSidePanelType(page, "Side chat");
+      await expect.poll(() => page.url()).toContain("latest");
+      await archiveCurrent(page).click();
+      await expect.poll(() => visibleChats(page).count()).toBe(1);
+      await openChatSidePanelType(page, "Side chat");
+      await expect.poll(() => page.url()).toContain("older");
+      await undo(page).click();
+      await openMenu(page);
+      await page.locator(".oc-menu-item:visible", { hasText: "Latest question" }).waitFor();
     });
   });
 });

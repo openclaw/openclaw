@@ -514,13 +514,9 @@ async function create(
 }
 
 async function findSideChats(host: SideChatHost): Promise<GatewaySessionRow[]> {
-  const reopenable = (rows: GatewaySessionRow[]) =>
-    rows.filter((row) => !host.context.sessions.archiveVisibility(row.key));
-  const loaded = reopenable(
-    sideChatsOf(host.state.sessionsResult?.sessions, host.parentSessionKey),
-  );
+  const loaded = sideChatsOf(host.state.sessionsResult?.sessions, host.parentSessionKey);
   const client = host.state.client;
-  if (loaded.length || !client) {
+  if (!client || loaded.some((row) => !host.context.sessions.archiveVisibility(row.key))) {
     return loaded;
   }
   const result = await client.request<{ sessions?: GatewaySessionRow[] }>("sessions.list", {
@@ -529,7 +525,7 @@ async function findSideChats(host: SideChatHost): Promise<GatewaySessionRow[]> {
     limit: 200,
     spawnedBy: host.parentSessionKey,
   });
-  return reopenable(sideChatsOf(result.sessions, host.parentSessionKey));
+  return sideChatsOf(result.sessions, host.parentSessionKey);
 }
 
 export async function openSideChat(
@@ -574,10 +570,11 @@ export async function openSideChat(
     if (host.state.client) {
       rememberSideChats(host.context.gateway, host.state.client, host.parentSessionKey, existing);
     }
-    if (existing[0]) {
-      const opened = host.split(existing[0].key, {
+    const reopenable = existing.filter((row) => !host.context.sessions.archiveVisibility(row.key));
+    if (reopenable[0]) {
+      const opened = host.split(reopenable[0].key, {
         splitRight: reopenSplitPane(
-          existing.map((row) => row.key),
+          reopenable.map((row) => row.key),
           ownsFocus(),
           host.state.chatMessage === chatMessage,
         ),

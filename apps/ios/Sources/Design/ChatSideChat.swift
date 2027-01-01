@@ -11,8 +11,10 @@ enum ChatSideChat {
         return "\(prefix) · \(title)"
     }
 
-    static func canArchive(_ chat: OpenClawChatSessionEntry) -> Bool {
-        !chat.isArchived && chat.sessionId?.trimmedNonEmpty != nil
+    /// Archiving stops a chat's work, so one that is still working waits, as it does in the other chat menus.
+    static func canArchive(_ chat: OpenClawChatSessionEntry, isReplying: Bool = false) -> Bool {
+        !chat.isArchived && !isReplying &&
+            ChatSessionSidebarModel.canArchiveSession(chat, mainSessionKey: chat.parentSessionKey ?? "main")
     }
 
     static func canCreate(scopes: Set<String>) -> Bool {
@@ -449,11 +451,11 @@ struct ChatSideChatSheet: View {
                     Text(verbatim: ChatSideChat.shortTitle(chat)).tag(chat.key)
                 }
             }
-            if !isNew, let chat = switcher.chats.first(where: { $0.key == current }),
-               ChatSideChat.canArchive(chat)
-            {
+            if !isNew, let chat = switcher.chats.first(where: { $0.key == current }) {
                 Section {
                     Button("Archive this side chat", systemImage: "archivebox") { switcher.archive(chat) }
+                        .disabled(!ChatSideChat.canArchive(
+                            chat, isReplying: ChatSideChat.parentIsReplying(self.visit.model)))
                         .accessibilityIdentifier("chat-side-chat-archive")
                 }
             }

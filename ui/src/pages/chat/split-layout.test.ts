@@ -9,7 +9,9 @@ import {
   insertPane,
   panesOf,
   resizeColumns,
+  reservePaneId,
   resizePanes,
+  returnPane,
   setActivePane,
   setPaneSession,
   singlePaneLayout,
@@ -35,6 +37,31 @@ function expectPair(weights: number[] | undefined, pair: [number, number], ...re
 }
 
 describe("chat split layout", () => {
+  it("returns a closed pane without undoing a later resize", () => {
+    const before = insertPane(createSplitLayout(), "p2", "side", "right");
+    const resized = resizeColumns(closePane(before, "p3")!, 0, 0.8);
+    const returned = returnPane(before, resized, "p3")!;
+    expect(panesOf(returned).map((pane) => pane.id)).toEqual(["p1", "p2", "p3"]);
+    expect(returned.activePaneId).toBe("p3");
+    expect(returned.columnWeights[0]! / returned.columnWeights[1]!).toBeCloseTo(4);
+    expect(returned.columnWeights[2]).toBeCloseTo(before.columnWeights[2]!);
+  });
+
+  it("returns a stacked pane to its column", () => {
+    const before = threePaneLayout();
+    const returned = returnPane(before, closePane(before, "p3"), "p3")!;
+    expect(panesOf(returned)).toEqual(panesOf(before));
+    expect(returned.columns[1]?.paneWeights).toEqual(before.columns[1]?.paneWeights);
+  });
+
+  it("does not give a reserved pane id to a new pane", () => {
+    const release = reservePaneId("p2");
+    const single = singlePaneLayout("c1", "p1", "main");
+    expect(insertPane(single, "p1", "side", "right").activePaneId).toBe("p3");
+    release();
+    expect(insertPane(single, "p1", "side", "right").activePaneId).toBe("p2");
+  });
+
   it.each(["up", "down"] as const)("inserts %s and halves only the target weight", (edge) => {
     const layout = insertPane(createSplitLayout(), "p1", edge, edge);
     const panes = [makePane("p1", "main"), makePane("p3", edge)];

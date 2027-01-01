@@ -2,9 +2,17 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { isArchiveHeld, subscribeHeldArchives } from "../../components/session-archive-hold.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import type { PaneSessionChangeOptions, SplitPanePage } from "./chat-pane-shared.ts";
-import { panesOf, setActivePane, setPaneSession } from "./split-layout.ts";
+import {
+  panesOf,
+  reservePaneId,
+  returnPane,
+  setActivePane,
+  setPaneSession,
+} from "./split-layout.ts";
 
-function leavePane(page: SplitPanePage): () => void {
+type LeftPane = { restore: () => void; archived?: () => void };
+
+function leavePane(page: SplitPanePage): LeftPane {
   const layout = page.layout();
   const panes = () => {
     const current = page.layout();
@@ -33,46 +41,67 @@ function leavePane(page: SplitPanePage): () => void {
     };
     show(page.sessionKey);
     const left = openPanes();
-    return () => {
-      if (stayed(left)) {
-        show(page.sourceSessionKey);
-      }
+    return {
+      restore: () => {
+        if (stayed(left)) {
+          show(page.sourceSessionKey);
+        }
+      },
     };
   }
+  const release = reservePaneId(page.paneId);
   page.close(setActivePane(layout, parentPane.id), page.paneId, false, true);
   const left = openPanes();
-  return () => {
-    if (stayed(left)) {
-      page.persist(setActivePane(layout, page.paneId));
+  const discard = () => {
+    release();
+    page.context().chatAttachmentHandoff.clearPane(page.paneId);
+  };
+  return {
+    restore: () => {
+      const returned = stayed(left) ? returnPane(layout, page.layout(), page.paneId) : undefined;
+      if (!returned) {
+        discard();
+        return;
+      }
+      release();
+      page.persist(returned);
       page.navigate(page.sourceSessionKey);
-    }
+    },
+    archived: discard,
   };
 }
 
 export function leaveArchivedSideChat(
   key: string,
-  sessions: Pick<ApplicationContext["sessions"], "archiveVisibility">,
+  sessions: Pick<ApplicationContext["sessions"], "archiveVisibility" | "subscribe">,
   change: (options: PaneSessionChangeOptions) => void,
 ): void {
   if (!isArchiveHeld(key)) {
     return;
   }
-  let restore: (() => void) | undefined;
+  let left: LeftPane | undefined;
   change({
     takeOver: (page) => {
-      restore = leavePane(page);
+      left = leavePane(page);
       return true;
     },
   });
-  const stop = subscribeHeldArchives(() => {
-    if (isArchiveHeld(key)) {
-      return;
-    }
-    stop();
+  let settled = false;
+  const settle = () =>
     queueMicrotask(() => {
-      if (!sessions.archiveVisibility(key)) {
-        restore?.();
+      const visibility = sessions.archiveVisibility(key);
+      if (settled || isArchiveHeld(key) || visibility === "pending") {
+        return;
+      }
+      settled = true;
+      stopHeld();
+      stopSessions();
+      if (visibility) {
+        left?.archived?.();
+      } else {
+        left?.restore();
       }
     });
-  });
+  const stopHeld = subscribeHeldArchives(settle);
+  const stopSessions = sessions.subscribe(settle);
 }

@@ -173,37 +173,40 @@ struct ChatProTab: View {
             archive: { self.archiveSideChat($0, parent: model, target: target, owner: owner) })
     }
 
-    /// Archives right away and returns to the parent chat. Undo restores the side chat, and shows it again only
-    /// if the person is still in that parent chat with no other side chat open.
+    /// Returns to the parent chat once the Gateway has archived the side chat. Undo restores it, and shows it again
+    /// only if the person is still in that parent chat with no other side chat open.
     private func archiveSideChat(
         _ chat: OpenClawChatSessionEntry,
         parent model: OpenClawChatViewModel,
         target: OpenClawChatSessionTarget,
         owner: ChatSideChatOwner)
     {
-        guard !self.areSessionActionsDisabled else { return }
-        self.foundSideChats?.remove(chat.key)
+        guard !self.areSessionActionsDisabled, !self.archivingSideChats.contains(chat.key),
+              let archive = model.setSessionArchived(chat, archived: true) else { return }
         self.archivingSideChats.insert(chat.key)
-        let archive = model.setSessionArchived(chat, archived: true)
         Task { @MainActor in
-            await archive?.value
+            let isArchived = await archive.value
             self.archivingSideChats.remove(chat.key)
+            guard isArchived else {
+                self.appModel.toasts.post(.failure(String(localized: "Couldn’t archive this side chat. Try again.")))
+                return
+            }
+            self.foundSideChats?.remove(chat.key)
+            if self.sideChat?.model.sessionKey == chat.key { self.sideChat = nil }
+            self.appModel.toasts.post(OpenClawToast(
+                String(localized: "Side chat archived"),
+                systemImage: "archivebox",
+                action: .undo {
+                    Task { @MainActor in
+                        guard self.sideChatOwner == owner, await model.restoreSession(chat) else { return }
+                        if self.foundSideChats?.owner == owner { self.foundSideChats?.restore(chat) }
+                        guard self.sideChat == nil, self.sideChatRequest == nil, self.sideChatOwner == owner,
+                              self.viewModel === model, model.currentSessionTarget == target else { return }
+                        self.presentSideChat(
+                            ChatSideChatVisit(key: chat.key, appModel: self.appModel, incognito: false))
+                    }
+                }))
         }
-        self.sideChat = nil
-        self.appModel.toasts.post(OpenClawToast(
-            String(localized: "Side chat archived"),
-            systemImage: "archivebox",
-            action: .undo {
-                Task { @MainActor in
-                    // Restoring a chat the Gateway is still archiving does nothing, and the archive then lands.
-                    await archive?.value
-                    guard self.sideChatOwner == owner, await model.restoreSession(chat) else { return }
-                    if self.foundSideChats?.owner == owner { self.foundSideChats?.restore(chat) }
-                    guard self.sideChat == nil, self.sideChatRequest == nil, self.sideChatOwner == owner,
-                          self.viewModel === model, model.currentSessionTarget == target else { return }
-                    self.presentSideChat(ChatSideChatVisit(key: chat.key, appModel: self.appModel, incognito: false))
-                }
-            }))
     }
 
     private func sideChats(of parentKey: String, in model: OpenClawChatViewModel) -> [OpenClawChatSessionEntry] {
