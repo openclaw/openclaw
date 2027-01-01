@@ -588,6 +588,7 @@ export async function retireLegacySharedSandboxes(
     allowPrivatePrune();
   }
   const failures: unknown[] = [];
+  let primaryFailure: { error: unknown } | undefined;
   let scopedFailure: { error: unknown; checks: Set<WorkspaceEngineCheck> } | undefined;
   const retainFailure = (error: unknown, check?: WorkspaceEngineCheck) => {
     assertCurrent();
@@ -598,6 +599,7 @@ export async function retireLegacySharedSandboxes(
         scopedFailure.checks.add(`additional:${check}`);
       }
     } else {
+      primaryFailure ??= { error };
       failures.push(error);
     }
     allowPrivatePrune();
@@ -859,7 +861,7 @@ export async function retireLegacySharedSandboxes(
         throw recovery(owner, new Error(detail));
       }
       if (previousPodman) {
-        retainFailure(
+        failures.push(
           selected.target.key === "local"
             ? missingLocalPodman(owner)
             : recovery(
@@ -902,7 +904,7 @@ export async function retireLegacySharedSandboxes(
     );
   }
   if (failures.length) {
-    throw new SandboxWorkspaceRecoveryError(failures[0]);
+    throw new SandboxWorkspaceRecoveryError(primaryFailure ? primaryFailure.error : failures[0]);
   }
   return (
     scopedFailure && {

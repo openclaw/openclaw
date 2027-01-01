@@ -1791,6 +1791,7 @@ it("retires a recorded runtime independently of a previous browser with no recor
   const scope = createSandboxPersistentExecStore().custodyScope;
   let ownedStream = true;
   let podmanInspectionFailure = false;
+  let recordedDockerUnavailable = false;
   const original = vi.mocked(execContainer).getMockImplementation()!;
   vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
     if (engine.id === "podman") {
@@ -1820,6 +1821,9 @@ it("retires a recorded runtime independently of a previous browser with no recor
       return { stdout: "", stderr: "No such container: old-browser-shared", code: 1 };
     }
     expect(engine.globalArgs).toEqual(target.globalArgs);
+    if (recordedDockerUnavailable && args[0] === "ps") {
+      throw new Error("Original Docker inventory unavailable");
+    }
     if (args[0] === "inspect" && args.at(-1) === "old-browser-shared") {
       return { stdout: "", stderr: "No such container: old-browser-shared", code: 1 };
     }
@@ -1855,6 +1859,9 @@ it("retires a recorded runtime independently of a previous browser with no recor
   expect((await readBrowserRegistry()).entries.map((entry) => entry.containerName)).toEqual([
     "old-browser-shared",
   ]);
+  await removeBrowserRegistryEntry("old-browser-shared");
+  recordedDockerUnavailable = true;
+  await expectSandboxWorkspaceRecovery(prepare(), /Original Docker inventory unavailable/u);
 });
 
 it.each(["configuration", "inventory"] as const)(
