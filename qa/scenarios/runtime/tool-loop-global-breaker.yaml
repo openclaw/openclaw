@@ -14,6 +14,7 @@ scenario:
     - A model that repeats one failing read gets the redirect note on the third result and finishes with its final marker.
     - A model that ignores the note is stopped at the twentieth identical read, which does not run.
     - The stopped turn ends with the user-visible tool_repeat_limit message.
+    - With two recovery attempts the model makes 22 requests, only 19 reads run, and the same stop reports 22 calls.
   docsRefs:
     - docs/tools/loop-detection.md
     - contributing/help/testing.md
@@ -141,3 +142,76 @@ flow:
             message:
               expr: "`expected a tool_repeat_limit stop; stop=${transcript.lastAssistantStopReason} error=${transcript.lastAssistantErrorMessage ?? ''} outbound=${outbound.text}`"
       detailsExpr: "`status=pass reads=${readRequests.length} wait=${waited.status} outbound=${outbound.text.trim()}`"
+    - name: stops after two recovery requests without executing another read
+      actions:
+        - set: originalRecoveryAttempts
+          value:
+            expr: "(await readConfigSnapshot(env)).config.tools?.loopDetection?.recoveryAttempts ?? null"
+        - try:
+            actions:
+              - call: patchConfig
+                args:
+                  - env:
+                      ref: env
+                    patch:
+                      tools:
+                        loopDetection:
+                          recoveryAttempts: 2
+              - call: reset
+              - set: requestCursorBefore
+                value:
+                  expr: "(await fetchJson(`${env.mock.baseUrl}/debug/request-cursor`)).cursor"
+              - set: sessionKey
+                value:
+                  expr: "`agent:qa:tool-loop-budget:${randomUUID().slice(0, 8)}`"
+              - call: startAgentRun
+                saveAs: started
+                args:
+                  - ref: env
+                  - sessionKey:
+                      ref: sessionKey
+                    message:
+                      expr: config.stopPrompt
+                    timeoutMs:
+                      expr: liveTurnTimeoutMs(env, 120000)
+              - call: waitForAgentRun
+                args:
+                  - ref: env
+                  - expr: started.runId
+                  - expr: liveTurnTimeoutMs(env, 120000)
+              - call: waitForOutboundMessage
+                saveAs: outbound
+                args:
+                  - ref: state
+                  - lambda:
+                      params: [candidate]
+                      expr: "candidate.conversation.id === 'qa-operator' && candidate.text.includes('OpenClaw stopped this turn:')"
+                  - expr: liveTurnTimeoutMs(env, 30000)
+              - set: transcript
+                value:
+                  expr: "await readSessionTranscriptSummary(env, sessionKey)"
+              - set: requests
+                value:
+                  expr: "(await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${requestCursorBefore}`)).filter((request) => String(request.allInputText ?? '').includes(config.stopSnippet))"
+              - assert:
+                  expr: "requests.length === 22 && requests.every((request) => request.plannedToolName === 'read') && requests.filter((request) => String(request.toolOutput ?? '').includes('steady loop output')).length === 19 && transcript.successfulToolCallCounts.read === 19"
+                  message:
+                    expr: "`expected 22 requests and 19 executed reads; requests=${requests.length} reads=${transcript.successfulToolCallCounts.read}`"
+              - set: expectedStop
+                value:
+                  expr: "`OpenClaw stopped this turn: the model called ${requests[0].plannedWireToolName ?? 'read'} with the same arguments 22 times in a row. Send a new message to continue.`"
+              - assert:
+                  expr: "transcript.lastAssistantStopReason === 'error' && transcript.lastAssistantErrorMessage === expectedStop && outbound.text.trim() === expectedStop"
+                  message:
+                    expr: "`expected the repeat stop after both attempts; error=${transcript.lastAssistantErrorMessage} outbound=${outbound.text}`"
+            finally:
+              - call: patchConfig
+                args:
+                  - env:
+                      ref: env
+                    patch:
+                      tools:
+                        loopDetection:
+                          recoveryAttempts:
+                            ref: originalRecoveryAttempts
+      detailsExpr: "`status=pass requests=${requests.length} reads=${transcript.successfulToolCallCounts.read} outbound=${outbound.text.trim()}`"

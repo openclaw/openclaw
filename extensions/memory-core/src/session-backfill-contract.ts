@@ -12,7 +12,10 @@ export type MemorySessionBackfillOptions = {
 export function assertSessionBackfillRollbackOptions(
   opts: Pick<MemorySessionBackfillOptions, "rollback" | "apply" | "from" | "to" | "archiveFiles">,
 ): void {
-  if (opts.rollback && (opts.apply || opts.from || opts.to || opts.archiveFiles?.length)) {
+  if (
+    opts.rollback &&
+    (opts.apply || opts.from !== undefined || opts.to !== undefined || opts.archiveFiles?.length)
+  ) {
     throw new Error(
       "Memory session-backfill --rollback cannot be combined with input, range, or --apply options.",
     );

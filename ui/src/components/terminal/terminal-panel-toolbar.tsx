@@ -131,7 +131,6 @@ export function TerminalToolbar(props: {
     if (!toolbar) {
       return undefined;
     }
-    toolbar.setVisible(true);
     const stops = [
       toolbar.onHost(setNativeHost),
       listen(window, "openclaw:native-file-back", (event) => {
@@ -140,6 +139,7 @@ export function TerminalToolbar(props: {
         }
       }),
     ];
+    toolbar.setVisible(true);
     return () => {
       stops.forEach((stop) => stop());
       toolbar.setVisible(false);

@@ -1,8 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { listen } from "../lib/reactive/listener.ts";
 
-type ToolbarBridge = {
+type ToolbarBridge = Pick<EventTarget, "addEventListener" | "removeEventListener"> & {
   postMessage(message: string): void;
-  onmessage: ((event: { data: unknown }) => void) | null;
 };
 
 export type NativeTerminalHost = {
@@ -17,14 +17,13 @@ export type NativeTerminalToolbar = {
   onHost(listener: (host: NativeTerminalHost) => void): () => void;
 };
 
-function toolbarBridge(): ToolbarBridge | undefined {
-  const bridge: unknown = Reflect.get(window, "OpenClawTerminalToolbar");
-  return typeof bridge === "object" &&
-    bridge !== null &&
-    "postMessage" in bridge &&
-    typeof bridge.postMessage === "function"
-    ? (bridge as ToolbarBridge) // SAFETY: Only the Android host defines this message port, checked above.
-    : undefined;
+function isToolbarBridge(value: unknown): value is ToolbarBridge {
+  return (
+    isRecord(value) &&
+    typeof value.postMessage === "function" &&
+    typeof value.addEventListener === "function" &&
+    typeof value.removeEventListener === "function"
+  );
 }
 
 function readHost(data: unknown): NativeTerminalHost {
@@ -43,24 +42,19 @@ function readHost(data: unknown): NativeTerminalHost {
 }
 
 export function nativeTerminalToolbar(): NativeTerminalToolbar | undefined {
-  const bridge = toolbarBridge();
-  if (!bridge) {
+  const bridge: unknown = Reflect.get(window, "OpenClawTerminalToolbar");
+  if (!isToolbarBridge(bridge)) {
     return undefined;
   }
-  const send = (message: string) => {
-    // oxlint-disable-next-line unicorn/require-post-message-target-origin
-    bridge.postMessage(message);
-  };
-  const receive = (handler: ToolbarBridge["onmessage"]) => {
-    // oxlint-disable-next-line unicorn/prefer-add-event-listener
-    bridge.onmessage = handler;
-  };
+  const send = bridge.postMessage.bind(bridge);
   return {
     back: () => send("back"),
     setVisible: (visible) => send(visible ? "shown" : "hidden"),
-    onHost: (listener) => {
-      receive(({ data }) => listener(readHost(data)));
-      return () => receive(null);
-    },
+    onHost: (listener) =>
+      listen(bridge, "message", (event) => {
+        if ("data" in event) {
+          listener(readHost(event.data));
+        }
+      }),
   };
 }

@@ -27,6 +27,7 @@ type TranscriptExportSliceParams<Snapshot> = {
   readHead: (database: ExportDatabase, slicing?: { deferAboveBytes: number }) => Snapshot | "cold";
   batchHead?: Snapshot;
   projectEvent?: (event: TranscriptEvent) => TranscriptEvent;
+  allowAppends?: boolean;
 };
 
 export class SessionTranscriptExportChangedError extends Error {
@@ -40,6 +41,9 @@ export function openTranscriptExportInSlices<
   Snapshot extends DeferredTranscriptRows & { events: TranscriptEvent[] },
 >(params: TranscriptExportSliceParams<Snapshot>) {
   const { sessionId, transaction, batchHead, projectEvent } = params;
+  const isUnchanged = params.allowAppends
+    ? isSameTranscriptHistory
+    : isSameTranscriptContextVersion;
   const first = transaction((database) => {
     const snapshot =
       batchHead?.deferred &&
@@ -77,7 +81,7 @@ export function openTranscriptExportInSlices<
         return;
       }
       const next = transaction((database) =>
-        isSameTranscriptContextVersion(
+        isUnchanged(
           readTranscriptContextVersionInTransaction(database, sessionId),
           deferred.version,
         )
@@ -162,6 +166,15 @@ function readTranscriptPayloadSlice(
     }
     return slice;
   });
+}
+
+function isSameTranscriptHistory(
+  left: SessionTranscriptContextVersion,
+  right: SessionTranscriptContextVersion,
+): boolean {
+  return left.generation === null
+    ? isSameTranscriptContextVersion(left, right)
+    : left.generation === right.generation;
 }
 
 function isSameTranscriptContextVersion(

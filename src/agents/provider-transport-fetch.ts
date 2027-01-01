@@ -10,6 +10,7 @@ import {
   clampPositiveTimerTimeoutMs,
   parseStrictFiniteNumber,
 } from "@openclaw/normalization-core/number-coercion";
+import { recordSelectedProviderRequestCredential } from "../../packages/ai/src/utils/provider-failure.js";
 import {
   isManagedProxyActive,
   withTrustedEnvProxyGuardedFetchMode,
@@ -326,6 +327,11 @@ export function buildGuardedModelFetch(
       headers: rawHeaders,
     });
     const url = swappedEgress.url;
+    const matchesSelectedBearer = options?.matchesSelectedBearer;
+    const ownedHeaders = matchesSelectedBearer
+      ? new Headers(swappedEgress.headers ?? rawHeaders)
+      : undefined;
+    const egressHeaders = ownedHeaders ?? swappedEgress.headers;
     const policy = resolveProviderTransportSsrFPolicy({
       baseUrl: model.baseUrl,
       url,
@@ -336,15 +342,14 @@ export function buildGuardedModelFetch(
       request &&
       ({
         method: request.method,
-        headers: swappedEgress.headers ?? request.headers,
+        headers: egressHeaders ?? request.headers,
         body: request.body ?? undefined,
         redirect: request.redirect,
         signal: request.signal,
         ...(request.body ? ({ duplex: "half" } as const) : {}),
       } satisfies RequestInit & { duplex?: "half" });
     const baseInit =
-      requestInit ??
-      (swappedEgress.headers && init ? { ...init, headers: swappedEgress.headers } : init);
+      requestInit ?? (egressHeaders && init ? { ...init, headers: egressHeaders } : init);
     const baseSignal = baseInit?.signal ?? undefined;
     const { headersTimeoutMs, timeoutMs: callerTimeoutMs } = getModelTransportContext() ?? {};
     const headersController = new AbortController();
@@ -357,6 +362,23 @@ export function buildGuardedModelFetch(
       baseSignal && timeoutSignal
         ? AbortSignal.any([baseSignal, timeoutSignal])
         : (baseSignal ?? timeoutSignal);
+    const onEndpoint = getModelTransportContext()?.onEndpoint;
+    let requestOrigin: string | undefined;
+    if (ownedHeaders && matchesSelectedBearer) {
+      const authorization = ownedHeaders.get("authorization");
+      try {
+        if (
+          authorization?.slice(0, 7).toLowerCase() === "bearer " &&
+          !ownedHeaders.has("api-key") &&
+          !ownedHeaders.has("x-api-key") &&
+          matchesSelectedBearer(authorization.slice(7))
+        ) {
+          requestOrigin = URL.parse(url)?.origin;
+        }
+      } catch {}
+    }
+    let dispatched = false;
+    let crossedOrigin = false;
     const guardedFetchOptions = {
       url,
       init: baseInit,
@@ -375,7 +397,13 @@ export function buildGuardedModelFetch(
           ? baseSignal
           : AbortSignal.any([headersController.signal, ...(baseSignal ? [baseSignal] : [])]),
       allowCrossOriginUnsafeRedirectReplay: false,
-      onDispatch: getModelTransportContext()?.onEndpoint,
+      onDispatch: requestOrigin
+        ? (origin: string) => {
+            dispatched = true;
+            crossedOrigin ||= origin !== requestOrigin;
+            return onEndpoint?.(origin);
+          }
+        : onEndpoint,
       beforeRequest: () => {
         assertAuthCurrent?.();
         claimTargetedProbeFetch(model, baseInit?.headers);
@@ -520,12 +548,16 @@ export function buildGuardedModelFetch(
       localServiceLease,
       result.signal,
     );
-    return prepareOpenAISdkSseResponse(response, {
+    const prepared = prepareOpenAISdkSseResponse(response, {
       sanitize: options?.sanitizeSse !== false && shouldSanitizeOpenAISdkSseResponse(model),
       synthesizeJsonAsSse,
       onBufferedResponse: getModelTransportContext()?.onBufferedResponse,
       formatJsonSseData: options?.formatJsonSseData,
       onSseComment: options?.onSseComment,
     });
+    if (dispatched && !crossedOrigin) {
+      recordSelectedProviderRequestCredential(prepared.headers);
+    }
+    return prepared;
   };
 }

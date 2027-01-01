@@ -14,6 +14,7 @@ import {
   methodRequest,
   requestCalls,
 } from "./overlays-update.test-support.ts";
+import "./update-missing-run.runtime.ts";
 
 function admissionTest(status: (sent: boolean) => unknown, getRun: () => unknown = () => ({})) {
   const admission = pendingReply({});
@@ -33,7 +34,9 @@ const finishedRun = (overrides: Parameters<typeof updateRunFixture>[0] = {}) =>
   updateRunFixture({ phase: "finished", status: "succeeded", finishedAtMs: 3_000, ...overrides });
 
 const unknownOutcome =
-  "Couldn’t confirm the update outcome. Check the update status when connected, or ask whoever runs the Gateway to check it.";
+  "Couldn’t find the result of this update. Check its status before trying again.";
+
+const notApplied = "The update didn’t go through. OpenClaw is still running 1.0.0. Try again.";
 
 afterEach(async () => {
   await disposeTestOverlays();
@@ -145,10 +148,203 @@ describe("update run response races", () => {
     expect(requestCalls(request, "update.run")).toHaveLength(0);
     expect(overlays.snapshot.updateRunning).toBe(false);
   });
+  it("does not show the previous run when the connection drops before the update is sent", async () => {
+    const drained = pendingReply(undefined);
+    const previous = finishedRun();
+    const request = updateStatusRequest(() => ({ lastRun: previous }));
+    const { harness, overlays, expectState } = runTest(request, {
+      drainConfigWrites: () => drained.promise,
+    });
+    await waitForFast(() => expect(overlays.snapshot.updateRun).toEqual(previous));
+    const operation = settleAtCleanup(overlays.runUpdate());
+    harness.update({ phase: "reconnecting" });
+    drained.resolve(undefined);
+    await operation;
+    const reads = requestCalls(request, "update.status").length;
+    harness.update({ phase: "connected" });
+    await waitForFast(() =>
+      expect(requestCalls(request, "update.status").length).toBeGreaterThan(reads),
+    );
+    await flushMicrotasks();
+    expectState({ updateRun: null, updateRunning: false, updateReconciliationPending: false });
+    expect(requestCalls(request, "update.run")).toHaveLength(0);
+  });
+
+  it.each([
+    { ending: "stops reconnecting", text: unknownOutcome, phase: "offline" },
+    { ending: "needs a page refresh", text: unknownOutcome, phase: "reload-required" },
+    { ending: "never returns", text: expect.stringContaining("openclaw gateway status --deep") },
+  ] as const)(
+    "ends the wait when the Gateway $ending and still finds a later result",
+    async (testCase) => {
+      vi.useFakeTimers();
+      try {
+        const found = finishedRun({ after: { version: "2.0.0" } });
+        const { harness, overlays, expectState, admission, request } = admissionTest((sent) =>
+          sent ? { lastRun: found } : {},
+        );
+        await flushMicrotasks();
+        const operation = settleAtCleanup(overlays.runUpdate());
+        await flushMicrotasks();
+        await vi.dynamicImportSettled();
+        harness.update({ phase: "reconnecting" });
+        admission.reject(new Error("socket closed"));
+        await operation;
+        vi.advanceTimersByTime(4 * 60_000);
+        expectState({ updateReconciliationPending: true, updateStatusBanner: null });
+        if (testCase.phase) {
+          harness.update({ phase: testCase.phase });
+        } else {
+          vi.advanceTimersByTime(60_000);
+        }
+        expectState({
+          updateReconciliationPending: false,
+          updateStatusBanner: { tone: "danger", text: testCase.text },
+        });
+        harness.update({ phase: "connected" });
+        await flushMicrotasks();
+        expectState({ updateRun: found, updateStatusBanner: null });
+        expect(requestCalls(request, "update.run")).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([
+    { running: "2.0.0", tone: "info", text: "OpenClaw is now running 2.0.0." },
+    { running: "1.0.0", tone: "danger", text: notApplied },
+    { running: "1.5.0", tone: "danger", text: unknownOutcome },
+    { running: "1.0.0", buildId: "other", tone: "danger", text: unknownOutcome },
+    { running: undefined, tone: "danger", text: unknownOutcome },
+  ])(
+    "judges an update without a record by the running version ($running, $buildId)",
+    async ({ running, buildId = "build", tone, text }) => {
+      const hello = (version: string | undefined, build: string) =>
+        ({
+          ...updateHello(),
+          ...(version ? { server: { version, buildId: build, connId: "connection" } } : {}),
+          snapshot: {
+            updateAvailable: {
+              currentVersion: "1.0.0",
+              latestVersion: "2.0.0",
+              channel: "stable",
+            },
+          },
+        }) as ApplicationGatewaySnapshot["hello"];
+      const { harness, overlays, expectState, admission, request } = admissionTest(() => ({}));
+      harness.update({ hello: hello("1.0.0", "build") });
+      await flushMicrotasks();
+      const operation = settleAtCleanup(overlays.runUpdate());
+      await flushMicrotasks();
+      await vi.dynamicImportSettled();
+      harness.update({ phase: "reconnecting" });
+      admission.reject(new Error("socket closed"));
+      await operation;
+      harness.update({ phase: "connected", hello: hello(running, buildId) });
+      await flushMicrotasks();
+      expectState({
+        updateRunning: false,
+        updateReconciliationPending: false,
+        updateStatusBanner: { tone, text },
+      });
+      void settleAtCleanup(overlays.runUpdate());
+      await flushMicrotasks();
+      expect(requestCalls(request, "update.run")).toHaveLength(2);
+    },
+  );
+
+  it("still updates and reports an unknown result when the result check cannot be loaded", async () => {
+    // mock-isolation: the file fails to load, so there is no real export to keep.
+    vi.doMock("./update-missing-run.runtime.ts", () => {
+      throw new Error("chunk unavailable");
+    });
+    try {
+      const { harness, overlays, expectState, admission, request } = admissionTest(() => ({}));
+      await flushMicrotasks();
+      const operation = settleAtCleanup(overlays.runUpdate());
+      await waitForFast(() => expect(requestCalls(request, "update.run")).toHaveLength(1));
+      harness.update({ phase: "reconnecting" });
+      admission.reject(new Error("socket closed"));
+      await operation;
+      harness.update({ phase: "connected" });
+      await waitForFast(() =>
+        expectState({
+          updateReconciliationPending: false,
+          updateStatusBanner: { tone: "danger", text: unknownOutcome },
+        }),
+      );
+    } finally {
+      vi.doUnmock("./update-missing-run.runtime.ts");
+    }
+  });
+
+  it("ends the wait when a run announced before the reply has no record after reconnecting", async () => {
+    const firstRead = pendingReply({});
+    let reads = 0;
+    const { harness, overlays, expectState, admission, request } = admissionTest(
+      () => ({}),
+      () => (reads++ === 0 ? firstRead.promise : { run: null }),
+    );
+    await flushMicrotasks();
+    const operation = settleAtCleanup(overlays.runUpdate());
+    await flushMicrotasks();
+    await vi.dynamicImportSettled();
+    harness.emitEvent("update.run.changed", updateRunFixture());
+    await flushMicrotasks();
+    expect(requestCalls(request, "update.runs.get")).toHaveLength(1);
+    harness.update({ phase: "reconnecting" });
+    admission.reject(new Error("socket closed"));
+    firstRead.resolve({});
+    await operation;
+    harness.update({ phase: "connected" });
+    await waitForFast(() =>
+      expect(requestCalls(request, "update.runs.get").length).toBeGreaterThan(1),
+    );
+    await flushMicrotasks();
+    expectState({
+      updateRun: null,
+      updateReconciliationPending: false,
+      updateStatusBanner: { tone: "danger", text: notApplied },
+    });
+  });
+
+  it("finds the finished run after the first status read following a reconnect fails", async () => {
+    const found = finishedRun({ after: { version: "2.0.0" } });
+    let failing = true;
+    const { harness, overlays, expectState, admission, request } = admissionTest((sent) => {
+      if (sent && failing) {
+        throw new Error("Status unavailable");
+      }
+      return sent ? { lastRun: found } : {};
+    });
+    await flushMicrotasks();
+    const operation = settleAtCleanup(overlays.runUpdate());
+    await flushMicrotasks();
+    await vi.dynamicImportSettled();
+    harness.update({ phase: "reconnecting" });
+    admission.reject(new Error("socket closed"));
+    await operation;
+    expectState({ updateReconciliationPending: true, updateStatusBanner: null });
+    harness.update({ phase: "connected" });
+    await flushMicrotasks();
+    expectState({
+      updateReconciliationPending: false,
+      updateStatusBanner: { text: unknownOutcome },
+      updateStatusCheckBanner: { text: expect.stringContaining("Status unavailable") },
+    });
+    failing = false;
+    await overlays.refreshUpdateStatus();
+    expectState({ updateRun: found, updateStatusBanner: null, updateStatusCheckBanner: null });
+    expect(requestCalls(request, "update.run")).toHaveLength(1);
+  });
+
   it.each([
     { baseline: "unknown", discovered: "old", timing: "connected", attach: false },
     { baseline: "unknown", discovered: "old", timing: "disconnect", attach: false },
     { baseline: "previous", discovered: "old", timing: "connected", attach: false },
+    { baseline: "previous", discovered: "old", timing: "disconnect", attach: false },
+    { baseline: "previous", discovered: "new", timing: "disconnect", attach: true },
     { baseline: "previous", discovered: "new", timing: "connected", attach: true },
     { baseline: "empty", discovered: "new", timing: "connected", attach: true },
     { baseline: "unknown", discovered: "active", timing: "connected", attach: true },
@@ -184,16 +380,18 @@ describe("update run response races", () => {
         () => (timing === "reconnect" ? {} : { run: found }),
       );
       const outcome =
-        timing === "disconnect" ? unknownOutcome : expect.stringContaining("Admission reply lost");
+        timing === "disconnect" ? notApplied : expect.stringContaining("Admission reply lost");
       await flushMicrotasks();
       const operation = settleAtCleanup(overlays.runUpdate());
       await flushMicrotasks();
+      await vi.dynamicImportSettled();
       if (timing === "reconnect") {
         reconnect();
         await flushMicrotasks();
         expect(overlays.snapshot.updateRun).toEqual(found);
       } else if (timing === "disconnect") {
         harness.update({ phase: "reconnecting" });
+        expectState({ updateReconciliationPending: true, updateStatusBanner: null });
       }
       admission.reject(
         new Error(timing === "reconnect" ? "old socket closed" : "Admission reply lost"),
@@ -224,6 +422,7 @@ describe("update run response races", () => {
           updateRun: null,
           updateStatusBanner: { tone: "danger", text: outcome },
           updateRunning: false,
+          updateReconciliationPending: false,
         });
         reconnect();
         await flushMicrotasks();
@@ -231,12 +430,12 @@ describe("update run response races", () => {
         await flushMicrotasks();
         expectState({
           updateRun: null,
-          updateStatusBanner: { text: outcome },
+          updateStatusBanner: { text: notApplied },
         });
         await overlays.refreshUpdateStatus();
         expectState({
           updateRun: null,
-          updateStatusBanner: { text: outcome },
+          updateStatusBanner: { text: notApplied },
         });
       }
       expect(requestCalls(request, "update.run")).toHaveLength(1);

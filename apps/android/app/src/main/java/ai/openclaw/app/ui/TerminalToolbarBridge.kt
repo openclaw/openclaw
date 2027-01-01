@@ -26,6 +26,7 @@ internal class TerminalToolbarBridge(
     }
 
   private fun describeHost() {
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
     page?.postMessage(
       buildJsonObject {
         put("gatewayName", gatewayName())

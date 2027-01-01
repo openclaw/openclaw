@@ -10,6 +10,7 @@ import { setDiscordPolicyBindings } from "../channel-policy-state.js";
 import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
 import { ChannelType } from "../internal/discord.js";
 import { installDiscordIngressTestRuntime } from "../test-support/ingress-runtime.js";
+import { clearDiscordChannelInfoCacheForTest } from "./message-channel-info.test-support.js";
 import { buildDiscordMessageProcessContext } from "./message-handler.context.js";
 import { preflightDiscordMessage } from "./message-handler.preflight.js";
 import {
@@ -22,7 +23,10 @@ import {
 
 installDiscordIngressTestRuntime();
 
-afterEach(() => setDiscordPolicyBindings("default", []));
+afterEach(() => {
+  setDiscordPolicyBindings("default", []);
+  clearDiscordChannelInfoCacheForTest();
+});
 
 type ProcessContext = NonNullable<Awaited<ReturnType<typeof buildDiscordMessageProcessContext>>>;
 
@@ -141,6 +145,8 @@ it.each<{
   arrival: DiscordGuildEntry;
   own?: DiscordGuildChannelConfig;
   parentByName?: DiscordGuildChannelConfig;
+  parentName?: string;
+  parentKey?: string;
   expected: ReturnType<typeof turnPolicy>;
 }>([
   { name: "a known parent", parentId: "246", arrival: serverDeny, expected: { deny: ["exec"] } },
@@ -164,6 +170,77 @@ it.each<{
     expected: { allow: ["read"] },
   },
   {
+    name: "a parent whose name has accents and spaces",
+    parentId: "246",
+    parentName: "Café Chat",
+    parentKey: "café-chat",
+    arrival: serverDeny,
+    parentByName: { tools: { allow: ["read"] } },
+    expected: { deny: ["exec"] },
+  },
+  {
+    name: "a parent entry matched by its full name",
+    parentId: "246",
+    parentName: "café",
+    parentKey: "café",
+    arrival: serverDeny,
+    parentByName: { tools: { allow: ["read"] } },
+    expected: { allow: ["read"] },
+  },
+  {
+    name: "a parent entry matched by its short name",
+    parentId: "246",
+    parentName: "café",
+    parentKey: "caf",
+    arrival: serverDeny,
+    parentByName: { tools: { allow: ["read"] } },
+    expected: { allow: ["read"] },
+  },
+  {
+    name: "a parent entry matched by ID",
+    parentId: "246",
+    parentKey: "246",
+    arrival: serverDeny,
+    parentByName: { tools: { allow: ["read"] } },
+    expected: { allow: ["read"] },
+  },
+  {
+    name: "a parent named like another channel's ID",
+    parentId: "246",
+    parentName: "222222222222222222",
+    parentKey: "222222222222222222",
+    arrival: serverDeny,
+    parentByName: { tools: { allow: ["read"] } },
+    expected: { deny: ["exec"] },
+  },
+  {
+    name: "a parent named like another channel's # ID",
+    parentId: "246",
+    parentName: "222222222222222222",
+    parentKey: "#222222222222222222",
+    arrival: serverDeny,
+    parentByName: { tools: { allow: ["read"] } },
+    expected: { deny: ["exec"] },
+  },
+  {
+    name: "a # parent that lists another sender",
+    parentId: "246",
+    parentName: "café",
+    parentKey: "#café",
+    arrival: serverDeny,
+    parentByName: { users: ["222"], tools: { allow: ["exec"] } },
+    expected: { deny: ["exec"] },
+  },
+  {
+    name: "a # parent that lists the sender",
+    parentId: "246",
+    parentName: "café",
+    parentKey: "#café",
+    arrival: serverDeny,
+    parentByName: { users: ["111"], tools: { allow: ["exec"] } },
+    expected: { deny: ["exec"] },
+  },
+  {
     name: "its own entry and an unknown parent",
     arrival: serverDeny,
     own: { tools: { allow: ["read"] } },
@@ -182,7 +259,7 @@ it.each<{
               channels: {
                 "*": { includeThreadStarter: false },
                 focus: { tools: { allow: ["*"] } },
-                ...(row.parentByName ? { general: row.parentByName } : {}),
+                ...(row.parentByName ? { [row.parentKey ?? "general"]: row.parentByName } : {}),
                 ...(row.own ? { "357": row.own } : {}),
               },
             },
@@ -201,7 +278,11 @@ it.each<{
       ...createDiscordPreflightArgs({
         cfg,
         discordConfig: cfg.channels?.discord,
-        client: createThreadClient({ threadId: "357", parentId: row.parentId }),
+        client: createThreadClient({
+          threadId: "357",
+          parentId: row.parentId,
+          parentName: row.parentName,
+        }),
         data: createGuildEvent({
           channelId: "357",
           guildId: "145",
@@ -220,6 +301,8 @@ it.each<{
     const payload = result!.ctxPayload;
     expect(payload).toMatchObject({ GroupChannel: "#focus", GroupSubject: "#focus" });
     expect(turnPolicy(cfg, payload, "357")).toEqual(row.expected);
+    const withoutSnapshot = { ...payload, ConversationToolPolicy: undefined };
+    expect(turnPolicy(cfg, withoutSnapshot, "357")).toEqual(row.expected);
     if (row.arrival === granted) {
       expect(turnPolicy(config(serverDeny), payload, "357")).toEqual({ deny: ["exec"] });
     }

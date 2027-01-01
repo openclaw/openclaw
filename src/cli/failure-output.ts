@@ -2,23 +2,31 @@ import { isForegroundGatewayRunArgv } from "../../gateway-run-argv.mjs";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { FailoverError } from "../agents/failover/error.js";
 import { isInvalidConfigError } from "../config/io.invalid-config.js";
+import { runtimeConfigPublication } from "../config/runtime-config-publication.js";
+import { visitConfigValueTree } from "../config/value-tree.js";
 import { isGatewayTransportError } from "../gateway/transport-error.js";
 import { getRootOptionAwareCommandPath } from "../infra/cli-root-options.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
 import { extractErrorCode, formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { runFatalErrorHooks } from "../infra/fatal-error-hooks.js";
+import {
+  collectPrefixedSecretValues,
+  createExactSecretValueRedactor,
+} from "../infra/request-header-secrets.js";
 import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import {
   isBenignUncaughtExceptionError,
   isUncaughtExceptionHandled,
 } from "../infra/unhandled-rejections.js";
+import { captureSecretRedactionRegistrySnapshot } from "../logging/secret-redaction-registry.js";
 import { defaultRuntime, restoreRuntimeTerminalState } from "../runtime.js";
 import {
   UpdateSchemaRefusalError,
   type UpdateSchemaRefusalDatabase,
 } from "../state/openclaw-update-schema-refusal.js";
 import { formatCliCommand } from "./command-format.js";
+import { readCommandSecretFailure } from "./command-secret-failure.js";
 import type { CronCliJobMatch } from "./cron-cli/cron-cli-error.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 import { getCliFailureContext, installProcessFailureListener } from "./failure-context.js";
@@ -244,17 +252,24 @@ export function formatCliOperatorError(
   options: CliFailureDebugOptions = {},
 ): string {
   const includeCause = shouldShowDebugDetails(options.argv, options.env);
-  if (
+  const value =
     !includeCause &&
     error instanceof FailoverError &&
     error.providerAuthoredUserMessage &&
     error.userMessage
-  ) {
-    return formatErrorMessage(error.userMessage);
-  }
-  const value =
-    !includeCause && error instanceof Error ? error.message || error.name || "Error" : error;
-  return formatErrorMessage(value);
+      ? error.userMessage
+      : !includeCause && error instanceof Error
+        ? error.message || error.name || "Error"
+        : error;
+  const values = [...captureSecretRedactionRegistrySnapshot().values];
+  visitConfigValueTree(runtimeConfigPublication.current?.config, (candidate, path) => {
+    if (path.at(-2) === "headers" && typeof candidate === "string") {
+      values.push(candidate);
+    }
+    return true;
+  });
+  const credentials = collectPrefixedSecretValues(values);
+  return createExactSecretValueRedactor(credentials)(formatErrorMessage(value), false);
 }
 
 export function formatCliFailureLines(options: FormatCliFailureOptions): string[] {
@@ -341,6 +356,7 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
     if (extractErrorCode(options.error) === "CONFIG_READ_FAILED") {
       return [`[openclaw] ${options.title}`, reason(options.error)];
     }
+    const secretFailure = errors.map(readCommandSecretFailure).find(Boolean);
     const showReason = isInvalidConfigError(options.error)
       ? !options.error.diagnosticEmitted
       : isUpdateCommand ||
@@ -360,7 +376,11 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
     }
     return [
       `[openclaw] ${options.title}`,
-      ...(showReason ? [reason(options.error)] : []),
+      ...(secretFailure
+        ? [reason(secretFailure.reason)]
+        : showReason
+          ? [reason(options.error)]
+          : []),
       nextStep,
     ];
   }

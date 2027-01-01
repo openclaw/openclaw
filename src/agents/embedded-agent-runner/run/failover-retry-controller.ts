@@ -453,6 +453,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
     },
     maybeRetryTransient: async (retry: {
       reason: TransientRetryReason;
+      rejectedWithoutOutput?: boolean;
       sameModelRetry?: boolean;
       retryDelaysMs?: readonly number[];
       message?: string;
@@ -498,7 +499,16 @@ export function createEmbeddedRunFailoverRetryController(input: {
           },
           { config: params.config },
         );
-      if (params.retryTransientErrors === false && retry.reason !== "output_limit") {
+      const retryRejectedStep =
+        params.allowRejectedStepRetry === true &&
+        retry.rejectedWithoutOutput === true &&
+        retry.reason === "rate_limit" &&
+        Number.isFinite(retry.retryAfterMs);
+      if (
+        params.retryTransientErrors === false &&
+        retry.reason !== "output_limit" &&
+        !retryRejectedStep
+      ) {
         recordDecision("rejected", "transient_retry_disabled");
         return false;
       }
