@@ -1055,7 +1055,24 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       }
       await advanceWithTicks(ws, deadline - 9_001, 1_000);
       expect(settled).not.toHaveBeenCalled();
-      if (timeoutMs) {
+      if (name === "short history" || name === "long history") {
+        const other = client.request("sessions.list", {}).catch(asError);
+        const otherId = JSON.parse(ws.sent.at(-1)!).id;
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            ...sentTimeout,
+            method: subscribeMethod,
+            timeoutMs: historyMs,
+          }),
+        );
+        expect(ws.lastClose).toBeNull();
+        ws.emitMessage(gatewaySuccessFrame(otherId, { sessions: [] }));
+        expect(await other).toEqual({ sessions: [] });
+        await advanceWithTicks(ws, 60_000, 1_000);
+        expect(ws.lastClose).toBeNull();
+        expect(wsInstances).toHaveLength(1);
+      } else if (timeoutMs) {
         expect(ws.lastClose).toBeNull();
         await vi.advanceTimersByTimeAsync(1);
         expect(await result).toMatchObject({ ...sentTimeout, timeoutMs });

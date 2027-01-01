@@ -188,6 +188,7 @@ type Pending = WatchTime & {
   send?: { sessionKey: unknown; agentId: unknown; runId: unknown };
   replyStarted?: boolean;
   subscriptionGuard?: number | "first-reply";
+  expire?: (timeoutMs: number) => void;
   window?: Deadline;
   historyMs?: number;
   waitMs?: number;
@@ -898,9 +899,11 @@ export class GatewayBrowserClient {
       }
     }
     const receiving = this.#replyParts?.receivingId();
-    const guard = receiving && this.#awaitingReply.get(receiving)?.subscriptionGuard;
-    if (typeof guard === "number" && elapsedMs(this.#lastPart, now) >= guard) {
-      return this.forceReconnect("gateway first reply timeout");
+    const subscription = receiving ? this.#awaitingReply.get(receiving) : undefined;
+    const guard = subscription?.subscriptionGuard;
+    if (receiving && typeof guard === "number" && elapsedMs(this.#lastPart, now) >= guard) {
+      subscription?.expire?.(guard);
+      this.#retireReplyDeadline(receiving);
     }
     if (!this.#firstReplyTimer) {
       for (const [id, sent] of this.#awaitingReply) {
@@ -1339,6 +1342,7 @@ export class GatewayBrowserClient {
     const query = subscribe && body?.initialHistory;
     const subscription = subscribe || method === "sessions.messages.unsubscribe";
     let retiring: Set<Pending> | undefined;
+    let expire: ((timeoutMs: number) => void) | undefined;
     let sent: Pending;
     let arm: Deadline | undefined, timer: ReturnType<typeof setTimeout> | undefined;
     const requestOptions: GatewayPendingRequestOptions = {
@@ -1374,6 +1378,7 @@ export class GatewayBrowserClient {
             now.subscriptionGuard =
               (isRecord(query) ? chatTimeout(this.#opts.chatTimeouts?.historyMs) : undefined) ??
               "first-reply";
+            now.expire = (budget) => expire?.(budget);
           }
           this.#replyParts?.track(requestId);
         } else if (method === "health.ping") {
@@ -1453,7 +1458,6 @@ export class GatewayBrowserClient {
       (timeoutMs === undefined || (timeoutMs && timeoutMs > 0 && Number.isFinite(timeoutMs))) &&
       isRecord(query)
     ) {
-      let expire: ((timeoutMs: number) => void) | undefined;
       let setLimit: (ms: number) => void;
       if (timeoutMs === undefined) {
         requestOptions.onHistoryWindow = (timeout, limit) => {
@@ -1521,6 +1525,10 @@ export class GatewayBrowserClient {
             );
           }
         }
+      };
+    } else if (this.#replyParts && isRecord(query) && !Number.isFinite(requestOptions.timeoutMs)) {
+      requestOptions.onHistoryWindow = (timeout) => {
+        expire = timeout;
       };
     }
     const request =
