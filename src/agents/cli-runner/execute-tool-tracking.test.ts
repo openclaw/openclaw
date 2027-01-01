@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   markMcpLoopbackToolCallFinished,
   markMcpLoopbackToolCallStarted,
+  type McpLoopbackToolCallOutcome,
   recordMcpLoopbackToolCallResult,
   updateMcpLoopbackToolCallCapture,
 } from "../../gateway/mcp-http.loopback-runtime.js";
@@ -438,4 +439,70 @@ describe("CLI user message excerpt capture", () => {
     expect(quote?.("Words nobody sent")).toBeUndefined();
     tracking.finalizeCapture(() => {});
   });
+});
+
+describe("possible side effects", () => {
+  function createEffectTracking(capture: boolean) {
+    const context = buildPreparedCliRunContext();
+    const report = vi.fn();
+    context.params.onPotentialSideEffects = report;
+    const tracking = createCliToolTracking(context);
+    if (capture) {
+      tracking.beginGatewayCapture("effect-test", () => {});
+    }
+    return { tracking, report };
+  }
+
+  it.each([
+    { name: "Bash", args: { command: "echo done >> report.txt" }, capture: true, reports: 1 },
+    { name: "Read", args: { file_path: "report.txt" }, capture: true, reports: 0 },
+    { name: "mcp__other__lookup", args: {}, capture: true, reports: 1 },
+    { name: "mcp__openclaw__message", args: { action: "send" }, capture: false, reports: 1 },
+    { name: "mcp__openclaw__message", args: { action: "send" }, capture: true, reports: 0 },
+  ])(
+    "reports a $name frame $reports time(s) with Gateway capture $capture",
+    ({ name, args, capture, reports }) => {
+      const { tracking, report } = createEffectTracking(capture);
+      tracking.noteToolFrame({ toolCallId: "call-1", name, kind: "tool_use", args });
+      expect(report).toHaveBeenCalledTimes(reports);
+    },
+  );
+
+  it.each<{
+    toolName: string;
+    args: Record<string, unknown>;
+    result?: McpLoopbackToolCallOutcome;
+    reports: number;
+  }>([
+    { toolName: "message", args: { action: "send" }, result: { outcome: "completed" }, reports: 1 },
+    { toolName: "message", args: { action: "read" }, result: { outcome: "completed" }, reports: 0 },
+    {
+      toolName: "message",
+      args: { action: "send" },
+      result: { outcome: "blocked", deniedReason: "policy" },
+      reports: 0,
+    },
+    { toolName: "message", args: { action: "send" }, reports: 1 },
+    { toolName: "dispatch_action", args: { id: "read" }, reports: 0 },
+  ])(
+    "reports $toolName $args as $result.outcome $reports time(s) without a tool frame",
+    ({ toolName, args, result, reports }) => {
+      const { tracking, report } = createEffectTracking(true);
+      const captureHandle = markMcpLoopbackToolCallStarted({
+        captureKey: "effect-test",
+        toolName,
+        args: { action: "requested" },
+      });
+      if (!captureHandle) {
+        throw new Error("expected a captured call");
+      }
+      updateMcpLoopbackToolCallCapture(captureHandle, { toolName, args });
+      if (result) {
+        recordMcpLoopbackToolCallResult({ captureHandle, toolName, args, ...result });
+        markMcpLoopbackToolCallFinished(captureHandle);
+      }
+      tracking.finalizeCapture(() => {});
+      expect(report).toHaveBeenCalledTimes(reports);
+    },
+  );
 });

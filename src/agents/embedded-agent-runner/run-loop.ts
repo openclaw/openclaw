@@ -17,7 +17,6 @@ import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { assertModelFallbackTranscriptContinuable } from "../model-fallback-transcript-continuation.js";
 import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
 import { PreparedModelRuntimeSupersededBeforeRequestError } from "../prepared-model-runtime.errors.js";
-import { isReplaySafeToolCall } from "../tool-mutation.js";
 import {
   persistedUserTurnKey,
   turnHoldsToolFailureInstruction,
@@ -335,15 +334,17 @@ export async function runPreparedEmbeddedLoop(
         maxRunLoopIterations: runRetryBudget.maxAttempts,
       });
       const accounting = contextRecoveryState.beginAttempt(abortSignal);
-      let effectToolStarted = false;
+      const possibleEffects = new Set<string>();
+      const onToolEffect = (toolCallId: string, possible: boolean) =>
+        void possibleEffects[possible ? "add" : "delete"](toolCallId);
       const attemptRunInput: PreparedEmbeddedRunInput = {
         ...admittedRunInput,
         runParams: refresh.withDeliveryCallbacks({
           ...params,
           onExecutionPhase: (info) => {
-            effectToolStarted ||=
-              info.phase === "tool_execution_started" &&
-              !isReplaySafeToolCall(info.tool ?? "", undefined);
+            if (info.phase === "tool_execution_started") {
+              onToolEffect(info.toolCallId ?? info.itemId ?? "unidentified", true);
+            }
             params.onExecutionPhase?.(info);
           },
           onCompactionRequestBudget: accounting.onCompactionRequestBudget,
@@ -384,6 +385,7 @@ export async function runPreparedEmbeddedLoop(
               bootstrapPromptWarningSignaturesSeen,
               resolveRuntimeFallbackReason,
               observeToolOutcome,
+              onToolEffect,
               isTurnTainted: turnTaintState.isTainted,
               allocateToolOutcomeOrdinal: terminalToolPresentation.allocateOrdinal,
             },
@@ -430,7 +432,7 @@ export async function runPreparedEmbeddedLoop(
         );
       } catch (error) {
         accounting.close();
-        if (effectToolStarted) {
+        if (possibleEffects.size > 0) {
           params.onPotentialSideEffects?.();
         }
         providerReview.failure(error);

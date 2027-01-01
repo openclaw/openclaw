@@ -1340,6 +1340,47 @@ describe("runCodexAppServerAttempt", () => {
     expect(readAttemptTerminal(result)).toMatchObject({ aborted: false, timedOut: false });
   });
 
+  it("reports which native tools may have changed something", async () => {
+    const harness = createStartedThreadHarness();
+    const params = createParams(
+      path.join(tempDir, "session-tool-effects.jsonl"),
+      path.join(tempDir, "workspace-tool-effects"),
+    );
+    const possible = new Map<string, boolean>();
+    params.onToolEffect = (toolCallId, mayHaveChanged) => possible.set(toolCallId, mayHaveChanged);
+    const run = runCodexAppServerAttempt(params);
+    await awaitTurnStart(harness, run);
+    const command = { type: "commandExecution", command: "ls", cwd: "/tmp", commandActions: [] };
+    await emitItem(harness, "started", { ...command, id: "command", status: "inProgress" });
+    await emitItem(harness, "started", { ...command, id: "declined", status: "inProgress" });
+    expect(possible.get("declined")).toBe(true);
+    await emitItem(harness, "completed", { ...command, id: "declined", status: "declined" });
+    await emitItem(harness, "started", {
+      type: "mcpToolCall",
+      id: "mcp",
+      server: "records",
+      tool: "read",
+      status: "inProgress",
+      arguments: {},
+    });
+    await emitItem(harness, "started", {
+      type: "collabAgentToolCall",
+      id: "subagent",
+      tool: "spawnAgent",
+      status: "inProgress",
+    });
+    await emitItem(harness, "started", { type: "webSearch", id: "search", query: "weather" });
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await run;
+    expect(Object.fromEntries(possible)).toEqual({
+      command: true,
+      declined: false,
+      mcp: true,
+      subagent: true,
+      search: false,
+    });
+  });
+
   it("keeps a deferred tool schema stable across turns with different tool availability", async () => {
     const { sessionFile, workspaceDir } = createRunPaths();
     const registeredTools = ["message", "web_search"].map(createRuntimeDynamicTool);

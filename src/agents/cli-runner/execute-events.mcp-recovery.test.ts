@@ -11,7 +11,7 @@ import {
 } from "../../logging/diagnostic-run-activity.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { createCliEventHandlers } from "./execute-events.js";
-import type { CliToolTracking } from "./execute-tool-tracking.js";
+import { createCliToolTracking } from "./execute-tool-tracking.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -33,10 +33,9 @@ it("keeps a managed Claude MCP call alive through its enforced response timeout"
     timeoutMs: 5_000_000,
   });
   context.managedMcpToolTimeoutMs = 3_610_000;
-  const toolTracking = { handleCliToolUseStart: vi.fn() } as unknown as CliToolTracking;
   const handlers = createCliEventHandlers({
     context,
-    toolTracking,
+    toolTracking: createCliToolTracking(context),
     getRunState: () => ({ failed: false, error: undefined }),
   });
   handlers.emitParsedToolUseStart({
@@ -51,21 +50,4 @@ it("keeps a managed Claude MCP call alive through its enforced response timeout"
   const activity = getDiagnosticSessionActivitySnapshot(context.params, now + 900_000);
   expect(activity.activeToolDeadlineAtMs).toBe(now + 3_610_000 + 900_000);
   expect(resolveRunStaleThresholdMs(activity, 900_000)).toBe(4_510_000);
-});
-
-it.each([
-  ["Bash", { command: "echo done >> report.txt" }, 1],
-  ["mcp__openclaw__message", { action: "send", message: "done" }, 1],
-  ["Read", { file_path: "report.txt" }, 0],
-] as const)("reports possible side effects when %s starts", (name, args, reports) => {
-  const onPotentialSideEffects = vi.fn();
-  const context = buildPreparedCliRunContext({ runId: "effects" });
-  context.params.onPotentialSideEffects = onPotentialSideEffects;
-  const handlers = createCliEventHandlers({
-    context,
-    toolTracking: { handleCliToolUseStart: vi.fn() } as unknown as CliToolTracking,
-    getRunState: () => ({ failed: false, error: undefined }),
-  });
-  handlers.emitParsedToolUseStart({ toolCallId: "call-1", name, kind: "tool_use", args });
-  expect(onPotentialSideEffects).toHaveBeenCalledTimes(reports);
 });

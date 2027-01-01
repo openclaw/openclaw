@@ -80,6 +80,10 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   const { runInput, preparedRuntime, contextEngine, sessionPromptState, terminalRetryState } =
     input;
   const params = runInput.runParams;
+  const observeToolTerminal = createToolTerminalObserver(
+    params.runId,
+    params.trigger === "cron" ? params.modelWorkState : undefined,
+  );
   const { workspaceResolution, workspaceDir, bootstrapWorkspaceDir, isCanonicalWorkspace } =
     runInput;
   const { agentDir, resolvedSessionKey, resolvedToolResultFormat } = runInput;
@@ -616,10 +620,13 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
         }
       : {}),
     runtimePlan,
-    observeToolTerminal: createToolTerminalObserver(
-      params.runId,
-      params.trigger === "cron" ? params.modelWorkState : undefined,
-    ),
+    observeToolTerminal: (observation) => {
+      const terminal = observeToolTerminal(observation);
+      if (observation.toolCallId && (terminal.sideEffectEvidence || !observation.nativeMutation)) {
+        input.onToolEffect(observation.toolCallId, terminal.sideEffectEvidence);
+      }
+      return terminal;
+    },
     model: applyAuthHeaderOverride(
       applyLocalNoAuthHeaderOverride(
         effectiveModel,
@@ -640,6 +647,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     thinkingExplicit: params.thinkingExplicit,
     cyberAccessProgram: attemptAccessProgram,
     onToolOutcome: input.observeToolOutcome,
+    onToolEffect: input.onToolEffect,
     isTurnTainted: input.isTurnTainted,
     allocateToolOutcomeOrdinal: input.allocateToolOutcomeOrdinal,
     onToolStreamBoundary: maybeAnnounceFastModeAutoOff,

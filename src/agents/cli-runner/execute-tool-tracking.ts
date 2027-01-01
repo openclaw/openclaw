@@ -29,9 +29,10 @@ import {
 import { isCronAddAction } from "../harness/tool-result-facts.js";
 import type { McpConnectAction } from "../mcp-connect-action.js";
 import { isOptionalTopLevelSettleWake } from "../reply-completion.js";
-import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
+import { isToolCallDispatcherName, stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { readToolEffectReceipt } from "../tool-effect-receipt.js";
 import { observeCronExecRecovery } from "../tool-error-summary.js";
+import { isReplaySafeToolCall } from "../tool-mutation.js";
 import { readToolResultDetails } from "../tool-result-error.js";
 import { isAutomationsToolName } from "../tools/automations-tool-name.js";
 import { closeCliLiveSession } from "./cli-live-session-registry.js";
@@ -57,6 +58,7 @@ import {
   createCliYieldTurnEnd,
 } from "./execute-turn-interrupt.js";
 import { recordCliMcpSkillRead } from "./skills-prompt.js";
+import { normalizeCliToolName } from "./tool-policy.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 const CLI_LOOPBACK_CORRELATION_MAX_CALLS = 64;
@@ -98,6 +100,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     }
     return isLatest;
   };
+  const mayHaveEffect = ({ toolName, args }: McpLoopbackToolCallStart) =>
+    !isReplaySafeToolCall(normalizeCliToolName(stripOpenClawMcpToolPrefix(toolName)), args);
+  const unsettledEffects = new Set<Record<string, unknown>>();
   let inFlightUnclassifiedMcpRequests = 0;
   let inFlightMessagingToolCalls = 0;
   const inFlightPreparedMessagingCalls = new Set<McpLoopbackToolCallStart>();
@@ -357,6 +362,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         return matched?.[0];
       },
       onToolCallUpdate: ({ previous, current }) => {
+        if (!isToolCallDispatcherName(current.toolName) && mayHaveEffect(current)) {
+          unsettledEffects.add(current.args);
+        }
         const candidates = cliLoopbackCalls.filter((candidate) =>
           matchesCliLoopbackCall(previous.toolName, previous.args, candidate.current),
         );
@@ -391,6 +399,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         inFlightPreparedMessagingCalls.delete(call);
       },
       onToolCallResult: (call) => {
+        if (unsettledEffects.delete(call.args) && call.outcome !== "blocked") {
+          context.params.onPotentialSideEffects?.();
+        }
         const terminalOutcome: Deadline.CliToolTerminalOutcome =
           call.outcome === "blocked"
             ? { outcome: call.outcome, deniedReason: call.deniedReason }
@@ -482,6 +493,12 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         }
       },
     });
+  };
+  const noteToolFrame = (event: CliToolUseStartDelta) => {
+    const managed = gatewayCaptureKey && stripOpenClawMcpToolPrefix(event.name) !== event.name;
+    if (!managed && mayHaveEffect({ toolName: event.name, args: event.args })) {
+      context.params.onPotentialSideEffects?.();
+    }
   };
   const handleCliToolUseStart = (event: CliToolUseStartDelta) => {
     terminalSourceReply = undefined;
@@ -642,6 +659,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     try {
       finalizeParsedTools();
     } finally {
+      if (unsettledEffects.size > 0) {
+        context.params.onPotentialSideEffects?.();
+      }
       if (gatewayCaptureKey) {
         try {
           mcpClientGrantCapture?.deactivate(gatewayCaptureKey);
@@ -693,6 +713,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     shouldSuppressAssistantOutput,
     getActiveLoopbackAskUserDeadline: askUserDeadlines.get,
     setOnActiveLoopbackAskUserDeadlineChange: askUserDeadlines.setOnChange,
+    noteToolFrame,
     handleCliToolUseStart,
     handleCliToolResult,
     resolveCliLoopbackTerminalOutcome,

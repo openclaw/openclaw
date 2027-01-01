@@ -55,15 +55,48 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-it.each([
-  { ending: "deadline, result discarded", tool: "bash", runs: 1 },
-  { ending: "deadline, result discarded", tool: "read", runs: 2 },
-  { ending: "deadline, result returned", tool: "bash", runs: 1 },
-  { ending: "overload, retried in the run", tool: "bash", runs: 1 },
-  { ending: "overload, retried in the run", tool: "read", runs: 2 },
-  { ending: "overload", tool: undefined, runs: 2 },
-] as const)(
-  "runs a scheduled job $runs time(s) after tool $tool and $ending",
+type ToolCase = { name: string; args?: Record<string, unknown>; fate?: "refused" | "unreported" };
+const write: ToolCase = { name: "write" };
+const read: ToolCase = { name: "read" };
+
+it.each<{ after: string; ending: string; tool?: ToolCase; runs: number }>([
+  { after: "a write", ending: "deadline, result discarded", tool: write, runs: 1 },
+  {
+    after: "a sent message",
+    ending: "deadline, result discarded",
+    tool: { name: "message", args: { action: "send" } },
+    runs: 1,
+  },
+  {
+    after: "reading messages",
+    ending: "deadline, result discarded",
+    tool: { name: "message", args: { action: "read" } },
+    runs: 2,
+  },
+  {
+    after: "a model change",
+    ending: "deadline, result discarded",
+    tool: { name: "session_status", args: { model: "other" } },
+    runs: 1,
+  },
+  {
+    after: "a refused write",
+    ending: "deadline, result discarded",
+    tool: { name: "write", fate: "refused" },
+    runs: 2,
+  },
+  {
+    after: "a tool nobody classified",
+    ending: "deadline, result discarded",
+    tool: { name: "read", fate: "unreported" },
+    runs: 1,
+  },
+  { after: "a write", ending: "deadline, result returned", tool: write, runs: 1 },
+  { after: "a write", ending: "overload, retried in the run", tool: write, runs: 1 },
+  { after: "a read", ending: "overload, retried in the run", tool: read, runs: 2 },
+  { after: "no tool", ending: "overload", runs: 2 },
+])(
+  "runs a scheduled job $runs time(s) after $after and $ending",
   async ({ ending, tool: firstTool, runs: expected }) => {
     await withOpenClawTestState(
       { label: "cron-effect-evidence", env: { OPENAI_API_KEY: undefined } },
@@ -89,9 +122,23 @@ it.each([
           const tool = attempts === 1 ? firstTool : undefined;
           attempt.onExecutionPhase?.({ phase: "model_call_started" });
           if (tool) {
-            attempt.onExecutionPhase?.({ phase: "tool_execution_started", tool });
+            const toolCallId = "call-1";
+            attempt.onExecutionPhase?.({
+              phase: "tool_execution_started",
+              tool: tool.name,
+              toolCallId,
+            });
+            if (tool.fate !== "unreported") {
+              attempt.observeToolTerminal?.({
+                toolCallId,
+                toolName: tool.name,
+                arguments: tool.args,
+                executionStarted: tool.fate !== "refused",
+                outcome: tool.fate === "refused" ? "failure" : "success",
+              });
+            }
           }
-          const wrote = tool === "bash";
+          const wrote = tool === write;
           const settled = makeEmbeddedRunnerAttempt({
             sessionIdUsed: attempt.sessionId,
             terminal: atDeadline
@@ -111,9 +158,9 @@ it.each([
                   { role: "user", content: attempt.prompt, timestamp: 1 },
                   makeAssistantMessageFixture({
                     stopReason: "toolUse",
-                    content: [{ type: "toolCall", id: "call-1", name: tool, arguments: {} }],
+                    content: [{ type: "toolCall", id: "call-1", name: tool.name, arguments: {} }],
                   }),
-                  makeTextToolResult("call-1", tool, "done", false, 2),
+                  makeTextToolResult("call-1", tool.name, "done", false, 2),
                 ]
               : [],
             itemLifecycle: {
@@ -121,7 +168,9 @@ it.each([
               completedCount: tool ? 1 : 0,
               activeCount: 0,
             },
-            toolMetas: tool ? [{ toolName: tool, toolCallId: "call-1", replaySafe: !wrote }] : [],
+            toolMetas: tool
+              ? [{ toolName: tool.name, toolCallId: "call-1", replaySafe: !wrote }]
+              : [],
             replayMetadata: { hadPotentialSideEffects: wrote, replaySafe: !wrote },
           });
           if (atDeadline) {

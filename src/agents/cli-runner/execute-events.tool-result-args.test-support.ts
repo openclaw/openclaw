@@ -27,6 +27,7 @@ export function buildToolTracking(): CliToolTracking {
   return {
     shouldSuppressAssistantOutput: vi.fn(() => false),
     handleCliToolUseStart: vi.fn(),
+    noteToolFrame: vi.fn(),
     handleCliToolResult: vi.fn(),
     resolveCliLoopbackTerminalOutcome: vi.fn(() => undefined),
     resolveCliLoopbackCall: vi.fn(() => undefined),
