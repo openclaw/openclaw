@@ -1,5 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -79,6 +86,7 @@ describe("check-workflows", () => {
     { actionlint: "pinned", expected: "installed" },
     { actionlint: "hook-build", expected: "installed" },
     { actionlint: "released", go: "pass", expected: "go" },
+    { actionlint: "released", go: "wrong-build", expected: "install", status: 1 },
     { actionlint: "released", go: "acquire-fail", expected: "prek" },
     { actionlint: "missing", expected: "prek" },
     { actionlint: "missing", expected: "pnpm", wrongPrek: true },
@@ -117,6 +125,7 @@ describe("check-workflows", () => {
           : '/bin/cp "$TEST_BIN/acquired" "$GOBIN/actionlint"',
       ]);
       writeCommand(bin, "acquired", [
+        `if [ "$1" = --version ]; then echo '${scenario.go === "wrong-build" ? "1.7.12" : pin}'; exit 0; fi`,
         'echo go >> "$MARKER"',
         `exit ${scenario.go === "lint-fail" ? 7 : 0}`,
       ]);
@@ -133,18 +142,20 @@ describe("check-workflows", () => {
       `exit ${scenario.zizmorStatus ?? 0}`,
     ]);
     writeCommand(bin, "node", ['echo "node $*" >> "$MARKER"']);
-    const result = spawnSync(testNodeExecPath, [scriptPath], {
-      cwd: temp,
-      encoding: "utf8",
-      env: {
-        HOME: temp,
-        XDG_CACHE_HOME: temp,
-        PRE_COMMIT_HOME: path.join(temp, "hooks"),
-        PATH: bin,
-        TEST_BIN: bin,
-        MARKER: marker,
-      },
-    });
+    const run = () =>
+      spawnSync(testNodeExecPath, [scriptPath], {
+        cwd: temp,
+        encoding: "utf8",
+        env: {
+          HOME: temp,
+          XDG_CACHE_HOME: temp,
+          PRE_COMMIT_HOME: path.join(temp, "hooks"),
+          PATH: bin,
+          TEST_BIN: bin,
+          MARKER: marker,
+        },
+      });
+    const result = run();
     expect(result.status, result.stderr).toBe(scenario.status ?? 0);
     const commands = readFileSync(marker, "utf8").trimEnd().split("\n");
     expect(commands.some((line) => line.split(" ")[0] === scenario.expected)).toBe(true);
@@ -165,7 +176,10 @@ describe("check-workflows", () => {
         "dlx @j178/prek@0.6.2 run --config .pre-commit-config.yaml actionlint --files",
       );
     }
-    if (scenario.go !== "lint-fail" && !scenario.prekStatus) {
+    if (scenario.go === "wrong-build") {
+      expect(result.stderr).toContain("Expected actionlint 011a6d15e749");
+      expect(commands).toHaveLength(1);
+    } else if (scenario.go !== "lint-fail" && !scenario.prekStatus) {
       expect(commands.filter((line) => line.startsWith("zizmor arg:"))).toEqual(
         [
           "--config",
@@ -187,6 +201,13 @@ describe("check-workflows", () => {
             "node scripts/check-no-conflict-markers.mjs",
           ],
     );
+    if (scenario.go === "pass") {
+      renameSync(path.join(bin, "go"), path.join(bin, "disabled"));
+      writeFileSync(marker, "");
+      const offline = run();
+      expect(offline.status, offline.stderr).toBe(0);
+      expect(readFileSync(marker, "utf8").split("\n")[0]).toBe("go");
+    }
   });
 
   it.each(["actionlint", "zizmor"] as const)(
@@ -246,28 +267,29 @@ describe("check-workflows", () => {
       writeFileSync(exe, "synthetic hook");
       expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBeUndefined();
       writeFileSync(path.join(hookDir, ".install_state_v2"), "");
+      expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBe(realpathSync(exe));
+      expect(cachedHookExecutable(repo, revision, tool, () => false, home)).toBeUndefined();
       if (tool === "actionlint") {
         const dirty = `v0.0.0-20260419144658-${revision.slice(0, 12)}+dirty`;
         const acceptBuild = (_file: string, dir?: string) =>
           pinnedActionlintBuild(dirty, revision, dir);
         expect(pinnedActionlintBuild(dirty, revision)).toBe(false);
-        expect(cachedHookExecutable(repo, revision, tool, acceptBuild, home)).toBe(
-          realpathSync(exe),
-        );
-        writeFileSync(source, "package modified\n");
-        expect(cachedHookExecutable(repo, revision, tool, acceptBuild, home)).toBeUndefined();
-        writeFileSync(source, "package main\n");
-      }
-      expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBe(realpathSync(exe));
-      expect(cachedHookExecutable(repo, revision, tool, () => false, home)).toBeUndefined();
-      if (process.getuid) {
-        vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
-        try {
-          expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBe(
+        const checkTrackedSource = () => {
+          expect(cachedHookExecutable(repo, revision, tool, acceptBuild, home)).toBe(
             realpathSync(exe),
           );
-        } finally {
-          vi.unstubAllEnvs();
+          writeFileSync(source, "package modified\n");
+          expect(cachedHookExecutable(repo, revision, tool, acceptBuild, home)).toBeUndefined();
+          writeFileSync(source, "package main\n");
+        };
+        checkTrackedSource();
+        if (process.getuid) {
+          vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+          try {
+            checkTrackedSource();
+          } finally {
+            vi.unstubAllEnvs();
+          }
         }
       }
       expect(cachedHookExecutable(repo, "wrong", tool, () => true, home)).toBeUndefined();
@@ -289,6 +311,20 @@ describe("check-workflows", () => {
       expect(cachedHookExecutable(repo, revision, tool, () => true, home)).toBeUndefined();
     },
   );
+
+  it("skips a busy hook index and reports a malformed one after the writer leaves", () => {
+    const home = tempDirs.make("check-workflows-index-");
+    const db = new DatabaseSync(path.join(home, "db.db"));
+    const lookup = () => cachedHookExecutable("repo", "ref", "zizmor", () => true, home);
+    try {
+      db.exec("BEGIN EXCLUSIVE");
+      expect(lookup()).toBeUndefined();
+      db.exec("ROLLBACK");
+      expect(lookup).toThrow(/no such table: repos/u);
+    } finally {
+      db.close();
+    }
+  });
 
   it("refuses an altered offline wheel before creating an executable", async () => {
     const home = tempDirs.make("check-workflows-wheel-");

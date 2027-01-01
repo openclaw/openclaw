@@ -291,8 +291,9 @@ files with upstream actionlint and zizmor, then checks the CI Git owner script,
 composite action inputs and conflict markers.
 
 The command uses actionlint built from the revision in `.pre-commit-config.yaml`.
-If the installed version differs, it tries `go install` for that revision,
-then the pinned Go hook. An existing pre-commit hook cache works offline.
+If the installed version differs, it reuses a verified local build or tries
+`go install` for that revision, then the pinned Go hook. A successful build
+works offline, even without Go on PATH.
 Go can append `+dirty` when it builds inside that cache. The checker accepts
 this suffix only for a completed hook with the pinned Git revision and no
 changes to tracked files.
@@ -308,6 +309,7 @@ upstream wheel and install its verified executable under
 `~/.cache/openclaw/check-workflows`). Use an executable filesystem for this
 cache. The command checks the wheel at installation and the executable against
 its pinned SHA-256 on every use. Run the command once online to populate it.
+The downloader honors `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`.
 
 When no matching wheel is available (including native Windows ARM64 and
 Linux ppc64le or s390x), the command builds zizmor with Cargo. If actionlint
@@ -317,9 +319,9 @@ before the first run on these targets. Both builds use the exact published
 crate version and its lockfile. The command reuses the resulting executables
 from the cache after checking their versions.
 
-For an offline checkout, supply a matching actionlint executable or a primed
-Go hook. For zizmor, supply a matching executable, a completed hook, a
-previous build or a pinned upstream wheel in the cache directory. The command
+For an offline checkout, supply a matching actionlint executable, a previous
+build or a primed Go hook. For zizmor, supply a matching executable, a completed
+hook, a previous build or a pinned upstream wheel in the cache directory. The command
 also recognizes completed pre-commit environments under `PRE_COMMIT_HOME`.
 On POSIX, the current user or administrator must own each of these directories
 and only the owner may have write access. The workflow check does not invoke

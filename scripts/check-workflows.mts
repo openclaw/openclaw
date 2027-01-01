@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join, sep } from "node:path";
 import { parse } from "yaml";
 import {
   cachedHookExecutable,
   cargoLintTool,
+  goActionlint,
   hasPrekPackage,
   matchesVersion,
   pinnedActionlintBuild,
@@ -18,11 +18,6 @@ import { createPnpmRunnerSpawnSpec } from "./pnpm-runner.mts";
 
 const ACTIONLINT_REVISION = "011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7";
 const WORKFLOW_DIR = ".github/workflows";
-
-function commandExists(command: string, args: readonly string[] = ["--version"]): boolean {
-  const result = spawnSync(command, args, { stdio: "ignore" });
-  return !result.error && result.status === 0;
-}
 
 function hasPinnedActionlint(command = "actionlint", verifiedCheckout?: string): boolean {
   const result = spawnSync(command, ["--version"], { encoding: "utf8" });
@@ -69,37 +64,6 @@ function exitWithFailure(failure: NonNullable<ReturnType<typeof runChecked>>): n
   }
   console.error(`[check-workflows] FAILED (exit ${failure.status})`);
   process.exit(failure.status);
-}
-
-function runGoActionlint(files: string[]): boolean {
-  if (!commandExists("go", ["version"])) {
-    return false;
-  }
-  const binDir = mkdtempSync(join(tmpdir(), "openclaw-check-workflows-actionlint-"));
-  let lintFailure: ReturnType<typeof runChecked> = null;
-  try {
-    const installed = spawnSync(
-      "go",
-      ["install", `github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_REVISION}`],
-      { stdio: "inherit", env: { ...process.env, GOBIN: binDir } },
-    );
-    if (installed.error || installed.status !== 0) {
-      console.warn(
-        `[check-workflows] Go could not acquire pinned actionlint (${installed.error?.message ?? installed.status}); trying the pinned hook.`,
-      );
-      return false;
-    }
-    lintFailure = runChecked(
-      join(binDir, process.platform === "win32" ? "actionlint.exe" : "actionlint"),
-      files,
-    );
-  } finally {
-    rmSync(binDir, { force: true, recursive: true });
-  }
-  if (lintFailure) {
-    exitWithFailure(lintFailure);
-  }
-  return true;
 }
 
 const PREK_VERSION = "0.6.2";
@@ -232,9 +196,12 @@ try {
     .toSorted()
     .map((file) => join(WORKFLOW_DIR, file));
 
-  if (hasPinnedActionlint()) {
-    run("actionlint", workflows);
-  } else if (!runGoActionlint(workflows)) {
+  const actionlint = hasPinnedActionlint()
+    ? "actionlint"
+    : goActionlint(ACTIONLINT_REVISION, hasPinnedActionlint);
+  if (actionlint) {
+    run(actionlint, workflows);
+  } else {
     runActionlintHook(workflows);
   }
 

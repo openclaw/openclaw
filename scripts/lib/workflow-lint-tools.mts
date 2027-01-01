@@ -16,7 +16,7 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import JSZip from "jszip";
+import { types } from "node:util";
 
 export const ZIZMOR_VERSION = "1.31.1";
 const wheels = {
@@ -191,74 +191,136 @@ export function matchesVersion(command: string, output: string): boolean {
   return probe.status === 0 && probe.stdout.trim() === output;
 }
 
-export function cargoLintTool(tool: "prek" | "zizmor", version: string): string {
-  const root = ownCacheDirectory(
-    join(
-      cacheHome(),
-      "openclaw",
-      "check-workflows",
-      "cargo",
-      process.platform,
-      process.arch,
-      tool,
-      version,
-    ),
+// Compile or unpack privately. Only Go acquisition may decline and let the hook
+// handle the run. A mismatched tool or a lint failure must never switch runners.
+function cacheExecutable<T extends string | undefined>(
+  file: string,
+  mismatch: string,
+  verify: (file: string) => boolean,
+  prepare: (stage: string) => T,
+): string | T {
+  const root = ownCacheDirectory(dirname(file));
+  const installed = join(root, basename(file));
+  const matches = (candidate: string) =>
+    trustedCachePath(candidate, root) && statSync(candidate).isFile() && verify(candidate);
+  if (existsSync(installed)) {
+    if (!matches(installed)) {
+      throw new Error(mismatch);
+    }
+    return installed;
+  }
+  const stage = mkdtempSync(join(root, ".install-"));
+  try {
+    const staged = prepare(stage);
+    if (!staged) {
+      return staged;
+    }
+    if (!matches(staged)) {
+      throw new Error(mismatch);
+    }
+    try {
+      renameSync(staged, installed);
+    } catch (error) {
+      if (!matches(installed)) {
+        throw error;
+      }
+    }
+    return installed;
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+function buildPath(tool: "actionlint" | "prek" | "zizmor", version: string) {
+  return join(
+    cacheHome(),
+    "openclaw",
+    "check-workflows",
+    tool === "actionlint" ? "go" : "cargo",
+    process.platform,
+    process.arch,
+    tool,
+    version,
+    "bin",
+    process.platform === "win32" ? tool + ".exe" : tool,
   );
-  const executable = join(root, "bin", process.platform === "win32" ? tool + ".exe" : tool);
-  if (!existsSync(executable)) {
+}
+
+export function goActionlint(revision: string, validate: (file: string) => boolean) {
+  // Even a warm Go module cache may need a registry lookup for a revision.
+  const file = buildPath("actionlint", revision);
+  if (!existsSync(file) && spawnSync("go", ["version"], { stdio: "ignore" }).status !== 0) {
+    return undefined;
+  }
+  return cacheExecutable(file, `Expected actionlint ${revision} at ${file}`, validate, (stage) => {
     const result = spawnSync(
-      "cargo",
-      ["install", "--locked", "--version", `=${version}`, "--root", root, tool],
+      "go",
+      ["install", `github.com/rhysd/actionlint/cmd/actionlint@${revision}`],
       {
-        cwd: root,
         stdio: "inherit",
+        env: { ...process.env, GOBIN: stage },
       },
     );
     if (result.status !== 0) {
-      throw new Error(
-        `Could not build ${tool} ${version} (${result.error?.message ?? result.status}). Install ${tool} ${version} on PATH or install Rust and Cargo.`,
+      console.warn(
+        `[check-workflows] Go could not acquire pinned actionlint (${result.error?.message ?? result.status}); trying the pinned hook.`,
       );
+      return undefined;
     }
-  }
-  if (
-    !trustedCachePath(executable, root) ||
-    !statSync(executable).isFile() ||
-    !matchesVersion(executable, `${tool} ${version}`)
-  ) {
-    throw new Error(`Expected ${tool} ${version} at ${executable}`);
-  }
-  return executable;
+    return join(stage, basename(file));
+  });
+}
+
+export function cargoLintTool(tool: "prek" | "zizmor", version: string) {
+  const file = buildPath(tool, version);
+  const expected = `${tool} ${version}`;
+  return cacheExecutable(
+    file,
+    `Expected ${expected} at ${file}`,
+    (exe) => matchesVersion(exe, expected),
+    (stage) => {
+      const result = spawnSync(
+        "cargo",
+        ["install", "--locked", "--version", `=${version}`, "--root", stage, tool],
+        {
+          cwd: stage,
+          stdio: "inherit",
+        },
+      );
+      if (result.status !== 0) {
+        throw new Error(
+          `Could not build ${expected} (${result.error?.message ?? result.status}). Install ${expected} on PATH or install Rust and Cargo.`,
+        );
+      }
+      return join(stage, "bin", basename(file));
+    },
+  );
 }
 
 function installExecutable(file: string, bytes: Buffer, digest: string) {
   if (sha256(bytes) !== digest) {
     throw new Error(`SHA-256 mismatch for ${basename(file)}`);
   }
-  const root = ownCacheDirectory(dirname(file));
-  const installed = join(root, basename(file));
-  const matches = () =>
-    trustedCachePath(installed, root) && sha256(readFileSync(installed)) === digest;
-  if (existsSync(installed)) {
-    if (!matches()) {
-      throw new Error(`SHA-256 or ownership mismatch for ${basename(file)}`);
-    }
-    return installed;
-  }
-  const staging = mkdtempSync(join(dirname(installed), ".install-"));
-  try {
-    const staged = join(staging, basename(file));
-    writeFileSync(staged, bytes, { mode: 0o700 });
-    try {
-      renameSync(staged, installed);
-    } catch (error) {
-      if (!matches()) {
-        throw error;
-      }
-    }
-    return installed;
-  } finally {
-    rmSync(staging, { recursive: true, force: true });
-  }
+  return cacheExecutable(
+    file,
+    `SHA-256 or ownership mismatch for ${basename(file)}`,
+    (exe) => sha256(readFileSync(exe)) === digest,
+    (stage) => {
+      const staged = join(stage, basename(file));
+      writeFileSync(staged, bytes, { mode: 0o700 });
+      return staged;
+    },
+  );
+}
+
+function hookGit(checkout: string, args: string[]) {
+  // The hook index and checkout passed the local ownership checks. Limit Git's
+  // permission to inspect an administrator-owned cache to that one checkout.
+  const trust = process.getuid ? ["-c", `safe.directory=${checkout}`] : [];
+  return spawnSync("git", [...trust, "-C", checkout, ...args], {
+    encoding: "utf8",
+    env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+  });
 }
 
 export function pinnedActionlintBuild(version: string, revision: string, checkout?: string) {
@@ -271,11 +333,8 @@ export function pinnedActionlintBuild(version: string, revision: string, checkou
   }
   return (
     checkout !== undefined &&
-    spawnSync(
-      "git",
-      ["-C", checkout, "diff", "--quiet", "--no-ext-diff", "--no-textconv", revision, "--"],
-      { env: { ...process.env, GIT_NO_LAZY_FETCH: "1" } },
-    ).status === 0
+    hookGit(checkout, ["diff", "--quiet", "--no-ext-diff", "--no-textconv", revision, "--"])
+      .status === 0
   );
 }
 
@@ -294,25 +353,29 @@ export function cachedHookExecutable(
   if (!trustedCachePath(index, root)) {
     return undefined;
   }
-  const db = new DatabaseSync(index, { readOnly: true });
+  let db: DatabaseSync | undefined;
   let checkout: string;
   try {
+    db = new DatabaseSync(index, { readOnly: true, timeout: 250 });
     const row = db.prepare("SELECT path FROM repos WHERE repo = ? AND ref = ?").get(repo, revision);
     if (typeof row?.path !== "string" || !existsSync(row.path)) {
       return undefined;
     }
     checkout = realpathSync(row.path);
+  } catch (error) {
+    // Allow a concurrent hook install to finish, then skip just this cache on SQLITE_BUSY.
+    if (types.isNativeError(error) && "errcode" in error && error.errcode === 5) {
+      return undefined;
+    }
+    throw error;
   } finally {
-    db.close();
+    db?.close();
   }
   if (dirname(checkout) !== root || !trustedCachePath(checkout, root)) {
     return undefined;
   }
-  const head = spawnSync("git", ["-C", checkout, "rev-parse", "--verify", "HEAD"], {
-    encoding: "utf8",
-    env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
-  });
-  if (head.status === 0 ? head.stdout.trim() !== revision : !process.getuid) {
+  const head = hookGit(checkout, ["rev-parse", "--verify", "HEAD"]);
+  if (head.status !== 0 || head.stdout.trim() !== revision) {
     return undefined;
   }
   const envPrefix = tool === "actionlint" ? "golangenv-" : "py_env-";
@@ -345,7 +408,7 @@ export function cachedHookExecutable(
           digest,
         );
       }
-      if (usable(candidate, head.status === 0 ? checkout : undefined)) {
+      if (usable(candidate, checkout)) {
         return candidate;
       }
     }
@@ -376,15 +439,23 @@ export async function stageZizmor(platform: WheelPlatform) {
     bytes = readFileSync(cached);
   } else {
     const url = `https://files.pythonhosted.org/packages/py3/z/zizmor/${filename}`;
-    const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
-    if (!response.ok) {
-      throw new Error(`Could not download ${filename}: HTTP ${response.status}`);
+    const { EnvHttpProxyAgent, fetch } = await import("undici");
+    const dispatcher = new EnvHttpProxyAgent();
+    try {
+      const response = await fetch(url, { dispatcher, signal: AbortSignal.timeout(120_000) });
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error(`Could not download ${filename}: HTTP ${response.status}`);
+      }
+      bytes = Buffer.from(await response.arrayBuffer());
+    } finally {
+      await dispatcher.close();
     }
-    bytes = Buffer.from(await response.arrayBuffer());
   }
   if (sha256(bytes) !== digests.wheel) {
     throw new Error(`SHA-256 mismatch for ${filename}`);
   }
+  const { default: JSZip } = await import("jszip");
   const archive = await JSZip.loadAsync(bytes);
   const entry = archive.file(`zizmor-${ZIZMOR_VERSION}.data/scripts/${name}`);
   if (!entry) {
