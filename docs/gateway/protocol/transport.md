@@ -44,9 +44,9 @@ disconnect or socket replacement.
 
 After cancellation or timeout, a late part counts as activity only if it advances
 a tracked reply on the same socket. Repeated or skipped offsets, changed totals,
-and unknown request IDs do not reset the silence check. Progress can defer the
-first-reply check without settling the call again. A matching ordinary response
-still clears the deadline.
+and unknown request IDs do not reset the silence check. A late part does not
+settle the call or extend another request's first-reply deadline. A matching
+ordinary response still clears that deadline.
 Clients that don't opt in receive ordinary responses.
 
 | Limit                                     | Value                                                                                                                                        |

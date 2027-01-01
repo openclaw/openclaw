@@ -116,7 +116,7 @@ const utf8 = new TextEncoder();
 export class SessionReplyParts {
   confirmed = false;
   readonly #requests = new Set<string>();
-  readonly #late = new Map<string, { next: number; total?: number } | null>();
+  readonly #late = new Map<string, { next: number; total?: number }>();
   #current?: { id: string; total: number; next: number; text: string };
 
   constructor(private readonly onLatePart?: () => void) {}
@@ -136,22 +136,17 @@ export class SessionReplyParts {
     this.#current = undefined;
   }
 
-  consumeLateStatus(id: string) {
-    const status = this.#late.get(id) === null;
-    this.#late.delete(id);
-    return status;
-  }
-
   retire(id: string, drain = false) {
-    if (drain) {
+    const tracked = this.#requests.delete(id);
+    if (drain && tracked) {
       const part = this.#current?.id === id ? this.#current : undefined;
-      const cursor = { next: part?.next ?? 0, total: part?.total };
-      this.#late.set(id, this.#requests.has(id) ? cursor : null);
+      this.#late.set(id, { next: part?.next ?? 0, total: part?.total });
       if (this.#late.size > 32) {
         this.#late.delete(this.#late.keys().next().value!);
       }
+    } else {
+      this.#late.delete(id);
     }
-    this.#requests.delete(id);
     if (this.#current?.id === id) {
       this.#current = undefined;
     }

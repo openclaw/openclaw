@@ -186,7 +186,8 @@ type Pending = WatchTime & {
   chat?: WatchTime;
   kind?: "send" | "read" | null;
   send?: { sessionKey: unknown; agentId: unknown; runId: unknown };
-  textAt?: WatchTime;
+  replyStarted?: boolean;
+  timedSubscription?: boolean;
   window?: Deadline;
   historyMs?: number;
   waitMs?: number;
@@ -211,7 +212,6 @@ export class GatewayBrowserClient {
   #pendingOwner: ReturnType<typeof Promise.withResolvers<void>> | undefined;
   #connectDispatch = Promise.withResolvers<boolean>();
   readonly #initialConnectDispatch = this.#connectDispatch.promise.then(() => undefined);
-  #lastProgress?: WatchTime;
   readonly #chatEvents = new GatewayChatEvents(
     (reason) => this.forceReconnect(reason),
     () => {
@@ -225,12 +225,12 @@ export class GatewayBrowserClient {
       for (const request of this.#awaitingReply.values()) {
         const send = request.send;
         if (
-          !send ||
-          (send.sessionKey === sessionKey &&
-            send.runId === runId &&
-            (send.agentId === undefined || send.agentId === agentId))
+          send &&
+          send.sessionKey === sessionKey &&
+          send.runId === runId &&
+          (send.agentId === undefined || send.agentId === agentId)
         ) {
-          request.textAt = at;
+          request.replyStarted = true;
         }
       }
     }
@@ -306,7 +306,7 @@ export class GatewayBrowserClient {
           return createBrowserGatewaySocket(this.#opts.url, handlers, timeoutMs);
         }
         const parts = new SessionReplyParts(() => {
-          this.#lastProgress = this.#lastInboundActivityAt = watchTime();
+          this.#lastInboundActivityAt = watchTime();
           this.#clearInboundSilenceProbe();
           this.#silentSendAt &&= this.#client.hasPendingRequests
             ? this.#lastInboundActivityAt
@@ -319,7 +319,7 @@ export class GatewayBrowserClient {
           }
           const frame = parts.receive(raw);
           if (frame === false) {
-            this.#lastProgress = this.#lastInboundActivityAt = this.#silentSendAt = watchTime();
+            this.#lastInboundActivityAt = this.#silentSendAt = watchTime();
             const gap = elapsedMs(this.#lastPart, this.#lastInboundActivityAt);
             this.#lastPart = this.#lastInboundActivityAt;
             const read = this.#awaitingReply.get(parts.receivingId()!);
@@ -327,9 +327,6 @@ export class GatewayBrowserClient {
             delete read?.chat;
             this.#clearInboundSilenceProbe();
           } else if (frame !== undefined) {
-            if (frame !== raw) {
-              this.#lastProgress = watchTime();
-            }
             handlers.message(frame);
           }
         };
@@ -485,14 +482,12 @@ export class GatewayBrowserClient {
         this.#chatEvents.dispatch(event, this.#deliverEvent);
       },
       onGap: (info) => this.#opts.onGap?.(info),
-      onActivity: (responseId, ok) => {
+      onActivity: (responseId) => {
         this.#lastInboundActivityAt = watchTime();
         this.#silentSendAt = null;
         this.#clearInboundSilenceProbe(responseId);
         if (responseId !== undefined) {
-          if (this.#replyParts?.consumeLateStatus(responseId) && ok) {
-            this.#lastProgress = this.#lastInboundActivityAt;
-          }
+          this.#replyParts?.retire(responseId);
           this.#retireReplyDeadline(responseId);
         }
       },
@@ -531,15 +526,8 @@ export class GatewayBrowserClient {
             }
           });
         }
-        const status = method === "sessions.describe";
-        if (status && timing.ok) {
-          this.#lastProgress = this.#lastInboundActivityAt;
-        }
         const expired = errorCode === "CLIENT_TIMEOUT" || errorCode === "CLIENT_ABORTED";
-        this.#replyParts?.retire(
-          id,
-          expired && (status || method === "sessions.messages.subscribe"),
-        );
+        this.#replyParts?.retire(id, expired && method === "sessions.messages.subscribe");
         this.#opts.onRequestTiming?.(timing);
       },
       traceRequest: traceGatewayRequest,
@@ -909,13 +897,14 @@ export class GatewayBrowserClient {
         this.#armFirstReplyTimer();
       }
     }
-    const progress = this.#replyParts && this.#lastProgress;
-    if (!this.#firstReplyTimer && (!progress || elapsedMs(progress, now) >= CHAT_WAIT_MS)) {
+    if (!this.#firstReplyTimer) {
       for (const [id, sent] of this.#awaitingReply) {
         if (
-          (!sent.textAt || elapsedMs(sent.textAt, now) >= CHAT_WAIT_MS) &&
+          (!sent.replyStarted || sent.done) &&
           (id !== this.#replyParts?.receivingId() ||
-            (elapsedMs(this.#lastPart, now) >= 5_000 && !sent.window)) &&
+            (!sent.window &&
+              !sent.timedSubscription &&
+              elapsedMs(this.#lastPart, now) >= FIRST_REPLY_TIMEOUT_MS)) &&
           elapsedMs(sent, now) >= Math.max(FIRST_REPLY_TIMEOUT_MS, (sent.historyMs ?? 0) * 2)
         ) {
           return this.forceReconnect("gateway first reply timeout");
@@ -1185,7 +1174,6 @@ export class GatewayBrowserClient {
     this.#pendingPairing = null;
     this.#replyParts?.dispose();
     this.#replyParts = undefined;
-    this.#lastProgress = undefined;
     this.#connectionHello = null;
     this.#chatEvents.clear();
     this.#recovery = { ...this.#recovery, generation, resolved: false };
@@ -1378,6 +1366,7 @@ export class GatewayBrowserClient {
         }
         this.#silentSendAt ??= now;
         if (subscribe) {
+          now.timedSubscription = Number.isFinite(requestOptions.timeoutMs);
           this.#replyParts?.track(requestId);
         } else if (method === "health.ping") {
           this.#trackPing(requestId);
@@ -1393,7 +1382,7 @@ export class GatewayBrowserClient {
           void (this.#inboundSilenceProbe?.idle && this.#clearInboundSilenceProbe());
           const probe = this.#inboundSilenceProbe;
           if (this.#replyParts && chat) {
-            if (method === "chat.send") {
+            if (method === "chat.send" && Number.isFinite(timeoutMs)) {
               now.send = {
                 sessionKey: body?.sessionKey,
                 agentId: body?.agentId,

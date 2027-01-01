@@ -48,10 +48,10 @@ revoked pairing). **Retry** does not fix a sign-in failure or a required refresh
 | Return to the tab, or wake from sleep of more than 3 seconds | Checked at once                                       |
 | Request with no reply or acceptance                          | Usually 60 seconds, unless a reply is progressing     |
 
-New assistant text, consecutive history fragments, or a successful session status
-reply can defer the 60-second check. If only ticks follow, an unanswered send
-triggers recovery at the later of 60 seconds after sending or 33 seconds after
-that progress. The idle-tab timeout does not change this grace period.
+A reply in one chat does not extend the wait for another request. When assistant
+text arrives for a send with a finite timeout, Chat keeps waiting for the
+acknowledgment within that original timeout. Without a client timeout, the
+60-second check still applies. The idle-tab setting does not change it.
 
 A missing reply to a presence or viewer update does not disconnect an otherwise
 responsive tab. If a session status check times out, a later successful ping

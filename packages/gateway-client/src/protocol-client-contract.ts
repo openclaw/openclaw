@@ -130,7 +130,7 @@ export type GatewayProtocolClientOptions<TPlan> = {
   onParseError?: (error: unknown) => void;
   onEvent?: (event: EventFrame) => void;
   onGap?: (info: { expected: number; received: number }) => void;
-  onActivity?: (responseId?: string, ok?: boolean) => void;
+  onActivity?: (responseId?: string) => void;
   onTiming?: (timing: GatewayProtocolTiming<TPlan>) => void;
   onRequestTiming?: (timing: GatewayProtocolRequestTiming) => void;
   /** Starts a client span for one request; its W3C traceparent rides on the request frame. */
