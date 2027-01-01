@@ -111,6 +111,7 @@ type McpToolsCallParams = ReturnType<typeof decodeMcpToolsCallParams>;
 type SystemExecApprovalsSetParams = {
   file: ExecApprovalsFile;
   baseHash?: string | null;
+  includeLoginStartup?: boolean;
 };
 
 type SystemRunPrepareParams = Parameters<typeof buildSystemRunApprovalPlan>[0] & {
@@ -251,6 +252,55 @@ function resolveExecSecurity(value?: string): ExecSecurity {
 
 function resolveExecAsk(value?: string): ExecAsk {
   return value === "off" || value === "on-miss" || value === "always" ? value : DEFAULT_ASK;
+}
+
+function uniqueApprovalRules(entries: ExecAllowlistEntry[]) {
+  const rules = new Map<string, ExecAllowlistEntry | undefined>();
+  for (const entry of entries) {
+    if (entry.id) {
+      rules.set(entry.id, rules.has(entry.id) ? undefined : entry);
+    }
+  }
+  return rules;
+}
+
+function legacyApprovalFile(file: ExecApprovalsFile, stored?: ExecApprovalsFile) {
+  const legacy = structuredClone(file);
+  for (const [agent, { allowlist }] of Object.entries(legacy.agents ?? {})) {
+    if (!allowlist?.length) {
+      continue;
+    }
+    for (const entry of allowlist) {
+      delete entry.loginStartup;
+    }
+    const previous = stored?.agents?.[agent]?.allowlist;
+    if (!previous?.some((entry) => entry.loginStartup)) {
+      continue;
+    }
+    const next = uniqueApprovalRules(allowlist);
+    for (const [id, prior] of uniqueApprovalRules(previous)) {
+      const entry = next.get(id);
+      if (
+        prior?.loginStartup &&
+        entry &&
+        !prior.source &&
+        !entry.source &&
+        entry.pattern === prior.pattern &&
+        entry.argPattern === prior.argPattern
+      ) {
+        entry.loginStartup = prior.loginStartup;
+      }
+    }
+  }
+  return legacy;
+}
+
+function nodeApprovalsPayload(snapshot: ExecApprovalsSnapshot, includeLoginStartup: boolean) {
+  const payload = redactExecApprovals(snapshot);
+  if (!includeLoginStartup) {
+    payload.file = legacyApprovalFile(payload.file);
+  }
+  return payload;
 }
 
 function requireExecApprovalsBaseHash(
@@ -422,6 +472,7 @@ export async function handleInvoke(
     }
     if (command === "system.execApprovals.get") {
       let includeResolvedDefaults = false;
+      let includeLoginStartup = false;
       try {
         if (frame.paramsJSON != null) {
           const params = decodeParams<unknown>(frame.paramsJSON);
@@ -433,6 +484,7 @@ export async function handleInvoke(
             throw new Error("INVALID_REQUEST: includeResolvedDefaults must be boolean");
           }
           includeResolvedDefaults = params.includeResolvedDefaults === true;
+          includeLoginStartup = params.includeLoginStartup === true;
         }
       } catch (err) {
         await response.invalid(err);
@@ -441,7 +493,7 @@ export async function handleInvoke(
       try {
         const snapshot = await ensureExecApprovalsSnapshot(() => runtime.signal?.throwIfAborted());
         const payload = {
-          ...redactExecApprovals(snapshot),
+          ...nodeApprovalsPayload(snapshot, includeLoginStartup),
           ...(includeResolvedDefaults
             ? { resolvedDefaults: resolveExecApprovalsFromFile({ file: snapshot.file }).defaults }
             : {}),
@@ -486,6 +538,9 @@ export async function handleInvoke(
 
       try {
         requireExecApprovalsBaseHash(params, snapshot);
+        if (params.includeLoginStartup !== true) {
+          normalized = legacyApprovalFile(normalized, snapshot.file);
+        }
       } catch (err) {
         await response.invalid(err);
         return;
@@ -516,7 +571,7 @@ export async function handleInvoke(
 
       context.admission.assertCurrent();
       assertCurrent();
-      await response.json(redactExecApprovals(nextSnapshot));
+      await response.json(nodeApprovalsPayload(nextSnapshot, params.includeLoginStartup === true));
       return;
     }
 

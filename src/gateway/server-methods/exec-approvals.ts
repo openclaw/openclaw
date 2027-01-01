@@ -113,6 +113,13 @@ function isMacAppNode(session: NodeSession | undefined): boolean {
   );
 }
 
+function nodeApprovalFields(session: NodeSession | undefined) {
+  return session?.clientId === GATEWAY_CLIENT_IDS.NODE_HOST &&
+    session.clientMode === GATEWAY_CLIENT_MODES.NODE
+    ? { includeLoginStartup: true }
+    : {};
+}
+
 function execApprovalsNodeHandler<
   TParams extends { nodeId: string; file?: { agents?: unknown } },
 >(definition: {
@@ -315,16 +322,22 @@ export const execApprovalsHandlers: GatewayRequestHandlers = {
     validate: validateExecApprovalsNodeGetParams,
     command: "system.execApprovals.get",
     commandParams: (_parsedParams, nodeSession) =>
-      isMacAppNode(nodeSession) ? { includeResolvedDefaults: true } : {},
+      isMacAppNode(nodeSession)
+        ? { includeResolvedDefaults: true }
+        : nodeApprovalFields(nodeSession),
     validatePayload: validateExecApprovalsNodeSnapshot,
   }),
   "exec.approvals.node.set": execApprovalsNodeHandler({
     method: "exec.approvals.node.set",
     validate: validateExecApprovalsNodeSetParams,
     command: "system.execApprovals.set",
-    commandParams: (parsedParams) =>
+    commandParams: (parsedParams, nodeSession) =>
       "native" in parsedParams
         ? { ...parsedParams.native, baseHash: parsedParams.baseHash }
-        : { file: parsedParams.file, baseHash: parsedParams.baseHash },
+        : {
+            file: parsedParams.file,
+            baseHash: parsedParams.baseHash,
+            ...nodeApprovalFields(nodeSession),
+          },
   }),
 };

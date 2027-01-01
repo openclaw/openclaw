@@ -475,11 +475,20 @@ describe("exec approvals gateway methods", () => {
 
   it.each([
     {
+      label: "Linux CLI node",
+      clientId: "node-host",
+      clientMode: "node",
+      platform: "linux",
+      deviceFamily: "Linux",
+      params: { includeLoginStartup: true },
+    },
+    {
       label: "macOS CLI node",
       clientId: "node-host",
       clientMode: "node",
       platform: "macos",
       deviceFamily: "Mac",
+      params: { includeLoginStartup: true },
     },
     {
       label: "non-macOS app identity",
@@ -487,6 +496,7 @@ describe("exec approvals gateway methods", () => {
       clientMode: "node",
       platform: "linux",
       deviceFamily: "Linux",
+      params: {},
     },
     {
       label: "non-node Mac App identity",
@@ -494,8 +504,9 @@ describe("exec approvals gateway methods", () => {
       clientMode: "ui",
       platform: "macOS 26.5.2",
       deviceFamily: "Mac",
+      params: {},
     },
-  ])("keeps legacy exec-approval get params for $label", async (identity) => {
+  ])("requests the supported approval fields for $label", async (identity) => {
     const command = "system.execApprovals.get";
     const payload = {
       path: "/tmp/exec-approvals.json",
@@ -505,7 +516,7 @@ describe("exec approvals gateway methods", () => {
     };
     const invoke = vi.fn().mockResolvedValue({ ok: true, payload });
 
-    const respond = await callHandler("exec.approvals.node.get", { nodeId: "node-1" }, {
+    const context = {
       getRuntimeConfig: () => ({}),
       nodeRegistry: {
         get: () => ({
@@ -516,22 +527,33 @@ describe("exec approvals gateway methods", () => {
           clientMode: identity.clientMode,
           platform: identity.platform,
           deviceFamily: identity.deviceFamily,
-          declaredCommands: [command],
-          commands: [command],
+          declaredCommands: [command, "system.execApprovals.set"],
+          commands: [command, "system.execApprovals.set"],
         }),
         invoke,
       },
-    } as never);
+    } as never;
+    const target = { nodeId: "node-1" };
+    const respond = await callHandler("exec.approvals.node.get", target, context);
 
     expect(invoke).toHaveBeenCalledWith({
       nodeId: "node-1",
       expectedConnId: "conn-1",
       expectedPairingGeneration: "generation-1",
       command,
-      params: {},
+      params: identity.params,
       onDispatchReady: expect.any(Function),
     });
     expect(respond).toHaveBeenCalledWith(true, payload, undefined);
+    const edit = { file: payload.file, baseHash: payload.hash };
+    const saved = await callHandler("exec.approvals.node.set", { ...target, ...edit }, context);
+    expect(invoke).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        command: "system.execApprovals.set",
+        params: { ...edit, ...identity.params },
+      }),
+    );
+    expect(saved).toHaveBeenCalledWith(true, payload, undefined);
   });
 
   it("rejects agents.default before dispatching a node approval write", async () => {

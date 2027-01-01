@@ -451,6 +451,63 @@ describe("node host invoke", () => {
     });
   });
 
+  it("keeps login consent on an unchanged rule across a legacy Gateway edit", async () => {
+    const state = await createOpenClawTestState({ label: "login-rollback" });
+    try {
+      const rule = { id: "echo", pattern: "/usr/bin/echo", argPattern: "^ok$" };
+      const enrolled = {
+        ...rule,
+        loginStartup: { binding: "ab".repeat(32), expiresAt: 2_082_758_400_000 },
+      };
+      const other = { id: "other", pattern: "/usr/bin/true" };
+      const read = async (params = {}) => {
+        const result = await invokeExecApprovals("system.execApprovals.get", params);
+        expect(result.ok).toBe(true);
+        return JSON.parse(result.payloadJSON ?? "{}") as ExecApprovalsSnapshot;
+      };
+      const current = { includeLoginStartup: true };
+      const changed = { ...rule, id: "changed", argPattern: ".*" };
+      const moved = { ...rule, id: "moved" };
+      saveExecApprovals({
+        version: 1,
+        agents: {
+          main: {
+            allowlist: [enrolled, { ...enrolled, id: "changed" }, { ...enrolled, id: "moved" }],
+          },
+        },
+      });
+      const legacy = await read();
+      expect(legacy.file.agents?.main?.allowlist).toEqual([
+        rule,
+        { ...rule, id: "changed" },
+        moved,
+      ]);
+      const edit = {
+        baseHash: legacy.hash,
+        file: {
+          version: 1,
+          agents: { main: { allowlist: [other, rule, changed] }, second: { allowlist: [moved] } },
+        },
+      };
+      const saved = await invokeExecApprovals("system.execApprovals.set", edit);
+      expect(saved.ok).toBe(true);
+      expect(JSON.parse(saved.payloadJSON ?? "{}").file.agents).toEqual(edit.file.agents);
+      expect((await invokeExecApprovals("system.execApprovals.set", edit)).ok).toBe(false);
+      const visible = await read(current);
+      expect(visible.file.agents?.main?.allowlist).toEqual([other, enrolled, changed]);
+      expect(visible.file.agents?.second?.allowlist).toEqual([moved]);
+      const revoked = await invokeExecApprovals("system.execApprovals.set", {
+        ...edit,
+        ...current,
+        baseHash: visible.hash,
+      });
+      expect(revoked.ok).toBe(true);
+      expect((await read(current)).file.agents).toEqual(edit.file.agents);
+    } finally {
+      await state.cleanup();
+    }
+  });
+
   it("rejects agents.default before reading or writing node exec approvals", async () => {
     execApprovalsStoreMock.hasReadResult = true;
     execApprovalsStoreMock.readResult = createExecApprovalsSnapshot();

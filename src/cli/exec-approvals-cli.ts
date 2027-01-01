@@ -1374,14 +1374,15 @@ export function registerExecApprovalsCli(program: Command) {
             return `Run openclaw approvals get --node ${node} --json. Save only .file as approvals.json. Remove only loginStartup from ${rule}. Review the policy, then run openclaw approvals set --node ${node} --file approvals.json.`;
           };
           if (opts.revoke) {
-            const selected =
-              matches.length > 1 ? matches.filter((entry) => entry.loginStartup) : matches;
+            const selected = matches.filter((entry) => entry.loginStartup);
             if (selected.length > 1) {
               throw new Error(`Several rules have login permission. ${revokeRule()}`);
             }
             const entry = selected[0];
             if (!entry?.id) {
-              throw new Error("Specify one existing executable rule from approvals get.");
+              throw new Error(
+                "No visible login permission for this rule. Check the agent and path. If you rolled back the Gateway, update it and retry.",
+              );
             }
             delete entry.loginStartup;
             await saveSnapshotTargeted({ ...context, opts });

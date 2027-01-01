@@ -386,21 +386,22 @@ don't authorize startup. **Always allow here** covers the exact command, agent, 
 initial directory, explicit environment and terminal mode, even after startup changes.
 Gateway login shells accepting terminal commands need fresh approval.
 
-Review variations without running the example.
+Review without running the example.
 
 ```bash
 openclaw approvals allowlist login /usr/bin/echo --node lab --agent main --cwd /work --example "/bin/echo ok"
 openclaw approvals allowlist login /usr/bin/echo --node lab --agent main --revoke
 ```
 
-Confirm one rule. Renewal replaces startup consent.
-Startup can detect `--pty` (terminal) despite closed input.
-Keep context, shell and executable spelling. Use single spaces between words.
-Keep script spelling, argument position, target and contents unchanged.
+Renewal replaces one rule's startup consent. Startup can detect `--pty` despite closed input.
+Keep context, shell, executable spelling and single spaces.
+Keep script spelling, argument position, target and contents.
 Review quotes and expansions separately. Optional flags include `--env KEY=VALUE` and `--expires-in-days 7`.
 
-`--revoke` preserves executable rules. For multiple permissions per path, use
+`--revoke` keeps executable rules. For multiple grants per path, use
 [approvals get and set](/cli/approvals#replace-approvals-from-a-file) to remove only the intended `loginStartup`.
+Older Gateways hide startup grants. Unrelated edits preserve them.
+Update the Gateway to revoke them separately.
 
 Direct integrations can skip login startup. Prepare argv and cwd with `system.run.prepare`,
 then pass the approved plan to `system.run`. Absolute paths can change `$0`.
