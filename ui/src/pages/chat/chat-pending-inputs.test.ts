@@ -658,6 +658,7 @@ describe("server-owned pending input display", () => {
 
   it.each([
     "send",
+    "abort",
     "agent.run.started",
     "agent.input.queued",
     "agent.input.steering",
