@@ -203,13 +203,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     const offset = Math.max(start ?? assistantText.length, currentMessageStart);
     if (trackMissingText && !sawToolUseSinceText && offset < assistantText.length) {
       const text = assistantText.slice(offset);
-      (preToolText ??= []).push({
-        text,
-        offset,
-        line: rawLines,
-        timestamp: Date.now(),
-        tainted: params.turnTaint?.observed,
-      });
+      const tainted = params.turnTaint?.observed;
+      (preToolText ??= []).push({ text, offset, line: rawLines, timestamp: Date.now(), tainted });
     }
     pendingMessageSeparator = true;
     finalItemText = undefined;
@@ -861,8 +856,13 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         finalStreamedMessageText,
       });
       if (restart && resolved && !output) {
-        const end = unrecordedFrom ?? 0;
-        resolved.preToolText = preToolText?.filter((p) => p.offset + p.text.length < end);
+        const accepted = assistantText.slice(nativeReplies.rejectedAt).trimStart();
+        const limit = assistantText.length - accepted.length + resolved.text.length;
+        resolved.preToolText = preToolText
+          ?.filter((p) => p.offset + p.text.length < (unrecordedFrom ?? 0))
+          .map((p) =>
+            Object.assign({}, p, { text: p.text.slice(0, Math.max(0, limit - p.offset)).trim() }),
+          );
         if (!resolved.pendingNativeText) {
           resolved.coveredNativeReplies ??= nativeReplies.coveredByResult(
             finalStreamedMessageText(),

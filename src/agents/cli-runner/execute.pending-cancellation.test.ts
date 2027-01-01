@@ -15,6 +15,8 @@ import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import * as execApprovalRequests from "../bash-tools.exec-approval-request.js";
 import {
   claudeMessageStart,
+  claudeStopHookFeedback,
+  claudeStreamEvent,
   claudeTextDelta as delta,
   createClaudeBackend,
   joinJsonlFrames,
@@ -291,6 +293,11 @@ describe("CLI execution cancellation", () => {
   const extension = { ...interim, result: "Checking the file." };
   const finish = [secondFrame, delta("Done."), answer];
   const restored = ["Checking", "the file.", "Done."];
+  const prior = record("prior", { type: "text", text: "Earlier." }, "before");
+  const draft = record("draft", { type: "text", text: "Rejected." }, "draft");
+  const end = claudeStreamEvent({ type: "message_delta", delta: { stop_reason: "end_turn" } });
+  const refusal = [prior, draft, end, claudeStopHookFeedback];
+  const rewrite = [...refusal, claudeMessageStart("response"), short, note, ...finish];
   const raw = delta("Looking.\n<invoke>");
   const extended = [note, extension, delta("Next")];
   const fragments = [delta("Checking"), note, delta(" the file."), next];
@@ -298,6 +305,7 @@ describe("CLI execution cancellation", () => {
     ["delivered progress", [note, send, ...partial], ["Checking", "Progress.", "Partial"]],
     ["short record before a later native reply", [short, note, tool, ...finish], restored],
     ["next message without tool", [short, note, ...finish], restored],
+    ["rewrite after rejection", rewrite, ["Earlier.", ...restored]],
     ["interim extension then delta", extended, ["Checking", "the file.", "Next"]],
     ["narration before rejected markup", [raw, tool, ...finish], ["Looking.", "Done."]],
   ] as const)("keeps accepted rows on restart: %s", async (_, frames, texts) => {

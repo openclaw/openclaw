@@ -542,15 +542,13 @@ async function runPreparedCliAgentOwned(
         isClaudeCliBackend(params.provider) &&
         readAgentRunAbortCause(params.abortSignal?.reason ?? error) === "restart"
       ) {
-        const {
-          nativeFinalText,
-          sourceReplyMirror: { delivered },
-        } = prepareCliRunTerminalReply(context, output);
+        const reply = prepareCliRunTerminalReply(context, output);
+        const { delivered } = reply.sourceReplyMirror;
         const rows = resolveCliAssistantRows({
           output: output.coveredNativeReplies
             ? { ...output, terminalInterruption: undefined }
             : output,
-          finalMessageText: nativeFinalText,
+          finalMessageText: reply.nativeFinalText,
           cliSessionId: output.sessionId ?? cliSessionIdToUse,
           nativeReplies: nativeReplies.replies.values(),
           savedReplies: nativeReplies.turn.savedByReplyKey,
@@ -569,12 +567,7 @@ async function runPreparedCliAgentOwned(
             rows.nativeIdentity = undefined;
           }
         } else if (output.terminalInterruption && !textParts && output.preToolText) {
-          for (const part of output.preToolText) {
-            const text = output.text.slice(part.offset, part.offset + part.text.length).trim();
-            if (text) {
-              rows.nativeReplies.push({ ...part, text });
-            }
-          }
+          rows.nativeReplies.push(...output.preToolText.filter((part) => part.text));
           rows.nativeReplies.sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
         }
         await persistCliAssistantTranscript({
