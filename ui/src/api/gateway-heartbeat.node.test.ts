@@ -1495,6 +1495,39 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     },
   );
 
+  it.each([
+    { caps: [] },
+    { caps: ["long-operation-receipts-v1"] },
+    { caps: ["tts-speak-receipt"] },
+    { caps: ["long-operation-receipts-v1", "tts-speak-receipt"] },
+  ])("waits for slow Read aloud audio alongside compaction with $caps", async ({ caps }) => {
+    const client = createClient();
+    const ws = await connect(client, 30_000, caps);
+    const audio = client.request("tts.speak", { text: "Read this." }).catch((err: unknown) => err);
+    const audioId = JSON.parse(ws.sent.at(-1)!).id;
+    if (caps.includes("tts-speak-receipt")) {
+      ws.emitMessage(gatewaySuccessFrame(audioId, { status: "accepted" }));
+    }
+    const compact = client
+      .request("sessions.compact", { key: "agent:main:main" })
+      .catch((err: unknown) => err);
+    const compactId = JSON.parse(ws.sent.at(-1)!).id;
+    if (caps.includes("long-operation-receipts-v1")) {
+      ws.emitMessage(gatewaySuccessFrame(compactId, { status: "accepted" }));
+    }
+    for (let seq = 1; seq <= 19; seq++) {
+      await vi.advanceTimersByTimeAsync(4_000);
+      ws.emitMessage({ type: "event", event: "tick", seq });
+    }
+    expect(ws.lastClose).toBeNull();
+    const clip = { audioBase64: "YQ==", provider: "fixture" };
+    ws.emitMessage(gatewaySuccessFrame(audioId, clip));
+    ws.emitMessage(gatewaySuccessFrame(compactId, { compacted: true }));
+    expect(await audio).toEqual(clip);
+    expect(await compact).toEqual({ compacted: true });
+    client.stop();
+  });
+
   it("delivers an error after a long operation's acceptance", async () => {
     const client = createClient();
     const ws = await connect(client, 30_000, ["long-operation-receipts-v1"]);
@@ -1518,6 +1551,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
 
   it.each([
     ["worktrees.restore", { id: "work" }, true],
+    ["tts.speak", { text: "Read this." }, true],
     ["sessions.companion.ask", { sessionKey: "demo", question: "Are we ready?" }, true],
     ["agents.avatar.generate", { agentId: "main", prompt: "A lighthouse" }, true],
     ["projects.add", { gitUrl: "https://example.test/team/demo.git" }, true],
@@ -1539,7 +1573,11 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     "still bounds an unanswered %s request %j (negotiated: %s)",
     async (method, params, negotiated) => {
       const client = createClient();
-      const ws = await connect(client, 30_000, negotiated ? ["long-operation-receipts-v1"] : []);
+      const ws = await connect(
+        client,
+        30_000,
+        negotiated ? ["long-operation-receipts-v1", "tts-speak-receipt"] : [],
+      );
       const pending = client.request(method, params, { timeoutMs: null }).catch(() => undefined);
       for (let i = 0; i < 14; i++) {
         await vi.advanceTimersByTimeAsync(4_000);

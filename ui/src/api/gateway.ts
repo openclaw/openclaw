@@ -23,7 +23,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayPendingRequestOptions } from "../../../packages/gateway-client/src/pending-request.js";
 import {
   FIRST_REPLY_TIMEOUT_MS,
-  isLongOperationRequest,
+  longOperationReceiptCapability,
 } from "../../../packages/gateway-protocol/src/long-operation-receipts.ts";
 import {
   type ControlUiBootstrapConfig,
@@ -1267,8 +1267,8 @@ export class GatewayBrowserClient {
     this.#client.closeSocket(CONNECT_FAILED_CLOSE_CODE, `pairing ${decision}`);
   }
 
-  get #supportsReceipts() {
-    return this.#connectionHello?.features?.capabilities?.includes(LONG_OPERATION_RECEIPTS);
+  #supportsReceipts(capability: string = LONG_OPERATION_RECEIPTS) {
+    return this.#connectionHello?.features?.capabilities?.includes(capability);
   }
 
   request<T = unknown>(
@@ -1280,7 +1280,7 @@ export class GatewayBrowserClient {
       resentOnReconnect?: true;
     },
   ): Promise<T> {
-    const longOperation = isLongOperationRequest(method, params);
+    const receipt = longOperationReceiptCapability(method, params);
     const presenceReport =
       method === "presence.activity" ||
       method === "sessions.observer.visibility" ||
@@ -1302,11 +1302,11 @@ export class GatewayBrowserClient {
         ? typeof timeoutMs === "number" && timeoutMs >= 0 && timeoutMs < FIRST_REPLY_TIMEOUT_MS
           ? timeoutMs
           : FIRST_REPLY_TIMEOUT_MS
-        : (options?.detachedCommand && this.#supportsReceipts) ||
+        : (options?.detachedCommand && this.#supportsReceipts(receipt)) ||
             (browserHistory && options?.signal && timeoutMs === undefined)
           ? FIRST_REPLY_TIMEOUT_MS
           : timeoutMs,
-      expectFinal: longOperation || options?.expectFinal,
+      expectFinal: receipt !== undefined || options?.expectFinal,
       onSent: (requestId) => {
         if (presenceReport) {
           this.#silentSendAt ??= watchTime();
@@ -1331,7 +1331,7 @@ export class GatewayBrowserClient {
         }
         if (
           !options?.background &&
-          ((!longOperation && !options?.detachedCommand) || this.#supportsReceipts)
+          ((!receipt && !options?.detachedCommand) || this.#supportsReceipts(receipt))
         ) {
           const page = this.#slow && (history || query);
           const chat = query || page || (method === "chat.send" && !options?.detachedCommand);

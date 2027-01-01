@@ -116,6 +116,10 @@ not mean the operation finished or was approved; wait for the final response.
 - `terminal.upload`, `device.scopes.waitUpgrade`, `exec.approval.waitDecision`, and `plugin.approval.waitDecision`
 - `agent.wait` and `question.waitAnswer` when they wait at least 60 seconds
 
+Offer `tts-speak-receipt` separately for `tts.speak`. If the Gateway confirms it, wait for
+the audio or error after `{status: "accepted"}`. Clients that offer only
+`long-operation-receipts-v1` still receive a single response for `tts.speak`.
+
 ### Profile binding
 
 Profile binding makes sure an action runs as the person you expect. Use it only when

@@ -1,4 +1,7 @@
-import { GATEWAY_CLIENT_CAPS } from "../../../../packages/gateway-protocol/src/client-info.js";
+import {
+  GATEWAY_CLIENT_CAPS,
+  LONG_OPERATION_RECEIPT_CAPS,
+} from "../../../../packages/gateway-protocol/src/client-info.js";
 import {
   GATEWAY_SERVER_CAPS,
   ErrorCodes,
@@ -309,9 +312,7 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.SESSION_SCOPED_CHAT_METADATA,
         GATEWAY_SERVER_CAPS.SESSION_SIDE_CHAT,
         ...(acceptsSessionReplyParts(connectParams) ? [SESSION_REPLY_PARTS] : []),
-        ...(connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS)
-          ? [GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS]
-          : []),
+        ...LONG_OPERATION_RECEIPT_CAPS.filter((cap) => connectParams.caps?.includes(cap)),
         ...(connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.SESSION_SCOPED_STREAM_DELTAS)
           ? [GATEWAY_CLIENT_CAPS.SESSION_SCOPED_STREAM_DELTAS]
           : []),

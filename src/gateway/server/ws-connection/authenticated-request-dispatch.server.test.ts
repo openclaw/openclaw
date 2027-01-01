@@ -345,6 +345,7 @@ describe("authenticated WebSocket request trace dispatch", () => {
     ["plugin.approval.waitDecision", { id: "demo" }, true],
     ["device.scopes.waitUpgrade", { requestId: "demo" }, true],
     ["terminal.upload", { sessionId: "demo", name: "example.txt", contentBase64: "YQ==" }, true],
+    ["tts.speak", { text: "Read this." }, true],
     ["update.report", { action: "submit", attemptId: "demo", previewDigest: "test" }, true],
     ["update.report", { action: "preview" }, false],
     ["agents.avatar.generate", { agentId: "main", prompt: "A lighthouse" }, true],
@@ -364,14 +365,14 @@ describe("authenticated WebSocket request trace dispatch", () => {
   ] as const)(
     "limits intermediate responses to opted-in long operations: %s %j",
     async (method, params, long) => {
-      for (const supports of [false, true]) {
+      const receipt = method === "tts.speak" ? "tts-speak-receipt" : "long-operation-receipts-v1";
+      for (const caps of [[], ["long-operation-receipts-v1"], ["tts-speak-receipt"]]) {
         const client = createOperatorWsClient({
           socket: new EventEmitter(),
           clientInfo: CLIENTS.ui,
         });
-        if (supports) {
-          client.connect.caps = ["long-operation-receipts-v1"];
-        }
+        client.connect.caps = caps;
+        const expectsReceipt = long && caps.includes(receipt);
         const gate = createRequestGate();
         const handler: Handler = async ({ respond }) => {
           await gate.wait();
@@ -382,7 +383,6 @@ describe("authenticated WebSocket request trace dispatch", () => {
         });
         const running = dispatcher.dispatch(requestFrame("job", method, params), client);
         await gate.during(running, () => {
-          const expectsReceipt = long && supports;
           expect(send).toHaveBeenCalledTimes(expectsReceipt ? 1 : 0);
           if (expectsReceipt) {
             expect(send).toHaveBeenCalledWith(
@@ -395,7 +395,7 @@ describe("authenticated WebSocket request trace dispatch", () => {
             );
           }
         });
-        expect(send).toHaveBeenCalledTimes(long && supports ? 2 : 1);
+        expect(send).toHaveBeenCalledTimes(expectsReceipt ? 2 : 1);
         expect(send).toHaveBeenLastCalledWith(
           expect.objectContaining({ id: "job", ok: true, payload: { done: true } }),
         );
@@ -540,26 +540,29 @@ describe("authenticated WebSocket request trace dispatch", () => {
     }
   });
 
-  it("negotiates model pull receipts per socket and still delivers the final response", async () => {
-    const cap = "long-operation-receipts-v1";
+  it("negotiates model pull and speech receipts independently per socket", async () => {
+    const pullCap = "long-operation-receipts-v1";
+    const speechCap = "tts-speak-receipt";
     const method = "ollama.pull.start";
     const { server, port, token } = await startTraceServer(method, ({ respond }) => {
       respond(true, { outcome: "succeeded" });
     });
     try {
-      for (const offered of [true, false]) {
+      for (const caps of [[], [pullCap], [speechCap], [pullCap, speechCap]]) {
         const ws = new WebSocket(`ws://127.0.0.1:${port}`);
         trackConnectChallengeNonce(ws);
         try {
           await once(ws, "open");
-          const hello = await connectOk(ws, { token, caps: offered ? [cap] : [] });
-          expect(hello).toMatchObject({
-            features: {
-              capabilities: offered
-                ? expect.arrayContaining([cap])
-                : expect.not.arrayContaining([cap]),
-            },
-          });
+          const hello = await connectOk(ws, { token, caps });
+          for (const receipt of [pullCap, speechCap]) {
+            expect(hello).toMatchObject({
+              features: {
+                capabilities: caps.includes(receipt)
+                  ? expect.arrayContaining([receipt])
+                  : expect.not.arrayContaining([receipt]),
+              },
+            });
+          }
           const frames: unknown[] = [];
           const finished = onceMessage<{
             type: string;
@@ -584,7 +587,7 @@ describe("authenticated WebSocket request trace dispatch", () => {
           );
           await finished;
           expect(frames).toEqual([
-            ...(offered ? [{ ok: true, payload: { status: "accepted" } }] : []),
+            ...(caps.includes(pullCap) ? [{ ok: true, payload: { status: "accepted" } }] : []),
             { ok: true, payload: { outcome: "succeeded" } },
           ]);
         } finally {
