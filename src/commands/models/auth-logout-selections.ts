@@ -7,10 +7,14 @@ import {
 import { resolveAgentModelFallbacksOverride } from "../../agents/agent-scope.js";
 import { listCandidateAuthProfileStores } from "../../agents/auth-profiles/candidate-stores.js";
 import { resolveNativeSharedAuthStorePath as resolveSharedAuthStorePath } from "../../agents/auth-profiles/path-resolve.native.js";
-import type { AuthProfileRemovalScope } from "../../agents/auth-profiles/profiles.js";
+import {
+  removeAuthProfilesAcrossOwnerStores,
+  type AuthProfileRemovalScope,
+} from "../../agents/auth-profiles/profiles.js";
 import { resolveAuthProfileDatabasePath } from "../../agents/auth-profiles/sqlite.js";
 import {
   findPersistedAuthProfileCredentialAsync,
+  loadAuthProfileStoreWithoutExternalProfilesAsync,
   resolvePersistedAuthProfileOwnerAgentDirAsync,
 } from "../../agents/auth-profiles/store-runtime.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
@@ -19,6 +23,7 @@ import { resolveAgentModelFallbackValues, toAgentModelListLike } from "../../con
 import type { AgentModelConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
+import { configReferencesAuthProfile } from "../../plugins/provider-auth-helpers.js";
 
 export type ModelAuthProfileRemoval = {
   shared: ReadonlySet<string>;
@@ -69,6 +74,51 @@ export async function resolveModelAuthProfileRemoval(
     }
   }
   return { shared, agents };
+}
+
+export async function describeLogoutRemovals(
+  cfg: OpenClawConfig,
+  target: { agentId: string; agentDir: string },
+  profileId: string,
+): Promise<string[]> {
+  const deleted = new Set<string>();
+  const planned = new Error("Stopped before removal.");
+  await removeAuthProfilesAcrossOwnerStores({
+    cfg,
+    agentDir: target.agentDir,
+    profileIds: [profileId],
+    beforeRemove: async (_ids, scopes) => {
+      scopes.forEach((scope) => deleted.add(scope.databasePath));
+      throw planned;
+    },
+  }).catch((error: unknown) => {
+    if (error !== planned) {
+      throw error;
+    }
+  });
+  const sharedPath = resolvePathViaExistingAncestorSync(resolveSharedAuthStorePath());
+  const others = listAgentIds(cfg).filter((agentId) => agentId !== target.agentId);
+  const agents: string[] = [];
+  for (const agentId of others) {
+    const agentDir = resolveAgentDir(cfg, agentId);
+    const own = await loadAuthProfileStoreWithoutExternalProfilesAsync(agentDir, {
+      inheritedAuthDir: agentDir,
+    });
+    const usedPath = own.profiles[profileId]
+      ? resolvePathViaExistingAncestorSync(resolveAuthProfileDatabasePath(agentDir))
+      : sharedPath;
+    if (deleted.has(usedPath)) {
+      agents.push(agentId);
+    }
+  }
+  const places = [
+    ...(deleted.has(sharedPath) ? ["shared credentials"] : []),
+    ...(configReferencesAuthProfile(cfg, profileId) ? ["auth settings in the config file"] : []),
+  ];
+  return [
+    ...(agents.length > 0 ? [`removed for: ${agents.join(", ")}`] : []),
+    ...(others.length > 0 && places.length > 0 ? [`removed from: ${places.join(", ")}`] : []),
+  ];
 }
 
 export function removeModelAuthProfileSelections(

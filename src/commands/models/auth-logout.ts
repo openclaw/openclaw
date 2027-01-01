@@ -7,10 +7,7 @@ import {
   loadAuthProfileStoreWithoutExternalProfilesAsync,
   removeAuthProfilesAcrossOwnerStores,
 } from "../../agents/auth-profiles.js";
-import {
-  listAgentsLosingAuthProfile,
-  type AuthProfileRemovalScope,
-} from "../../agents/auth-profiles/profiles.js";
+import type { AuthProfileRemovalScope } from "../../agents/auth-profiles/profiles.js";
 import {
   resolveProviderConfigSecretInput,
   resolveProviderEntryApiKeyProfileReference,
@@ -32,6 +29,7 @@ import type { RuntimeEnv } from "../../runtime.js";
 import { clearRemovedSessionAuthProfiles } from "../../sessions/auth-profile-removal.js";
 import { createClackPrompter } from "../../wizard/clack-prompter.js";
 import {
+  describeLogoutRemovals,
   removeModelAuthProfileSelections,
   resolveModelAuthProfileRemoval,
   type ModelAuthProfileRemoval,
@@ -332,9 +330,8 @@ export async function modelsAuthLogoutCommand(
   }
 
   const description = `${profileId} (${credential.provider}/${credential.type})`;
-  const losing = await listAgentsLosingAuthProfile({ cfg, agentDir, profileId });
-  const otherAgents = losing.filter((id) => id !== agentId).join(", ");
-  const scope = otherAgents ? ` It will also be removed for: ${otherAgents}.` : "";
+  const alsoRemoved = await describeLogoutRemovals(cfg, { agentId, agentDir }, profileId);
+  const scope = alsoRemoved.map((removal) => ` It will also be ${removal}.`).join("");
   if (!opts.yes) {
     if (!process.stdin.isTTY) {
       throw new Error(
@@ -363,8 +360,8 @@ export async function modelsAuthLogoutCommand(
 
   runtime.log(`Agent: ${agentId}`);
   runtime.log(`Removed auth profile: ${description}`);
-  if (otherAgents) {
-    runtime.log(`Also removed for: ${otherAgents}`);
+  for (const removal of alsoRemoved) {
+    runtime.log(`Also ${removal}`);
   }
   const remaining = listProfilesForProvider(store, credential.provider).filter(
     (id) => id !== profileId,
