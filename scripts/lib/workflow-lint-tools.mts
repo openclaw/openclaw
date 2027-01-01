@@ -20,6 +20,8 @@ import { DatabaseSync } from "node:sqlite";
 import { types } from "node:util";
 import { resolvePathEnvKey } from "../windows-cmd-helpers.mjs";
 
+export const PREK_VERSION = "0.6.2";
+const PREK_BUILDS = [`prek ${PREK_VERSION}`, `prek ${PREK_VERSION} (8b60ba11d 2026-12-21)`];
 export const ZIZMOR_VERSION = "1.31.1";
 const wheels = {
   macosx_10_12_x86_64: {
@@ -199,21 +201,20 @@ function ownCacheDirectory(dir: string) {
 
 export function matchesVersion(
   command: string,
-  output: string,
+  output: string | string[],
   env = process.env,
   args: string[] = [],
 ): boolean {
   const probe = spawnSync(command, [...args, "--version"], { encoding: "utf8", env });
-  return probe.status === 0 && probe.stdout.trim() === output;
+  if (probe.status !== 0) {
+    return false;
+  }
+  const actual = probe.stdout.trim();
+  return typeof output === "string" ? actual === output : output.includes(actual);
 }
 
-export function installedPrek(
-  version: string,
-  env: NodeJS.ProcessEnv,
-  platform = process.platform,
-) {
-  const expected = `prek ${version}`;
-  if (matchesVersion("prek", expected, env)) {
+export function installedPrek(env: NodeJS.ProcessEnv, platform = process.platform) {
+  if (matchesVersion("prek", PREK_BUILDS, env)) {
     return { command: "prek", args: [] };
   }
   if (platform === "win32") {
@@ -223,7 +224,7 @@ export function installedPrek(
         continue;
       }
       const entry = join(prefix, "node_modules", "@j178", "prek", "bin", "prek.js");
-      if (existsSync(entry) && matchesVersion(process.execPath, expected, env, [entry])) {
+      if (existsSync(entry) && matchesVersion(process.execPath, PREK_BUILDS, env, [entry])) {
         return { command: process.execPath, args: [entry] };
       }
     }

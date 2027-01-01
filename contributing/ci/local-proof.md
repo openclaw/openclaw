@@ -302,9 +302,10 @@ this suffix only for a completed hook with the pinned Git revision and no
 changes to tracked files.
 
 If a hook needs to be set up, the checker looks for prek 0.6.2 on PATH. On
-Windows this includes a global npm installation of `@j178/prek`. The checker
-uses the package's Node entry point and ignores `PREK_BINARY` so it can
-verify and run the same version. If no matching installation is available,
+Windows this includes a global npm installation of `@j178/prek`. Both the
+plain Cargo version and the official release build with its Git revision
+are accepted. The checker uses the package's Node entry point and ignores
+`PREK_BINARY` so it can verify and run the same version. If no matching installation is available,
 pnpm runs the pinned package on platforms where it supplies a binary.
 Workflow names go to prek over standard input so names with spaces and
 characters such as `&` work through Windows command shims. A lint failure

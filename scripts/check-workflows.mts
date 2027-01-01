@@ -11,6 +11,7 @@ import {
   installedPrek,
   matchesVersion,
   pinnedActionlintBuild,
+  PREK_VERSION,
   stageZizmor,
   ZIZMOR_VERSION,
   zizmorWheel,
@@ -67,7 +68,6 @@ function exitWithFailure(failure: NonNullable<ReturnType<typeof runChecked>>): n
   process.exit(failure.status);
 }
 
-const PREK_VERSION = "0.6.2";
 const ACTIONLINT_REPO = "https://github.com/rhysd/actionlint";
 const ZIZMOR_REPO = "https://github.com/zizmorcore/zizmor-pre-commit";
 const ZIZMOR_REVISION = "c92afdf2c6ca336aaa8f39e2bd8d48f62dbd8e1f";
@@ -140,7 +140,7 @@ function runActionlintHook(files: string[]) {
   const args = ["run", "--config", configPath, "actionlint", "--files0-from", "-"];
   const env = { ...process.env };
   delete env.PREK_BINARY;
-  let local = installedPrek(PREK_VERSION, env);
+  let local = installedPrek(env);
   if (!local && !hasPrekPackage()) {
     local = { command: cargoLintTool("prek", PREK_VERSION), args: [] };
   }

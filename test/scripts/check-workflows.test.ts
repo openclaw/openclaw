@@ -248,13 +248,19 @@ describe("check-workflows", () => {
     const entry = path.join(bin, "prek.js");
     writeFileSync(
       entry,
-      'console.log(process.argv[2] === "--version" ? "prek 0.6.2" : process.argv[2]);',
+      'console.log(process.argv[2] === "--version" ? process.env.VERSION : process.argv[2]);',
     );
-    const env = { PATH: prefix };
-    expect(installedPrek("0.6.2", env, "win32")).toBeUndefined();
+    const env = { PATH: prefix, VERSION: "prek 0.6.2 (8b60ba11d 2026-12-21)" };
+    expect(installedPrek(env, "win32")).toBeUndefined();
     writeFileSync(path.join(prefix, "prek.cmd"), "@exit /b 1");
-    expect(installedPrek("0.6.1", env, "win32")).toBeUndefined();
-    const spec = installedPrek("0.6.2", env, "win32");
+    for (const version of [
+      "prek 0.6.1",
+      "prek 0.6.2 (abcdef012 2026-12-21)",
+      "prek 0.6.2+1 (8b60ba11d 2026-12-21)",
+    ]) {
+      expect(installedPrek({ ...env, VERSION: version }, "win32")).toBeUndefined();
+    }
+    const spec = installedPrek(env, "win32");
     expect(spec).toEqual({ command: process.execPath, args: [entry] });
     const file = ".github/workflows/CI & smoke.yml";
     const result = spawnSync(spec!.command, [...spec!.args, file], { encoding: "utf8", env });
