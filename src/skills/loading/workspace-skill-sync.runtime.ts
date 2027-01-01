@@ -125,6 +125,7 @@ function readSyncedSkillKey(selection: { identity: string; skillName: string }) 
 
 export async function retireWorkspaceSkillGenerations(params: {
   qualified: SyncedSkillGeneration[];
+  registeredConsumers?: string[];
   targetWorkspaceDir: string;
   signal?: AbortSignal;
   stateOwnerPath?: SandboxStateOwnerPath;
@@ -161,7 +162,12 @@ export async function retireWorkspaceSkillGenerations(params: {
         const assertCurrent = guard(assertRetirement);
         assertCurrent();
         const result = await syncSkillsFilesystem(
-          { operation: "retire-generations", target: prepared.target, qualified: params.qualified },
+          {
+            operation: "retire-generations",
+            target: prepared.target,
+            qualified: params.qualified,
+            registeredConsumers: params.registeredConsumers?.map((name) => sha256Hex(name)),
+          },
           assertCurrent,
           phase,
           params.stateOwnerPath,
@@ -581,9 +587,10 @@ export async function syncWorkspaceSkills(params: {
         ...selections.values(),
       ]) {
         if (
-          contextKey === sandboxRuntime.contextKey &&
           destination &&
-          !published.has(destination)
+          !published.has(destination) &&
+          (contextKey === sandboxRuntime.contextKey ||
+            (sandboxRuntime.backend && !released.has(identity)))
         ) {
           released.set(identity, { identity, skillName, destination });
         }
@@ -922,6 +929,7 @@ export async function syncWorkspaceSkills(params: {
           )
         ) {
           legacyRetirements.push({
+            consumer: sandboxRuntime.backend && sha256Hex(sandboxRuntime.backend.runtimeId),
             contextKey: sandboxRuntime.contextKey,
             identity: plan.identity,
             destination: predecessor,
@@ -1444,7 +1452,10 @@ export async function syncWorkspaceSkills(params: {
             retirement.identity === selectedBundle.identity &&
             retirement.contextKey === selectedBundle.contextKey
           ) {
-            retirement.replacement = selectedBundle.destination;
+            if (retirement.replacement !== selectedBundle.destination) {
+              delete retirement.qualified;
+              retirement.replacement = selectedBundle.destination;
+            }
           }
         }
         const previousIndex = generations.findIndex(

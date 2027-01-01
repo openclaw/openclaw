@@ -34,7 +34,12 @@ type SyncedSkillSelection = Pick<SyncedSkillGeneration, "contextKey" | "identity
 export type SyncedSkillRuntime = {
   generations: SyncedSkillGeneration[];
   selections?: SyncedSkillSelection[];
-  legacyRetirements?: (SyncedSkillSelection & { destination: string; replacement?: string })[];
+  legacyRetirements?: (SyncedSkillSelection & {
+    destination: string;
+    replacement?: string;
+    consumer?: string;
+    qualified?: true;
+  })[];
 };
 
 export function isSkillRuntimeDestination(value: unknown): value is string {
@@ -65,6 +70,10 @@ export function parseSyncedSkillRuntime(value: unknown): SyncedSkillRuntime | un
           (retirement) =>
             !validSelection(retirement) ||
             retirement.destination === null ||
+            (retirement.consumer !== undefined &&
+              (typeof retirement.consumer !== "string" ||
+                !/^[a-f0-9]{64}$/u.test(retirement.consumer))) ||
+            (retirement.qualified !== undefined && retirement.qualified !== true) ||
             (retirement.replacement !== undefined &&
               !isSkillRuntimeDestination(retirement.replacement)),
         ))) ||
@@ -137,6 +146,7 @@ export async function planSkillRetirement(
   runtime: SyncedSkillRuntime,
   qualified: readonly SyncedSkillGeneration[],
   verifyNode: (arch: LinuxNodeRuntimeArch) => Promise<boolean>,
+  registeredConsumers?: readonly string[],
 ) {
   const live = new Map(qualified.map((row) => [generationSlot(row), row]));
   const selected = new Map(
@@ -172,12 +182,44 @@ export async function planSkillRetirement(
     const replacement = verified.get(generationSlot(row));
     return !replacement || row === replacement;
   });
-  const legacyRetirements = runtime.legacyRetirements?.filter(
-    (row) => !row.replacement || verified.get(generationSlot(row))?.destination !== row.replacement,
+  const consumers = registeredConsumers && new Set(registeredConsumers);
+  const confirmedByDestination = new Map<string, Set<string>>();
+  const departed = new Map<string, string>();
+  const pending = runtime.legacyRetirements
+    ?.map((row) => ({ ...row }))
+    .filter((row) => {
+      const key = generationSlot(row);
+      const qualified = row.replacement && verified.get(key)?.destination === row.replacement;
+      if (!consumers || !row.consumer) {
+        return !qualified;
+      }
+      if (!consumers.has(row.consumer)) {
+        departed.set(key, row.destination);
+        return false;
+      }
+      if (
+        qualified ||
+        (row.qualified && row.replacement && selected.get(key) === row.replacement)
+      ) {
+        row.qualified = true;
+        const ready = confirmedByDestination.get(row.destination) ?? new Set<string>();
+        ready.add(row.consumer);
+        confirmedByDestination.set(row.destination, ready);
+      } else {
+        delete row.qualified;
+      }
+      return true;
+    });
+  const legacyRetirements = pending?.filter(
+    (row) =>
+      !row.qualified || confirmedByDestination.get(row.destination)?.size !== consumers?.size,
+  );
+  const selections = runtime.selections?.filter(
+    (row) => row.destination !== departed.get(generationSlot(row)),
   );
   return {
     generations,
-    ...(runtime.selections?.length ? { selections: runtime.selections } : {}),
+    ...(selections?.length ? { selections } : {}),
     ...(legacyRetirements?.length ? { legacyRetirements } : {}),
   };
 }
