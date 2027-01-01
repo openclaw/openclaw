@@ -115,7 +115,7 @@ export function unwrapArgvForMutableOperand(argv: string[]) {
         childIndex: dispatch.command ? argv.length - dispatch.command.length : undefined,
         file: dispatch.file,
       });
-      if (dispatch.ambiguousUtility) {
+      if (dispatch.ambiguousUtility && !dispatch.env) {
         ambiguousUtility = true;
         break;
       }
