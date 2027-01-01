@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-operator-authority.types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { resolveTelegramGroupRoute } from "./session-channel-group.js";
 
 export type FreshChildSession = Readonly<{
   agentId: string;
@@ -80,7 +81,9 @@ export function isInProcessDelegatedSessionRun(
     entry.sessionId === run.sessionId &&
     (entry.lifecycleRevision ?? null) === run.lifecycleRevision &&
     (continuation.kind === "requester"
-      ? continuation.sessionKey === target.canonicalKey
+      ? continuation.sessionKey === target.canonicalKey &&
+        authority.channelRecoverySource &&
+        resolveTelegramGroupRoute(target.canonicalKey, entry)
       : entry.spawnedBy === continuation.sessionKey &&
         (entry.parentSessionKey ?? entry.spawnedBy) === continuation.sessionKey) &&
     entry.archivedAt === undefined &&

@@ -49,6 +49,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { GATEWAY_CLIENT_MODES } from "../utils/message-channel.js";
 import { prepareAgentRequestPreflight } from "./agent-turn/agent-request-preflight.js";
 import { createAgentTurnService } from "./agent-turn/agent-turn-service.js";
@@ -374,9 +375,18 @@ async function createHostedCreation(
     | "private"
     | "read-only"
     | "unrelated"
-    | "participant-ceiling";
+    | "participant-ceiling"
+    | "returns-to-group"
+    | "returns-to-group-from-web"
+    | "returns-to-web-chat";
+  const groupKey = "agent:main:telegram:group:-1001234567890:topic:42";
+  const groupAddress = "-1001234567890:topic:42";
   const prepareFollowup = async (kind: FollowupKind) => {
     const original = expectDefined(caller.operatorAuthority, "original non-admin authority");
+    const returns = kind.startsWith("returns-");
+    const inGroup = returns && kind !== "returns-to-web-chat";
+    const targetKey = inGroup ? groupKey : childKey;
+    const targetScope = { ...childScope, sessionKey: targetKey };
     const authority =
       kind === "participant-ceiling"
         ? createAdmittedRunOperatorAuthority({
@@ -396,9 +406,16 @@ async function createHostedCreation(
               },
             },
           })
-        : original;
-    const isChild = kind !== "peer";
-    await upsertSessionEntryCore(childScope, {
+        : returns
+          ? createAdmittedRunOperatorAuthority({
+              ...original,
+              ...(kind !== "returns-to-group-from-web" && {
+                channelRecoverySource: { reference: { version: 1, id: "telegram-person" } },
+              }),
+            })
+          : original;
+    const isChild = kind !== "peer" && !returns;
+    await upsertSessionEntryCore(targetScope, {
       sessionId: "scope-followup-target",
       updatedAt: 1,
       sandbox: "required",
@@ -408,7 +425,24 @@ async function createHostedCreation(
             createdActor: { type: "agent", id: "main" },
             spawnedBy: kind === "unrelated" ? "agent:main:unrelated" : parentKey,
           }
-        : { createdActor: person }),
+        : {
+            createdActor: returns
+              ? { type: "human", source: "profile", id: "someone-else" }
+              : person,
+          }),
+      ...(inGroup && {
+        createdVia: "channel",
+        delivery: normalizeSessionDeliveryState({
+          origin: {
+            provider: "telegram",
+            accountId: "test-bot",
+            chatType: "group",
+            from: `telegram:group:${groupAddress}`,
+            to: `telegram:${groupAddress}`,
+            threadId: 42,
+          },
+        }),
+      }),
       ...(kind === "private" && { visibility: "draft" }),
     });
     if (kind === "read-only") {
@@ -418,16 +452,17 @@ async function createHostedCreation(
         access: "read",
       });
     }
-    const target = expectDefined(loadSessionEntry(childScope), "stored followup target");
+    const target = expectDefined(loadSessionEntry(targetScope), "stored followup target");
     const runId = "scope-followup-" + kind;
     const requestParams = bindInProcessSessionRun(
-      { sessionKey: childKey, agentId: "main", idempotencyKey: runId, message: "Follow up" },
+      { sessionKey: targetKey, agentId: "main", idempotencyKey: runId, message: "Follow up" },
       {
-        sessionKey: childKey,
+        sessionKey: targetKey,
         sessionId: target.sessionId,
         lifecycleRevision: target.lifecycleRevision ?? null,
         runId,
         ...(isChild && { continuation: { kind: "child", sessionKey: parentKey, authority } }),
+        ...(returns && { continuation: { kind: "requester", sessionKey: targetKey, authority } }),
       },
     );
     const principal = {
@@ -439,7 +474,7 @@ async function createHostedCreation(
         operatorRunAuthority: authority,
       },
     } as const;
-    return { requestParams, principal, target };
+    return { requestParams, principal, target, targetKey };
   };
   return {
     ...(await bindTool()),
@@ -527,7 +562,7 @@ async function createHostedCreation(
       return { recover, respond, started };
     },
     followup: async (kind: FollowupKind) => {
-      const { requestParams, principal, target } = await prepareFollowup(kind);
+      const { requestParams, principal, target, targetKey } = await prepareFollowup(kind);
       const admission = await authorizeGatewayRequestPreDispatch({
         method: "agent",
         requestParams,
@@ -544,13 +579,13 @@ async function createHostedCreation(
             authorizeAgentTurnSession({
               cfg,
               principal,
-              sessionKey: childKey,
+              sessionKey: targetKey,
               agentId: "main",
               entry: target,
               agentRequest,
             });
           await expect(recheck(requestParams)).resolves.toBeNull();
-          if (kind === "controlled") {
+          if (kind === "controlled" || kind === "returns-to-group") {
             await expect(recheck({ ...requestParams })).resolves.toMatchObject({
               code: expect.stringMatching(/^(FORBIDDEN|INVALID_REQUEST)$/u),
             });
@@ -591,7 +626,7 @@ async function withHostedCreation(
 }
 
 describe("admitted followup routes", () => {
-  it.each(["controlled", "peer"] as const)(
+  it.each(["controlled", "peer", "returns-to-group"] as const)(
     "runs the %s followup with only session-scoped write",
     async (kind) =>
       withHostedCreation(async (fixture) => {
@@ -599,14 +634,19 @@ describe("admitted followup routes", () => {
       }),
   );
 
-  it.each(["private", "read-only", "unrelated", "participant-ceiling"] as const)(
-    "refuses the %s followup before starting an agent",
-    async (kind) =>
-      withHostedCreation(async (fixture) => {
-        await expect(fixture.followup(kind)).resolves.toMatchObject({
-          code: expect.stringMatching(/^(FORBIDDEN|INVALID_REQUEST)$/u),
-        });
-      }),
+  it.each([
+    "private",
+    "read-only",
+    "unrelated",
+    "participant-ceiling",
+    "returns-to-group-from-web",
+    "returns-to-web-chat",
+  ] as const)("refuses the %s followup before starting an agent", async (kind) =>
+    withHostedCreation(async (fixture) => {
+      await expect(fixture.followup(kind)).resolves.toMatchObject({
+        code: expect.stringMatching(/^(FORBIDDEN|INVALID_REQUEST)$/u),
+      });
+    }),
   );
 });
 
