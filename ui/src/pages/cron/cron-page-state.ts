@@ -750,6 +750,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       if (
         creating &&
         !result.saved &&
+        cronState === cron &&
         scope &&
         (!active || cron.cronForm !== submitted) &&
         !drafts.hasNewCronDraft(scope)
