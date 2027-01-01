@@ -81,7 +81,12 @@ it.for<Scenario>([
             ...(asOwner ? { entries: { main: {} } } : {}),
           },
           plugins: { slots: { memory: "none" } },
-          tools: { profile: "coding", toolSearch: false, sessions: { visibility: "all" } },
+          tools: {
+            profile: "coding",
+            toolSearch: false,
+            sessions: { visibility: "all" },
+            ...(asOwner ? { deny: ["ask_user"] } : {}),
+          },
         }),
         workerMessagesAsUser: asOwner ? "main" : undefined,
         async respond(body, _sessionId, response) {
