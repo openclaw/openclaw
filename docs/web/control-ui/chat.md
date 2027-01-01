@@ -399,7 +399,7 @@ Skill warning? Choose **Cancel reply** and resend. Failed file sends keep your d
 
 **Show context** displays the copy. Only busy chats stop at the last completed reply. [Compacted or reset messages](/reference/session-management-compaction/schema#forks) usually stay in the original chat, which keeps its draft and excludes the side exchange.
 
-Sent chats stay in the sidebar. The latest reopens; switch in its header. Empty ones from wide, non-incognito chats start on first send.
+Sent chats stay in the sidebar. The latest reopens; switch or archive in its header. Empty ones from wide, non-incognito chats start on first send.
 
 ### Session headline
 
