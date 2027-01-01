@@ -105,6 +105,11 @@ const NODE_RUNTIME_VALUE_OPTIONS = new Set([
   "--secure-heap",
   "--secure-heap-min",
   "--stack-trace-limit",
+  "--test-concurrency",
+  "--test-name-pattern",
+  "--test-reporter",
+  "--test-skip-pattern",
+  "--test-timeout",
   "--title",
   "--tls-cipher-list",
   "--trace-event-categories",
@@ -133,6 +138,7 @@ const NODE_RUNTIME_FLAGS = new Set([
   "--experimental-wasm-modules",
   "--experimental-worker",
   "--node-memory-debug",
+  "--test-only",
   "--trace-events-enabled",
   ...[
     "abort-on-uncaught-exception",
@@ -438,6 +444,7 @@ function readNodeOptions(argv: string[], startIndex: number) {
         !value ||
         (!option.hasInlineValue && value.startsWith("-")) ||
         (name === "--input-type" && !/^(?:module|commonjs)(?:-typescript)?$/u.test(value)) ||
+        (name === "--test-reporter" && !/^(?:dot|junit|lcov|spec|tap)$/u.test(value)) ||
         (name === "--stack-trace-limit" && !/^\d+$/u.test(value))
       ) {
         break;
@@ -1098,6 +1105,23 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       const options = readNodeOptions(argv, 1);
       let index = options.index;
       const next = argv[index] ?? "";
+      if (next === "--test") {
+        index = readNodeOptions(argv, index + 1).index;
+        if (argv[index] === "--") {
+          index++;
+        }
+        const file = argv[index];
+        if (
+          index !== argv.length - 1 ||
+          !file ||
+          file === "-" ||
+          (file.startsWith("-") && argv[index - 1] !== "--") ||
+          /[\\*?[\]{}]|[!+@]\(/u.test(file)
+        ) {
+          return { ok: false, message: UNBOUND_INTERPRETER.message };
+        }
+        return { ok: true, argvIndex: baseIndex + index };
+      }
       const diagnostic = next.startsWith("--") ? next.replaceAll("_", "-") : next;
       if (
         (index === argv.length - 1 &&
