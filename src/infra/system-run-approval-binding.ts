@@ -778,15 +778,40 @@ function resolvePayloadWrappers(argv: string[]) {
   return resolveExecWrapperTrustPlan(argv, undefined, "posix-shell");
 }
 
-async function resolveLoginDirectory(directory: string, cwd: string | undefined, argv: string[]) {
+async function resolveLoginDirectory(
+  directory: string,
+  cwd: string | undefined,
+  argv: string[],
+  launch: { cwd?: string; env?: NodeJS.ProcessEnv },
+) {
   if (process.platform !== "win32" || !/^(?:[\\/]|[a-z]:(?![\\/]))/iu.test(directory)) {
     return resolveShellScriptPath(directory, cwd, true);
   }
   const drive = /^\/([a-zA-Z])(?:\/([^:\\]*))?$/u.exec(directory);
-  if (!drive?.[1] || directory.split("/").includes("..") || !path.isAbsolute(argv[0] ?? "")) {
+  if (!drive?.[1] || directory.split("/").includes("..")) {
     return undefined;
   }
-  const launcher = await resolveExternalLauncher(argv, { shellCommand: false });
+  const executable = argv[0] ?? "";
+  let env = launch.env;
+  if (!path.isAbsolute(executable)) {
+    if (looksLikeExplicitPathToken(executable)) {
+      return undefined;
+    }
+    const search =
+      resolveEnvironmentValue(env, "PATH") ?? resolveEnvironmentValue(process.env, "PATH") ?? "";
+    const entries = search.split(";");
+    const ambiguous = entries.findIndex(
+      (entry) => entry && (!path.isAbsolute(entry) || entry !== entry.trim()),
+    );
+    if (ambiguous !== -1) {
+      env = { ...env, PATH: entries.slice(0, ambiguous).join(";") };
+    }
+  }
+  const launcher = await resolveExternalLauncher(argv, {
+    cwd: launch.cwd,
+    env,
+    shellCommand: false,
+  });
   if (!(await isInstalledGitExecutable(launcher, "shell"))) {
     return undefined;
   }
@@ -1192,7 +1217,7 @@ async function prepareMutableFileBindingsForArgv(params: {
           ) {
             return { ok: false, message: APPROVAL_CWD_CHANGE_DENIED_MESSAGE };
           }
-          const resolved = await resolveLoginDirectory(directory, payloadCwd, argv);
+          const resolved = await resolveLoginDirectory(directory, payloadCwd, argv, params);
           if (!resolved) {
             return { ok: false, message: APPROVAL_CWD_CHANGE_DENIED_MESSAGE };
           }

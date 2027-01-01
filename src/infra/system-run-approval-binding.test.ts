@@ -1591,7 +1591,6 @@ describe("mutable file operand binding", () => {
         .replace(/^([a-z]):/iu, (_, drive: string) => "/" + drive.toLowerCase());
       const script = path.join(directory, "report.sh");
       fs.mkdirSync(directory, { recursive: true });
-      fs.writeFileSync(script, "echo report");
       using roots = vi.spyOn(windowsInstallRoots, "getWindowsProgramFilesRoots");
       roots.mockReturnValue([cwd]);
       await withMockedPlatform("win32", async () => {
@@ -1599,14 +1598,42 @@ describe("mutable file operand binding", () => {
           kind: "argv" as const,
           argv: [launcher, "-lc", 'env -C "' + dir + '" sh ./report.sh >out'],
         });
-        const binding = await bind(command(shell, msys), cwd);
-        expect(scriptPaths(binding)).toEqual([script]);
-        await expectRevalidation(binding, cwd);
-        fs.writeFileSync(script, "echo changed");
-        await expectRevalidation(binding, cwd, false);
-        for (const unverified of [command(other, msys), command(shell, "/reports")]) {
-          const result = await prepareSystemRunMutableFileBinding({ command: unverified, cwd });
-          expect(result.ok).toBe(false);
+        const env = { Path: `${path.dirname(shell)};.` };
+        const bare = command("bash.exe", msys);
+        const gateway = {
+          kind: "shell" as const,
+          text: `bash.exe -lc "env -C '${msys}' sh ./report.sh >out"`,
+        };
+        for (const invocation of [command(shell, msys), bare, gateway]) {
+          fs.writeFileSync(script, "echo report");
+          const binding = await bind(invocation, cwd, env);
+          expect(scriptPaths(binding)).toEqual([script]);
+          const recheck = (search = env) =>
+            revalidateSystemRunMutableFileBinding({ binding, cwd, env: search });
+          await expect(recheck()).resolves.toEqual({ ok: true });
+          if (invocation === bare || invocation === gateway) {
+            await expect(recheck({ Path: cwd })).resolves.toMatchObject({ ok: false });
+          }
+          fs.writeFileSync(script, "echo changed");
+          await expect(recheck()).resolves.toEqual({
+            ok: false,
+            message: APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
+          });
+        }
+        for (const [unverified, search] of [
+          [command(other, msys), env],
+          [command(shell, "/reports"), env],
+          [bare, { Path: `${cwd};${env.Path}` }],
+          [bare, { Path: ` ${cwd};${env.Path}` }],
+          [bare, { Path: `./other;${env.Path}` }],
+          [bare, { Path: "" }],
+        ] as const) {
+          const result = await prepareSystemRunMutableFileBinding({
+            command: unverified,
+            cwd,
+            env: search,
+          });
+          expect(result.ok, search.Path).toBe(false);
         }
       });
     });
