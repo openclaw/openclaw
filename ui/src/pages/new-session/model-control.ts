@@ -31,7 +31,6 @@ import { CatalogTargetDiscovery } from "./catalog-target.ts";
 import { resolveHostedEnvironments, resolveHostEnvironmentChoice } from "./hosted-environments.ts";
 import {
   NewSessionModelSelection,
-  restoreSavedModelRef,
   type ModelSelectionChange,
   type NewSessionModelLoadOptions,
 } from "./model-selection.ts";
@@ -41,9 +40,8 @@ import {
   isDraftAccountModelAvailable,
   resolveDraftModelControls,
   resolveDraftAccessProgram,
-  resolveDraftDefaultModelTarget,
   resolveDraftModelSelectionBlockedReason,
-  resolveDraftModelTarget,
+  resolveOfferedThinkingLevel,
   type NewSessionModelMetadata,
 } from "./model-target.ts";
 import { hasNewSessionModelPreference, type NewSessionPreference } from "./preferences.ts";
@@ -77,9 +75,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     | (Pick<UserModelAccount, "authProfileId" | "provider"> & { model: string })
     | undefined;
   private pendingPreference: NewSessionPreference | null | undefined;
-  private reconciledPreference:
-    | { source: NewSessionPreference; applied: NewSessionPreference }
-    | undefined;
   private pendingAgent: GatewayAgentRow | undefined;
   private pendingContext: ApplicationContext | undefined;
   private pendingSelectionGeneration = 0;
@@ -147,7 +142,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
             this.initialModelPending = false;
             if (!this.draftAccount && result.modelSelectionPolicy?.restricted && this.selected) {
               const selection = reconcileDraftModelSelection({
-                recoverEffortLevels: true,
                 model: this.selected,
                 agentRuntime: this.agentRuntime,
                 thinkingLevel: this.thinkingLevel,
@@ -169,16 +163,15 @@ export class NewSessionModelControl extends NewSessionModelSelection {
               !this.draftAccount &&
               this.pendingSelectionGeneration === this.selectionGeneration
             ) {
-              const preference = this.draftPreference;
               if (this.initialModelPending) {
                 this.resetSelection(this.initialModel);
                 this.initialModelPending = false;
-              } else if (preference) {
-                this.selected = preference.model ?? "";
-                this.agentRuntime = preference.agentRuntime;
-                this.thinkingLevel = preference.thinkingLevel ?? "";
-                this.fastMode = preference.fastMode;
-                this.cyberAccessProgram = preference.cyberAccessProgram;
+              } else if (this.pendingPreference) {
+                this.selected = this.pendingPreference.model ?? "";
+                this.agentRuntime = this.pendingPreference.agentRuntime;
+                this.thinkingLevel = this.pendingPreference.thinkingLevel ?? "";
+                this.fastMode = this.pendingPreference.fastMode;
+                this.cyberAccessProgram = this.pendingPreference.cyberAccessProgram;
               }
             }
             this.restoringPreference = false;
@@ -358,7 +351,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.agentId = normalizedAgentId;
       this.metadataClient = undefined;
       this.metadataState = createEmptyDraftModelMetadata();
-      this.reconciledPreference = undefined;
     }
     this.metadataIdentityId = snapshot?.selfUser?.id;
     this.metadataHello = snapshot?.hello;
@@ -519,6 +511,19 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       : this.selected;
   }
 
+  thinkingLevelForSubmission(
+    agent = this.pendingAgent,
+    defaults = this.pendingContext?.sessions.state.result?.defaults,
+  ): string {
+    return resolveOfferedThinkingLevel({
+      model: this.effectiveModel,
+      selection: this,
+      metadata: this.metadataState,
+      agent,
+      defaults,
+    });
+  }
+
   accountSelectionReady(): boolean {
     if (!this.draftAccount) {
       return true;
@@ -536,68 +541,28 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     return isDraftAccountModelAvailable(this.draftAccount, this.catalog, this.agentRuntime);
   }
 
-  private get draftPreference() {
-    const { pendingPreference: pending, reconciledPreference } = this;
-    if (!pending || !reconciledPreference) {
-      return pending;
-    }
-    const { source, applied } = reconciledPreference;
-    return source.model === pending.model &&
-      source.agentRuntime === pending.agentRuntime &&
-      source.thinkingLevel === pending.thinkingLevel
-      ? {
-          ...pending,
-          ...applied,
-          fastMode: source.fastMode === pending.fastMode ? applied.fastMode : pending.fastMode,
-        }
-      : pending;
-  }
-
   private restorePreference() {
     const policy = this.metadataState.modelSelectionPolicy;
     const linkedModel =
       !policy?.restricted && this.initialModel === this.pendingPreference?.model
         ? this.initialModel
         : undefined;
-    const ownChoice = !linkedModel && !policy?.restricted;
-    const confirmed =
-      ownChoice &&
-      !this.metadataState.refreshFailed &&
-      !this.metadataState.pendingProviders?.length;
-    const options = {
-      agent: this.pendingAgent,
-      defaults: this.pendingContext?.sessions.state.result?.defaults,
-      modelSelectionPolicy: policy,
-      catalog: this.catalog,
-      linkedModel,
-    };
-    const preference = this.pendingPreference;
-    const entry = preference?.model
-      ? resolveDraftModelTarget(
-          restoreSavedModelRef(preference.model, this.catalog),
-          undefined,
-          this.catalog,
-          preference.agentRuntime,
-        )?.entry
-      : resolveDraftDefaultModelTarget(options)?.entry;
-    const listed = entry && !(preference?.model && entry.available === false);
-    const current = confirmed || (ownChoice && listed);
     const changed = this.restoreModelPreference(
-      current ? preference : this.draftPreference,
-      options,
-      confirmed && this.modelDefaultsPolicy !== "configured" && this.modelDefaultsPolicy !== null,
+      this.pendingPreference,
+      {
+        agent: this.pendingAgent,
+        defaults: this.pendingContext?.sessions.state.result?.defaults,
+        modelSelectionPolicy: policy,
+        catalog: this.catalog,
+        linkedModel,
+      },
+      !linkedModel &&
+        !this.metadataState.refreshFailed &&
+        !this.metadataState.pendingProviders?.length &&
+        !policy?.restricted &&
+        this.modelDefaultsPolicy !== "configured" &&
+        this.modelDefaultsPolicy !== null,
     );
-    if (preference && current) {
-      this.reconciledPreference = {
-        source: preference,
-        applied: {
-          model: this.selected || undefined,
-          agentRuntime: this.agentRuntime,
-          thinkingLevel: this.thinkingLevel || undefined,
-          fastMode: this.fastMode,
-        },
-      };
-    }
     if (changed) {
       this.notify();
     }
@@ -742,7 +707,12 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     const agentDefaultsAvailable = options.agent !== undefined;
     const { defaultTarget: _defaultTarget, ...modelControls } = resolveDraftModelControls({
       model: this.effectiveModel,
-      selection: this,
+      selection: {
+        agentRuntime: this.agentRuntime,
+        contextWindow: this.contextWindow,
+        thinkingLevel: this.thinkingLevelForSubmission(options.agent, sourceResult?.defaults),
+        fastMode: this.fastMode,
+      },
       metadata: this.metadataState,
       agent: options.agent,
       defaults: sourceResult?.defaults,

@@ -39,7 +39,7 @@ export type ModelSelectionChange = (
   >,
 ) => void;
 
-export function restoreSavedModelRef(model: string, catalog: ModelCatalogEntry[]): string {
+function restoreSavedModelRef(model: string, catalog: ModelCatalogEntry[]): string {
   const separator = model.indexOf("/");
   if (separator <= 0) {
     return model;
@@ -62,6 +62,7 @@ export function restoreSavedModelRef(model: string, catalog: ModelCatalogEntry[]
 
 export abstract class NewSessionModelSelection {
   abstract accessProgramForSubmission(): CyberAccessProgram | undefined;
+  abstract thinkingLevelForSubmission(): string;
   abstract resolveAgentRuntime(): ModelCatalogEntry["agentRuntime"];
   abstract hostedEnvironments(): Array<{ id: string; model?: string }>;
   abstract hostEnvironmentRuntime():
@@ -294,27 +295,26 @@ export abstract class NewSessionModelSelection {
     if (!preference) {
       return false;
     }
-    const reconcile = (recoverEffortLevels: boolean) =>
-      reconcileDraftModelSelection({
-        recoverEffortLevels,
-        model:
-          options.linkedModel ??
-          restoreSavedModelRef(preference.model?.trim() ?? "", options.catalog),
-        agentRuntime: preference.agentRuntime,
-        thinkingLevel: preference.thinkingLevel ?? "",
-        fastMode: preference.fastMode,
-        ...options,
-      });
-    const selection = reconcile(true);
+    const selection = reconcileDraftModelSelection({
+      model:
+        options.linkedModel ??
+        restoreSavedModelRef(preference.model?.trim() ?? "", options.catalog),
+      agentRuntime: preference.agentRuntime,
+      thinkingLevel: preference.thinkingLevel ?? "",
+      fastMode: preference.fastMode,
+      ...options,
+    });
     const accessChanged = this.cyberAccessProgram !== preference.cyberAccessProgram;
     this.cyberAccessProgram = preference.cyberAccessProgram;
-    const changed = this.applyModelSelection(selection) || accessChanged;
-    const stored = reconcile(false);
-    if (selection.repaired && persistRepair && stored.repaired) {
-      this.persistSelection(
-        preference.agentRuntime ? (this.agentRuntime ?? "") : undefined,
-        this.thinkingLevel || stored.thinkingLevel,
-      );
+    const dropsModel = Boolean(preference.model) && !selection.model;
+    const changed =
+      this.applyModelSelection(
+        persistRepair || dropsModel
+          ? selection
+          : { ...selection, thinkingLevel: preference.thinkingLevel ?? "" },
+      ) || accessChanged;
+    if (selection.repaired && persistRepair) {
+      this.persistSelection(preference.agentRuntime ? (this.agentRuntime ?? "") : undefined);
     }
     return changed;
   }
@@ -329,11 +329,11 @@ export abstract class NewSessionModelSelection {
     effectiveModel: string,
     catalogReady: boolean,
   ) {
+    const offeredLevel = this.thinkingLevelForSubmission();
     const selection = reconcileDraftModelSelection({
-      recoverEffortLevels: true,
       model,
       agentRuntime,
-      thinkingLevel: this.thinkingLevel,
+      thinkingLevel: offeredLevel,
       fastMode: this.fastMode,
       ...options,
       modelSwitch: model !== effectiveModel || agentRuntime !== this.agentRuntime,
@@ -343,7 +343,7 @@ export abstract class NewSessionModelSelection {
       selection.agentRuntime === this.agentRuntime &&
       selection.fastMode === this.fastMode &&
       normalizeThinkingOptionValue(selection.thinkingLevel) ===
-        normalizeThinkingOptionValue(this.thinkingLevel)
+        normalizeThinkingOptionValue(offeredLevel)
     ) {
       return false;
     }
@@ -377,11 +377,11 @@ export abstract class NewSessionModelSelection {
     return { target, runtimeChanged };
   }
 
-  protected persistSelection(agentRuntime = this.agentRuntime, thinkingLevel = this.thinkingLevel) {
+  protected persistSelection(agentRuntime = this.agentRuntime) {
     this.onSelectionChange({
       model: this.selected,
       ...(agentRuntime !== undefined ? { agentRuntime } : {}),
-      thinkingLevel,
+      thinkingLevel: this.thinkingLevel,
       fastMode: this.fastMode,
       ...(this.cyberAccessProgram === undefined
         ? {}

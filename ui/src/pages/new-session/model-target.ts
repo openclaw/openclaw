@@ -22,6 +22,7 @@ import {
   resolveChatModelEntry,
 } from "../../lib/chat/model-select-state.ts";
 import {
+  hasConfirmedThinkingLevels,
   normalizeThinkingOptionValue,
   resolveThinkingDisplayProfile,
   resolveThinkingProfileForSession,
@@ -127,11 +128,10 @@ export function resolveDraftModelControls(params: {
     metadata.catalog,
   ] as const;
   const submissionProfile = resolveThinkingProfileForSession(...thinkingArgs);
-  const recovered =
+  const thinkingProfile =
     params.recoverEffortLevels && entry?.reasoning !== false
       ? resolveThinkingDisplayProfile(...thinkingArgs)
       : submissionProfile;
-  const thinkingProfile = recovered;
   const thinkingSession = resolveDraftThinkingTarget(selectedTarget, undefined, selection);
   const thinkingDefaults = {
     modelProvider: defaultTarget?.provider ?? null,
@@ -150,8 +150,8 @@ export function resolveDraftModelControls(params: {
       sessionsResult: null,
     }).options.some((option) => !option.value);
   const keepThinkingReset =
-    (recovered?.thinkingLevels !== submissionProfile?.thinkingLevels ||
-      recovered?.thinkingDefault !== submissionProfile?.thinkingDefault) &&
+    (thinkingProfile?.thinkingLevels !== submissionProfile?.thinkingLevels ||
+      thinkingProfile?.thinkingDefault !== submissionProfile?.thinkingDefault) &&
     !offersReset(thinkingDefaults) &&
     offersReset({
       ...thinkingDefaults,
@@ -352,7 +352,6 @@ export function reconcileDraftModelSelection(params: {
   thinkingLevel: string;
   fastMode?: FastMode;
   modelSwitch?: boolean;
-  recoverEffortLevels?: boolean;
   agent?: GatewayAgentRow;
   defaults?: SessionsListResult["defaults"];
   catalog: ModelCatalogEntry[];
@@ -412,22 +411,26 @@ export function reconcileDraftModelSelection(params: {
   if (!params.thinkingLevel) {
     return { ...selection, thinkingLevel: "", repaired };
   }
-  const resolveProfile = params.recoverEffortLevels
-    ? resolveThinkingDisplayProfile
-    : resolveThinkingProfileForSession;
-  const thinkingProfile = resolveProfile(
-    resolveDraftThinkingTarget(selectedTarget ?? defaultTarget, selected ? undefined : agent, {
-      agentRuntime: params.agentRuntime,
-    }),
-    selected ? undefined : defaults,
-    params.catalog,
+  const thinkingTarget = resolveDraftThinkingTarget(
+    selectedTarget ?? defaultTarget,
+    selected ? undefined : agent,
+    { agentRuntime: params.agentRuntime },
   );
-  const authoritativeLevels = thinkingProfile?.thinkingLevels;
   const normalizedThinking = normalizeThinkingOptionValue(params.thinkingLevel);
-  const supported = authoritativeLevels?.some(
-    (level) => normalizeThinkingOptionValue(level.id) === normalizedThinking,
+  const supported = [resolveThinkingProfileForSession, resolveThinkingDisplayProfile].some(
+    (resolveProfile) => {
+      const levels = resolveProfile(
+        thinkingTarget,
+        selected ? undefined : defaults,
+        params.catalog,
+      )?.thinkingLevels;
+      return (
+        !levels ||
+        levels.some((level) => normalizeThinkingOptionValue(level.id) === normalizedThinking)
+      );
+    },
   );
-  if (targetEntry?.reasoning === false || (authoritativeLevels !== undefined && !supported)) {
+  if (targetEntry?.reasoning === false || !supported) {
     return { ...selection, thinkingLevel: "", repaired: true };
   }
   return {
@@ -435,6 +438,45 @@ export function reconcileDraftModelSelection(params: {
     thinkingLevel: params.thinkingLevel,
     repaired,
   };
+}
+
+export function resolveOfferedThinkingLevel(params: {
+  model: string;
+  selection: Pick<DraftModelControlSelection, "agentRuntime" | "thinkingLevel">;
+  metadata: NewSessionModelMetadata;
+  agent?: GatewayAgentRow;
+  defaults?: SessionsListResult["defaults"];
+}): string {
+  const { model, selection, metadata } = params;
+  const { catalog, modelSelectionPolicy } = metadata;
+  const agent = modelSelectionPolicy?.restricted ? undefined : params.agent;
+  const defaults = modelSelectionPolicy?.restricted ? undefined : params.defaults;
+  if (!selection.thinkingLevel || !metadata.hasSnapshot) {
+    return selection.thinkingLevel;
+  }
+  const target =
+    resolveDraftModelTarget(model, undefined, catalog, selection.agentRuntime) ??
+    resolveDraftDefaultModelTarget({ agent, defaults, catalog, modelSelectionPolicy });
+  if (target?.entry?.reasoning === false) {
+    return "";
+  }
+  const levels = resolveThinkingDisplayProfile(
+    resolveDraftThinkingTarget(target, model ? undefined : agent, {
+      agentRuntime: selection.agentRuntime,
+    }),
+    model ? undefined : defaults,
+    catalog,
+  )?.thinkingLevels;
+  const confirmed = hasConfirmedThinkingLevels(levels);
+  if (!levels || (!confirmed && metadata.status === "error")) {
+    return selection.thinkingLevel;
+  }
+  const value = normalizeThinkingOptionValue(selection.thinkingLevel);
+  return levels.some(
+    (level) => !(confirmed && level.fallback) && normalizeThinkingOptionValue(level.id) === value,
+  )
+    ? selection.thinkingLevel
+    : "";
 }
 
 export function resolveDraftDevicePlacementUnsupportedReason(
