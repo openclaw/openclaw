@@ -103,6 +103,7 @@ async function createDelayedStore(
   });
   const gates: ReturnType<typeof createDeferred<void>>[] = [];
   let nextWrite: (() => Promise<void>) | undefined;
+  let failPrune = false;
   setVoiceCallStateRuntime({
     state: {
       resolveStateDir: () => storePath,
@@ -112,6 +113,13 @@ async function createDelayedStore(
         });
         return {
           ...store,
+          async count() {
+            if (failPrune && options.namespace === "call-record-events") {
+              failPrune = false;
+              throw new Error("Synthetic post-commit prune failure");
+            }
+            return store.count();
+          },
           async register(...args: Parameters<typeof store.register>) {
             if (options.namespace === "call-record-events" && nextWrite) {
               const hold = nextWrite;
@@ -171,6 +179,9 @@ async function createDelayedStore(
           }),
         ),
       ),
+    failNextPrune() {
+      failPrune = true;
+    },
     holdNextWrite(this: void) {
       const entered = createDeferred<void>();
       const release = createDeferred<void>();
@@ -376,6 +387,33 @@ it("releases only the matching leg and never grants callback admission retroacti
   });
   expect(store.manager.getCallByProviderCallId("prov-return")).toBeUndefined();
   expect((await store.read("held"))?.providerCallId).toBe("prov-held");
+});
+
+it("publishes a committed requester outcome once even if history pruning fails", async () => {
+  const store = await createDelayedStore({ initialize: false });
+  await store.persist("held", "leg", { metadata: { requesterConsult: true } });
+  vi.spyOn(store.provider, "getCallStatus").mockResolvedValue({
+    status: "unknown",
+    isTerminal: false,
+    isUnknown: true,
+  });
+  const updates = vi.fn();
+  store.manager.onCallUpdated = updates;
+  await store.initialize();
+  store.failNextPrune();
+  await store.manager.processEvent({
+    type: "call.ended",
+    callId: "held",
+    providerCallId: "leg",
+    id: "carrier-end",
+    reason: "completed",
+    timestamp: Date.now(),
+  });
+  expect(await store.manager.confirmEnded("held", "leg")).toBe(false);
+  expect((await store.read("held"))?.endReason).toBe("completed");
+  expect(updates).toHaveBeenCalledTimes(1);
+  expect(store.manager.getPendingRecoveries()).toEqual([]);
+  expect((await store.manager.initiateCall("+15550000002")).success).toBe(true);
 });
 
 it("preserves the confirmed carrier result while cleanup is in flight", async () => {

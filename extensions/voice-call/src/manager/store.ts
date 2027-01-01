@@ -348,7 +348,16 @@ export async function persistCallRecord(
       await stores.events.register(eventKey, { ...encoded.meta, ...order }, options);
     } else {
       await stores.events.register(eventKey, { ...encoded.meta, ...order });
-      await pruneCallRecordEvents(stores);
+      try {
+        await pruneCallRecordEvents(stores);
+      } catch (error) {
+        if (!encoded.meta.settled) {
+          throw error;
+        }
+        console.warn(
+          "[voice-call] Requester outcome saved; history cleanup deferred until the next write.",
+        );
+      }
     }
   } catch (err) {
     console.error("[voice-call] Failed to persist call record:", err);

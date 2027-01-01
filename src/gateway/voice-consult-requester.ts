@@ -45,6 +45,10 @@ const unavailable = () =>
 
 export async function captureVoiceConsultRequesterV1(target: Target) {
   const { agentId, sessionKey, sessionId, storePath } = target;
+  const scope = getPluginRuntimeGatewayRequestScope();
+  if (scope?.pluginId !== "voice-call" || scope.pluginOrigin !== "bundled") {
+    throw unavailable();
+  }
   const caller = getGatewayToolCallerIdentity();
   if (
     !sessionId ||
@@ -54,8 +58,7 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
   ) {
     throw unavailable();
   }
-  const resolve =
-    caller.gatewayContextResolver ?? getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
+  const resolve = caller.gatewayContextResolver ?? scope.resolveGatewayContext;
   if (!resolve) {
     throw unavailable();
   }
