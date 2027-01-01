@@ -88,9 +88,11 @@ it.skipIf(!process.geteuid)(
   },
 );
 
-it.skipIf(!process.geteuid)(
-  "does not infer manager absence from a container marker when a runtime bus may exist",
-  async () => {
+it
+  .skipIf(!process.geteuid)
+  .each(["default runtime", "XDG runtime", "lookup error", "system"] as const)(
+  "does not infer manager absence from a container marker with a %s bus",
+  async (kind) => {
     const root = tempDirs.make("systemd-bus-");
     await fs.writeFile(`${root}/container`, "docker\n");
     const directory = await fs.stat(root);
@@ -102,24 +104,25 @@ it.skipIf(!process.geteuid)(
     });
     const env = { ...serviceEnv("bus"), DBUS_SESSION_BUS_ADDRESS: undefined };
     const runtimeBus = `${env.XDG_RUNTIME_DIR}/bus`;
-    let present = `/run/user/${process.geteuid?.()}/bus`;
+    const busPath = {
+      "default runtime": `/run/user/${process.geteuid?.()}/bus`,
+      "XDG runtime": runtimeBus,
+      "lookup error": runtimeBus,
+      system: "/run/dbus/system_bus_socket",
+    }[kind];
     vi.spyOn(fs, "lstat").mockImplementation(async (file) => {
       if (file === "/run/systemd") {
         return directory;
       }
-      if (file === present) {
-        return bus;
+      if (file !== busPath) {
+        throw missing();
       }
-      if (!present && file === runtimeBus) {
+      if (kind === "lookup error") {
         throw Object.assign(new Error("unreadable bus"), { code: "EACCES" });
       }
-      throw missing();
+      return bus;
     });
 
-    expect(await areSystemdServicePathsAbsent(env)).toBe(false);
-    present = runtimeBus;
-    expect(await areSystemdServicePathsAbsent(env)).toBe(false);
-    present = "";
     expect(await areSystemdServicePathsAbsent(env)).toBe(false);
   },
 );

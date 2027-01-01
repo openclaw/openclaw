@@ -188,9 +188,13 @@ export async function areSystemdServicePathsAbsent(
       if (candidate === "/run/systemd" && stat.isDirectory()) {
         const entries = await fs.readdir(candidate, { withFileTypes: true });
         if (entries.length === 1 && entries[0]?.name === "container" && entries[0].isFile()) {
-          for (const dir of runtimeRoots) {
+          const busPaths = [
+            ...runtimeRoots.map((dir) => path.posix.join(dir, "bus")),
+            "/run/dbus/system_bus_socket",
+          ];
+          for (const busPath of busPaths) {
             checkDeadline?.();
-            if (await pathEntryExists(path.posix.join(dir, "bus"))) {
+            if (await pathEntryExists(busPath)) {
               return false;
             }
           }
