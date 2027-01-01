@@ -77,8 +77,11 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
     const prune = {
       ...(entry.sessionKey.startsWith("worktree-dependencies:")
         ? { idleHours: 0, maxAgeDays: 0 }
-        : resolveSandboxConfigForAgent(params.config, resolveSandboxAgentId(entry.sessionKey))
-            .prune),
+        : resolveSandboxConfigForAgent(
+            params.config,
+            resolveSandboxAgentId(entry.sessionKey),
+            entry,
+          ).prune),
       now,
     };
     const retire = shouldPruneSandboxRegistryEntry(entry, prune)

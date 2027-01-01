@@ -3,12 +3,14 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import type { AgentSandboxConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import type { SandboxRegistryEntry } from "./registry.js";
 import { acquireSandboxGatewayOwner } from "./registry.test-support.js";
 import { captureSandboxStateOwner } from "./state-owner.js";
+import type { SandboxIsolationSubject } from "./types.js";
 
 let maybePruneSandboxes: typeof import("./prune.js").maybePruneSandboxes;
 let BROWSER_BRIDGES: typeof import("./browser-bridges.js").BROWSER_BRIDGES;
@@ -95,6 +97,7 @@ vi.mock("../../plugin-sdk/browser-bridge.js", () => ({
   stopBrowserBridgeServer: bridgeMocks.stopBrowserBridgeServer,
 }));
 
+const DAY_MS = 24 * 60 * 60 * 1000;
 const prunePolicy = { idleHours: 1, maxAgeDays: 0 };
 const pruneConfig: OpenClawConfig = {
   agents: { defaults: { sandbox: { mode: "all", prune: prunePolicy } } },
@@ -444,6 +447,87 @@ describe("maybePruneSandboxes", () => {
       );
     }
   });
+
+  const limits: Record<string, Pick<AgentSandboxConfig, "prune">[]> = {
+    unset: [],
+    "only a later idle limit": [{ prune: { idleHours: 96 } }],
+    "only a later age limit": [{ prune: { maxAgeDays: 30 } }],
+    "a passed limit of this agent": [{}, { prune: { idleHours: 48 } }],
+    "both 0": [{ prune: { idleHours: 0, maxAgeDays: 0 } }],
+  };
+  it.each(
+    (["ssh", "docker"] as const).flatMap((backend) =>
+      (["rw", "ro", "none"] as const).flatMap((workspaceAccess) =>
+        Object.keys(limits).flatMap((limit) =>
+          (["defaults", "agent"] as const).map((setIn) => ({
+            backend,
+            workspaceAccess,
+            setIn,
+            limit,
+          })),
+        ),
+      ),
+    ),
+  )(
+    "keeps only a writable agent-wide SSH workspace past the default limits: $backend, $workspaceAccess, set in $setIn, limits $limit",
+    async ({ backend, workspaceAccess, setIn, limit }) => {
+      const [defaults, main] = limits[limit]!;
+      const aged = { createdAtMs: Date.now() - 10 * DAY_MS, lastUsedAtMs: Date.now() - 3 * DAY_MS };
+      const settings = { backend, workspaceAccess };
+      const otherSettings = {
+        backend: backend === "ssh" ? "docker" : "ssh",
+        workspaceAccess: workspaceAccess === "rw" ? "ro" : "rw",
+      };
+      const perAgent = setIn === "agent" ? settings : undefined;
+      configMocks.getRuntimeConfig.mockReturnValue({
+        agents: {
+          defaults: {
+            sandbox: { mode: "all", ...(perAgent ? otherSettings : settings), ...defaults },
+          },
+          ...((perAgent || main) && { entries: { main: { sandbox: { ...perAgent, ...main } } } }),
+        },
+      });
+      const { registerSandboxBackend } = await import("./backend.js");
+      const { resolveSandboxWorkspaceLayoutPaths } = await import("./shared.js");
+      const registration = { factory: vi.fn(), manager: backendMocks };
+      using restore = new DisposableStack();
+      for (const id of ["ssh", "remote-plugin"]) {
+        restore.defer(registerSandboxBackend(id, registration));
+      }
+      const key = (
+        scope: "agent" | "session" | "shared",
+        isolationSubject?: SandboxIsolationSubject,
+        agentId = "main",
+      ) =>
+        resolveSandboxWorkspaceLayoutPaths({
+          cfg: { scope, workspaceAccess, workspaceRoot: "/sandboxes" },
+          rawSessionKey: `agent:${agentId}:main`,
+          isolationSubject,
+        }).scopeKey;
+      const row = (name: string, sessionKey: string, backendId = "ssh") =>
+        entry(name, "main", { ...aged, backendId, sessionKey });
+      const entries = [
+        row("agent", key("agent")),
+        row("deleted-agent", key("agent", undefined, "deleted")),
+        row("person", key("agent", { kind: "profile", profileId: "guest" })),
+        row("shared", key("shared")),
+        row("chat", key("session")),
+        row("library-chat", key("agent", { kind: "session", sessionKey: "agent:main:main" })),
+        row("docker-agent", key("agent"), "docker"),
+        row("plugin-agent", key("agent"), "remote-plugin"),
+      ];
+      registryMocks.readRegistry.mockResolvedValue({ entries });
+      await maybePruneSandboxes();
+      const removed = new Set(
+        backendMocks.removeRuntime.mock.calls.map(([params]) => params.entry.containerName),
+      );
+      const names = entries.map(({ containerName }) => containerName);
+      const agentKept = backend === "ssh" && workspaceAccess === "rw" && !main;
+      expect(names.filter((name) => !removed.has(name))).toEqual(
+        limit === "both 0" ? names : agentKept ? ["agent"] : [],
+      );
+    },
+  );
 
   it.each(["orphan recovery", "runtime removal", "invalid timestamp"])(
     "settles registry cleanup after %s",

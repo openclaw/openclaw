@@ -28,6 +28,7 @@ import {
   DEFAULT_SANDBOX_WORKDIR,
   DEFAULT_SANDBOX_WORKSPACE_ROOT,
 } from "./constants.js";
+import { isAgentSandboxScope } from "./shared.js";
 import { isToolAllowed, resolveSandboxToolPolicyForAgent } from "./tool-policy.js";
 import {
   SANDBOX_DEFAULT_TOOL_ALLOW,
@@ -182,10 +183,13 @@ function resolveSandboxBrowserConfig(
 function resolveSandboxPruneConfig(
   globalPrune?: Partial<SandboxPruneConfig>,
   agentPrune?: Partial<SandboxPruneConfig>,
+  withoutDefaults = false,
 ): SandboxPruneConfig {
+  const idleHours = agentPrune?.idleHours ?? globalPrune?.idleHours;
+  const maxAgeDays = agentPrune?.maxAgeDays ?? globalPrune?.maxAgeDays;
   return {
-    idleHours: agentPrune?.idleHours ?? globalPrune?.idleHours ?? DEFAULT_SANDBOX_IDLE_HOURS,
-    maxAgeDays: agentPrune?.maxAgeDays ?? globalPrune?.maxAgeDays ?? DEFAULT_SANDBOX_MAX_AGE_DAYS,
+    idleHours: idleHours ?? (withoutDefaults ? 0 : DEFAULT_SANDBOX_IDLE_HOURS),
+    maxAgeDays: maxAgeDays ?? (withoutDefaults ? 0 : DEFAULT_SANDBOX_MAX_AGE_DAYS),
   };
 }
 
@@ -322,6 +326,7 @@ export function resolveSandboxWorkspaceMountConfigForAgent(
 export function resolveSandboxConfigForAgent(
   cfg?: OpenClawConfig,
   agentId?: string,
+  pruneEntry?: { backendId?: string; sessionKey: string },
 ): SandboxConfig {
   const agent = cfg?.agents?.defaults?.sandbox;
 
@@ -336,6 +341,12 @@ export function resolveSandboxConfigForAgent(
   );
   const scopedAgentSandbox = scope === "shared" ? undefined : agentSandbox;
   const mounts = resolveSandboxWorkspaceMountConfig(agent, agentSandbox, agentId);
+  const holdsOnlyCopyOfAgentFiles =
+    agentConfig !== undefined &&
+    pruneEntry?.backendId === "ssh" &&
+    isAgentSandboxScope(pruneEntry.sessionKey) &&
+    mounts.backend === "ssh" &&
+    mounts.workspaceAccess === "rw";
 
   return {
     mode: mounts.mode,
@@ -353,6 +364,10 @@ export function resolveSandboxConfigForAgent(
     ssh: resolveSandboxSshConfig(runtime.sshWorkspaceRoot, agent?.ssh, scopedAgentSandbox?.ssh),
     browser: resolveSandboxBrowserConfig(agent?.browser, scopedAgentSandbox?.browser),
     tools: toolPolicy,
-    prune: resolveSandboxPruneConfig(agent?.prune, scopedAgentSandbox?.prune),
+    prune: resolveSandboxPruneConfig(
+      agent?.prune,
+      scopedAgentSandbox?.prune,
+      holdsOnlyCopyOfAgentFiles,
+    ),
   };
 }

@@ -119,6 +119,8 @@ Per-agent settings override these. With `scope: "shared"`, per-agent `docker`, `
 
 Sandboxes past an idle or age limit are removed in the background, at most every five minutes. A sandbox in use is kept.
 
+The default limits do not apply to the sandbox of a configured agent (scope `agent`) with the `ssh` backend and `workspaceAccess: "rw"`. Limits you set always apply. See [what stays on the remote machine](/gateway/sandboxing/ssh-backend#remote-workspace).
+
 <a id="sandbox-details" />
 
 ### Backend
