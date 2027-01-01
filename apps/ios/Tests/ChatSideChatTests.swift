@@ -181,11 +181,14 @@ struct ChatSideChatTests {
 
         app.apply(.dropped, to: .operator, route: nil)
         #expect(visit.keepsVoiceNote(owned: true, in: app))
+        #expect(!visit.canSendAndSwitch(in: app))
         app.apply(.connected(account), to: .operator, route: nil)
         #expect(visit.keepsVoiceNote(owned: true, in: app))
+        #expect(visit.canSendAndSwitch(in: app))
         #expect(!visit.keepsVoiceNote(owned: false, in: app))
         app.apply(.connected(GatewaySessionInfo(profileID: "ben")), to: .operator, route: nil)
         #expect(!visit.keepsVoiceNote(owned: true, in: app))
+        #expect(!visit.canSendAndSwitch(in: app))
         app.connectedGatewayID = "gateway-b"
         app.apply(.connected(account), to: .operator, route: nil)
         #expect(!visit.keepsVoiceNote(owned: true, in: app))

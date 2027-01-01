@@ -307,6 +307,11 @@ struct ChatSideChatVisit: Identifiable {
     let model: OpenClawChatViewModel
     private let owner: ChatSideChatOwner?
 
+    func canSendAndSwitch(in appModel: NodeAppModel) -> Bool {
+        guard let owner else { return true }
+        return appModel.connection.operator.connectedInfo != nil && owner == ChatSideChatOwner.current(in: appModel)
+    }
+
     func keepsVoiceNote(owned: Bool, in appModel: NodeAppModel) -> Bool {
         guard owned, let owner = self.owner, owner.gateway == appModel.chatViewModelOwnerID else { return false }
         guard let connected = appModel.connection.operator.connectedInfo else { return true }
@@ -380,6 +385,7 @@ struct ChatSideChatSheet: View {
     /// The presenter decides whether a closed sheet's chat ends or is kept for a reconnect.
     let onClose: () -> Void
     var switcher: ChatSideChatSwitcher?
+    @Environment(NodeAppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
 
     private var title: String {
@@ -389,6 +395,7 @@ struct ChatSideChatSheet: View {
     }
 
     var body: some View {
+        let canSendAndSwitch = self.visit.canSendAndSwitch(in: self.appModel)
         NavigationStack {
             OpenClawChatView(
                 viewModel: self.visit.model,
@@ -397,6 +404,8 @@ struct ChatSideChatSheet: View {
                 assistantName: self.assistantName,
                 showsAssistantAvatars: false,
                 composerChrome: .clean,
+                isComposerEnabled: canSendAndSwitch,
+                allowsOfflineDraft: true,
                 showsEmptyStateNotice: false,
                 showsTurnRecap: false,
                 dictationControl: self.dictationControl,
@@ -410,7 +419,7 @@ struct ChatSideChatSheet: View {
                                 agentID: self.visit.model.currentSessionTarget.agentID,
                                 agentName: self.assistantName)
                                 .id(self.visit.model.sessionKey)
-                            self.behindNotice
+                            self.behindNotice.disabled(!canSendAndSwitch)
                         }))
                 .openClawChatComposerPanels(viewModel: self.visit.model)
                 .environment(\.openClawChatArtifactStage, nil)
@@ -420,10 +429,13 @@ struct ChatSideChatSheet: View {
                 .toolbar {
                     OpenClawSheetCloseItem(identifier: "chat-side-chat-close") { self.dismiss() }
                     if let switcher, !switcher.chats.isEmpty {
-                        ToolbarItem(placement: .principal) { self.titleMenu(switcher) }
+                        ToolbarItem(placement: .principal) {
+                            self.titleMenu(switcher).disabled(!canSendAndSwitch)
+                        }
                         if !self.visit.model.isAwaitingSessionOpen {
                             ToolbarItem(placement: .topBarTrailing) {
                                 Button("New side chat", systemImage: "square.and.pencil", action: switcher.startNew)
+                                    .disabled(!canSendAndSwitch)
                                     .accessibilityIdentifier("chat-side-chat-new")
                             }
                         }

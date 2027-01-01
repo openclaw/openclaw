@@ -142,7 +142,7 @@ Select a session to chat by text or voice. Tap its title for **Dashboard**.
 
 ### Attachments
 
-Hold the microphone and choose **Record Voice Note**. Record without time limits. **Send** sends only audio. × discards it. Your draft stays. Interruptions or leaving the app stop recording but keep the note. Saved Side Chats keep notes visible offline.
+Hold the microphone and choose **Record Voice Note**. Record indefinitely. **Send** sends only audio, keeping your draft. Interruptions or leaving the app stop recording but keep the note. In saved Side Chats, discard with × offline or send after reconnecting.
 
 Add images via Photos, Camera, Files, paste, sharing, or drag screenshot previews into the composer. **+ → File** accepts audio/video, PDFs, text/code, CSV, JSON, Markdown, ZIP, and Office documents. Gateway limits:
 
