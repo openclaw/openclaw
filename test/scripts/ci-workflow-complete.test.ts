@@ -841,7 +841,7 @@ ${check.run}
     const result = run(
       root,
       `xcodebuild() { printf '%s\\n' "$*" >> "$TRACE"; return 7; }
-python3() { printf '%s\\n' "$*" >> "$TRACE"; }
+node() { printf '%s\\n' "$*" >> "$TRACE"; }
 ${ciStep("ios-build", "Run focused iOS lifecycle simulator tests").run!}`,
       { IOS_CI_PHASE: "tests", IOS_MAIN_TIER: "false", IOS_SIMULATOR_ID: "fixture-simulator" },
     );
@@ -849,7 +849,7 @@ ${ciStep("ios-build", "Run focused iOS lifecycle simulator tests").run!}`,
     const commands = readFileSync(path.join(root, "trace"), "utf8").trim().split("\n");
     expect(commands).toHaveLength(2);
     expect(commands[0]).toContain("OpenClawLifecycleTests.xcresult");
-    expect(commands[1]).toBe("scripts/ios-access-restart-proof.py fixture-simulator");
+    expect(commands[1]).toBe(".ci-harness/scripts/ios-access-restart-proof.mjs fixture-simulator");
   });
 
   it.each([

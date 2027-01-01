@@ -123,6 +123,7 @@ import ai.openclaw.app.voice.TalkChime
 import ai.openclaw.app.voice.TalkChimePlayer
 import ai.openclaw.app.voice.TalkFailureNotice
 import ai.openclaw.app.voice.TalkModeManager
+import ai.openclaw.app.voice.TalkPresentation
 import ai.openclaw.app.voice.TalkPttOnceStart
 import ai.openclaw.app.voice.TalkPttStopPayload
 import ai.openclaw.app.voice.VoiceConversationRole
@@ -130,6 +131,7 @@ import ai.openclaw.app.voice.VoiceWakeManager
 import ai.openclaw.app.voice.VoiceWakeMatch
 import ai.openclaw.app.voice.VoiceWakePreferences
 import ai.openclaw.app.voice.VoiceWakeSuppressionReason
+import ai.openclaw.app.voice.VoiceWakeWordsSave
 import ai.openclaw.app.voice.playbackAttributes
 import ai.openclaw.app.voice.requestSpeechAudioFocus
 import ai.openclaw.app.wear.WearProxyBridge
@@ -172,6 +174,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -1000,10 +1003,8 @@ class NodeRuntime internal constructor(
   private val voiceWakeWordsLock = Any()
   private var voiceWakeWordsRevision = 0L
   private var voiceWakeWordsGatewayStableId: String? = null
-  private val _voiceWakeWordsSaving = MutableStateFlow(false)
-  val voiceWakeWordsSaving: StateFlow<Boolean> = _voiceWakeWordsSaving.asStateFlow()
-  private val _voiceWakeWordsNoticeText = MutableStateFlow<NativeText?>(null)
-  val voiceWakeWordsNoticeText: StateFlow<String?> = _voiceWakeWordsNoticeText.resolveOptionalNativeText()
+  private val voiceWakeWordsSaveState = MutableStateFlow<VoiceWakeWordsSave?>(null)
+  internal val voiceWakeWordsSave: StateFlow<VoiceWakeWordsSave?> = voiceWakeWordsSaveState.asStateFlow()
 
   private val externalAudioCaptureActive = MutableStateFlow(false)
   private val _voiceCaptureMode = MutableStateFlow(VoiceCaptureMode.Off)
@@ -1890,8 +1891,7 @@ class NodeRuntime internal constructor(
     talkSetupRefreshGuard.invalidate()
     _talkSetupReadiness.value = GatewayTalkSetupReadiness.unverified()
     voiceWakeWordsSaveSeq.incrementAndGet()
-    _voiceWakeWordsSaving.value = false
-    _voiceWakeWordsNoticeText.value = null
+    voiceWakeWordsSaveState.value = null
     cronRefreshGuard.invalidate()
     _cronStatus.value = GatewayCronStatus(enabled = false, jobs = 0, nextWakeAtMs = null)
     _cronJobs.value = emptyList()
@@ -2353,6 +2353,9 @@ class NodeRuntime internal constructor(
 
   val talkModeStatusText: StateFlow<String>
     get() = talkMode.statusText
+
+  internal val talkPresentation: Flow<TalkPresentation>
+    get() = talkMode.presentation
 
   internal val talkFailureNotice: StateFlow<TalkFailureNotice?>
     get() = talkMode.failureNotice
@@ -2943,7 +2946,7 @@ class NodeRuntime internal constructor(
     }
   }
 
-  fun dismissExecApprovalsNotice(expected: GatewayExecApprovalNotice) {
+  internal fun dismissExecApprovalsNotice(expected: GatewayExecApprovalNotice) {
     // A stale banner callback must not clear a replacement publication or overwrite newer rows.
     mutableExecApprovalInbox.update { inbox ->
       if (inbox.notice == expected) inbox.copy(notice = null) else inbox
@@ -3976,6 +3979,10 @@ class NodeRuntime internal constructor(
       localMicOwner != null || !isVoiceCaptureModeActive(VoiceCaptureMode.Off)
     }
 
+  internal fun isLocalMicrophoneInUse(): Boolean = synchronized(voiceCaptureOwnershipLock) { localMicOwner != null }
+
+  internal suspend fun checkTalkSetup(): GatewayTalkSetupReadiness = refreshTalkSetupReadinessFromGateway()
+
   internal fun tryAcquireVoiceNoteMic(): Boolean = setLocalMicActive(LocalMicOwner.VoiceNote, true)
 
   internal fun releaseVoiceNoteMic() {
@@ -4327,18 +4334,17 @@ class NodeRuntime internal constructor(
     if (mode == NodeRuntimeMode.ScreenshotFixture) {
       prefs.setVoiceWakeWords(sanitized)
       voiceWakeManager.updateTriggerWords(sanitized)
-      _voiceWakeWordsNoticeText.value = nativeText("Wake words saved")
+      voiceWakeWordsSaveState.value = VoiceWakeWordsSave.Saved
       return
     }
     val gatewayScope = captureGatewayDataScope()
     if (gatewayScope == null || !isVoiceWakeWordsReadyFor(gatewayScope.stableId)) {
-      _voiceWakeWordsNoticeText.value = nativeText("Connect to a Gateway to save wake words")
+      voiceWakeWordsSaveState.value = VoiceWakeWordsSave.Failed
       return
     }
     val saveSeq = voiceWakeWordsSaveSeq.incrementAndGet()
     val requestRevision = currentVoiceWakeWordsRevision()
-    _voiceWakeWordsSaving.value = true
-    _voiceWakeWordsNoticeText.value = null
+    voiceWakeWordsSaveState.value = VoiceWakeWordsSave.Saving
     scope.launch {
       var published = false
       try {
@@ -4359,8 +4365,7 @@ class NodeRuntime internal constructor(
                 gatewayStableId = gatewayScope.stableId,
                 expectedRevision = requestRevision,
               )
-              _voiceWakeWordsSaving.value = false
-              _voiceWakeWordsNoticeText.value = nativeText("Wake words saved")
+              voiceWakeWordsSaveState.value = VoiceWakeWordsSave.Saved
             }
           }
       } catch (_: CancellationException) {
@@ -4368,16 +4373,18 @@ class NodeRuntime internal constructor(
       } catch (err: Throwable) {
         Log.d("OpenClawRuntime", "voicewake.set failed: ${err.message ?: err::class.java.simpleName}")
         if (saveSeq == voiceWakeWordsSaveSeq.get() && isGatewayDataScopeCurrent(gatewayScope)) {
-          _voiceWakeWordsSaving.value = false
-          _voiceWakeWordsNoticeText.value = nativeText("Could not save wake words")
+          voiceWakeWordsSaveState.value = VoiceWakeWordsSave.Failed
         }
       } finally {
         if (!published && saveSeq == voiceWakeWordsSaveSeq.get() && !isGatewayDataScopeCurrent(gatewayScope)) {
-          _voiceWakeWordsSaving.value = false
-          _voiceWakeWordsNoticeText.value = null
+          voiceWakeWordsSaveState.value = null
         }
       }
     }
+  }
+
+  internal fun acknowledgeVoiceWakeWordsSave() {
+    voiceWakeWordsSaveState.compareAndSet(VoiceWakeWordsSave.Saved, null)
   }
 
   internal fun setVoiceWakeBackgroundListeningAllowed(allowed: Boolean) {
@@ -8723,6 +8730,36 @@ class NodeRuntime internal constructor(
       }
     }
     reconcilePendingExecApprovalWrites(gatewayScope)
+    refreshExecApprovalRecords(gatewayScope)
+  }
+
+  /** Restores finished reviews after a restart. The inbox works without them. */
+  private suspend fun refreshExecApprovalRecords(gatewayScope: GatewayDataScope) {
+    val methodsSnapshot = captureGatewayMethods()
+    if (methodsSnapshot.approvalRpcFamily != GatewayApprovalRpcFamily.Canonical || gatewayAdvertisesMethod("approval.history") != true) return
+    val records =
+      try {
+        val response =
+          requestGatewayApprovalData(
+            gatewayScope = gatewayScope,
+            methodsSnapshot = methodsSnapshot,
+            method = "approval.history",
+            paramsJson = buildJsonObject { put("limit", JsonPrimitive(50)) }.toString(),
+          )
+        parseGatewayExecApprovalHistory(response, json, identityStore.loadOrCreate().deviceId)
+      } catch (err: CancellationException) {
+        throw err
+      } catch (_: Throwable) {
+        return
+      }
+    publishGatewayApprovalData(gatewayScope, methodsSnapshot) {
+      synchronized(execApprovalsStateLock) {
+        mutableExecApprovalInbox.update { inbox ->
+          val pendingIds = inbox.approvals.mapTo(mutableSetOf()) { it.id }
+          inbox.copy(records = mergeExecApprovalRecords(inbox.records, records.filterNot { it.request.id in pendingIds }))
+        }
+      }
+    }
   }
 
   private suspend fun refreshExecApprovalFromGateway(
@@ -8771,7 +8808,7 @@ class NodeRuntime internal constructor(
                 lookup
                   .takeIf { mutableExecApprovalInbox.value.approvals.any { it.id == id } }
                   ?.let(::gatewayExecApprovalRemoteTerminalNotice)
-              markExecApprovalResolved(id, notice)
+              markExecApprovalResolved(id, notice, lookup)
             }
           }
         }
@@ -9069,7 +9106,7 @@ class NodeRuntime internal constructor(
               (retained + row)
                 .filterActiveExecApprovals()
                 .sortedBy { it.createdAtMs ?: Long.MAX_VALUE }
-            mutableExecApprovalInbox.update { it.copy(approvals = nextRows) }
+            mutableExecApprovalInbox.update { it.withApprovals(nextRows) }
             scheduleExecApprovalExpiryPrune(nextRows)
           }
         }
@@ -9169,7 +9206,7 @@ class NodeRuntime internal constructor(
           }
         ).filterActiveExecApprovals()
           .sortedBy { it.createdAtMs ?: Long.MAX_VALUE }
-      mutableExecApprovalInbox.update { it.copy(approvals = nextRows) }
+      mutableExecApprovalInbox.update { it.withApprovals(nextRows) }
       scheduleExecApprovalExpiryPrune(nextRows)
     }
   }
@@ -9184,6 +9221,7 @@ class NodeRuntime internal constructor(
   private fun markExecApprovalResolved(
     id: String,
     notice: GatewayExecApprovalNotice?,
+    terminal: GatewayExecApprovalSnapshot.Terminal? = null,
   ) {
     synchronized(execApprovalsStateLock) {
       resolvedExecApprovalIds.add(id)
@@ -9191,7 +9229,7 @@ class NodeRuntime internal constructor(
       execApprovalsRefreshSeq.incrementAndGet()
       // One publication prevents consumers from pairing a terminal notice with its actionable card.
       mutableExecApprovalInbox.update { inbox ->
-        inbox.copy(approvals = inbox.approvals.filterNot { it.id == id }, refreshing = false, notice = notice ?: inbox.notice)
+        inbox.withApprovals(inbox.approvals.filterNot { it.id == id }, notice, listOfNotNull(terminal)).copy(refreshing = false)
       }
       scheduleExecApprovalExpiryPrune(mutableExecApprovalInbox.value.approvals)
     }
@@ -9224,11 +9262,9 @@ class NodeRuntime internal constructor(
           val nextRows = (rows + retainedRows).filterNot { it.id in resolvedExecApprovalIds }.filterActiveExecApprovals()
           execApprovalsSnapshotReady = failedKinds.isEmpty()
           mutableExecApprovalInbox.update {
-            it.copy(
-              approvals = nextRows,
-              notice = notice ?: it.notice,
-              errorText = if (failedKinds.isEmpty()) null else execApprovalLoadFailureMessage(),
-            )
+            it
+              .withApprovals(nextRows, notice, terminalApprovals)
+              .copy(errorText = if (failedKinds.isEmpty()) null else execApprovalLoadFailureMessage())
           }
           scheduleExecApprovalExpiryPrune(nextRows)
         }
@@ -9250,7 +9286,7 @@ class NodeRuntime internal constructor(
 
   private fun pruneExpiredExecApprovals() {
     synchronized(execApprovalsStateLock) {
-      mutableExecApprovalInbox.update { it.copy(approvals = it.approvals.filterActiveExecApprovals()) }
+      mutableExecApprovalInbox.update { it.withApprovals(it.approvals.filterActiveExecApprovals()) }
       scheduleExecApprovalExpiryPrune(mutableExecApprovalInbox.value.approvals)
     }
   }

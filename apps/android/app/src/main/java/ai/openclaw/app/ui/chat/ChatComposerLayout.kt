@@ -4,7 +4,6 @@ import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatMentionCandidate
-import ai.openclaw.app.chat.ChatProgressCard
 import ai.openclaw.app.chat.ChatThinkingLevelOption
 import ai.openclaw.app.chat.ChatThinkingLevelSelection
 import ai.openclaw.app.chat.VoiceNoteRecorderState
@@ -16,6 +15,7 @@ import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.ui.design.ClawActionButton
 import ai.openclaw.app.ui.design.ClawPanel
 import ai.openclaw.app.ui.design.ClawPlainIconButton
+import ai.openclaw.app.ui.design.ClawSnackbarAbove
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.localizedUppercase
 import android.os.SystemClock
@@ -64,6 +64,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -89,8 +90,6 @@ import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -174,7 +173,6 @@ internal fun minimumChatInputHeight(): Dp {
 @Composable
 internal fun ChatComposer(
   owner: ChatComposerOwner,
-  onInputPositioned: (LayoutCoordinates) -> Unit,
   agentName: String?,
   ownerReady: Boolean,
   compactHeight: Boolean,
@@ -182,8 +180,9 @@ internal fun ChatComposer(
   onDetailsExpandedChange: (Boolean) -> Unit,
   conversationHeader: @Composable (() -> Unit) -> Unit,
   composerNotices: @Composable () -> Unit,
-  progressCard: ChatProgressCard?,
-  progressCardPaused: Boolean,
+  workspaceBlocksSend: Boolean,
+  activityPills: @Composable () -> Unit,
+  snackbar: SnackbarHostState,
   focusRequest: ComposerFocus?,
   onFocusHandled: () -> Unit,
   onFocusEnd: () -> Unit,
@@ -232,7 +231,6 @@ internal fun ChatComposer(
   talkStarting: Boolean,
   onFixConnection: () -> Unit,
   onRetryConnection: () -> Unit,
-  onOpenProvidersModels: () -> Unit,
   onAbort: () -> Unit,
   onSend: () -> Unit,
 ) {
@@ -256,22 +254,15 @@ internal fun ChatComposer(
       sendInFlight = sendInFlight,
       dictationActive = dictationActive,
       modelUnavailable = modelUnavailableMessage != null,
+      workspaceBlocked = workspaceBlocksSend,
     )
 
-  val attachedProgress = progressCard != null && voiceNoteState !is VoiceNoteRecorderState.Recording && voiceNoteState !is VoiceNoteRecorderState.Preparing
   val auxiliaryContent: @Composable (Dp, Dp) -> Unit = { paneWidth, availableHeight ->
     composerNotices()
     if (shareImportNotice != null) {
       ComposerWarning(shareImportNotice) {
         IconButton(onClick = onDismissShareImportNotice, modifier = Modifier.size(32.dp)) {
           Icon(Icons.Default.Close, contentDescription = nativeString("Dismiss attachment warning"))
-        }
-      }
-    }
-    if (modelUnavailableMessage != null) {
-      ComposerWarning(modelUnavailableMessage) {
-        TextButton(onClick = onOpenProvidersModels) {
-          Text(nativeString("Providers"))
         }
       }
     }
@@ -303,9 +294,7 @@ internal fun ChatComposer(
       onRetry = onRetryConnection,
       onOpenSettings = onFixConnection,
     )
-    progressCard?.let { card ->
-      ProgressCardPill(card, activeRunCount > 0, progressCardPaused, Modifier.fillMaxWidth().heightIn(max = availableHeight), attachedProgress && !detailsExpanded)
-    }
+    activityPills()
   }
 
   val inputContent: @Composable RowScope.(Dp) -> Unit = { paneWidth ->
@@ -346,7 +335,7 @@ internal fun ChatComposer(
         (compactHeight && offlineNotice != ChatOfflineNoticeKind.None)
     ComposerSurface(
       radius = if (expanded) ClawTheme.radii.editor else ClawTheme.radii.sheet,
-      modifier = Modifier.weight(1f).onGloballyPositioned(onInputPositioned).testTag("chat-composer-surface"),
+      modifier = Modifier.weight(1f).testTag("chat-composer-surface"),
     ) {
       ChatComposerFrame(
         expanded = expanded,
@@ -608,12 +597,13 @@ internal fun ChatComposer(
   }
 
   BoxWithConstraints(Modifier.fillMaxWidth()) {
+    ClawSnackbarAbove(snackbar, maxWidth)
     val paneWidth = maxWidth
     val gutter = 10.dp
     val inputHeightLimit = if (compactHeight) maxHeight else maxOf(minimumChatInputHeight(), maxHeight - ClawTheme.spacing.touchTarget)
     Column(
-      modifier = (if (detailsExpanded) Modifier.clearAndSetSemantics {} else Modifier),
-      verticalArrangement = Arrangement.spacedBy(if (attachedProgress && !compactHeight && !detailsExpanded) (-18).dp else 4.dp),
+      modifier = if (detailsExpanded) Modifier.clearAndSetSemantics {} else Modifier,
+      verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
       if (!compactHeight && !detailsExpanded) {
         BoxWithConstraints(Modifier.weight(1f, fill = false).padding(horizontal = gutter)) {

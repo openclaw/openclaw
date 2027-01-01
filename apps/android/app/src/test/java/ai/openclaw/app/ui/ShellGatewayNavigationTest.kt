@@ -23,6 +23,7 @@ import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -134,7 +135,7 @@ class ShellGatewayNavigationTest {
       composeRule.onNodeWithContentDescription("Search settings").assertIsDisplayed()
       composeRule.runOnIdle { backDispatcher.onBackPressed() }
       composeRule.waitForIdle()
-      composeRule.onNodeWithContentDescription("Search").assertIsDisplayed()
+      composeRule.onNodeWithText("Recent sessions").assertIsDisplayed()
       composeRule.onNodeWithContentDescription("Refresh providers").assertDoesNotExist()
     } finally {
       composeRule.runOnIdle { mounted.value = false }
