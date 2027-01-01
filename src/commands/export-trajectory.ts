@@ -35,7 +35,10 @@ type ExportTrajectoryCommandOptions = {
 
 const ENCODED_EXPORT_REQUEST_RE = /^[A-Za-z0-9_-]{1,65536}$/u;
 
-function decodeExportTrajectoryRequest(encoded: string): Partial<ExportTrajectoryCommandOptions> {
+function decodeExportTrajectoryRequest(
+  encoded: string,
+  direct: ExportTrajectoryCommandOptions,
+): Partial<ExportTrajectoryCommandOptions> {
   if (!ENCODED_EXPORT_REQUEST_RE.test(encoded)) {
     throw new Error("Encoded trajectory export request is invalid");
   }
@@ -54,8 +57,11 @@ function decodeExportTrajectoryRequest(encoded: string): Partial<ExportTrajector
   }
   const opts: Partial<ExportTrajectoryCommandOptions> = {};
   for (const key of ["sessionKey", "output", "store", "agent", "workspace"] as const) {
+    const hasDirectPath = (key === "workspace" || key === "output") && direct[key] !== undefined;
     const value =
-      key === "sessionKey" ? readNonBlankString(decoded[key]) : readStringValue(decoded[key]);
+      key === "sessionKey" || hasDirectPath
+        ? readNonBlankString(decoded[key])
+        : readStringValue(decoded[key]);
     if (value !== undefined) {
       opts[key] = value;
     }
@@ -70,7 +76,7 @@ export async function exportTrajectoryCommand(
   let resolvedOpts: ExportTrajectoryCommandOptions;
   try {
     resolvedOpts = opts.requestJsonBase64
-      ? { ...opts, ...decodeExportTrajectoryRequest(opts.requestJsonBase64) }
+      ? { ...opts, ...decodeExportTrajectoryRequest(opts.requestJsonBase64, opts) }
       : opts;
   } catch (error) {
     throwExpectedCliError(
