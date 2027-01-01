@@ -15,6 +15,7 @@ import {
   createAgentsApiSessionHistory,
   waitForAgentsApiEventOrRecovery,
 } from "./agentsapi-session-history.js";
+import { readAgentsApiFinalText } from "./agentsapi-text.js";
 import type { AgentsApiToolExecutionResult } from "./agentsapi-tools.js";
 
 export function createAgentsApiSession(options: {
@@ -26,6 +27,7 @@ export function createAgentsApiSession(options: {
   assertCurrent: () => void;
   initialInputSubmitted?: true;
   onFirstEvent?: () => void;
+  countUndeliveredInputs?: (turnId: string) => Promise<number>;
   onEvent: (event: AgentsApiEvent) => void | Promise<void>;
   onReconcile?: (turn: Turn, items: AgentsApiItem[]) => Promise<void>;
   onReconcileHistory?: (entries: Array<{ turn: Turn; items: AgentsApiItem[] }>) => Promise<void>;
@@ -185,24 +187,52 @@ export function createAgentsApiSession(options: {
     },
     async run(prompt: string, persistInput: () => Promise<void>, onSubmitted: () => void) {
       signal.throwIfAborted();
+      let onFirstEvent = options.onFirstEvent;
+      const markFirstEvent = () => {
+        assertCurrent();
+        onFirstEvent?.();
+        onFirstEvent = undefined;
+      };
       let joinedTurnId: string | undefined;
+      let alreadyAnswered = false;
       if (!options.initialInputSubmitted) {
         const latest = (await client.turns(sessionId, signal, undefined, true))[0];
         assertCurrent();
         baselineTurnId = latest?.id;
-        if (latest && !isAgentsApiTerminalTurn(latest.status)) {
-          joinedTurnId = latest.id;
+        const undelivered = latest && (await options.countUndeliveredInputs?.(latest.id));
+        assertCurrent();
+        if (latest && (undelivered || !isAgentsApiTerminalTurn(latest.status))) {
           const turns = await client.turns(sessionId, signal);
           assertCurrent();
           const latestIndex = turns.findIndex((turn) => turn.id === latest.id);
           if (latestIndex < 0) {
             throw new Error("Agents API continuation lost its active root turn");
           }
-          baselineTurnId = turns[latestIndex - 1]?.id;
           const items = await client.items(sessionId, latest.id, signal);
           assertCurrent();
-          for (const item of items) {
-            if (item.type === "message" && item.role === "user") {
+          const isInput = (item: AgentsApiItem) => item.type === "message" && item.role === "user";
+          const inputs = items.filter(isInput);
+          const replies = items.slice(items.findLastIndex(isInput) + 1);
+          const last = replies.at(-1);
+          alreadyAnswered =
+            inputs.length > 0 &&
+            inputs.length === undelivered &&
+            (latest.status === "completed"
+              ? readAgentsApiFinalText(replies) !== ""
+              : !isAgentsApiTerminalTurn(latest.status) &&
+                last?.phase === "final_answer" &&
+                last.status === "completed");
+          if (alreadyAnswered || !isAgentsApiTerminalTurn(latest.status)) {
+            joinedTurnId = latest.id;
+            baselineTurnId = turns[latestIndex - 1]?.id;
+          }
+          if (alreadyAnswered) {
+            submitted = true;
+            reconciliationPending = true;
+            admittedMessageCount = inputs.length;
+            markFirstEvent();
+          } else if (joinedTurnId) {
+            for (const item of inputs) {
               priorInputItemIds.add(item.id);
             }
           }
@@ -307,12 +337,6 @@ export function createAgentsApiSession(options: {
         sessionId,
         AbortSignal.any([signal, streamController.signal]),
       );
-      let onFirstEvent = options.onFirstEvent;
-      const markFirstEvent = () => {
-        assertCurrent();
-        onFirstEvent?.();
-        onFirstEvent = undefined;
-      };
       const bufferedEvents: AgentsApiEvent[] = [];
       const readUntilSubmission = async () => {
         while (true) {
@@ -597,7 +621,7 @@ export function createAgentsApiSession(options: {
             options.onPriorHistoryError?.(error);
           }
         });
-        if (!options.initialInputSubmitted) {
+        if (!options.initialInputSubmitted && !alreadyAnswered) {
           await awaitReceipt(submit(prompt));
         }
         onSubmitted();

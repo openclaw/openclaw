@@ -351,6 +351,42 @@ describe("Agents API native session receipts", () => {
     },
   );
 
+  it("acknowledges a recovered answer before prior history finishes without resubmitting", async () => {
+    completeSavedState();
+    savedTurns.unshift(createTurn({ id: "earlier" }));
+    savedItems.push(createSavedMessage("answer", "assistant", "Finished"));
+    const reading = deferred<void>();
+    const release = deferred<void>();
+    const observed: string[] = [];
+    const { session, result } = startSession(
+      createSession({
+        countUndeliveredInputs: async () => 1,
+        onFirstEvent: () => {
+          observed.push("progress");
+        },
+        onReconcileHistory: async () => {
+          reading.resolve();
+          await release.promise;
+          observed.push("history");
+        },
+        onReconcile: async (turn) => {
+          observed.push(turn.id);
+        },
+      }),
+    );
+    try {
+      await reading.promise;
+      expect(observed).toEqual(["progress"]);
+      release.resolve();
+      await expect(result).resolves.toMatchObject({ turn: { id: "turn-fixture" } });
+      expect(observed).toEqual(["progress", "history", "turn-fixture"]);
+      expect(inputTypes).toEqual([]);
+    } finally {
+      release.resolve();
+      await abortSession(session, result);
+    }
+  });
+
   it.each([
     { configured: undefined, expected: 30_000 },
     { configured: 0, expected: 30_000 },
