@@ -40,7 +40,6 @@ export async function tellRunningAutomation(
         target: {
           ...to,
           sessionId,
-          expectedSessionId: sessionId,
           sessionEntry: undefined,
           config: getRuntimeConfig(),
         },

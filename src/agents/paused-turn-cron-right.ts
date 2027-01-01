@@ -12,9 +12,9 @@ type Turn = { runId: string; sessionKey: string; agentId: string };
 type KeptRight = Omit<
   NonNullable<ReturnType<typeof captureActiveCronManagementAuthority>>,
   "isActive"
-> & { turnRunId: string; agentId: string; lifecycleRevision?: string };
+> & { sessionKey: string; agentId: string; lifecycleRevision?: string };
 
-const rightsBySession = new Map<string, KeptRight>();
+const rightsByTurn = new Map<string, KeptRight>();
 
 export async function keepCronRight(turn: Turn): Promise<void> {
   const captured = captureActiveCronManagementAuthority(turn);
@@ -23,18 +23,25 @@ export async function keepCronRight(turn: Turn): Promise<void> {
   }
   const { isActive, ...right } = captured;
   const { entry } = await loadRequesterSessionEntry(turn.sessionKey, turn.agentId);
-  if (!isActive() || entry?.sessionId !== right.sessionId || entry.archivedAt !== undefined) {
+  if (!isActive() || !entry || entry.archivedAt !== undefined) {
     return;
   }
-  rightsBySession.set(turn.sessionKey, {
+  dropCronRight(turn.sessionKey);
+  rightsByTurn.set(turn.runId, {
     ...right,
-    turnRunId: turn.runId,
+    sessionKey: turn.sessionKey,
     agentId: turn.agentId,
     lifecycleRevision: entry.lifecycleRevision,
   });
 }
 
-export const dropCronRight = (sessionKey: string) => rightsBySession.delete(sessionKey);
+export function dropCronRight(sessionKey: string): void {
+  for (const [runId, right] of rightsByTurn) {
+    if (right.sessionKey === sessionKey) {
+      rightsByTurn.delete(runId);
+    }
+  }
+}
 
 export function resumeCronRight(
   turn: Turn & {
@@ -43,18 +50,19 @@ export function resumeCronRight(
     readSession: () => SessionEntry | undefined;
   },
 ) {
-  const right = rightsBySession.get(turn.sessionKey);
+  const pausedRunId = turn.resumesRunId ?? "";
+  const right = rightsByTurn.get(pausedRunId);
   const isCurrent = () => {
     const session = turn.readSession();
     return (
-      rightsBySession.get(turn.sessionKey) === right &&
+      rightsByTurn.get(pausedRunId) === right &&
       right?.lifecycleGeneration === getAgentRunLifecycleGeneration() &&
-      session?.sessionId === right.sessionId &&
+      session !== undefined &&
       session.lifecycleRevision === right.lifecycleRevision &&
       session.archivedAt === undefined
     );
   };
-  if (right?.turnRunId !== turn.resumesRunId || right?.agentId !== turn.agentId || !isCurrent()) {
+  if (right?.sessionKey !== turn.sessionKey || right.agentId !== turn.agentId || !isCurrent()) {
     return undefined;
   }
   const grant = turn.operatorAuthority?.grant;
