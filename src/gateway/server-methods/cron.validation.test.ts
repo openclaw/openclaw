@@ -25,6 +25,7 @@ import {
   markCronJobActive,
 } from "../../cron/active-jobs.js";
 import { resolveCronReportDestination } from "../../cron/delivery-preview.js";
+import { resolveDeliveryTarget } from "../../cron/isolated-agent/delivery-target.js";
 import { cronRunLogEntryToDetail } from "../../cron/run-history-detail.js";
 import { CronService } from "../../cron/service.js";
 import { createCronStoreHarness, createNoopLogger } from "../../cron/service.test-harness.js";
@@ -2204,6 +2205,128 @@ describe("cron method validation", () => {
       cron.stop();
     }
   });
+
+  it.each([
+    ["telegram", "-1002222222222"],
+    ["last", "-1002222222222"],
+    ["last", "telegram:-1002222222222"],
+  ] as const)(
+    "converges a manually pinned %s failure recipient %s to the declared report",
+    async (channel, to) => {
+      setRuntimeConfig(telegramSlackConfig());
+      const { cron, storePath, invoke } = await storedCronGateway();
+      const report = {
+        mode: "announce",
+        channel: "telegram",
+        to: "-1001111111111",
+        threadId: 33,
+      } as const;
+      const declare = (failureDestination: CronDelivery["failureDestination"]) =>
+        invoke(
+          "cron.add",
+          agentTurnCronParams({
+            agentId: "main",
+            enabled: false,
+            declarationKey: "manual-pin",
+            delivery: { ...report, failureDestination },
+          }),
+        );
+      try {
+        const pin = { mode: "announce", channel, to, threadId: 41, accountId: "other" } as const;
+        expectCronReply(await declare(pin), expect.objectContaining({ created: true }));
+        const original = expectDefined((await loadCronStore(storePath)).jobs[0], "manual pin");
+        expect(original.delivery?.failureDestination).toStrictEqual(pin);
+        for (const updated of [true, false]) {
+          expectCronReply(
+            await declare(nestedAnnouncement),
+            expect.objectContaining({ created: false, updated }),
+          );
+          const { jobs } = await loadCronStore(storePath);
+          expect(jobs).toHaveLength(1);
+          expect(jobs[0]?.id).toBe(original.id);
+          expect(jobs[0]?.createdAtMs).toBe(original.createdAtMs);
+          expect(jobs[0]?.delivery).toStrictEqual({
+            ...report,
+            failureDestination: nestedAnnouncement,
+          });
+        }
+      } finally {
+        cron.stop();
+      }
+    },
+  );
+
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ] as const)(
+    "saves the selected report during an operator edit (payload=%s, clear topic=%s)",
+    async (changePayload, clearTopic) => {
+      const chat = "-1001111111111";
+      const target = "-1001111111111:topic:33";
+      setRuntimeConfig({
+        ...telegramSlackConfig(),
+        cron: {
+          delivery: { channel: "telegram", to: target },
+          failureAlert: { mode: "webhook", to: "https://example.test/global" },
+        },
+      });
+      const { cron, storePath, invoke } = await storedCronGateway();
+      try {
+        const original = await cron.add(
+          createCronJob({
+            agentId: "main",
+            enabled: false,
+            delivery: {
+              mode: "announce",
+              failureDestination: { mode: "webhook", to: "https://example.test/old" },
+            },
+          }),
+        );
+        const payload = { kind: "agentTurn", message: "Changed prompt", toolsAllow: ["read"] };
+        const response = await invoke("cron.update", {
+          id: original.id,
+          patch: {
+            ...(changePayload ? { payload } : {}),
+            delivery: {
+              failureDestination: {
+                mode: "announce",
+                to: null,
+                ...(clearTopic ? { threadId: null } : {}),
+              },
+            },
+          },
+        });
+        expectCronReply(response, expect.objectContaining({ id: original.id }));
+        const saved = expectDefined((await loadCronStore(storePath)).jobs[0], "saved switch");
+        expect(saved.delivery?.failureDestination).toStrictEqual({
+          mode: "announce",
+          channel: "telegram",
+          accountId: "default",
+          to: clearTopic ? chat : target,
+          threadId: clearTopic ? undefined : 33,
+        });
+        const targetRoute = await resolveDeliveryTarget(
+          getRuntimeConfig(),
+          "main",
+          expectDefined(saved.delivery?.failureDestination, "stored destination"),
+          { dryRun: true, inheritSessionThread: false },
+        );
+        expect(targetRoute).toMatchObject({
+          ok: true,
+          channel: "telegram",
+          to: clearTopic ? chat : target,
+          threadId: clearTopic ? undefined : 33,
+        });
+        expect(saved.payload).toMatchObject(changePayload ? payload : original.payload);
+        expect(saved.scheduledToolPolicy).toStrictEqual(original.scheduledToolPolicy);
+      } finally {
+        cron.stop();
+      }
+    },
+  );
 
   it("validates the saved declaration after replacing its only failure webhook URL", async () => {
     setRuntimeConfig({

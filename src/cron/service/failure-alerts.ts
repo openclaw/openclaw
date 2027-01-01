@@ -472,19 +472,6 @@ export function prepareDeclaredFailureAlert(
 ) {
   const { delivery, failureAlert: original } = next;
   const prior = previous.delivery?.failureDestination;
-  const declared = delivery?.failureDestination;
-  if (
-    delivery &&
-    declared?.mode === "announce" &&
-    Object.keys(declared).length === 1 &&
-    prior?.mode === "announce" &&
-    prior.channel &&
-    prior.to &&
-    prior.accountId &&
-    resolveFailureAlertChannel(prior.channel, prior.to) !== "last"
-  ) {
-    return { delivery: { ...delivery, failureDestination: structuredClone(prior) } };
-  }
   if (!original) {
     return undefined;
   }
@@ -529,7 +516,7 @@ function nestedFailureMode(
 
 export function resolveFailureReportSnapshotPlan(
   state: Parameters<typeof resolveFailureAlertRoute>[0],
-  previous: CronStoredJob,
+  previous: CronStoredJob | undefined,
   next: CronStoredJob,
   requested: CronJobPatch,
 ) {
@@ -537,13 +524,14 @@ export function resolveFailureReportSnapshotPlan(
   if (
     requested.delivery?.failureDestination?.mode !== "announce" ||
     !destination ||
+    (!previous && next.delivery?.mode !== "announce") ||
     destination.to ||
     (destination.channel && destination.channel !== "last") ||
     (next.failureAlert &&
       (next.failureAlert.mode === "announce" ||
         next.failureAlert.channel ||
         next.failureAlert.to)) ||
-    resolveFailureAlertRoute(state, previous, undefined, false)?.mode !== "webhook"
+    (previous && resolveFailureAlertRoute(state, previous, undefined, false)?.mode !== "webhook")
   ) {
     return undefined;
   }
@@ -581,12 +569,7 @@ export function applyFailureReportSnapshot(job: CronStoredJob, report: CronRepor
   if (!destination) {
     throw new Error("cron: failure report snapshot has no destination");
   }
-  const clearThread = Object.hasOwn(destination, "threadId") && destination.threadId === undefined;
-  Object.assign(destination, {
-    mode: "announce",
-    ...report,
-    threadId: clearThread ? undefined : report.threadId,
-  });
+  Object.assign(destination, { mode: "announce", ...report });
 }
 
 export function retargetFailureDelivery(

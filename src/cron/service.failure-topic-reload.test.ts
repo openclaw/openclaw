@@ -1189,14 +1189,33 @@ it.each([
         cronConfig.failureAlert = { after: 1, cooldownMs: 0 };
       }
       await restart();
-      if (edit === "redeclare") {
-        expect(await redeclare()).toMatchObject({ id: legacy.id, updated: false });
-      }
       expect((await cron.readJob(legacy.id))?.delivery?.failureDestination).toStrictEqual({
         mode: "announce",
         ...report,
       });
       await run({ mode: "announce", ...report });
+      if (edit === "redeclare") {
+        const before = expectDefined(
+          await cron.readJob(legacy.id),
+          "job before explicit declaration",
+        );
+        expect(await redeclare()).toMatchObject({
+          id: legacy.id,
+          updated: true,
+          delivery: { failureDestination: { mode: "announce" } },
+        });
+        expect(await redeclare()).toMatchObject({ id: legacy.id, updated: false });
+        await restart();
+        const after = expectDefined(await cron.readJob(legacy.id), "redeclared job");
+        expect(after.delivery?.failureDestination).toStrictEqual({ mode: "announce" });
+        expect(after.state.lastRunAtMs).toBe(before.state.lastRunAtMs);
+        await run({
+          mode: "announce",
+          to: "channel:C999",
+          threadId: 88,
+          accountId: "new-report-account",
+        });
+      }
     } finally {
       cron.stop();
     }
@@ -1240,6 +1259,13 @@ it("does not create report delivery when clearing an owned alert account", async
 });
 
 const moved = { mode: "announce", ...move.delivery } as const;
+const prefixedChat = {
+  mode: "announce",
+  channel: "last",
+  to: "telegram:-1001111111111",
+  accountId: "previous-account",
+} as const;
+const prefixedTopic = { ...prefixedChat, threadId: 41 };
 
 it.each([
   ["an inherited topic", inherited, moved, {}, 77],
@@ -1269,37 +1295,16 @@ it.each([
     77,
   ],
   [
-    "a provider-prefixed last-channel recipient with a saved account and topic",
-    {
-      delivery: {
-        ...primary,
-        failureDestination: {
-          mode: "announce",
-          channel: "last",
-          to: "telegram:-1001111111111",
-          accountId: "previous-account",
-          threadId: 41,
-        },
-      },
-    },
-    { ...moved, failureDestination: { mode: "announce" } },
+    "an explicitly redeclared provider-prefixed last-channel recipient with a saved account and topic",
+    { delivery: { ...primary, failureDestination: prefixedTopic } },
+    { ...moved, failureDestination: prefixedTopic },
     {},
     { to: "telegram:-1001111111111", threadId: 41, accountId: "previous-account" },
   ],
   [
     "a topicless provider-prefixed destination beside matching failure defaults",
-    {
-      delivery: {
-        ...primary,
-        failureDestination: {
-          mode: "announce",
-          channel: "last",
-          to: "telegram:-1001111111111",
-          accountId: "previous-account",
-        },
-      },
-    },
-    { ...moved, failureDestination: { mode: "announce" } },
+    { delivery: { ...primary, failureDestination: prefixedChat } },
+    { ...moved, failureDestination: prefixedChat },
     {
       mode: "announce",
       channel: "telegram",
@@ -1311,20 +1316,8 @@ it.each([
   ],
   [
     "a job recipient overriding a provider-prefixed nested route",
-    {
-      delivery: {
-        ...primary,
-        failureDestination: {
-          mode: "announce",
-          channel: "last",
-          to: "telegram:-1001111111111",
-          accountId: "previous-account",
-          threadId: 41,
-        },
-      },
-      failureAlert: { to: "C123" },
-    },
-    { ...moved, failureDestination: { mode: "announce" } },
+    { delivery: { ...primary, failureDestination: prefixedTopic }, failureAlert: { to: "C123" } },
+    { ...moved, failureDestination: prefixedTopic },
     {},
     { channel: "last", to: "C123", threadId: undefined, accountId: "previous-account" },
   ],

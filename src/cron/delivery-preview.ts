@@ -1,7 +1,9 @@
 import type { Result } from "@openclaw/normalization-core/result";
 import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
+import { resolveBaseConversationId } from "../channels/plugins/session-conversation.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { resolveOutboundChannelPlugin } from "../infra/outbound/channel-resolution.js";
 import { getRuntimeVisibleChannelPlugin } from "../infra/outbound/runtime-visible-channels.js";
 import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
@@ -61,11 +63,25 @@ export async function resolveCronReportDestination(params: {
         formatErrorMessage(resolved.error),
     );
   }
+  const destination = params.job.delivery?.failureDestination;
+  const clearThread =
+    destination && Object.hasOwn(destination, "threadId") && destination.threadId === undefined;
   return {
     channel: resolved.channel,
-    to: resolved.to,
+    to: clearThread
+      ? resolveBaseConversationId(
+          resolved.channel,
+          resolved.to,
+          resolveOutboundChannelPlugin({
+            cfg: params.cfg,
+            channel: resolved.channel,
+            agentId,
+            allowBootstrap: true,
+          }),
+        )
+      : resolved.to,
     accountId: resolved.accountId ?? DEFAULT_ACCOUNT_ID,
-    threadId: resolved.threadId,
+    threadId: clearThread ? undefined : resolved.threadId,
   };
 }
 

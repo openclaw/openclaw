@@ -278,7 +278,7 @@ export async function add(
                 Object.assign(next, prepareDeclaredFailureAlert(state, declared, next));
                 return next;
               },
-              { sessionTarget: declared.sessionTarget, sessionKey: declared.sessionKey },
+              "declaration",
             )
           : undefined,
       prepareDelivery(storedJob, nextJob, lastChannel, failureDestination) {
@@ -446,8 +446,10 @@ function prepareFailureReportRead(
   job: CronStoredJob,
   patch: CronJobPatch,
   nextJob: () => CronStoredJob,
-  session: Parameters<typeof resolveCronDeliverySessionKey>[0] = job,
+  kind: "declaration" | "update" = "update",
 ) {
+  const session =
+    kind === "declaration" ? { sessionTarget: job.sessionTarget, sessionKey: job.sessionKey } : job;
   const last = prepareLastCronChannel(state, job, patch, session);
   if (patch.delivery?.failureDestination?.mode !== "announce") {
     return last;
@@ -467,7 +469,12 @@ function prepareFailureReportRead(
         );
       }
       retargetFailureDelivery(state, previous, next, patch);
-      const plan = resolveFailureReportSnapshotPlan(state, previous, next, patch);
+      const plan = resolveFailureReportSnapshotPlan(
+        state,
+        kind === "declaration" ? undefined : previous,
+        next,
+        patch,
+      );
       if (plan) {
         const report = await state.deps.resolveReportDestination?.(next, plan);
         if (!report) {
