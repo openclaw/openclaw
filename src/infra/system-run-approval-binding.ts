@@ -397,8 +397,9 @@ export async function resolveMutableFileOperandSnapshot(params: {
     }
     return target.ok ? { ok: true, snapshot: null } : target;
   }
+  const firstExpansion = params.expansions?.values().next().value ?? Infinity;
   let filePath =
-    (params.expansions?.values().next().value ?? Infinity) <= target.argvIndex
+    firstExpansion <= (target.additionalFileIndices?.at(-1) ?? target.argvIndex)
       ? undefined
       : target.powerShellFile
         ? path.resolve(params.cwd ?? process.cwd(), target.powerShellFile)
@@ -480,10 +481,25 @@ export async function resolveMutableFileOperandSnapshot(params: {
     }
   }
   const file = await snapshotFileOperandAtPath({ argvIndex: target.argvIndex, filePath });
-  if (!file.ok || !target.powerShellFile) {
+  if (!file.ok) {
     return file;
   }
-  if (params.separateExecutableBinding && !target.consoleFile) {
+  for (const argvIndex of target.additionalFileIndices ?? []) {
+    const input = await resolveShellScriptPath(
+      params.argv[argvIndex],
+      params.cwd,
+      params.literalPath,
+    );
+    if (!input) {
+      return { ok: false, message: "SYSTEM_RUN_DENIED: approval requires a stable script operand" };
+    }
+    const lint = await snapshotFileOperandAtPath({ argvIndex, filePath: input });
+    if (!lint.ok) {
+      return lint;
+    }
+    file.snapshot.sha256 = sha256Hex(JSON.stringify([file.snapshot.sha256, lint.snapshot]));
+  }
+  if (!target.powerShellFile || (params.separateExecutableBinding && !target.consoleFile)) {
     return file;
   }
   const { segments } = await analyzeArgvCommand(params);

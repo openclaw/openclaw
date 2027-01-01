@@ -1268,6 +1268,7 @@ describe("mutable file operand binding", () => {
           ],
           ["bash -lc 'node ./report.js --test input.txt >out'", "report.js"],
           ["bash -lc 'node --input-type=module --check ./report.js >lint.txt'", "report.js"],
+          ["bash -lc 'node --napi-modules ./report.js >report.log'", "report.js"],
           ["bash -lc 'node ./report.js --check >report.log'", "report.js"],
           ["bash -lc 'php -nl ./report.php >lint.txt'", "report.php"],
           ["bash -lc 'php -nlf ./report.php >lint.txt'", "report.php"],
@@ -1445,6 +1446,43 @@ describe("mutable file operand binding", () => {
             await expectRevalidation(binding, cwd);
             fs.writeFileSync(script, "updated");
             await expectRevalidation(binding, cwd, false);
+          }
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "rechecks every PHP lint input but leaves arguments after -- alone",
+    async () => {
+      await withTempDir("exec-php-lint-", async (root) => {
+        const cwd = fs.realpathSync(root);
+        const write = (file: string, value: string) =>
+          fs.writeFileSync(path.join(cwd, file), value);
+        for (const [invocation, files] of [
+          ["php -n -l first.php second.php", ["first.php", "second.php"]],
+          ["php8.4 -n --syntax-check first.php -second.php", ["first.php", "-second.php"]],
+          ["php -nlf first.php second.php third.php", ["first.php", "second.php", "third.php"]],
+          ["php --syntax-check=1 first.php second.php", ["first.php", "second.php"]],
+          ["php --file=first.php -l second.php", ["first.php", "second.php"]],
+        ] as const) {
+          for (const file of files) {
+            write(file, "original");
+          }
+          const line = invocation + " -- input.txt";
+          for (const command of [
+            { kind: "argv", argv: invocation.split(" ") },
+            { kind: "shell", text: `bash -lc '${line} >lint.log'` },
+          ] as const) {
+            write("input.txt", "before");
+            const binding = await bind(command, cwd);
+            write("input.txt", "after");
+            await expectRevalidation(binding, cwd);
+            for (const file of files) {
+              write(file, "updated");
+              await expectRevalidation(binding, cwd, false);
+              write(file, "original");
+            }
           }
         }
       });
@@ -2638,7 +2676,6 @@ describe("mutable file operand binding", () => {
         "loader.ts": "export {};\n",
         "app.ts": "console.log('app');\n",
         "first.php": "<?php echo 1;",
-        "second.php": "<?php echo 2;",
         "sub/script.sh": "echo sub\n",
         "loader.js": "module.exports = {};\n",
         "payload.sh": "echo payload\n",
@@ -2703,13 +2740,12 @@ describe("mutable file operand binding", () => {
           [["php", "-d", "auto_prepend_file=loader.php", "app.php"], runtime],
           ["bash -lc 'php -n < app.php >out'", null],
           ["bash -lc 'php -nl - >out'", null],
-          ["bash -lc 'php -n -l first.php second.php >out'", multiple],
-          ["bash -lc 'php8.4 -n --syntax-check first.php -second.php >out'", multiple],
-          ["bash -lc 'php -nlf first.php second.php >out'", multiple],
+          ["bash -lc 'php -n -l first.php - >out'", multiple],
           ["bash -lc 'php -nl --file=first.php - >out'", multiple],
-          ["bash -lc 'php --syntax-check=1 first.php second.php >out'", multiple],
-          ["bash -lc 'php --file=first.php -l second.php >out'", multiple],
-          [["php", "-nl", "first.php", "second.php"], multiple],
+          [
+            "bash -lc 'php -nl first.php missing.php >out'",
+            "SYSTEM_RUN_DENIED: approval requires an existing script operand",
+          ],
           ["bash -lc 'node - < app.js >out'", interpreter],
           ["bash -lc 'node --no-experimental-quic-other app.ts >out'", interpreter],
           ["bash -lc 'node --test --no-experimental-test-snapshots app.ts >out'", interpreter],

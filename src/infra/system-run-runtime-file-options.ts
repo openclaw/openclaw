@@ -21,7 +21,12 @@ function hasListedOption(argv: string[], options: ReadonlySet<string>): boolean 
 export function resolveRuntimeFile(
   argv: string[],
   executable: string,
-): { index: number; file: string } | "diagnostic" | "multiple" | "unsafe" | null {
+):
+  | { index: number; file: string; additionalFileIndices?: number[] }
+  | "diagnostic"
+  | "multiple"
+  | "unsafe"
+  | null {
   if (executable === "bun") {
     return hasListedOption(argv, BUN_UNBINDABLE_APPROVAL_OPTIONS) ? "unsafe" : null;
   }
@@ -42,7 +47,17 @@ export function resolveRuntimeFile(
     }
     if (token === "-" || !token.startsWith("-")) {
       if (lint && (entry || (index + 1 < argv.length && argv[index + 1] !== "--"))) {
-        return "multiple";
+        if (!positional || token === "-" || entry?.file === "-") {
+          return "multiple";
+        }
+        const additionalFileIndices: number[] = [];
+        for (let i = entry ? index : index + 1; i < argv.length && argv[i] !== "--"; i++) {
+          if (argv[i] === "-") {
+            return "multiple";
+          }
+          additionalFileIndices.push(i);
+        }
+        return { ...(entry ?? { index, file: token }), additionalFileIndices };
       }
       if (token === "-") {
         lint = false;

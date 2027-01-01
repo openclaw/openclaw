@@ -183,6 +183,7 @@ const NODE_RUNTIME_FLAGS = new Set([
   "--experimental-top-level-await",
   "--experimental-wasm-modules",
   "--experimental-worker",
+  "--napi-modules",
   "--node-memory-debug",
   "--trace-events-enabled",
   ...[
@@ -1012,6 +1013,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       ok: true;
       argvIndex: number | null;
       programFile?: string;
+      additionalFileIndices?: number[];
       interpreter?: "python" | "node";
       powerShellFile?: string;
       powerShellReceiver?: string;
@@ -1128,7 +1130,15 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
         message: "SYSTEM_RUN_DENIED: approval requires a single verifiable program file",
       };
     }
-    return { ok: true, argvIndex: unwrapped.baseIndex + program.index, programFile: program.file };
+    return {
+      ok: true,
+      argvIndex: unwrapped.baseIndex + program.index,
+      programFile: program.file,
+      additionalFileIndices:
+        typeof runtimeFile === "object"
+          ? runtimeFile?.additionalFileIndices?.map((index) => unwrapped.baseIndex + index)
+          : undefined,
+    };
   }
   if (literal) {
     if (PYTHON_EXECUTABLE.test(executable)) {
