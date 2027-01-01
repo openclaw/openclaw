@@ -10,6 +10,9 @@ import {
   resolveToolCardOutcome,
 } from "../../ui/src/lib/chat/tool-cards.js";
 import * as inProcessGateway from "../agents/tools/in-process-gateway.js";
+import * as sendTool from "../agents/tools/sessions-send-tool.js";
+import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
+import * as inputSource from "../config/sessions/session-pending-input-source.js";
 import { sessionControllerMailboxes } from "../sessions/session-controller.mailbox.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as userTurn from "./agent-turn/agent-run-user-turn.js";
@@ -24,32 +27,44 @@ const receiver = "agent:main:dashboard:receiver";
 const task = "SENDER_TASK";
 const busyTask = "RECEIVER_BUSY_TASK";
 const text = "MESSAGE_BETWEEN_CHATS";
+const otherText = "ANOTHER_MESSAGE_FROM_THE_SAME_TURN";
+const ownText = "OWN_MESSAGE_AFTER_STOP";
 
 type Scenario =
   | "slow-12s"
   | "slow-35s"
   | "answer-lost"
+  | "answer-and-lookup-lost"
   | "restart"
   | "run-fails"
+  | "call-id-reused"
   | "steer-turn-fails"
   | "steer-turn-yields"
   | "steer-paused"
   | "followup-paused"
   | "restart-paused"
-  | "steer-without-sign-in";
+  | "after-empty-pause"
+  | "steer-without-sign-in"
+  | "steer-as-owner"
+  | "followup-cancelled";
 
 it.for<Scenario>([
   "slow-12s",
   "slow-35s",
   "answer-lost",
+  "answer-and-lookup-lost",
   "restart",
   "run-fails",
+  "call-id-reused",
   "steer-turn-fails",
   "steer-turn-yields",
   "steer-paused",
   "followup-paused",
   "restart-paused",
+  "after-empty-pause",
   "steer-without-sign-in",
+  "steer-as-owner",
+  "followup-cancelled",
 ])(
   "shows what happened to a message between two chats: %s",
   { timeout: 180_000 },
@@ -57,9 +72,13 @@ it.for<Scenario>([
     withOpenClawTestState(kernelGatewayTestStateOptions(`send-${scenario}`), async () => {
       const withoutSignIn = scenario === "steer-without-sign-in";
       const yields = scenario === "steer-turn-yields";
+      const asOwner = scenario === "steer-as-owner";
+      const undelivered = withoutSignIn || asOwner;
+      const cancelled = scenario === "followup-cancelled";
       const paused = scenario.endsWith("-paused");
       const steer = scenario.startsWith("steer-");
       const receiverBusy = steer || paused;
+      const emptyPause = scenario === "after-empty-pause";
       const stored = createDeferred();
       const release = createDeferred();
       const busy = createDeferred();
@@ -68,18 +87,29 @@ it.for<Scenario>([
         release.resolve();
         failBusy.resolve();
       });
-      let sent = false;
+      const reused = scenario === "call-id-reused";
+      const messages = reused ? [text, otherText, text] : [text];
       let busyFailed = false;
       let waiting = false;
       let busyTurns = 0;
       let turnsWithText = 0;
+      let ownTurns = 0;
       const fixture = createChatFixture(`send-${scenario}`, {
         configure: (cfg) => ({
           ...cfg,
-          agents: { defaults: { ...cfg.agents?.defaults, utilityModel: "" } },
+          agents: {
+            defaults: { ...cfg.agents?.defaults, utilityModel: "" },
+            ...(asOwner ? { entries: { main: {} } } : {}),
+          },
           plugins: { slots: { memory: "none" } },
-          tools: { profile: "coding", toolSearch: false, sessions: { visibility: "all" } },
+          tools: {
+            profile: "coding",
+            toolSearch: false,
+            sessions: { visibility: "all" },
+            ...(asOwner ? { deny: ["ask_user"] } : {}),
+          },
         }),
+        workerMessagesAsUser: asOwner ? "main" : undefined,
         async respond(body, _sessionId, response) {
           const { input } = JSON.parse(body) as { input: Array<Record<string, unknown>> };
           const users = JSON.stringify(input.filter((item) => item.role === "user"));
@@ -94,19 +124,21 @@ it.for<Scenario>([
           };
           if (!users.includes(task) && users.includes(text)) {
             turnsWithText++;
+          } else if (users.includes(ownText)) {
+            ownTurns++;
           }
           if (users.includes(task)) {
-            if (sent) {
+            const message = messages.shift();
+            if (!message) {
               return "SENDER_DONE";
             }
-            sent = true;
             respond(response, {
               name: "sessions_send",
               args: {
                 sessionKey: receiver,
-                message: text,
+                message,
                 mode: steer ? "steer" : "followup",
-                timeoutSeconds: scenario === "run-fails" ? 30 : 0,
+                ...(asOwner ? {} : { timeoutSeconds: scenario === "run-fails" ? 30 : 0 }),
               },
             });
             return undefined;
@@ -154,13 +186,29 @@ it.for<Scenario>([
           return prepared;
         });
       const bind = inProcessGateway.bindAgentToolGatewayRequest;
+      const lookupFails = scenario === "answer-and-lookup-lost";
       let lost = false;
+      let failLookup = false;
+      const readInput = inputSource.readSessionSubmittedInput;
+      using lookup = vi
+        .spyOn(inputSource, "readSessionSubmittedInput")
+        .mockImplementation((...args) => {
+          if (failLookup && Reflect.get(args, 2)) {
+            failLookup = false;
+            throw new Error("database is locked");
+          }
+          return readInput(...args);
+        });
       using binding = vi
         .spyOn(inProcessGateway, "bindAgentToolGatewayRequest")
         .mockImplementation((...args) => {
           const call = bind(...args);
           return async <T>(request: Parameters<typeof call>[0]): Promise<T> => {
-            if (scenario !== "answer-lost" || request.method !== "agent" || lost) {
+            if (
+              !(scenario === "answer-lost" || lookupFails) ||
+              request.method !== "agent" ||
+              lost
+            ) {
               return await call<T>(request);
             }
             lost = true;
@@ -172,6 +220,7 @@ it.for<Scenario>([
             });
             await Promise.race([accepted.promise, running]);
             running.catch(() => {});
+            failLookup = lookupFails;
             throw createGatewayCloseTransportError({
               code: 1006,
               reason: "answer lost",
@@ -181,6 +230,13 @@ it.for<Scenario>([
           };
         });
 
+      const createTool = sendTool.createSessionsSendTool;
+      using tools = vi.spyOn(sendTool, "createSessionsSendTool").mockImplementation((options) => ({
+        ...createTool(options),
+        execute: (toolCallId, ...args) =>
+          createTool(options).execute(reused ? "call_0" : toolCallId, ...args),
+      }));
+
       const captureSource = recoverySource.captureOrdinaryOperatorRecoverySource;
       using signIn = vi
         .spyOn(recoverySource, "captureOrdinaryOperatorRecoverySource")
@@ -189,12 +245,23 @@ it.for<Scenario>([
       const history = async (sessionKey: string) =>
         (await fixture.client.request<{ messages?: unknown[] }>("chat.history", { sessionKey }))
           .messages ?? [];
-      const copies = async () =>
+      const copies = async (wanted = text) =>
         (await history(receiver)).filter(
           (message) =>
             (message as { role?: string }).role !== "toolResult" &&
-            JSON.stringify(message).includes(text),
+            JSON.stringify(message).includes(wanted),
         ).length;
+      const notices = async () => {
+        const sessionId = loadSessionEntry({ agentId: "main", sessionKey: sender })!.sessionId;
+        const events = await loadTranscriptEvents({
+          agentId: "main",
+          sessionKey: sender,
+          sessionId,
+        });
+        return events.filter((event) =>
+          JSON.stringify(event).includes("the running turn did not read it"),
+        ).length;
+      };
       const card = async () => {
         const result = (await history(sender))
           .flatMap((message) => extractToolCardsCached(message))
@@ -241,12 +308,25 @@ it.for<Scenario>([
             const stoppedBeforeAcceptance = scenario === "restart" && shown.state === "send";
             expect(outcome, `card output: ${shown.output}`).toEqual({
               when,
-              state: withoutSignIn ? "failed" : stoppedBeforeAcceptance ? "send" : "sent",
-              copies: withoutSignIn || stoppedBeforeAcceptance ? 0 : 1,
+              state: undelivered ? "failed" : stoppedBeforeAcceptance ? "send" : "sent",
+              copies: undelivered || stoppedBeforeAcceptance ? 0 : 1,
             });
+            if (undelivered) {
+              expect(await notices(), `${when}: the sending chat is told once`).toBe(1);
+            }
           },
           { timeout: shown.state === "sent" ? 20_000 : 1_000, interval: 250 },
         );
+        if (reused) {
+          await new Promise((resolve) => {
+            setTimeout(resolve, 15_000);
+          });
+          expect({ when, text: await copies(), otherText: await copies(otherText) }).toEqual({
+            when,
+            text: 1,
+            otherText: 1,
+          });
+        }
       };
 
       await runQaGatewayFixture(
@@ -262,9 +342,16 @@ it.for<Scenario>([
               deliver: false,
               idempotencyKey: randomUUID(),
             });
-          if (receiverBusy) {
+          if (receiverBusy || cancelled || emptyPause) {
             await send(receiver, busyTask);
             await withinTest(busy.promise, signal);
+          }
+          if (emptyPause) {
+            expect(
+              await fixture.client.request("sessions.abort", { key: receiver, pauseQueued: true }),
+            ).toMatchObject({ status: "aborted", queuePaused: true });
+            failBusy.resolve();
+            await send(receiver, ownText);
           }
           await send(sender, task);
           if (scenario === "restart") {
@@ -311,6 +398,14 @@ it.for<Scenario>([
                   turnsWithText: 0,
                   copies: 0,
                 });
+                const { pendingInputs } = await fixture.client.request<{
+                  pendingInputs?: { items: unknown[]; queuedCount?: number };
+                }>("chat.history", { sessionKey: receiver, limit: 20 });
+                expect({ when, ...pendingInputs }).toMatchObject({
+                  when,
+                  queuedCount: 1,
+                  items: [{ state: "queued", queued: true, paused: true }],
+                });
               };
               await held("after Stop");
               expect(stopped).toMatchObject({ status: "aborted", queuePaused: true });
@@ -323,9 +418,65 @@ it.for<Scenario>([
             }
             failBusy.resolve();
           }
+          if (cancelled) {
+            const sent = await vi.waitFor(
+              async () => {
+                const value = await card();
+                expect(value).toBeDefined();
+                return JSON.parse(value!.output) as { runId: string };
+              },
+              { timeout: 30_000 },
+            );
+            const receipts = async () =>
+              (
+                await fixture.client.request<{ inputReceipts: object[] }>("sessions.get", {
+                  key: receiver,
+                  limit: 1,
+                  inputRunIds: [sent.runId],
+                })
+              ).inputReceipts;
+            expect(await receipts()).toEqual([{ runId: sent.runId, state: "pending" }]);
+            expect(
+              await fixture.client.request("chat.abort", {
+                sessionKey: receiver,
+                runId: sent.runId,
+                discardPendingInput: true,
+              }),
+            ).toMatchObject({ aborted: true, runIds: [sent.runId] });
+            const stays = async (when: string) => {
+              await new Promise((resolve) => {
+                setTimeout(resolve, 3_000);
+              });
+              expect({ when, receipts: await receipts(), copies: await copies() }).toEqual({
+                when,
+                receipts: [{ runId: sent.runId, state: "pending", cancelled: true }],
+                copies: 0,
+              });
+            };
+            await stays("while the other turn runs");
+            failBusy.resolve();
+            await stays("after the other turn");
+            await fixture.restart();
+            await stays("after a restart");
+            return;
+          }
+          if (reused) {
+            await vi.waitFor(() => expect(messages).toEqual([]), { timeout: 60_000 });
+            await vi.waitFor(async () => expect(await copies(otherText)).toBe(1), {
+              timeout: 60_000,
+            });
+            expect(tools).toHaveBeenCalled();
+          }
           await settled("live");
-          if (paused) {
+          if (lookupFails) {
+            expect(lookup).toHaveBeenCalled();
+            expect({ lost, failLookup }).toEqual({ lost: true, failLookup: false });
+          }
+          if (paused || emptyPause) {
             await vi.waitFor(() => expect(turnsWithText).toBe(1), { timeout: 20_000 });
+          }
+          if (emptyPause) {
+            expect(ownTurns).toBe(1);
           }
           if (yields) {
             await new Promise((resolve) => {

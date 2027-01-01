@@ -204,6 +204,14 @@ export async function runLegacyCronHealth(ctx: DoctorHealthFlowContext): Promise
       prompter: ctx.prompter,
     }),
   );
+  const accountId = ctx.configResult.previousQQBotDefaultAccountId;
+  if (accountId && ctx.prompter.shouldRepair) {
+    const { repairQQBotCronAccounts } =
+      await import("../commands/doctor/shared/qqbot-cron-accounts.js");
+    const result = await repairQQBotCronAccounts({ cfg: ctx.cfg, accountId });
+    noteDoctorRepairResult(result);
+    ctx.updateWarnings = [...(ctx.updateWarnings ?? []), ...result.warnings];
+  }
   const { noteScheduledContextReport } =
     await import("../commands/doctor/cron/execution-context-check.js");
   await measureGatewayBootstrapStep("doctor.legacy-cron.execution-context", () =>

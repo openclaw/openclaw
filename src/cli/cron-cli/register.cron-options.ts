@@ -1,4 +1,4 @@
-import type { Command } from "commander";
+import { Option, type Command } from "commander";
 import { THINKING_LEVELS_HELP } from "../../auto-reply/thinking.shared.js";
 import { assertCronActiveHours } from "../../cron/active-hours.js";
 import type { CronDeliveryPatch, CronJob, CronJobPatch } from "../../cron/types.js";
@@ -63,7 +63,12 @@ export function registerCronMutationOptions(command: Command, mode: "add" | "edi
     .option("--no-skip-if-scratch-empty", "Run agent turns even with empty scratch")
     .option("--include-reasoning", "Include reasoning in agent job delivery")
     .option("--no-include-reasoning", "Keep reasoning out of agent job delivery")
-    .option("--script <file|->", "Headless script payload file, or - for stdin")
+    .addOption(
+      new Option("--script <file|->", "Headless script payload file, or - for stdin").conflicts([
+        "triggerScript",
+        "triggerOnce",
+      ]),
+    )
     .option("--script-timeout-seconds <n>", "Script wall-clock timeout seconds")
     .option("--script-tool-budget <n>", "Maximum script tool calls")
     .option(

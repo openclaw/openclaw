@@ -7,6 +7,7 @@ import {
   type ModelProviderConfig,
 } from "../config/types.models.js";
 import { mergeProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
+import { createModelCatalogIdentityKeyResolver } from "./model-catalog-lookup.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import {
   isVllmQwenThinkingCompat,
@@ -15,7 +16,6 @@ import {
   normalizeCatalogRouteBaseUrl,
 } from "./model-compat-catalog.js";
 import { effectiveModelServingContextWindow } from "./model-serving-context.js";
-import { createModelCatalogIdentityKeyResolver } from "./openai-model-routes.js";
 
 function isCatalogModelApi(
   value: string | undefined,

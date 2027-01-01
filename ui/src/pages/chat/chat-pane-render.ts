@@ -200,6 +200,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         (gatewaySnapshot.selfUser === null
           ? null
           : (this.context.sessions.presentation.profileId ?? null)),
+      ownerChannelSenders: selfUser?.ownerChannelSenders,
       userName: selfUser?.name ?? state.userName,
       userAvatar: selfUser?.avatarUrl ?? state.userAvatar,
       channelAvatar: selectedSession ?? undefined,

@@ -2102,7 +2102,7 @@ describe("a running command's result", () => {
         prepareCurrent: async () => {},
         assertCurrent() {},
         assertEffectCurrent() {},
-        sourceReplyDelivered: () => false,
+        shouldSuppressFinal: () => false,
       });
       expect(delivery.channelRoute).toEqual(route);
     }),
