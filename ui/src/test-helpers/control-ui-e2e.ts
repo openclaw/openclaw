@@ -1739,7 +1739,13 @@ function installControlUiMockGateway(
       const snapshot = configState ?? (scriptedFile ? null : readMockSnapshot(configFixture));
       if (scriptedFile || snapshot || rawFileOnLoad || hasFileContents(configFixture)) {
         const file = snapshot ?? configFixture;
-        if (isRecord(view) && view.raw === null && isRecord(file) && view.hash === file.hash) {
+        if (
+          isRecord(view) &&
+          view.raw === null &&
+          hasConfigStatus(view) &&
+          isRecord(file) &&
+          view.hash === file.hash
+        ) {
           return { ...file, raw: null };
         }
         return file;

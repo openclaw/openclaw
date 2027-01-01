@@ -498,6 +498,8 @@ it.for(
     for (const [id, hash] of Object.entries({ initial: seed.hash, saved: saved.hash })) {
       gateway.setMethodResponse("config.get", { config: seed.config, hash });
       expect(await request(`parsed-${id}`, "config.get", {})).toMatchObject(expected);
+      gateway.setMethodResponse("config.get", { config: seed.config, hash, raw: null });
+      expect(await request(`ignored-${id}`, "config.get", {})).toMatchObject(expected);
     }
     const staleStatus = {
       config: {},
