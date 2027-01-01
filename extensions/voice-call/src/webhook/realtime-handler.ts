@@ -767,7 +767,7 @@ export class RealtimeCallHandler {
           console.warn(`[voice-call] Fast context refresh failed: ${formatErrorMessage(err)}`);
         });
     }
-    if (handlesAgentConsult) {
+    if (handlesAgentConsult && toolPolicy !== "none") {
       console.warn(
         "[voice-call] This realtime model uses native agent delegation; hang-up is available through the call-scoped OpenClaw agent, while other custom realtime function tools remain unavailable.",
       );
@@ -1021,6 +1021,7 @@ export class RealtimeCallHandler {
           : this.config.tools,
       ...(handlesAgentConsult
         ? {
+            ...(toolPolicy === "none" ? { agentConsultDisabled: true } : {}),
             runAgentConsult: async (request) => {
               const owner = nativeConsultOwner;
               request.signal?.throwIfAborted();

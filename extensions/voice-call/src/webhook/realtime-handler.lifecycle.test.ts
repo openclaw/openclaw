@@ -426,6 +426,7 @@ describe("RealtimeCallHandler lifecycle", () => {
     );
     const consult = vi.fn();
     handler.registerToolHandler("openclaw_agent_consult", consult);
+    expect(callbacks.agentConsultDisabled).toBe(true);
     expect(callbacks.instructions).toContain("end the call on their phone");
     expect(callbacks.instructions).not.toContain("openclaw_end_call");
     const delegate = expectDefined(callbacks.runAgentConsult, "native delegation");

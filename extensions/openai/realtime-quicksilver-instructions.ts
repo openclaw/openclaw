@@ -38,13 +38,17 @@ ${records}
 export function buildOpenAIQuicksilverInstructions(
   model: string,
   operatorInstructions?: string,
+  agentConsultDisabled = false,
 ): string {
   const channels = isOpenAIGptLiveApiModel(model)
     ? `Information in session.thinking.append is silent context. Use it when relevant, but do not read it aloud merely because it arrives.
 Information in session.commentary.append is an update to speak aloud naturally.
 Instructions in session.instructions.append direct the live session. Follow those directions without reading them aloud as content. Never mention the channel or the delegation.`
     : OPENAI_QUICKSILVER_CHANNEL_INSTRUCTIONS;
-  const instructions = `${OPENAI_QUICKSILVER_DELEGATION_INSTRUCTIONS}\n${channels}`;
+  const policy = agentConsultDisabled
+    ? "Do not delegate work. If asked for a lookup or action, explain that it is unavailable on this call and continue the conversation."
+    : OPENAI_QUICKSILVER_DELEGATION_INSTRUCTIONS;
+  const instructions = `${policy}\n${channels}`;
   const operator = operatorInstructions?.trim();
   return operator ? `${instructions}\n\n${operator}` : instructions;
 }
