@@ -11,7 +11,7 @@ export type MarkdownRenderOptions = {
   fileLinks?: boolean;
   documentFileLinks?: boolean | "select";
   humanMentions?: readonly HumanMention[];
-  skillReferences?: readonly (readonly [source: string, label: string])[];
+  skillReferences?: readonly (readonly [source: string, label: string, description: string])[];
   interactiveImages?: boolean;
   linkFavicons?: boolean;
   progressBars?: boolean;

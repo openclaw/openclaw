@@ -1,4 +1,8 @@
-import MarkdownIt, { type MarkdownIt as MarkdownItParser, type Token } from "markdown-it";
+import MarkdownIt, {
+  type MarkdownIt as MarkdownItParser,
+  type StateCore,
+  type Token,
+} from "markdown-it";
 import markdownItCjkFriendly from "markdown-it-cjk-friendly";
 import { escapeHtml } from "../../../src/shared/html-escape.js";
 import { SKILL_REFERENCE_TOKEN } from "../lib/chat/skill-reference-token.ts";
@@ -56,6 +60,81 @@ type MarkdownFileLinkDecoration = {
 };
 
 const PROGRESS_HTML_RE = /^(?:<progress(?:\s[^<>]*)?>\s*(?:<\/progress>)?|<\/progress>)$/iu;
+
+/** A leading skill invocation is only the opening text of the first paragraph.
+ * Escapes, links, code, headings, quotes and lists never begin with that text. */
+function replaceLeadingSkillCommand(
+  state: StateCore,
+  literal: string,
+  label: string,
+  description: string,
+) {
+  const [open, inline] = state.tokens;
+  const children = inline?.children;
+  if (open?.type !== "paragraph_open" || inline?.type !== "inline" || !children?.length) {
+    return;
+  }
+  // The invocation can only open a leading run of plain text and softbreak
+  // tokens; escapes, links, code, headings, quotes and lists never begin with
+  // that text. The gateway-accepted separator after `/skill` may be a line
+  // break, which markdown-it emits as its own softbreak token.
+  let joined = "";
+  let count = 0;
+  for (const token of children) {
+    if (token.type !== "text" && token.type !== "softbreak") {
+      break;
+    }
+    joined += token.type === "softbreak" ? "\n" : token.content;
+    count++;
+  }
+  if (!joined.startsWith(literal)) {
+    return;
+  }
+  const rest = joined.slice(literal.length);
+  if (rest && !/^\s/u.test(rest)) {
+    return;
+  }
+  const replacement: Token[] = [];
+  // Keep the transcript's separators outside the pill: the `/skill ` prefix as
+  // text, a `/skill` line break as text plus softbreak, or nothing for
+  // registered commands whose whole token becomes the pill.
+  const prefix = /^\/skill[ \t]+/iu.exec(literal)?.[0];
+  if (prefix) {
+    const command = new state.Token("text", "", 0);
+    command.content = prefix;
+    replacement.push(command);
+  } else if (/^\/skill\n/iu.test(literal)) {
+    const command = new state.Token("text", "", 0);
+    command.content = "/skill";
+    replacement.push(command);
+    replacement.push(new state.Token("softbreak", "", 0));
+  }
+  const chip = new state.Token("skill_reference", "", 0);
+  chip.content = label;
+  chip.markup = literal;
+  chip.attrSet("data-tooltip", description);
+  replacement.push(chip);
+  // Re-emit whatever the matched span left behind token by token, so a line
+  // break after the invocation stays a softbreak instead of a raw newline.
+  let offset = literal.length;
+  for (let i = 0; i < count; i++) {
+    const token = children[i]!;
+    const size = token.type === "softbreak" ? 1 : token.content.length;
+    if (offset >= size) {
+      offset -= size;
+      continue;
+    }
+    if (token.type === "softbreak") {
+      replacement.push(new state.Token("softbreak", "", 0));
+    } else {
+      const suffix = new state.Token("text", "", 0);
+      suffix.content = token.content.slice(offset);
+      replacement.push(suffix);
+    }
+    offset = 0;
+  }
+  children.splice(0, count, ...replacement);
+}
 
 function renderRawMarkdownHtml(
   tokens: readonly Token[],
@@ -618,16 +697,25 @@ export function createMarkdownParser(
     if (!references?.length) {
       return;
     }
-    const labels = new Map(references);
+    const labels = new Map(
+      references.map(([source, label, description]) => [source, { label, description }]),
+    );
+    const leading = references.find(([literal]) => literal.startsWith("/"));
+    if (leading) {
+      replaceLeadingSkillCommand(state, ...leading);
+      return;
+    }
     replaceMarkdownProseMatches(state, "$", SKILL_REFERENCE_TOKEN, (match) => {
       const literal = match[0].replace(/:+$/u, "");
-      const label = labels.get(literal);
-      if (!label) {
+      const info = labels.get(literal);
+      if (!info) {
         return null;
       }
       const chip = new state.Token("skill_reference", "", 0);
+      const { label, description } = info;
       chip.content = label;
       chip.markup = literal;
+      chip.attrSet("data-tooltip", description);
       const punctuation = match[0].slice(literal.length);
       if (!punctuation) {
         return [chip];
@@ -639,7 +727,11 @@ export function createMarkdownParser(
   });
   markdownParser.renderer.rules.skill_reference = (tokens, index) => {
     const token = tokens[index]!;
-    return `<span class="chat-skill-reference" title="${escapeHtml(token.markup)}">${escapeHtml(token.content)}</span>`;
+    const invocation = escapeHtml(token.markup);
+    const info = escapeHtml(
+      [token.markup, token.attrGet("data-tooltip")].filter(Boolean).join(" — "),
+    );
+    return `<openclaw-tooltip open-on-click content="${info}"><button type="button" class="chat-skill-reference" title="${invocation}">${escapeHtml(token.content)}</button></openclaw-tooltip>`;
   };
   markdownParser.core.ruler.before("text_join", "hex-colors", (state) => {
     if (state.env.mode !== "message") {
