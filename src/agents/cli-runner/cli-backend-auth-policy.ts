@@ -23,3 +23,9 @@ export function resolveBundledCliBackendAuthPolicy(
     backendId as keyof typeof BUNDLED_CLI_BACKEND_AUTH_POLICIES
   ];
 }
+
+export function resolveNativeLoginBackendId(profileId: string | undefined): string | undefined {
+  return Object.keys(BUNDLED_CLI_BACKEND_AUTH_POLICIES).find((backendId) =>
+    resolveBundledCliBackendAuthPolicy(backendId)?.nativeAuthProfileIds?.includes(profileId ?? ""),
+  );
+}

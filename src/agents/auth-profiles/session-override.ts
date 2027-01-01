@@ -12,6 +12,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ProviderModelRouteAuthRequirement } from "../../plugin-sdk/provider-model-types.js";
 import { resolveProviderModelRoutes } from "../../plugins/provider-model-routes.js";
+import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import { shouldPreserveUnavailableSessionAuthProfileOverride } from "../../sessions/auth-profile-preservation.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
@@ -27,11 +28,14 @@ import {
   readAuthProfileUsageStats,
 } from "../auth-profiles/usage-state.js";
 import { isProfileInCooldown } from "../auth-profiles/usage.js";
+import { resolveNativeLoginBackendId } from "../cli-runner/cli-backend-auth-policy.js";
+import { resolveRunEntryCandidateRoute } from "../embedded-agent-runner/run-entry-runtime.js";
 import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
 import { splitTrailingAuthProfile } from "../model-ref-profile.js";
 import { resolveModelRouteIntent } from "../model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
+import { resolveSessionRuntimeOverrideForProvider } from "../session-runtime-compat.js";
 import { authProfilesLog } from "./constants.js";
 import { createSelectedAuthProfileUnavailableError } from "./selection-error.js";
 import { resolveSessionAuthProfilePreference } from "./selection-preference.js";
@@ -303,6 +307,7 @@ export async function clearSessionAuthProfileOverride(params: {
 async function resolveSessionAuthProfileOverride(
   params: Omit<Parameters<typeof resolveSessionAuthSelection>[0], "configuredProfileId"> & {
     acceptedProviderIds?: string[];
+    runsOnNativeLogin: (profileId: string) => boolean;
   },
 ): Promise<SessionAuthProfileOverrideResult> {
   const {
@@ -325,7 +330,7 @@ async function resolveSessionAuthProfileOverride(
   if (
     current &&
     (source === "user" || source === "user-link") &&
-    params.nativeAuthProfileIds?.includes(current)
+    (params.nativeAuthProfileIds?.includes(current) || params.runsOnNativeLogin(current))
   ) {
     return { profileId: current, store: undefined };
   }
@@ -572,7 +577,9 @@ export async function resolveSessionAuthSelection(params: {
   modelId: string;
   agentId: string;
   configuredProfileId?: string;
+  recordedProfileId?: string;
   nativeAuthProfileIds?: readonly string[];
+  nativeLoginFromRoute?: boolean;
   agentDir: string;
   reader?: SessionEntryCohortReader;
   sessionEntry?: SessionEntry;
@@ -589,10 +596,34 @@ export async function resolveSessionAuthSelection(params: {
     provider: params.provider,
     modelId,
   });
+  const runsOnNativeLogin = (profileId: string): boolean => {
+    const backend = params.nativeLoginFromRoute
+      ? resolveNativeLoginBackendId(profileId)
+      : undefined;
+    if (!backend) {
+      return false;
+    }
+    const route = resolveRunEntryCandidateRoute({
+      config: params.cfg,
+      provider: params.provider,
+      model: modelId,
+      agentId: params.agentId,
+      authProfileId: profileId,
+      sessionRuntimeOverride:
+        resolveSessionRuntimeOverrideForProvider({
+          provider: params.provider,
+          entry: params.sessionEntry,
+          cfg: params.cfg,
+        }) ?? (params.cfg.cloudWorkers?.requiredProfile ? "openclaw" : undefined),
+      pinnedHarnessId: resolveSessionPinnedHarnessId(params.sessionEntry),
+    });
+    return route.kind === "cli" && route.backend === backend;
+  };
   const { profileId: rotatedProfileId, store } = await resolveSessionAuthProfileOverride({
     ...params,
     cfg,
     modelId,
+    runsOnNativeLogin,
   });
   const rotatedSource = rotatedProfileId
     ? params.sessionEntry?.authProfileOverride?.trim() === rotatedProfileId
@@ -612,7 +643,12 @@ export async function resolveSessionAuthSelection(params: {
     return undefined;
   }
   const { profileId, source } = preference;
-  if (params.nativeAuthProfileIds?.includes(profileId)) {
+  const isRecordedProfile =
+    preference.origin === "model" && profileId === params.recordedProfileId?.trim();
+  if (
+    params.nativeAuthProfileIds?.includes(profileId) ||
+    (source === "user" && !isRecordedProfile && runsOnNativeLogin(profileId))
+  ) {
     return { profileId, source, routeRequirement: undefined };
   }
   const authStore =
