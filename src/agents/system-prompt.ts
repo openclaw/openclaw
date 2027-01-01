@@ -95,6 +95,7 @@ import type {
   SilentReplyPromptMode,
   SystemPromptRuntimeInfo,
 } from "./system-prompt.types.js";
+import { TOOL_CALL_RAW_TOOL_NAME } from "./tool-catalog.js";
 import { listToolPromptGuidance } from "./tool-prompt-guidance.js";
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 import { buildUiPresentationPrompt } from "./ui-presentation-prompt.js";
@@ -408,6 +409,15 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
       : []),
     ...buildWorkspaceMemoryPromptSection(memoryParams),
   ];
+  const deferredRead = !params.codeModeActive && availableTools.has("read");
+  const bundledDocsRead =
+    visibleTools.has("read") || (deferredRead && params.deferredToolsDirectlyCallable)
+      ? `use \`${readToolName}\` on openclaw-docs://index`
+      : params.codeModeActive && visibleTools.has("exec") && availableTools.has("read")
+        ? 'call `read({ path: "openclaw-docs://index" })` inside `exec`'
+        : deferredRead && visibleTools.has(TOOL_CALL_RAW_TOOL_NAME)
+          ? `call \`${TOOL_CALL_RAW_TOOL_NAME}\` with \`{"id":"read","args":{"path":"openclaw-docs://index"}}\``
+          : undefined;
   const docsSection = isMinimal
     ? []
     : buildDocumentationSection({
@@ -416,6 +426,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         readToolName:
           visibleTools.has("read") || promptSurface === "cli_backend" ? readToolName : undefined,
         availableTools,
+        bundledDocsRead,
         sandboxed: sandboxedRuntime,
       });
   const workspaceNotes = normalizeStringEntries(params.workspaceNotes);

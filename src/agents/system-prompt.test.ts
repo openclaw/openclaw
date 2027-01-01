@@ -207,6 +207,27 @@ describe("buildAgentSystemPrompt", () => {
       ["say the docs could not be checked"],
     ],
     [
+      "names the Code Mode call for the documentation index",
+      {
+        codeModeActive: true,
+        toolNames: ["exec", "wait"],
+        capabilityToolNames: ["read"],
+        sandboxInfo: { enabled: true },
+      },
+      ['call `read({ path: "openclaw-docs://index" })` inside `exec`'],
+      ["say the docs could not be checked"],
+    ],
+    [
+      "names the dispatch call for the documentation index when read is deferred",
+      {
+        toolNames: ["dispatch_action"],
+        capabilityToolNames: ["read"],
+        sandboxInfo: { enabled: true },
+      },
+      ['call `dispatch_action` with `{"id":"read","args":{"path":"openclaw-docs://index"}}`'],
+      ["say the docs could not be checked"],
+    ],
+    [
       "acknowledges unavailable docs in a sandbox without read or web tools",
       { toolNames: ["ls"], sandboxInfo: { enabled: true } },
       [
