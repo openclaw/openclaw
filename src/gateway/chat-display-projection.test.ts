@@ -12,7 +12,7 @@ import {
   truncateSessionRunError,
 } from "../sessions/session-run-error-format.js";
 import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
-import { extractProjectedAssistantPhaseText } from "../shared/chat-message-content.js";
+import { extractProjectedAssistantPhaseText } from "../shared/chat-message-projection.js";
 import { readRunFailureNotice } from "../shared/run-failure-notice.js";
 import { extractTextFromMessage } from "../tui/tui-formatters.js";
 import { augmentChatHistoryWithCanvasBlocks } from "./chat-display-projection.canvas.js";
