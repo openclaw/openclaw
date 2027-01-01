@@ -1,14 +1,39 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import {
+  transcriptMessage,
+  useTranscriptFixture,
+} from "../session-transcript-fixtures.test-support.js";
 import { readCommittedAgentReply } from "./agent-committed-reply.js";
 
-const readSessionMessagesAsync = vi.hoisted(() => vi.fn());
-// mock-isolation: the fixture is the stored chat.
-vi.mock("../session-transcript-readers.js", async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  readSessionMessagesAsync,
-}));
+const entriesRead = vi.hoisted(() => vi.fn());
+// mock-isolation: counts the entries the real reader returns.
+vi.mock("../session-transcript-readers.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../session-transcript-readers.js")>();
+  return {
+    ...actual,
+    readSessionMessagesAroundIdWithStatsAsync: async (
+      ...args: Parameters<typeof actual.readSessionMessagesAroundIdWithStatsAsync>
+    ) => {
+      const page = await actual.readSessionMessagesAroundIdWithStatsAsync(...args);
+      entriesRead(page.messages.length);
+      return page;
+    },
+  };
+});
 
-const session = { sessionId: "s1", sessionKey: "agent:main:main" };
+const { writeTranscript } = useTranscriptFixture("agent-committed-reply-");
+const readReply = async (messages: Record<string, unknown>[]) => {
+  const scope = await writeTranscript(
+    "main",
+    messages.map((message, index) =>
+      transcriptMessage(`m${index}`, index ? `m${index - 1}` : null, message),
+    ),
+  );
+  return readCommittedAgentReply(scope, "run-1", `m${messages.indexOf(sent)}`);
+};
+const countEntriesRead = () => entriesRead.mock.calls.reduce((sum, [count]) => sum + count, 0);
+const filler = (count: number) =>
+  Array.from({ length: count }, (_, index) => ({ role: "user", content: `other ${index}` }));
 const sent = { role: "user", idempotencyKey: "run-1:user", content: "hi" };
 const resumed = {
   role: "user",
@@ -23,7 +48,7 @@ const answer = (text: string, runId?: string, stopReason = "stop") => ({
   ...(runId ? { __openclaw: { runId } } : {}),
 });
 
-beforeEach(() => readSessionMessagesAsync.mockReset());
+beforeEach(() => entriesRead.mockClear());
 
 it.each([
   ["its own turn", [sent, answer("mine", "run-1"), answer("injected")], ["mine"]],
@@ -59,9 +84,22 @@ it.each([
     [sent, { ...answer("", "run-1"), content: [{ type: "image", url: "/media/1" }] }],
     ["The reply has no text. Open agent:main:main to see it."],
   ],
+  [
+    "a turn that left text and an image",
+    [
+      sent,
+      {
+        ...answer("", "run-1"),
+        content: [
+          { type: "text", text: "mine" },
+          { type: "image", url: "/media/1" },
+        ],
+      },
+    ],
+    ["mine\n\nThe reply also has an attachment. Open agent:main:main to see it."],
+  ],
 ])("returns the saved reply of %s", async (_label, messages, texts) => {
-  readSessionMessagesAsync.mockResolvedValue(messages);
-  const result = await readCommittedAgentReply(session, "run-1");
+  const result = await readReply(messages);
   expect(result.payloads?.map((payload) => payload.text)).toEqual(texts);
 });
 
@@ -70,8 +108,27 @@ it.each([
   ["only another message", [sent, answer("injected")]],
   ["only an aborted reply", [sent, answer("cut", "run-1", "aborted")]],
 ])("says the turn was interrupted when it left %s", async (_label, messages) => {
-  readSessionMessagesAsync.mockResolvedValue(messages);
-  await expect(readCommittedAgentReply(session, "run-1")).rejects.toThrow(
+  await expect(readReply(messages)).rejects.toThrow(
     "Your message already arrived in agent:main:main, but its turn was interrupted",
   );
+});
+
+it("reads only from the sent message onward", async () => {
+  const result = await readReply([...filler(1_000), sent, answer("mine", "run-1"), ...filler(300)]);
+  expect(result.payloads?.map((payload) => payload.text)).toEqual(["mine"]);
+  expect(countEntriesRead()).toBe(100);
+});
+
+it("finds a reply past the first page", async () => {
+  const work = Array.from({ length: 250 }, () => ({ role: "toolResult", content: "step" }));
+  const result = await readReply([sent, ...work, answer("mine", "run-1")]);
+  expect(result.payloads?.map((payload) => payload.text)).toEqual(["mine"]);
+  expect(countEntriesRead()).toBe(252);
+});
+
+it("points to the chat when the reply is not within reach", async () => {
+  await expect(readReply([sent, ...filler(2_500)])).rejects.toThrow(
+    "Your message already arrived in agent:main:main and was not run again. Open that chat to see the reply.",
+  );
+  expect(countEntriesRead()).toBeLessThanOrEqual(2_000);
 });

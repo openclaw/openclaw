@@ -811,6 +811,7 @@ async function stagePreparedPendingInput(
             await assertCurrent();
           }
           replayOwner.assertCurrent();
+          return committed.messageId;
         },
       });
     }
