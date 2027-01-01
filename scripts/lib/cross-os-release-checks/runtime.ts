@@ -36,18 +36,23 @@ import { formatError, sleep } from "./shared.ts";
 export async function runOpenClaw(params: {
   lane: LaneState;
   args: string[];
+  cliPath?: string;
   env: NodeJS.ProcessEnv;
   logPath: string;
   timeoutMs?: number;
   check?: boolean;
 }) {
-  return runCommand(process.execPath, [installedEntryPath(params.lane.prefixDir), ...params.args], {
-    cwd: params.lane.homeDir,
-    env: params.env,
-    logPath: params.logPath,
-    timeoutMs: params.timeoutMs,
-    check: params.check ?? true,
-  });
+  return runCommand(
+    process.execPath,
+    [params.cliPath ?? installedEntryPath(params.lane.prefixDir), ...params.args],
+    {
+      cwd: params.lane.homeDir,
+      env: params.env,
+      logPath: params.logPath,
+      timeoutMs: params.timeoutMs,
+      check: params.check ?? true,
+    },
+  );
 }
 
 export async function runOnboard(params: LaneCommandParams & { providerConfig: ProviderConfig }) {
@@ -123,21 +128,23 @@ export async function exerciseManagedGatewayLifecycle(
   });
 }
 
-export async function startGateway(params: LaneCommandParams): Promise<GatewayHandle> {
+export async function startGateway(
+  params: LaneCommandParams & { force?: boolean; cliPath?: string },
+): Promise<GatewayHandle> {
   const launchLogOffset = readLogFileSize(params.logPath);
   const gatewayLog = createWriteStream(params.logPath, { flags: "a" });
   const useProcessGroup = process.platform !== "win32";
   const child = spawn(
     process.execPath,
     [
-      installedEntryPath(params.lane.prefixDir),
+      params.cliPath ?? installedEntryPath(params.lane.prefixDir),
       "gateway",
       "run",
       "--bind",
       "loopback",
       "--port",
       String(params.lane.gatewayPort),
-      "--force",
+      ...(params.force === false ? [] : ["--force"]),
     ],
     {
       cwd: params.lane.homeDir,
@@ -156,7 +163,7 @@ export async function startGateway(params: LaneCommandParams): Promise<GatewayHa
   );
 }
 
-export async function waitForGateway(params: GatewayReadinessParams) {
+export async function waitForGateway(params: GatewayReadinessParams & { cliPath?: string }) {
   await waitForReleaseGateway(
     params,
     (args, timeoutMs) => runOpenClaw({ ...params, args, timeoutMs, check: false }),
@@ -165,15 +172,25 @@ export async function waitForGateway(params: GatewayReadinessParams) {
   );
 }
 
-export async function runModelsSet(params: LaneCommandParams & { providerConfig: ProviderConfig }) {
+export async function runModelsSet(
+  params: LaneCommandParams & {
+    providerConfig: ProviderConfig;
+    cliPath?: string;
+    afterModelSet?: () => void;
+  },
+) {
   for (const args of buildReleaseModelConfigCommands(params.providerConfig)) {
     await runOpenClaw({
       lane: params.lane,
       env: params.env,
       args,
+      cliPath: params.cliPath,
       logPath: params.logPath,
       timeoutMs: 2 * 60 * 1000,
     });
+    if (args[0] === "models" && args[1] === "set") {
+      params.afterModelSet?.();
+    }
   }
 }
 

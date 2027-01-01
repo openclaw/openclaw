@@ -109,3 +109,22 @@ it("does not inspect later config after models set fails", async () => {
   expect(calledArgs()).toEqual([["models", "set", "test/model"]]);
   expect(readBaseUrl).not.toHaveBeenCalled();
 });
+
+it("checks reclamation through the activated CLI before any subsequent config call", async () => {
+  const cliPath = join(root, "releases", "selected", "openclaw", "openclaw.mjs");
+  await expect(
+    runModelsSet({
+      lane: makeReleaseLane(root),
+      env,
+      logPath,
+      cliPath,
+      providerConfig: createProvider(),
+      afterModelSet: () => {
+        throw new Error("capture still present");
+      },
+    }),
+  ).rejects.toThrow("capture still present");
+  expect(command.mock.calls.map(([invocation]) => invocation.args)).toEqual([
+    [cliPath, "models", "set", "test/model"],
+  ]);
+});

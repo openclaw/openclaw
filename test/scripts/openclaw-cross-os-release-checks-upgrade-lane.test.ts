@@ -1,6 +1,15 @@
 import { type ChildProcessByStdio, spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -703,6 +712,106 @@ describe("cross-OS manual gateway lane evidence", () => {
           : commandResult(),
       );
     }
+
+    it("qualifies the activated Windows generation after the live turn, never the bootstrap", async () => {
+      windows();
+      arrangePreparedUpdate({ runId: "run-1", phase: "finished", status: "succeeded" });
+      const build = { ...candidate, candidateVersion: "2026.11.37" };
+      let physicalCli = "";
+      const events: string[] = [];
+      mocks.startGateway.mockImplementation(async ({ lane, cliPath, force }) => {
+        if (!physicalCli) {
+          const resident = join(lane.stateDir, "git-install");
+          const generation = join(resident, "releases", "candidate", "openclaw");
+          mkdirSync(join(generation, "dist"), { recursive: true });
+          symlinkSync(generation, join(resident, "openclaw"), "junction");
+          physicalCli = join(generation, "openclaw.mjs");
+          writeFileSync(physicalCli, "cli");
+          writeFileSync(join(generation, "node-host-launcher.mjs"), "launcher");
+          writeFileSync(
+            join(generation, "package.json"),
+            JSON.stringify({ version: build.candidateVersion }),
+          );
+          writeFileSync(
+            join(generation, "dist", "build-info.json"),
+            JSON.stringify({ commit: build.sourceSha }),
+          );
+        } else {
+          expect({ cliPath, force }).toEqual({ cliPath: physicalCli, force: false });
+          events.push("restart");
+        }
+        return { ...gatewayFixture(), child: { pid: 123, exitCode: null, signalCode: null } };
+      });
+      mocks.stopGateway.mockImplementation(async (gateway) => {
+        if (gateway) {
+          events.push("stop");
+          gateway.child.exitCode = 0;
+        }
+      });
+      mocks.runAgentTurn.mockImplementation(async () => {
+        events.push("agent");
+        return commandResult("OK");
+      });
+      mocks.runModelsSet.mockImplementation(async ({ lane, cliPath, afterModelSet }) => {
+        if (!cliPath) {
+          return;
+        }
+        expect(cliPath).toBe(physicalCli);
+        const captures = join(lane.stateDir, "tmp", "plugin-captures");
+        const [instance] = readdirSync(captures);
+        if (!instance) {
+          throw new Error("Expected a staged capture before models set");
+        }
+        expect(readFileSync(join(captures, instance, "owner.sqlite"), "utf8")).toBe("");
+        renameSync(join(captures, instance), join(lane.rootDir, "simulated-reclamation"));
+        events.push("models");
+        afterModelSet();
+      });
+      const update = mocks.runOpenClaw.getMockImplementation()!;
+      mocks.runOpenClaw.mockImplementation(async (call) => {
+        if (call.args[0] !== "gateway") {
+          return update(call);
+        }
+        expect(call.cliPath).toBe(physicalCli);
+        expect(call.args).toContain("tools.invoke");
+        events.push("status");
+        return jsonResult({
+          ok: true,
+          source: "core",
+          toolName: "session_status",
+          output: {
+            details: {
+              ok: true,
+              agentId: "main",
+              sessionKey: "agent:main:main",
+              statusText: "ready",
+            },
+          },
+        });
+      });
+      const result = await runUpgradeLane({ ...upgradeParams(), build });
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe("pass");
+      expect(events).toEqual(["agent", "stop", "models", "restart", "status", "stop"]);
+      const rows = readLog("upgrade-capture-integrity")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(rows.map((row) => row.step)).toEqual([
+        "prepared",
+        "after-models-set",
+        "after-model-config",
+        "before-restart",
+        "after-restart-session-status",
+        "after-stop",
+      ]);
+      expect(rows.at(-1)).toMatchObject({
+        reclaimed: true,
+        generation: "candidate",
+        activated: { files: 4 },
+        unrelated: { files: 3 },
+      });
+    });
 
     it("activates the prepared candidate on the first Gateway start", async () => {
       arrangePreparedUpdate({ runId: "run-1", phase: "finished", status: "succeeded" });

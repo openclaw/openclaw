@@ -75,6 +75,8 @@ import { installLaneCompanions } from "./lane-companions.ts";
 import { maybeRunDiscordRoundtrip } from "./network-smokes.ts";
 import { runPackagedSelfUpdateTransition } from "./packaged-self-update.ts";
 import {
+  canConnectToLoopbackPort,
+  hasChildExited,
   reserveGatewayPortForLane,
   runCleanup,
   runCommand,
@@ -93,6 +95,13 @@ import {
   waitForGateway,
 } from "./runtime.ts";
 import { formatError, sleep, trimForSummary } from "./shared.ts";
+import {
+  needsCaptureProof,
+  pinWindowsRelease,
+  prepareWindowsCapture,
+  verifyLazyStatus,
+  verifyUpgrade,
+} from "./windows-capture.ts";
 
 export async function runFreshLane(params: LaneBaseParams & { build: CandidateBuild }) {
   const lane = createLaneState("fresh");
@@ -379,6 +388,14 @@ export async function runUpgradeLane(
         }),
       );
     }
+    if (needsCaptureProof(params.build.candidateVersion)) {
+      verifyUpgrade(
+        params.baselineSpec,
+        baseline.version,
+        params.build.candidateVersion,
+        usedWindowsPackagedUpgradeFallback,
+      );
+    }
     let installed: { version: string; commit: string } | undefined;
     if (!preparedRunId) {
       await runTimedLanePhase(lane, "run-bundled-plugin-postinstall", () =>
@@ -398,6 +415,7 @@ export async function runUpgradeLane(
       lane,
       env,
       cleanup,
+      preparedRunId,
       afterGatewayReady: preparedRunId
         ? async () => {
             const activated = await runTimedLanePhase(
@@ -416,6 +434,7 @@ export async function runUpgradeLane(
             );
             installed = activated;
             await installLaneCompanions({ ...params, lane, env, cliPath: activated.cliPath });
+            return activated.cliPath;
           }
         : undefined,
     });
@@ -516,7 +535,9 @@ async function runPackagedGatewaySmoke(
     env: NodeJS.ProcessEnv;
     cleanup: Cleanup[];
     beforeGatewayStart?: () => Promise<void>;
-    afterGatewayReady?: () => Promise<void>;
+    build: CandidateBuild;
+    preparedRunId?: string;
+    afterGatewayReady?: () => Promise<void | string>;
   },
 ) {
   const { lane, env, cleanup } = params;
@@ -524,6 +545,34 @@ async function runPackagedGatewaySmoke(
   const logPath = (phase: string) => join(params.logsDir, `${lane.name}-${phase}.log`);
   const gatewayPortReservation = await reserveGatewayPortForLane(lane);
   cleanup.push(() => gatewayPortReservation.release());
+  const proof = needsCaptureProof(params.build.candidateVersion);
+  const ordinary =
+    proof && !params.preparedRunId ? pinWindowsRelease(lane, params.build) : undefined;
+  async function configure(release?: ReturnType<typeof pinWindowsRelease>) {
+    const capture = release
+      ? prepareWindowsCapture(lane, params.build, logPath("capture-integrity"), release)
+      : undefined;
+    const phase = release?.generation ? "capture-models-set" : "models-set";
+    let observed = false;
+    await runTimedLanePhase(lane, phase, () =>
+      runModelsSet({
+        lane,
+        env,
+        cliPath: release?.cliPath,
+        providerConfig: params.providerConfig,
+        logPath: logPath(phase),
+        afterModelSet: () => {
+          capture?.verify("after-models-set");
+          observed = true;
+        },
+      }),
+    );
+    if (capture && !observed) {
+      throw new Error("Missing models set reclamation check");
+    }
+    capture?.verify("after-model-config");
+    return capture;
+  }
   await runTimedLanePhase(lane, "onboard", () =>
     runOnboard({
       lane,
@@ -532,14 +581,7 @@ async function runPackagedGatewaySmoke(
       logPath: logPath("onboard"),
     }),
   );
-  await runTimedLanePhase(lane, "models-set", () =>
-    runModelsSet({
-      lane,
-      env,
-      providerConfig: params.providerConfig,
-      logPath: logPath("models-set"),
-    }),
-  );
+  const ordinaryCapture = await configure(ordinary);
   if (params.beforeGatewayStart) {
     await params.beforeGatewayStart();
   }
@@ -557,15 +599,82 @@ async function runPackagedGatewaySmoke(
       logPath: logPath("gateway-status"),
     }),
   );
-  if (params.afterGatewayReady) {
-    await params.afterGatewayReady();
-  }
+  const activatedCli = await params.afterGatewayReady?.();
   await runTimedLanePhase(lane, "dashboard", () =>
     runDashboardSmoke({ lane, logPath: logPath("dashboard") }),
   );
-  return runTimedLanePhase(lane, "agent-turn", () =>
+  const agent = await runTimedLanePhase(lane, "agent-turn", () =>
     runAgentTurn({ lane, env, label: lane.name, logPath: logPath("agent") }),
   );
+  if (!proof) {
+    return agent;
+  }
+  async function stopOwnedGateway() {
+    const gateway = gatewayHolder.current;
+    if (!gateway?.child.pid || hasChildExited(gateway.child)) {
+      throw new Error("Expected a running packaged Gateway");
+    }
+    await stopGateway(gateway);
+    if (!hasChildExited(gateway.child)) {
+      throw new Error("Packaged Gateway did not exit");
+    }
+    gatewayHolder.current = null;
+    if (await canConnectToLoopbackPort(lane.gatewayPort)) {
+      throw new Error("Gateway port still occupied after stop");
+    }
+  }
+  await runTimedLanePhase(lane, "capture-restart", async () => {
+    ordinaryCapture?.verify("after-agent");
+    await stopOwnedGateway();
+    if (params.preparedRunId && !activatedCli) {
+      throw new Error("Missing verified activated CLI");
+    }
+    const release = ordinary ?? pinWindowsRelease(lane, params.build, activatedCli || undefined);
+    const capture = ordinaryCapture ?? (await configure(release));
+    if (!capture) {
+      throw new Error("Missing Windows capture proof");
+    }
+    capture.verify("before-restart");
+    const { cliPath } = release;
+    gatewayHolder.current = await startGateway({
+      lane,
+      env,
+      cliPath,
+      logPath: logPath("capture-restart"),
+      force: false,
+    });
+    await waitForGateway({
+      lane,
+      env,
+      cliPath,
+      gateway: gatewayHolder.current,
+      logPath: logPath("capture-status"),
+    });
+    const rpc = await runOpenClaw({
+      lane,
+      cliPath,
+      env,
+      logPath: logPath("capture-session-status"),
+      timeoutMs: 90_000,
+      args: [
+        "gateway",
+        "call",
+        "tools.invoke",
+        "--json",
+        "--timeout",
+        "60000",
+        "--expect-url",
+        `ws://127.0.0.1:${lane.gatewayPort}`,
+        "--params",
+        JSON.stringify({ name: "session_status" }),
+      ],
+    });
+    verifyLazyStatus(rpc.stdout);
+    capture.verify("after-restart-session-status");
+    await stopOwnedGateway();
+    capture.verify("after-stop");
+  });
+  return agent;
 }
 
 export async function runInstallerFreshSuite(
