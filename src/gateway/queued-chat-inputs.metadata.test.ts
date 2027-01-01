@@ -1498,7 +1498,7 @@ it.each(["unchanged", "reset", "deleted", "revoked", "disabled", "stopped", "con
       await replaceSessionEntry(sending, {
         sessionId: sending.sessionId,
         updatedAt: 1,
-        createdActor: { type: "human", id: created.profile.id },
+        createdActor: { type: "human", source: "profile", id: created.profile.id },
       });
     }
     fixture.context.isSessionOrchestrator = () => mode !== "disabled";
@@ -1559,6 +1559,9 @@ it.each(["unchanged", "reset", "deleted", "revoked", "disabled", "stopped", "con
       expect(inputId).toBeDefined();
     }
     if (mode === "stopped") {
+      if (!inputId) {
+        throw new Error("Expected the accepted pending input before Stop");
+      }
       openOpenClawAgentDatabase({ agentId: fixture.scope.agentId, path: retained.target.storePath })
         .db.prepare(
           "UPDATE session_pending_inputs SET state='cancelled', end_cause='user-stop' WHERE input_id=?",
@@ -1596,7 +1599,7 @@ it.each(["unchanged", "reset", "deleted", "revoked", "disabled", "stopped", "con
         sourceTool: "sessions_send",
       });
       await input.userTurnTranscriptRecorder?.persistApproved();
-      return { payloads: [{ text: "done" }], meta: {} };
+      return { payloads: [{ text: "done", mediaUrl: null }], meta: { durationMs: 0 } };
     });
     expect(await deliverUnreadSend(fixture.context, retained.target, runId)).toBe(
       mode === "unchanged" || mode === "consumed",

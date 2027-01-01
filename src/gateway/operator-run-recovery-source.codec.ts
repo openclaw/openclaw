@@ -149,8 +149,6 @@ const queuedAgentRequest = z.strictObject({
 
 // Mode of a restricted session that sent the run's request; a resumed run keeps it.
 const permissionCeiling = z.enum(["read-only", "guarded", "workspace", "full"]).optional();
-// Private route for a tool that submitted a user message. It identifies the
-// sender for revalidation and refusal notices; it grants no access by itself.
 const ownerRelay = z
   .strictObject({
     agentId: boundedString,

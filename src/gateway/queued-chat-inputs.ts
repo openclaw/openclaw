@@ -118,7 +118,6 @@ export async function noticeUndeliveredSend(
 ) {
   const { provenance } = send;
   const sourceSessionKey = send.ownerRelay?.sessionKey ?? provenance?.sourceSessionKey;
-  // The private recorded route is separate from the visible user identity.
   if (
     (provenance?.kind !== "inter_session" &&
       !(provenance?.kind === "external_user" && send.ownerRelay)) ||
@@ -201,7 +200,7 @@ export async function deliverUnreadSend(
   const row = find();
   const consumed = async () =>
     (await readSessionPendingInputReceiptsInWorker(target, { runIds: [runId] })).some(
-      (input) => input.runId === runId && input.state === "consumed",
+      (input) => input.state === "consumed",
     );
   if (!row) {
     return consumed();
@@ -216,7 +215,7 @@ export async function deliverUnreadSend(
       const deferred = await continueSessionQueuedInputs(context, target, {
         signal: new AbortController().signal,
         assertCurrent,
-        ownsInput: (other) => other.run_id !== runId,
+        ownsInput: (other) => other.input_id !== row.input_id,
       });
       if (deferred) {
         throw deferred.error;
@@ -241,7 +240,6 @@ function readOwnerRelay(row: SessionPendingInputRow) {
     const source = decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json));
     return "ownerRelay" in source ? source.ownerRelay : undefined;
   } catch {
-    // Bad recovery data must never supply a notification destination.
     return undefined;
   }
 }
@@ -692,8 +690,6 @@ export async function continueSessionQueuedInputs(
       }
       // A person's message never waits for older command results: each of those can take a turn.
       const source = decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json));
-      // These are ordinary user turns. Keep the original queue position and
-      // run ID instead of sending a new background event after the restart.
       const relay = "ownerRelay" in source ? source.ownerRelay : undefined;
       const sending =
         relay &&
