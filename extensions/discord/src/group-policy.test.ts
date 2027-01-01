@@ -174,7 +174,8 @@ describe("discord group policy", () => {
     const [open, closed] = [{ tools: { allow: ["*"] } }, { tools: { deny: ["exec"] } }];
     expect(tools(closed.tools, { caf: open })).toEqual(["read", "write"]);
     expect(tools(open.tools, { caf: closed })).toEqual(["read", "write"]);
-    expect(tools(closed.tools, { caf: closed, café: open })).toEqual(["read", "write", "exec"]);
+    expect(tools(closed.tools, { caf: closed, café: open })).toEqual(["read", "write"]);
+    expect(tools(closed.tools, { caf: {}, café: open })).toEqual(["read", "write", "exec"]);
   });
 
   it.each(["channel", "thread"] as const)(
@@ -309,11 +310,14 @@ describe("discord group policy", () => {
   });
 
   it("uses a full name before a short name", () => {
-    const channels = { caf: { tools: allow("short") }, "#café": { tools: allow("full") } };
+    const channels = { caf: {}, "#café": { tools: allow("full") } };
     const context = { groupSpace: "guild", groupId: "357", groupParentId: "246" };
     const cfg = guildConfig({ tools: allow("server"), channels });
     expectPolicy({ ...context, cfg, groupChannel: "café" }, allow("full"));
-    const shortOnly = guildConfig({ tools: allow("server"), channels: { caf: channels.caf } });
+    const shortOnly = guildConfig({
+      tools: allow("server"),
+      channels: { caf: { tools: allow("short") } },
+    });
     expect(permitted({ ...context, cfg: shortOnly, groupChannel: "café" })).toEqual([]);
     expectPolicy({ ...context, cfg: shortOnly, groupChannel: "caf" }, allow("short"));
   });
