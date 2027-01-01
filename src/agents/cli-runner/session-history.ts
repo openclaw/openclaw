@@ -970,7 +970,10 @@ async function includeCliForkToolResults(
     }
   });
   if (complete) {
-    for (const { index, text, ...result } of results.drain().toReversed()) {
+    for (const { index, text, ...result } of results
+      .drain()
+      .toSorted((left, right) => left.index - right.index)
+      .toReversed()) {
       messages.splice(index, 0, {
         ...result,
         role: "toolResult",

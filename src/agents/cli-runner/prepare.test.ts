@@ -146,6 +146,7 @@ import {
   createModelRoutingTestAdmission,
 } from "../test-helpers/model-routing-decision-e2e-fixtures.js";
 import type { SystemAgentToolOptions } from "../tools/system-agent-tool.js";
+import { makeZeroUsageSnapshot } from "../usage.js";
 import * as workspaceSandbox from "../workspace-sandbox.js";
 import { prepareCliBundleMcpCaptureAttempt, prepareCliBundleMcpConfig } from "./bundle-mcp.js";
 import { prepareClaudeCliSkillsPlugin } from "./claude-skills-plugin.js";
@@ -4172,6 +4173,87 @@ describe("prepareCliRunContext", () => {
       });
       expect(context.openClawHistoryPrompt).toContain("User: prior task");
       expect(context.openClawHistoryPrompt?.split("latest ask")).toHaveLength(2);
+    });
+  });
+
+  it("places newest-first backend results after their questions and before their replies", async () => {
+    await withAuthenticatedHistory("test-cli", async () => {
+      setRawCliBackendForPrepareTest({
+        ...buildDefaultTestCliBackend(),
+        visitForkHistory: async ({ turns }, visit) => {
+          const first = expectDefined(turns[0], "first inherited reply");
+          const second = expectDefined(turns[1], "second inherited reply");
+          for (const [turn, text] of [
+            [second, "result-two-a"],
+            [second, "result-two-b"],
+            [first, "result-one"],
+          ] as const) {
+            visit(turn.index, {
+              toolCallId: text,
+              toolName: "read_file",
+              isError: false,
+              timestamp: turn.completedAt,
+              text,
+            });
+          }
+          return true;
+        },
+      });
+      const { dir, sessionTarget } = fixture.session;
+      const parent = SessionManager.open(sessionTarget, dir);
+      for (const name of ["one", "two"]) {
+        await parent.appendMessageAsync(makeUserMessage("question-" + name, Date.now()));
+        await parent.appendMessageAsync({
+          role: "assistant",
+          content: [{ type: "text", text: "answer-" + name }],
+          api: "openai-responses",
+          provider: "test-cli",
+          model: "test-model",
+          usage: makeZeroUsageSnapshot(),
+          stopReason: "stop",
+          timestamp: Date.now(),
+        });
+      }
+      await patchSessionEntryCore(sessionTarget, () => ({
+        cliSessionBindings: { "test-cli": { sessionId: "native-parent" } },
+      }));
+      const sessionKey = "agent:main:subagent:indexed-results";
+      const fork = await forkSessionEntryFromParent({
+        agentId: sessionTarget.agentId,
+        fallbackEntry: { sessionId: "", updatedAt: 1 },
+        storePath: sessionTarget.storePath,
+        parentSessionKey: sessionTarget.sessionKey,
+        sessionKey,
+      });
+      if (fork.status !== "forked") {
+        throw new Error("Expected a transcript fork, got " + fork.status);
+      }
+      const context = await fixture.prepare({
+        provider: "test-cli",
+        model: "test-model",
+        sessionId: fork.fork.sessionId,
+        sessionFile: fork.fork.sessionFile,
+        sessionKey,
+        sessionEntry: fork.sessionEntry,
+        sessionTarget: { ...sessionTarget, sessionId: fork.fork.sessionId, sessionKey },
+        authProfileId: "history-test:account",
+        agentDir: mainAgentDir(),
+        prompt: "Continue.",
+      });
+      const history = expectDefined(context.openClawHistoryPrompt, "fork history");
+      expect(
+        history.match(
+          /question-one|result-one|answer-one|question-two|result-two-a|result-two-b|answer-two/gu,
+        ),
+      ).toEqual([
+        "question-one",
+        "result-one",
+        "answer-one",
+        "question-two",
+        "result-two-a",
+        "result-two-b",
+        "answer-two",
+      ]);
     });
   });
 
