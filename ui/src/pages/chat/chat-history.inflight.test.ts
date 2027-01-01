@@ -40,6 +40,7 @@ import {
 } from "./run-lifecycle.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
 import { applyChatCacheSnapshot } from "./session-message-cache.ts";
+import { resetToolStream } from "./tool-stream-state.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
 import { buildLocalUserMessage, buildInitialChatSubmission } from "./user-message-content.ts";
 
@@ -80,6 +81,7 @@ function activeSnapshot(
 
 it.each([
   ["waiting_for_model", "First result.", "slot"],
+  ["provisioning_environment", "", "device"],
   ["waiting_for_state", "", undefined],
 ] as const)("restores %s without a retry or a new run", async (phase, text, waitReason) => {
   const history = activeSnapshot("run-live", text);
@@ -101,6 +103,35 @@ it.each([
   expect(state.chatRunError).toBeFalsy();
   expect(request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
 });
+
+it.each(["original", "replacement"])(
+  "keeps previous results separate from startup in the %s transcript",
+  async (sessionId) => {
+    const history = activeSnapshot("next");
+    history.sessionInfo!.sessionId = sessionId;
+    const state = createState(history);
+    state.currentSessionId = "original";
+    handleAgentEvent(
+      state,
+      event(3, "tool", {
+        phase: "result",
+        name: "exec",
+        toolCallId: "report",
+        result: "Missing template",
+        isError: true,
+      }),
+    );
+    resetToolStream(state, { preserveResults: true });
+    expect(state.chatToolMessages).toHaveLength(1);
+    adoptStartedChatRun(state, "next", 1000);
+    const waiting = { state: "status", phase: "starting_model", runId: "next" } as const;
+    state.chatRunStartup = waiting;
+    await loadChatHistory(state);
+    expect(state.currentSessionId).toBe(sessionId);
+    expect(state.chatToolMessages).toHaveLength(sessionId === "original" ? 1 : 0);
+    expect(state.chatRunStartup).toEqual(waiting);
+  },
+);
 
 it("retires an interrupted run after missing its live terminal", async () => {
   const history = activeHistory("run-interrupted");
@@ -776,6 +807,33 @@ describe("chat history run ownership recovery", () => {
     });
   });
 
+  it("follows the only replacement run before it has a stream snapshot", async () => {
+    const next = activeHistory("resumed");
+    next.sessionInfo!.sessionId = "same-session";
+    delete next.inFlightRun;
+    const { state } = await loadMissedTerminal(next);
+
+    await loadChatHistory(state);
+
+    expect(state.chatRunId).toBe("resumed");
+    expect(renderedText(state)).not.toContain("The old response.");
+    assistant(state, "resumed", "Continuing the review.");
+    expect(state.chatStream).toBe("Continuing the review.");
+  });
+
+  it("does not guess the replacement from concurrent runs without a snapshot", async () => {
+    const next = activeHistory("resumed");
+    next.sessionInfo!.sessionId = "same-session";
+    next.sessionInfo!.activeRunIds = ["resumed", "other"];
+    delete next.inFlightRun;
+    const { state } = await loadMissedTerminal(next);
+
+    await loadChatHistory(state);
+
+    expect(state.chatRunId).toBe("run-missed-terminal");
+    expect(state.chatStream).toBe("The old response.");
+  });
+
   it("recovers stale Stop ownership from a fresh delta without aborting the replacement run", async () => {
     const replacement = activeSnapshot("run-current", "The current response.");
     replacement.sessionInfo!.sessionId = "same-session";
@@ -962,7 +1020,6 @@ it("reconciles cached identical steers by send identity after reload", async () 
     buildLocalUserMessage({
       text: "Keep going",
       runId: sendId,
-      steerTargetRunId: runId,
       createdAt: 1,
       sender: { id: "owner" },
     }),

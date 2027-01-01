@@ -10,6 +10,7 @@ import {
 } from "./client-runtime.js";
 import type { RetainedLiveThread } from "./client-thread-owner.js";
 import { getCodexInferenceThread, ownCodexInferenceClient } from "./inference-routing.js";
+import * as mcpRoutes from "./mcp-oauth-projection.js";
 import { createCodexNativeSubagentHistoryOwner } from "./native-subagent-history-owner.js";
 import type { CodexNativeSubagentPendingAssignment } from "./native-subagent-pending-assignments.js";
 import { buildCodexAppServerRuntimeFingerprint } from "./plugin-app-cache-key.js";
@@ -467,6 +468,7 @@ describe("native assignment custody across ordinary parent rotation", () => {
 
   it("refreshes context while background cleanup retains the predecessor", async () => {
     const f = await fixture(true);
+    using retire = vi.spyOn(mcpRoutes, "retireReplacedCodexMcpRoutes");
     const info = vi.spyOn(embeddedAgentLog, "info").mockImplementation(() => {});
     onTestFinished(() => info.mockRestore());
     const claim = await claimCodexAppServerLiveThread(f.client, f.parent.threadId);
@@ -487,6 +489,7 @@ describe("native assignment custody across ordinary parent rotation", () => {
         "codex app-server context-engine binding changed; starting a new thread",
         expect.objectContaining({ backgroundRetentionReason: "retained" }),
       );
+      expect(retire).not.toHaveBeenCalled();
       expect(f.releasePredecessor).not.toHaveBeenCalled();
       expect(await f.readAssignments(next.threadId)).toEqual(f.assignments);
     } finally {

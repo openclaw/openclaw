@@ -130,6 +130,19 @@ it("replies with known models while acquisition is held and includes newly publi
   }
 });
 
+it.each(["/models", "/models ollama"])(
+  "offers a retry for an empty failed refresh on %s",
+  async (command) => {
+    catalogMocks.readSnapshot.mockReturnValue({ ...catalog(), refreshFailed: true });
+    const reply = await browse(command, {
+      agents: { defaults: { modelPolicy: { allow: ["unlisted/*"] } } },
+    });
+    expect(reply?.text).toBe(
+      "The model catalog could not be refreshed. No models are visible to this agent. Try /models again shortly.",
+    );
+  },
+);
+
 it("keeps usable choices and clears the refresh warning after recovery for /models", async () => {
   const snapshot = { ...catalog("claude-opus-4-5"), refreshFailed: true };
   catalogMocks.readSnapshot.mockReturnValue(snapshot);

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { isPathInside, safeRealpathSync } from "@openclaw/fs-safe/path";
+import { isPathInside, safeRealpathSync, safeStatSync } from "@openclaw/fs-safe/path";
 import { findMarkdownFileReferences } from "../../../packages/markdown-core/src/file-references.js";
 import { describeRootFileOpenFailure, openRootFileSync } from "../../infra/boundary-file-read.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
@@ -46,31 +46,31 @@ function isMissingReference(
   const boundaries = owner
     ? [owner]
     : [path.dirname(baseDir), path.dirname(dir), collection, ...projectRoots];
-  const candidates = new Set([path.resolve(owner ?? baseDir, name)]);
+  const headingPath = ref.kind === "path" ? /^([^#]+\.md)#[\w-]+$/iu.exec(name)?.[1] : undefined;
+  const relativePaths = headingPath ? [name, headingPath] : [name];
+  const candidateRoots = new Set([owner ?? baseDir]);
   if (name.startsWith("../")) {
-    candidates.add(path.resolve(dir, name));
+    candidateRoots.add(dir);
   }
   if (ref.kind === "path" && !anchored && !owner) {
     if (ref.checkout || SOURCE_PATH.test(name)) {
       for (const root of projectRoots) {
-        candidates.add(path.resolve(root, name));
+        candidateRoots.add(root);
       }
     } else if (!name.startsWith("./")) {
       const resourceDir = path.join(dir, name.slice(0, name.indexOf("/")));
-      if (
-        !isInScope(resourceDir, [dir]) ||
-        !fs.statSync(resourceDir, { throwIfNoEntry: false })?.isDirectory()
-      ) {
+      if (!isInScope(resourceDir, [dir]) || !safeStatSync(resourceDir)?.isDirectory()) {
         return false;
       }
     }
   }
 
   const checkType = ref.kind === "link" && name.endsWith("/") ? "isDirectory" : "isFile";
-  return [...candidates].every(
-    (candidate) =>
-      isInScope(candidate, boundaries) &&
-      !fs.statSync(candidate, { throwIfNoEntry: false })?.[checkType](),
+  return [...candidateRoots].every((root) =>
+    relativePaths.every((relativePath) => {
+      const candidate = path.resolve(root, relativePath);
+      return isInScope(candidate, boundaries) && !safeStatSync(candidate)?.[checkType]();
+    }),
   );
 }
 

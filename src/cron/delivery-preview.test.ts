@@ -13,6 +13,7 @@ import { memorySessionActorOwners } from "../config/sessions/session-actor-memor
 import * as sessionGenerations from "../config/sessions/session-delivery-generation.js";
 import * as sessionReads from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { assertValidCronUpdatePatch } from "../gateway/server-methods/cron-input-validation.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { recordAgentDatabaseAdmissions } from "../state/agent-database-admission.js";
 import {
@@ -32,9 +33,17 @@ import {
   normalizeSessionDeliveryState,
   type DeliveryContext,
 } from "../utils/delivery-context.shared.js";
-import { resolveCronDeliveryPreview, resolveCronDeliveryPreviews } from "./delivery-preview.js";
+import {
+  resolveCronDeliveryPreview,
+  resolveCronDeliveryPreviews,
+  resolveCronReportDestination,
+} from "./delivery-preview.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
 import { resolveDeliveryTarget } from "./isolated-agent/delivery-target.js";
+import { cronTestDeps } from "./service.fixture-builders.test-support.js";
+import { CronService } from "./service.js";
+import type { CronServiceDeps } from "./service/state.js";
+import { loadCronStore } from "./store.js";
 import type { CronDelivery, CronDeliveryPreview, CronJob, CronStoredJob } from "./types.js";
 
 afterEach(() => resetPluginRuntimeStateForTest());
@@ -128,6 +137,114 @@ async function withCurrentOrigin(
     await check({ cfg, job, preview: () => resolveCronDeliveryPreview({ cfg, job }) });
   });
 }
+
+it.each(["session", "clear", "default"] as const)(
+  "saves the resolved last report independently of later changes (%s)",
+  async (selection) =>
+    withCurrentOrigin(
+      {
+        channelCount: 2,
+        sessionTarget: "isolated",
+        source:
+          selection === "default"
+            ? { channel: "discord", to: "other-chat", accountId: "other-account", threadId: 73 }
+            : {
+                ...sourceRoute,
+                threadId: 42,
+                ...(selection === "clear" ? { accountId: "original" } : {}),
+              },
+        delivery: { mode: "announce", channel: "last", failureDestination: { channel: "last" } },
+      },
+      async ({ cfg, job }) => {
+        const sessionStorePath = cfg.session?.store;
+        if (typeof sessionStorePath !== "string" || !job.sessionKey) {
+          throw new Error("missing session fixture");
+        }
+        cfg.cron = {
+          failureAlert: {
+            mode: "webhook",
+            to: "https://example.test/alerts",
+            after: 1,
+            cooldownMs: 0,
+          },
+          ...(selection !== "session"
+            ? { delivery: { ...sourceRoute, accountId: "primary-account", threadId: 42 } }
+            : {}),
+        };
+        const storePath = path.join(path.dirname(sessionStorePath), "cron-snapshot.json");
+        const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
+          async () => undefined,
+        );
+        const service = () =>
+          new CronService(
+            cronTestDeps({
+              storePath,
+              cronConfig: cfg.cron,
+              defaultAgentId: "main",
+              runIsolatedAgentJob: async () => ({
+                status: "error",
+                error: "snapshot test failure",
+              }),
+              sendCronFailureAlert: send,
+              resolveReportDestination: (next, plan) =>
+                resolveCronReportDestination({ cfg, job: next, plan }),
+            }),
+          );
+        let cron = service();
+        try {
+          await cron.start();
+          const created = await cron.add(job, { sourceConversation: job.sourceConversation });
+          const patch = {
+            delivery: {
+              failureDestination: {
+                mode: "announce" as const,
+                ...(selection === "clear" ? { accountId: null, threadId: null } : {}),
+                ...(selection === "default" ? { channel: "last" as const } : {}),
+              },
+            },
+          };
+          const preview = await assertValidCronUpdatePatch({
+            cfg,
+            currentJob: created,
+            patch,
+            defaultAgentId: "main",
+          });
+          const saved = await cron.update(created.id, patch);
+          const expected = {
+            mode: "announce",
+            ...sourceRoute,
+            accountId: { session: "default", clear: "original", default: "primary-account" }[
+              selection
+            ],
+            threadId: selection === "clear" ? undefined : 42,
+          };
+          expect(preview.delivery?.failureDestination).toStrictEqual(expected);
+          expect(saved.delivery?.failureDestination).toStrictEqual(expected);
+          cron.stop();
+          replaceSessionEntrySync(
+            { agentId: "main", sessionKey: job.sessionKey, storePath: sessionStorePath },
+            sessionEntry({
+              channel: "discord",
+              to: "another-recipient",
+              accountId: "later",
+              threadId: 99,
+            }),
+          );
+          cfg.cron.delivery = { ...sourceRoute, accountId: "changed-report-account", threadId: 42 };
+          cron = service();
+          await cron.start();
+          expect(
+            (await loadCronStore(storePath)).jobs[0]?.delivery?.failureDestination,
+          ).toStrictEqual(expected);
+          await cron.run(created.id, "force");
+          expect(send).toHaveBeenCalledTimes(1);
+          expect(send.mock.calls[0]?.[0]).toMatchObject(expected);
+        } finally {
+          cron.stop();
+        }
+      },
+    ),
+);
 
 it("previews the outgoing Telegram topic when an automation keeps a separate thread ID", () =>
   withCurrentOrigin({}, async ({ job, preview }) => {

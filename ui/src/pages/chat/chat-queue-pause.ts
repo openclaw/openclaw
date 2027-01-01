@@ -39,7 +39,10 @@ export function setChatQueuePaused(host: Host, paused: boolean, scope = paneScop
       continue;
     }
     rows.delete(item.id);
-    if (paused && !item.sendAttempts && !IN_FLIGHT.has(item.sendState)) {
+    const unconfirmedFollowUp =
+      item.sendState === "waiting-reconnect" &&
+      (item.queueMode === "followup" || item.queueMode === "collect");
+    if (paused && (!item.sendAttempts || unconfirmedFollowUp) && !IN_FLIGHT.has(item.sendState)) {
       rows.add(item.id);
     }
   }
@@ -56,6 +59,27 @@ export function parkedChatQueueRows(
   scope = paneScope(host),
 ): ReadonlySet<string> | undefined {
   return parkedRows.get(pauseKey(host, scope));
+}
+
+export function chatOutboxRequiresIdle(item: ChatQueueItem): boolean {
+  return !item.sendAttempts && item.sendRequestStartedAtMs === undefined && !item.queueMode;
+}
+
+export function chatOutboxHead(
+  host: Host,
+  queue: readonly ChatQueueItem[],
+  eligible: (entry: ChatQueueItem) => boolean,
+  scope = paneScope(host),
+  fresh?: ReadonlySet<string>,
+) {
+  const parked = parkedChatQueueRows(host, scope);
+  return queue.find(
+    (entry) =>
+      (fresh?.has(entry.id) ||
+        (!parked?.has(entry.id) &&
+          (entry.sendState !== "failed" || entry.localCommandName || entry.offlineTarget))) &&
+      eligible(entry),
+  );
 }
 
 export function resumeParkedChatQueueItem(

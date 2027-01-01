@@ -21,9 +21,6 @@ afterEach(() => resetPluginRuntimeStateForTest());
 
 const aliases = { latest: "middle", middle: "final" };
 const modelIdNormalization = { providers: { custom: { aliases } } };
-const metadataSnapshot = createPluginMetadataSnapshotFixture({
-  plugins: [{ id: "fixture", providers: ["custom"], modelIdNormalization }],
-});
 
 const collidingPolicy = ["custom/default", "custom/model"];
 const wildcardPolicy = ["custom/default", "custom/custom/*"];
@@ -59,6 +56,9 @@ it.each([
     }
     sessionEntry.modelSelectionLocked = mode === "locked";
     const sessionKey = "agent:main:resolved-pin";
+    const metadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [{ id: "fixture", providers: ["custom"], modelIdNormalization }],
+    });
     await withPluginRuntimeGenerationScope(
       { metadataSnapshot, pluginRegistry: createEmptyPluginRegistry() },
       async () => {

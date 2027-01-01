@@ -42,7 +42,9 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -181,6 +183,7 @@ class ChatFullMessageOwnershipLayoutTest {
         Box(Modifier.size(width = 360.dp, height = 800.dp).background(ClawTheme.colors.canvas).clipToBounds()) {
           ChatScreen(
             viewModel = model,
+            offlineNotice = ChatOfflineNoticeKind.None,
             talkActive = false,
             showSidebarButton = true,
             onOpenSidebar = {},
@@ -249,10 +252,12 @@ class ChatFullMessageOwnershipLayoutTest {
     awaitRewind { rewind.isCompleted }
     assertFalse(rewind.isCancelled)
     assertEquals("", inputText())
+    input.assertIsNotFocused()
     if (reply) {
       composeRule.onNodeWithText(other).performSemanticsAction(SemanticsActions.OnLongClick) { it() }
       composeRule.onNodeWithText("Reply").performClick()
       composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) { inputText() == "> $other\n\n" }
+      input.assertIsFocused()
     }
     gateway.historyTextOverride = "Which project should we plan next?"
     selectChat(FULL_MESSAGE_FIRST_CHAT)
@@ -1042,16 +1047,16 @@ class ChatFullMessageOwnershipLayoutTest {
     assertTrue("The selected input must move within the code, not its outer transcript", readingOffset > innerBefore)
     assertEquals("The child must consume this gesture without moving the transcript", outerBefore, transcript.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value(), 0f)
 
-    appendAssistant(3)
+    appendAssistant(4)
     codeViewport.assertIsDisplayed()
     val afterAppend = codeViewport.fetchSemanticsNode()
     assertEquals("New assistant output must preserve the code reading offset", readingOffset, afterAppend.config[SemanticsProperties.VerticalScrollAxisRange].value(), 0f)
     assertEquals("New assistant output must not pull the code out of its reading position", reading.positionInRoot.y, afterAppend.positionInRoot.y, 0.01f)
     jump.assertIsDisplayed().assertIsEnabled().performClick()
-    composeRule.onNodeWithText(gateway.backgroundText(2)).assertIsDisplayed()
-    jump.assertDoesNotExist()
-    appendAssistant(4)
     composeRule.onNodeWithText(gateway.backgroundText(3)).assertIsDisplayed()
+    jump.assertDoesNotExist()
+    appendAssistant(5)
+    composeRule.onNodeWithText(gateway.backgroundText(4)).assertIsDisplayed()
     jump.assertDoesNotExist()
     assertEquals("Reading and resuming live-follow must reuse the loaded canonical entry", listOf(expectedRequest()), gateway.fullReads.toList())
   }
@@ -1474,7 +1479,8 @@ class ChatFullMessageOwnershipLayoutTest {
     val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 
     fun assertMediaOrder() {
-      val labels = listOf(FULL_MESSAGE_IMAGE, FULL_MESSAGE_FIRST_CHAT, FULL_MESSAGE_FILE, FULL_MESSAGE_MEDIA_TEXT, FULL_MESSAGE_AUDIO)
+      val labels = listOf(FULL_MESSAGE_IMAGE, FULL_MESSAGE_FIRST_CHAT, FULL_MESSAGE_FILE, FULL_MESSAGE_MEDIA_TEXT)
+      val audio = composeRule.onAllNodes(hasContentDescription("Play audio") and hasClickAction()).assertCountEquals(1)[0]
       val tops =
         labels.map { label ->
           val matcher = hasText(label, substring = true) and hasAnyAncestor(hasContentDescription("OpenClaw"))
@@ -1483,9 +1489,8 @@ class ChatFullMessageOwnershipLayoutTest {
             .onNode(matcher, useUnmergedTree = true)
             .fetchSemanticsNode()
             .positionInRoot.y
-        }
+        } + audio.fetchSemanticsNode().positionInRoot.y
       assertTrue("Expansion must preserve image/text/file/text/history-audio order without duplicates", tops.all { it.isFinite() } && tops.zipWithNext().all { (before, after) -> before < after })
-      composeRule.onAllNodes(hasContentDescription("Play audio") and hasClickAction()).assertCountEquals(1)
       labels.forEach { label ->
         composeRule.onNode(hasText(label, substring = true) and hasAnyAncestor(hasContentDescription("OpenClaw")), useUnmergedTree = true).performScrollTo().assertIsDisplayed()
       }

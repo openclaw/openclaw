@@ -325,7 +325,7 @@ function sendPendingCorrections(owner: Parameters<typeof reduceChat>[0]) {
 }
 
 it.each(["prompt", "reply"])(
-  "keeps visible corrections in order when only the %s remains in history",
+  "keeps unread corrections after the saved history when only the %s remains in history",
   (anchor) => {
     const owner = emptyPane();
     const prompt = message("user", "Prompt", { idempotencyKey: "original:user", seq: 1 });
@@ -335,21 +335,9 @@ it.each(["prompt", "reply"])(
     const edits = sendPendingCorrections(owner);
     const retained = anchor === "prompt" ? prompt : reply;
     snapshot(owner, [retained, next]);
-    expect(owner.chatMessages).toEqual([retained, ...edits, next]);
+    expect(owner.chatMessages).toEqual([retained, next, ...edits]);
   },
 );
-
-it("preserves the order of corrections when a snapshot confirms the later one first", () => {
-  const owner = emptyPane();
-  const edits = sendPendingCorrections(owner);
-  const saved = message("user", "B", {
-    idempotencyKey: "B:user",
-    steerTargetRunId: "original",
-    seq: 3,
-  });
-  snapshot(owner, [saved]);
-  expect(owner.chatMessages).toEqual([edits[0], saved]);
-});
 
 it("does not revive a consumed delivered copy from the cache or consume foreign provenance", () => {
   const { owner, sessionKey, initial, deliver } = initialFixture(false);
@@ -521,7 +509,7 @@ it("keeps a retained live prefix across a later empty snapshot", () => {
   expect(owner.chatMessages).toEqual([prefix, tail]);
 });
 
-it.each(["page", "receipt", "custody-first"] as const)(
+it.each(["page", "custody-first"] as const)(
   "retires optimistic steering only for deferred %s custody",
   (source) => {
     const { owner, initial, deliver } = initialFixture(false);
@@ -544,11 +532,11 @@ it.each(["page", "receipt", "custody-first"] as const)(
       expect(admitChatSubmission(owner, undefined, delivered)).toBe(true);
       reconcileChatInputCustody(owner, { items: [{ ...input, queued: undefined }], total: 1 });
       expect(owner.chatMessages).toEqual([steeringMessage]);
-      reconcileChatInputCustody(
-        owner,
-        source === "page" ? { items: [input], total: 1 } : undefined,
-        source === "receipt" ? [{ runId: "initial-run", state: "pending", queued: true }] : [],
-      );
+      reconcileChatInputCustody(owner, undefined, [
+        { runId: "initial-run", state: "pending", queued: true },
+      ]);
+      expect(owner.chatMessages).toEqual([steeringMessage]);
+      reconcileChatInputCustody(owner, { items: [input], total: 1 });
     }
     expect(delivered.pending).toBe(false);
     expect(delivered.message).toBe(steeringMessage);

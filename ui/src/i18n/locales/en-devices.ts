@@ -18,14 +18,28 @@ const enDevices = {
       pair: "Pair a device",
       use: "Use SSH",
       description:
-        "Let agents run commands over SSH without installing OpenClaw on the other computer.",
+        "Let agents run commands over SSH without installing OpenClaw on the other computer. After saving, choose which agents can use it.",
+      noAccess: "No agent can use it yet",
+      accessHint:
+        "Agents need permission to use this machine. Choose an agent, then open Tools → SSH machines.",
+      accessAction: "Choose an agent",
       name: "Machine name",
       example: "Try asking “How much disk space is left on {name}?”",
       host: "Host name or IP address",
       port: "Port",
       user: "SSH username",
       keyHint:
-        "The computer running OpenClaw needs an SSH key that works with this account. Your command approval rules still apply.",
+        "Without a password or private key, OpenClaw signs in with the SSH keys already on its own computer. Your command approval rules still apply.",
+      credentials: "Password or private key (optional)",
+      credentialsHint:
+        "Add either one, or both if the machine asks for both. You can enter an environment variable such as {example}. Set other SecretRefs in the config file.",
+      password: "Password",
+      privateKey: "Private key",
+      passphrase: "Private key passphrase",
+      credentialSaved: "Saved. Leave blank to keep it.",
+      credentialRemove: "Remove saved value: {name}",
+      renameSecrets:
+        "Enter the saved password or private key again to rename this machine, or rename it in the config file.",
       checking: "Checking connection",
       save: "Verify and save",
       edit: "Edit SSH machine",
@@ -106,14 +120,14 @@ const enDevices = {
       openclawIdOpen: "Open Access",
       versionDrift: "Version drift",
       versionDriftTitle:
-        "Device {nodeVersion}; Gateway {gatewayVersion}. Update the older version to match.",
+        "Device {nodeVersion}; Gateway {gatewayVersion}. A matching release may not be available.",
       workerVersion: "Device software {version}",
       workerMissing: "Device software missing",
       backgroundStopUnavailable: "Can’t confirm command stops",
       backgroundStopUnavailableTitle:
         "If someone loses access, this device can’t confirm that their background commands have stopped.",
       backgroundStopUpdateCli:
-        "Run openclaw update on this device. For an installed service, run openclaw node restart. If you started it in a terminal, stop and rerun your openclaw node run command.",
+        "If the node runs as a service, run openclaw node stop, openclaw update, then openclaw node start, even if the update fails. If you installed it with npx or started it in a terminal, follow the steps in the docs.",
       backgroundStopUpdateMac:
         "In the OpenClaw Mac app, go to Dashboard → Settings → Updates → This Mac and choose Check for Updates. Reopen the app if it doesn’t relaunch.",
       backgroundStopUpdateOther: "Update OpenClaw on this device, then reconnect it.",

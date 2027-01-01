@@ -1,5 +1,6 @@
 import path from "node:path";
 import { quietPluginJsonLogger } from "../cli/plugins-json-logger.js";
+import { projectLegacyConfigForUpdateAdmission } from "../commands/doctor-automatic-heartbeat-repair.js";
 import { planLegacyConfigWithPluginContracts } from "../commands/doctor/legacy-config-repair.js";
 import { createConfigIO } from "../config/io.factory.js";
 import {
@@ -38,12 +39,7 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
   const env = { ...process.env };
   const surfaces: ReleaseSurface[] = [];
   const warnings: NonNullable<CheckReleaseResult["warnings"]> = [];
-  const refuse = (reason: string): CheckReleaseResult => ({
-    ok: false,
-    reason,
-    surfaces,
-    warnings,
-  });
+  const refuse = (reason: string) => ({ ok: false, reason, surfaces, warnings });
   const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
   if (root) {
     try {
@@ -76,8 +72,6 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
       }).readConfigFileSnapshotForWrite();
       const projected = await withArtifactPreservingStateReads(async () => {
         if (!snapshot.includedPaths?.length) {
-          const { projectLegacyConfigForUpdateAdmission } =
-            await import("../commands/doctor-automatic-heartbeat-repair.js");
           return projectLegacyConfigForUpdateAdmission(snapshot, env, false);
         }
         const plan = planLegacyConfigWithPluginContracts(
@@ -128,7 +122,7 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
       getPersistedInstalledPluginIndexCacheEntry({ env }, () =>
         metadataRows.find((row) => row.state_key === "plugins.installedIndex"),
       );
-      return withArtifactPreservingStateReads(() => {
+      return withArtifactPreservingStateReads(async () => {
         const report = buildPluginRegistrySnapshotReport({
           config,
           env,

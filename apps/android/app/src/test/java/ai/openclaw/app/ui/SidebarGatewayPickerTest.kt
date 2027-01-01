@@ -4,6 +4,7 @@ import ai.openclaw.app.AndroidScreenshotFixture
 import ai.openclaw.app.AndroidScreenshotScene
 import ai.openclaw.app.AppearanceThemeFamily
 import ai.openclaw.app.AppearanceThemeMode
+import ai.openclaw.app.GatewayControlPage
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
@@ -21,6 +22,7 @@ import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.parseSessionCatalogs
+import ai.openclaw.app.ui.chat.ChatOfflineNoticeKind
 import ai.openclaw.app.ui.chat.ChatScreen
 import ai.openclaw.app.ui.chat.PendingAttachment
 import ai.openclaw.app.ui.design.ClawDesignTheme
@@ -223,7 +225,7 @@ class SidebarGatewayPickerTest {
     actions.assertCountEquals(1)
     composeRule.runOnIdle {
       scopes.value = listOf("operator.read", "operator.write")
-      ReflectionHelpers.getField<MutableStateFlow<NodeRuntime.GatewayControlPage?>>(runtime, "_gatewayControlPage").value = null
+      ReflectionHelpers.getField<MutableStateFlow<GatewayControlPage?>>(runtime, "_gatewayControlPage").value = null
     }
     actions.onFirst().assertIsEnabled().performClick()
     drainWithMainLooper { withTimeout(5_000) { model.chatSessionKey.first { it == "agent:main:dashboard:catalog-chat" } } }
@@ -316,30 +318,30 @@ class SidebarGatewayPickerTest {
     openPicker()
     composeRule.onNodeWithText("Add Gateway").performClick()
     composeRule.onNodeWithText("Enter setup code").performScrollTo().performClick()
-    composeRule.onNodeWithTag("gateway-add-code").performTextReplacement("not a setup code")
-    composeRule.onNodeWithText("Continue").performScrollTo().performClick()
-    composeRule.onNodeWithText("Setup code has invalid gateway URL.").assertIsDisplayed()
+    composeRule.onNodeWithTag("setup-code").performTextReplacement("not a setup code")
+    composeRule.onNodeWithText("Continue").performClick()
+    composeRule.onNodeWithText("Code not accepted").assertIsDisplayed()
     composeRule.onNodeWithText("Setup code", useUnmergedTree = true).assertIsDisplayed()
-    composeRule.onNodeWithTag("gateway-add-preview").assertDoesNotExist()
+    composeRule.onNodeWithTag("gateway-destination").assertDoesNotExist()
     composeRule.runOnIdle { assertEquals(before, prefs.gatewayRegistry.entries.value) }
-    composeRule.onNodeWithTag("gateway-add-code").performTextReplacement(code)
-    composeRule.onNodeWithText("Setup code has invalid gateway URL.").assertDoesNotExist()
-    composeRule.onNodeWithText("Continue").performScrollTo().performClick()
-    composeRule.onNodeWithTag("gateway-add-preview").assertIsDisplayed()
+    composeRule.onNodeWithTag("setup-code").performTextReplacement(code)
+    composeRule.onNodeWithText("Code not accepted").assertDoesNotExist()
+    composeRule.onNodeWithText("Continue").performClick()
+    composeRule.onNodeWithTag("gateway-destination").assertIsDisplayed()
     capture("add-gateway-confirmation", preferredDialogTag = "gateway-addition")
     composeRule.runOnIdle {
       assertEquals(alpha.stableId, runtime.gatewayConnectionHandoff.value.focusedStableId)
       assertEquals(before, prefs.gatewayRegistry.entries.value)
       assertEquals("captured=" + owner + " live=" + model.captureChatShareOwner() + " drafts=" + model.chatComposerState.textDrafts.snapshot(), "Unsent on Alpha", model.chatComposerState.textDrafts[owner])
     }
-    composeRule.onNodeWithText("Cancel").performScrollTo().performClick()
+    composeRule.onNodeWithText("Cancel").performClick()
     composeRule.onNodeWithTag("gateway-addition").assertDoesNotExist()
     composeRule.runOnIdle { assertEquals(before, prefs.gatewayRegistry.entries.value) }
     composeRule.onNodeWithText("Add Gateway").performClick()
     composeRule.onNodeWithText("Enter setup code").performScrollTo().performClick()
-    composeRule.onNodeWithTag("gateway-add-code").performTextReplacement(code)
-    composeRule.onNodeWithText("Continue").performScrollTo().performClick()
-    composeRule.onNodeWithTag("gateway-add-connect").performScrollTo().performClick()
+    composeRule.onNodeWithTag("setup-code").performTextReplacement(code)
+    composeRule.onNodeWithText("Continue").performClick()
+    composeRule.onNodeWithTag("gateway-connect").performClick()
     awaitFocus(endpoint.stableId)
     composeRule.onNodeWithTag("gateway-addition").assertDoesNotExist()
     composeRule.runOnIdle {
@@ -578,20 +580,14 @@ class SidebarGatewayPickerTest {
     openPicker()
     composeRule.onNodeWithText("Add Gateway").performClick()
     composeRule.onNodeWithText("Set up manually").performScrollTo().performClick()
-    val fields =
-      listOf(
-        "Gateway URL" to "wss://gateway.example.test",
-        "Token (optional)" to "synthetic-token",
-        "Password (optional)" to "synthetic-password",
-      )
-    for ((label, value) in fields) {
-      composeRule.onNodeWithContentDescription(label).performScrollTo().performTextReplacement(value)
-      composeRule.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
-    }
-    composeRule.onNodeWithText("Continue").performScrollTo().performClick()
-    composeRule.onNodeWithTag("gateway-add-preview").assertIsDisplayed()
+    composeRule.onNodeWithTag("gateway-address").performTextReplacement("wss://gateway.example.test")
+    composeRule.onNodeWithText("Password").performClick()
+    composeRule.onNodeWithTag("gateway-secret").performTextReplacement("synthetic-password")
+    composeRule.onNodeWithText("Gateway URL", useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onNodeWithText("Test connection").performClick()
+    composeRule.onNodeWithTag("gateway-destination").assertIsDisplayed()
     composeRule.runOnIdle { assertEquals(entries, prefs.gatewayRegistry.entries.value) }
-    composeRule.onNodeWithText("Cancel").performScrollTo().performClick()
+    composeRule.onNodeWithText("Cancel").performClick()
     composeRule.onNodeWithTag("gateway-addition").assertDoesNotExist()
     composeRule.runOnIdle { assertEquals(entries, prefs.gatewayRegistry.entries.value) }
   }
@@ -1146,6 +1142,7 @@ class SidebarGatewayPickerTest {
                     CompositionLocalProvider(LocalLifecycleOwner provides (composerLifecycleOwner ?: LocalLifecycleOwner.current)) {
                       ChatScreen(
                         viewModel = model,
+                        offlineNotice = ChatOfflineNoticeKind.None,
                         talkActive = false,
                         showSidebarButton = false,
                         onOpenSidebar = {},

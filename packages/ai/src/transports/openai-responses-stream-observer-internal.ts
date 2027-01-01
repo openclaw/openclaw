@@ -17,6 +17,8 @@ const STRING_DELTA_EVENTS = new Set([
   "response.text.delta",
 ]);
 
+export const responsesSseRecordCounts = new WeakMap<object, number>();
+
 export function adaptResponsesStreamEvent(rawEvent: unknown): OpenAIResponsesStreamEvent {
   const event =
     isRecord(rawEvent) &&
@@ -102,9 +104,11 @@ export function observeResponsesStream<TEvent>(
           incompleteReason = details.reason;
         }
       }
-      eventCount += 1;
-      eventTypes.set(type, (eventTypes.get(type) ?? 0) + 1);
-      if (eventCount === 1) {
+      const firstEvent = eventCount === 0;
+      const records = (record && responsesSseRecordCounts.get(record)) ?? 1;
+      eventCount += records;
+      eventTypes.set(type, (eventTypes.get(type) ?? 0) + records);
+      if (firstEvent) {
         emitModelTransportDebug(
           log,
           () =>

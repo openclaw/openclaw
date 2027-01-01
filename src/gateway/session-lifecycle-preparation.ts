@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import type { Result } from "@openclaw/normalization-core/result";
 import {
@@ -5,6 +6,7 @@ import {
   errorShape,
   type ErrorShape,
 } from "../../packages/gateway-protocol/src/index.js";
+import { isEmptyWorktreeSource } from "../agents/worktrees/empty-source.js";
 import { prepareSessionEntryMutationDatabases } from "../config/sessions/session-accessor.entry-mutation.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { SessionEntryCreateWithTranscriptOptions } from "../config/sessions/session-accessor.types.js";
@@ -15,6 +17,7 @@ import {
   sessionEntryCommitGuardOptions,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import { sessionWorktreeSetupConsent } from "../config/sessions/session-worktree-intent.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
@@ -38,6 +41,7 @@ import {
 } from "./session-sharing-preparation.js";
 import type { SessionFactsRequest } from "./session-sharing-target.types.js";
 import type { GatewaySessionStoreTarget } from "./session-utils-store.types.js";
+import { createSessionWorktreeBinding } from "./session-worktree-binding.js";
 import { prepareSessionWorktree } from "./session-worktree-preparation.js";
 
 type PreparedLifecycleTarget = {
@@ -94,6 +98,7 @@ export function prepareGatewaySessionLifecycleTargets(params: {
     preparedDatabase = prepared;
     return prepared;
   });
+  void databasePreparation?.catch(() => {});
   const databaseSource = databaseCustody?.sources[0];
   const databaseReadiness =
     databaseSource && databasePreparation
@@ -319,7 +324,10 @@ export function resolveSessionCreateLifecycleIntentError(
 }
 
 export function resolveSessionCreateChildIntentError(
-  params: Pick<CreateGatewaySessionParams, "fork" | "forkFrom" | "spawnDepth" | "spawnToolPolicy">,
+  params: Pick<
+    CreateGatewaySessionParams,
+    "fork" | "forkFrom" | "nestUnderParent" | "sidebarRoot" | "spawnDepth" | "spawnToolPolicy"
+  >,
   parentSessionKey: string | undefined,
 ): ErrorShape | undefined {
   if (params.fork === true && !parentSessionKey) {
@@ -327,6 +335,12 @@ export function resolveSessionCreateChildIntentError(
   }
   if (params.forkFrom && params.fork !== true) {
     return errorShape(ErrorCodes.INVALID_REQUEST, "forkFrom requires fork=true");
+  }
+  if (params.nestUnderParent && (!parentSessionKey || params.sidebarRoot)) {
+    return errorShape(
+      ErrorCodes.INVALID_REQUEST,
+      "nestUnderParent requires parentSessionKey and cannot be combined with sidebarRoot: true",
+    );
   }
   if (params.spawnDepth !== undefined) {
     if (!Number.isInteger(params.spawnDepth) || params.spawnDepth < 1) {
@@ -348,6 +362,8 @@ export function projectPreparedSessionWorkspace(
     projectId?: string;
     pendingProjectGitUrl?: string;
     pendingWorktree?: SessionEntry["pendingWorktree"];
+    setupDatabaseIdentity?: string;
+    entry: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
     spawnedCwd?: string;
     preparedLifecycle?: PreparedGatewaySessionLifecycle;
   },
@@ -355,13 +371,28 @@ export function projectPreparedSessionWorkspace(
   const { pendingProjectGitUrl, pendingWorktree, spawnedCwd, preparedLifecycle } = params;
   const projectId = params.projectId ?? preparedLifecycle?.projectId;
   const createdNewEntry = existingEntry === undefined;
+  const setupConsent =
+    pendingWorktree &&
+    sessionWorktreeSetupConsent(
+      preparedLifecycle?.worktreeSetupSource,
+      params.setupDatabaseIdentity,
+      {
+        sessionId: params.entry.sessionId,
+        lifecycleRevision: params.entry.lifecycleRevision,
+        projectId,
+        pendingProjectGitUrl,
+      },
+      pendingWorktree,
+    );
   const recovered =
     preparedLifecycle?.worktree &&
     (existingEntry?.pendingWorktree || existingEntry?.pendingProjectGitUrl);
   return {
     ...(createdNewEntry && projectId ? { projectId } : {}),
     ...(createdNewEntry && pendingProjectGitUrl ? { pendingProjectGitUrl } : {}),
-    ...(createdNewEntry && pendingWorktree ? { pendingWorktree } : {}),
+    ...(createdNewEntry && pendingWorktree
+      ? { pendingWorktree: { ...pendingWorktree, setupConsent } }
+      : {}),
     ...(spawnedCwd ? { spawnedCwd } : {}),
     ...(preparedLifecycle?.worktree ? { worktree: preparedLifecycle.worktree } : {}),
     ...(preparedLifecycle?.repositoryWorkspaceId
@@ -499,6 +530,7 @@ export async function ensureSessionWorkspaceForPlacement(params: {
   signal?: AbortSignal;
   onCommitted?: () => void;
   canPrepare: () => boolean;
+  reuseOnly?: boolean;
 }): Promise<SessionEntry> {
   const { target, entry } = params;
   return await runSessionMutation({
@@ -543,19 +575,44 @@ export async function ensureSessionWorkspaceForPlacement(params: {
           "Worker execution needs a session-owned workspace; create a managed-workspace session rather than dropping the current workspace.",
         );
       }
-      const prepared = await prepareSessionWorktree({
-        cfg: params.cfg,
-        target: { ...target, key: target.canonicalKey, entry },
-        workspace: { kind: "empty" },
-        runSetupScript: false,
-        signal: params.signal,
-        commitGuard: params.assertCurrent,
-      });
-      if (!prepared.ok) {
-        throw new Error(prepared.error.message);
+      let prepared: PreparedGatewaySessionLifecycle;
+      if (params.reuseOnly) {
+        const { managedWorktrees } = await loadWorkerPlacementSessionRuntimeModule();
+        const live = await managedWorktrees.findLiveByOwner("session", target.canonicalKey);
+        if (
+          !live ||
+          !(await fs.lstat(live.path).catch(() => undefined))?.isDirectory() ||
+          !(await isEmptyWorktreeSource({
+            env: process.env,
+            ownerId: target.canonicalKey,
+            repoRoot: live.repoRoot,
+            signal: params.signal,
+            commitGuard: params.assertCurrent,
+          }))
+        ) {
+          return entry;
+        }
+        prepared = {
+          spawnedCwd: live.path,
+          sessionRoot: await fs.realpath(live.path),
+          worktree: createSessionWorktreeBinding(live, live.repoRoot, entry.worktree),
+        };
+      } else {
+        const result = await prepareSessionWorktree({
+          cfg: params.cfg,
+          target: { ...target, key: target.canonicalKey, entry },
+          workspace: { kind: "empty" },
+          runSetupScript: false,
+          signal: params.signal,
+          commitGuard: params.assertCurrent,
+        });
+        if (!result.ok) {
+          throw new Error(result.error.message);
+        }
+        prepared = result.value;
       }
       return await commitPreparedSessionWorkspace({
-        prepared: prepared.value,
+        prepared,
         signal: params.signal,
         onCommitted: params.onCommitted,
         target: { ...target, sessionKey: target.canonicalKey },

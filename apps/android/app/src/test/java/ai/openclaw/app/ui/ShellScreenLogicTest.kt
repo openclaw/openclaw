@@ -12,8 +12,6 @@ import ai.openclaw.app.GatewayNodesDevicesSummary
 import ai.openclaw.app.GatewayPendingDeviceSummary
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.gatewayConnectionDisplay
-import ai.openclaw.app.i18n.resolveNativeText
-import ai.openclaw.app.i18n.verbatimText
 import ai.openclaw.app.normalizeOperatorScopes
 import ai.openclaw.app.ui.design.ClawStatus
 import androidx.compose.runtime.saveable.SaverScope
@@ -102,8 +100,18 @@ class ShellScreenLogicTest {
     val nav = ShellNavigation()
     nav.selectTab(Tab.Chat)
     nav.openSettingsRoute(SettingsRoute.Home)
-    nav.openSettingsRouteFromHome(SettingsRoute.Gateway)
+    nav.openNestedSettingsRoute(SettingsRoute.Advanced)
+    nav.openNestedSettingsRoute(SettingsRoute.Channels)
+    nav.openNestedSettingsRoute(SettingsRoute.Health)
+    nav.openNestedSettingsRoute(SettingsRoute.Channels)
 
+    val saved = with(ShellNavigation.Saver) { SaverScope { true }.save(nav) }!!
+    val restored = ShellNavigation.Saver.restore(saved)!!
+    restored.back()
+    assertEquals(SettingsRoute.Advanced, restored.settingsRoute)
+
+    nav.back()
+    assertEquals(SettingsRoute.Advanced, nav.settingsRoute)
     nav.back()
     assertEquals(Tab.Settings, nav.activeTab)
     assertEquals(SettingsRoute.Home, nav.settingsRoute)
@@ -137,6 +145,32 @@ class ShellScreenLogicTest {
     assertEquals("agent:main:phone", nav.dashboardSessionKey)
     nav.back()
     assertEquals(Tab.Chat, nav.activeTab)
+  }
+
+  @Test
+  fun hostedPageReturnsToTheListOrToTheScreenThatOpenedIt() {
+    val nav = ShellNavigation()
+    nav.openSettingsRoute(SettingsRoute.CronJobs)
+    nav.openDashboardPage(DashboardPage("/automations?job=a=b", "Edit automation"))
+    val saved = with(ShellNavigation.Saver) { SaverScope { true }.save(nav) }!!
+    val restored = ShellNavigation.Saver.restore(saved)!!
+    assertEquals(DashboardPage("/automations?job=a=b", "Edit automation"), restored.dashboardPage)
+    restored.back()
+    assertEquals(Tab.Settings, restored.activeTab)
+    assertEquals(SettingsRoute.CronJobs, restored.settingsRoute)
+
+    nav.selectTab(Tab.Overview)
+    nav.openDashboardPages()
+    nav.openDashboardPage(DashboardPage("/systems", "Systems"))
+    nav.openDetailTab(Tab.Chat)
+    nav.back()
+    assertEquals(Tab.DashboardPages, nav.activeTab)
+    assertEquals("/systems", nav.dashboardPage?.path)
+    nav.back()
+    assertEquals(Tab.DashboardPages, nav.activeTab)
+    assertNull(nav.dashboardPage)
+    nav.back()
+    assertEquals(Tab.Overview, nav.activeTab)
   }
 
   @Test
@@ -176,7 +210,7 @@ class ShellScreenLogicTest {
 
     val saveAnything = SaverScope { true }
     val saved = with(ShellNavigation.Saver) { saveAnything.save(returnToVoice) }!!
-    assertEquals(listOf("Chat", "Home", "", "false", "main"), saved)
+    assertEquals(listOf("Chat", "Home", "", "", "main"), saved)
   }
 
   @Test
@@ -383,10 +417,11 @@ class ShellScreenLogicTest {
     val sessions =
       (1..51).map { index ->
         ChatSessionEntry(key = "session-$index", updatedAtMs = index.toLong())
-      }
+      } + ChatSessionEntry(key = "agent:main:dashboard:chat:active-memory:0123456789ab", updatedAtMs = 100)
+    val recent = overviewRecentSessions(sessions)
 
-    assertEquals(50, overviewRecentSessions(sessions).size)
-    assertEquals((51 downTo 2).map { "session-$it" }, overviewRecentSessions(sessions).map { it.key })
+    assertEquals(50, recent.size)
+    assertEquals((51 downTo 2).map { "session-$it" }, recent.map { it.key })
   }
 
   @Test
@@ -396,9 +431,17 @@ class ShellScreenLogicTest {
         ChatSessionEntry(key = "cron", updatedAtMs = 2),
         ChatSessionEntry(key = "main", updatedAtMs = 3),
         ChatSessionEntry(key = "telegram", updatedAtMs = 1),
+        ChatSessionEntry(key = "agent:main:cron:job", updatedAtMs = 4),
+        ChatSessionEntry(key = "system", updatedAtMs = 5, createdActorType = "system"),
+        ChatSessionEntry(key = "archived", updatedAtMs = 6, archived = true),
+        ChatSessionEntry(key = "snoozed", updatedAtMs = 7, snoozedUntil = Long.MAX_VALUE),
+        ChatSessionEntry(key = "agent:main:active-memory:notes", updatedAtMs = 8),
       )
 
-    assertEquals(listOf("main", "cron", "telegram"), overviewRecentSessions(sessions).map { session -> session.key })
+    assertEquals(
+      listOf("agent:main:active-memory:notes", "snoozed", "archived", "system", "agent:main:cron:job", "main", "cron", "telegram"),
+      overviewRecentSessions(sessions).map { session -> session.key },
+    )
   }
 
   @Test
@@ -430,6 +473,7 @@ class ShellScreenLogicTest {
 
   @Test
   fun overviewRecentSessionsLeaveChildSessionsUnderTheirParent() {
+    val recallKey = "agent:main:dashboard:parent:active-memory:0123456789ab"
     val sessions =
       listOf(
         ChatSessionEntry(key = "agent:main:dashboard:parent", updatedAtMs = 1),
@@ -437,10 +481,20 @@ class ShellScreenLogicTest {
         ChatSessionEntry(key = "agent:main:subagent:orphan", updatedAtMs = 2, parentSessionKey = "agent:main:dashboard:unloaded"),
         ChatSessionEntry(key = "agent:main:main", updatedAtMs = 0),
         ChatSessionEntry(key = "agent:main:dashboard:home-child", updatedAtMs = 4, parentSessionKey = "agent:main:main"),
+        ChatSessionEntry(key = recallKey, updatedAtMs = 100),
+        ChatSessionEntry(
+          key = "agent:main:dashboard:fork",
+          updatedAtMs = 1,
+          parentSessionKey = recallKey,
+          createdVia = "operator",
+          spawnDepth = 0,
+          forkedFromParent = true,
+        ),
+        ChatSessionEntry(key = "agent:main:subagent:fork-child", updatedAtMs = 6, parentSessionKey = "agent:main:dashboard:fork"),
       )
 
     assertEquals(
-      listOf("agent:main:dashboard:home-child", "agent:main:dashboard:parent", "agent:main:subagent:orphan", "agent:main:main"),
+      listOf("agent:main:dashboard:fork", "agent:main:dashboard:home-child", "agent:main:dashboard:parent", "agent:main:subagent:orphan", "agent:main:main"),
       overviewRecentSessions(sessions).map { session -> session.key },
     )
   }
@@ -713,37 +767,6 @@ class ShellScreenLogicTest {
   }
 
   @Test
-  fun settingsSectionsSeparatePersonalConfigurationFromWorkspaceAndFeaturedRoutes() {
-    val sections =
-      settingsSections(
-        listOf(
-          settingsRow(SettingsRoute.Voice),
-          settingsRow(SettingsRoute.SystemAgent),
-          settingsRow(SettingsRoute.Gateway),
-          settingsRow(SettingsRoute.Appearance),
-          settingsRow(SettingsRoute.ProvidersModels),
-          settingsRow(SettingsRoute.Approvals),
-          settingsRow(SettingsRoute.NodesDevices),
-          settingsRow(SettingsRoute.CronJobs),
-          settingsRow(SettingsRoute.PhoneCapabilities),
-          settingsRow(SettingsRoute.Notifications),
-          settingsRow(SettingsRoute.Health),
-        ),
-      )
-
-    assertEquals(
-      listOf(
-        "Profile & appearance" to listOf(SettingsRoute.Appearance),
-        "This phone" to listOf(SettingsRoute.Voice, SettingsRoute.PhoneCapabilities, SettingsRoute.Notifications),
-        "Connections" to listOf(SettingsRoute.Gateway, SettingsRoute.NodesDevices),
-        "Configuration" to listOf(SettingsRoute.ProvidersModels, SettingsRoute.Approvals),
-        "System" to listOf(SettingsRoute.Health),
-      ),
-      sections.map { section -> section.title.resolveNativeText() to section.rows.map { it.route } },
-    )
-  }
-
-  @Test
   fun gatewaySummaryUsesStructuredProblemForCurrentAuthFailure() {
     assertEquals(
       "Gateway token needed",
@@ -808,8 +831,6 @@ class ShellScreenLogicTest {
   private fun emptyChannels(): GatewayChannelsSummary = GatewayChannelsSummary(channels = emptyList())
 
   private fun emptyNodesDevices(): GatewayNodesDevicesSummary = GatewayNodesDevicesSummary(nodes = emptyList(), pendingDevices = emptyList(), pairedDevices = emptyList())
-
-  private fun settingsRow(route: SettingsRoute): SettingsRow = SettingsRow(route, verbatimText("Value"))
 
   private fun authProblem(code: String): GatewayConnectionProblem =
     GatewayConnectionProblem(

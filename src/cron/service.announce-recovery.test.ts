@@ -82,7 +82,7 @@ it("reports delivery of the latest announcement recovered after the run finished
 
       offline = false;
       await drainMatrixReconnect({ stateDir: state.stateDir, deliver: deliverOutboundPayloads });
-      expect(received).toEqual([`[${job.id}]\nscheduled result`]);
+      expect(received).toEqual(["scheduled result"]);
       expect(await loadPendingDeliveries(state.stateDir)).toEqual([]);
       expect(await read()).toMatchObject({
         lastRunAtMs: runStartedAt,

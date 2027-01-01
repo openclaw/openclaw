@@ -22,6 +22,21 @@ describe("agent run usage", () => {
     expect(record(3)).toEqual({ outputTokens: 15, usageReport: { state: "unavailable" } });
   });
 
+  it("accumulates total tokens beside output tokens", () => {
+    const record = (outputTokens: number, totalTokens?: number) =>
+      recordAgentRunOutputTokens({
+        runId: "total-run",
+        lifecycleGeneration: "generation",
+        outputTokens,
+        totalTokens,
+        emit: () => true,
+      });
+    expect(record(10)).toEqual({ outputTokens: 10 });
+    expect(record(10, 600)).toEqual({ outputTokens: 20, totalTokens: 600 });
+    expect(record(5, 700)).toEqual({ outputTokens: 25, totalTokens: 1_300 });
+    expect(record(0, 40_000)).toEqual({ outputTokens: 25, totalTokens: 41_300 });
+  });
+
   it("does not commit usage when run ownership rejects the event", () => {
     const rejected = recordAgentRunOutputTokens({
       runId: "stale-run",

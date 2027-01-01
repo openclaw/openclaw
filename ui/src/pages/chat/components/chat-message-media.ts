@@ -6,6 +6,7 @@ import type { WorkspaceFileSearchTarget } from "./chat-message-media-actions.ts"
 
 export type ImageBlock = {
   factIndex?: number;
+  inboundOriginal?: string;
   fileName?: string;
   mimeType?: string;
   openUrl?: string;
@@ -73,7 +74,9 @@ export function assistantMediaPolicyKey(
   ]);
 }
 
-export type AttachmentItem = Extract<MessageContentItem, { type: "attachment" }>;
+export type AttachmentItem = Extract<MessageContentItem, { type: "attachment" }> & {
+  audioCaption?: string;
+};
 type AttachmentFailureItem = Extract<MessageContentItem, { type: "attachment_error" }>;
 export type AssistantAttachmentItem = AttachmentItem | AttachmentFailureItem;
 export type ProjectedMessageContent =

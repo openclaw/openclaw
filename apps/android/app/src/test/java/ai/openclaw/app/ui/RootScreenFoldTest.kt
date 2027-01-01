@@ -12,6 +12,8 @@ import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.ui.chat.RichBlockWebViewCompatShadow
+import ai.openclaw.app.ui.chat.RichBlockWebViewFeatureShadow
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
@@ -19,6 +21,7 @@ import android.graphics.Rect
 import android.provider.Settings
 import android.view.View
 import android.view.inputmethod.InputMethodManager
+import android.webkit.WebView
 import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedDispatcher
@@ -86,6 +89,7 @@ import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.allViews
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -196,6 +200,30 @@ class RootScreenFoldTest {
   }
 
   @Test
+  @Config(instrumentedPackages = ["androidx.webkit"], shadows = [RichBlockWebViewFeatureShadow::class, RichBlockWebViewCompatShadow::class])
+  fun dashboardOffersBackToTheOpenFileBeforeReturningToChat() {
+    withRoot(completed = true, destination = HomeDestination.Chat) {
+      emit(emptyList())
+      composeRule.onNodeWithContentDescription("Chat actions").performClick()
+      composeRule.onNodeWithText("Dashboard").performClick()
+      composeRule.waitForIdle()
+      val webViews = view.rootView.allViews.filterIsInstance<WebView>()
+      val dashboard = shadowOf(webViews.single { it.url.orEmpty().contains("/dashboard/") })
+      composeRule.runOnIdle {
+        backDispatcher.onBackPressed()
+        assertTrue("Back did not reach the Dashboard", dashboard.lastEvaluatedJavascript.orEmpty().contains("openclaw:native-file-back"))
+        dashboard.lastEvaluatedJavascriptCallback.onReceiveValue("false")
+      }
+      composeRule.onNodeWithText("Dashboard").assertIsDisplayed()
+      composeRule.runOnIdle {
+        backDispatcher.onBackPressed()
+        dashboard.lastEvaluatedJavascriptCallback.onReceiveValue("true")
+      }
+      composeRule.onNodeWithContentDescription("Chat actions").assertIsDisplayed()
+    }
+  }
+
+  @Test
   fun backClosesAnOpenKeyboardBeforeLeavingChat() {
     withRoot(completed = true, destination = HomeDestination.Chat) {
       val imm = shadowOf(view.context.getSystemService(InputMethodManager::class.java))
@@ -231,18 +259,18 @@ class RootScreenFoldTest {
       assertClearOfHinge(action, hinge)
       action.performClick()
       composeRule.onNodeWithText("Set up manually").performClick()
-      val input = composeRule.onNode(hasSetTextAction() and hasText("Host"))
-      input.performScrollTo().performClick().performTextReplacement("gateway.test")
-      val draft = composeRule.onNode(hasSetTextAction() and hasText("gateway.test"))
+      val input = composeRule.onNode(hasSetTextAction() and hasText("https://gateway.example.test"))
+      input.performScrollTo().performClick().performTextReplacement("https://gateway.test:8443")
+      val draft = composeRule.onNode(hasSetTextAction() and hasText("https://gateway.test:8443"))
       val editorId = draft.fetchSemanticsNode().id
       for (features in listOf(emptyList(), listOf(testFold(hinge)), emptyList())) {
         emit(features)
-        draft.assertTextEquals("gateway.test").assertIsFocused()
+        draft.assertTextEquals("https://gateway.test:8443").assertIsFocused()
         assertEquals("Fold changes must keep the live input node", editorId, draft.fetchSemanticsNode().id)
       }
       composeRule.runOnIdle { backDispatcher.onBackPressed() }
       composeRule.onNodeWithText("Set up manually").assertIsDisplayed().performClick()
-      composeRule.onNode(hasSetTextAction() and hasText("gateway.test")).performScrollTo().assertIsDisplayed()
+      composeRule.onNode(hasSetTextAction() and hasText("https://gateway.test:8443")).performScrollTo().assertIsDisplayed()
     }
   }
 
@@ -265,11 +293,11 @@ class RootScreenFoldTest {
       }
       for (width in listOf(840.dp, 839.dp, 1000.dp)) {
         resize(width)
-        composeRule.onNodeWithText("Trust this gateway?").assertIsDisplayed()
+        composeRule.onNodeWithText("Trust this Gateway?").assertIsDisplayed()
         composeRule.onNodeWithTag("sidebar-permanent").assertDoesNotExist()
       }
       composeRule.runOnIdle { pending.value = null }
-      composeRule.onNodeWithText("Trust this gateway?").assertDoesNotExist()
+      composeRule.onNodeWithText("Trust this Gateway?").assertDoesNotExist()
       composeRule.onNodeWithTag("sidebar-permanent").assertIsDisplayed()
       composeRule.onNodeWithContentDescription("Search settings").performTouchInput { click() }
       composeRule.onNodeWithContentDescription("Close search").assertIsDisplayed()
@@ -725,7 +753,7 @@ class RootScreenFoldTest {
   fun bookKeepsUnsavedProfileSelectionFocusAndTypingAcrossRtlAndFlat() {
     withRoot(completed = true) { model ->
       val savedName = model.displayName.value
-      composeRule.onNodeWithContentDescription("Open profile").performClick()
+      composeRule.onNodeWithText("Device profile").performClick()
       val editor = composeRule.onNode(hasSetTextAction())
       editor.performClick().performTextReplacement("Unsaved device")
       editor.assertIsFocused()
@@ -765,7 +793,7 @@ class RootScreenFoldTest {
         backDispatcher.onBackPressed()
       }
       composeRule.onNodeWithContentDescription("Search settings").assertIsDisplayed()
-      composeRule.onNodeWithText("Save Profile").assertDoesNotExist()
+      composeRule.onNodeWithText("Save").assertDoesNotExist()
     }
   }
 
@@ -917,10 +945,7 @@ class RootScreenFoldTest {
       composeRule.onNodeWithTag("chat-composer-surface").assertIsDisplayed()
       composeRule.onNodeWithTag("sidebar-permanent").assertIsDisplayed()
       composeRule.onNodeWithContentDescription("Settings").assertIsDisplayed().performClick()
-      composeRule
-        .onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
-        .performScrollToNode(hasText("Appearance"))
-      composeRule.onNodeWithText("Appearance").performClick()
+      composeRule.onNodeWithText("Appearance").performScrollTo().performClick()
       composeRule.onNodeWithText("Theme family").assertIsDisplayed()
       emit(emptyList())
       emit(listOf(testFold(hinge)))
@@ -985,8 +1010,8 @@ class RootScreenFoldTest {
         val inactiveSheet = composeRule.onNodeWithTag("sidebar-drawer").assertIsNotDisplayed()
         assertTrue("The inactive sheet must retain real measured anchors", windowBounds(inactiveSheet).width() > 0)
         composeRule.onNodeWithContentDescription("Close navigation menu").assertDoesNotExist()
-        composeRule.onNodeWithContentDescription("Open profile").performTouchInput { click() }
-        composeRule.onNodeWithText("Save Profile").assertIsDisplayed()
+        composeRule.onNodeWithText("Device profile").performTouchInput { click() }
+        composeRule.onNodeWithText("Save").assertIsDisplayed()
         composeRule.runOnIdle { backDispatcher.onBackPressed() }
         composeRule.onNodeWithContentDescription("Search settings").assertIsDisplayed()
         setPermanentSidebar(expandedWindow, visible = false)
@@ -1011,7 +1036,7 @@ class RootScreenFoldTest {
       composeRule.onNodeWithTag("sidebar-permanent").assertIsDisplayed()
       assertEquals(hinge.left, windowBounds(composeRule.onNodeWithTag("sidebar-permanent")).right)
       emit(listOf(testFold(Rect(300, 0, 300, view.height))))
-      assertEquals("Use the actual plane even below the modal drawer's maximum width", 300, windowBounds(composeRule.onNodeWithTag("sidebar-permanent")).right)
+      assertEquals("Use the actual plane, less half the hinge gap, even below the modal drawer's maximum width", 294, windowBounds(composeRule.onNodeWithTag("sidebar-permanent")).right)
       emit(listOf(testFold(hinge, separating = false, state = FoldingFeature.State.FLAT)))
       composeRule.onNodeWithTag("sidebar-permanent").assertDoesNotExist()
       composeRule.onNodeWithTag("sidebar-open-settings").assertIsDisplayed()

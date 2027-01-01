@@ -548,6 +548,7 @@ describe("installTestEnv", () => {
         OPENCLAW_LAUNCHD_LABEL: "ai.openclaw.gateway",
         OPENCLAW_SERVICE_MARKER: "openclaw",
         OPENCLAW_SERVICE_KIND: "gateway",
+        OPENCLAW_PROFILE: "work",
         OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway.service",
         INVOCATION_ID: "test-invocation",
         SYSTEMD_EXEC_PID: "1234",
@@ -579,6 +580,26 @@ describe("installTestEnv", () => {
 
       testEnv.cleanup();
       for (const [key, value] of Object.entries(supervisorEnv)) {
+        expect(process.env[key]).toBe(value);
+      }
+    },
+  );
+
+  it.each(["live-aware", "hermetic"] as const)(
+    "isolates and restores container and session bus variables in %s mode",
+    async (mode) => {
+      const containerEnv = {
+        DISTROBOX_ENTER_PATH: "/usr/bin/distrobox-enter",
+        CONTAINER_ID: "dev-box",
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+      };
+      setEnv(containerEnv);
+
+      const testEnv = await install({ mode });
+
+      expectEnvAbsent(Object.keys(containerEnv));
+      testEnv.cleanup();
+      for (const [key, value] of Object.entries(containerEnv)) {
         expect(process.env[key]).toBe(value);
       }
     },

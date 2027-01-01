@@ -1,9 +1,17 @@
 import { isDeepStrictEqual } from "node:util";
-import { buildSessionContext as buildCoreSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  buildSessionContext as buildCoreSessionContext,
+  iterateSessionContextEntries,
+} from "../../../packages/agent-core/src/harness/session/session.js";
+import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.js";
 import { prepareTranscriptRewriteSync } from "../../config/sessions/session-accessor.sqlite-branch-rewrite.js";
-import type { SessionTranscriptContextVersion } from "../../config/sessions/session-accessor.sqlite-contract.js";
+import type {
+  SessionTranscriptBoundedActiveContext,
+  SessionTranscriptContextVersion,
+} from "../../config/sessions/session-accessor.sqlite-contract.js";
 import {
   readSessionTranscriptContextMessages,
   readSessionTranscriptModelContext,
@@ -17,15 +25,17 @@ import {
 } from "../../config/sessions/session-entry-codec.js";
 import type {
   SessionModelContextForkFacts,
-  SessionModelContextForkRead,
+  SessionForkHistoryBudget,
   SessionModelContextTokenPressure,
 } from "../../config/sessions/session-history-read.types.js";
+import { isRetiredCompactionReplay } from "../../config/sessions/session-model-context-entry.js";
 import {
   resolveSessionTranscriptReadFence,
   withSessionContextAdmission,
 } from "../../config/sessions/session-transcript-read-fence.js";
 import { startSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
 import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
+import { freezeTranscriptEvents } from "../../config/sessions/transcript-snapshot.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
   withOwnedSessionTranscriptWriterFence,
@@ -40,6 +50,7 @@ import {
 import { registerTurnObject } from "../../infra/turn-object-census.js";
 import type { Message } from "../../llm/types.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
+import { SessionForkContextLimitError } from "../session-fork-result.js";
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../usage.js";
 import type { BashExecutionMessage, CustomMessage } from "./messages.js";
 import {
@@ -77,7 +88,10 @@ import type {
   SessionManagerPersistenceTarget,
   SessionManagerTranscriptCohort,
 } from "./session-manager-view-types.js";
-import { sessionManagerReadTranscriptBranch } from "./session-manager-view-types.js";
+import {
+  sessionManagerReadTranscriptBranch,
+  sessionManagerSealModelContext,
+} from "./session-manager-view-types.js";
 import {
   appendSessionTranscriptNote,
   withSessionManagerWrite,
@@ -125,6 +139,45 @@ export function findInheritedBranchEnd(
     branch.slice(end + 1).some((e) => e.type === "compaction" || e.type === "reset")
     ? -1
     : end;
+}
+
+function loadedModelWindow(
+  branch: readonly SessionEntry[],
+  context: SessionTranscriptBoundedActiveContext,
+  maxEvents: number,
+): boolean {
+  const loaded = context.events.length - (findSessionTranscriptHeader(context.events) ? 1 : 0);
+  if (branch.length !== loaded) {
+    return false;
+  }
+  const boundary = branch.findLast(
+    (entry) => entry.type === "compaction" || entry.type === "reset",
+  );
+  const kept = boundary && context.firstKeptRanges.get(boundary.id);
+  const event = (index: number) => asOptionalRecord(context.events.at(index));
+  const first = String(kept && event(kept.startIndex)?.id);
+  const named = kept && event(kept.endIndex)?.firstKeptEntryId;
+  const skipped = context.skippedPromptCheckpoints?.length ?? 0;
+  const complete =
+    boundary?.type === "compaction"
+      ? !context.omittedAfterBoundary &&
+        kept !== undefined &&
+        !kept.truncated &&
+        branch.every((entry, index) => entry.id === event(index - branch.length)?.id) &&
+        (first === named || context.parents.get(first) === named)
+      : boundary
+        ? context.completeActivePath === true && loaded + skipped === context.totalEvents
+        : !context.truncated;
+  const replies = branch.flatMap((entry) =>
+    entry.type === "message" && entry.message.role === "assistant" ? [entry.message] : [],
+  );
+  return (
+    complete &&
+    (!context.truncated ||
+      replies.some((reply) => !isTranscriptArtifactProvider(reply.provider))) &&
+    !replies.some((reply) => isRetiredCompactionReplay(reply.providerReplay)) &&
+    Array.from(iterateSessionContextEntries(branch)).length <= maxEvents
+  );
 }
 
 export class SessionManager extends SessionManagerBranching {
@@ -200,7 +253,12 @@ export class SessionManager extends SessionManagerBranching {
       "compaction" in this.boundedContextLimits ||
       this.pendingDeliberateAppend
     ) {
-      return buildInitialContext(this[sessionManagerReadTranscriptBranch](), undefined, restore);
+      return buildInitialContext(
+        this[sessionManagerReadTranscriptBranch](),
+        undefined,
+        restore,
+        this.pendingWritableTranscriptEntries,
+      );
     }
     const initial = this.captureTranscriptView();
     const target = this.persistenceTarget;
@@ -237,7 +295,7 @@ export class SessionManager extends SessionManagerBranching {
 
   flushPendingPersistence(): void {}
 
-  /** @deprecated Await appendMessageAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await appendMessageAsync. Removal is pending until published plugins have migrated. */
   override appendMessage(
     message: Message | CustomMessage | BashExecutionMessage,
     options?: AppendPersistenceOptions,
@@ -245,7 +303,7 @@ export class SessionManager extends SessionManagerBranching {
     return super.appendMessage(message, options);
   }
 
-  /** @deprecated Await appendMessageWithTranscriptAnchorAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await appendMessageWithTranscriptAnchorAsync. Removal is pending until published plugins have migrated. */
   override appendMessageWithTranscriptAnchor(
     message: Message | CustomMessage | BashExecutionMessage,
     options?: AppendPersistenceOptions,
@@ -253,7 +311,7 @@ export class SessionManager extends SessionManagerBranching {
     return super.appendMessageWithTranscriptAnchor(message, options);
   }
 
-  /** @deprecated Await prepareTranscriptRewriteAsync and its commit. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await prepareTranscriptRewriteAsync and its commit. Removal is pending until published plugins have migrated. */
   prepareTranscriptRewrite() {
     prepareSessionManagerSync("prepareTranscriptRewrite", this.persistenceTarget, this);
     this.assertTranscriptWriteActive();
@@ -277,13 +335,13 @@ export class SessionManager extends SessionManagerBranching {
       const assertNavigation = this.captureTranscriptNavigationAssertion();
       const target = this.persistenceTarget;
       if (!target) {
-        const detachedView = this.cloneTranscriptView();
+        const { pendingWritableTranscriptEntries: _preparedOwnership, ...detachedView } =
+          this.cloneTranscriptView();
         const assertPrepared = () => {
           assertNavigation();
-          if (
-            this.persistenceTarget ||
-            !isDeepStrictEqual(this.captureTranscriptView(), detachedView)
-          ) {
+          const { pendingWritableTranscriptEntries: _currentOwnership, ...currentView } =
+            this.captureTranscriptView();
+          if (this.persistenceTarget || !isDeepStrictEqual(currentView, detachedView)) {
             throw new Error("Session transcript changed before rewrite publication");
           }
         };
@@ -519,7 +577,7 @@ export class SessionManager extends SessionManagerBranching {
     );
   }
 
-  /** @deprecated Await openAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await openAsync. Removal is pending until published plugins have migrated. */
   static open(
     target: SessionTranscriptRuntimeTarget,
     cwdOverride?: string,
@@ -547,7 +605,7 @@ export class SessionManager extends SessionManagerBranching {
     );
   }
 
-  /** @deprecated Await openBoundedAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await openBoundedAsync. Removal is pending until published plugins have migrated. */
   static openBounded(
     target: SessionTranscriptRuntimeTarget,
     options: SessionManagerBoundedContextLimits & { cwd?: string; onTruncated?: () => void },
@@ -585,18 +643,24 @@ export class SessionManager extends SessionManagerBranching {
       (cwd, captured, context, limits) => {
         const manager = new SessionManager(cwd, captured, context.events, { ...context, limits });
         const branch = manager[sessionManagerReadTranscriptBranch]();
-        const reader = context.completeActivePath && getOwnedSessionTranscriptReader(captured);
+        const reader =
+          !resolveSessionTranscriptReadFence(captured) &&
+          "maxEvents" in limits &&
+          loadedModelWindow(branch, context, limits.maxEvents) &&
+          getOwnedSessionTranscriptReader(captured);
         const writeToken =
           reader &&
           readScopedWriteToken(reader.database.path, [
             sqliteSessionIdWriteScope(captured.sessionId),
           ]);
-        if (writeToken && !manager.migrated && branch.length === context.totalEvents) {
-          manager.preparedInitialContext = {
-            branch: projectSessionModelContextEntries(branch),
-            writeToken,
-            view: manager.captureTranscriptView(),
-          };
+        if (writeToken && !manager.migrated) {
+          const projectedBranch = projectSessionModelContextEntries(
+            branch,
+            manager.pendingWritableTranscriptEntries,
+          );
+          const { historyGuardSnapshot: _historyGuardSnapshot, ...view } =
+            manager.captureTranscriptView();
+          manager.preparedInitialContext = { branch: projectedBranch, writeToken, view };
         }
         return manager;
       },
@@ -622,7 +686,7 @@ export class SessionManager extends SessionManagerBranching {
 
   private static detachBounded(source: SessionManager) {
     const detached = SessionManager.fromSelectedEntries(
-      [source.getHeader(), ...source.getBranch()],
+      freezeTranscriptEvents([source.getHeader(), ...source[sessionManagerReadTranscriptBranch]()]),
       source.getCwd(),
     );
     detached.cacheTtlProjectionPrefixes = source.cacheTtlProjectionPrefixes;
@@ -636,7 +700,7 @@ export class SessionManager extends SessionManagerBranching {
     return SessionManager.detachBounded(await SessionManager.openBoundedAsync(target, options));
   }
 
-  /** @deprecated Await openDetachedBoundedAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await openDetachedBoundedAsync. Removal is pending until published plugins have migrated. */
   static openDetachedBounded(
     target: SessionTranscriptRuntimeTarget,
     options: Parameters<typeof SessionManager.openBounded>[1],
@@ -645,7 +709,7 @@ export class SessionManager extends SessionManagerBranching {
     return SessionManager.detachBounded(SessionManager.openBounded(target, options));
   }
 
-  /** @deprecated Await openModelContextAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await openModelContextAsync. Removal is pending until published plugins have migrated. */
   static openModelContext(
     target: SessionTranscriptRuntimeTarget,
     options: {
@@ -670,12 +734,22 @@ export class SessionManager extends SessionManagerBranching {
       signal?: AbortSignal;
       through?: TranscriptEntryAnchor;
       limits?: SessionModelContextLimits;
-      forkRead?: "token-pressure";
+      forkRead?: "history" | "token-pressure" | SessionForkHistoryBudget;
+      [sessionManagerSealModelContext]?: true;
     } = {},
   ): Promise<SessionManager> {
     return readSessionManagerModelContextAsync(target, options, (context) => {
+      if (
+        typeof options.forkRead === "object" &&
+        (context.forkFacts ?? prepareSessionForkContext(context.events, options.forkRead))
+          .historyFits === false
+      ) {
+        throw new SessionForkContextLimitError();
+      }
       const manager = SessionManager.fromSelectedEntries(
-        context.events,
+        options[sessionManagerSealModelContext]
+          ? freezeTranscriptEvents(context.events)
+          : context.events,
         options.cwd,
         context.version,
       );
@@ -693,7 +767,7 @@ export class SessionManager extends SessionManagerBranching {
       signal?: AbortSignal;
       through?: TranscriptEntryAnchor;
       limits?: SessionModelContextLimits;
-      forkRead: Exclude<SessionModelContextForkRead, "token-pressure">;
+      forkRead: "latest-message" | "turn";
     },
   ): Promise<SessionModelContextForkFacts> {
     return readSessionManagerModelContextAsync(
@@ -731,7 +805,7 @@ export class SessionManager extends SessionManagerBranching {
     return manager;
   }
 
-  /** @deprecated Await readSessionContextAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await readSessionContextAsync. Removal is pending until published plugins have migrated. */
   static readSessionContext<T>(
     target: SessionTranscriptRuntimeTarget,
     read: (messages: Iterable<AgentMessage>, header: unknown) => T,
@@ -752,7 +826,7 @@ export class SessionManager extends SessionManagerBranching {
   }
 
   /**
-   * @deprecated Await appendMessageToTranscriptAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release.
+   * @deprecated Await appendMessageToTranscriptAsync. Removal is pending until published plugins have migrated.
    */
   static appendMessageToTranscript(
     target: SessionTranscriptRuntimeTarget,

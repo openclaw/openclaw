@@ -4,9 +4,13 @@ import type {
 } from "../../../packages/gateway-protocol/src/presence-deltas.js";
 import type { GatewayEventFrame } from "../api/gateway.ts";
 import type { PresenceEntry } from "../api/types.ts";
+import { resolveGatewayReadRetryDelayMs } from "../lib/gateway-availability.ts";
+import { isRetryableGatewayReadError } from "../lib/gateway-errors.ts";
+import { createGatewayRetryOwner } from "../lib/gateway-retry.ts";
 
 export function createGatewayPresenceObserver(options: {
   requestSnapshot: () => Promise<PresenceReset>;
+  pendingReply?: () => Promise<boolean> | undefined;
   publish: (event: GatewayEventFrame) => void;
   onError: (error: unknown) => void;
 }) {
@@ -14,8 +18,12 @@ export function createGatewayPresenceObserver(options: {
   let version: number | undefined;
   let rows = new Map<string, PresenceEntry>();
   let recovery: object | undefined;
+  let deferred = false;
+  const retry = createGatewayRetryOwner();
 
   const accept = (nextVersion: number, nextRows: Map<string, PresenceEntry>) => {
+    retry.reset();
+    deferred = false;
     version = nextVersion;
     rows = nextRows;
     recovery = undefined;
@@ -43,6 +51,7 @@ export function createGatewayPresenceObserver(options: {
     if (!scope || recovery) {
       return;
     }
+    retry.cancel();
     const request = {};
     recovery = request;
     void options.requestSnapshot().then(
@@ -61,18 +70,43 @@ export function createGatewayPresenceObserver(options: {
       (error: unknown) => {
         if (recovery === request) {
           recovery = undefined;
+          if (deferred && isRetryableGatewayReadError(error, "system-presence")) {
+            retry.schedule(deferUntil, resolveGatewayReadRetryDelayMs(error));
+          }
           options.onError(error);
         }
       },
     );
   };
+  const resume = () => {
+    if (deferred) {
+      recover();
+    }
+  };
+  function deferUntil(reply = options.pendingReply?.()) {
+    deferred = version === undefined;
+    if (!reply) {
+      resume();
+      return;
+    }
+    const owner = scope;
+    void reply.then((current) => {
+      if (current && owner === scope) {
+        resume();
+      }
+    });
+  }
   return {
+    resume,
+    deferUntil,
     read: () => (version === undefined ? undefined : Array.from(rows.values())),
     synchronize(nextScope: object | null) {
       if (nextScope === scope) {
         return;
       }
+      retry.reset();
       scope = nextScope;
+      deferred = false;
       version = undefined;
       rows = new Map();
       recovery = undefined;

@@ -5,7 +5,8 @@ import { makeProviderModel } from "./provider-model.test-support.js";
 
 const googleMockState = vi.hoisted(() => ({ configs: [] as unknown[], requests: [] as unknown[] }));
 
-vi.mock("@google/genai", () => ({
+vi.mock("@google/genai", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@google/genai")>()),
   GoogleGenAI: class MockGoogleGenAI {
     models = {
       generateContentStream: vi.fn((params: unknown) => {
@@ -18,14 +19,6 @@ vi.mock("@google/genai", () => ({
       googleMockState.configs.push(config);
     }
   },
-  ResourceScope: { COLLECTION: "COLLECTION" },
-  ThinkingLevel: {
-    THINKING_LEVEL_UNSPECIFIED: "THINKING_LEVEL_UNSPECIFIED",
-    MINIMAL: "MINIMAL",
-    LOW: "LOW",
-    MEDIUM: "MEDIUM",
-    HIGH: "HIGH",
-  },
 }));
 
 import { streamGoogleVertex, streamSimpleGoogleVertex } from "./google-vertex.js";
@@ -36,6 +29,14 @@ const context = {
 } satisfies Context;
 const sentinel = "oc-sent-v2.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.end";
 const budget2048 = { includeThoughts: true, thinkingBudget: 2048 };
+const helium = {
+  minimal: "minimal",
+  low: "low",
+  medium: "medium",
+  high: "high",
+  xhigh: "xhigh",
+} as const;
+const carbon = { minimal: null, xhigh: null } as const;
 
 const googleModel = makeProviderModel("google-generative-ai", "google", "gemini-3-flash-preview");
 const vertexModel = {
@@ -68,6 +69,23 @@ describe("Google SDK construction auth", () => {
     expect(googleMockState.configs[0]).toMatchObject({
       httpOptions: { apiVersion, ...(baseUrl ? { baseUrl } : {}) },
     });
+  });
+
+  it.each([
+    ["", undefined, "v1beta"],
+    ["   ", undefined, "v1beta"],
+    ["\t\n", undefined, "v1beta"],
+    ["  https://proxy.example.com/google/v1  ", "https://proxy.example.com/google/v1", ""],
+  ])("trims Google base URL %j", async (baseUrl, trimmed, apiVersion) => {
+    const resolveHeaders = vi.fn(() => undefined);
+    configureAiTransportHost({ resolveProviderRequestHeaders: resolveHeaders });
+    await streamGoogle({ ...googleModel, baseUrl }, context, { apiKey: "test-key" }).result();
+    expect(googleMockState.configs).toStrictEqual([
+      { apiKey: "test-key", httpOptions: { apiVersion, ...(trimmed ? { baseUrl: trimmed } : {}) } },
+    ]);
+    expect(resolveHeaders).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: trimmed ?? "" }),
+    );
   });
 
   it("keeps Vertex on v1 without a configured endpoint", async () => {
@@ -119,6 +137,24 @@ describe("Google SDK construction auth", () => {
     });
   });
 
+  it("identifies Unicode-padded OpenCode conversations without cache retention", async () => {
+    await streamGoogle(
+      { ...googleModel, baseUrl: "\u00a0https://opencode.ai/zen/v1\u00a0" },
+      context,
+      {
+        apiKey: "test",
+        sessionId: "conversation-123",
+        cacheRetention: "none",
+      },
+    ).result();
+    expect(googleMockState.configs[0]).toMatchObject({
+      httpOptions: {
+        baseUrl: "https://opencode.ai/zen/v1",
+        headers: { "x-opencode-session": "conversation-123" },
+      },
+    });
+  });
+
   it.each([
     ["Google", "Authorization", "Bearer "],
     ["Vertex", "X-Provider-Token", ""],
@@ -164,6 +200,30 @@ describe("Google SDK construction auth", () => {
       expect(googleMockState.requests[0]).toMatchObject({
         config: { thinkingConfig: expectedThinking },
       });
+    },
+  );
+
+  it.each([
+    ["gemini-helium", helium, "XHIGH"],
+    ["gemini-4-carbon", carbon, "HIGH"],
+  ] as const)(
+    "sends the catalog's xhigh thinking level on generateContent and Vertex for %s",
+    async (id, thinkingLevelMap, thinkingLevel) => {
+      configureAiTransportHost({ resolveSecretSentinel: (value) => value });
+      const options = { apiKey: "test-key", reasoning: "xhigh" } as const;
+      await streamSimpleGoogle({ ...googleModel, id, thinkingLevelMap }, context, options).result();
+      await streamSimpleGoogleVertex(
+        { ...vertexModel, id, thinkingLevelMap },
+        context,
+        options,
+      ).result();
+
+      expect(googleMockState.requests).toHaveLength(2);
+      for (const request of googleMockState.requests) {
+        expect(request).toMatchObject({
+          config: { thinkingConfig: { includeThoughts: true, thinkingLevel } },
+        });
+      }
     },
   );
 

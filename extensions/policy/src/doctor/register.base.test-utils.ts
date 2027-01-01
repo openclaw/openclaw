@@ -12,6 +12,8 @@ import { evaluatePolicy } from "./evaluation.js";
 import { POLICY_CHECK_METADATA } from "./fix-metadata.js";
 import { registerPolicyDoctorChecks } from "./register.js";
 import {
+  expectFindingsToEqual,
+  expectNoMatchingFinding,
   expectFindingsToInclude,
   workspaceDir,
   cfgWithPolicy,
@@ -65,11 +67,7 @@ describe("registerPolicyDoctorChecks", () => {
         ...top,
         ...policyForAgents("sebby", ["sebby"], scoped),
       });
-      expect(result.findings).not.toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ checkId: "policy/policy-jsonc-invalid" }),
-        ]),
-      );
+      expectNoMatchingFinding(result.findings, { checkId: "policy/policy-jsonc-invalid" });
     });
   }
 
@@ -110,9 +108,7 @@ describe("registerPolicyDoctorChecks", () => {
       },
     });
 
-    expect(result.findings).not.toEqual(
-      expect.arrayContaining([expect.objectContaining({ checkId: "policy/policy-jsonc-invalid" })]),
-    );
+    expectNoMatchingFinding(result.findings, { checkId: "policy/policy-jsonc-invalid" });
   });
 
   it("rejects overlapping scoped fields when later scopes are weaker", async () => {
@@ -162,13 +158,11 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runPolicyChecks(ctx(configPath, cfgWithPolicy()));
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/policy-jsonc-missing",
-        severity: "warning",
-        path: "policy.jsonc",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/policy-jsonc-missing",
+      severity: "warning",
+      path: "policy.jsonc",
+    });
   });
 
   it("does not report a missing policy file when policy is disabled", async () => {
@@ -183,26 +177,22 @@ describe("registerPolicyDoctorChecks", () => {
   it("reports invalid policy files as errors", async () => {
     const result = await runPolicyChecksFixture("{ channels: ");
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/policy-jsonc-invalid",
-        severity: "error",
-        path: "policy.jsonc",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/policy-jsonc-invalid",
+      severity: "error",
+      path: "policy.jsonc",
+    });
   });
 
   it("reports malformed channel deny rules as policy errors", async () => {
     const result = await runPolicyChecksFixture({ channels: { denyRules: [{ when: {} }] } });
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/policy-jsonc-invalid",
-        severity: "error",
-        path: "policy.jsonc",
-        target: "oc://policy.jsonc/channels/denyRules/#0",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/policy-jsonc-invalid",
+      severity: "error",
+      path: "policy.jsonc",
+      target: "oc://policy.jsonc/channels/denyRules/#0",
+    });
   });
 
   it("reports malformed channel deny rules against a configured policy path", async () => {
@@ -218,13 +208,11 @@ describe("registerPolicyDoctorChecks", () => {
       ctx(configPath, cfgWithPolicy({ path: "workspace.policy.jsonc" })),
     );
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/policy-jsonc-invalid",
-        path: "workspace.policy.jsonc",
-        target: "oc://workspace.policy.jsonc/channels/denyRules/#0",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/policy-jsonc-invalid",
+      path: "workspace.policy.jsonc",
+      target: "oc://workspace.policy.jsonc/channels/denyRules/#0",
+    });
   });
 
   it.each([
@@ -516,14 +504,12 @@ describe("registerPolicyDoctorChecks", () => {
   ])("reports malformed policy shape for %s", async (_label, policy, target) => {
     const result = await runPolicyChecksFixture(policy);
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/policy-jsonc-invalid",
-        severity: "error",
-        path: "policy.jsonc",
-        target,
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/policy-jsonc-invalid",
+      severity: "error",
+      path: "policy.jsonc",
+      target,
+    });
   });
 
   it("rejects unsupported policy keys across policy namespaces", async () => {
@@ -692,13 +678,11 @@ describe("registerPolicyDoctorChecks", () => {
       ctx(configPath, cfgWithPolicy({ expectedHash: "sha256:not-the-policy" })),
     );
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/policy-hash-mismatch",
-        severity: "error",
-        path: "policy.jsonc",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/policy-hash-mismatch",
+      severity: "error",
+      path: "policy.jsonc",
+    });
   });
 
   it("does not emit repairable channel findings when the policy hash is not accepted", async () => {
@@ -708,13 +692,11 @@ describe("registerPolicyDoctorChecks", () => {
     } satisfies OpenClawConfig;
     const result = await runPolicyChecksFixture(createDeniedTelegramPolicy(), cfg);
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/policy-hash-mismatch",
-        severity: "error",
-        path: "policy.jsonc",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/policy-hash-mismatch",
+      severity: "error",
+      path: "policy.jsonc",
+    });
   });
 
   it("accepts a policy file that matches the configured expectedHash", async () => {
@@ -735,13 +717,11 @@ describe("registerPolicyDoctorChecks", () => {
       ctx(configPath, cfgWithPolicy({ expectedAttestationHash: "sha256:not-current" })),
     );
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/attestation-hash-mismatch",
-        severity: "error",
-        path: "policy attestation",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/attestation-hash-mismatch",
+      severity: "error",
+      path: "policy attestation",
+    });
   });
 
   it("reports policy validation errors before attestation drift", async () => {
@@ -751,12 +731,10 @@ describe("registerPolicyDoctorChecks", () => {
       ctx(configPath, cfgWithPolicy({ expectedAttestationHash: "sha256:not-current" })),
     );
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/policy-jsonc-invalid",
-        target: "oc://policy.jsonc/channels/denyRules/#0",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/policy-jsonc-invalid",
+      target: "oc://policy.jsonc/channels/denyRules/#0",
+    });
   });
 
   it("does not emit repairable channel findings when the accepted attestation changed", async () => {
@@ -766,13 +744,11 @@ describe("registerPolicyDoctorChecks", () => {
     } satisfies OpenClawConfig;
     const result = await runPolicyChecksFixture(createDeniedTelegramPolicy(), cfg);
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/attestation-hash-mismatch",
-        severity: "error",
-        path: "policy attestation",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/attestation-hash-mismatch",
+      severity: "error",
+      path: "policy attestation",
+    });
   });
 
   it("accepts a policy check that matches the configured expectedAttestationHash", async () => {
@@ -915,17 +891,15 @@ describe("registerPolicyDoctorChecks", () => {
 
     const result = await runPolicyChecks(ctx(configPath, cfg));
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/channels-denied-provider",
-        severity: "error",
-        path: "openclaw config",
-        ocPath: "oc://openclaw.config/channels/telegram",
-        target: "oc://openclaw.config/channels/telegram",
-        requirement: "oc://policy.jsonc/channels/denyRules/#0",
-        fixHint: "Telegram is not approved for this workspace.",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      checkId: "policy/channels-denied-provider",
+      severity: "error",
+      path: "openclaw config",
+      ocPath: "oc://openclaw.config/channels/telegram",
+      target: "oc://openclaw.config/channels/telegram",
+      requirement: "oc://policy.jsonc/channels/denyRules/#0",
+      fixHint: "Telegram is not approved for this workspace.",
+    });
 
     const evaluation = await evaluatePolicy(ctx(configPath, cfg));
     expect(evaluation.findings[0]).not.toHaveProperty("fixRecommendation");
@@ -1224,11 +1198,9 @@ describe("registerPolicyDoctorChecks", () => {
       repairCtx(configPath, cfg),
     );
 
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        ocPath: "oc://openclaw.config/gateway/customBindHost",
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      ocPath: "oc://openclaw.config/gateway/customBindHost",
+    });
     expect(result.status).toBe("skipped");
     expect(result.changes).toEqual([
       "Review required: set gateway.bind=loopback for policy conformance.",
@@ -1362,11 +1334,9 @@ describe("registerPolicyDoctorChecks", () => {
     );
 
     expect(result.status).toBe("repaired");
-    expect(result.findings).toEqual([
-      expect.objectContaining({
-        ocPath: 'oc://openclaw.config/channels/"team/sebby"/requireMention',
-      }),
-    ]);
+    expectFindingsToEqual(result.findings, {
+      ocPath: 'oc://openclaw.config/channels/"team/sebby"/requireMention',
+    });
     expect(result.changes).toEqual([
       "Set channels.team/sebby.requireMention=true for policy conformance.",
     ]);
@@ -1408,13 +1378,11 @@ describe("registerPolicyDoctorChecks", () => {
     ]);
     expect(result.config.channels?.defaults).toEqual({ groupPolicy: "open" });
     expect(result.config.channels?.telegram).toEqual({});
-    expect(result.remainingFindings).toEqual([
-      expect.objectContaining({
-        checkId: "policy/ingress-open-groups-denied",
-        ocPath: "oc://openclaw.config/channels/defaults/groupPolicy",
-        requirement: "oc://policy.jsonc/scopes/telegram/ingress/channels/denyOpenGroups",
-      }),
-    ]);
+    expectFindingsToEqual(result.remainingFindings, {
+      checkId: "policy/ingress-open-groups-denied",
+      ocPath: "oc://openclaw.config/channels/defaults/groupPolicy",
+      requirement: "oc://policy.jsonc/scopes/telegram/ingress/channels/denyOpenGroups",
+    });
   });
 
   it("does not repair channel ingress config without workspace repair opt-in", async () => {

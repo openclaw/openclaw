@@ -5,6 +5,11 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { titleForRoute } from "../../app-navigation.ts";
 import { pathForRoute, sameRouteLocation } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context-types.ts";
+import {
+  claimControlUiAppOpen,
+  claimControlUiSettingsOpen,
+  classifyControlUiErrorOutcome,
+} from "../../app/interaction-timing.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import {
   normalizeCatalogOpenTarget,
@@ -23,10 +28,7 @@ import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { resolveAgentAvatarUrl } from "../../lib/avatar.ts";
 import { resolveControlUiServerQueueMode } from "../../lib/chat/follow-up-mode.ts";
 import { configRawForDisplay } from "../../lib/config/config-draft-model.ts";
-import {
-  configSecretFields,
-  type ConfigSecretFields,
-} from "../../lib/config/config-secret-fields.ts";
+import { configSecretFields } from "../../lib/config/config-secret-fields.ts";
 import {
   currentConfigRead,
   currentDisplayRuntimeConfig,
@@ -344,12 +346,39 @@ export function createConfigPage(
     const selection = presentation.selections[pageId] ?? defaultConfigSelection(pageId);
     const config = runtimeConfig.state;
     const displayReady = hasConfigPageDisplay(runtimeConfig, pageId, selection.activeSection);
+    if (displayReady || config.configSnapshot !== null) {
+      (claimControlUiSettingsOpen() ?? claimControlUiAppOpen())?.finish("ok");
+    }
     if (
       (!displayReady || appearanceDataRequested || appearanceImportRequested) &&
       (sourceChanged ||
         (!config.configSnapshot && !config.configLoading && !currentConfigRead(config)))
     ) {
-      void runtimeConfig.ensureLoaded().catch(() => undefined);
+      const settingsTiming =
+        claimControlUiSettingsOpen() ??
+        (context.gateway.snapshot.phase === "connected" ? claimControlUiAppOpen() : null);
+      const expectedPageId = pageId;
+      void runtimeConfig
+        .ensureLoaded()
+        .then(() => {
+          if (route().pageId !== expectedPageId || runtimeConfig !== runtimeConfigSource) {
+            settingsTiming?.cancel();
+            return;
+          }
+          settingsTiming?.finish(runtimeConfig.state.configSnapshot !== null ? "ok" : "error");
+        })
+        .catch((err: unknown) => {
+          if (route().pageId !== expectedPageId || runtimeConfig !== runtimeConfigSource) {
+            settingsTiming?.cancel();
+            return;
+          }
+          const outcome = classifyControlUiErrorOutcome(err);
+          if (outcome) {
+            settingsTiming?.finish(outcome);
+          } else {
+            settingsTiming?.cancel();
+          }
+        });
     }
     if (
       pageId !== "updates" &&
@@ -454,7 +483,7 @@ export function createConfigPage(
         invalidate();
       },
       onViewStateChange: () => invalidate(),
-      secretFields: configSecretFields(context) as ConfigSecretFields | undefined,
+      secretFields: configSecretFields(context),
       onFormPatch: withConfigMutation((path: Array<string | number>, value: unknown) =>
         runtimeConfig.patchForm(path, value),
       ),
@@ -552,6 +581,8 @@ export function createConfigPage(
       chatMessageMaxWidth: settings().chatMessageMaxWidth,
       chatShowTaskProgress:
         settings().chatShowTaskProgress ?? UI_APPEARANCE_DEFAULTS.chatShowTaskProgress,
+      openGitHubLinksExternally:
+        settings().openGitHubLinksExternally ?? settings().openLinksExternally === true,
       openLinksExternally: settings().openLinksExternally === true,
       openLinksInControlUiBrowser: settings().openLinksInControlUiBrowser === true,
       chatCollapseTaskProgress: settings().chatCollapseTaskProgress === true,

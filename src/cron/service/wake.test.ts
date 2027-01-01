@@ -70,7 +70,10 @@ describe("wake (cron timer)", () => {
       expect(await wake(state, { mode: "now", text: "ping", sessionKey })).toEqual(
         accepted ? { ok: true } : { ok: false, reason: "session was replaced" },
       );
-      expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith("ping", { sessionKey });
+      expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith("ping", {
+        sessionKey,
+        replyExpectation: "allow-silence",
+      });
       expect(deferSessionEvent).not.toHaveBeenCalled();
     },
   );
@@ -223,6 +226,7 @@ describe("wake (cron timer)", () => {
       }),
     ]);
     state.deps.nowMs = () => lastRunAtMs + 60_000;
+    expect(await wake(state, { mode: "next-heartbeat", text: "ping" })).toEqual(noReceiver);
     expect(await wake(state, webhook)).toEqual(noReceiver);
     expect(deferSessionEvent).not.toHaveBeenCalled();
   });

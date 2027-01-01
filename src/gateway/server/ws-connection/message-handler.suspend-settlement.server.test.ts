@@ -17,6 +17,7 @@ import {
 } from "../../../process/gateway-work-admission.js";
 import { pairOperatorDeviceFixture } from "../../paired-device.test-support.js";
 import { createSignedDevice } from "../../request-frame.test-support.js";
+import { expectRpcSuccess } from "../../rpc-frame.test-support.js";
 import * as lazyCoreHandlers from "../../server-methods/lazy-core-handlers.js";
 import { createContext } from "../../server-plugin-in-process-dispatch.test-support.js";
 import { GatewayRequestEntryLifetime } from "../../server-request-entry.js";
@@ -161,10 +162,7 @@ it.each(["changed", "unchanged"] as const)(
         }
         harness.sendRequest("health", "health");
         await waitForFast(() => expect(harness.socketSend).toHaveBeenCalledOnce());
-        expect(response(harness, "hello")).toMatchObject({
-          ok: true,
-          payload: { auth: { method: "device-token" } },
-        });
+        expectRpcSuccess(response(harness, "hello"), { auth: { method: "device-token" } });
         expect(response(harness, "prepare")).toBeUndefined();
         expect((await getPairedDevice(deviceId))?.displayName).toBeUndefined();
         harness.finishSocketSend();
@@ -173,10 +171,7 @@ it.each(["changed", "unchanged"] as const)(
           harness.sendRequest("prime-suspend", "gateway.suspend.status", {
             suspensionId: "absent",
           });
-          expect(await waitForResponse(harness, "prime-suspend")).toMatchObject({
-            ok: true,
-            payload: { status: "running" },
-          });
+          expectRpcSuccess(await waitForResponse(harness, "prime-suspend"), { status: "running" });
           await waitForFast(() =>
             expect(
               getActiveGatewayRootWorkHolders().some(
@@ -191,9 +186,10 @@ it.each(["changed", "unchanged"] as const)(
         expect(response(harness, "prepare")).toBeUndefined();
         expect((await getPairedDevice(deviceId))?.displayName).toBeUndefined();
         gate.release();
-        expect(await waitForResponse(harness, "prepare")).toMatchObject({
-          ok: true,
-          payload: { status: "ready", activeCount: 0, blockers: [] },
+        expectRpcSuccess(await waitForResponse(harness, "prepare"), {
+          status: "ready",
+          activeCount: 0,
+          blockers: [],
         });
         const persisted = await getPairedDevice(deviceId);
         expect(persisted?.displayName).toBe(changed ? "After hello" : undefined);
@@ -226,20 +222,14 @@ it("preserves the latest metadata from overlapping connections of one paired ide
       connect();
       harness.sendRequest("health", "health");
       expect(await waitForResponse(harness, "health")).toMatchObject({ ok: true });
-      expect(response(harness, "hello")).toMatchObject({
-        ok: true,
-        payload: { auth: { method: "device-token" } },
-      });
+      expectRpcSuccess(response(harness, "hello"), { auth: { method: "device-token" } });
       later.sendConnect("later-hello", {
         ...connectParams,
         client: { ...connectParams.client, displayName: undefined },
       });
       later.sendRequest("health", "health");
       expect(await waitForResponse(later, "health")).toMatchObject({ ok: true });
-      expect(response(later, "later-hello")).toMatchObject({
-        ok: true,
-        payload: { auth: { method: "device-token" } },
-      });
+      expectRpcSuccess(response(later, "later-hello"), { auth: { method: "device-token" } });
       expect((await getPairedDevice(deviceId))?.displayName).toBeUndefined();
       gate.release();
       await Promise.all([harness.runWhenIdle(), later.runWhenIdle()]);
@@ -262,20 +252,14 @@ it("preserves an unrelated root after the reconnect writes settle", async () => 
       harness.sendRequest("prepare", "gateway.suspend.prepare", { requestId: "unrelated" });
       await waitForPrepare(harness);
       gate.release();
-      expect(await waitForResponse(harness, "prepare")).toMatchObject({
-        ok: true,
-        payload: {
-          status: "busy",
-          blockers: [expect.objectContaining({ kind: "root-request", count: 1 })],
-        },
+      expectRpcSuccess(await waitForResponse(harness, "prepare"), {
+        status: "busy",
+        blockers: [expect.objectContaining({ kind: "root-request", count: 1 })],
       });
       expect((await getPairedDevice(deviceId))?.displayName).toBe("After hello");
       unrelated?.release();
       harness.sendRequest("again", "gateway.suspend.prepare", { requestId: "unrelated" });
-      expect(await waitForResponse(harness, "again")).toMatchObject({
-        ok: true,
-        payload: { status: "ready" },
-      });
+      expectRpcSuccess(await waitForResponse(harness, "again"), { status: "ready" });
     } finally {
       unrelated?.release();
       gate.release();
@@ -322,10 +306,7 @@ it.each(["prepared", "draining"] as const)(
         harness.sendRequest("resume", "gateway.suspend.resume", {
           suspensionId: held.suspensionId,
         });
-        expect(await waitForResponse(harness, "resume")).toMatchObject({
-          ok: true,
-          payload: { resumed: true },
-        });
+        expectRpcSuccess(await waitForResponse(harness, "resume"), { resumed: true });
         releaseWrite();
         await waitForFast(() => expect(getActiveGatewayRootWorkHolders()).toContain("ws:preauth"));
         const preparationEntered = createDeferred();
@@ -355,16 +336,16 @@ it.each(["prepared", "draining"] as const)(
         harness.sendRequest("preparation-checkpoint", "gateway.suspend.status", {
           suspensionId: "absent",
         });
-        expect(await waitForResponse(harness, "preparation-checkpoint")).toMatchObject({
-          ok: true,
-          payload: { status: "running" },
+        expectRpcSuccess(await waitForResponse(harness, "preparation-checkpoint"), {
+          status: "running",
         });
         expect(response(harness, "prepare-after-resume")).toBeUndefined();
         expect((await getPairedDevice(deviceId))?.displayName).toBeUndefined();
         gate.release();
-        expect(await waitForResponse(harness, "prepare-after-resume")).toMatchObject({
-          ok: true,
-          payload: { status: "ready", activeCount: 0, blockers: [] },
+        expectRpcSuccess(await waitForResponse(harness, "prepare-after-resume"), {
+          status: "ready",
+          activeCount: 0,
+          blockers: [],
         });
         await harness.runWhenIdle();
         expect((await getPairedDevice(deviceId))?.displayName).toBe("After hello");

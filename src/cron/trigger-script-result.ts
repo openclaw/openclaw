@@ -5,6 +5,7 @@ import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { isAutomationChecks, parseAutomationResult } from "./automation-result.js";
 import type {
   CronRunOutcome,
+  CronScriptFailure,
   CronTriggerEvaluationResult,
   CronTriggerFailureCode,
 } from "./types.js";
@@ -30,7 +31,7 @@ function scriptResultCandidate(
 export function scriptFailure(
   error: string,
   code: CronTriggerFailureCode = "internal_error",
-): Extract<CronTriggerEvaluationResult, { kind: "error" }> {
+): CronScriptFailure {
   return { kind: "error", code, error };
 }
 
@@ -69,7 +70,7 @@ export type CronScriptPayloadExecutionResult =
       state?: unknown;
       nextCheck?: { delayMs: number };
     }
-  | { kind: "error"; code: CronTriggerFailureCode; error: string };
+  | CronScriptFailure;
 
 function validateCronState(candidate: Record<string, unknown>, label: string) {
   const { checks } = candidate;

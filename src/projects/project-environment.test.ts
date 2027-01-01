@@ -1,6 +1,5 @@
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 
 const mocks = vi.hoisted(() => {
   const lease = () => ({
@@ -160,11 +159,11 @@ vi.mock("../config/sessions/session-accessor.sqlite-entry-store.js", () => ({
   parseReadableSqliteSessionEntryRow: mocks.forbiddenSqlite,
 }));
 
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { migrateManagedWorktreeCanonicalWorkspaces } from "../config/sessions/worktree-workspace-migration.js";
 import { sha256HexPrefixCore } from "../infra/crypto-digest.js";
 import type { SqliteWorkerCommand } from "../infra/sqlite-worker-contract.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import type { OpenClawStateAsyncLeaseContext } from "../state/openclaw-state-lease.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import type { OpenClawStateWorkerOperations } from "../state/openclaw-state-worker-contract.js";
@@ -217,13 +216,9 @@ it.each(["remove", "register", "materialize", "refresh", "selector", "migration"
         OpenClaw_Supervisor_Mode: "external",
       };
       const options = { env: caller };
-      const entered = createDeferredCore();
-      const resume = createDeferredCore();
+      const enteredGate = createEnteredGate();
       const source = operation === "selector" || operation === "migration";
-      const pauseOnce = vi.fn().mockImplementationOnce(async () => {
-        entered.resolve();
-        await resume.promise;
-      });
+      const pauseOnce = vi.fn().mockImplementationOnce(enteredGate.wait);
       const lease: OpenClawStateAsyncLeaseContext = mocks.checkoutLease;
       mocks.checkout.mockImplementation(async (_root, _options, run) => {
         if (source) {
@@ -319,11 +314,11 @@ it.each(["remove", "register", "materialize", "refresh", "selector", "migration"
       const pending = start[operation]();
       const joined = pending.catch(() => {});
       try {
-        await awaitGateBeforeSettlement(entered.promise, pending, "Project boundary was bypassed");
+        await enteredGate.waitForEntry(pending, "Project boundary was bypassed");
         caller.OpenClaw_State_Dir = path.resolve("/mutated-project-state");
         caller.OpenClaw_Supervisor_Mode = "internal";
         options.env = { ...caller, OpenClaw_State_Dir: path.resolve("/replaced-project-state") };
-        resume.resolve();
+        enteredGate.release();
         const result = await pending;
         expect(mocks.execute).toHaveBeenCalled();
         for (const [context] of mocks.execute.mock.calls) {
@@ -371,7 +366,7 @@ it.each(["remove", "register", "materialize", "refresh", "selector", "migration"
         expect(mocks.forbiddenSqlite).not.toHaveBeenCalled();
         expect(mocks.forbiddenFilesystem).not.toHaveBeenCalled();
       } finally {
-        resume.resolve();
+        enteredGate.release();
         await joined;
       }
     });

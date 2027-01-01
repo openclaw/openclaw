@@ -51,7 +51,7 @@ const wizardMetadata = {
 };
 type Provider = Extract<SingleProviderPluginOptions["provider"], { label: string }>;
 function createEntry(
-  provider: Partial<Provider> | SingleProviderPluginOptions["provider"] = {},
+  provider: Partial<Provider> | SingleProviderPluginOptions["provider"],
   overrides: Partial<SingleProviderPluginOptions> = {},
   define = defineSingleProviderPluginEntry,
 ) {
@@ -433,6 +433,30 @@ it.each([false, true])(
     expect(resolveProviderApiKey).not.toHaveBeenCalled();
   },
 );
+
+it("forwards the catalog advisory hook for both catalog shapes", () => {
+  const getUnlistedConfiguredModelIds = vi.fn(() => ["configured-missing"]);
+  const discovered = captureRegistration(
+    createEntry({
+      catalog: {
+        liveModelDiscovery: true,
+        getUnlistedConfiguredModelIds,
+      },
+    }),
+  ).providers[0];
+  expect(discovered?.catalog?.getUnlistedConfiguredModelIds).toBe(getUnlistedConfiguredModelIds);
+
+  const customRun = async (): Promise<null> => null;
+  const custom = captureRegistration(
+    createEntry({
+      catalog: {
+        run: customRun,
+        getUnlistedConfiguredModelIds,
+      },
+    }),
+  ).providers[0];
+  expect(custom?.catalog?.getUnlistedConfiguredModelIds).toBe(getUnlistedConfiguredModelIds);
+});
 
 it("creates registration-scoped provider state for provider factories", () => {
   let registrations = 0;

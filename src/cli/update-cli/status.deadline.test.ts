@@ -81,6 +81,36 @@ it("keeps history available when a short update-check timeout expires first", as
   expect(mocks.writeJson.mock.lastCall?.[0]).not.toHaveProperty("runStatusError");
 });
 
+it.each([
+  { timeout: undefined, expected: 22_000 },
+  { timeout: "25", expected: 25_000 },
+  { timeout: "60", expected: 60_000 },
+])("keeps other sections when an update check uses its whole limit", async (testCase) => {
+  mocks.check.mockImplementation(({ timeoutMs }: { timeoutMs: number }) =>
+    delayed(
+      {
+        root: "/fixture/openclaw",
+        installKind: "package",
+        packageManager: "npm",
+        registry: { latestVersion: null, error: "TimeoutError: request timed out" },
+      },
+      timeoutMs,
+    ),
+  );
+  mocks.run.mockResolvedValue({ lastRun });
+  vi.useFakeTimers();
+  const pending = updateStatusCommand({ json: true, timeout: testCase.timeout });
+  await vi.advanceTimersByTimeAsync(testCase.expected + 1000);
+  await pending;
+  expect(mocks.check.mock.lastCall?.[0].timeoutMs).toBeLessThanOrEqual(testCase.expected);
+  expect(mocks.check.mock.lastCall?.[0].timeoutMs).toBeGreaterThan(testCase.expected - 500);
+  expect(mocks.writeJson.mock.lastCall?.[0]).toMatchObject({
+    update: { installKind: "package", registry: { error: "TimeoutError: request timed out" } },
+    lastRun,
+  });
+  expect(mocks.writeJson.mock.lastCall?.[0]).not.toHaveProperty("inspectionErrors");
+});
+
 it.each(["2147483", "2147484", "9007199254740"])(
   "retains available inspection results with a %s-second allowance",
   async (timeout) => {

@@ -15,6 +15,7 @@ import { requestContext } from "./server-methods/sessions-read-cache.test-suppor
 import * as databaseFactsRead from "./session-row-database-facts.js";
 import type { SessionRowReadView } from "./session-row-prepared-read.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
+import { listRows } from "./session-row-projection-read-fixtures.test-support.js";
 import {
   seedRow,
   waitForRead,
@@ -276,6 +277,55 @@ it.for([
     expect(afterDrain.respond).toHaveBeenCalledExactlyOnceWith(true, {
       session: expect.objectContaining({ sessionId: afterDrain.row.sessionId }),
     });
+  });
+});
+
+it("selects a cold archived search page once more after row facts and placement are ready", async ({
+  signal,
+}) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    await using fixture = await heldPlacementReads(3);
+    const selections = vi.fn();
+    const prepare = fixture.projection.withPreparedExactRows.bind(fixture.projection);
+    vi.spyOn(fixture.projection, "withPreparedExactRows").mockImplementation(
+      (queries, consume, options) =>
+        prepare(
+          (config) => {
+            const targets = queries(config);
+            selections(targets.map(({ key }) => key));
+            return targets;
+          },
+          consume,
+          options,
+        ),
+    );
+    const request = listRows(fixture.projection, {
+      archived: true,
+      search: "held-placement",
+      limit: 2,
+    });
+    try {
+      await waitForRead(fixture.entered.promise, request, signal, "Placement read did not enter");
+      fixture.release.resolve();
+      const result = await request;
+      const [first, second] = fixture.rows;
+      expect(result).toMatchObject({
+        count: 2,
+        totalCount: 3,
+        hasMore: true,
+        nextOffset: 2,
+        sessions: [first!, second!].map(({ key, placement }) =>
+          expect.objectContaining({ key, placement: projectWorkerSessionPlacement(placement) }),
+        ),
+      });
+      expect(selections.mock.calls).toEqual([
+        [[first!.key, second!.key]],
+        [[first!.key, second!.key]],
+      ]);
+    } finally {
+      fixture.release.resolve();
+      await Promise.allSettled([request]);
+    }
   });
 });
 

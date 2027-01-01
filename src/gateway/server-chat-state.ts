@@ -100,12 +100,17 @@ export type ChatRunPlanSnapshot = {
 
 type ChatRunAgentTextState = {
   lastSentAt?: number;
+  openingItem?: { itemId: unknown; occurrenceId: unknown };
   bufferedEvent?: BufferedAgentEvent;
   snapshot?: { text: string; itemId?: string };
 };
 
 type PendingLiveTextFlush = {
   timer: NodeJS.Timeout;
+  pendingChars: number;
+  lastSentAt: number;
+  dueAt: number;
+  openingBurst: boolean;
   flush: () => void;
 };
 
@@ -128,6 +133,7 @@ type ChatRunRecord = assistantText.ChatRunBufferState & {
   >;
   abortMarker?: ChatAbortMarker;
   toolRecipient?: ChatRunToolRecipientState;
+  openingSlot?: Partial<Record<"chat" | "agent", number>>;
   pendingTextFlushes?: Partial<Record<"chat" | "agent", PendingLiveTextFlush>>;
 };
 
@@ -160,6 +166,7 @@ function clearPendingLiveTextFlushes(record: ChatRunRecord): void {
     clearTimeout(pending.timer);
   }
   delete record.pendingTextFlushes;
+  delete record.openingSlot;
 }
 
 type ChatRunRegistry = {
@@ -406,6 +413,31 @@ export function createChatRunState(isConnectionActive?: (connId: string) => bool
       const record = store.runs.get(runId);
       const snapshot = record?.bufferIsCurrent?.() === false ? undefined : record && { ...record };
       return () => projectBuffer(snapshot, { final: true });
+    },
+    captureStoppedBuffer: (runId: string) => {
+      const record = store.runs.get(runId);
+      const items = new Map(
+        Array.from(
+          record?.assistantItems ?? [],
+          ([id, item]) => [id, { ...item, published: undefined }] as const,
+        ),
+      );
+      const snapshot =
+        record?.bufferIsCurrent?.() === false
+          ? undefined
+          : record && { ...record, assistantItems: items, display: undefined };
+      return (savedItemIds: readonly string[] = []) => {
+        for (const { source } of items.values()) {
+          if (source) {
+            assistantText.retireSource(snapshot, source);
+          }
+        }
+        if (snapshot) {
+          assistantText.retireBuffer(snapshot, savedItemIds);
+          assistantText.trimSavedReplies(snapshot);
+        }
+        return projectBuffer(snapshot, { final: true });
+      };
     },
     updateBuffer: (
       runId: string,

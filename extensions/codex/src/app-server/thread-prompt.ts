@@ -281,6 +281,92 @@ export function buildCodexConversationTurnInstructions(
   ].join("\n\n");
 }
 
+const MAX_DEFERRED_TOOL_DIRECTORY_BYTES = 4_096;
+const DEFERRED_TOOL_DIRECTORY_PREFIX = "Deferred searchable OpenClaw dynamic tools available: ";
+const DEFERRED_TOOL_CORE_GROUP = "openclaw";
+const DEFERRED_TOOL_CORE_GROUP_KEY = "\x00core";
+const MCP_TOOL_NAME_SEPARATOR = "__";
+
+function deferredToolGroup(name: string): string {
+  const separator = name.indexOf(MCP_TOOL_NAME_SEPARATOR);
+  return separator > 0 ? name.slice(0, separator) : DEFERRED_TOOL_CORE_GROUP_KEY;
+}
+
+function renderDeferredToolDirectory(groups: ReadonlyMap<string, ReadonlySet<string>>): string {
+  const compare = (left: string, right: string) => left.localeCompare(right);
+  const renderLine = (parts: string[], tail?: string) =>
+    `${DEFERRED_TOOL_DIRECTORY_PREFIX}${[...parts.toSorted(compare), ...(tail ? [tail] : [])].join(", ")}.`;
+  const cost = (parts: Iterable<string>) => {
+    let total = 0;
+    for (const part of parts) {
+      total += Buffer.byteLength(part, "utf8") + 2;
+    }
+    return total;
+  };
+  const budget =
+    MAX_DEFERRED_TOOL_DIRECTORY_BYTES +
+    1 -
+    Buffer.byteLength(DEFERRED_TOOL_DIRECTORY_PREFIX, "utf8");
+  const allNames = [...groups.values()].flatMap((names) => Array.from(names));
+  if (cost(allNames) <= budget) {
+    return renderLine(allNames);
+  }
+  const core = groups.get(DEFERRED_TOOL_CORE_GROUP_KEY);
+  const servers = [...groups]
+    .filter(([group]) => group !== DEFERRED_TOOL_CORE_GROUP_KEY)
+    .toSorted(([left], [right]) => compare(left, right))
+    .map(([group, names]) => ({ group, names, label: `${group} (${names.size} tools)` }));
+  let labelCost = 0;
+  let labelTools = 0;
+  const prefixes = [{ labelCost, labelTools }];
+  for (const server of servers) {
+    labelCost += cost([server.label]);
+    labelTools += server.names.size;
+    prefixes.push({ labelCost, labelTools });
+  }
+  const tail = (shown: number) =>
+    shown < servers.length
+      ? `${servers.length - shown} more groups (${labelTools - (prefixes[shown]?.labelTools ?? 0)} tools)`
+      : undefined;
+  const fit = (coreParts: string[]) => {
+    const coreCost = cost(coreParts);
+    const used = (shown: number) => {
+      const tailText = tail(shown);
+      return coreCost + (prefixes[shown]?.labelCost ?? 0) + (tailText ? cost([tailText]) : 0);
+    };
+    let shown = servers.length;
+    while (shown > 0 && used(shown) > budget) {
+      shown -= 1;
+    }
+    return { coreParts, shown, total: used(shown) };
+  };
+  let layout = fit(core ? [...core] : []);
+  if (core && layout.total > budget) {
+    layout = fit([`${DEFERRED_TOOL_CORE_GROUP} (${core.size} tools)`]);
+  }
+  const shownServers = servers.slice(0, layout.shown);
+  const expanded = new Set<(typeof servers)[number]>();
+  let total = layout.total;
+  for (const server of shownServers.toSorted(
+    (left, right) => left.names.size - right.names.size || compare(left.group, right.group),
+  )) {
+    const growth = cost(server.names) - cost([server.label]);
+    if (total + growth <= budget) {
+      total += growth;
+      expanded.add(server);
+    }
+  }
+  return renderLine(
+    [
+      ...layout.coreParts,
+      ...shownServers.flatMap((server) =>
+        expanded.has(server) ? Array.from(server.names) : [server.label],
+      ),
+    ],
+    tail(layout.shown),
+  );
+}
+
 export function buildDeveloperInstructions(
   params: CodexThreadPromptContext,
   options: {
@@ -291,7 +377,7 @@ export function buildDeveloperInstructions(
     omitConversationTurnContext?: boolean;
   } = {},
 ): string {
-  const deferredToolNames = new Set<string>();
+  const deferredToolGroups = new Map<string, Set<string>>();
   const toolNames = new Map<string, string>();
   let messageTool: Parameters<typeof buildUiPresentationPrompt>[0]["messageTool"];
   let sessionsSpawnTool: { name: string; parameters: unknown } | undefined;
@@ -309,7 +395,9 @@ export function buildDeveloperInstructions(
       const name = tool.name.trim();
       const qualifiedName = spec.type === "namespace" ? `${spec.name}.${name}` : name;
       if (tool.deferLoading === true && name) {
-        deferredToolNames.add(qualifiedName);
+        const groupKey = deferredToolGroup(name);
+        const group = deferredToolGroups.get(groupKey) ?? new Set<string>();
+        deferredToolGroups.set(groupKey, group.add(qualifiedName));
       }
       if (!toolNames.has(name)) {
         toolNames.set(name, qualifiedName);
@@ -324,9 +412,14 @@ export function buildDeveloperInstructions(
     }
   }
   const hasSessionsSpawn = toolNames.has("sessions_spawn");
-  const spawnProperties = asOptionalRecord(
-    asOptionalRecord(sessionsSpawnTool?.parameters)?.properties,
-  );
+  const spawnSchema = asOptionalRecord(sessionsSpawnTool?.parameters);
+  const spawnProperties = asOptionalRecord(spawnSchema?.properties);
+  const workerPlacement =
+    spawnSchema?.additionalProperties === false &&
+    spawnProperties !== undefined &&
+    Object.hasOwn(spawnProperties, "task") &&
+    !Object.hasOwn(spawnProperties, "visible") &&
+    !Object.hasOwn(spawnProperties, "runtime");
   const spawnRuntime = asOptionalRecord(spawnProperties?.runtime);
   const managedDelegationTool = sessionsSpawnTool
     ? !spawnProperties || !Object.hasOwn(spawnProperties, "runtime")
@@ -343,7 +436,7 @@ export function buildDeveloperInstructions(
     params.delegationCapability !== "report_only" &&
     !isMessageOnlyCodexSourceReply(params);
   const deferredToolDiscoveryGuidance = (
-    options.nativeCodeModeEnabled === true ? deferredToolNames.size > 0 : toolNames.size > 0
+    options.nativeCodeModeEnabled === true ? deferredToolGroups.size > 0 : toolNames.size > 0
   )
     ? options.nativeCodeModeEnabled === true
       ? options.nativeCodeModeOnlyEnabled === true
@@ -355,11 +448,7 @@ export function buildDeveloperInstructions(
     policyInDeveloperCarrier
       ? "You are a personal agent running inside OpenClaw. OpenClaw has dynamic tools for OpenClaw-owned messaging, cron, sessions, media, gateway, and nodes."
       : "OpenClaw has dynamic tools for OpenClaw-owned messaging, cron, sessions, media, gateway, and nodes.",
-    deferredToolNames.size > 0
-      ? `Deferred searchable OpenClaw dynamic tools available: ${[...deferredToolNames]
-          .toSorted((left, right) => left.localeCompare(right))
-          .join(", ")}.`
-      : undefined,
+    deferredToolGroups.size > 0 ? renderDeferredToolDirectory(deferredToolGroups) : undefined,
     deferredToolDiscoveryGuidance,
     policyInDeveloperCarrier ? listToolPromptGuidance(toolNames.keys()).join("\n\n") : undefined,
     delegationGuidanceAvailable
@@ -370,10 +459,13 @@ export function buildDeveloperInstructions(
             sessionKey: params.sessionKey,
           }),
           isMinimal: params.promptMode === "minimal" || params.promptMode === "none",
-          hiddenDelegationTool: sessionsSpawnTool
-            ? (managedDelegationTool ?? `\`${sessionsSpawnTool.name}\``)
-            : "",
+          workerPlacement,
+          hiddenDelegationTool:
+            sessionsSpawnTool && !workerPlacement
+              ? (managedDelegationTool ?? `\`${sessionsSpawnTool.name}\``)
+              : "",
           hasVisibleSessionSpawn: hasSessionsSpawn,
+          sessionsSpawnToolName: sessionsSpawnTool?.name,
           hasSessionsYield,
           hasSubagentsList: toolNames.has("subagents"),
           hasSessionsSend: toolNames.has("sessions_send"),

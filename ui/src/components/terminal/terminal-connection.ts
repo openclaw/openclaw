@@ -113,6 +113,8 @@ function isTerminalOpenTimeout(error: unknown): boolean {
   );
 }
 
+export class TerminalInputPausedError extends Error {}
+
 export class TerminalConnection {
   private readonly streams = new Map<string, StreamState>();
   private readonly pending = new Map<string, BoundedBuffer<PendingEvent>>();
@@ -484,7 +486,7 @@ export class TerminalConnection {
     const stream = this.streams.get(sessionId);
     const signal = stream?.abort.signal;
     if (this.suspended || this.disposed || stream?.recovering) {
-      throw new Error(t("terminal.inputPaused"));
+      throw new TerminalInputPausedError(t("terminal.inputPaused"));
     }
     const result = await this.client.request<{ ok: boolean }>(method, params);
     if (result == null || signal?.aborted) {

@@ -6,6 +6,7 @@ import type {
   WorktreesRetireSnapshotParams,
 } from "../../../packages/gateway-protocol/src/schema/worktrees.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import type { ProjectCheckoutAcquisition } from "../../projects/project-registry.types.js";
 import type { OpenClawStateAsyncLeaseContext } from "../../state/openclaw-state-lease-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import type { SandboxStateOwnerPath } from "../sandbox/state-owner-path.js";
@@ -136,12 +137,19 @@ export type WorktreeSourceCurrent = {
 
 export type WorktreeSourceStage = <T>(
   run: (current: WorktreeSourceCurrent) => T | Promise<T>,
-  acquisition?: { waitMs?: number },
+  acquisition?: ProjectCheckoutAcquisition,
 ) => Promise<T>;
 
 export type ManagedWorktreeCreationTarget = Readonly<
   Pick<ManagedWorktreeRecord, "repoRoot" | "path" | "name" | "branch" | "ownerKind" | "ownerId">
 >;
+
+export type WorktreeSetupRepository = {
+  repoRoot: string;
+  sourceRoot: string;
+  commonDir: string;
+  originUrl: string;
+};
 
 export type CreateManagedWorktreeParams = {
   repoRoot: string;
@@ -150,10 +158,18 @@ export type CreateManagedWorktreeParams = {
   baseRef?: string;
   profiles?: string[];
   checkoutCommit?: string;
+  checkoutFromRef?: boolean;
   ownerKind?: ManagedWorktreeOwnerKind;
   ownerId?: string;
   admitCreation?: (target: ManagedWorktreeCreationTarget) => Promise<void>;
   runSetupScript?: boolean;
+  canStartSetup?: {
+    matchesRepository: (
+      repository: WorktreeSetupRepository,
+      worktreePath: string,
+    ) => Promise<boolean>;
+    allows: () => boolean;
+  };
   provisionIgnoredFiles?: boolean;
   prepareCheckout?: (path: string, guard: WorktreeMutationGuard) => Promise<void>;
   signal?: AbortSignal;
@@ -173,7 +189,7 @@ export type CreateManagedWorktreeParams = {
 
 export type CreateEmptyManagedWorktreeParams = Omit<
   CreateManagedWorktreeParams,
-  "repoRoot" | "baseRef" | "checkoutCommit" | "profiles" | "prepareCheckout"
+  "repoRoot" | "baseRef" | "checkoutCommit" | "checkoutFromRef" | "profiles" | "prepareCheckout"
 > & {
   ownerKind: "session";
   ownerId: string;

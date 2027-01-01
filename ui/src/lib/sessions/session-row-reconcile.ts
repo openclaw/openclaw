@@ -20,6 +20,7 @@ import {
   thinkingMetadataIdentityMatches,
   type ThinkingMetadataCarrier,
 } from "./session-thinking-metadata.ts";
+import { sessionWindowIndex } from "./session-window-index.ts";
 
 export type SessionReconcileOptions = {
   resultAgentId?: string | null;
@@ -361,17 +362,21 @@ export function hasSessionChangedAncestorCoverage(
   coversParent?: (parent: GatewaySessionRow) => boolean,
 ): boolean {
   const comparisonKey = normalizeDefaultMainSessionAliasForUi(key);
-  const matchesChild = (childKey: string) =>
-    normalizeDefaultMainSessionAliasForUi(childKey) === comparisonKey;
-  const parents = new Set(parentKeys.map(normalizeDefaultMainSessionAliasForUi).filter(Boolean));
-  return !rows.some(
-    (parent) =>
-      ((parents.size > 0 && parents.has(rowComparisonKey(parent))) ||
-        (comparisonKey &&
-          (parent.childSessions?.some(matchesChild) ||
-            parent.sidebarMoves?.added.some(matchesChild)))) &&
-      !coversParent?.(parent),
-  );
+  const { byKey, parents } = sessionWindowIndex(rows);
+  for (const parentKey of parentKeys) {
+    const normalized = normalizeDefaultMainSessionAliasForUi(parentKey);
+    if (normalized && byKey.get(normalized)?.some((parent) => !coversParent?.(parent))) {
+      return false;
+    }
+  }
+  if (comparisonKey) {
+    for (const parent of parents.get(comparisonKey) ?? []) {
+      if (!coversParent?.(parent)) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 export function readSessionChangedEvent(payload: unknown): SessionChangedEventInfo | null {
@@ -624,19 +629,17 @@ export function reconcileParsedSessionChangedRow(
     },
     project && existing
       ? {
-          project: (row) =>
-            project(
-              row,
-              existing,
-              fullSnapshot
-                ? [
-                    ...fields,
-                    "childSessions",
-                    ...Object.keys(existing).filter((field) => !Object.hasOwn(row, field)),
-                  ]
-                : fields,
-              info,
-            ),
+          project: (row) => {
+            if (fullSnapshot) {
+              fields.push("childSessions");
+              for (const field of Object.keys(existing)) {
+                if (!Object.hasOwn(row, field)) {
+                  fields.push(field);
+                }
+              }
+            }
+            return project(row, existing, fields, info);
+          },
         }
       : undefined,
   );

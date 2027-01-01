@@ -1,6 +1,8 @@
+import type { UsersSelfProfile } from "../../../packages/gateway-protocol/src/index.js";
 import type { PresenceEntry } from "../api/types.ts";
 
-export type AuthenticatedUser = NonNullable<PresenceEntry["user"]>;
+export type AuthenticatedUser = NonNullable<PresenceEntry["user"]> &
+  Pick<UsersSelfProfile, "ownerChannelSenders">;
 export type PresencePayload = { presence: readonly PresenceEntry[] };
 
 export function sameSelfUser(
@@ -12,7 +14,8 @@ export function sameSelfUser(
     left?.identity?.id === right?.identity?.id &&
     left?.email === right?.email &&
     left?.name === right?.name &&
-    left?.avatarUrl === right?.avatarUrl
+    left?.avatarUrl === right?.avatarUrl &&
+    left?.ownerChannelSenders === right?.ownerChannelSenders
   );
 }
 

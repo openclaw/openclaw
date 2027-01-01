@@ -1,3 +1,6 @@
+import { lstatSync } from "node:fs";
+import nodePath from "node:path";
+import { readGitMetadataDirectories } from "../../infra/git-root.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -51,11 +54,25 @@ import type {
   LocalWorkspaceMutation,
   LocalWorkspacePreparedEntry,
 } from "./local-workspace-store.types.js";
-import { scanActualWorkspaceManifest } from "./workspace-actual-manifest.js";
-import { workspaceCtimeIsReusable, workspaceStatIdentity } from "./workspace-hash-memo.js";
-import { MAX_WORKSPACE_RESULT_CHANGED_PATHS } from "./workspace-inventory-limits.js";
+import {
+  scanActualWorkspaceManifest,
+  WorkspaceInventoryByteLimitError,
+} from "./workspace-actual-manifest.js";
+import {
+  pruneWorkspaceHashMemo,
+  withWorkspaceHashMemo,
+  workspaceCtimeIsReusable,
+  workspaceStatIdentity,
+  type WorkspaceHashMemo,
+} from "./workspace-hash-memo.js";
+import {
+  MAX_WORKSPACE_RESULT_CHANGED_PATHS,
+  OVERSIZED_WORKSPACE_FILE_ERROR_CODE,
+  WORKSPACE_INVENTORY_BYTE_LIMIT_CODE,
+} from "./workspace-inventory-limits.js";
 import { hasPathAncestor, sameEntry } from "./workspace-manifest-comparison.js";
 import {
+  gitFileMode,
   manifestPath,
   MAX_RECONCILIATION_FILE_BYTES,
   parseWorkerWorkspaceManifest,
@@ -64,6 +81,7 @@ import {
 import { workspacePathAncestors } from "./workspace-path-ancestors.js";
 import {
   buildCacheInputPaths,
+  IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS,
   isIgnoredWorkspaceBuildOutput,
   LEGACY_DERIVED_ELIGIBILITY_SUBSETS,
 } from "./workspace-path-exclusions.js";
@@ -205,17 +223,122 @@ function prepareBaselineReplacement(
   );
 }
 
+type CanonicalInventory = {
+  root: string;
+  index: string | undefined;
+  sourcePaths: string;
+  sourceDigest?: string;
+  paths: Set<string>;
+  retained: string[];
+  addedSourcePaths?: string;
+  baseline?: { treeRef: string; directories: Set<string>; extra: string[] };
+};
+
+export type LocalWorkspaceScanReuse = {
+  hashes: WorkspaceHashMemo;
+  inventory?: CanonicalInventory;
+};
+
+function indexIdentity(root: string) {
+  if (process.env.GIT_INDEX_FILE || process.env.GIT_DIR) {
+    return undefined;
+  }
+  const metadata = readGitMetadataDirectories(root);
+  if (!metadata) {
+    return undefined;
+  }
+  try {
+    const index = nodePath.join(metadata.gitDir, "index");
+    const stats = lstatSync(index, { bigint: true, throwIfNoEntry: false });
+    if (!stats) {
+      return `${index}:absent`;
+    }
+    return stats.isFile() ? `${index}:${workspaceStatIdentity("gateway", stats)}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function canonicalInventory(
+  root: string,
+  sourcePaths: string,
+  reuse?: LocalWorkspaceScanReuse,
+): Promise<CanonicalInventory> {
+  const index = reuse && indexIdentity(root);
+  const previous = reuse?.inventory;
+  if (
+    index &&
+    previous?.index === index &&
+    previous.root === root &&
+    previous.sourcePaths === sourcePaths
+  ) {
+    return previous;
+  }
+  const admittedPaths = parseLocalWorkspaceSourcePaths(sourcePaths);
+  const paths = await selectLocalWorkspaceCanonicalPaths({
+    root,
+    admittedPaths,
+    assertCurrent: () => undefined,
+  });
+  const retained = [...buildCacheInputPaths(paths)];
+  const inventory: CanonicalInventory = { root, index, sourcePaths, paths, retained };
+  if (retained.length) {
+    const known = new Set(admittedPaths);
+    const added = retained.filter((entryPath) => !known.has(entryPath));
+    if (added.length) {
+      inventory.addedSourcePaths = JSON.stringify([...admittedPaths, ...added]);
+    }
+  }
+  if (reuse) {
+    reuse.inventory = inventory;
+  }
+  return inventory;
+}
+
+function readBaselinePaths(
+  inventory: CanonicalInventory,
+  records: ReadonlyMap<string, LocalWorkspaceManifestRecord>,
+) {
+  const treeRef = records.get("")!.treeRef;
+  if (inventory.baseline?.treeRef === treeRef) {
+    return inventory.baseline;
+  }
+  const directories = new Set<string>();
+  const extra: string[] = [];
+  for (const [entryPath, { node }] of records) {
+    if (!entryPath) {
+      continue;
+    }
+    if (node.type === "directory") {
+      directories.add(entryPath);
+    }
+    if (!inventory.paths.has(entryPath)) {
+      extra.push(entryPath);
+    }
+  }
+  inventory.baseline = { treeRef, directories, extra };
+  return inventory.baseline;
+}
+
 export async function executeLocalWorkspaceManifestRead(
   snapshot: ReturnType<typeof readLocalWorkspaceManifestRows>,
   action: LocalWorkspaceManifestAction,
   preparedRecords?: Map<string, LocalWorkspaceManifestRecord>,
+  reuse?: LocalWorkspaceScanReuse,
 ): Promise<LocalWorkspaceManifestValue> {
   const { row } = snapshot;
   if (!preparedRecords && !snapshot.records) {
     throw new Error("Local workspace prepared baseline is unavailable");
   }
+  const sourceDigest =
+    reuse && row.source_paths_digest
+      ? localWorkspaceDigestReference(row.source_paths_digest)
+      : undefined;
   if (snapshot.sourcePathsZstd !== undefined) {
-    row.source_paths_json = decodeLocalWorkspaceSourcePathSet(snapshot.sourcePathsZstd);
+    row.source_paths_json =
+      sourceDigest && reuse?.inventory?.sourceDigest === sourceDigest
+        ? reuse.inventory.sourcePaths
+        : decodeLocalWorkspaceSourcePathSet(snapshot.sourcePathsZstd);
     snapshot.sourcePathsZstd = undefined;
   }
   const baselineRecords =
@@ -530,38 +653,40 @@ export async function executeLocalWorkspaceManifestRead(
   }
 
   const target = action.kind === "archive" ? "canonical" : action.target;
-  const canonicalPaths = await selectLocalWorkspaceCanonicalPaths({
-    root: action.canonicalRoot,
-    admittedPaths: parseLocalWorkspaceSourcePaths(row.source_paths_json),
-    assertCurrent: () => undefined,
-  });
-  const retained = [...buildCacheInputPaths(canonicalPaths)];
+  const inventory = await canonicalInventory(action.canonicalRoot, row.source_paths_json, reuse);
+  inventory.sourceDigest = sourceDigest;
+  const { paths: canonicalPaths, retained, addedSourcePaths } = inventory;
+  const baseline = readBaselinePaths(inventory, records);
   const capture = action.kind === "scan" ? action.capture : undefined;
   const root =
     capture?.root ?? (target === "canonical" ? row.projection_path : action.canonicalRoot);
-  const gitIgnore = await readLocalWorkspaceGitExclusions(
-    action.canonicalRoot,
-    root,
-    canonicalPaths,
-  );
-  const includePaths = target === "projection" ? new Set(canonicalPaths) : undefined;
+  const includePaths =
+    target === "projection"
+      ? baseline.extra.length
+        ? new Set(canonicalPaths)
+        : canonicalPaths
+      : undefined;
+  const loadGitIgnore = () =>
+    readLocalWorkspaceGitExclusions(action.canonicalRoot, root, canonicalPaths);
+  const needsGitIgnore = IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS.some((output) => {
+    const topLevel = output.split("/", 1)[0]!;
+    return includePaths ? includePaths.has(topLevel) || records.has(topLevel) : records.has(output);
+  });
+  const gitIgnore = needsGitIgnore ? await loadGitIgnore() : undefined;
   const excluded = new Set<string>();
-  const preserveDirectories = new Set<string>();
-  for (const [entryPath, { node }] of records) {
-    if (entryPath === "") {
-      continue;
-    }
-    if (
-      !canonicalPaths.has(entryPath) &&
-      isIgnoredWorkspaceBuildOutput(entryPath, gitIgnore.paths)
-    ) {
+  let preserveDirectories = baseline.directories;
+  for (const entryPath of baseline.extra) {
+    if (gitIgnore && isIgnoredWorkspaceBuildOutput(entryPath, gitIgnore.paths)) {
       excluded.add(entryPath);
-      continue;
+      if (preserveDirectories.has(entryPath)) {
+        if (preserveDirectories === baseline.directories) {
+          preserveDirectories = new Set(preserveDirectories);
+        }
+        preserveDirectories.delete(entryPath);
+      }
+    } else {
+      includePaths?.add(entryPath);
     }
-    if (node.type === "directory") {
-      preserveDirectories.add(entryPath);
-    }
-    includePaths?.add(entryPath);
   }
   const fingerprintTarget = target === "canonical" ? "projection" : "canonical";
   const previousFingerprints =
@@ -570,6 +695,8 @@ export async function executeLocalWorkspaceManifestRead(
   let changes: LocalWorkspaceManifestChange[] = [];
   const omitOversizedFiles = action.kind !== "archive" && action.omitOversizedFiles;
   let omittedBySize = 0;
+  const trackOversizedChanges = action.kind === "scan" && !omitOversizedFiles;
+  let changedOversizedFile = false;
   const oversizedFiles: NonNullable<LocalWorkspaceManifestScan["oversizedFiles"]> = [];
   const previousTreeRoot = row.tree_root_digest
     ? localWorkspaceDigestReference(row.tree_root_digest)
@@ -588,16 +715,20 @@ export async function executeLocalWorkspaceManifestRead(
   );
   const preparedEntries: LocalWorkspacePreparedEntry[] = [];
   const existingObjects: Array<[string, string]> = [];
-  try {
-    await scanActualWorkspaceManifest({
+  const scan = () =>
+    scanActualWorkspaceManifest({
       root,
       baseCommit: row.base_commit,
       includePaths,
       gitIgnore,
+      loadGitIgnore: !includePaths && !gitIgnore ? loadGitIgnore : undefined,
       preserveDirectories,
       buildCacheInputs: new Set(retained),
       reuseFile: (entryPath, stats) => {
-        if (stats.size > MAX_RECONCILIATION_FILE_BYTES && target === "canonical") {
+        if (
+          stats.size > MAX_RECONCILIATION_FILE_BYTES &&
+          (target === "canonical" || trackOversizedChanges)
+        ) {
           const previous = records.get(entryPath)?.node;
           if (previous?.type !== "file" || previous.size !== Number(stats.size)) {
             if (omitOversizedFiles) {
@@ -614,6 +745,12 @@ export async function executeLocalWorkspaceManifestRead(
             if (action.kind === "probe") {
               throw changedDuringProbe;
             }
+            changedOversizedFile = trackOversizedChanges;
+          } else if (
+            trackOversizedChanges &&
+            previous.mode !== gitFileMode(Number(stats.mode & 0o777n))
+          ) {
+            changedOversizedFile = true;
           }
         }
         const file = prepared.get(entryPath);
@@ -632,17 +769,17 @@ export async function executeLocalWorkspaceManifestRead(
       onEntry(node, identity, reusable) {
         seen.add(node.path);
         const previous = records.get(node.path);
+        const oversized = node.type === "file" && node.size > MAX_RECONCILIATION_FILE_BYTES;
         if (!sameEntry(previous?.node, node)) {
-          const oversized =
-            target === "canonical" &&
-            node.type === "file" &&
-            node.size > MAX_RECONCILIATION_FILE_BYTES;
           const parentOfOmission = node.type === "directory" && oversizedFiles.length > 0;
           if (action.kind === "probe" && !parentOfOmission && !(omitOversizedFiles && oversized)) {
             throw changedDuringProbe;
           }
           changes.push({ path: node.path, node });
-          if (oversized) {
+          if (oversized && trackOversizedChanges) {
+            changedOversizedFile = true;
+          }
+          if (oversized && target === "canonical") {
             oversizedFiles.push([
               node.path,
               canonicalPaths.has(node.path) || records.has(node.path),
@@ -665,18 +802,45 @@ export async function executeLocalWorkspaceManifestRead(
         }
       },
     });
+  try {
+    if (reuse) {
+      await withWorkspaceHashMemo(reuse.hashes, scan);
+    } else {
+      await scan();
+    }
   } catch (error) {
     if (error === changedDuringProbe) {
       return { kind: "rescan", entryCount: records.size };
     }
+    // Keep staging's path validation and changed-path limit ahead of the file limit.
+    if (error instanceof WorkspaceInventoryByteLimitError) {
+      // The inventory can fill before the walker reaches the changed file.
+      throw Object.assign(error, {
+        code: changedOversizedFile
+          ? OVERSIZED_WORKSPACE_FILE_ERROR_CODE
+          : WORKSPACE_INVENTORY_BYTE_LIMIT_CODE,
+      });
+    }
     throw error;
+  } finally {
+    if (reuse?.hashes.size) {
+      pruneWorkspaceHashMemo(reuse.hashes);
+    }
   }
-  for (const entryPath of records.keys()) {
-    if (entryPath !== "" && !seen.has(entryPath)) {
-      if (action.kind === "probe" && !oversizedFiles.length) {
-        return { kind: "rescan", entryCount: records.size };
+  if (inventory.index && inventory.index !== indexIdentity(action.canonicalRoot)) {
+    if (action.kind === "probe") {
+      return { kind: "rescan", entryCount: records.size };
+    }
+    return executeLocalWorkspaceManifestRead(snapshot, action, records);
+  }
+  if (changes.length || omittedBySize || seen.size !== records.size - 1) {
+    for (const entryPath of records.keys()) {
+      if (entryPath !== "" && !seen.has(entryPath)) {
+        if (action.kind === "probe" && !oversizedFiles.length) {
+          return { kind: "rescan", entryCount: records.size };
+        }
+        changes.push({ path: entryPath });
       }
-      changes.push({ path: entryPath });
     }
   }
   if (action.kind === "archive") {
@@ -797,17 +961,14 @@ export async function executeLocalWorkspaceManifestRead(
       fingerprints.oppositeBlob = rebound.toString("base64");
     }
   }
-  const admitted = retained.length ? parseLocalWorkspaceSourcePaths(row.source_paths_json) : [];
-  const known = new Set(admitted);
-  const added = retained.filter((entryPath) => !known.has(entryPath));
   const unchanged = resultingRoot === row.baseline_ref;
   const observation =
-    added.length || (unchanged && changedFingerprint)
+    addedSourcePaths || (unchanged && changedFingerprint)
       ? prepareLocalWorkspaceUpdate({
           kind: "update",
           revision: row.revision,
           patch: {
-            ...(added.length ? { source_paths_json: JSON.stringify([...admitted, ...added]) } : {}),
+            ...(addedSourcePaths ? { source_paths_json: addedSourcePaths } : {}),
             ...(unchanged && changedFingerprint
               ? {
                   [fingerprintTarget === "canonical"
