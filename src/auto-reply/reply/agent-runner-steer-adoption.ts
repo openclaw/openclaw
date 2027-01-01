@@ -433,7 +433,9 @@ export async function runActiveReplySteer(
       steeringMode: "all",
       steeringTiming: followupRun.controllerInput?.steer?.timing,
       isInboundUserMessage,
-      allowPendingUserInputAnswer: steeringAuthority.allowPendingUserInputAnswer,
+      allowPendingUserInputAnswer:
+        followupRun.controllerInput?.steer?.allowPendingUserInputAnswer ??
+        steeringAuthority.allowPendingUserInputAnswer,
       terminalReplyExpectation: followupRun.run.terminalReplyExpectation,
       toolAuthorityFingerprint: steeringAuthority.toolAuthorityFingerprint,
       ...(steeringAuthority.collaborativeCaller

@@ -287,6 +287,24 @@ describe("openrouter video generation provider", () => {
     ]);
   });
 
+  it.each([
+    { name: "image", inputModalities: [{ type: "image" }], enabled: true },
+    { name: "text", inputModalities: [{ type: "text" }], enabled: false },
+    { name: "missing", inputModalities: undefined, enabled: true },
+    { name: "empty", inputModalities: [], enabled: true },
+  ])("maps zero-frame $name models from input modalities", async ({ inputModalities, enabled }) => {
+    mockCatalog([
+      { id: "test/zero-frames", supported_frame_images: [], input_modalities: inputModalities },
+    ]);
+
+    const rows = await listOpenRouterVideoModelCatalog(catalogContext(customConfig()));
+    expect(rows?.[0]?.capabilities?.imageToVideo).toEqual({
+      enabled,
+      maxVideos: 1,
+      supportedImageRoles: ["reference_image"],
+    });
+  });
+
   it("keeps reference images out of the frame budget", async () => {
     const model = "test/one-frame";
     mockCatalog([{ id: model, supported_frame_images: ["first_frame"] }]);
@@ -307,6 +325,60 @@ describe("openrouter video generation provider", () => {
     ).toBeGreaterThanOrEqual(3);
     expect(await limit(["first_frame", "reference_image"])).toBe(1);
     expect(await limit(["first_frame", "last_frame"])).toBe(1);
+  });
+
+  it.each([
+    ["non-image input", { input_modalities: [{ type: "text" }] }],
+    [
+      "required audio",
+      { input_modalities: [{ type: "image" }], required_input_modalities: ["image", "audio"] },
+    ],
+    [
+      "required video",
+      { input_modalities: [{ type: "image" }], required_input_modalities: ["video"] },
+    ],
+  ])("refuses tagged references with %s", async (_name, metadata) => {
+    const provider = buildOpenRouterVideoGenerationProvider();
+    mockCatalog([
+      {
+        id: provider.defaultModel,
+        supported_frame_images: [],
+        ...metadata,
+      },
+    ]);
+    mockDownload();
+
+    await expect(
+      generateWithImageRoles(provider, [
+        { url: "https://example.test/reference.png", role: "reference_image" },
+      ]),
+    ).rejects.toThrow(/does not support reference images/u);
+    expect(postMock).not.toHaveBeenCalled();
+  });
+
+  it("submits reference images without requiring frame support", async () => {
+    const provider = buildOpenRouterVideoGenerationProvider();
+    mockCatalog([
+      {
+        id: provider.defaultModel,
+        supported_frame_images: [],
+        input_modalities: ["text", "image", "audio", "video"].map((type) => ({ type })),
+        required_input_modalities: ["text", "image"],
+      },
+    ]);
+    mockDownload();
+    const inputImages = Array.from({ length: 5 }, (_, index) => ({
+      url: `https://example.test/reference-${index}.png`,
+      role: "reference_image",
+    }));
+
+    await generateWithImageRoles(provider, inputImages);
+
+    const body = requireRecord(requirePostJsonParams().body, "OpenRouter request body");
+    expect(body.input_references).toEqual(
+      inputImages.map(({ url }) => ({ type: "image_url", image_url: { url } })),
+    );
+    expect(body).not.toHaveProperty("frame_images");
   });
 
   it.each(["unavailable", "missing model"])(

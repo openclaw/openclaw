@@ -26,7 +26,10 @@ import { idleIoPriorityArgv } from "../../process/idle-io-priority.js";
 import { withGitProcessOperation } from "../../process/spawn-diagnostics.js";
 import { prepareSandboxMountSources } from "../../skills/runtime/refresh.js";
 import { parseGitHubRemoteUrl } from "../github-remote.js";
-import { localWorkspaceProjectionRoot } from "./local-workspace-paths.js";
+import {
+  localWorkspaceProjectionPathIn,
+  localWorkspaceProjectionRoot,
+} from "./local-workspace-paths.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 import { prepareWorkerWorkspaceGitPack } from "./workspace-git-base.js";
 import { captureInitialLocalWorkspaceManifest } from "./workspace-manifest-worker.js";
@@ -130,10 +133,10 @@ export async function localWorkspaceProjectionPath(owner: {
   worktree: { id: string };
   env?: NodeJS.ProcessEnv;
 }) {
-  if (!/^[a-f0-9-]{36}$/u.test(owner.worktree.id)) {
-    throw new Error("Invalid managed worktree identity");
-  }
-  return path.join(await localWorkspaceProjectionRoot(owner.env), owner.worktree.id, "workspace");
+  return localWorkspaceProjectionPathIn(
+    await localWorkspaceProjectionRoot(owner.env),
+    owner.worktree.id,
+  );
 }
 
 export async function prepareLocalWorkspaceCheckout(

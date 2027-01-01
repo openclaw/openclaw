@@ -63,6 +63,9 @@ export const ConnectParamsSchema = closedObject({
   caps: Type.Optional(Type.Array(NonEmptyString, { default: [] })),
   includeSessionMessageBodies: Type.Optional(Type.Boolean()),
   commands: Type.Optional(Type.Array(NonEmptyString)),
+  nodeInvokeTraceparentMaxBytes: Type.Optional(
+    Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+  ),
   computerUse: Type.Optional(Type.Unknown()),
   /** @deprecated Accepted for the shipped v1 node-host envelope; current hosts use runner inventory. */
   workerRuns: Type.Optional(WorkerAdmissionHandshakeSchema),

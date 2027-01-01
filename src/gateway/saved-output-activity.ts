@@ -1,6 +1,5 @@
 import { lstat } from "node:fs/promises";
 import path from "node:path";
-import { listAgentIds } from "../agents/agent-roster.js";
 import { spillFolderName, spillRootName } from "../agents/sessions/tools/private-temp-file.js";
 import { listMemorySessionStoreTargets } from "../config/sessions/combined-store-gateway.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -19,7 +18,7 @@ import {
   isCronSessionKey,
   parseAgentSessionKey,
 } from "../sessions/session-key-utils.js";
-import { listAgentDatabaseAdmissionRefusals } from "../state/agent-database-admission.js";
+import { findRefusalHidingSessions } from "../state/agent-database-admission.js";
 
 const unreadable = (agentId: string) =>
   new Error(`Saved output of chats was kept: sessions of ${agentId} cannot be read`);
@@ -49,12 +48,7 @@ export async function readSavedOutputActivity(
   since: number,
 ): Promise<ReadonlyMap<string, number>> {
   const active = new Map<string, number>();
-  // Discovery leaves out refused databases without saying so. Deleted agents, and held
-  // ones that are no longer configured, have no live chats.
-  const configured = new Set(listAgentIds(cfg));
-  const refused = listAgentDatabaseAdmissionRefusals().find(({ agentId, code }) =>
-    code === "agent-database-held" ? configured.has(agentId) : code !== "agent-deletion",
-  );
+  const refused = findRefusalHidingSessions(cfg);
   if (refused) {
     throw unreadable(refused.agentId);
   }

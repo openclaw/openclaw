@@ -1,5 +1,6 @@
 import type { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
 import type { PrepareAgentRuntimeAuthPlanParams } from "../../runtime-plan/prepare-auth.types.js";
+import type { EmbeddedRunFailureSignal } from "../result.types.js";
 
 export type RunRetryKind = "progress_continuation" | "recovery";
 
@@ -32,9 +33,16 @@ export function recordRunRetry(budget: RunRetryBudget, kind: RunRetryKind): void
   }
 }
 
+type CronExecExitReceipt = { readonly succeeded: boolean };
+
 export type RunModelWorkState = {
+  toolRepeatRecovery?: { recoveriesUsed: number };
   conversationScribe?: ConversationScribeWork;
   hasModelWork: boolean;
+  // Only a typed cron denial survives retries, not the attempt's other tool errors.
+  pendingCronExecDenial?: EmbeddedRunFailureSignal;
+  trackCronExecExit?: (id: string) => CronExecExitReceipt | undefined;
+  cronExecRecoveryReceipts?: Set<CronExecExitReceipt>;
   offline?: Promise<boolean>;
   waitsForNetwork?: boolean;
 };

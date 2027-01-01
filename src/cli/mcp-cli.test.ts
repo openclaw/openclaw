@@ -623,6 +623,47 @@ it.each`
   },
 );
 
+it.each([
+  [
+    "--include",
+    "",
+    "--include must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
+  ],
+  [
+    "--include",
+    "   ",
+    "--include must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
+  ],
+  [
+    "--include",
+    ",",
+    "--include must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
+  ],
+  [
+    "--exclude",
+    "",
+    "--exclude must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
+  ],
+  [
+    "--exclude",
+    "   ",
+    "--exclude must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
+  ],
+  [
+    "--exclude",
+    ",",
+    "--exclude must not be blank. Use --clear to remove the tool filter, or pass tool names/globs.",
+  ],
+] as const)(
+  "mcp tools rejects blank %s %j without deleting toolFilter",
+  async (flag, value, message) => {
+    await setServer(filteredServer);
+    const before = await fs.readFile(configPath, "utf8");
+    await expectFailure(message, "tools", "docs", `${flag}=${value}`);
+    expect(await fs.readFile(configPath, "utf8")).toBe(before);
+  },
+);
+
 it.each(
   ["__proto__", "constructor", "prototype"].flatMap((key) =>
     ["--env", "--header"].map((flag) => ({ key, flag })),
@@ -935,6 +976,41 @@ it.runIf(process.platform !== "win32")(
     await expect(mcp("doctor", "--json")).rejects.toMatchObject({ code: 1 });
 
     expectDoctor(missingExecutable("mis-cased-path-mcp").issues, false);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "checks relative commands, PATH entries, and TLS paths through symlinked and spaced cwds",
+  async () => {
+    const app = path.join(workspaceDir, "release", "app");
+    const certs = path.join(workspaceDir, "release", "certs");
+    const cwd = path.join(workspaceDir, "current");
+    const spacedCwd = path.join(workspaceDir, "spaced", "app ");
+    const bin = path.join("..", "bin");
+    for (const dir of [app, certs, spacedCwd]) {
+      await fs.mkdir(dir, { recursive: true });
+    }
+    await fs.symlink(app, cwd);
+    await writeExecutable(path.join(app, bin, "docs-mcp"));
+    await writeExecutable(path.join(workspaceDir, "spaced", "bin", "docs-mcp"));
+    await fs.writeFile(path.join(certs, "client.crt"), "cert", "utf8");
+    await fs.writeFile(path.join(certs, "client.key"), "key", "utf8");
+    await writeMcpServers({
+      direct: { command: path.join(bin, "docs-mcp"), cwd },
+      httpTls: {
+        url: "https://example.invalid/mcp",
+        clientCert: "current/../certs/client.crt",
+        clientKey: "current/../certs/client.key",
+      },
+      lookup: { command: "docs-mcp", cwd, env: { PATH: bin } },
+      spaced: { command: path.join(bin, "docs-mcp"), cwd: spacedCwd },
+      spacedLookup: { command: "docs-mcp", cwd: spacedCwd, env: { PATH: bin } },
+    });
+
+    const names = ["direct", "httpTls", "lookup", "spaced", "spacedLookup"];
+    expect((await readJson("doctor")).servers).toEqual(
+      names.map((name) => ({ name, ok: true, issues: [] })),
+    );
   },
 );
 
@@ -1388,4 +1464,24 @@ it("reports directories and continues past them on PATH", async () => {
       { name: "path-dir-then-file", ok: true, issues: [] },
     ],
   });
+});
+
+it("emits one JSON success object for mcp set --json", async () => {
+  await mcp("set", "browse", '{"command":"node","args":["server.mjs"]}', "--json");
+  expect(mockLog).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(lastLogLine())).toMatchObject({
+    ok: true,
+    name: "browse",
+    path: expect.stringContaining("openclaw.json"),
+  });
+  expect(mockError).not.toHaveBeenCalled();
+  expect(await readServer("browse")).toEqual({ command: "node", args: ["server.mjs"] });
+});
+
+it("emits one JSON failure for invalid mcp set --json input", async () => {
+  expect(await readJsonFailure("set", "browse", "{ invalid")).toMatchObject({
+    ok: false,
+    error: { type: "cli_error", message: expect.any(String) },
+  });
+  expect(mockError).not.toHaveBeenCalled();
 });

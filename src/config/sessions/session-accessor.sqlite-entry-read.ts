@@ -1,6 +1,5 @@
 import { toUSVString } from "node:util";
 import {
-  getNodeSqliteKysely,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
@@ -43,6 +42,7 @@ import {
   collectSessionEntryLookupKeys,
   resolveDeliveryProvenCanonicalSessionKey,
 } from "./store-entry.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 type OpenClawAgentDatabaseReader = Pick<OpenClawAgentDatabase, "agentId" | "db">;
@@ -73,7 +73,7 @@ export function parseReadableSessionEntryData(
     row.entry_json === "{}"
       ? executeSqliteQueryTakeFirstSync(
           database.db,
-          getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db)
+          getTranscriptKysely<OpenClawAgentKyselyDatabase>(database.db)
             .selectFrom("session_windows")
             .select("session_id")
             .where("session_id", "=", row.current_session_id)
@@ -152,7 +152,7 @@ export function readSessionKeyBySessionIdInDatabase(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
 ): string | undefined {
-  const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db);
+  const db = getTranscriptKysely<OpenClawAgentKyselyDatabase>(database.db);
   return executeSqliteQueryTakeFirstSync(
     database.db,
     db
@@ -287,7 +287,7 @@ export function readSessionChildEntriesInDatabase(
   if (parents.length === 0) {
     return [];
   }
-  const sessionKeys = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db)
+  const sessionKeys = getTranscriptKysely<OpenClawAgentKyselyDatabase>(database.db)
     .selectFrom("session_nodes")
     .select("session_key");
   const childKeys = sessionKeys
@@ -387,6 +387,8 @@ export function prepareExactSessionEntryRowReads(
     includeMembership?: boolean;
     includeWindowFacts?: true;
     includeRowTranscriptProjection?: true;
+    includeRawDiffBaseline?: boolean;
+    includeMetadataColumns?: boolean;
     onParticipantProjectionError?: (sessionKey: string) => void;
     projectParticipants?: false;
   },
@@ -428,7 +430,15 @@ export function prepareExactSessionEntryRowReads(
   }
   return runSqliteReadOperationSync(database.db, () => {
     const readRows = (selection: string | readonly string[]) =>
-      readSelectedSessionEntryRows(database, selection, projection, validation, options);
+      readSelectedSessionEntryRows(
+        database,
+        selection,
+        options?.includeRawDiffBaseline && projection === "list"
+          ? ["sessionDiffBaseline"]
+          : projection,
+        validation,
+        options,
+      );
     let rows: ReadableSessionEntryRow[];
     try {
       rows = readRows(sessionKeys);
@@ -438,6 +448,8 @@ export function prepareExactSessionEntryRowReads(
         options?.includeMembership ||
         options?.includeWindowFacts ||
         options?.includeRowTranscriptProjection ||
+        options?.includeRawDiffBaseline ||
+        options?.includeMetadataColumns ||
         options?.onParticipantProjectionError ||
         options?.projectParticipants === false
       ) {
@@ -588,7 +600,7 @@ export function readSessionEntryByIdInDatabase(
 ): ExactSessionEntry | undefined {
   return readWithCanonicalSessionAdmission(database, () => {
     assertCanonicalSqliteSessionKeysCurrent(database);
-    const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db);
+    const db = getTranscriptKysely<OpenClawAgentKyselyDatabase>(database.db);
     const query = db
       .selectFrom("session_nodes")
       .select("session_key")

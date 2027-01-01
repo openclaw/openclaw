@@ -372,6 +372,12 @@ export const SessionsAbortParamsSchema = closedObject({
   runId: Type.Optional(NonEmptyString),
   agentId: Type.Optional(NonEmptyString),
   clearQueued: Type.Optional(Type.Boolean()),
+  pauseQueued: Type.Optional(
+    Type.Boolean({
+      description:
+        "Hold the messages already waiting in this session until sessions.patch sets queuePausedAt to null.",
+    }),
+  ),
   userInitiated: Type.Optional(Type.Boolean()),
 });
 
@@ -477,6 +483,12 @@ export const SessionsCompactParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   maxLines: Type.Optional(Type.Integer({ minimum: 1 })),
 });
+
+export const SandboxRecreateParamsSchema = Type.Union([
+  closedObject({ sessionKey: NonEmptyString }),
+  closedObject({ agent: Type.String({ pattern: "^[a-z0-9][a-z0-9_-]{0,63}$" }) }),
+  closedObject({ all: Type.Literal(true) }),
+]);
 
 export const SessionsForceKillParamsSchema = closedObject({
   key: NonEmptyString,
@@ -632,6 +644,7 @@ export type SessionsGroupsUpdateResult = Static<typeof SessionsGroupsUpdateResul
 export type SessionsGroupsDeleteParams = Static<typeof SessionsGroupsDeleteParamsSchema>;
 export type SessionsGroupsMutationResult = Static<typeof SessionsGroupsMutationResultSchema>;
 export type SessionsCompactParams = Static<typeof SessionsCompactParamsSchema>;
+export type SandboxRecreateParams = Static<typeof SandboxRecreateParamsSchema>;
 export type SessionsForceKillParams = Static<typeof SessionsForceKillParamsSchema>;
 export type SessionsUsageParams = Static<typeof SessionsUsageParamsSchema>;
 export type SessionDiffFileStatus = Static<typeof SessionDiffFileStatusSchema>;

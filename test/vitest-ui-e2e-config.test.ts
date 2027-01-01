@@ -45,6 +45,7 @@ const serialGatewayFiles =
       "model-setup-agent",
       "provider-browser-login-first-model",
       "provider-browser-login-leave",
+      "subagent-recovery",
     )
     .map((name) => `ui/src/e2e/${name}.real-gateway.e2e.test.ts`)
     .concat("ui/src/e2e/mcp-app-conformance.e2e.test.ts");
@@ -212,7 +213,8 @@ function probeOwnership(
       fs.writeFileSync(outDir + "/bundle.html", "fixture");
       return lease(outDir, true);
     }
-    export async function startBuiltControlUiE2eServer(outDir) {
+    export async function startBuiltControlUiE2eServer(outDir, _bootstrap, _port, assetEncoding) {
+      if (assetEncoding !== "identity") throw new Error("expected uncompressed browser fixture assets");
       if (!fs.existsSync(${JSON.stringify(admissionsFile)})) throw new Error("preview preceded admission");
       if (outDir !== ${JSON.stringify(canonicalRoot)} || fs.readFileSync(outDir + "/bundle.html", "utf8") !== "canonical fixture") {
         throw new Error("preview did not borrow admitted artifacts");

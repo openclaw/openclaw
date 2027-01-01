@@ -152,10 +152,24 @@ export function countUnsafeAssertions(
   return scanAssertionNodes(source, sourceFile);
 }
 
+export function collectConsumedSafetyCommentLines(
+  filePath: string,
+  source: string,
+  sourceFile: ts.SourceFile,
+): Set<number> {
+  const consumed = new Set<number>();
+  if (!isGovernedAssertionSourcePath(filePath)) {
+    return consumed;
+  }
+  scanAssertionNodes(source, sourceFile, undefined, consumed);
+  return consumed;
+}
+
 function scanAssertionNodes(
   source: string,
   sourceFile: ts.SourceFile,
   observe?: (node: AssertionNode, exemption: AssertionExemption) => void,
+  consumedSafetyLines?: Set<number>,
 ) {
   const safetyCommentLines = collectSafetyCommentLines(sourceFile, source);
   let count = 0;
@@ -173,11 +187,12 @@ function scanAssertionNodes(
         const operatorLine = sourceFile.getLineAndCharacterOfPosition(
           assertionOperatorPosition(sourceFile, node),
         ).line;
-        if (
-          safetyCommentLines.sameLine.has(operatorLine) ||
-          safetyCommentLines.standalone.has(operatorLine - 1)
-        ) {
+        if (safetyCommentLines.sameLine.has(operatorLine)) {
           exemption = "safety-comment";
+          consumedSafetyLines?.add(operatorLine + 1);
+        } else if (safetyCommentLines.standalone.has(operatorLine - 1)) {
+          exemption = "safety-comment";
+          consumedSafetyLines?.add(operatorLine);
         }
       }
       if (exemption === null) {

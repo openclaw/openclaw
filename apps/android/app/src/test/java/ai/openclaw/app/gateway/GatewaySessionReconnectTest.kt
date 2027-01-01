@@ -501,9 +501,10 @@ class GatewaySessionReconnectTest {
     }
 
   @Test
-  fun persistentFailuresGrowPastTheOldEightSecondTimerCap() =
+  fun persistentFailuresKeepBackgroundBackoffAndShortenForegroundRetries() =
     runBlocking {
       val dispatcher = ReconnectTestDispatcher()
+      val foreground = AtomicBoolean(false)
       val starts = ConcurrentLinkedQueue<Long>()
       val eighthAttempt = CompletableDeferred<Unit>()
       val server = startGatewayServer(json = Json) { _, _, _ -> }
@@ -514,6 +515,7 @@ class GatewaySessionReconnectTest {
       val harness =
         createReconnectHarness(
           lifecycleDispatcher = dispatcher,
+          isForeground = foreground::get,
           onDisconnected = { message ->
             if (message == "Connecting…" || message == "Reconnecting…") {
               starts += dispatcher.nowMs
@@ -530,6 +532,19 @@ class GatewaySessionReconnectTest {
         val attempts = starts.toList()
         val intervalMs = attempts[7] - attempts[6]
         assertTrue("Persistent per-session attempt interval was ${intervalMs}ms", intervalMs > 9_000)
+        withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) {
+          val pendingBackgroundRetry = dispatcher.awaitNextTimeoutRegistration()
+          foreground.set(true)
+          dispatcher.advanceRegisteredTimeBy(pendingBackgroundRetry.delayMs)
+          repeat(3) { index ->
+            val retry = dispatcher.awaitNextTimeoutRegistration()
+            assertTrue("Visible chat retry was ${retry.delayMs}ms", retry.delayMs in 5_000L..8_000L)
+            if (index == 2) foreground.set(false)
+            dispatcher.advanceRegisteredTimeBy(retry.delayMs)
+          }
+          val backgroundRetry = dispatcher.awaitNextTimeoutRegistration()
+          assertTrue("Background retry was ${backgroundRetry.delayMs}ms", backgroundRetry.delayMs in 30_000L..60_000L)
+        }
       } finally {
         shutdownReconnectHarness(harness, server)
       }
@@ -751,8 +766,19 @@ class GatewaySessionReconnectTest {
         checkNotNull(server.sockets.lastOrNull()).send("""{"type":"event","event":"$event","payload":$payload}""")
       }
       try {
-        connectSession(harness.session, server.port)
+        val refs = "session-event-field-refs"
+        connectSession(harness.session, server.port, caps = listOf(refs, "session-row-deltas"))
         withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connections.receive() }
+        val patch = """{"session":{"key":"main","version":2,"base":1,"set":{},"remove":[]},"sessionFieldRefs":[11,35,46]}"""
+        send("session.message", patch)
+        assertEquals("session.message" to patch, nextEvent())
+        connectSession(harness.session, server.port, caps = listOf(refs))
+        withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connections.receive() }
+        send("sessions.changed", """{"session":{"label":"Notes","key":"main","color":null},"sessionFieldRefs":[0,2]}""")
+        val update = json.parseToJsonElement(checkNotNull(nextEvent().second)).jsonObject
+        assertEquals("Notes", update.getValue("label").jsonPrimitive.content)
+        assertEquals(kotlinx.serialization.json.JsonNull, update.getValue("color"))
+        assertFalse("sessionFieldRefs" in update)
         send("chat", """{"runId":"run","sessionKey":"main","state":"delta","deltaText":"Hello","message":{"role":"assistant","content":[{"type":"text","text":"Hello"}]}}""")
         nextEvent()
         send("agent", """{"runId":"run","sessionKey":"main","stream":"assistant","data":{"text":"Item","delta":"Item"}}""")
@@ -3268,6 +3294,7 @@ class GatewaySessionReconnectTest {
     connectTimeoutMs: Long = 20_000,
     webSocketFactory: ((OkHttpClient, Request, WebSocketListener) -> WebSocket)? = null,
     lifecycleDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    isForeground: () -> Boolean = { false },
     onConnectFailure: (ErrorShape, Boolean) -> Unit = { _, _ -> },
   ): ReconnectHarness {
     val app = RuntimeEnvironment.getApplication()
@@ -3288,6 +3315,7 @@ class GatewaySessionReconnectTest {
         connectTimeoutMs = connectTimeoutMs,
         webSocketFactory = webSocketFactory,
         lifecycleDispatcher = lifecycleDispatcher,
+        isForeground = isForeground,
       )
     return ReconnectHarness(session = session, sessionJob = sessionJob)
   }
@@ -3299,6 +3327,7 @@ class GatewaySessionReconnectTest {
     onReady: (() -> Unit)? = null,
     role: String = "node",
     scopes: List<String> = listOf("node:invoke"),
+    caps: List<String> = emptyList(),
   ) {
     session.connect(
       endpoint =
@@ -3316,7 +3345,7 @@ class GatewaySessionReconnectTest {
         GatewayConnectOptions(
           role = role,
           scopes = scopes,
-          caps = emptyList(),
+          caps = caps,
           commands = emptyList(),
           permissions = emptyMap(),
           client =

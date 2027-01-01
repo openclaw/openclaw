@@ -123,10 +123,12 @@ vi.mock("./agentsapi-files.js", async () => {
   };
 });
 
+// mock-isolation: instruction fixtures stub message projection; agentsapi-messages.test.ts owns it.
 vi.mock("./agentsapi-messages.js", () => ({
   AgentsApiMessageProjection: class {
     reply = {};
     recordUsage = vi.fn();
+    takeUsage = () => ({});
     commit = vi.fn();
     toolMetas = [];
     itemLifecycle = { startedCount: 0, completedCount: 0, activeCount: 0 };

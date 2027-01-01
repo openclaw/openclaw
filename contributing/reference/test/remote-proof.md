@@ -51,6 +51,29 @@ Check usable CPU, RAM, and free disk before the workload. Boat uses lease-local
 package caches; the optional 80/40-GB cache-volume settings apply only to providers
 that support volumes.
 
+### Secondary-host tooling, auth, and disk preflight
+
+Launching `scripts/crabbox-wrapper.mjs` from a checkout without local `node_modules`
+requires a matching full tooling checkout (verified against `pnpm-lock.yaml`). If
+preflight stops before allocating a runner:
+
+- **Missing or stale `refs/remotes/origin/main` or lockfile mismatch:** Run
+  `git fetch origin main` in the canonical checkout when the branch did not change
+  `pnpm-lock.yaml`; otherwise run `pnpm install --frozen-lockfile` in the full
+  checkout or set `OPENCLAW_PR_TOOLING_ROOT` (or `git config openclaw.pr.toolingRoot`)
+  to an installed full checkout matching `pnpm-lock.yaml`.
+- **Tight disk headroom (<8 GiB free on the tooling/staging volume):** Cold shared
+  tooling installation refuses before running `pnpm install`. Reuse a matching
+  installed full checkout via `OPENCLAW_PR_TOOLING_ROOT`, free space (`scripts/pr gc`),
+  or run `pnpm check:changed` from a checkout with working dependencies. A code-only
+  checkout without access to installed tooling cannot run that check. If publication
+  is authorized, hosted PR CI can run the broad suite on the published branch.
+- **Authorization refusal before dispatch (`403`, read-only credentials, or broker auth failure):**
+  Stop immediately instead of retrying the same host. Refresh broker authentication
+  (`crabbox login --url https://crabbox.openclaw.ai`) or push the verified branch to a
+  PR only if publication is authorized. Run local `pnpm check:changed` from a checkout
+  with working dependencies; hosted PR CI runs on the published branch.
+
 ### Explicit Testbox proof
 
 Testbox `run` and `warmup` use the workflow from `main` so new allocations
@@ -261,7 +284,7 @@ See [runner limits](https://github.com/openclaw/openclaw/blob/main/contributing/
 
 ## Crabbox repository setup
 
-The [Crabbox skill](https://github.com/openclaw/agent-skills/blob/main/skills/crabbox/SKILL.md)
+The [Crabbox skill](https://github.com/openclaw/crabbox/blob/main/skills/crabbox/SKILL.md)
 owns portable lease, trust, sync, and cleanup procedures. This section owns the
 OpenClaw wrapper and workflow inputs. Routine task-needed Crabbox/Testbox use
 and task-owned worktrees do not require another confirmation; preserve unrelated
@@ -409,8 +432,10 @@ receipt field conservatively; use the current wrapper for reuse and recovery.
 
 The sync root still admits at most 32 mirror slots. Cleanup uses exclusive locks
 and checks for live users before deletion; allocation never bypasses a refusal.
-Slot pressure applies only when a command needs a new mirror. Protected slots
-count toward the limit. If no slot can be safely reclaimed, the run uses ordinary
+Slot pressure applies only when a command needs a new mirror. When the command
+that held a slot has stopped, the next command frees the slot. The copy itself
+stays where it is and keeps every recovery requirement. Slots that are active,
+under recovery or have unknown metadata stay protected and count toward the limit. If no slot can be safely reclaimed, the run uses ordinary
 fresh staging. `staging inspect` identifies idle mirrors, and
 `staging recover <id>` can remove one under its exclusive lock.
 Interrupted commands retain the existing witness, claim, and diagnostic recovery
@@ -462,6 +487,12 @@ After a successful Linux command exit, the wrapper waits up to two minutes for t
 independent staging writer to finish and record its closure receipt. It returns
 as soon as the writer closes. A timeout or receipt failure leaves the source
 protected. If the receipt arrives later, use the per-ID recovery command below.
+
+After a failed Linux command, or one ended by a signal, the writer asks processes
+the command left behind to stop, then ends any that remain within a short limit.
+Once the closure receipt is recorded, the wrapper preserves artifacts and cleans
+up the source as after a successful command. Unconfirmed closure still leaves the
+source protected.
 
 When that writer runs a provider with SSH transport to a non-Windows target, the
 wrapper first starts the selected Crabbox binary's SSH transport owner outside
