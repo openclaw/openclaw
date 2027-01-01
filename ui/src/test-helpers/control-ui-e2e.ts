@@ -1020,8 +1020,6 @@ function installControlUiMockGateway(
   }
 
   function selectConfigFixture(next: unknown, scriptIndex?: number) {
-    // Identical replies can represent different choices. Only a confirmed entry
-    // should be ignored when the script replays after another save.
     if (
       scriptIndex !== undefined &&
       configReadbackIndexes.has(scriptIndex) &&
