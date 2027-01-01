@@ -23,8 +23,13 @@ function pastedLinkHistory(
   paste: NativeComposerPaste,
   value: string,
   links: ReturnType<typeof webLinkDecorations>,
+  previousInput: ComposerMentionSnapshot | undefined,
 ) {
-  for (const { before, after } of paste.applied) {
+  const origin = paste.applied[0];
+  if (!origin) {
+    return undefined;
+  }
+  const pastedLink = paste.applied.some(({ before, after }) => {
     const pastedLinks = after.value === value ? links : webLinkDecorations(after.value);
     const start = before.selection.start;
     const end = after.selection.start;
@@ -36,19 +41,27 @@ function pastedLinkHistory(
       }
       return undefined;
     });
-    if (eligible) {
-      const origin = paste.applied[0]!;
-      const steps = [origin.after];
-      for (const next of paste.applied.slice(1)) {
-        if (steps.at(-1)?.value === next.before.value) {
-          steps.pop();
-        }
-        steps.push(next.before, next.after);
-      }
-      return { ...origin.before, steps, redo: paste.redo.toReversed() };
-    }
+    return eligible;
+  });
+  if (!pastedLink && !links?.ranges.size) {
+    return undefined;
   }
-  return undefined;
+  const steps = [origin.after];
+  for (const next of paste.applied.slice(1)) {
+    if (steps.at(-1)?.value === next.before.value) {
+      steps.pop();
+    }
+    steps.push(next.before, next.after);
+  }
+  if (
+    !pastedLink &&
+    previousInput &&
+    !paste.redo.length &&
+    steps.at(-1)?.value !== previousInput.value
+  ) {
+    steps.push(previousInput);
+  }
+  return { ...origin.before, steps, redo: paste.redo.toReversed() };
 }
 
 export function mountReferenceComposerEditor(
@@ -63,13 +76,13 @@ export function mountReferenceComposerEditor(
   paste?: NativeComposerPaste,
 ) {
   const people = readHumanMentions(input.value, mentions()) ?? [];
-  const editingAt =
-    editing?.value === input.value
-      ? nativeHistory?.value === input.value
-        ? nativeHistory.selection.start
-        : input.selectionStart
-      : undefined;
-  const links = webLinkDecorations(input.value, editingAt);
+  const editingAt = editing?.value === input.value ? input.selectionStart : undefined;
+  const links = webLinkDecorations(
+    input.value,
+    editingAt !== undefined && nativeHistory?.value === input.value
+      ? nativeHistory.selection.start
+      : editingAt,
+  );
   if (
     !reason &&
     !people.length &&
@@ -81,7 +94,7 @@ export function mountReferenceComposerEditor(
   ) {
     return undefined;
   }
-  const pasteHistory = paste && pastedLinkHistory(paste, input.value, links);
+  const pasteHistory = paste && pastedLinkHistory(paste, input.value, links, previousInput);
   const editor = mountMentionComposerEditor(
     input,
     mentions,

@@ -157,8 +157,6 @@ export function matchMarkdownLinks(source: string) {
   return markdownParser.linkify.match(source) ?? [];
 }
 
-export const parseMarkdownLinkDestination = markdownParser.helpers.parseLinkDestination;
-
 export function parseMarkdownTokens(source: string, options: MarkdownRenderEnv) {
   return markdownParser.parse(source, options);
 }

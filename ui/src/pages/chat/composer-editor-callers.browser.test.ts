@@ -122,6 +122,7 @@ describe.each(["chat", "new-session"] as const)(
       "https://github.com/openclaw/openclaw/issues/123，",
       "See docs](https://github.com/openclaw/openclaw/issues/123，",
       "[notes]\n\nSee docs](https://github.com/openclaw/openclaw/issues/123，",
+      "See `[` docs](https://github.com/openclaw/openclaw/issues/123，",
     ];
     it.each(separateSkillPrefixes)(
       "completes a separate skill after %j on plain Enter before the matcher loads in modifier mode",
@@ -146,35 +147,42 @@ describe.each(["chat", "new-session"] as const)(
     });
 
     if (kind === "chat") {
-      it("offers refreshed skill choices without selecting an unseen result", async () => {
-        const { f, input } = withSkill("", "modifier-enter");
-        const refresh = Promise.withResolvers<void>();
-        f.onSlashIntent.mockReturnValue(refresh.promise);
-        focusComposerInput(input);
-        f.edit("Use $project");
-        await expect.poll(() => f.query('[id$="skill-menu-listbox"]')).not.toBeNull();
-        expect(f.key("Enter").defaultPrevented).toBe(true);
-        replaceSlashCommands(
-          ["project-deploy", "project-status"].map((name) => ({
+      it.each([false, true])(
+        "offers refreshed skill choices without selecting an unseen result (cached=%s)",
+        async (cached) => {
+          const { f, input } = withSkill("", "modifier-enter");
+          const refresh = Promise.withResolvers<void>();
+          f.onSlashIntent.mockReturnValue(refresh.promise);
+          const commands = ["project-deploy", "project-status"].map((name) => ({
             key: name,
             name,
             description: name,
             source: "skill" as const,
             skillReferenceable: true,
-          })),
-        );
-        refresh.resolve();
-        await vi.dynamicImportSettled();
-        f.expectValue("Use $project");
-        await expect
-          .poll(
-            () => f.query('[id$="skill-menu-listbox"]')?.querySelectorAll('[role="option"]').length,
-          )
-          .toBe(2);
-        expect(f.key("Enter").defaultPrevented).toBe(true);
-        f.expectValue("Use $project-deploy ");
-        expect(f.send).not.toHaveBeenCalled();
-      });
+          }));
+          if (cached) {
+            replaceSlashCommands(commands.slice(0, 1));
+          }
+          focusComposerInput(input);
+          f.edit("Use $pro");
+          await expect.poll(() => f.query('[id$="skill-menu-listbox"]')).not.toBeNull();
+          expect(f.options()).toHaveLength(0);
+          expect(f.key("Enter").defaultPrevented).toBe(true);
+          replaceSlashCommands(commands);
+          refresh.resolve();
+          await vi.dynamicImportSettled();
+          f.expectValue("Use $pro");
+          await expect
+            .poll(
+              () =>
+                f.query('[id$="skill-menu-listbox"]')?.querySelectorAll('[role="option"]').length,
+            )
+            .toBe(2);
+          expect(f.key("Enter").defaultPrevented).toBe(true);
+          f.expectValue("Use $project-deploy ");
+          expect(f.send).not.toHaveBeenCalled();
+        },
+      );
 
       it("holds Enter for a matching skill missing from the refreshing catalog", async () => {
         const { f, input } = withSkill("", "modifier-enter");
@@ -248,17 +256,20 @@ describe.each(["chat", "new-session"] as const)(
 
     it.each(
       ["native", "mounted"].flatMap((mode) =>
-        ["<https://example.org/a ", "https://example.org/a<", "https://example.org/a\\<"].map(
-          (prefix) => ({ mode, prefix }),
-        ),
+        [
+          ["[docs](<https://example.org/a ", ">)"],
+          ["[docs](https://example.org/a<", ">)"],
+          ["[docs](https://example.org/a\\<", ">)"],
+          ["[type `]`](https://github.com/openclaw/openclaw/issues/123，", ")"],
+        ].map(([prefix, suffix]) => ({ mode, prefix, suffix })),
       ),
     )(
       "sends a literal skill inside a Markdown destination after $prefix in the $mode composer",
-      async ({ mode, prefix }) => {
+      async ({ mode, prefix, suffix }) => {
         const initial = mode === "mounted" ? "https://example.net/ " : "";
-        const before = `${initial}[docs](${prefix}`;
-        const draft = `${before}$cla>)`;
-        const { f, input } = withSkill(initial ? `${before}>)` : "");
+        const before = `${initial}${prefix}`;
+        const draft = `${before}$cla${suffix}`;
+        const { f, input } = withSkill(initial ? `${before}${suffix}` : "");
         if (initial) {
           await expect.poll(() => readComposerEditor(input)).toBeDefined();
         }
@@ -626,6 +637,25 @@ describe.each(["chat", "new-session"] as const)(
         }
       },
     );
+
+    it("keeps earlier native Undo steps when typing a URL after a plain paste", async () => {
+      const f = composerFixture(kind, "", []);
+      vi.useRealTimers();
+      const input = f.query("textarea") as HTMLTextAreaElement;
+      focusComposerInput(input);
+      const url = "https://example.org/notes";
+      f.edit("Review ", { inputType: "insertFromPaste", data: "Review " });
+      await userEvent.keyboard(url);
+      await vi.dynamicImportSettled();
+      expect(readComposerEditor(input)).toBeUndefined();
+      await userEvent.keyboard(" ");
+      await expect.poll(() => f.query(".chat-composer-web-link")).not.toBeNull();
+      for (const expected of [`Review ${url}`, "Review ", ""]) {
+        await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+        f.refresh();
+        f.expectValue(expected);
+      }
+    });
 
     it("restores a selected URL prefix even when the suffix repeats", async () => {
       const f = composerFixture(kind, "", []);

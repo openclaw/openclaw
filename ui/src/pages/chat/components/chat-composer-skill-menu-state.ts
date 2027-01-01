@@ -353,7 +353,9 @@ export function createSkillMenu() {
         if (handled && event.key === "Enter" && draft.skillCommandRefreshPending) {
           const textarea = host.getTextarea();
           const choice =
-            draft.skillMenuItems[draft.skillMenuIndex]?.name ?? draft.skillMenuTarget?.query;
+            loadingMenuGeneration === generation
+              ? draft.skillMenuTarget?.query
+              : (draft.skillMenuItems[draft.skillMenuIndex]?.name ?? draft.skillMenuTarget?.query);
           if (textarea && choice) {
             pendingEnter = { value: textarea.value, caret: textarea.selectionStart, choice };
           }

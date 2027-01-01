@@ -1,6 +1,6 @@
 import {
   githubLinkLengthBeforeCjk,
-  mayStartMarkdownDestination,
+  markdownWebLinkRegions,
 } from "../../components/markdown-link-boundary.ts";
 import { createIdleImport } from "../idle-import.ts";
 
@@ -14,13 +14,15 @@ const markdown = createIdleImport(() => import("../../components/markdown-web-li
 function hasSeparateSkill(value: string, candidates: readonly { start: number }[]) {
   const angled = /<https?:\/\/(?:\\.|[^\\<>\r\n])*/giu;
   const bare = /(?<!<)https?:\/\/[^ \t\r\n]*/giu;
+  let destinations: Map<number, number> | undefined;
   function nextBare() {
     const address = bare.exec(value);
     if (address) {
       const scheme = address[0].indexOf(":") + 1;
       const github = githubLinkLengthBeforeCjk(address[0].slice(scheme));
-      if (github !== undefined && !mayStartMarkdownDestination(value, address.index)) {
-        bare.lastIndex = address.index + scheme + github;
+      if (github !== undefined) {
+        destinations ??= markdownWebLinkRegions(value).destinations;
+        bare.lastIndex = destinations.get(address.index) ?? address.index + scheme + github;
       }
     }
     return address;

@@ -123,7 +123,8 @@ export function createReferenceComposerBinding(
                 pasteOrigin &&
                 !pasteOrigin.hasUrl &&
                 hasUrl &&
-                event.inputType !== "insertFromPaste"
+                event.inputType !== "insertFromPaste" &&
+                pasteOrigin.applied.some(({ after }) => webScheme.test(after.value))
               ) {
                 pasteOrigin = undefined;
               } else if (pasteOrigin) {
