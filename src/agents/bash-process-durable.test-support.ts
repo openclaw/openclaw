@@ -1051,21 +1051,27 @@ for (const [cleanup, cleared] of [
             assert.ok(restored);
             const observing = restored.durable!.observe();
             await readStarted.promise;
+            const tool = createProcessTool({ agentId: "main", sessionKey: key, scopeKey: key });
             if (cleared) {
               assert.deepEqual(
                 readBackgroundProcesses({ scopeKeys: [key], agentId: "main" }).processes,
                 [],
                 "a cleared launcher must remain hidden while survivor discovery is pending",
               );
-              const tool = createProcessTool({ agentId: "main", sessionKey: key, scopeKey: key });
               const listed = await tool.execute("list", { action: "list" });
               assert.deepEqual(listed.details, { status: "completed", sessions: [] });
             }
+            const polling = cleared
+              ? tool.execute("poll-cleared", { action: "poll", sessionId: id })
+              : undefined;
             const resetStarted = createDeferredCore();
             const resetting = stopSessionExecProcesses([key], () => resetStarted.resolve());
             await resetStarted.promise;
             releaseRead.resolve();
-            await Promise.all([observing, resetting]);
+            const [, , polled] = await Promise.all([observing, resetting, polling]);
+            if (cleared) {
+              assert.match(JSON.stringify(polled), /no longer tracked/);
+            }
           } else {
             if (restored) {
               await restored.durable!.observe();
