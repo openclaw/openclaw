@@ -143,7 +143,8 @@ export function skillRetirementCandidates(runtime: SyncedSkillRuntime) {
 
 /**
  * Keep one reference to the released helper for guests that have yet to select it.
- * A departed guest can leave that reference but cannot qualify anyone else's replacement.
+ * A departed guest cannot qualify anyone else's replacement. A fresh match can cover an
+ * ownerless row only when there is no idle peer.
  */
 export async function planSkillRetirement(
   directory: string,
@@ -199,6 +200,9 @@ export async function planSkillRetirement(
       if (!verifiedNow) {
         pending.push(row);
       }
+      continue;
+    }
+    if (!row.consumer && consumers.size === 1 && verifiedNow) {
       continue;
     }
     if (!row.consumer || !consumers.has(row.consumer)) {

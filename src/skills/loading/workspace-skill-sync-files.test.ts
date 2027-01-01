@@ -259,6 +259,31 @@ async function retirementFixture() {
   return { arch, current, directory, document, license, manifest, old, retire, saved, target };
 }
 
+it("requires a fresh replacement when an unowned row has one registered guest left", async () => {
+  const { current, directory, license, manifest, target } = await retirementFixture();
+  await fs.writeFile(license, "notice");
+  using digest = vi.spyOn(nodeFiles, "verifySandboxNodePayload").mockImplementation(() => {});
+  const legacy = path.join(directory, "legacy", "SKILL.md");
+  const remaining = "b".repeat(64);
+  const retire = (registeredConsumers: string[], qualified = [current]) =>
+    runSkillsSyncFilesystem(
+      { operation: "retire-generations", target, qualified, registeredConsumers },
+      () => {},
+      () => {},
+    );
+  await retire(["a".repeat(64), remaining]);
+  await fs.access(legacy);
+  expect(JSON.parse(await fs.readFile(manifest, "utf8")).runtime.legacyRetirements).toHaveLength(1);
+  await retire([remaining], [{ ...current, sourceRevision: "e".repeat(64) }]);
+  await fs.access(legacy);
+  await retire([remaining]);
+  expect(digest).toHaveBeenCalledTimes(2);
+  await expect(fs.access(legacy)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(JSON.parse(await fs.readFile(manifest, "utf8")).runtime).toEqual({
+    generations: [current],
+  });
+});
+
 it("keeps the last reference after a guest departs while retiring an unrelated helper", async () => {
   const { current, directory, document, license, manifest, saved, target } =
     await retirementFixture();
