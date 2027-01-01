@@ -1,4 +1,4 @@
-import { isHeaderlessCsvMime } from "@openclaw/media-core/mime";
+import { isHeaderlessCsvMime } from "@openclaw/media-core/constants";
 import type { JSX as SolidJSX } from "@solidjs/web";
 import {
   createMemo,
