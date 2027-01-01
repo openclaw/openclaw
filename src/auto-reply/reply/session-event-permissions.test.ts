@@ -620,7 +620,8 @@ async function flushNotices(signal: AbortSignal, produce: () => unknown, pending
     await vi.advanceTimersByTimeAsync(19_999);
     expect(observer).not.toHaveBeenCalled();
     await pending?.();
-    await vi.advanceTimersByTimeAsync(1);
+    vi.advanceTimersByTime(1);
+    vi.useRealTimers();
     return await withinTest(enqueued.promise, signal);
   } finally {
     await Promise.allSettled(captures());
