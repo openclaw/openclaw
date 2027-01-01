@@ -337,10 +337,13 @@ describe("shared gateway", () => {
       await start();
       withModelConfig({ contextWindow: 1_000_000, otherWindow: 200_000, usesFallback: false });
       if (account.endsWith("exchanged")) {
+        let exchanges = 0;
         const exchange = vi
           .spyOn(providerRuntime, "prepareProviderRuntimeAuth")
           .mockImplementation(async ({ provider, context }) =>
-            provider === OTHER_PROVIDER ? undefined : { apiKey: `key-token-${context.apiKey}` },
+            provider === OTHER_PROVIDER
+              ? undefined
+              : { apiKey: `key-token-${(exchanges += 1)}-${context.apiKey}` },
           );
         onTestFinished(() => exchange.mockRestore());
       }
