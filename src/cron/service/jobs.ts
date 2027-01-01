@@ -71,7 +71,7 @@ function resetJobFailureState(job: CronStoredJob): void {
   if (job.schedule.kind === "stream") {
     job.state.streamRestartExhausted = undefined;
     job.state.streamConsecutiveFailures = 0;
-    job.state.streamError = sourceWaits ? lastError : undefined;
+    job.state.streamError = undefined;
   }
 }
 
