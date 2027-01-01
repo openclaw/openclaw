@@ -283,6 +283,23 @@ test("a turn that keeps failing is tried five more times and then ends", async (
   expect(rows.size).toBe(0);
 });
 
+test("a new result keeps its own tries beside one on its last try", async () => {
+  readsRowThenFails();
+  owed("a");
+  await vi.advanceTimersByTimeAsync(40_000);
+  owed("b");
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  const ids = mocks.enqueue.mock.calls.map(([, options]) => options.sourceTurnId);
+  expect(ids.filter((id) => id?.startsWith("b"))).toEqual([
+    "b",
+    "b:retry-1",
+    "b:retry-2",
+    "b:retry-3",
+    "b:retry-4",
+    "b:retry-5",
+  ]);
+});
+
 test.each<Partial<SessionEventOutcome>>([
   { errorReason: "billing" },
   { errorReason: "auth_permanent" },

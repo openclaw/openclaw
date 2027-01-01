@@ -1764,7 +1764,7 @@ test("a yielded wait without a live card still sends its acknowledgment", async 
 });
 
 test.for([
-  { reason: "withheld", route: { ok: true, delivered: false }, says: "Couldn’t deliver" },
+  { reason: "withheld", route: { ok: true, delivered: false }, says: "Couldn’t answer" },
   {
     reason: "unconfirmed",
     route: { ok: true, delivered: false, ambiguous: true },
@@ -1774,7 +1774,7 @@ test.for([
     reason: "partly withheld",
     route: { ok: true, delivered: false },
     firstDelivered: true,
-    says: "Couldn’t deliver",
+    says: "Couldn’t answer",
   },
 ])("a live card reports a $reason answer", async (testCase, { signal }) => {
   const { reason, route, firstDelivered, says } = testCase;
@@ -1881,7 +1881,7 @@ test("a message steered into a waiting turn keeps its own acknowledgment", async
 
 test.for([
   { first: "partly withheld", second: "delivered", expects: "result-required", ending: "retire" },
-  { first: "partly withheld", second: "missing", expects: "result-required", ending: "fail" },
+  { first: "partly withheld", second: "missing", expects: "result-required", ending: "retire" },
   { first: "delivered", second: "pending", expects: "optional", ending: "fail" },
 ] as const)(
   "a $first answer, then a $second message-tool answer, ends the card with $ending",
@@ -1904,6 +1904,16 @@ test.for([
     await wait.exit("first");
     await completion(signal);
     let expectation: string | undefined;
+    model.mockImplementation(async (params) => {
+      await admitModelTurn(params);
+      return {
+        payloads: [{ text: "Second finished." }],
+        meta: {
+          durationMs: 1,
+          terminalReply: { disposition: "visible", text: "Second finished." },
+        },
+      };
+    });
     model.mockImplementationOnce(async (params) => {
       await admitModelTurn(params);
       expectation = params.terminalReplyExpectation;
@@ -1919,6 +1929,7 @@ test.for([
     await vi.waitFor(() => expect(wait.draft[ending]).toHaveBeenCalledOnce(), WAKE_WAIT);
     expect(wait.draft[ending === "fail" ? "retire" : "fail"]).not.toHaveBeenCalled();
     expect(expectation).toBe(expects);
+    expect(wait.sent.some((text) => text.includes("Second finished."))).toBe(second === "missing");
   },
 );
 
@@ -2048,10 +2059,39 @@ test("a failure the chat app showed once does not stop the next tries", async ({
   await wait.settled();
   expect(tries).toBe(3);
   expect(wait.sent).toEqual([
-    expect.stringContaining("Model refused this."),
+    expect.stringContaining("Model refused this"),
     expect.stringContaining("Finished."),
   ]);
 });
+
+test.for([
+  { state: "delivered", ending: "retire" },
+  { state: "pending", ending: "fail" },
+] as const)(
+  "a $state message-tool answer is not repeated when its turn fails afterwards",
+  async ({ state, ending }, { signal }) => {
+    const wait = await startYieldedWait(`sent-${state}`, ["only"], signal);
+    expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+    let tries = 0;
+    model.mockImplementation(async (params) => {
+      await admitModelTurn(params);
+      tries++;
+      return {
+        payloads: [{ text: "Model failed.", isError: true }],
+        meta: {
+          durationMs: 1,
+          error: { kind: "incomplete_turn", message: "Model failed.", fallbackSafe: false },
+        },
+        didSendViaMessagingTool: true,
+        sourceReplyDeliveryState: state,
+      };
+    });
+    await wait.exit("only");
+    await wait.settled();
+    await vi.waitFor(() => expect(wait.draft[ending]).toHaveBeenCalledOnce(), WAKE_WAIT);
+    expect(tries).toBe(1);
+  },
+);
 
 test("an answer the chat app refused is sent again", async ({ signal }) => {
   const wait = await startYieldedWait("refused", ["only"], signal);
