@@ -159,12 +159,14 @@ function tryReserveSlot(
   const floor = minimumFreeBytes(context);
   if (floor > 0) {
     const extra = occupied >= BASE_LIVE_SESSIONS;
-    const swapWeight = context.params.config?.agents?.defaults?.cliLiveSessionSwapWeight ?? 0;
-    const hostFree =
-      readHostFreeMemoryBytes() + (swapWeight > 0 ? readLinuxFreeSwapBytes() * swapWeight : 0);
-    const free = extra ? Math.min(hostFree, readProcessMemory().availableBytes ?? 0) : hostFree;
+    const hostFree = readHostFreeMemoryBytes();
     const required = floor + (extra ? BYTES_PER_LIVE_SESSION : 0);
     const reserved = extra ? launching.size * BYTES_PER_LIVE_SESSION : 0;
+    const swapWeight = context.params.config?.agents?.defaults?.cliLiveSessionSwapWeight ?? 0;
+    const swap =
+      swapWeight > 0 && hostFree - reserved < required ? readLinuxFreeSwapBytes() * swapWeight : 0;
+    const available = hostFree + swap;
+    const free = extra ? Math.min(available, readProcessMemory().availableBytes ?? 0) : available;
     if (free - reserved < required) {
       if (canWait) {
         if (!activeRetirementCount() && evictOneIdleSession()) {

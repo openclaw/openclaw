@@ -48,6 +48,7 @@ const hostMemory = vi.hoisted(() => ({
 vi.mock("../../infra/host-memory.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/host-memory.js")>()),
   readHostFreeMemoryBytes: hostMemory.freeBytes,
+  readLinuxFreeSwapBytes: () => 2 * 1024 ** 3,
   readProcessMemory: () => ({
     limitBytes: 64 * 1024 ** 3,
     availableBytes: hostMemory.availableBytes(),
@@ -730,6 +731,28 @@ describe("plugin-owned CLI execution host boundary", () => {
     await vi.advanceTimersByTimeAsync(0);
     await freshTurn;
     expect(started).toHaveBeenCalledOnce();
+  });
+
+  it("refuses a seventeenth session without queuing when only swap clears the base floor", async () => {
+    vi.useFakeTimers();
+    const { context: owner } = await createExecution();
+    await fillLiveSessions(owner);
+    hostMemory.freeBytes.mockReturnValue(LOW_MEMORY);
+    hostMemory.availableBytes.mockReturnValue(LOW_MEMORY);
+    const { context } = await createExecution({
+      config: { agents: { defaults: { cliLiveSessionMax: 20, cliLiveSessionSwapWeight: 0.5 } } },
+    });
+    context.params.trigger = "user";
+    const deadline = performance.now() + 500;
+    context.params.getFallbackQueueDeadlineAtMs = () => deadline;
+    const waiting = vi.fn();
+    const signal = new AbortController().signal;
+    const start = prepareCliLiveSessionStart(context, signal, waiting).catch(
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(250);
+    expect(await start).toMatchObject({ code: "cli_live_session_host_memory" });
+    expect(waiting).not.toHaveBeenCalledWith(true);
   });
 
   it("uses host free memory up to 16 slots and checks process headroom above 16", async () => {

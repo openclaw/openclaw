@@ -135,6 +135,24 @@ it("keeps Node's own macOS available-memory reading and its free-memory fallback
   expect(readHostFreeMemoryBytes()).toBe(512 * MiB);
 });
 
+async function expectCliSwapAdmission(weight: number | undefined, admitted: boolean) {
+  const context = buildPreparedCliRunContext({
+    provider: "claude-cli",
+    config: { agents: { defaults: { cliLiveSessionSwapWeight: weight } } },
+  });
+  const signal = new AbortController().signal;
+  try {
+    const start = prepareCliLiveSessionStart(context, signal);
+    if (admitted) {
+      await expect(start).resolves.toBeUndefined();
+    } else {
+      await expect(start).rejects.toMatchObject({ code: "cli_live_session_host_memory" });
+    }
+  } finally {
+    finishCliLiveSessionTurn(signal);
+  }
+}
+
 it.each([
   { platform: "linux", weight: undefined, admitted: false },
   { platform: "linux", weight: 0, admitted: false },
@@ -147,25 +165,34 @@ it.each([
     vi.spyOn(process, "platform", "get").mockReturnValue(platform);
     const meminfo = "MemAvailable: 524288 kB\nSwapTotal: 8388608 kB\nSwapFree: 1048576 kB\n";
     const read = mockCgroupFiles(new Map([["/proc/meminfo", meminfo]]));
-    const context = buildPreparedCliRunContext({
-      provider: "claude-cli",
-      config: { agents: { defaults: { cliLiveSessionSwapWeight: weight } } },
-    });
-    const signal = new AbortController().signal;
-    try {
-      const start = prepareCliLiveSessionStart(context, signal);
-      if (admitted) {
-        await expect(start).resolves.toBeUndefined();
-      } else {
-        await expect(start).rejects.toMatchObject({ code: "cli_live_session_host_memory" });
-      }
-      if (!weight || platform !== "linux") {
-        expect(read).not.toHaveBeenCalledWith("/proc/meminfo", "utf8");
-      }
-      expect(readHostFreeMemoryBytes()).toBe(512 * MiB);
-    } finally {
-      finishCliLiveSessionTurn(signal);
+    await expectCliSwapAdmission(weight, admitted);
+    if (!weight || platform !== "linux") {
+      expect(read).not.toHaveBeenCalledWith("/proc/meminfo", "utf8");
     }
+    expect(readHostFreeMemoryBytes()).toBe(512 * MiB);
+  },
+);
+
+it.each([
+  { name: "disabled", leafMax: "0", parentUsed: 0, admitted: false },
+  { name: "parent nearly full", leafMax: "max", parentUsed: 1536 * MiB, admitted: false },
+  { name: "parent has room", leafMax: "max", parentUsed: GiB, admitted: true },
+])(
+  "bounds CLI swap credit by cgroup headroom: $name",
+  async ({ leafMax, parentUsed, admitted }) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    mockCgroupFiles(
+      new Map([
+        ["/proc/meminfo", "MemAvailable: 524288 kB\nSwapFree: 2097152 kB\n"],
+        ["/proc/self/cgroup", "0::/pod/gateway\n"],
+        ["/proc/self/mountinfo", "1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n"],
+        ["/sys/fs/cgroup/pod/gateway/memory.swap.max", leafMax],
+        ["/sys/fs/cgroup/pod/gateway/memory.swap.current", "0"],
+        ["/sys/fs/cgroup/pod/memory.swap.max", String(2 * GiB)],
+        ["/sys/fs/cgroup/pod/memory.swap.current", String(parentUsed)],
+      ]),
+    );
+    await expectCliSwapAdmission(0.5, admitted);
   },
 );
 

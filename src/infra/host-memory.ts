@@ -70,7 +70,23 @@ export function readLinuxFreeSwapBytes(): number {
   try {
     const meminfo = readFileSync("/proc/meminfo", "utf8");
     const free = /^SwapFree:[ \t]+(\d+)[ \t]+kB$/mu.exec(meminfo);
-    return Number(free?.[1] ?? 0) * 1024;
+    let available = Number(free?.[1] ?? 0) * 1024;
+    if (!available) {
+      return 0;
+    }
+    const view = readCgroupV2View();
+    for (const directory of view?.directories ?? []) {
+      const limit = readCgroupV2Number(directory, "memory.swap.max", view?.overmounts);
+      if (limit === undefined) {
+        continue;
+      }
+      const used = readCgroupV2Number(directory, "memory.swap.current", view?.overmounts);
+      if (used === undefined || used >= limit) {
+        return 0;
+      }
+      available = Math.min(available, limit - used);
+    }
+    return available;
   } catch {
     return 0;
   }
