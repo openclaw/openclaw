@@ -700,10 +700,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         onToolInputDelta: params.onToolInputDelta,
         onToolResult: (tool) => {
           if (!tool.isError && tool.nativeCheckpoint) {
-            tool.nativeCheckpoint.position = restart?.result(
-              tool.toolCallId,
-              tool.nativeCheckpoint.resultId,
-            );
+            restart?.result(tool.toolCallId, tool.nativeCheckpoint.resultId);
           }
           params.onToolResult?.(tool);
         },

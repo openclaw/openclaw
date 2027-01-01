@@ -165,7 +165,7 @@ export type CliToolUseStartDelta = {
 export type CliToolInputDelta = LiveEditDiffProgress;
 
 export type CliToolResultDelta = Pick<CliToolUseStartDelta, "toolCallId" | "name"> & {
-  nativeCheckpoint?: { resultId: string; assistantId?: string; position?: number };
+  nativeCheckpoint?: { resultId: string; assistantId?: string };
   webSearchResults?: Array<{ url: string; title: string }>;
   isError: boolean;
   result?: unknown;

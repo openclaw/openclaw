@@ -386,7 +386,7 @@ type Scenario = (typeof workerCases | typeof readerCases)[number];
 async function replay(
   fixture: HistoryFixture & NativeFixture,
   capture: Scenario[1],
-  mode: Scenario[2] | "completed",
+  mode: Scenario[2],
 ) {
   const { scope, target, sessionId: session_id, homeDir: workspaceDir, filePath } = fixture;
   const sent = capture === "progressRun";
@@ -476,36 +476,10 @@ async function replay(
   expect(sends.map((r) => r.nativeIdentity?.cliToolUseId)).toEqual(mirror ? [sendId] : []);
   for (const row of rows) {
     const write = { runParams, modelId: "fixture", ...row };
-    if (mode === "completed") {
-      await appendTranscriptMessage(scope, { message: { role: "assistant", content: "Done." } });
-      const read = async () => {
-        await waitForSessionTranscriptProjection(scope);
-        const params = historyParams(fixture, workspaceDir);
-        const page = await fixture.owner.run(target.database, () =>
-          readNativePage(params, fixture.readers),
-        );
-        return {
-          visible: texts(page.messages),
-          tools: page.activity?.flatMap((a) => a.items.map((item) => item.toolCallId)),
-        };
-      };
-      const original = await read();
-      expect(original).toEqual({ visible: [delivery, "Done."], tools: [sendId] });
-      const saved = await persistCliAssistantTranscript({ ...write, stopReason: "toolUse" });
-      expect(saved.committedCheckpointId).toBe(loopback[5]!.uuid);
-      expect(await read()).toEqual(original);
-      continue;
-    }
-    if (capture === "only") {
-      await persistCliAssistantTranscript({ ...write, stopReason: "toolUse" });
-    }
     await persistCliAssistantTranscript({ ...write, stopReason: "aborted" });
   }
   return { sent, hidden, sendId, delivery, tail, missing, log };
 }
-
-it("preserves completed progress history after early binding", () =>
-  withPagingHistory("normal-progress", (fixture) => replay(fixture, "only", "completed")));
 
 it.each(workerCases)("preserves the captured interleaving: %s", (_name, capture, mode) =>
   withPagingHistory("captured-restart", async (fixture) => {

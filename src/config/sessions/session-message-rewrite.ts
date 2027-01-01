@@ -235,12 +235,7 @@ export async function bindCliDeliveryMirrorCheckpoint(
   scope: SessionTranscriptWriteScope & { sessionId: string; sessionKey: string },
   key: string,
   runId: string,
-  identity: {
-    cliSessionId: string;
-    externalId: string;
-    cliRestart?: boolean;
-    cliToolUseId?: string;
-  },
+  identity: { cliSessionId: string; externalId: string },
 ): Promise<boolean> {
   const anchor = await withTranscriptWriteSequence(scope, async (transcript) => {
     const facts = await transcript.readMessageFacts({
@@ -275,15 +270,6 @@ export async function bindCliDeliveryMirrorCheckpoint(
           meta.importedFrom === "claude-cli" &&
           meta.cliSessionId === identity.cliSessionId &&
           meta.externalId === identity.externalId;
-        if (
-          alreadyBound &&
-          identity.cliRestart &&
-          !meta.cliRestart &&
-          identity.cliToolUseId &&
-          meta.cliToolUseId === identity.cliToolUseId
-        ) {
-          return { ...message, __openclaw: { ...meta, cliRestart: true } };
-        }
         return undefined;
       }
       return { ...message, __openclaw: { ...meta, importedFrom: "claude-cli", ...identity } };

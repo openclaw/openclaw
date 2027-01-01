@@ -102,6 +102,7 @@ function retire(identity: string): void {
 function nativeAnswerCoverage(session: string) {
   const positions = new Map<string, number | string>();
   const restored = new Map<number, { run: string; stream: number; anchor?: number }>();
+  const orderedRuns = new Set<string>();
   const nativeTools = new Map<string, Map<string, { index: number; blocks: unknown[] }>>();
   const activity = new Map<number, BlockActivity>();
   const positionOf = (id: unknown) => {
@@ -142,7 +143,7 @@ function nativeAnswerCoverage(session: string) {
     flush,
     onParent: (id: string, parent: string) => positions.set(id, parent),
     order: (rows: Pick<HistoryRow, "id" | "import_ref">[]) => {
-      if (!restored.size) {
+      if (!orderedRuns.size) {
         return;
       }
       const slots: number[] = [];
@@ -150,7 +151,7 @@ function nativeAnswerCoverage(session: string) {
       const imported: typeof rows = [];
       rows.forEach((row, slot) => {
         const local = restored.get(row.id);
-        if (local) {
+        if (local && orderedRuns.has(local.run)) {
           const run = runs.get(local.run) ?? [];
           run[local.stream] = row;
           runs.set(local.run, run);
@@ -241,35 +242,43 @@ function nativeAnswerCoverage(session: string) {
       }
       const meta = asOptionalRecord(row["__openclaw"]);
       const key = resolveImportedExternalIdentityKey(meta);
-      if (meta?.importedFrom === "claude-cli" && typeof meta.cliStreamPosition === "number") {
-        if (
-          meta.cliSessionId !== session ||
-          meta.cliRestart !== true ||
-          typeof meta.runId !== "string"
-        ) {
-          return;
-        }
+      if (
+        meta?.importedFrom === "claude-cli" &&
+        meta.cliSessionId === session &&
+        typeof meta.runId === "string"
+      ) {
+        const run = meta.runId;
         const anchor =
           positionOf(meta.externalId) ??
           positionOf(meta.cliAssistantId) ??
           positionOf(meta.cliPreviousId);
-        if (anchor === undefined && !meta.externalId && meta.cliPreviousId) {
-          sessionLog.debug("CLI restart history: unresolved parents", { unresolvedParents: 1 });
-          return;
-        }
-        restored.set(localId, { run: meta.runId, stream: meta.cliStreamPosition, anchor });
-        if (key && typeof meta.cliBlockIndex === "number" && Array.isArray(meta.cliToolUseIds)) {
-          const before: unknown[] = [];
-          const after: unknown[] = [];
-          for (const id of meta.cliToolUseIds) {
-            const item = typeof id === "string" ? nativeTools.get(key)?.get(id) : undefined;
-            if (item) {
-              (item.index < meta.cliBlockIndex ? before : after).push(...item.blocks);
+        if (meta.cliRestart !== true || typeof meta.cliStreamPosition !== "number") {
+          if (anchor !== undefined) {
+            restored.set(localId, { run, stream: anchor, anchor });
+            if (meta.cliToolUseId) {
+              orderedRuns.add(run);
             }
           }
-          activity.set(localId + 1, { before, after });
+        } else {
+          orderedRuns.add(run);
+          if (anchor === undefined && !meta.externalId && meta.cliPreviousId) {
+            sessionLog.debug("CLI restart history: unresolved parents", { unresolvedParents: 1 });
+            return;
+          }
+          restored.set(localId, { run: meta.runId, stream: meta.cliStreamPosition, anchor });
+          if (key && typeof meta.cliBlockIndex === "number" && Array.isArray(meta.cliToolUseIds)) {
+            const before: unknown[] = [];
+            const after: unknown[] = [];
+            for (const id of meta.cliToolUseIds) {
+              const item = typeof id === "string" ? nativeTools.get(key)?.get(id) : undefined;
+              if (item) {
+                (item.index < meta.cliBlockIndex ? before : after).push(...item.blocks);
+              }
+            }
+            activity.set(localId + 1, { before, after });
+          }
+          return;
         }
-        return;
       }
       const group = key ? groups.get(key) : undefined;
       const source = group && readClaudeReplyContent(row.content);

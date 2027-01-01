@@ -35,7 +35,6 @@ import { observeCronExecRecovery } from "../tool-error-summary.js";
 import { readToolResultDetails } from "../tool-result-error.js";
 import { isAutomationsToolName } from "../tools/automations-tool-name.js";
 import { closeCliLiveSession } from "./cli-live-session-registry.js";
-import { persistCliAssistantTranscript } from "./cli-run-transcript.js";
 import { captureCliMcpStartup } from "./completion-mcp-startup.js";
 import {
   attachCliMessagingDeliveryEvidence,
@@ -87,7 +86,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   let cliSessionId: string | undefined;
   const deliveryKeys = new WeakMap<CliLoopbackCall, string>();
   const deliveryCheckpoints: NonNullable<CliOutput["deliveryCheckpoints"]> = [];
-  let deliveryWrites = Promise.resolve();
   let latestStartedTool: CliLoopbackCall | string | undefined;
   const observeToolResult = (
     call: CliLoopbackCall | undefined,
@@ -582,7 +580,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       !event.isError &&
       !activeTool?.loopbackAmbiguous
     ) {
-      const delivery = {
+      deliveryCheckpoints.push({
         sourceReplyCheckpointKey: mirrorKey,
         nativeIdentity: {
           cliSessionId,
@@ -590,17 +588,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
           cliAssistantId: checkpoint.assistantId,
           cliToolUseId: event.toolCallId,
         },
-      };
-      deliveryCheckpoints.push(delivery);
-      deliveryWrites = deliveryWrites.then(async () => {
-        await persistCliAssistantTranscript({
-          runParams: context.params,
-          modelId: context.modelId,
-          text: "",
-          stopReason: "toolUse",
-          restartPosition: checkpoint.position,
-          ...delivery,
-        });
       });
     }
     if (terminalSourceReply && isLatestToolResult) {
@@ -678,8 +665,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         didSendViaMessagingTool = true;
       }
       params.recordRunError(error);
-    } finally {
-      await deliveryWrites;
     }
   };
 

@@ -157,7 +157,6 @@ export function createClaudeRestartStream() {
         block.resultId = resultId;
         previousId = resultId;
       }
-      return block?.position;
     },
     interim(value: string) {
       if (blocks.length === messageStart || blocks.at(-1)?.kind === "tool") {

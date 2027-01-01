@@ -8,14 +8,17 @@ import {
   loadTranscriptEvents,
   waitForSessionTranscriptProjection,
 } from "../../config/sessions/session-accessor.js";
+import { readSessionHistoryPageInWorker } from "../../config/sessions/session-history-worker-runtime.js";
 import * as deliveryCheckpoint from "../../config/sessions/session-message-rewrite.js";
 import { appendAssistantMessageToSessionTranscript } from "../../config/sessions/transcript.js";
 import * as mcp from "../../gateway/mcp-http.loopback-runtime.js";
 import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
+import { readChatHistoryMessageId } from "../../gateway/session-history-tail.js";
 import { upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
 import { createProcessAdapterEvents } from "../../process/supervisor/adapters/process-events.js";
 import * as processSupervisor from "../../process/supervisor/index.js";
 import { createProcessSupervisor } from "../../process/supervisor/supervisor.js";
+import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
 import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import * as execApprovalRequests from "../bash-tools.exec-approval-request.js";
 import { claudeMessageStart, claudeTextDelta } from "../cli-output.test-helpers.js";
@@ -192,22 +195,41 @@ describe("CLI execution cancellation", () => {
 
   afterEach(restoreTimersAndMocks);
 
-  it.each([true, false, "declined"] as const)(
-    "binds a repeated message-tool reply before restart (final=%s)",
+  it.each([true, false, "completed"] as const)(
+    "orders a repeated message-tool reply on a bound turn (mode=%s)",
     async (mode) => {
       const final = mode === true;
       const bind = vi.spyOn(deliveryCheckpoint, "bindCliDeliveryMirrorCheckpoint");
-      if (mode === "declined") {
-        bind.mockResolvedValueOnce(false);
+      const completed = mode === "completed";
+      const first = "Turn one is done.";
+      const checking = "Checking the file. Loading the message and read tools first.";
+      const now = "Now calling the message tool and read tool.";
+      const progress = "Progress: starting the file check.";
+      const cliId = "sdk-session";
+      const frames: unknown[] = [];
+      const record = (uuid: string, content: unknown[], role = "assistant") => {
+        const frame = { type: role, uuid, session_id: cliId, message: { id: uuid, role, content } };
+        frames.push({ ...frame, timestamp: new Date(1000 + frames.length).toISOString() });
+        return frame;
+      };
+      function* reply(id: string, text: string) {
+        yield claudeMessageStart(id);
+        yield claudeTextDelta(text, 0);
+        yield record(id, [{ type: "text", text }]);
       }
-      let earlyRows: unknown[] = [];
-      let earlyBound = false;
       const reason = createAgentRunRestartAbortError();
       const { sessionId } = context.params;
       const root = tempDirs.make("cli-delivery-");
       const storePath = path.join(root, "agents/main/agent/openclaw-agent.sqlite");
       const target = { agentId: "main", sessionId, sessionKey: "agent:main:main", storePath };
-      await upsertSessionEntry({ ...target, entry: { sessionId, updatedAt: 1 } });
+      const binding = { sessionId: cliId, resumeCheckpointId: "prior" };
+      const entry = { sessionId, updatedAt: 1, cliSessionBindings: { "claude-cli": binding } };
+      await upsertSessionEntry({ ...target, entry });
+      if (completed) {
+        record("prior", [{ type: "text", text: first }]);
+        context.reusableCliSession = { mode: "reuse", sessionId: cliId };
+        context.params.cliSessionBinding = binding;
+      }
       context.params.sessionKey = target.sessionKey;
       context.params.storePath = target.storePath;
       context.mcpDeliveryCapture = true;
@@ -223,21 +245,30 @@ describe("CLI execution cancellation", () => {
         async function* (execution) {
           execution.registerTurnInterrupt?.({ interrupt });
           yield { type: "system", subtype: "init", session_id: "sdk-session" };
-          for (const [id, text] of [
-            ["earlier", "Delivered."],
-            ["middle", "Checking."],
-          ] as const) {
-            yield claudeMessageStart(id);
-            yield claudeTextDelta(text, 0);
-            const frame = assistantEvent(text);
-            yield { ...frame, uuid: id, message: { ...frame.message, id } };
-            yield { type: "result", result: text, openclaw_interim_result: true };
+          if (completed) {
+            yield* reply("checking", checking);
+            yield record("tools", [
+              { type: "tool_use", id: "search", name: "ToolSearch", input: {} },
+            ]);
+            yield record(
+              "found",
+              [{ type: "tool_result", tool_use_id: "search", content: "Read" }],
+              "user",
+            );
+            yield* reply("now", now);
+          } else {
+            for (const [id, value] of Object.entries({
+              earlier: "Delivered.",
+              middle: "Checking.",
+            })) {
+              yield* reply(id, value);
+              yield { type: "result", result: value, openclaw_interim_result: true };
+            }
           }
-          const args = { action: "send", message: "Delivered.", final };
+          const args = { action: "send", message: completed ? progress : "Delivered.", final };
           const name = "mcp__openclaw__message";
           const send = { type: "tool_use", id: "send-1", name, input: args };
-          const message = { id: "tool-message", role: "assistant", content: [send] };
-          yield { type: "assistant", uuid: "send", message };
+          yield record("send", [send]);
           const key = execution.env.OPENCLAW_MCP_CLI_CAPTURE_KEY;
           const request = mcp.markMcpLoopbackRequestStarted(key);
           const tool = { toolName: "message", args };
@@ -252,26 +283,56 @@ describe("CLI execution cancellation", () => {
           const delivery = { ...entry, idempotencyKey: "sent", text: args.message };
           const saved = await appendAssistantMessageToSessionTranscript(delivery);
           expect(saved.ok).toBe(true);
-          const payload = String.raw`{"content":[{"type":"text","text":"sent"}],"details":{"deliveryStatus":"sent","sourceReplySink":"internal-ui","sourceReplyTranscriptOwner":true,"idempotencyKey":"sent","sourceReply":{"text":"Delivered."},"messageDelivery":{"status":"settled","partialDelivery":false,"createdThreadIds":[],"sourceReplyDelivered":${final}}}}`;
+          const payload = String.raw`{"content":[{"type":"text","text":"sent"}],"details":{"deliveryStatus":"sent","sourceReplySink":"internal-ui","sourceReplyTranscriptOwner":true,"idempotencyKey":"sent","sourceReply":{"text":"${args.message}"},"messageDelivery":{"status":"settled","partialDelivery":false,"createdThreadIds":[],"sourceReplyDelivered":${final}}}}`;
           const result: Record<string, unknown> = JSON.parse(payload);
           const capture = { captureHandle: call, ...tool };
           mcp.recordMcpLoopbackToolCallResult({ ...capture, outcome: "completed", result });
           mcp.markMcpLoopbackToolCallFinished(call);
           mcp.markMcpLoopbackRequestFinished(request);
           const receipt = { type: "tool_result", tool_use_id: send.id, ...result };
-          yield { type: "user", uuid: "receipt", message: { role: "user", content: [receipt] } };
-          await Promise.resolve();
-          earlyBound = (await bind.mock.results[0]?.value) ?? false;
-          earlyRows = await loadTranscriptEvents(target);
+          yield record("receipt", [receipt], "user");
+          if (completed) {
+            expect(bind).not.toHaveBeenCalled();
+            yield* reply("done", "Finished.");
+            yield { type: "result", result: "Finished." };
+            return;
+          }
           controller.abort(reason);
           throw new Error("Interrupted fixture");
         },
         process.execPath,
       );
-      await expect(wrapPreparedCliRunWithTestAdmission(runPreparedCliAgent)(context)).rejects.toBe(
-        reason,
-      );
-      expect(earlyBound).toBe(mode !== "declined");
+      const run = wrapPreparedCliRunWithTestAdmission(runPreparedCliAgent)(context);
+      if (completed) {
+        await run;
+        await waitForSessionTranscriptProjection(target);
+        const dir = path.join(root, "project");
+        await fs.mkdir(dir);
+        const log = frames.map((frame) => JSON.stringify(frame)).join("\n");
+        await fs.writeFile(path.join(dir, cliId + ".jsonl"), log);
+        const params = {
+          entry,
+          provider: "claude-cli",
+          sessionId,
+          storePath,
+          sessionAgentId: "main",
+          canonicalKey: target.sessionKey,
+          cliHistoryProjectsDir: root,
+          max: 25,
+          maxHistoryBytes: 65536,
+          effectiveMaxChars: 4096,
+          offset: undefined,
+          messageId: undefined,
+        };
+        const page = await readSessionHistoryPageInWorker({ kind: "rpc", params });
+        const visible = page.messages.map(
+          (row) => extractAssistantTranscriptSourceText(row) || readChatHistoryMessageId(row),
+        );
+        expect(visible).toEqual([first, checking, "tools", now, "send", progress, "Finished."]);
+        expect(bind).toHaveBeenCalledOnce();
+        return;
+      }
+      await expect(run).rejects.toBe(reason);
       const ids = {
         cliSessionId: "sdk-session",
         externalId: "receipt",
@@ -281,10 +342,7 @@ describe("CLI execution cancellation", () => {
       };
       const content = [{ text: "Delivered." }];
       const mirror = { idempotencyKey: "sent", content, __openclaw: ids };
-      if (mode !== "declined") {
-        expect(earlyRows).toMatchObject([expect.anything(), { message: mirror }]);
-        expect(earlyRows[1]).not.toHaveProperty("message.__openclaw.cliRestart");
-      }
+      expect(bind).toHaveBeenCalledOnce();
       expect(interrupt.mock.calls).toEqual(final ? [["source_reply"]] : []);
       await waitForSessionTranscriptProjection(target);
       const rows = (await loadTranscriptEvents(target)).flatMap((event) =>
