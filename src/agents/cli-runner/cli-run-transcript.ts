@@ -310,6 +310,11 @@ export async function persistCliAssistantTranscript(params: {
     params.nativeIdentity && {
       importedFrom: "claude-cli",
       ...params.nativeIdentity,
+      ...(params.restartPosition !== undefined &&
+        runParams.cliSessionBinding?.sessionId === params.nativeIdentity.cliSessionId &&
+        runParams.cliSessionBinding.resumeCheckpointId && {
+          cliPreviousId: runParams.cliSessionBinding.resumeCheckpointId,
+        }),
     };
   if (!roomEvent && runParams.persistAssistantTranscript && runParams.sessionKey) {
     if (params.nativeIdentity && params.sourceReplyCheckpointKey) {

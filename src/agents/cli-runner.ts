@@ -563,6 +563,12 @@ async function runPreparedCliAgentOwned(
       : nativeOutput;
     try {
       params.assertCurrent?.();
+      if (
+        output.terminalInterruption &&
+        readAgentRunAbortCause(params.abortSignal?.reason) === "restart"
+      ) {
+        throw params.abortSignal?.reason;
+      }
     } catch (error) {
       if (output.terminalInterruption) {
         await persistRestart(output, error);

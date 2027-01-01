@@ -68,9 +68,7 @@ export function createClaudeRestartStream() {
   const text = (index: number, value: string, streamed: boolean) => {
     const previous = current.get(index);
     if (previous?.kind === "text") {
-      if (streamed) {
-        previous.text += value;
-      }
+      previous.text = streamed ? previous.text + value : value;
       return previous;
     }
     const block: CliRestartBlock = { kind: "text", messageId, index, text: value };

@@ -68,14 +68,15 @@ function restartContext() {
 }
 
 describe("runPreparedCliAgent interrupted partial output", () => {
-  it.each(["restart", "stop"] as const)(
+  it.each(["restart", "stop", "signal only", "short delta"] as const)(
     "settles one pre-tool note and one answer on %s",
     async (mode) => {
       const { context, controller, observer } = restartContext();
       const reason =
-        mode === "restart"
-          ? createAgentRunRestartAbortError()
-          : createAgentRunDirectAbortError("rpc");
+        mode !== "stop" ? createAgentRunRestartAbortError() : createAgentRunDirectAbortError("rpc");
+      if (mode === "signal only") {
+        context.params.assertCurrent = undefined;
+      }
       using append = observer;
       executePreparedCliRunMock.mockImplementationOnce(async (_context, _session, options) => {
         const note = vi.fn();
@@ -88,7 +89,7 @@ describe("runPreparedCliAgent interrupted partial output", () => {
           claudeTextDelta("Checking.", 0),
           claudeBlockStart(call, 1),
           claudeBlockStop(1),
-          claudeTextDelta("Ready.", 2),
+          claudeTextDelta(mode === "short delta" ? "Re" : "Ready.", 2),
           {
             type: "assistant",
             uuid: "native",

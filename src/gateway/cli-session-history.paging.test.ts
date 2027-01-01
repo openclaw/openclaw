@@ -344,33 +344,42 @@ it.each([
   "progress then new CLI session",
   "progress then same CLI session",
   "main-written legacy",
+  "unflushed restart turn",
 ] as const)("preserves the captured interleaving: %s", async (mode) => {
   if (mode === "main-written legacy") {
     await verifyMainWrittenLegacy();
     return;
   }
   await withPagingHistory("captured-restart", async (fixture) => {
-    const loopback = mode !== "live Haiku";
+    const missing = mode === "unflushed restart turn";
+    const loopback = !missing && mode !== "live Haiku";
     const resumed = mode === "progress then same CLI session";
     const recovered = mode === "progress then new CLI session" || resumed;
-    const frames = (loopback ? capturedInterleavings.loopback : capturedInterleavings.haiku).map(
-      ({ type, uuid, message }, i) => ({
-        type,
-        uuid,
-        message,
-        session_id: fixture.nativeId,
-        timestamp: new Date(1000 + i).toISOString(),
-      }),
-    );
+    const source =
+      mode === "live Haiku" ? capturedInterleavings.haiku : capturedInterleavings.loopback;
+    const frames = (missing ? source.slice(-1) : source).map(({ type, uuid, message }, i) => ({
+      type,
+      uuid,
+      message,
+      session_id: fixture.nativeId,
+      timestamp: new Date(1000 + i).toISOString(),
+    }));
     const workingId = "e57f7319-f21d-4dad-ac36-ef916f5be910";
     await fs.writeFile(
       fixture.filePath,
-      frames
-        .filter((frame) => frame.uuid !== workingId)
-        .map((frame) => JSON.stringify(frame))
-        .join("\n"),
+      missing
+        ? native("prior", "Earlier.", 1)
+        : frames
+            .filter((frame) => frame.uuid !== workingId)
+            .map((frame) => JSON.stringify(frame))
+            .join("\n"),
     );
-    const runParams = restartParams(fixture);
+    const runParams = {
+      ...restartParams(fixture),
+      cliSessionBinding: missing
+        ? { sessionId: fixture.nativeId, resumeCheckpointId: "prior" }
+        : undefined,
+    };
     if (loopback) {
       const saved = await appendAssistantMessageToSessionTranscript({
         ...fixture.scope,
@@ -425,7 +434,7 @@ it.each([
         ...row,
       });
     }
-    if (resumed) {
+    if (resumed || missing) {
       await fs.appendFile(
         fixture.filePath,
         "\n" +
@@ -455,18 +464,20 @@ it.each([
           .map(asOptionalRecord)
           .flatMap((b) => (b?.type === "toolcall" ? [b.id] : b?.type === "text" ? [b.text] : []));
       });
-    const expected = loopback
-      ? [
-          "Checking.",
-          "toolu_read_fixture",
-          "Ready.",
-          "toolu_send_fixture",
-          "Ready.",
-          "Working.",
-          ...tail,
-          ...(recovered ? ["Resume complete."] : []),
-        ]
-      : ["Checking the file.", "toolu_01EuHvyRPA6HeBXorjGAeXdx", "It has two lines."];
+    const expected = missing
+      ? ["Earlier.", "Working.", "Resume complete."]
+      : loopback
+        ? [
+            "Checking.",
+            "toolu_read_fixture",
+            "Ready.",
+            "toolu_send_fixture",
+            "Ready.",
+            "Working.",
+            ...tail,
+            ...(recovered ? ["Resume complete."] : []),
+          ]
+        : ["Checking the file.", "toolu_01EuHvyRPA6HeBXorjGAeXdx", "It has two lines."];
     for (let read = 0; read < 2; read++) {
       await fixture.owner.run(fixture.target.database, () =>
         withCliReader(historyParams(fixture, fixture.homeDir, 30), fixture.readers, async (cli) => {
@@ -485,12 +496,16 @@ it.each([
           );
           const page = await readPreparedPage(historyParams(fixture, fixture.homeDir, 30), cli);
           const shown = expected.filter((item) => !item.startsWith("toolu_"));
-          if (resumed) {
+          if (resumed || missing) {
             shown.splice(-1, 0, "Continue");
           }
           expect(
             page.messages.map((row) => extractAssistantTranscriptSourceText(row)).filter(Boolean),
           ).toEqual(shown);
+          if (missing) {
+            expect(page.activity ?? []).toEqual([]);
+            return;
+          }
           const readId = loopback ? "toolu_read_fixture" : "toolu_01EuHvyRPA6HeBXorjGAeXdx";
           const activity =
             page.activity

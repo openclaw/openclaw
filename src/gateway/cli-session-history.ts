@@ -270,8 +270,15 @@ function orderRestartHistory(
     if (position === undefined && row.local_seq === null) {
       continue;
     }
-    if (run && position !== undefined) {
-      runEnds.set(run, Math.max(runEnds.get(run) ?? -1, position));
+    if (run) {
+      const prior =
+        typeof meta?.cliPreviousId === "string"
+          ? resolveImportedExternalIdentityKey({ ...meta, externalId: meta.cliPreviousId })
+          : undefined;
+      const anchor = position ?? (prior ? coverage.positions.get(prior) : undefined);
+      if (anchor !== undefined) {
+        runEnds.set(run, Math.max(runEnds.get(run) ?? -1, anchor));
+      }
     }
     orderedSlots.push({
       slot,

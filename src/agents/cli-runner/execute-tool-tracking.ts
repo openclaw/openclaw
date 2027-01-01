@@ -1,5 +1,4 @@
 import { getInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
-import { bindCliDeliveryMirrorCheckpoint } from "../../config/sessions/session-message-rewrite.js";
 import {
   beginMcpLoopbackToolCallCapture,
   clearMcpLoopbackToolCallCapture,
@@ -36,6 +35,7 @@ import { observeCronExecRecovery } from "../tool-error-summary.js";
 import { readToolResultDetails } from "../tool-result-error.js";
 import { isAutomationsToolName } from "../tools/automations-tool-name.js";
 import { closeCliLiveSession } from "./cli-live-session-registry.js";
+import { persistCliAssistantTranscript } from "./cli-run-transcript.js";
 import { captureCliMcpStartup } from "./completion-mcp-startup.js";
 import {
   attachCliMessagingDeliveryEvidence,
@@ -88,7 +88,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   const deliveryKeys = new WeakMap<CliLoopbackCall, string>();
   const deliveryCheckpoints: NonNullable<CliOutput["deliveryCheckpoints"]> = [];
   let deliveryWrites = Promise.resolve();
-  let deliveryWriteError: unknown;
   let latestStartedTool: CliLoopbackCall | string | undefined;
   const observeToolResult = (
     call: CliLoopbackCall | undefined,
@@ -591,39 +590,22 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         resultId: checkpoint.resultId,
       };
       deliveryCheckpoints.push(delivery);
-      const run = context.params;
-      if (run.persistAssistantTranscript && run.sessionKey) {
-        const scope = {
-          agentId: run.agentId,
-          sessionId: run.sessionId,
-          sessionKey: run.sessionKey,
-          storePath: run.storePath ?? run.sessionTarget?.storePath,
-          expectedLifecycleRevision: run.expectedLifecycleRevision,
-          expectedWriterRunId: run.expectedWriterRunId,
+      deliveryWrites = deliveryWrites.then(async () => {
+        const nativeIdentity = {
+          cliSessionId: delivery.cliSessionId,
+          externalId: delivery.resultId,
+          cliAssistantId: delivery.assistantId,
+          cliToolUseId: delivery.toolCallId,
         };
-        const identity = {
-          cliSessionId,
-          externalId: checkpoint.resultId,
-          cliAssistantId: checkpoint.assistantId,
-          cliToolUseId: event.toolCallId,
-        };
-        deliveryWrites = deliveryWrites
-          .then(async () => {
-            if (
-              !(await bindCliDeliveryMirrorCheckpoint(
-                scope,
-                delivery.mirrorKey,
-                run.runId,
-                identity,
-              ))
-            ) {
-              throw new Error("CLI delivery receipt could not bind its transcript mirror");
-            }
-          })
-          .catch((error: unknown) => {
-            deliveryWriteError ??= error;
-          });
-      }
+        await persistCliAssistantTranscript({
+          runParams: context.params,
+          modelId: context.modelId,
+          text: "",
+          stopReason: "toolUse",
+          nativeIdentity,
+          sourceReplyCheckpointKey: delivery.mirrorKey,
+        });
+      });
     }
     if (terminalSourceReply && isLatestToolResult) {
       if (!activeTool?.loopbackAmbiguous && !event.isError) {
@@ -702,9 +684,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       params.recordRunError(error);
     } finally {
       await deliveryWrites;
-      if (deliveryWriteError) {
-        params.recordRunError(deliveryWriteError);
-      }
     }
   };
 

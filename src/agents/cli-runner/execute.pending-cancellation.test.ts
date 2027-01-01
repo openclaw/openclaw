@@ -192,10 +192,14 @@ describe("CLI execution cancellation", () => {
 
   afterEach(restoreTimersAndMocks);
 
-  it.each([true, false])(
+  it.each([true, false, "declined"] as const)(
     "binds a repeated message-tool reply before restart (final=%s)",
-    async (final) => {
+    async (mode) => {
+      const final = mode === true;
       const bind = vi.spyOn(deliveryCheckpoint, "bindCliDeliveryMirrorCheckpoint");
+      if (mode === "declined") {
+        bind.mockResolvedValueOnce(false);
+      }
       let earlyRows: unknown[] = [];
       let earlyBound = false;
       const reason = createAgentRunRestartAbortError();
@@ -311,7 +315,7 @@ describe("CLI execution cancellation", () => {
       await expect(wrapPreparedCliRunWithTestAdmission(runPreparedCliAgent)(context)).rejects.toBe(
         reason,
       );
-      expect(earlyBound).toBe(true);
+      expect(earlyBound).toBe(mode !== "declined");
       const mirror = {
         idempotencyKey: "sent",
         content: [{ text: "Delivered." }],
@@ -322,7 +326,9 @@ describe("CLI execution cancellation", () => {
           cliAssistantId: "send",
         },
       };
-      expect(earlyRows).toMatchObject([expect.anything(), { message: mirror }]);
+      if (mode !== "declined") {
+        expect(earlyRows).toMatchObject([expect.anything(), { message: mirror }]);
+      }
       if (final) {
         expect(interrupt).toHaveBeenCalledWith("source_reply");
       } else {
