@@ -1,4 +1,3 @@
-// Only the invitation fields consumed by discovery and admission belong to this transport view.
 export type Foreigns = Record<
   string,
   {

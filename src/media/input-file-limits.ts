@@ -49,10 +49,8 @@ export const DEFAULT_INPUT_MAX_REDIRECTS = 3;
 export const DEFAULT_INPUT_TIMEOUT_MS = 10_000;
 const DEFAULT_INPUT_PDF_MAX_PAGES = 4;
 const DEFAULT_INPUT_PDF_MAX_PIXELS = 4_000_000;
-/** Default text threshold before PDF extraction keeps text-only output. */
 const DEFAULT_INPUT_PDF_MIN_TEXT_CHARS = 200;
 
-/** Converts configured MIME lists into a normalized allowlist, using fallback defaults when empty. */
 export function normalizeMimeList(values: string[] | undefined, fallback: string[]): Set<string> {
   const input = values && values.length > 0 ? values : fallback;
   return new Set(input.flatMap((value) => normalizeMimeType(value) ?? []));

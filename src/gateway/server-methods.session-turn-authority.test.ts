@@ -35,7 +35,7 @@ function expectFile(payload: unknown, fields: Record<string, unknown> = {}) {
   expect(payload).not.toHaveProperty("file.hash");
 }
 
-async function fileGateway(cfg: OpenClawConfig = {}, withPlacement = true) {
+async function fileGateway(cfg: OpenClawConfig, withPlacement = true) {
   const projection = await createSessionRowProjection({ cfg });
   const context = bindSessionRowProjection(
     createDirectChatContext({

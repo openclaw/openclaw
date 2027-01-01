@@ -1,4 +1,3 @@
-// Exercise a real, synthetic Gateway connection and count rejected RPCs on the wire.
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";

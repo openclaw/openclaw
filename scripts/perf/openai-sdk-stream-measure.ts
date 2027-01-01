@@ -1,19 +1,3 @@
-/**
- * Real OpenAI transport + SDK against synthetic loopback SSE (300 deltas/turn).
- * node --import ./scripts/tsx.mjs scripts/perf/openai-sdk-stream-measure.ts
- *   --api completions --turns 20 --mode allocation --output .local/openai-stream.json
- * Run timing and allocation separately, alternating already-prepared base/candidate
- * checkouts. --owner accepts an alternate completions transport module in the same
- * source tree. Allocation profiles retain dependency frames; no provider credentials.
- * Requests and events are hashed outside measurement (only timestamps normalized).
- * Add --api responses --text-only for 200 reasoning/text deltas without a tool call.
- * Use --chunks 1200 --first-event-timeout-ms 30000 --diagnostics for an observed
- * Responses stream with thousands of deltas and the first-event deadline enabled.
- * For network-free replay, pass --api responses --fixture <recorded.sse>.
- * Each run records its synthetic wire fixture at <output>.sse for later replay.
- * The recording must match this script's fixture and the selected --text-only mode;
- * replay splits its bytes into 1 KiB chunks before starting measurement.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -27,10 +11,13 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { promiseHooks } from "node:v8";
 import { configureAiTransportHost } from "../../packages/ai/src/host.js";
+import { PROVIDER_STATE_SCOPE } from "../../packages/ai/src/provider-types.js";
+import { claimConversationProviderState } from "../../packages/ai/src/session-resources.js";
 import { createOpenAIResponsesTransportStreamFn } from "../../packages/ai/src/transports/openai-responses-client.js";
-import type { Model } from "../../packages/ai/src/types.js";
+import type { Context, Model } from "../../packages/ai/src/types.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "../../src/agents/embedded-agent-runner/run/attempt.model-diagnostic-events.js";
 import { createDiagnosticTraceContext } from "../../src/infra/diagnostic-trace-context.js";
+import { freezeJsonSnapshot, isDeeplyFrozenPlainData } from "../../src/shared/immutable-data.js";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
@@ -46,6 +33,14 @@ const { values } = parseArgs({
     chunks: { type: "string", default: "100" },
     "first-event-timeout-ms": { type: "string", default: "0" },
     diagnostics: { type: "boolean", default: false },
+    managed: { type: "boolean", default: false },
+    "stall-monitor": { type: "boolean", default: false },
+    "outbound-http-metrics": { type: "boolean", default: false },
+    concurrency: { type: "string", default: "1" },
+    "wire-batch-size": { type: "string", default: "8" },
+    "sse-padding-bytes": { type: "string", default: "0" },
+    "history-turns": { type: "string", default: "0" },
+    "native-fixture": { type: "boolean", default: false },
   },
 });
 assert(values.api === "completions" || values.api === "responses");
@@ -55,6 +50,18 @@ assert(["timing", "allocation", "count"].includes(values.mode));
 assert(values.output, "--output is required");
 const turns = Number(values.turns);
 assert(Number.isSafeInteger(turns) && turns > 0);
+const concurrency = Number(values.concurrency);
+assert(Number.isSafeInteger(concurrency) && concurrency > 0 && turns % concurrency === 0);
+const paddingBytes = Number(values["sse-padding-bytes"]);
+assert(Number.isSafeInteger(paddingBytes) && paddingBytes >= 0);
+const wireBatchSize = Number(values["wire-batch-size"]);
+assert(Number.isSafeInteger(wireBatchSize) && wireBatchSize > 0);
+assert(!values.managed || !values.fixture, "--managed requires the loopback fixture");
+assert(!values["outbound-http-metrics"] || values.managed);
+const nativeFixture = values["native-fixture"];
+assert(!nativeFixture || (values.api === "responses" && values.fixture));
+const historyTurns = Number(values["history-turns"]);
+assert(Number.isSafeInteger(historyTurns) && historyTurns >= 0);
 const warmup = Number(values.warmup);
 assert(Number.isSafeInteger(warmup) && warmup >= 0);
 const {
@@ -187,7 +194,11 @@ if (values.api === "responses") {
   }
   events.push(chunk({}, "tool_calls"));
 }
-const frames = events.map((event) => Buffer.from(`data: ${JSON.stringify(event)}\n\n`));
+const frames = events.map((event) =>
+  Buffer.from(
+    `data: ${JSON.stringify(paddingBytes ? { ...event, fixture_padding: "x".repeat(paddingBytes) } : event)}\n\n`,
+  ),
+);
 frames.push(Buffer.from("data: [DONE]\n\n"));
 let capturedRequest = "";
 let capture = false;
@@ -207,8 +218,7 @@ const server = createServer((req, res) => {
     void (async () => {
       for (const [i, frame] of frames.entries()) {
         res.write(frame);
-        // Keep wire chunks realistic instead of handing the SDK one prebuilt body.
-        if (i % 8 === 7) {
+        if ((i + 1) % wireBatchSize === 0) {
           await setImmediate();
         }
       }
@@ -223,6 +233,7 @@ if (replay) {
     replay.subarray(index * 1024, (index + 1) * 1024),
   );
   configureAiTransportHost({
+    immutableData: nativeFixture ? { freezeJsonSnapshot, isDeeplyFrozenPlainData } : undefined,
     buildModelFetch: () => async (_input, init) => {
       if (capture) {
         capturedRequest = await new Response(init?.body).text();
@@ -248,7 +259,10 @@ if (replay) {
     },
   });
 }
-// Explicit loopback port range; fixture replay never opens a socket.
+if (values.managed) {
+  const { configureAiTransportBaseHost } = await import("../../src/llm/ai-transport-host.js");
+  configureAiTransportBaseHost();
+}
 if (!replay) {
   for (let port = 41000; ; port++) {
     try {
@@ -268,13 +282,15 @@ if (!replay) {
 const address = server.address();
 assert(replay || (address && typeof address !== "string"));
 const model: Model = {
-  id: "fixture",
+  id: nativeFixture ? "gpt-6-astra" : "fixture",
   name: "Synthetic fixture",
   provider: "openai",
   api: values.api === "responses" ? "openai-responses" : "openai-completions",
-  baseUrl: replay
-    ? "https://fixture.invalid/v1"
-    : `http://127.0.0.1:${address && typeof address !== "string" ? address.port : 41000}/v1`,
+  baseUrl: nativeFixture
+    ? "https://api.openai.com/v1"
+    : replay
+      ? "https://fixture.invalid/v1"
+      : `http://127.0.0.1:${address && typeof address !== "string" ? address.port : 41000}/v1`,
   reasoning: true,
   input: ["text"],
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -297,8 +313,37 @@ const observedStream = values.diagnostics
       suppressPluginHooks: true,
     })
   : stream;
-const context = {
-  messages: [{ role: "user" as const, content: "Run a synthetic lookup.", timestamp: 1 }],
+const user = { role: "user" as const, content: "Run a synthetic lookup.", timestamp: 1 };
+const context: Context = {
+  messages: [
+    ...Array.from({ length: historyTurns }, (_, index) => [
+      freezeJsonSnapshot({
+        role: "user" as const,
+        content: `Synthetic history question ${index}. ${delta.repeat(24)}`,
+        timestamp: index * 2,
+      }),
+      freezeJsonSnapshot({
+        role: "assistant" as const,
+        content: [
+          { type: "text" as const, text: `Synthetic history answer ${index}. ${delta.repeat(24)}` },
+        ],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { ...model.cost, total: 0 },
+        },
+        stopReason: "stop" as const,
+        timestamp: index * 2 + 1,
+      }),
+    ]).flat(),
+    nativeFixture ? freezeJsonSnapshot(user) : user,
+  ],
   tools: [
     {
       name: "lookup",
@@ -311,12 +356,18 @@ const context = {
     },
   ],
 };
+const stateScope = nativeFixture
+  ? claimConversationProviderState("responses-stream-measure")
+  : undefined;
 let eventCount = 0;
 const run = async (hash?: ReturnType<typeof createHash>) => {
   const options = {
     apiKey: "synthetic-fixture-key",
     transport: "sse" as const,
     firstEventTimeoutMs,
+    ...(nativeFixture
+      ? { reasoningEffort: "low" as const, [PROVIDER_STATE_SCOPE]: stateScope }
+      : {}),
   };
   const result = await observedStream(model, context, options);
   let terminal = false;
@@ -341,6 +392,14 @@ const run = async (hash?: ReturnType<typeof createHash>) => {
 };
 const inspector = new Session();
 let stopCounting: ReturnType<typeof promiseHooks.createHook> | undefined;
+const httpMetrics = values["outbound-http-metrics"]
+  ? await import("../../src/infra/net/outbound-http-body-metrics.js")
+  : undefined;
+const stopHttpMetrics = httpMetrics?.observeOutboundHttpBodies();
+const stallMonitor = values["stall-monitor"]
+  ? (await import("../../src/infra/main-thread-stall.js")).createMainThreadStallMonitor()
+  : undefined;
+stallMonitor?.setEventLoopSampling(true);
 try {
   capture = true;
   const hash = createHash("sha256");
@@ -348,6 +407,9 @@ try {
   capture = false;
   const eventHash = hash.digest("hex");
   const requestHash = createHash("sha256").update(capturedRequest).digest("hex");
+  if (nativeFixture) {
+    await writeFile(`${values.output}.request.json`, capturedRequest);
+  }
   for (let i = 0; i < warmup; i++) {
     await run();
   }
@@ -365,10 +427,17 @@ try {
   const cpuStart = process.cpuUsage();
   const threadStart = process.threadCpuUsage();
   const start = performance.now();
-  for (let i = 0; i < turns; i++) {
+  const timedRun = async () => {
     const turnStart = performance.now();
     await run();
     turnTimings.push(performance.now() - turnStart);
+  };
+  for (let i = 0; i < turns; i += concurrency) {
+    if (concurrency === 1) {
+      await timedRun();
+    } else {
+      await Promise.all(Array.from({ length: concurrency }, timedRun));
+    }
   }
   const elapsedMs = performance.now() - start;
   const cpu = process.cpuUsage(cpuStart);
@@ -387,6 +456,10 @@ try {
     mode: values.mode,
     turns,
     warmup,
+    concurrency,
+    wireBatchSize,
+    historyTurns,
+    nativeFixture,
     deltas: turns * deltasPerTurn,
     requests,
     eventCount,
@@ -404,13 +477,21 @@ try {
     sampledBytesPer1000Deltas:
       sampledBytes === undefined ? undefined : (sampledBytes * 1000) / (turns * deltasPerTurn),
     hostLoad,
+    outboundHttp: httpMetrics?.getOutboundHttpBodyMetrics(),
     memory: process.memoryUsage(),
   };
   await writeFile(values.output, `${JSON.stringify(result, null, 2)}\n`);
   console.log(JSON.stringify(result));
 } finally {
   stopCounting?.();
+  stopHttpMetrics?.();
+  stallMonitor?.stop();
   inspector.disconnect();
+  if (values.managed) {
+    const { closeProviderTransportDispatcherPool } =
+      await import("../../src/agents/provider-transport-dispatcher-pool.js");
+    await closeProviderTransportDispatcherPool();
+  }
   if (!replay) {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => {

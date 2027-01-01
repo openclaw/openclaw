@@ -1,7 +1,4 @@
-import {
-  splitSystemPromptCacheBoundary,
-  stripSystemPromptCacheBoundary,
-} from "@openclaw/ai/internal/shared";
+import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import {
   convertGoogleTools,
   mergeTransportHeaders,
@@ -39,11 +36,8 @@ import {
   resolveCacheRetention,
   resolveExplicitCachedContent,
 } from "./prompt-cache-retention.js";
-import { prependRuntimeContextForModel } from "./run/runtime-context-prompt.js";
 
 const GOOGLE_PROMPT_CACHE_CUSTOM_TYPE = "openclaw.google-prompt-cache";
-// CachedContent metadata responses are tiny (name + expireTime); cap the read so
-// a buggy/hostile Google endpoint cannot stream an unbounded body into memory.
 const GOOGLE_PROMPT_CACHE_RESPONSE_MAX_BYTES = 1024 * 1024;
 const GOOGLE_PROMPT_CACHE_RETRY_BACKOFF_MS = 10 * 60_000;
 const GOOGLE_PROMPT_CACHE_SHORT_REFRESH_WINDOW_MS = 30_000;
@@ -149,7 +143,6 @@ async function appendGooglePromptCacheEntry(
     if (err instanceof SessionTranscriptWriterClaimReboundError) {
       throw err;
     }
-    // ignore persistence failures
   }
 }
 
@@ -227,11 +220,10 @@ export async function prepareGooglePromptCacheStreamFn(
 
   const inner = params.streamFn;
   return async (model, context, options) => {
-    const split = splitSystemPromptCacheBoundary(context.systemPrompt ?? "");
     const systemPrompt = sanitizeTransportPayloadText(
-      stripSystemPromptCacheBoundary(split?.stablePrefix ?? ""),
+      stripSystemPromptCacheBoundary(context.systemPrompt ?? ""),
     );
-    if (!split || !systemPrompt.trim()) {
+    if (!systemPrompt.trim()) {
       return inner(model, context, options);
     }
     const tools = convertGoogleTools(context.tools ?? []);
@@ -405,7 +397,6 @@ export async function prepareGooglePromptCacheStreamFn(
           ...result,
         });
       } else if (!reusableCachedContent) {
-        // Failed refreshes keep their still-valid resource; only creation failures back off.
         await appendGooglePromptCacheEntry(sessionManager, {
           status: "failed",
           ...entryMetadata,
@@ -430,19 +421,9 @@ export async function prepareGooglePromptCacheStreamFn(
       {
         ...context,
         systemPrompt: undefined,
-        // Only a ready cache owns the stable system instructions. Keep fallback
-        // requests intact, and never persist this per-request suffix projection.
-        messages: prependRuntimeContextForModel(
-          context.messages,
-          sanitizeTransportPayloadText(stripSystemPromptCacheBoundary(split.dynamicSuffix)),
-        ),
       },
-      // A provider cache resource belongs to its credential scope; inference
-      // must not rotate to another project's API key while referencing it.
       { ...options, headers },
       (payload) => {
-        // Retain canonical schemas for argument decoding and replay, but the
-        // cache resource owns their wire declarations and calling config.
         delete payload.tools;
         delete payload.toolConfig;
         payload.cachedContent = cachedContent;

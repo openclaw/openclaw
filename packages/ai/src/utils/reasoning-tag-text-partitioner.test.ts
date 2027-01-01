@@ -123,7 +123,6 @@ describe("createReasoningTagTextPartitioner", () => {
       return vi
         .spyOn(reasoningTagParser, name)
         .mockImplementation((text: string, ...args: unknown[]) => {
-          // Bound reparsed input independently of runner speed, and fail before quadratic work.
           parsedCharacters += text.length;
           expect(parsedCharacters).toBeLessThanOrEqual(input.length * 4);
           return Reflect.apply(original, undefined, [text, ...args]);
@@ -187,6 +186,13 @@ describe("createReasoningTagTextPartitioner", () => {
     ]);
     expect(partitioner.flush()).toEqual([]);
   });
+  it("streams prose after successive code spans without losing later tag ownership", () => {
+    for (const chunk of ["- Use `one` and `two`. ", "Ordinary prose.\n\n", "  More prose. "]) {
+      expect(collect(partitioner.pushVisible(chunk))).toEqual({ text: chunk, thinking: "" });
+    }
+    const rest = pushChunks(["`<th", "ink>literal</think>` <internal>private</internal>Done"]);
+    expect(collect(rest)).toEqual({ text: "`<think>literal</think>` Done", thinking: "" });
+  });
   it("retains unresolved link context after releasing a stable code span", () => {
     expect(
       collect(pushChunks(["Use `code` now [label](", "url`x) <think>private</think> (y`) after"])),
@@ -216,7 +222,6 @@ describe("createReasoningTagTextPartitioner", () => {
   });
   it("keeps a literal reasoning close private when the next delta confirms a table", () => {
     expect(partitioner.pushVisible("<think>\n```ts\nconst hidden = true;\n``")).toEqual([]);
-    // Until the delimiter row arrives, the first two backticks can pair across cells.
     const header = partitioner.pushVisible(
       "`\n| ` | `</think><final>PRIVATE_IN_TABLE</final>` |\n",
     );
@@ -284,6 +289,51 @@ describe("createReasoningTagTextPartitioner", () => {
     expect(partitioner.flush()).toEqual([
       { kind: "thinking", text: "\n```ts\nliteral </think> still private" },
     ]);
+  });
+  it.each([
+    ["</thi", "nk>echo", "</think>echo", 5],
+    ["<think>echo</thi", "nk>echo", "echo", 0],
+    ["<internal>echo</internal>ec", "ho", "echo", 2],
+    ["<think/>ec", "ho", "echo", 2],
+    ["`<thi", "nk>`echo", "`<think>`echo", 5],
+  ] as const)("marks only visible held text across %s and %s", (held, live, text, length) => {
+    const stream = createReasoningTagTextPartitioner({ markBufferedText: true });
+    const deltas = stream.pushVisible(held + live, held.length);
+    expect(deltas.filter((delta) => delta.kind === "text")).toEqual([
+      { kind: "text", text, ...(length ? { bufferedPrefixLength: length } : {}) },
+    ]);
+    expect(stream.flush()).toEqual([]);
+  });
+  it.each(["internal", "think", "thinking", "mm:reasoning"])(
+    "preserves recovered %s inside a malformed quoted tag at every held boundary",
+    (tag) => {
+      const prefix = '<think data-x="';
+      const suffix = '"<final>Answer</final>';
+      const opening = "<thinking/>";
+      const hidden = `<${tag}>secret</${tag}>`;
+      const source = opening + prefix + hidden + suffix;
+      for (let boundary = 0; boundary <= source.length; boundary++) {
+        const stream = createReasoningTagTextPartitioner({ markBufferedText: true });
+        const deltas = stream.pushVisible(source, boundary);
+        const held = Math.max(0, boundary - opening.length);
+        const expectedHeld =
+          Math.min(held, prefix.length) + Math.max(0, held - prefix.length - hidden.length);
+        expect(collect(deltas), String(boundary)).toEqual({
+          text: prefix + suffix,
+          thinking: tag === "internal" ? "" : "secret",
+        });
+        expect(
+          deltas.reduce((sum, delta) => sum + (delta.bufferedPrefixLength ?? 0), 0),
+          String(boundary),
+        ).toBe(expectedHeld);
+        expect(stream.flush()).toEqual([]);
+      }
+    },
+  );
+  it("marks an unclosed tag's recovered text as held until flush", () => {
+    const stream = createReasoningTagTextPartitioner({ markBufferedText: true });
+    expect(stream.pushVisible("<think>echo")).toEqual([]);
+    expect(stream.flush()).toEqual([{ kind: "text", text: "echo", bufferedPrefixLength: 4 }]);
   });
   it("recovers fully wrapped unclosed visible-mode text on flush", () => {
     expect(partitioner.pushVisible("<think>Visible answer from a malformed local model")).toEqual(

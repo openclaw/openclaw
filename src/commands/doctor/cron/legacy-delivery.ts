@@ -1,4 +1,3 @@
-// Legacy cron delivery hint migration from top-level payload fields to delivery objects.
 import { z } from "zod";
 import {
   DeliveryThreadIdFieldSchema,
@@ -7,7 +6,6 @@ import {
   parseOptionalField,
 } from "../../../cron/delivery-field-schemas.js";
 
-/** Normalize delivery and strip consumed legacy delivery fields from the payload. */
 export function normalizeLegacyDeliveryInput(params: {
   delivery?: Record<string, unknown> | null;
   payload?: Record<string, unknown> | null;

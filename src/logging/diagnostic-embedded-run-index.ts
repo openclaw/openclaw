@@ -1,4 +1,3 @@
-// Re-arming a work key can advance its sequence without changing Map iteration order.
 export function resolveCurrentDiagnosticRun<TOwner extends { runId: string; sequence: number }>(
   owners: Iterable<TOwner>,
 ): TOwner | undefined {

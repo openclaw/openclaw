@@ -522,7 +522,6 @@ describe("plugin registry facade", () => {
 
   it("projects a config policy change over the persisted inventory without rescanning", async () => {
     const { env, extensionsDir, load, persist } = profileFixture();
-    // Bundled plugins are disabled here, so the default memory slot owner is absent.
     const enabled: OpenClawConfig = { plugins: { slots: { memory: "none" } } };
     const installed = await persist(enabled);
     expect(installed.snapshot.plugins.map((plugin) => [plugin.pluginId, plugin.enabled])).toEqual([
@@ -533,7 +532,6 @@ describe("plugin registry facade", () => {
     };
     const readdir = vi.spyOn(fs, "readdirSync");
     const result = load(disabled);
-    // Discovery lists the extensions root; freshness checks may still read plugin dirs.
     expect(readdir.mock.calls.filter(([dir]) => String(dir) === extensionsDir)).toEqual([]);
     expect(result.diagnostics.map((diagnostic) => diagnostic.code)).toEqual([
       "persisted-registry-stale-policy",
@@ -550,7 +548,6 @@ describe("plugin registry facade", () => {
       plugins: { slots: { memory: "none" }, entries: { demo: { enabled: false } } },
     };
     await persist(disabled);
-    // Freshness tolerates missing files only while the persisted record is disabled.
     fs.rmSync(pluginRoot, { recursive: true, force: true });
     clearPluginMetadataLifecycleCaches();
 

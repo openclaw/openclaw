@@ -1,4 +1,3 @@
-// Slack tests cover format plugin behavior.
 import { describe, expect, it } from "vitest";
 import {
   chunkSlackMrkdwnText,
@@ -195,7 +194,6 @@ describe("normalizeSlackOutboundText", () => {
 
   it("handles nested list items", () => {
     const res = normalizeSlackOutboundText("- item\n  - nested");
-    // markdown-it correctly parses this as a nested list
     expect(res).toBe("• item\n  • nested");
   });
 

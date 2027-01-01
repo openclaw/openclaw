@@ -1,22 +1,17 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-/** Preparation work; timings overlap when different owners prepare concurrently. */
 export type PluginGenerationMetrics = {
   captures: number;
   captureReuse: number;
   packageFiles: number;
   dependencyFiles: number;
-  /** Logical byte size selected from the original tree, excluding retained ordinary content. */
   originalBytes: number;
-  /** Logical bytes copied; filesystem cloning may avoid physical block transfers. */
   copiedBytes: number;
   receiptPasses: number;
   receiptFileReads: number;
   receiptReadBytes: number;
   hashReadBytes: number;
-  /** Worker-observed operation duration, including admission and callback waits. */
   workerMs: number;
-  /** Host-observed round-trip duration; overlaps workerMs, not host CPU time. */
   hostMs: number;
 };
 

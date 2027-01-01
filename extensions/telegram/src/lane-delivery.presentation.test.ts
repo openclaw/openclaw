@@ -16,15 +16,8 @@ const statusPayload = (text: string) => ({
   presentationTextMode: "fallback" as const,
   presentation: { blocks: [statusTable] },
 });
-const canonicalPayload = (presentationTextMode?: "fallback") => ({
-  text: "Summary",
-  presentationTextMode,
-  presentation: {
-    blocks: [
-      statusTable,
-      { type: "buttons" as const, buttons: [{ label: "Unavailable", value: "x".repeat(65) }] },
-    ],
-  },
+const statusWithButton = (label: string) => ({
+  blocks: [statusTable, { type: "buttons" as const, buttons: [{ label, value: "x".repeat(65) }] }],
 });
 const renderFinal = (payload: ReplyPayload) =>
   resolveFinalTelegramPresentationText({
@@ -67,7 +60,11 @@ describe("createLaneTextDeliverer streamed presentation finals", () => {
 });
 describe("streamed final canonical presentation text", () => {
   it.each([undefined, "fallback"] as const)("renders unencodable controls as text (%s)", (mode) => {
-    const rendered = renderFinal(canonicalPayload(mode));
+    const rendered = renderFinal({
+      text: "Summary",
+      presentationTextMode: mode,
+      presentation: statusWithButton("Unavailable"),
+    });
     for (const text of ["<table>", "Unavailable", ...(mode ? [] : ["Summary"])]) {
       expect(rendered).toContain(text);
     }
@@ -76,15 +73,7 @@ describe("streamed final canonical presentation text", () => {
   it("does not duplicate a dropped-control label", () => {
     const payload: ReplyPayload = {
       text: "Status summary\n\n- Copy manually",
-      presentation: {
-        blocks: [
-          statusTable,
-          {
-            type: "buttons",
-            buttons: [{ label: "Copy manually", value: "x".repeat(65) }],
-          },
-        ],
-      },
+      presentation: statusWithButton("Copy manually"),
     };
     markTelegramDroppedControlFallback(payload, "Status summary", payload.text ?? "");
     const rendered = renderFinal(payload);

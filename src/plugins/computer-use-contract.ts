@@ -66,7 +66,6 @@ export function parseScreenSnapshotParamsJSON(
   return parseParamsJSON(paramsJSON, validateScreenSnapshotParams);
 }
 
-/** Validate one provider result envelope. */
 export function parseComputerActResult(value: unknown): ComputerActResult {
   if (!validateComputerActResult(value)) {
     throw new Error(`${COMPUTER_CONTRACT_MISMATCH}: invalid computer.act result`);
@@ -74,7 +73,6 @@ export function parseComputerActResult(value: unknown): ComputerActResult {
   return value;
 }
 
-/** Validate one bounded Computer Use declaration carried by a node connect. */
 export function parseComputerUseCapabilityDescriptor(
   value: unknown,
 ): ComputerUseCapabilityDescriptor {
@@ -84,7 +82,6 @@ export function parseComputerUseCapabilityDescriptor(
   return value;
 }
 
-/** Validate and project a `screen.snapshot` result without retaining unknown fields. */
 export function parseScreenSnapshotResult(value: unknown): ScreenSnapshotResult {
   if (!validateScreenSnapshotResult(value)) {
     throw new Error("invalid screen.snapshot payload");

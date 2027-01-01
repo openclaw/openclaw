@@ -1,4 +1,3 @@
-// Playback transcode policy and lazy media-store cache ownership.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { sameFileIdentity, type ExactFileIdentity } from "@openclaw/fs-safe/advanced";
@@ -37,10 +36,6 @@ type PlaybackPolicyEntry = {
   target: { contentType: string; extension: `.${string}` };
 };
 
-/**
- * Native means safe across the supported browser, AVPlayer, and ExoPlayer clients.
- * Client-specific formats stay in the transcode path because metadata cannot know its consumer.
- */
 const PLAYBACK_TRANSCODE_POLICY = {
   audio: {
     nativeMimeTypes: [
@@ -100,7 +95,6 @@ const PLAYBACK_TRANSCODE_POLICY = {
   },
 } as const satisfies Record<PlaybackMediaKind, PlaybackPolicyEntry>;
 
-/** Returns whether a sniffed audio/video type needs the cross-client playback target. */
 function resolvePlaybackMode(
   mimeType: string,
   policy: PlaybackPolicyEntry,
@@ -125,7 +119,6 @@ function resolvePlaybackInputFormat(
     : undefined;
 }
 
-/** Combines selected audio/video codec facts without letting unknown facts hide incompatibility. */
 function resolveNativePlaybackCodecCompatibility(
   kind: PlaybackMediaKind,
   mimeType: string,
@@ -247,7 +240,6 @@ const playbackInspectionJobs = new Map<string, PlaybackInspectionJob>();
 const playbackInspectionPermits = createPermitPool(2);
 const log = createSubsystemLogger("media/playback");
 
-/** Hashes the immutable source identity used by playback cache file names. */
 function createPlaybackTranscodeCacheKey(source: PlaybackSourceIdentity): string {
   return sha256Hex(
     JSON.stringify([
@@ -424,7 +416,6 @@ async function inspectPlaybackSource(params: PlaybackSourceParams): Promise<Play
           release();
         }
       })().finally(() => {
-        // A canceled pending job can be replaced before its promise settles.
         if (playbackInspectionJobs.get(cacheKey) === created) {
           playbackInspectionJobs.delete(cacheKey);
         }
@@ -450,7 +441,6 @@ async function inspectPlaybackSource(params: PlaybackSourceParams): Promise<Play
   }
 }
 
-/** Shares display metadata and playback classification by file identity. */
 export async function resolvePlaybackMetadataForSource(
   params: PlaybackSourceParams,
 ): Promise<MediaProbeResult & { playback?: PlaybackMode }> {
@@ -480,7 +470,6 @@ function playbackDurationsMatch(sourceDurationMs: number, outputDurationMs: numb
   );
 }
 
-/** Returns quickly for full encodes; gives a lossless remux a brief chance to avoid polling. */
 export async function resolvePlaybackTranscode(
   params: PlaybackSourceParams,
 ): Promise<PlaybackTranscodeResolution> {
@@ -575,7 +564,6 @@ export async function resolvePlaybackTranscode(
       async (workspace) => {
         const inputName = makePlaybackInputFileName(source.path, params.mimeType);
         const stagingName = `.${inputName}.stage`;
-        // Keep private-store admission without its full-payload buffering path.
         await workspace.store.write(stagingName, "", { durable: false });
         const inputRoot = await workspace.store.root();
         let inputPath: string;
@@ -599,11 +587,9 @@ export async function resolvePlaybackTranscode(
           ) {
             throw new Error("Playback source changed during transcode read");
           }
-          // Keep the writer live so replacement cannot reuse its inode before verification.
           await inputRoot.move(stagingName, inputName);
           await using input = await inputRoot.open(inputName);
           const stat = await input.handle.stat({ bigint: true });
-          // The move owns its path checks; bind its result to our completed writer.
           if (
             !sameFileIdentity(inputIdentity, stat) ||
             stat.size !== BigInt(source.size) ||
@@ -711,9 +697,7 @@ export async function resolvePlaybackTranscode(
         if (inspection.remux) {
           try {
             return await renderPlayback(["-c", "copy"]);
-          } catch {
-            // Some QuickTime tracks still cannot be copied into a valid MP4. Re-encode as before.
-          }
+          } catch {}
         }
         return await renderPlayback(encodeArgs);
       },

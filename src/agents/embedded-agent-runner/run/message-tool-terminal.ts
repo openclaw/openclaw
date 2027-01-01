@@ -8,6 +8,8 @@ import {
   resolveAgentAssistantTurnId,
 } from "../../../../packages/agent-core/src/tool-execution-context.js";
 import type { SourceReplyDeliveryMode } from "../../../auto-reply/get-reply-options.types.js";
+import type { ReplyOperation } from "../../../sessions/session-controller.contracts.js";
+import { markOriginalSourceReplyDelivered } from "../../../sessions/session-controller.original-reply.js";
 import {
   isDeliveredMessageToolOnlySourceReplyResult,
   resolveMessageToolSourceReplyFinal,
@@ -22,7 +24,10 @@ import { captureToolAuthoredSourceReply } from "../../embedded-agent-tool-author
 import type { AfterToolCallContext, AfterToolCallResult, Agent } from "../../runtime/index.js";
 import { normalizeToolPolicyName } from "../../tool-policy-shared.js";
 import { isToolResultError, readToolResultDetails } from "../../tool-result-error.js";
-import { createSourceReplyBatchCompletion } from "../../tool-source-reply-completion.js";
+import {
+  consumeSavedProgressCard,
+  createSourceReplyBatchCompletion,
+} from "../../tool-source-reply-completion.js";
 import { isResumingAlreadyPendingSessionsYieldResult } from "../../tools/sessions-yield-tool.js";
 
 type MessageToolTerminalRoute = Omit<
@@ -40,12 +45,6 @@ function argsRecordForToolCall(context: AfterToolCallContext): Record<string, un
   return asOptionalRecord(context.args) ?? asOptionalRecord(context.toolCall.arguments) ?? {};
 }
 
-/**
- * Admits a complete batch of direct tool-authored replies from the finalized
- * message results, after message_end extensions and persistence have settled.
- * Any failed or unhandled sibling leaves the entire batch with the model; no
- * partial reply is queued that could hide the continuation or its failure.
- */
 export function installToolAuthoredSourceReplyTerminalHook(params: {
   agent: Agent;
   sourceReplyCapableToolNames?: ReadonlySet<string>;
@@ -101,17 +100,31 @@ export function installToolAuthoredSourceReplyTerminalHook(params: {
   };
 }
 
+/** A recorded structured_output is a collector's answer, even beside non-terminal sibling calls. */
+export function installSwarmCollectorTerminalHook(agent: Agent): void {
+  const previous = getInternalToolTurnCompletion(agent);
+  setInternalToolTurnCompletion(
+    agent,
+    (context) =>
+      previous?.(context) === true ||
+      context.toolResults.some(
+        (result) =>
+          result.toolName === "structured_output" &&
+          context.terminalToolCallIds.has(result.toolCallId),
+      ),
+  );
+}
+
 export function installMessageToolTerminalHook(
   params: MessageToolTerminalRoute & {
     agent: Agent;
     onDeliveredSourceReply?: () => void;
+    progressCardRefreshOperation?: ReplyOperation;
+    isOptionalSettleWake?: () => boolean;
   },
 ): void {
   const finalReplyInputs = new Set<object>();
-  // Per input: a steered or queued input must deliver its own reply before its yield ends it.
   const deliveredReplyInputs = new WeakSet<object>();
-  // Inputs that ran a tool and have no final reply yet. A final reply completes its own
-  // input first, else the oldest open one; the run ends on it only when none stay open.
   const openInputs = new Set<object>();
   const answeredInputs = new WeakSet<object>();
   const completeInput = (input: object): boolean => {
@@ -124,16 +137,20 @@ export function installMessageToolTerminalHook(
   };
   const nestedCompletion = createSourceReplyBatchCompletion();
   const previousCompletion = getInternalToolTurnCompletion(params.agent);
-  // Let sibling tools settle, then finish without another model request.
   setInternalToolTurnCompletion(params.agent, (context) => {
     const directFinal = finalReplyInputs.has(context.inputScope);
-    const completed = nestedCompletion.complete(
-      context.toolResults,
-      directFinal,
-      context.inputScope,
-    );
+    const batch = nestedCompletion.complete(context.toolResults, directFinal, context.inputScope);
     finalReplyInputs.clear();
-    // A nested final send ends the run under the same open-input rule as a direct one.
+    const saved = consumeSavedProgressCard(
+      context.inputScope,
+      batch.inputSettled,
+      context.toolResults,
+    );
+    const completed =
+      (saved &&
+        params.progressCardRefreshOperation &&
+        markOriginalSourceReplyDelivered(params.progressCardRefreshOperation)) ||
+      batch.delivered;
     return (
       previousCompletion?.(context) === true ||
       (completed && (directFinal || completeInput(context.inputScope)))
@@ -145,11 +162,13 @@ export function installMessageToolTerminalHook(
     if (inputScope && !answeredInputs.has(inputScope)) {
       openInputs.add(inputScope);
     }
-    // Capture private cell identity before presentation can replace or reject its result.
     nestedCompletion.observe(context.result);
     const toolName = context.toolCall.name;
     const toolArgs = argsRecordForToolCall(context);
-    const final = resolveMessageToolSourceReplyFinal(toolArgs, params.messageToolFinalByDefault);
+    const final = resolveMessageToolSourceReplyFinal(toolArgs, params.messageToolFinalByDefault, {
+      assistantMessage: context.assistantMessage,
+      toolCallId: context.toolCall.id,
+    });
     const extractionArgs =
       toolName === "message" &&
       params.currentProvider &&
@@ -166,7 +185,6 @@ export function installMessageToolTerminalHook(
         toolName,
         args: toolArgs,
         result: hookResult ?? context.result,
-        // Middleware may retain a delivery summary while redacting its source receipt.
         hookResult: context.result,
         isError: hookResult?.isError ?? context.isError,
         allowExplicitSourceRoute: isDeliveredMessagingToolSendToCurrentSource({
@@ -175,7 +193,6 @@ export function installMessageToolTerminalHook(
           deliveredPayload: context.result,
         }),
       });
-    // Presentation hooks cannot revoke delivery or finality already committed by the tool.
     let delivered = isDelivered();
     let hookResult: AfterToolCallResult | undefined;
     let endsRun = false;
@@ -194,12 +211,11 @@ export function installMessageToolTerminalHook(
         params.onDeliveredSourceReply?.();
       }
     }
-    // The visible reply already went out and an earlier turn's wake resumes this session.
     const endsAfterPendingYield =
       inputScope !== undefined &&
-      deliveredReplyInputs.has(inputScope) &&
       !context.isError &&
-      isResumingAlreadyPendingSessionsYieldResult(toolName, context.result);
+      isResumingAlreadyPendingSessionsYieldResult(toolName, context.result) &&
+      (deliveredReplyInputs.has(inputScope) || params.isOptionalSettleWake?.() === true);
     if (endsAfterPendingYield) {
       finalReplyInputs.add(inputScope);
     }

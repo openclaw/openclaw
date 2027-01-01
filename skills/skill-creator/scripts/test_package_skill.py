@@ -18,6 +18,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 
 import package_skill as package_skill_module
+import quick_validate
 
 package_skill = package_skill_module.package_skill
 
@@ -37,7 +38,7 @@ class TestPackageSkillSecurity(TestCase):
 
     def package_names(self, skill_dir, out_dir):
         result = package_skill(str(skill_dir), str(out_dir))
-        self.assertEqual(result, out_dir / f"{skill_dir.name}.skill")
+        self.assertEqual(result, out_dir.resolve() / f"{skill_dir.name}.skill")
         with zipfile.ZipFile(result) as archive:
             return archive.namelist()
 
@@ -80,6 +81,18 @@ class TestPackageSkillSecurity(TestCase):
                 self.assertIsNone(package_skill(str(skill_dir), str(destination)))
                 self.assertEqual(skill_file.read_bytes(), original)
                 self.assertFalse((self.temp_dir / "fresh" / "normal-skill.skill").exists())
+
+    def test_rejects_unterminated_descriptions_without_pyyaml(self):
+        skill_dir = self.create_skill()
+        out_dir = self.temp_dir / "out"
+        with patch.object(quick_validate, "yaml", None):
+            for description in ('"unfinished', "'unfinished", r'"escaped\"', "'it''s open", '\n  "open'):
+                with self.subTest(description=description):
+                    (skill_dir / "SKILL.md").write_text(
+                        f"---\nname: test-skill\ndescription: {description}\n---\n"
+                    )
+                    self.assertIsNone(package_skill(str(skill_dir), str(out_dir)))
+                    self.assertFalse((out_dir / "test-skill.skill").exists())
 
     def test_failed_write_preserves_output_and_cleans_staging(self):
         skill_dir = self.create_skill("failed-skill")

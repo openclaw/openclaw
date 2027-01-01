@@ -221,7 +221,6 @@ it.each([
   expectAnswer();
   expect(state.chatReasoning).toBeNull();
   if (order === "after") {
-    // An intervening older snapshot must retain the reducer-owned live final.
     await loadChatHistory(state);
     expect(state.chatMessages.map(extractThinkingCached)).toContain(text);
     persistReasoning(text, false, { appended, displayed });
@@ -423,8 +422,13 @@ it("keeps persisted tool-step reasoning visible until its run finishes", async (
       expect.stringContaining(thoughts[2]),
     ]);
   };
+  const worked = () =>
+    container.querySelectorAll<HTMLButtonElement>(
+      ".chat-work-group > .chat-activity-group__summary",
+    );
   show();
   await waitForSolid(expectSteps);
+  await waitForSolid(() => expect(worked()).toHaveLength(1));
   for (const index of [0, 1]) {
     const message = toolMessage(index, runId, thoughts[index]!, 1_050 + index * 100);
     agent(
@@ -447,10 +451,6 @@ it("keeps persisted tool-step reasoning visible until its run finishes", async (
   show();
   await waitForSolid(expectSteps);
 
-  const worked = () =>
-    container.querySelectorAll<HTMLButtonElement>(
-      ".chat-work-group > .chat-activity-group__summary",
-    );
   expect(worked()).toHaveLength(1);
   worked()[0]!.click();
   show();

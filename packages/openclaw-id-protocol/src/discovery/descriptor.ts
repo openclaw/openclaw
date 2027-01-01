@@ -1,5 +1,3 @@
-// ClawDescriptor: what the Gateway publishes and Discovery serves. Untrusted for clients.
-
 import { canonicalize } from "../jcs.js";
 import type { Ed25519PublicKey } from "../keys.js";
 import { isClawId, isEd25519PublicKey } from "../keys.js";
@@ -19,34 +17,17 @@ import {
 } from "../statements/verify.js";
 import { checkVersion, SUPPORTED_DESCRIPTOR_VERSIONS, type DescriptorVersion } from "../version.js";
 
-/**
- * Published by the Gateway, stored and served by Discovery. Clients verify it with
- * `verifyBindingForPin(descriptorEvidence(descriptor), pin, ...)` before dialing;
- * nothing in it is trusted because Discovery served it.
- */
 export type ClawDescriptor = {
-  /** Descriptor version. v1 is the stable bootstrap every client reads (docs/versioning.md). */
   v: DescriptorVersion;
   claw_id: string;
   transport: "iroh";
-  /** Untrusted routing hint: the relay K_srv is homed on. */
   relay_url: string;
-  /** The claw's owner root public key (clients check it against their pinned fingerprint). */
   root_pub: Ed25519PublicKey;
-  /** Current ServerBinding, signed by R. */
   binding: SignedStatement<"ServerBinding">;
-  /**
-   * Only after an owner reset, and only with the binding the reset created: the previous root
-   * and binding and the K_gw-signed RootReset. Absent otherwise (docs/discovery.md, "Owner reset").
-   */
   reset?: RootResetEvidence;
   published_at: UnixSeconds;
 };
 
-/**
- * Result of {@link parseClawDescriptor}. `unsupported_version` is a well-formed descriptor (or
- * binding envelope) version this build does not implement: the client needs an update.
- */
 export type DescriptorParse =
   | { ok: true; descriptor: ClawDescriptor }
   | { ok: false; code: "malformed" | "unsupported_version"; detail: string };
@@ -83,14 +64,12 @@ function isRelayUrl(value: unknown): boolean {
   }
 }
 
-/** Validates the shape of an untrusted descriptor (statements included). Does not verify signatures. */
 export function parseClawDescriptor(value: unknown): DescriptorParse {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return malformed("descriptor must be an object");
   }
   // SAFETY: the guard above rejected non-objects, null and arrays.
   const record = value as Record<string, unknown>;
-  // The version comes first: a later version may add fields this build does not know.
   const version = checkVersion(record.v, SUPPORTED_DESCRIPTOR_VERSIONS);
   if (version.kind === "unsupported") {
     return {
@@ -140,8 +119,6 @@ export function parseClawDescriptor(value: unknown): DescriptorParse {
   return { ok: true, descriptor: value as ClawDescriptor };
 }
 
-// Shape of the reset evidence; null when valid. Whether it is consistent is for verifyRootReset,
-// so a forged reset fails on its signature or keys, never here.
 function parseResetEvidence(value: unknown): DescriptorParse | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return malformed("reset must be an object");
@@ -166,7 +143,6 @@ function parseResetEvidence(value: unknown): DescriptorParse | null {
   return null;
 }
 
-/** The untrusted binding material a client feeds into `verifyBindingForPin`. */
 export function descriptorEvidence(descriptor: ClawDescriptor): BindingEvidence {
   return {
     root_pub: descriptor.root_pub,
@@ -175,12 +151,6 @@ export function descriptorEvidence(descriptor: ClawDescriptor): BindingEvidence 
   };
 }
 
-/**
- * Discovery-side consistency check on publish: the binding verifies under the descriptor's own
- * root, and reset evidence, if present, is a valid reset from its previous binding to this one.
- * This catches Gateway bugs early; it is not a security check (Discovery pins nothing) and
- * clients verify again against their pin.
- */
 export async function checkDescriptorConsistency(
   descriptor: ClawDescriptor,
   options: VerifyOptions,
@@ -207,13 +177,6 @@ export async function checkDescriptorConsistency(
   return checked.ok ? verified : checked;
 }
 
-/**
- * Discovery's check for a republished descriptor whose root differs from the stored one. It is
- * accepted only as an owner reset from the stored descriptor: the reset evidence names the stored
- * root and binding (else `reset_mismatch`; none at all is `root_mismatch`), and
- * `verifyRootReset` passes with the stored binding as the current one, so the RootReset is signed
- * by the K_gw Discovery already holds for this claw.
- */
 export async function checkDescriptorRootReset(
   stored: ClawDescriptor,
   next: ClawDescriptor,

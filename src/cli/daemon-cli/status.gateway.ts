@@ -57,7 +57,6 @@ export async function resolveGatewayStatusSummary(params: {
     const message = error instanceof Error ? error.message.trim() : "";
     bindHostWarning = `Status is using fallback network details because interface discovery failed: ${message || "network interface discovery failed"}.`;
   }
-  // The local CLI uses loopback; custom and Tailnet binds also require that listener.
   const probeHost = "127.0.0.1";
   const probeUrlOverride = trimToUndefined(params.rpcUrlOverride) ?? null;
   const tlsEnabled = params.daemonCfg.gateway?.tls?.enabled === true;

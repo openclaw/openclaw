@@ -42,7 +42,13 @@ describe("convertMarkdownTables", () => {
     expect(rendered.endsWith(references)).toBe(true);
   });
 
+  it("skips an empty header-only table between paragraphs in native bullet mode", () => {
+    const input = "Before\n\n| | |\n| --- | --- |\n\nAfter";
+    expect(ir.markdownToIR(input, { tableMode: "bullets" }).text).toBe("Before\n\nAfter");
+  });
+
   it.each([
+    ["| Owner | Due |\n| --- | --- |", "• Owner\n• Due"],
     ["| A |\n| --- |\n| x |\n| y |", "• A: x\n\n• A: y"],
     ["| A | B |\n| --- | --- |\n| x | 1 |\n| | |\n| y | 2 |", "**x**\n• B: 1\n\n\n**y**\n• B: 2"],
   ])("preserves existing bullet spacing: %s", (input, expected) => {
@@ -65,6 +71,17 @@ describe("convertMarkdownTables", () => {
     const { text, styles } = ir.markdownToIR(rendered);
     expect(text).toBe(`${visible}\n• Price: 4`);
     expect(styles).toEqual([{ style: "bold", start: 0, end: visible.length }]);
+  });
+
+  it("keeps a trailing backslash inside the bold row label", () => {
+    const rendered = convertMarkdownTables(
+      "| Путь | Тип |\n| --- | --- |\n| C:\\Temp\\ | Файлы |",
+      "bullets",
+    );
+    const html = toHtml(rendered);
+
+    expect(html.match(/<strong>.*?<\/strong>/gu)).toEqual(["<strong>C:\\Temp\\</strong>"]);
+    expect(html).toContain("• Тип: Файлы");
   });
 
   it("preserves neighboring emphasis, code, escaped stars, and reference keys in a bold label", () => {
@@ -187,6 +204,51 @@ describe("convertMarkdownTables", () => {
       container,
       "<pre><code>| A   | B   |",
     ]);
+  });
+
+  it("preserves emphasized row labels when quoted tables become bullets", () => {
+    const seed = 20_261_130;
+    let state = seed;
+    const pickIndex = (count: number) => {
+      state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+      return Math.floor((state / 0x1_0000_0000) * count);
+    };
+    const pick = (choices: [string, ...string[]]) =>
+      choices[pickIndex(choices.length)] ?? choices[0];
+    const states = ["ready", "scheduled", "complete"];
+    const footer = "\n\nSee [the runbook][guide].\n\n[guide]: https://example.org/runbook";
+
+    for (let sample = 0; sample < 12; sample += 1) {
+      const quotePrefix = "> ".repeat(1 + (sample % 2));
+      const quote = (lines: string[]) =>
+        lines.map((line) => (quotePrefix + line).trimEnd()).join("\n") + footer;
+      const rows = states.map((status, row) => {
+        const name = pick(["deployment", "maintenance", "migration", "verification"]);
+        const qualifier = pick(["today", "this week", "after review"]);
+        const cut = 1 + pickIndex(name.length - 2);
+        const start = row === 0 ? 0 : cut;
+        const end = row === 2 ? name.length : start + 1 + pickIndex(name.length - start - 1);
+        const marked =
+          name.slice(0, start) + "**" + name.slice(start, end) + "**" + name.slice(end);
+        const label = (word: string) =>
+          row === 1
+            ? `[details][guide] *${qualifier}* ${word}`
+            : `${word} *${qualifier}* [details][guide]`;
+        return { styled: label(marked), plain: label(name), status };
+      });
+      const source = quote([
+        "| Task | State |",
+        "| --- | --- |",
+        ...rows.map(({ styled, status }) => `| ${styled} | ${status} |`),
+      ]);
+      const expected = quote(
+        rows.flatMap(({ plain, status }) => ["", `**${plain}**`, `• State: ${status}`]).slice(1),
+      );
+      expect(
+        toHtml(convertMarkdownTables(source, "bullets")),
+        `seed ${seed}, sample ${sample}\n${source}`,
+      ).toBe(toHtml(expected));
+    }
   });
 
   it("leaves table-shaped text inside fences untouched", () => {

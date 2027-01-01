@@ -65,7 +65,7 @@ export function parseCronStaggerMs(params: {
   return parsed;
 }
 
-const INVALID_CRON_TIMEZONE_MESSAGE =
+export const INVALID_CRON_TIMEZONE_MESSAGE =
   "Invalid --tz. Use an IANA timezone such as America/New_York.";
 
 export function parseCronTimezoneOption(value: unknown): string | undefined {
@@ -76,15 +76,12 @@ export function parseCronTimezoneOption(value: unknown): string | undefined {
   return timezone;
 }
 
-// Offset-less datetimes use the supplied IANA timezone instead of UTC.
 export function parseAt(input: string, tz?: string): string | null {
   const raw = input.trim();
   if (!raw) {
     return null;
   }
 
-  // If a timezone is provided and the input looks like an offset-less ISO datetime,
-  // resolve it in the given IANA timezone so users get the time they expect.
   if (tz && isOffsetlessIsoDateTime(raw)) {
     const parsed = parseOffsetlessIsoDateTimeInTimeZone(raw, tz);
     if (!parsed.ok) {

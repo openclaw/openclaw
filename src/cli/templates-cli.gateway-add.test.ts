@@ -10,8 +10,6 @@ import * as cliTestHelpers from "./templates-cli.test-helpers.js";
 
 const packageName = "@acme/demo-agent";
 
-// Keeps the real Gateway plan handler, registry client, downloader, extractor and reader;
-// only HTTP responses are controlled.
 async function invalidManifestRegistry(tempDirs: { make(prefix: string): string }) {
   const { root } = await cliTestHelpers.writePackageFixture(tempDirs);
   const manifestPath = join(root, "CLAW.md");

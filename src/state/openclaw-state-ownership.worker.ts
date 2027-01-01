@@ -1,3 +1,4 @@
+import { withStateMaintenanceWait } from "../infra/gateway-state-owner-cold-admission.js";
 import { routeLogsToStderr } from "../logging/console.js";
 import type { OpenClawStateOwnershipWorkerReply } from "./openclaw-state-ownership-worker.js";
 import {
@@ -23,6 +24,9 @@ function inspect(databasePath: string | undefined): OpenClawStateOwnershipWorker
   }
 }
 
-// Stdout carries only the JSON reply; raised console levels must not prefix it.
 routeLogsToStderr();
-process.stdout.write(JSON.stringify(inspect(process.argv[2])));
+const reply = withStateMaintenanceWait(
+  () => inspect(process.argv[2]),
+  Number(process.argv[3] ?? 0),
+);
+process.stdout.write(JSON.stringify(reply));

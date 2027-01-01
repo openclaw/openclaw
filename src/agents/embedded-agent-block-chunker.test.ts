@@ -79,6 +79,40 @@ function streamChunks(chunker: EmbeddedBlockChunker, source: string, delta: numb
   return capture;
 }
 
+function* numberStreamCases(minChars: number) {
+  for (let sample = 0; sample < 24; sample += 1) {
+    const components = Array.from({ length: 2 + (sample % 3) }, (_, index) =>
+      String(sample * 31 + index * 97)
+        .padStart(4, "0")
+        .slice(-(1 + ((sample + index) % 4))),
+    );
+    const number = `${sample % 2 ? "v" : ""}${components.join(".")}`;
+    const partitions = [
+      Array.from(number),
+      ...Array.from(number.matchAll(/\./g), ({ index }) => [
+        number.slice(0, index + 1),
+        number.slice(index + 1),
+      ]),
+    ];
+    for (const breakPreference of ["paragraph", "sentence"] as const) {
+      for (const [before, after] of [
+        ["Value ", " units"],
+        ["| Value | ", " GiB |"],
+      ] as const) {
+        const prefix = before.padStart(minChars, "x");
+        for (const partition of partitions) {
+          yield {
+            source: `${prefix}${number}${after}`,
+            deltas: [prefix, ...partition, after],
+            breakPreference,
+            number,
+          };
+        }
+      }
+    }
+  }
+}
+
 describe("EmbeddedBlockChunker", () => {
   it.each([
     ["prefix words ", "`a b`", "", "a b"],
@@ -205,7 +239,6 @@ describe("EmbeddedBlockChunker", () => {
   });
 
   it("completes Unicode code followed by a long whitespace run before force", async () => {
-    // A synchronous stalled drain needs an external deadline, not Vitest's in-process timer.
     const chunkerUrl = resolveRuntimeWorkerUrl(agentProcessTestEntrypoints.blockChunker);
     const result = await runNodeScript(
       (workerArgv) => [
@@ -369,6 +402,37 @@ describe("EmbeddedBlockChunker", () => {
     expect(chunker.bufferedText).toBe("");
   });
 
+  it.each([
+    [
+      "Chinese",
+      "今天天气很好，适合出门。我们去公园散步吧！晚上再一起吃饭好吗？",
+      ["今天天气很好，适合出门。", "我们去公园散步吧！", "晚上再一起吃饭好吗？"],
+    ],
+    [
+      "Japanese",
+      "今日はとても良い天気です。公園を散歩しましょう！夜は一緒にご飯を食べませんか？",
+      ["今日はとても良い天気です。", "公園を散歩しましょう！", "夜は一緒にご飯を食べませんか？"],
+    ],
+    [
+      "Hindi",
+      "आज मौसम बहुत अच्छा है। चलो पार्क में टहलते हैं। बाद में खाना खाएंगे।",
+      ["आज मौसम बहुत अच्छा है।", " चलो पार्क में टहलते हैं।", " बाद में खाना खाएंगे।"],
+    ],
+    [
+      "Arabic",
+      "الطقس جميل اليوم. هل نذهب إلى الحديقة؟ سنأكل معًا في المساء.",
+      ["الطقس جميل اليوم.", " هل نذهب إلى الحديقة؟", " سنأكل معًا في المساء."],
+    ],
+  ])("breaks %s text at its own sentence ends", (_language, source, sentences) => {
+    const { chunks } = streamChunks(
+      paragraphChunker(8, 28, { breakPreference: "sentence" }),
+      source,
+      1,
+    );
+
+    expect(chunks).toEqual(sentences);
+  });
+
   it("reconciles an empty pending tail without replaying drained source", () => {
     const chunker = paragraphChunker(10, 16, { breakPreference: "sentence" });
     for (const sentence of ["Hello world.", "Next sentence."]) {
@@ -431,10 +495,34 @@ describe("EmbeddedBlockChunker", () => {
     expect(chunker.bufferedText).toBe("\n\nThird paragraph.");
   });
 
+  it.each([1, 800])(
+    "preserves generated dotted numbers across deltas at minChars=%i",
+    (minChars) => {
+      for (const { source, deltas, breakPreference, number } of numberStreamCases(minChars)) {
+        const chunker = paragraphChunker(minChars, source.length + 1, { breakPreference });
+        const { chunks, metadata, emit } = captureChunks();
+        const context = JSON.stringify({
+          minChars,
+          breakPreference,
+          number,
+          widths: deltas.map((delta) => delta.length),
+        });
+        for (const delta of deltas) {
+          chunker.append(delta);
+          chunker.drain({ force: false, emit });
+          expect(chunks, context).toEqual([]);
+        }
+        chunker.drain({ force: true, emit });
+        expect(chunks, context).toEqual([source]);
+        expectSourceCoverage(metadata, source);
+        expectDrained(chunker, source.length);
+      }
+    },
+  );
+
   it.each([
     [1, 20, `${"x".repeat(19)}😀tail`, ["x".repeat(19)], "😀tail"],
     [1, 1, "😀tail", ["😀", "t", "a", "i", "l"], ""],
-    [1, 20, "| Memory | 11.", [], "| Memory | 11."],
     [
       10,
       20,
@@ -443,7 +531,7 @@ describe("EmbeddedBlockChunker", () => {
       "```txt\nxxx😀tail",
     ],
   ] as const)(
-    "keeps min=%i/max=%i chunks valid at UTF-16 and decimal boundaries",
+    "keeps min=%i/max=%i chunks valid at UTF-16 boundaries",
     (min, max, source, chunks, pending) => {
       const chunker = paragraphChunker(min, max);
       chunker.append(source);
@@ -465,7 +553,6 @@ describe("EmbeddedBlockChunker", () => {
     const { chunks, metadata, emit } = captureChunks();
     chunker.append(initial);
     let candidates = 0;
-    // Capture before spying; every invocation explicitly supplies the original RegExp receiver.
     // oxlint-disable-next-line typescript/unbound-method
     const nativeExec = RegExp.prototype.exec;
     const paragraphPattern = /\n[\t ]*\n+/g;
@@ -568,8 +655,6 @@ describe("EmbeddedBlockChunker", () => {
       expect(chunks).toEqual([tableAtCap]);
     });
 
-    // Opener before minChars, closer past maxChars, sentences mid-island and a
-    // literal closer in double-backtick code.
     const prose = (count: number) => "Revenue grew in every region this quarter. ".repeat(count);
     const island = (count: number) =>
       `<details><summary>By site</summary>\n\n${prose(3)}Close with \`\`</details>\`\`.\n\n${prose(count)}\n</details>`;

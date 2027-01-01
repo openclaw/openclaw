@@ -1,3 +1,4 @@
+import { render } from "@solidjs/web";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginControlUiDiagnostic } from "../../../packages/gateway-protocol/src/schema/plugins.js";
 import type { ControlUiAction } from "../../../src/plugin-sdk/control-ui.js";
@@ -14,6 +15,7 @@ import {
   createGatewayHarness,
   sessionsResult,
 } from "../lib/sessions/session-capability.test-support.ts";
+import { MessagePluginActions } from "../pages/chat/components/chat-message-plugin-actions.tsx";
 import { createApplicationContextProvider } from "../test-helpers/application-context.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import {
@@ -72,7 +74,7 @@ it("renders customization inline and recovers reload controls after failure or s
     basePath: "/console",
     navigate,
   } as unknown as ApplicationContext);
-  const { container: manager } = mountSolid(PluginManager, { wrapper: provider.wrapper });
+  const { container: manager } = mountSolid(() => PluginManager({}), { wrapper: provider.wrapper });
   const button = (label: string) => {
     const found = [...manager.querySelectorAll("button")].find(
       (element) => element.textContent?.trim() === label,
@@ -98,8 +100,15 @@ it("renders customization inline and recovers reload controls after failure or s
     if (!select) {
       throw new Error("Missing replacement selector");
     }
+    expect(select.value).toBe("");
+    expect(plugins.selectReplacement).not.toHaveBeenCalled();
+    button("Keep on reload").click();
+    expect(plugins.selectReplacement).toHaveBeenCalledWith("composer", null);
     plugins.selectReplacement("composer", replacement.key);
     await vi.waitFor(() => expect(select.value).toBe(replacement.key));
+    plugins.selectReplacement.mockClear();
+    button("Keep on reload").click();
+    expect(plugins.selectReplacement).toHaveBeenCalledWith("composer", replacement.key);
     plugins.selectReplacement("composer", null);
     await vi.waitFor(() => expect(select.value).toBe(""));
 
@@ -164,7 +173,8 @@ afterEach(() => {
 
 async function mountActions(
   options: {
-    placement?: "header" | "composer";
+    placement?: "header" | "composer" | "message";
+    second?: boolean;
     session?: GatewaySessionRow;
     agentId?: string;
     icon?: string;
@@ -201,6 +211,7 @@ async function mountActions(
     hidden: currentSession?.archived === true,
     disabled: currentSession?.hasActiveRun === true,
   }));
+  const save = vi.fn<ControlUiAction["run"]>();
   const action: ControlUiAction = {
     id: "review",
     label: "Review session",
@@ -220,6 +231,17 @@ async function mountActions(
               host,
               signal: actionSignal,
             },
+            ...(options.second
+              ? [
+                  {
+                    key: "bookmarks/review",
+                    pluginId: "bookmarks",
+                    value: { ...action, run: save, label: "Bookmark", resolve: undefined },
+                    host,
+                    signal: abort.signal,
+                  },
+                ]
+              : []),
           ]
         : [],
     subscribe: (listener: () => void) => {
@@ -246,27 +268,51 @@ async function mountActions(
   } as Omit<ControlUiPluginOwner, "host">;
   const host = createControlUiPluginHost(() => context, plugins, owner);
   const provider = createApplicationContextProvider(context);
-  const element = document.createElement("openclaw-plugin-contributions") as ContributionsElement;
-  element.kind = options.placement ?? "header";
-  element.composerToolbar = options.composerToolbar ?? true;
-  element.sessionKey = session.key;
-  element.agentId = options.agentId;
+  let element: ContributionsElement;
+  if (options.placement === "message") {
+    cleanups.push(
+      render(
+        () =>
+          MessagePluginActions({
+            sessionKey: session.key,
+            agentId: options.agentId,
+            messageId: "older",
+          }),
+        provider,
+      ),
+    );
+    element = provider.querySelector("openclaw-plugin-contributions")!;
+  } else {
+    element = document.createElement("openclaw-plugin-contributions");
+    element.kind = options.placement ?? "header";
+    element.composerToolbar = options.composerToolbar ?? true;
+    element.sessionKey = session.key;
+    element.agentId = options.agentId;
+    provider.append(element);
+  }
   cleanups.push(() => {
     abort.abort();
     agents.dispose();
     sessions.dispose();
   });
-  provider.append(element);
   document.body.append(provider);
   await element.updateComplete;
   return {
     element,
+    footer: provider,
     sessions,
+    save,
     run,
     resolve,
     request,
     navigate,
     setSessionKey,
+    removeBookmark: () => {
+      options.second = false;
+      for (const listener of pluginListeners) {
+        listener();
+      }
+    },
     unregister: () => {
       registered = false;
       actionAbort.abort();
@@ -276,6 +322,60 @@ async function mountActions(
     },
   };
 }
+
+describe("message actions", () => {
+  it("runs on the clicked entry and retires it when the row changes", async () => {
+    const { element, footer, run, resolve, unregister } = await mountActions({
+      placement: "message",
+      icon: "eye",
+    });
+    const button = await vi.waitFor(() => {
+      const found = footer.querySelector("button");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    expect(element.querySelector("button")).toBeNull();
+    expect(button.textContent?.trim()).toBe("");
+    button.click();
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    expect(resolve).toHaveBeenCalledWith(expect.objectContaining({ messageId: "older" }));
+    const context = run.mock.calls[0]![0];
+    expect(context).toMatchObject({ sessionKey: element.sessionKey, messageId: "older" });
+    element.messageId = "newer";
+    expect(context.signal.aborted).toBe(true);
+    unregister();
+    await vi.waitFor(() => expect(footer.querySelector("button")).toBeNull());
+  });
+  it("uses a single menu trigger for multiple actions", async () => {
+    const { element, footer, save, run, removeBookmark } = await mountActions({
+      placement: "message",
+      second: true,
+    });
+    await vi.waitFor(() => expect(footer.querySelectorAll("button")).toHaveLength(1));
+    const trigger = footer.querySelector("button")!;
+    expect(trigger.getAttribute("aria-haspopup")).toBe("menu");
+    trigger.click();
+    const bookmark = await vi.waitFor(() => {
+      const button = footer.querySelector<HTMLButtonElement>(
+        '[role="menuitem"][aria-label="Bookmark"]',
+      );
+      expect(button).toBeTruthy();
+      return button!;
+    });
+    bookmark.click();
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0]![0]).toMatchObject({
+      messageId: "older",
+      sessionKey: element.sessionKey,
+    });
+    expect(run).not.toHaveBeenCalled();
+    removeBookmark();
+    await vi.waitFor(() => {
+      expect(footer.querySelector("button")?.getAttribute("aria-label")).toMatch(/^Review/);
+      expect(footer.querySelector('[aria-haspopup="menu"]')).toBeNull();
+    });
+  });
+});
 
 describe("native plugin session actions", () => {
   it("shows a concurrent action failure after a later invocation succeeds", async () => {
@@ -412,6 +512,7 @@ describe("native plugin session actions", () => {
   it("binds composer actions to the invoking pane's live draft until the pane retires", async () => {
     const { element, run } = await mountActions({ placement: "composer" });
     let draft = "fix the bug";
+    let hasAttachments = false;
     const setDraft = vi.fn((text: string) => {
       draft = text;
     });
@@ -424,6 +525,7 @@ describe("native plugin session actions", () => {
     element.composer = {
       draft: "stale render",
       getDraft: () => draft,
+      hasAttachments: () => hasAttachments,
       onDraftChange: setDraft,
       tasks: () => tasks,
       loadTasks: async () => tasks,
@@ -438,9 +540,13 @@ describe("native plugin session actions", () => {
     expect(composer.draft).toBe("fix the login bug");
     composer.setDraft(composer.draft.toUpperCase());
     expect(draft).toBe("FIX THE LOGIN BUG");
+    expect(composer.hasAttachments).toBe(false);
+    hasAttachments = true;
+    expect(composer.hasAttachments).toBe(true);
 
     element.sessionKey = "agent:main:other";
     expect(() => composer.draft).toThrow("view has ended");
+    expect(() => composer.hasAttachments).toThrow("view has ended");
     expect(() => composer.setDraft("stale")).toThrow("view has ended");
     expect(setDraft).toHaveBeenCalledOnce();
     expect(draft).toBe("FIX THE LOGIN BUG");
@@ -463,7 +569,6 @@ describe("native plugin session actions", () => {
     }
     const pending = Promise.resolve(run.mock.results[0]?.value);
 
-    // Neither a retained button nor an immediate reshow revives the old action.
     element.presented = false;
     retained.click();
     element.presented = true;
@@ -519,7 +624,6 @@ describe("native plugin session actions", () => {
 
   it("keeps icon composer actions above the composer only when no toolbar shows them", async () => {
     const withToolbar = await mountActions({ placement: "composer", icon: "pencilSparkles" });
-    // The built-in composer's toolbar renders it; this region would duplicate it.
     expect(withToolbar.element.querySelector("button")).toBeNull();
     withToolbar.element.remove();
     const replacement = await mountActions({
@@ -593,7 +697,6 @@ describe("native plugin session actions", () => {
     const { element, sessions, run, request } = await mountActions();
     const button = () => element.querySelector<HTMLButtonElement>("button")!;
 
-    // Click in the same turn as publication, before Lit can update the old button.
     sessions.patchRowLocal(sessionKey, { hasActiveRun: true });
     button().click();
     expect(run.mock.calls.length).toBe(0);

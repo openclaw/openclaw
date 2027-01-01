@@ -4,7 +4,6 @@ import type { NodeInvokeResult, NodeRegistry } from "./node-registry.js";
 
 const READINESS_RETRY_DELAYS_MS = [100, 250, 500, 1_000] as const;
 
-/** Recover only an explicit rejection before native execution, inside the RPC's authority. */
 export async function invokeNodeWithReadinessRetry(
   registry: Pick<NodeRegistry, "invoke">,
   request: Parameters<NodeRegistry["invoke"]>[0],
@@ -31,8 +30,6 @@ export async function invokeNodeWithReadinessRetry(
       timeoutMs,
       deadlineAtMs,
       onDispatchReady: (invokeId, dispatchDeadlineAtMs) => {
-        // The omitted timeout starts at registry dispatch, not at RPC admission.
-        // Capture that first armed deadline so retries cannot replenish its budget.
         if (
           dispatchDeadlineAtMs !== undefined &&
           (deadlineAtMs === undefined || dispatchDeadlineAtMs < deadlineAtMs)

@@ -1,4 +1,3 @@
-// Log and error text helpers for the OpenAI image provider.
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { OPENAI_CODEX_RESPONSES_BASE_URL } from "./base-url.js";
 
@@ -25,18 +24,13 @@ export function sanitizeLogValue(value: unknown): string {
     : cleaned;
 }
 
-// Direct Images API auth failures look like account or model problems unless the
-// message names the route OpenClaw picked; an unused OAuth profile is the common cause.
-// Only the message changes, so the original error class, status, and detail survive.
 export function annotateDirectImageAuthFailure(
   error: unknown,
   params: {
     url: string;
     authMode?: unknown;
     authSource?: unknown;
-    // Configured headers or request auth replaced the resolved credential before sending.
     authOverridden: boolean;
-    // Explicit models.providers.openai settings pin this route even when an OAuth profile exists.
     explicitDirectRoute: boolean;
   },
 ): void {
@@ -47,7 +41,6 @@ export function annotateDirectImageAuthFailure(
   ) {
     return;
   }
-  // Query strings can carry tokens on proxied endpoints, so only origin and path are shown.
   const parsedUrl = URL.parse(params.url);
   const endpoint = parsedUrl ? `${parsedUrl.origin}${parsedUrl.pathname}` : undefined;
   const credential = params.authOverridden

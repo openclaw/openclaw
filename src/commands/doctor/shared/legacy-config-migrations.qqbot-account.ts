@@ -16,9 +16,6 @@ export function shouldCreateEnvironmentOnlyQQBotConfig(raw: Record<string, unkno
 }
 
 export function listQQBotConfigEntries(qqbot: Record<string, unknown>) {
-  // The legacy default account merged channels.qqbot with accounts.default.
-  // Snapshot the root before migration so account overrides are evaluated
-  // against the policy users actually had before the root entry is rewritten.
   const rootSnapshot = structuredClone(qqbot);
   const entries: Array<{
     entry: Record<string, unknown>;
@@ -44,29 +41,86 @@ export function listQQBotConfigEntries(qqbot: Record<string, unknown>) {
   return entries;
 }
 
-export function migrateDefaultAccount(qqbot: Record<string, unknown>, changes: string[]): void {
+function parkDisabledMainBot(
+  qqbot: Record<string, unknown>,
+  accounts: Record<string, unknown>,
+  changes: string[],
+): string | undefined {
+  if (
+    !qqbot.appId &&
+    !Object.hasOwn(qqbot, "clientSecret") &&
+    !Object.hasOwn(qqbot, "clientSecretFile")
+  ) {
+    return undefined;
+  }
+  let accountId = "main-bot";
+  for (let suffix = 2; Object.hasOwn(accounts, accountId); suffix += 1) {
+    accountId = `main-bot-${suffix}`;
+  }
+  const { accounts: _accounts, defaultAccount: _defaultAccount, ...settings } = qqbot;
+  if (settings.appId && !settings.clientSecret && !settings.clientSecretFile) {
+    settings.clientSecret = { source: "env", provider: "default", id: "QQBOT_CLIENT_SECRET" };
+  }
+  accounts[accountId] = { ...structuredClone(settings), enabled: false };
+  delete qqbot.appId;
+  delete qqbot.clientSecret;
+  delete qqbot.clientSecretFile;
+  changes.push(
+    `Moved the main bot, which is off, to channels.qqbot.accounts.${accountId}. In QQBot 2, turning off the main bot would turn off the other accounts too. To use it again, set enabled to true there.`,
+  );
+  return accountId;
+}
+
+export function migrateDefaultAccount(
+  qqbot: Record<string, unknown>,
+  changes: string[],
+): string | undefined {
+  let movedAccountId: string | undefined;
   const accounts = getRecord(qqbot.accounts);
   const configuredDefaultAccount =
     typeof qqbot.defaultAccount === "string" ? qqbot.defaultAccount.trim() : "";
-  const normalizedDefaultAccount = configuredDefaultAccount.toLowerCase();
+  const selectedAccountId = configuredDefaultAccount.toLowerCase();
   const defaultAccount = getRecord(accounts?.default);
-  if (configuredDefaultAccount && normalizedDefaultAccount !== "default") {
-    // The bundled plugin lowercased defaultAccount before lookup. Preserve that
-    // exact selection rule so case-colliding account credentials cannot switch.
-    const selectedAccountId = normalizedDefaultAccount;
-    const selectedAccount = getRecord(accounts?.[selectedAccountId]);
-    if (!selectedAccount) {
-      delete qqbot.defaultAccount;
+  if (accounts && defaultAccount) {
+    for (const [key, value] of Object.entries(defaultAccount)) {
+      if (key !== "accounts" && key !== "enabled" && !isBlockedObjectKey(key)) {
+        qqbot[key] = value;
+      }
+    }
+    delete accounts.default;
+    const hasNamedAccounts = Object.keys(accounts).length > 0;
+    if (!hasNamedAccounts) {
+      delete qqbot.accounts;
+    }
+    if (defaultAccount.enabled === false && hasNamedAccounts) {
+      movedAccountId = parkDisabledMainBot(qqbot, accounts, changes);
+    } else if (defaultAccount.enabled !== undefined && qqbot.enabled !== false) {
+      qqbot.enabled = defaultAccount.enabled;
+    }
+    changes.push(
+      "Moved channels.qqbot.accounts.default overrides to channels.qqbot for Tencent QQBot 2.0 default-account resolution.",
+    );
+  }
+  if (!Object.hasOwn(qqbot, "defaultAccount")) {
+    return movedAccountId;
+  }
+  delete qqbot.defaultAccount;
+  if (!selectedAccountId || selectedAccountId === "default") {
+    if (!defaultAccount) {
       changes.push(
-        `Removed invalid channels.qqbot.defaultAccount=${configuredDefaultAccount}; the bundled plugin already fell back to its normal account selection order.`,
+        "Removed channels.qqbot.defaultAccount=default because Tencent QQBot 2.0 selects the root account directly.",
       );
-      return;
     }
-    if (qqbot.appId || hasEnvironmentValue("QQBOT_APP_ID") || defaultAccount) {
-      // Tencent cannot select a named account while retaining a distinct root
-      // default account. Leave the selector for the host schema to fail closed.
-      return;
-    }
+    return movedAccountId;
+  }
+  const selectedAccount = getRecord(accounts?.[selectedAccountId]);
+  if (!selectedAccount) {
+    changes.push(
+      `Removed invalid channels.qqbot.defaultAccount=${configuredDefaultAccount}; the bundled plugin already fell back to its normal account selection order.`,
+    );
+    return movedAccountId;
+  }
+  if (!qqbot.appId) {
     const reorderedAccounts: Record<string, unknown> = {
       [selectedAccountId]: selectedAccount,
     };
@@ -75,43 +129,18 @@ export function migrateDefaultAccount(qqbot: Record<string, unknown>, changes: s
         reorderedAccounts[accountId] = account;
       }
     }
-    // Integer-index keys enumerate before ordinary keys regardless of insertion
-    // order. Keep defaultAccount so host validation fails closed instead of
-    // silently switching Tencent 2.0 to a different account.
-    if (Object.keys(reorderedAccounts)[0] !== selectedAccountId) {
-      return;
-    }
-    qqbot.accounts = reorderedAccounts;
-    delete qqbot.defaultAccount;
-    changes.push(
-      `Moved channels.qqbot.accounts.${selectedAccountId} to the first account position and removed defaultAccount so Tencent QQBot 2.0 preserves the selected named default.`,
-    );
-    return;
-  }
-  if (!accounts || !defaultAccount) {
-    if (Object.hasOwn(qqbot, "defaultAccount")) {
-      delete qqbot.defaultAccount;
+    if (Object.keys(reorderedAccounts)[0] === selectedAccountId) {
+      qqbot.accounts = reorderedAccounts;
       changes.push(
-        "Removed channels.qqbot.defaultAccount=default because Tencent QQBot 2.0 selects the root account directly.",
+        `Moved channels.qqbot.accounts.${selectedAccountId} to the first account position and removed defaultAccount so Tencent QQBot 2.0 preserves the selected named default.`,
       );
-    }
-    return;
-  }
-  // The bundled plugin overlaid accounts.default on the root account. Tencent
-  // 2.0 reads the default account only from the root, so flatten before runtime.
-  for (const [key, value] of Object.entries(defaultAccount)) {
-    if (key !== "accounts" && !isBlockedObjectKey(key)) {
-      qqbot[key] = value;
+      return movedAccountId;
     }
   }
-  delete accounts.default;
-  if (Object.keys(accounts).length === 0) {
-    delete qqbot.accounts;
-  }
-  delete qqbot.defaultAccount;
   changes.push(
-    "Moved channels.qqbot.accounts.default overrides to channels.qqbot for Tencent QQBot 2.0 default-account resolution.",
+    `Removed channels.qqbot.defaultAccount=${configuredDefaultAccount} because QQBot 2 has no such setting. Messages that don't say which bot to use now go through ${qqbot.appId ? "the main bot" : `"${Object.keys(accounts ?? {})[0]}"`}. To send one through "${selectedAccountId}", add --account ${selectedAccountId} to the command, or set delivery.accountId to "${selectedAccountId}" in an automation.`,
   );
+  return movedAccountId;
 }
 
 function normalizeProviderAliasSegment(value: string): string {
@@ -179,15 +208,17 @@ export function migrateClientSecretFile(
   if (!Object.hasOwn(params.entry, "clientSecretFile")) {
     return;
   }
-  if (params.entry.clientSecret !== undefined) {
+  const filePath =
+    typeof params.entry.clientSecretFile === "string" ? params.entry.clientSecretFile.trim() : "";
+  const { clientSecret } = params.entry;
+  const isBlank = typeof clientSecret === "string" && !clientSecret.trim();
+  if (clientSecret !== undefined && !(isBlank && filePath)) {
     delete params.entry.clientSecretFile;
     params.changes.push(
       `Removed ${params.path}.clientSecretFile (${params.path}.clientSecret already set).`,
     );
     return;
   }
-  const filePath =
-    typeof params.entry.clientSecretFile === "string" ? params.entry.clientSecretFile.trim() : "";
   if (!filePath) {
     params.entry.enabled = false;
     delete params.entry.clientSecretFile;

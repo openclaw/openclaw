@@ -92,7 +92,8 @@ internal fun CommandPalette(
     sessions
       .filter { session ->
         val title = sessionPresentationTitle(session) { nativeString("Main thread") }
-        commandSessionMatches(title = title, query = normalizedQuery)
+        (normalizedQuery.isNotEmpty() || !isActiveMemorySessionKey(session.key)) &&
+          commandSessionMatches(title = title, query = normalizedQuery)
       }.take(5)
 
   Surface(modifier = Modifier.fillMaxSize(), color = ClawTheme.colors.canvas, contentColor = ClawTheme.colors.text) {

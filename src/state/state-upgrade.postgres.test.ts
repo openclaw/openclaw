@@ -6,9 +6,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { getEnvironmentData } from "node:worker_threads";
 import { Client } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { localProvider } from "../config/utility-model-separation.test-support.js";
 import { bindFreshClientCredentialStore } from "../infra/client-credential-migration.js";
 import { openClientCredentialCustody } from "../infra/client-credential-store.js";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
@@ -22,6 +23,7 @@ import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { PostgresSyncConnection } from "../infra/postgres-sync/connection.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
 import { getOpenClawAgentMigrationSchema } from "./openclaw-agent-schema-history.js";
 import {
@@ -50,6 +52,101 @@ describe.skipIf(!connection)("PostgreSQL canonical startup migration", () => {
     }
     await client.end();
   });
+
+  it("preserves an unstamped primary using canonical PostgreSQL writer metadata", async () => {
+    const root = directories.make("postgres-implicit-primary-");
+    const statePath = path.join(root, "state", "openclaw.sqlite");
+    fs.mkdirSync(path.dirname(statePath), { recursive: true });
+    const storeId = randomUUID();
+    const namespace = `implicit_primary_${storeId.replaceAll("-", "")}`;
+    namespaces.add(namespace);
+    const descriptor = await statePortProvider.loadDescriptor();
+    const seedPath = path.join(root, "seed.sqlite");
+    {
+      using source = openNodeSqliteDatabase(seedPath);
+      source.exec(descriptor.sqlite);
+      for (const fragment of descriptor.fragments ?? []) {
+        source.exec(fragment.sqlite);
+      }
+      source.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION};
+        INSERT INTO schema_meta VALUES ('primary', 'global', ${OPENCLAW_STATE_SCHEMA_VERSION}, NULL, '2026.11.6', 1, 1);`);
+      await materializeDatabasePort({
+        source: { engine: "sqlite", db: source },
+        destination: { engine: "postgres", db: client, namespace },
+        descriptor,
+        storeId,
+        assertCurrent() {},
+      });
+    }
+    fs.rmSync(seedPath);
+    {
+      using anchor = openNodeSqliteDatabase(statePath);
+      anchor.exec(
+        "CREATE TABLE openclaw_engine_anchor (store_id TEXT NOT NULL, engine TEXT NOT NULL, schema TEXT NOT NULL)",
+      );
+      anchor
+        .prepare("INSERT INTO openclaw_engine_anchor VALUES (?, 'postgres', ?)")
+        .run(storeId, namespace);
+    }
+    const config: OpenClawConfig = {
+      plugins: { enabled: false },
+      models: {
+        providers: { "local-fixture": { ...localProvider("local"), api: "openai-completions" } },
+      },
+      database: { families: { state: { engine: "postgres" } }, postgres: { connection } },
+    };
+    const configPath = path.join(root, "openclaw.json");
+    fs.writeFileSync(configPath, JSON.stringify(config));
+    const env = { ...process.env, OPENCLAW_STATE_DIR: root, OPENCLAW_CONFIG_PATH: configPath };
+    const info = vi.fn();
+    const warn = vi.fn();
+    const selection = await resolveDatabaseEngineSelection(config, env);
+    const result = await withEnvAsync(env, () =>
+      withDatabaseEngineSelection(selection, async () => {
+        const lock = await acquireGatewayLock({
+          env,
+          role: "sqlite-maintenance",
+          allowInTests: true,
+        });
+        assert(lock);
+        try {
+          return await lock.run(async () => {
+            withEngineStoreAdmission(() => {
+              using anchor = openNodeSqliteDatabase(statePath);
+              const database = new PostgresSyncConnection(connection!, namespace, anchor, storeId);
+              try {
+                database.runTransaction(
+                  () => bindFreshClientCredentialStore(database, { path: statePath, env }),
+                  { maintenance: true },
+                );
+              } finally {
+                database.close();
+              }
+            });
+            expect(
+              (
+                await client.query(
+                  `SELECT app_version FROM "${namespace}".schema_meta WHERE meta_key = 'primary'`,
+                )
+              ).rows,
+            ).toEqual([{ app_version: "2026.11.6" }]);
+            return upgradeStateDirectory({ env, log: { info, warn } });
+          });
+        } finally {
+          await lock.release();
+        }
+      }),
+    );
+    expect(result.status).not.toBe("refused");
+    expect(warn).not.toHaveBeenCalled();
+    expect(JSON.parse(fs.readFileSync(configPath, "utf8"))).toHaveProperty(
+      "agents.defaults.model.primary",
+      "local-fixture/local",
+    );
+    expect(info).toHaveBeenCalledWith(
+      expect.stringMatching(/local-fixture\/local.*unstamped.*2026.11.6.*change/i),
+    );
+  }, 60_000);
 
   it("migrates an additive SQLite agent beside canonical PostgreSQL state without copying either", async () => {
     const root = directories.make("postgres-state-upgrade-");

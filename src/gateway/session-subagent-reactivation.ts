@@ -16,10 +16,10 @@ import {
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 
-/** Bind an explicitly requested follow-up to its current child task owner. */
 export async function reactivateCompletedSubagentSession(params: {
   sessionKey: string;
   operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -32,8 +32,8 @@ export async function reactivateCompletedSubagentSession(params: {
     activeSessionAgentId: string;
     sessionEntry?: SessionEntry;
   };
-  /** A wake continues the task paused on this chat; without a paused task it stays a follow-up. */
   continuesPausedTask?: true;
+  announceToRequester?: false;
 }): Promise<boolean> {
   const runId = params.runId?.trim();
   if (!runId) {
@@ -47,11 +47,7 @@ export async function reactivateCompletedSubagentSession(params: {
     params.sessionKey,
     (entry) => entry.pauseReason === "sessions_yield",
   );
-  if (
-    params.continuesPausedTask &&
-    // A stopped task stays stopped; its late handoff result runs as an ordinary follow-up.
-    (!paused || paused.killIntent || paused.killReconciliation)
-  ) {
+  if (params.continuesPausedTask && (!paused || paused.killIntent || paused.killReconciliation)) {
     return false;
   }
   const existing = paused ?? (await getLatestSubagentRunByChildSessionKey(params.sessionKey));
@@ -116,8 +112,6 @@ export async function reactivateCompletedSubagentSession(params: {
   assertOriginalOwnerCurrent();
   const task = params.task;
   const hasTask = typeof task === "string" && task.trim().length > 0;
-  // A yielded child still owes its parent completion; operator follow-ups must
-  // preserve that wake rather than treating the task as already completed.
   const gatewayBinding = params.gatewayContextResolver
     ? { gatewayContextResolver: params.gatewayContextResolver }
     : {};
@@ -125,6 +119,7 @@ export async function reactivateCompletedSubagentSession(params: {
     source.pauseReason === "sessions_yield"
       ? await runtime.adoptPausedSubagentRunForFollowUp({
           childSessionKey: params.sessionKey,
+          sessionEntry,
           runId,
           task: hasTask ? task : source.task,
           assertCurrent: assertOriginalOwnerCurrent,
@@ -134,18 +129,20 @@ export async function reactivateCompletedSubagentSession(params: {
           previousRunId: source.runId,
           nextRunId: runId,
           preserveCompletedRun: true,
+          ...(params.announceToRequester === false ? { announceToRequester: false } : {}),
           sessionEntry,
           runTimeoutSeconds: source.runTimeoutSeconds ?? 0,
           ...(hasTask ? { task } : {}),
           assertCurrent: assertOriginalOwnerCurrent,
           ...gatewayBinding,
         });
-  const replaced = params.operatorAuthority?.participationCeiling
+  const replaced = params.operatorAuthority
     ? await withGatewayToolCallerIdentity(
         {
           agentId:
             params.session?.activeSessionAgentId ??
-            params.operatorAuthority.participationCeiling.source.agentId,
+            source.childAgentId ??
+            resolveAgentIdFromSessionKey(params.sessionKey),
           sessionKey: params.sessionKey,
           operatorAuthority: params.operatorAuthority,
           gatewayContextResolver: params.gatewayContextResolver,

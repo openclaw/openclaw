@@ -35,7 +35,7 @@ suite.define(() => {
             presenceUsers: [{ self: true, id: "profile-ada", name: "Ada" }],
             operatorScopes: ["operator.read", "operator.write"],
             featureMethods: ["chat.startup", "sessions.assignOwner", "users.list"],
-            deferredMethods: ["users.list"],
+            heldMethods: ["users.list"],
             methodResponses: {
               "users.list": {
                 profiles: ["Ada", "Bob", "Carol"].map((displayName) => ({
@@ -104,7 +104,6 @@ suite.define(() => {
               .click();
             await assignTo.click();
           }
-          // An explicit directory reload resets the menu's search generation.
           await expectBrowser(search).toHaveValue("");
           await search.fill("Nobody here");
           await expectBrowser(noMatch).toBeVisible();

@@ -10,7 +10,11 @@ import { createMonitorTestContext } from "./src/monitor/monitor-context.test-sup
 import { resolveSlackMonitorPolicy } from "./src/monitor/runtime-policy.js";
 import { setSlackRuntime } from "./src/runtime.js";
 
-export function createSlackDmReplyFixture(cfg: OpenClawConfig, runtime: PluginRuntime) {
+export function createSlackDmReplyFixture(
+  cfg: OpenClawConfig,
+  runtime: PluginRuntime,
+  channelType: "im" | "mpim",
+) {
   setSlackRuntime(runtime);
   const account = resolveSlackAccount({ cfg });
   const botToken = account.botToken;
@@ -36,7 +40,7 @@ export function createSlackDmReplyFixture(cfg: OpenClawConfig, runtime: PluginRu
     const prepared = await prepareSlackMessage({
       ctx,
       account,
-      message: { ...message, type: "message", channel_type: "im" },
+      message: { ...message, type: "message", channel_type: channelType },
       opts: { source: "message" },
     });
     if (!prepared) {

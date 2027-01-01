@@ -1,4 +1,3 @@
-// Physical target resolution is shared by readers and writers; it never admits a writer.
 import {
   isIncognitoSessionKey,
   normalizeAgentId,
@@ -139,8 +138,6 @@ function resolveCachedSqliteStoreTarget(
   },
   targetCache: SessionSqliteTargetResolutionCache | undefined,
 ): ReturnType<typeof resolveSqliteTargetFromSessionStorePath> {
-  // Store ownership is stable for this batch. Scope the cache to the caller so later requests
-  // still observe owner changes after migration, install, or doctor flows.
   const envCache = targetCache && (targetCache.get(params.env) ?? new Map());
   if (envCache) {
     targetCache?.set(params.env, envCache);
@@ -185,7 +182,6 @@ export function resolveSqliteTranscriptReadScope(
   };
 }
 
-/** Prepare file ownership once; the history resource and its kernel consume this same scope. */
 export async function prepareSqliteTranscriptReadScope(
   scope: SessionTranscriptReadScope,
   signal?: AbortSignal,
@@ -217,7 +213,6 @@ export async function prepareSqliteTranscriptReadScope(
   };
 }
 
-/** Resolve custom physical ownership in the existing read worker. */
 export async function prepareSqliteScope(
   scope: SqliteScopeInput & { sessionKey: string },
   signal?: AbortSignal,

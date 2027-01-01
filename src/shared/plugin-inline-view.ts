@@ -3,12 +3,10 @@ import type { PluginJsonValue } from "../plugins/host-hook-json.js";
 
 export const PLUGIN_INLINE_VIEW_MAX_BYTES = 16 * 1024;
 
-/** Component/payload interface version, independent of the plugin package version. */
 export function isPluginInlineViewVersion(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65535;
 }
 
-/** The durable display record. Availability is presentation state, never stored data. */
 export type PluginInlineViewDescriptor = {
   pluginId: string;
   viewId: string;
@@ -22,7 +20,6 @@ export type PluginInlineViewBlock = PluginInlineViewDescriptor & {
   toolName: string;
 };
 
-/** Read the envelope; native tool admission owns bounded JSON validation. */
 export function readPluginInlineViewDescriptor(
   value: unknown,
 ): PluginInlineViewDescriptor | undefined {
@@ -41,7 +38,6 @@ export function readPluginInlineViewDescriptor(
   return record as PluginInlineViewDescriptor;
 }
 
-/** Only the structured host projection is display input; never parse text or guest JSON. */
 export function readPluginInlineViewBlock(value: unknown): PluginInlineViewBlock | undefined {
   const block = asOptionalRecord(value);
   if (

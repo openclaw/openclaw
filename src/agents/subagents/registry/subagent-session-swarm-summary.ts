@@ -7,7 +7,6 @@ type Member = NonNullable<SwarmSummary["groups"][number]["children"]>[number];
 type Group = SwarmSummary["groups"][number] & { members?: Array<Member & { createdAt: number }> };
 const STATUS_RANK = { running: 0, queued: 1, failed: 2, done: 3 } as const;
 
-/** Counts requester-owned operations, including tombstones whose child sessions were deleted. */
 export function buildSessionSwarmSummary(
   runs: readonly SubagentRunReadRecord[],
   sessionKey: string,
@@ -34,8 +33,6 @@ export function buildSessionSwarmSummary(
       ...(options.includeChildren ? { members: [] } : {}),
     };
     group.createdAt = Math.min(group.createdAt, run.createdAt);
-    // Completion is frozen by the collector owner only after its result settles.
-    // A provider terminal event alone must not claim the collector has finished.
     const completion = run.collectorCompletion?.status;
     const status = completion
       ? completion === "done"
@@ -59,7 +56,6 @@ export function buildSessionSwarmSummary(
   const terminal = ordered.find((group) => group.queued + group.running === 0);
   const selected = [...active.slice(0, MAX_ACTIVE_GROUPS), ...(terminal ? [terminal] : [])];
   if (options.includeChildren) {
-    // Only a selected-parent read carries member detail; ordinary rosters stay compact.
     for (const group of selected) {
       group.children = group.members
         // oxlint-disable-next-line unicorn/no-array-sort -- Member arrays are private to this summary invocation.

@@ -24,7 +24,6 @@ it("refuses another plugin's transport change that moves a provider to a differe
   expect(normalizeProviderTransportWithPlugin({ provider: "particle", context: particle })).toBe(
     undefined,
   );
-  // A base URL for a provider that had none is a new destination too.
   expect(
     normalizeProviderTransportWithPlugin({
       provider: "particle",

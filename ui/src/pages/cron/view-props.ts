@@ -2,14 +2,15 @@ import {
   normalizeSortedUniqueTrimmedStringList,
   normalizeUniqueTrimmedStringList,
 } from "@openclaw/normalization-core/string-normalization";
-import { userProfileDisplayName } from "../../../../src/shared/user-profile-display-name.js";
 import type { GatewayAgentRow } from "../../api/types.ts";
 import { hasCronFormErrors } from "../../lib/cron/form.ts";
+import { getCronFeedback, isCronMutationBlocked } from "../../lib/cron/index.ts";
 import { validateCronModelThinkingSelection } from "../../lib/cron/model-thinking-validation.ts";
 import { getCronRunsForDisplay, getCronRunsViewState } from "../../lib/cron/runs.ts";
+import { resolveGatewayStatus } from "../../lib/gateway-status.ts";
 import type { ModelCatalogPresentation } from "../../lib/model-catalog-store.ts";
+import { presenceViewerLabel, profilePresenceViewer } from "../../lib/presence-users.ts";
 import { profileDirectory } from "../../lib/profile-directory.ts";
-import { t } from "../../lib/reactive/i18n.ts";
 import { resolveTimezoneSuggestions } from "../../lib/timezone-suggestions.ts";
 import type { createCronPage } from "./cron-page-state.ts";
 import { validateCronEventSelection } from "./event-source.ts";
@@ -20,21 +21,19 @@ type CronModelSource = {
 
 export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
   const channels = page.inventories.channels.read();
-  // Event sources list MCP servers from the runtime config; track its arrival.
   page.inventories.runtimeConfig.read();
   const cron = page.cron();
   const agentsList = page.inventories.agents.read().agentsList;
+  let modelAgentId: string | undefined;
+  let canLinkReport = false;
   let models: CronModelSource = { catalog: undefined, agent: undefined };
   let timezoneSuggestions: string[] = [];
   let accountSuggestions: string[] = [];
   let failureAlertToSuggestions: string[] = [];
   let deliveryToSuggestions: string[] = [];
-  // Only the editor consumes these inventories; list updates must not rebuild them.
   if (cron.cronCreateOpen || (cron.cronEditingJob && page.detailTab() !== "history")) {
     const conversations = page.deliveryDirectory.conversations;
     const accountId = page.cron().cronForm.deliveryAccountId.trim();
-    // The bounded directory cannot prove a unique account/topic route. Only the
-    // operator's explicit account supplies plain targets; never infer routing.
     const conversationTargets = accountId
       ? normalizeSortedUniqueTrimmedStringList(
           conversations
@@ -43,7 +42,8 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
         )
       : [];
     const channel = cron.cronForm.deliveryChannel.trim() || "last";
-    const modelAgentId = page.resolveModelAgentId(cron);
+    modelAgentId = page.resolveModelAgentId(cron);
+    canLinkReport = cron.cronCreateOpen && page.deliveryDirectory.canLinkReport(modelAgentId);
     models = {
       catalog: page.cronModelCatalog(),
       agent: agentsList?.agents.find((entry) => entry.id === modelAgentId),
@@ -76,20 +76,12 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
       ? page.canManageCron()
       : page.canCreateCron() || cron.cronJobs.some(page.canManageJob);
   const directory = profileDirectory(page.context().gateway);
-  const selectedOwner = cron.cronForm.ownerProfileId;
   const profiles = directory.result?.profiles.filter((profile) => !profile.mergedInto) ?? [];
   const ownerOptions = profiles.map((profile) => ({
     value: profile.id,
-    label:
-      userProfileDisplayName(profile.id, profile.displayName, profile.githubIdentity?.login) ||
-      profile.id,
+    label: presenceViewerLabel(profilePresenceViewer(profile)),
+    email: profile.emails[0],
   }));
-  if (!selectedOwner || !profiles.some((profile) => profile.id === selectedOwner)) {
-    ownerOptions.unshift({
-      value: selectedOwner,
-      label: selectedOwner || t("cron.form.ownerUnassigned"),
-    });
-  }
   const eventSource = page.eventSource.view;
   const persistedPayload = cron.cronEditingJob?.payload;
   const fieldErrors = {
@@ -105,26 +97,36 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
   };
   return {
     ...page.actions,
+    attached: page.attached(),
     gateway: page.context().gateway,
+    sessions: page.context().sessions,
+    conversationAgentId: modelAgentId,
+    canLinkReport,
     getActionRetired: page.getActionRetired,
     onRunMount: page.registerRun,
     listError: page.cron().cronJobsError,
-    /** Canonical gateway capability for every mutation-capable cron control. */
     canManage,
     ownerOptions,
     connected: page.cron().connected,
+    connectionStatus: resolveGatewayStatus(page.context().gateway.snapshot),
     status: page.cron().cronStatus,
+    statusError: page.cron().cronStatusError,
     jobs: page.cron().cronJobs,
+    jobsLoaded: page.cron().cronJobsSnapshotRevision !== null,
     reads: page.reads,
     editingJob: page.cron().cronEditingJob,
-    /** A copy starts from its source's name, so its create form shows the name field. */
     cloning: page.cron().cronCloningJob !== null,
     createOpen: page.cron().cronCreateOpen,
     activityOpen: page.activityOpen(),
+    unresolvedJob: page.unresolvedJob(),
     detailTab: page.detailTab(),
-    error: page.cron().cronError ?? page.deliveryDirectory.error,
-    notice: page.cron().cronNotice,
-    busy: page.cron().cronBusy,
+    error: getCronFeedback(cron, "cronError") ?? page.deliveryDirectory.error,
+    notice: getCronFeedback(cron, "cronNotice"),
+    busy: isCronMutationBlocked(cron, cron.cronEditingJob?.id ?? null),
+    toggleSavingJobId:
+      cron.cronEditingJob && cron.cronMutations.get(cron.cronEditingJob.id) === "toggle"
+        ? cron.cronEditingJob.id
+        : null,
     form: page.cron().cronForm,
     channels: channels.channelsSnapshot?.channelMeta?.length
       ? channels.channelsSnapshot.channelMeta.map((entry) => entry.id)
@@ -143,7 +145,7 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     runsSortDir: page.cron().cronRunsSortDir,
     eventSource,
     fieldErrors,
-    canSubmit: page.cron().connected && !hasCronFormErrors(fieldErrors),
+    canSubmit: page.cron().connected && !eventSource.loading && !hasCronFormErrors(fieldErrors),
     agentsList,
     models,
     timezoneSuggestions,

@@ -4,6 +4,13 @@ import { en } from "./en.ts";
 const enChatToolLabels = {
   chat: {
     toolCards: {
+      subagentResultDeliveryFailed: "Couldn’t deliver subagent result",
+      subagentResultsDeliveryFailed: "Couldn’t deliver subagent results",
+      subagentResult: "Subagent result",
+      statusNote: {
+        fastModeOff: "Fast mode turned off for the rest of this run",
+        fastModeOn: "Fast mode is back on for the next run",
+      },
       patch: {
         move: "Move {source} → {path}",
         add: "Add {path}",
@@ -14,12 +21,15 @@ const enChatToolLabels = {
       agentsTimedOut: "{names} timed out",
       agentsFailed: "{names} failed",
       agentsStopped: "{names} stopped",
-      agentsTrackingInterrupted: "Tracking interrupted for {names}",
+      agentsUpdated: "{names} sent an update",
+      agentsTrackingInterrupted: "Tracking stopped; result unconfirmed for {names}",
+      completionTimes: "{count} times",
       completionAgent: "An agent",
       completionAgents: "{count} agents",
       summary: "Summary",
       toolInput: "Tool input",
       toolOutput: "Tool output",
+      operationPreview: "Preview: {action}",
       rawDetails: "Raw details",
       executionDetails: "Execution details",
       launch: {
@@ -32,7 +42,7 @@ const enChatToolLabels = {
           namedLimitReached:
             "{name} couldn't start. This session has {active} of {limit} active subagents. Wait for one to finish, then retry.",
           interrupted: "Subagent launch interrupted",
-          unknown: "Subagent launch outcome unknown",
+          unknown: "Subagent start not confirmed",
         },
         chat: {
           running: "Opening child chat",
@@ -84,10 +94,9 @@ const enChatToolLabels = {
         sentNamed: "Sent message to {name}",
         replyTimedOut: "Sent · reply timed out",
         replyTimedOutNamed: "Sent to {name} · reply timed out",
-        unconfirmed: "Delivery unconfirmed",
-        unconfirmedNamed: "Delivery unconfirmed · {name}",
         queued: "Queued message",
         queuedNamed: "Queued message to {name}",
+        failed: "Message not sent",
         deferred: "Message deferred",
         deferredNamed: "Message to {name} deferred",
         send: "Send message",
@@ -99,6 +108,7 @@ const enChatToolLabels = {
       waitingForNamedAgents: "Waiting for {names}",
       waitedForNamedAgents: "Waited for {names}",
       waitForNamedAgents: "Wait for {names}",
+      localExecution: "Local",
       runningCommand: "Running {command}",
       ranCommand: "Ran {command}",
       runCommand: "Run {command}",
@@ -207,7 +217,7 @@ const enChatToolLabels = {
         subagentsPending: "Subagent launches",
         subagentsPendingContinuation: "subagent launches",
         failedSummary: "Some actions failed",
-        blockedSummary: "Blocked",
+        blockedSummary: "Has blocked activity",
         skippedSummary: "Skipped actions",
         unknownSummary: "Outcome unknown",
         titleOne: "1 operation",
@@ -257,7 +267,7 @@ const enChatToolLabels = {
         reviewing: "{reviewer} reviewing",
         approved: "{reviewer} approved",
         denied: "{reviewer} denied",
-        timedOut: "{reviewer} timed out",
+        timedOut: "Review by {reviewer} timed out",
         aborted: "{reviewer} stopped",
         risk: "{level} risk",
         authorization: "{level} authorization",

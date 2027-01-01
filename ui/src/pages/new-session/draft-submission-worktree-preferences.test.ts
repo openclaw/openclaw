@@ -24,7 +24,6 @@ import {
 } from "./draft-worktree-submission.test-support.ts";
 import { decodeIdentityPreferences } from "./preferences.ts";
 
-// These cases own preference ordering, not cold picker code loading.
 beforeAll(async () => {
   await import("../chat/components/chat-model-picker-panel.tsx");
 });
@@ -257,7 +256,6 @@ it.each(["name", "base"])("orders accepted clear before newer %s edits", async (
   } else {
     next.place.setBaseRef("next-base");
   }
-  // Give queued preference continuations a turn while the previous write remains unacknowledged.
   await new Promise<void>((resolve) => {
     setTimeout(resolve, 0);
   });
@@ -319,7 +317,6 @@ it.each([false, true])(
     const baseRef = conflict ? "external-base" : "release";
     expect(prefs.stored()).toMatchObject({ baseRef, worktreeName: "first-task" });
     expect(observer.gateway.readPreference("main")?.baseRef).toBe(conflict ? "main" : "release");
-    // Confirmed defaults refresh the projection, not another open draft’s active fields.
     expect(observer.place.baseRef).toBe("main");
     const next = await readyPreferenceDraft(prefs, first.context.gateway);
     expect(next.place).toMatchObject({ baseRef, worktreeName: "first-task" });
@@ -390,10 +387,7 @@ it.each(["read", "save", "transport", "browser"] as const)(
 );
 
 const acceptedWarnings = (warning: { mock: { calls: Parameters<typeof toast.showToast>[] } }) =>
-  warning.mock.calls.filter(
-    ([notice]) =>
-      typeof notice.message === "string" && notice.message.startsWith("Session accepted,"),
-  );
+  warning.mock.calls.filter(([notice]) => notice.message === acceptedNameWarning.message);
 
 const models = ["gpt-5.6-luna", "gpt-5.6-sol"].map((id) => ({ id, name: id, provider: "openai" }));
 const decodePreference = (entry: unknown) =>
@@ -512,7 +506,7 @@ it.each(["accepted clear", "ordinary edit"] as const)(
       expect(warning).toHaveBeenCalledExactlyOnceWith({
         severity: "error",
         message:
-          "Saving your new-session choices could not be confirmed. Check them before starting a session.",
+          "OpenClaw couldn’t confirm it saved your new session choices. Check your choices before starting a session.",
       });
     }
     expect(attempts).toBe(3);

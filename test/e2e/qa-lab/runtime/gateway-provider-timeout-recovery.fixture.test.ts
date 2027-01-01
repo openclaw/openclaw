@@ -65,7 +65,6 @@ it("keeps bootstrap outside the hold deadline and reports progress with console 
     setTimeout: async (delay: number) => {
       signal.throwIfAborted();
       now += delay;
-      // Let the real loopback request advance without spending wall time on the hold.
       await setImmediate();
     },
   }));
@@ -82,7 +81,6 @@ it("keeps bootstrap outside the hold deadline and reports progress with console 
             }
             if (method === "chat.send") {
               requestAt = now;
-              // Keep loopback I/O on the event loop driven by the fixture's simulated clock.
               providerReply = new Promise<string>((resolve, reject) => {
                 providerRequest = request(
                   `${providerUrl}/responses`,

@@ -6,7 +6,6 @@ import type { SessionUsageEntry, SessionsUsageResult } from "../../../src/shared
 import type { MockGatewayControls } from "../test-helpers/control-ui-e2e-contract.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 
-/** Exercise server-owned filtering without copying that policy into the browser fixture. */
 export async function installUsageOverviewGateway(
   page: Page,
   scenario: Parameters<typeof installMockGateway>[1],

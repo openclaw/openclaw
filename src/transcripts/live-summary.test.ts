@@ -7,13 +7,12 @@ import type { MeetingSessionRecord } from "../meeting-bot/session-types.js";
 import { createMeetingDurableTranscriptBridge } from "../meeting-bot/transcripts-bridge.runtime.js";
 import * as gatewayWorkAdmission from "../process/gateway-work-admission.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
-import { createTranscriptsStore } from "./capture-operations.js";
 import { activeSessions, prepareTranscriptCaptureDisable } from "./capture-startup.js";
 import { getTranscriptLibrary, listTranscriptLibrary } from "./library.js";
 import type { TranscriptStartRequest } from "./provider-types.js";
 import { useTranscriptStatusFixture } from "./status.producer.test-harness.js";
-import { TranscriptsStore } from "./store.js";
-import { summarizeTranscripts } from "./summary.js";
+import { createTranscriptsStore, TranscriptsStore } from "./store.js";
+import { summarizeTranscripts } from "./summary.test-helpers.js";
 import type { TranscriptsSummary } from "./types.js";
 
 const { complete, select, loadRuntime } = vi.hoisted(() => ({
@@ -57,7 +56,6 @@ function trackSummaryUpdates() {
 }
 async function settleSummaryUpdates(updates: ReturnType<typeof trackSummaryUpdates>) {
   await Promise.all(updates.mock.results.map(({ value }) => value));
-  // The capture owner rearms its timer in the continuation after detached work settles.
   await vi.advanceTimersByTimeAsync(0);
 }
 async function advanceSummaryInterval(updates: ReturnType<typeof trackSummaryUpdates>) {
@@ -140,7 +138,6 @@ async function expectLibraryState(
 }
 
 describe("live meeting summaries", () => {
-  // Inner cleanup releases held inference before the shared capture fixture retires it.
   afterEach(() => {
     for (const settle of pendingCompletions) {
       settle();
@@ -280,7 +277,6 @@ describe("live meeting summaries", () => {
     expect(fixture.ctx.logger.warn).toHaveBeenCalledWith(
       expect.stringContaining("Snapshot unavailable"),
     );
-    // The fixture must not rejoin the already-observed rejected interval.
     vi.mocked(gatewayWorkAdmission.runWithGatewayDetachedWorkAdmission).mockClear();
     await fixture.advance();
     await fixture.expectSummary({ source: "model", transcript: ["Saved speech"] }, 1);
@@ -419,7 +415,7 @@ describe("live meeting summaries", () => {
   it("refreshes restored browser notes and finalizes the same summary lane", async () => {
     const updates = trackSummaryUpdates();
     const stateDir = tempDirs.make("browser-live-notes-");
-    const store = createTranscriptsStore({ stateDir, logger: console });
+    const store = createTranscriptsStore(stateDir);
     const session: MeetingSessionRecord<"chrome", "agent"> = {
       id: "browser-meeting",
       url: "https://meeting.example/room",

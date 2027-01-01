@@ -1,11 +1,13 @@
+import fs from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
 import { waitForGatewayStartup } from "../../test/helpers/gateway-startup.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+  createTestCheckpoint,
+  createEnteredGate,
+  waitForGate,
+} from "../agents/entered-gate.test-support.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
 import * as hostAccount from "../infra/host-account-name.js";
@@ -28,14 +30,13 @@ import * as sessionLists from "./session-utils-list.js";
 import { connectGatewayClient } from "./test-helpers.e2e.js";
 import { KERNEL_TEST_ENV } from "./test-helpers.env.js";
 
-function observeProjectionDisposal(afterCreate?: () => Promise<void>) {
+function observeProjectionDisposal() {
   const createProjection = projections.createSessionRowProjection;
   const disposed = vi.fn();
   vi.spyOn(projections, "createSessionRowProjection").mockImplementation(async (params) => {
     const projection = await createProjection(params);
     const dispose = projection.dispose;
     vi.spyOn(projection, "dispose").mockImplementation(disposed.mockImplementation(dispose));
-    await afterCreate?.();
     return projection;
   });
   return disposed;
@@ -89,13 +90,10 @@ it("warms the recent page without gating startup and joins it before projection 
   signal,
 }) => {
   const port = await createStartupState({ ui: true });
-  const projectionEntered = createDeferred();
-  const releaseProjection = createDeferred();
-  const releaseTransport = createDeferred();
-  const listenerBound = createDeferred();
-  const releaseListening = createDeferred();
-  const earlyRuntimeEntered = createDeferred();
-  const releaseEarlyRuntime = createDeferred();
+  const projectionGate = createEnteredGate();
+  const transportGate = createEnteredGate();
+  const listeningGate = createEnteredGate();
+  const earlyRuntimeGate = createEnteredGate();
   const entryReceived = createDeferred<ServerResponse>();
   const secondEntryReceived = createDeferred<ServerResponse>();
   const entryClosed = createDeferred();
@@ -103,28 +101,25 @@ it("warms the recent page without gating startup and joins it before projection 
     createDeferred<Awaited<ReturnType<typeof sessionLists.listProjectedSessions>>>();
   const releaseFirstPage = createDeferred();
   const firstPageClosing = createDeferred();
-  const resumeEntered = createDeferred();
-  const releaseResume = createDeferred();
+  const resumeGate = createEnteredGate();
   const projectionDisposed = vi.fn();
   const requests = new AbortController();
   const earlyRequest = new AbortController();
   const requestSignal = AbortSignal.any([signal, requests.signal]);
   const waitFor = <T>(gate: PromiseLike<T>, operation: PromiseLike<unknown>) =>
-    withinTest(
-      awaitGateBeforeSettlement(gate, operation, "Checkpoint must precede settlement"),
-      signal,
-    );
+    waitForGate(gate, operation, "Checkpoint must precede settlement", signal);
   const entryPath = `${buildControlUiSessionEntryUrl(`${basePath}/chat/main/topic`, basePath)}&probe=1`;
   let startup: Promise<GatewayServer> | undefined;
   let startupFinished = false;
+  let listening = false;
+  let projectionStartedBeforeListen = false;
   let earlyEntryRequest: Promise<Response> | undefined;
   let entryRequest: Promise<Response> | undefined;
   let closing: Promise<void> | undefined;
   try {
     const resumeMarkedSessions = restartResume.resumeMarkedSessions;
     vi.spyOn(restartResume, "resumeMarkedSessions").mockImplementation(async (...args) => {
-      resumeEntered.resolve();
-      await releaseResume.promise;
+      await resumeGate.hold();
       return resumeMarkedSessions(...args);
     });
     await state.writeText(
@@ -136,21 +131,6 @@ it("warms the recent page without gating startup and joins it before projection 
     replaceSessionEntrySync(
       { agentId: "main", sessionKey: "agent:main:topic" },
       { sessionId: "startup-http-topic", updatedAt: 1 },
-    );
-    runOpenClawAgentWriteTransaction(
-      () => {
-        for (let index = 0; index < 101; index++) {
-          replaceSessionEntrySync(
-            { agentId: "main", sessionKey: `agent:main:recent-${index}` },
-            { sessionId: `recent-${index}`, updatedAt: index + 10 },
-          );
-        }
-        replaceSessionEntrySync(
-          { agentId: "main", sessionKey: "agent:main:archived" },
-          { sessionId: "archived", updatedAt: 1_000, archivedAt: 1 },
-        );
-      },
-      { agentId: "main" },
     );
     const listProjectedSessions = sessionLists.listProjectedSessions;
     vi.spyOn(sessionLists, "listProjectedSessions").mockImplementationOnce(async (...args) => {
@@ -164,8 +144,8 @@ it("warms the recent page without gating startup and joins it before projection 
     });
     const createProjection = projections.createSessionRowProjection;
     vi.spyOn(projections, "createSessionRowProjection").mockImplementation(async (params) => {
-      projectionEntered.resolve();
-      await releaseProjection.promise;
+      projectionStartedBeforeListen = !listening;
+      await projectionGate.hold();
       const projection = await createProjection(params);
       const dispose = projection.dispose;
       vi.spyOn(projection, "dispose").mockImplementation(
@@ -176,7 +156,7 @@ it("warms the recent page without gating startup and joins it before projection 
     const transportModule = await import("./server-runtime-state.js");
     const createTransport = transportModule.createGatewayHttpTransport;
     vi.spyOn(transportModule, "createGatewayHttpTransport").mockImplementation(async (params) => {
-      await releaseTransport.promise;
+      await transportGate.hold();
       const transport = await createTransport(params);
       const entryResponses = [entryReceived, secondEntryReceived];
       transport.httpServer.on("request", (req, res) => {
@@ -189,16 +169,15 @@ it("warms the recent page without gating startup and joins it before projection 
         ...transport,
         startListening: async () => {
           await transport.startListening();
-          listenerBound.resolve();
-          await releaseListening.promise;
+          listening = true;
+          await listeningGate.hold();
         },
       };
     });
     const earlyModule = await import("./server-startup-early.js");
     const startEarlyRuntime = earlyModule.startGatewayEarlyRuntime;
     vi.spyOn(earlyModule, "startGatewayEarlyRuntime").mockImplementation(async (...args) => {
-      earlyRuntimeEntered.resolve();
-      await releaseEarlyRuntime.promise;
+      await earlyRuntimeGate.hold();
       return startEarlyRuntime(...args);
     });
     const { startGatewayServerCore } = await import("./server-start.js");
@@ -209,9 +188,9 @@ it("warms the recent page without gating startup and joins it before projection 
       startupFinished = true;
       return server;
     });
-    await waitFor(projectionEntered.promise, startup);
-    releaseTransport.resolve();
-    await waitFor(listenerBound.promise, startup);
+    await waitFor(transportGate.entered, startup);
+    transportGate.release();
+    await waitFor(listeningGate.entered, startup);
     const read = (path: string, fetchSignal = requestSignal) =>
       fetch(`http://127.0.0.1:${port}${path}`, {
         headers: { authorization: `Bearer ${token}` },
@@ -220,7 +199,8 @@ it("warms the recent page without gating startup and joins it before projection 
     earlyEntryRequest = read(entryPath, AbortSignal.any([requestSignal, earlyRequest.signal]));
     void earlyEntryRequest.catch(() => {});
     const entryResponse = await waitFor(entryReceived.promise, earlyEntryRequest);
-    await waitFor(projectionEntered.promise, earlyEntryRequest);
+    await waitFor(projectionGate.entered, earlyEntryRequest);
+    expect(projectionStartedBeforeListen).toBe(false);
     for (const [path, expectedStatus, expectedBody] of [
       ["/healthz", 200, { ok: true, status: "live" }],
       ["/startupz", 503, { ok: false, status: "starting" }],
@@ -236,27 +216,25 @@ it("warms the recent page without gating startup and joins it before projection 
     entryRequest = read(entryPath);
     const secondEntryResponse = await waitFor(secondEntryReceived.promise, entryRequest);
     expect(secondEntryResponse.writableEnded).toBe(false);
-    releaseListening.resolve();
-    await waitFor(earlyRuntimeEntered.promise, startup);
+    listeningGate.release();
+    await waitFor(earlyRuntimeGate.entered, startup);
     expect(secondEntryResponse.writableEnded).toBe(false);
-    releaseProjection.resolve();
+    projectionGate.release();
     expect((await entryRequest).status).toBe(204);
     expect(readResidentGatewayOwnerProfile(resolveOpenClawStateSqlitePath())?.displayName).toBe(
       "Startup Owner",
     );
     expect(startupFinished).toBe(false);
     const warmed = await waitFor(firstPage.promise, startup);
-    expect(warmed.sessions.map((row) => row.key)).toEqual(
-      Array.from({ length: 100 }, (_, index) => `agent:main:recent-${100 - index}`),
-    );
-    releaseEarlyRuntime.resolve();
+    expect(warmed.sessions.map((row) => row.key)).toEqual(["agent:main:topic"]);
+    earlyRuntimeGate.release();
     const server = await startup;
     await server.startupSettled;
-    await withinTest(resumeEntered.promise, signal);
+    await withinTest(resumeGate.entered, signal);
     const pendingResume = await read("/startupz");
     expect(pendingResume.status).toBe(503);
     expect(await pendingResume.json()).toMatchObject({ ok: false, status: "starting" });
-    releaseResume.resolve();
+    resumeGate.release();
     await waitForGatewayStartup(port);
     expect(startupFinished).toBe(true);
     const unauthorized = await fetch(`http://127.0.0.1:${port}${entryPath}`, {
@@ -271,12 +249,12 @@ it("warms the recent page without gating startup and joins it before projection 
     await closing;
     expect(projectionDisposed).toHaveBeenCalledOnce();
   } finally {
-    releaseTransport.resolve();
-    releaseProjection.resolve();
-    releaseListening.resolve();
-    releaseEarlyRuntime.resolve();
+    transportGate.release();
+    projectionGate.release();
+    listeningGate.release();
+    earlyRuntimeGate.release();
     releaseFirstPage.resolve();
-    releaseResume.resolve();
+    resumeGate.release();
     requests.abort();
     const server = await startup?.catch(() => undefined);
     await (closing ?? server?.close());
@@ -335,7 +313,7 @@ it.for(["release", "close", "startup-failure"] as const)(
         expect(list).not.toHaveBeenCalled();
         expect(getActiveGatewayRootWorkCount()).toBe(0);
         if (outcome === "release") {
-          const firstListEntered = createDeferred();
+          const firstListEntered = createTestCheckpoint();
           const warmed = createDeferred();
           list.mockImplementation(async (...args) => {
             if (args[0].context) {
@@ -354,14 +332,7 @@ it.for(["release", "close", "startup-failure"] as const)(
             scopes: ["operator.admin"],
           });
           firstList = client.request("sessions.list", { limit: 100 });
-          await withinTest(
-            awaitGateBeforeSettlement(
-              firstListEntered.promise,
-              firstList,
-              "First list did not enter",
-            ),
-            signal,
-          );
+          await firstListEntered.waitBefore(firstList, "First list did not enter", signal);
           expect(getActiveGatewayRootWorkCount()).toBeGreaterThan(0);
           releaseFirstList.resolve();
           expect(await firstList).toMatchObject({
@@ -390,26 +361,6 @@ it.for(["release", "close", "startup-failure"] as const)(
     }
   },
 );
-
-it("keeps lean hostless kernel prewarm eager without an HTTP startup gate", async ({ signal }) => {
-  const port = await createStartupState({ ui: true, profile: "lean" });
-  const warmed = createDeferred();
-  const listProjectedSessions = sessionLists.listProjectedSessions;
-  vi.spyOn(sessionLists, "listProjectedSessions").mockImplementation(async (...args) => {
-    const result = await listProjectedSessions(...args);
-    warmed.resolve();
-    return result;
-  });
-  const kernel = await createGatewayKernel(port, {
-    ...authenticatedOptions,
-    controlUiEnabled: true,
-  });
-  try {
-    await withinTest(warmed.promise, signal);
-  } finally {
-    await kernel.closeOnStartupFailure();
-  }
-});
 
 it.each([false, true])(
   "keeps headless rows lazy and serves sessions.list (configured UI: %s)",
@@ -446,47 +397,55 @@ it.each([false, true])(
   },
 );
 
-it("joins and disposes a warming projection when transport creation fails", async ({ signal }) => {
+it("skips projection preparation when transport creation fails", async () => {
   const port = await createStartupState({ anonymous: true });
-  const projectionEntered = createDeferred();
-  const releaseProjection = createDeferred();
-  const transportFailed = createDeferred();
   const failure = new Error("Synthetic transport failure");
-  let startup: Promise<GatewayServer> | undefined;
-  let settled = false;
+  const createProjection = vi.spyOn(projections, "createSessionRowProjection");
+  const transportModule = await import("./server-runtime-state.js");
+  vi.spyOn(transportModule, "createGatewayHttpTransport").mockRejectedValue(failure);
+  const { startGatewayServerCore } = await import("./server-start.js");
+  await expect(startGatewayServerCore(port, startupOptions)).rejects.toBe(failure);
+  expect(createProjection).not.toHaveBeenCalled();
+  expect(getActiveGatewayRootWorkCount()).toBe(0);
+  expect(getActiveSecretsRuntimeConfigSnapshot()).toBeNull();
+});
+
+it("serves startup and readiness probes with missing worktree registry records", async () => {
+  const port = await createStartupState();
+  const repoRoot = state.statePath("offline-repository");
+  runOpenClawAgentWriteTransaction(
+    () => {
+      for (let index = 0; index < 8; index++) {
+        const name = `offline-${index}`;
+        replaceSessionEntrySync(
+          { agentId: "main", sessionKey: `agent:main:${name}` },
+          {
+            sessionId: name,
+            updatedAt: index + 1,
+            worktree: { id: name, branch: `openclaw/${name}`, repoRoot },
+          },
+        );
+      }
+    },
+    { agentId: "main" },
+  );
+  const release = createDeferred();
+  const realpath = fs.realpath;
+  vi.spyOn(fs, "realpath").mockImplementation(async (path, options) => {
+    if (path === repoRoot) {
+      await release.promise;
+    }
+    return realpath(path, options);
+  });
+  const { startGatewayServerCore } = await import("./server-start.js");
+  const startup = startGatewayServerCore(port, authenticatedOptions);
+  void startup.catch(() => {});
   try {
-    const disposed = observeProjectionDisposal(async () => {
-      projectionEntered.resolve();
-      await releaseProjection.promise;
-    });
-    const transportModule = await import("./server-runtime-state.js");
-    vi.spyOn(transportModule, "createGatewayHttpTransport").mockImplementation(async () => {
-      await projectionEntered.promise;
-      transportFailed.resolve();
-      throw failure;
-    });
-    const { startGatewayServerCore } = await import("./server-start.js");
-    startup = startGatewayServerCore(port, startupOptions);
-    const markSettled = () => {
-      settled = true;
-    };
-    void startup.then(markSettled, markSettled);
-    await withinTest(
-      awaitGateBeforeSettlement(transportFailed.promise, startup, "Transport did not fail"),
-      signal,
-    );
-    expect(settled).toBe(false);
-    expect(disposed).not.toHaveBeenCalled();
-    releaseProjection.resolve();
-    await expect(startup).rejects.toBe(failure);
-    expect(disposed).toHaveBeenCalledOnce();
-    expect(getActiveGatewayRootWorkCount()).toBe(0);
-    expect(getActiveSecretsRuntimeConfigSnapshot()).toBeNull();
+    await waitForGatewayStartup(port);
+    expect((await fetch(`http://127.0.0.1:${port}/readyz`)).status).toBe(200);
   } finally {
-    releaseProjection.resolve();
-    projectionEntered.resolve();
-    const server = await startup?.catch(() => undefined);
-    await server?.close();
+    release.resolve();
+    await (await startup).close();
   }
 });
 

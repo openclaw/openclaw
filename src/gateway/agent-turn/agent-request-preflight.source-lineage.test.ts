@@ -6,6 +6,7 @@ import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { prepareAgentRequestPreflight } from "./agent-request-preflight.js";
 import { createAgentTurnTestContext } from "./agent-run-dispatch.test-support.js";
 import { createAgentTurnIo } from "./io.js";
@@ -73,7 +74,7 @@ it.each([
           },
         },
         context,
-        client: null,
+        client: createSyntheticPluginRuntimeClient(),
         io: createAgentTurnIo(vi.fn()),
       });
       expect(result).toBeDefined();
@@ -156,6 +157,15 @@ it("keeps parent assignment context only for an attested visible child's own spa
         relation: false,
       },
       {
+        name: "forged-creator",
+        source: peer,
+        tool: "sessions_create",
+        spawned: true,
+        trusted: true,
+        assignment: false,
+        relation: false,
+      },
+      {
         name: "hidden",
         source: parent,
         tool: "sessions_send",
@@ -194,7 +204,10 @@ it("keeps parent assignment context only for an attested visible child's own spa
         },
         context,
         client: {
-          connect: { client: { mode: "backend" } },
+          connect: {
+            client: { mode: "backend" },
+            scopes: [spec.trusted ? "operator.write" : "operator.admin"],
+          },
           internal: { localBackendClient: spec.trusted },
         } as never,
         io: createAgentTurnIo(vi.fn()),

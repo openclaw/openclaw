@@ -30,14 +30,14 @@ Use `sonos` to control Sonos speakers on the local network.
 
 - `sonos discover`
 - `sonos status --name "Kitchen"`
-- `sonos play|pause|stop --name "Kitchen"`
+- `sonos play --name "Kitchen"`
 - `sonos volume set 15 --name "Kitchen"`
 
 ## Common tasks
 
-- Grouping: `sonos group status|join|unjoin|party|solo`
-- Favorites: `sonos favorites list|open`
-- Queue: `sonos queue list|play|clear`
+- Grouping: `sonos group status`; other actions include `join`, `unjoin`, `party`, and `solo`
+- Favorites: `sonos favorites list`; use `open` to play a favorite
+- Queue: `sonos queue list`; use `play` or `clear` for the requested action
 - Spotify search (via SMAPI): `sonos smapi search --service "Spotify" --category tracks "query"`
 
 ## Notes

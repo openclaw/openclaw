@@ -9,7 +9,7 @@ import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { hydratePromptMediaMessages } from "../../agents/embedded-agent-runner/run/images.js";
 import { normalizeCommandBody } from "../../auto-reply/commands-registry.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
-import { buildInboundUserContextPrefix } from "../../auto-reply/reply/inbound-meta.js";
+import { buildInboundUserContext } from "../../auto-reply/reply/inbound-meta.js";
 import { resolveSessionResetCommand } from "../../auto-reply/reply/session-reset-command.js";
 import { getRequesterProfile } from "../../auto-reply/requester-profile.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
@@ -172,13 +172,64 @@ describe("prepareChatSendUserTurn", () => {
       },
     });
     const ctx = finalizeInboundContext({ ...prepared.ctx });
-    const prompt = buildInboundUserContextPrefix(ctx);
+    const prompt = buildInboundUserContext(ctx).text;
     if (verified && !synthetic) {
       expect(requesterProfile(prompt)).toEqual({ id: profileId, display_name: "Ada" });
     } else {
       expect(prompt).not.toContain("requester_profile");
     }
     expect(prepared.ctx).not.toHaveProperty("SenderId");
+  });
+
+  it.each([
+    { name: "typed in the Control UI", request: {}, typed: true },
+    {
+      name: "typed in the Android app",
+      request: {
+        clientInfo: createClientInfo({
+          id: GATEWAY_CLIENT_IDS.ANDROID_APP,
+          mode: GATEWAY_CLIENT_MODES.UI,
+        }),
+      },
+      typed: true,
+    },
+    { name: "spoken in Talk", request: { p: { useTalkSettings: true } }, typed: false },
+    { name: "sent by a widget", request: { p: { widgetPrompt: true } }, typed: false },
+    {
+      name: "from a live Talk consult",
+      request: {
+        systemInputProvenance: { kind: "internal_system", sourceTool: "openclaw_agent_consult" },
+      },
+      typed: false,
+    },
+    { name: "sent by the CLI", request: { clientInfo: createClientInfo() }, typed: false },
+  ] as const)(
+    "marks a message $name as typed in a chat window only when it was",
+    ({ request, typed }) => {
+      const prepared = prepareTurn({
+        request: {
+          clientInfo: createClientInfo({
+            id: GATEWAY_CLIENT_IDS.CONTROL_UI,
+            mode: GATEWAY_CLIENT_MODES.UI,
+          }),
+          ...request,
+        },
+      });
+      expect(prepared.ctx.TypedInChatWindow).toBe(typed ? true : undefined);
+    },
+  );
+
+  it("doesn't mark a recording sent from the composer as typed", () => {
+    const prepared = prepareTurn({
+      request: {
+        clientInfo: createClientInfo({
+          id: GATEWAY_CLIENT_IDS.CONTROL_UI,
+          mode: GATEWAY_CLIENT_MODES.UI,
+        }),
+      },
+      attachments: { recordingRevision: "recording-1" },
+    });
+    expect(prepared.ctx.TypedInChatWindow).toBeUndefined();
   });
 
   it("includes only the live guest requester’s verified GitHub identity in turn context", () =>
@@ -202,7 +253,7 @@ describe("prepareChatSendUserTurn", () => {
         invalidated: false,
       };
       const { ctx } = prepareTurn({ client, request: { clientInfo: client.connect.client } });
-      const render = () => buildInboundUserContextPrefix(finalizeInboundContext({ ...ctx }));
+      const render = () => buildInboundUserContext(finalizeInboundContext({ ...ctx })).text;
       expect(requesterProfile(render())).not.toHaveProperty("github");
       syncGitHubIdentity({
         identity: { accountId: 101, login: "verified-guest" },
@@ -227,7 +278,6 @@ describe("prepareChatSendUserTurn", () => {
         undefined,
         expect.objectContaining({ code: "FORBIDDEN" }),
       );
-      // A verified rename is read from the owner, not cached in the prepared message.
       syncGitHubIdentity({
         identity: { accountId: 101, login: "renamed-guest" },
         authenticationAlias: { kind: "email", email },
@@ -237,16 +287,15 @@ describe("prepareChatSendUserTurn", () => {
       });
       client.invalidated = true;
       expect(render()).not.toContain("requester_profile");
-      // JSON or sender labels cannot recreate the host-only requester binding.
       const serializedContext = JSON.stringify(ctx);
       expect(
-        buildInboundUserContextPrefix(
+        buildInboundUserContext(
           finalizeInboundContext({
             ...JSON.parse(serializedContext),
             SenderId: profile.id,
             SenderUsername: "verified-guest",
           }),
-        ),
+        ).text,
       ).not.toContain("requester_profile");
     }));
 
@@ -277,7 +326,7 @@ describe("prepareChatSendUserTurn", () => {
           },
         },
       });
-      const rendered = buildInboundUserContextPrefix(finalizeInboundContext(ctx));
+      const rendered = buildInboundUserContext(finalizeInboundContext(ctx)).text;
       expect(requesterProfile(rendered)).toEqual({
         id: profile.id,
         display_name: "Guest",
@@ -343,7 +392,7 @@ describe("prepareChatSendUserTurn", () => {
           },
         );
         const ctx = finalizeInboundContext({ ...prepared.ctx });
-        expect(requesterProfile(buildInboundUserContextPrefix(ctx))).toEqual({
+        expect(requesterProfile(buildInboundUserContext(ctx).text)).toEqual({
           id: profile.id,
           display_name: "Queued Ada",
         });
@@ -403,7 +452,6 @@ describe("prepareChatSendUserTurn", () => {
           sessionKey: scope.sessionKey,
           storePath: state.statePath("agents", "main", "agent", "openclaw-agent.sqlite"),
         };
-        // Sender labels do not grant eligibility; internal turns use the session's selection.
         prepared.ctx.SenderId = profile.id;
         prepared.ctx.SenderName = profile.id;
         expect(isSessionPersonalBootstrapTurn({ ...prepared.ctx })).toBe(

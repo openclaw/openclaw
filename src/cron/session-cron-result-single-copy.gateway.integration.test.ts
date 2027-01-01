@@ -14,15 +14,12 @@ import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { CronRunLogEntry } from "./run-log-types.js";
 import type { CronJob, CronJobCreate } from "./types.js";
 
-// A scheduled reply must reach the model once, including results from another session.
-// Only the provider endpoint is synthetic; Gateway, cron and sessions are real.
 type Api = "openai-responses" | "anthropic-messages";
 type Turn = { role: string; text: string };
 
 const REPLY = "SCHEDULED_REPLY_42";
 const HOOK_TOKEN = "synthetic-cron-single-copy-hook-token";
 
-// Normalizes Responses input items and Anthropic messages to role/text pairs.
 function readTurns(api: Api, body: Record<string, unknown>): Turn[] {
   const items = (api === "openai-responses" ? body.input : body.messages) as unknown[];
   return items.flatMap((item) => {
@@ -39,7 +36,6 @@ function readTurns(api: Api, body: Record<string, unknown>): Turn[] {
   });
 }
 
-// The current turn is every user item after the last assistant reply.
 function replyFor(turns: Turn[]): string {
   const current = turns.slice(turns.findLastIndex((turn) => turn.role === "assistant") + 1);
   return current.some((turn) => turn.text.includes("SCHEDULED_TICK")) ? REPLY : "OK";
@@ -184,8 +180,6 @@ describe.each<Api>(["openai-responses", "anthropic-messages"])("%s", (api) => {
       .toBe("ok");
   }
 
-  // Model copies of the scheduled reply two user turns later, and display rows. A misplaced
-  // copy lands after the first follow-up, where Anthropic drops it as a trailing assistant turn.
   async function observe(sessionKey: string) {
     await send(sessionKey, "First follow-up.");
     const next = await send(sessionKey, "Second follow-up.");
@@ -200,7 +194,6 @@ describe.each<Api>(["openai-responses", "anthropic-messages"])("%s", (api) => {
         JSON.stringify(message.content).includes(REPLY),
     );
     return {
-      // Anthropic merges adjacent messages, so count text occurrences, not turns.
       modelCopies: next.at(-1)?.reduce((sum, turn) => sum + turn.text.split(REPLY).length - 1, 0),
       displayRows: shown.length,
     };
@@ -213,6 +206,18 @@ describe.each<Api>(["openai-responses", "anthropic-messages"])("%s", (api) => {
     await send(sessionKey, "Hello.");
     await runCron({ sessionTarget: `session:${sessionKey}`, payload, delivery: { mode: "none" } });
     await expect(observe(sessionKey)).resolves.toEqual({ modelCopies: 1, displayRows: 1 });
+  }, 60_000);
+
+  it("named-session cron created from a chat announces its result in that chat", async () => {
+    const creator = `agent:main:dashboard:${randomUUID()}`;
+    await send(creator, "Hello.");
+    await runCron({
+      sessionTarget: `session:agent:main:named-${randomUUID()}`,
+      sessionKey: creator,
+      payload,
+      delivery: { mode: "announce" },
+    });
+    await expect(observe(creator)).resolves.toEqual({ modelCopies: 1, displayRows: 1 });
   }, 60_000);
 
   it("keeps one visible reply per persistent hook turn with delivery disabled", async () => {
@@ -238,6 +243,8 @@ describe.each<Api>(["openai-responses", "anthropic-messages"])("%s", (api) => {
         ok: true,
         completion: { status: "ok", replyDisposition: "visible", deliveryAttempted: false },
       });
+      const prompt = requests.at(-1)?.find((item) => item.text.includes(`SCHEDULED_TICK ${turn}`));
+      expect(prompt?.text).toContain("Your final reply appears in this conversation.");
     }
     await expect(observe(`agent:main:${key}`)).resolves.toEqual({
       modelCopies: 3,

@@ -1,4 +1,3 @@
-/** Resolves synthetic and external auth provider refs from active runtime state or persisted manifests. */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { loadPluginRegistrySnapshotWithMetadata } from "./plugin-registry.js";
 import type { LoadPluginRegistryParams, PluginRegistrySnapshot } from "./plugin-registry.js";
@@ -20,7 +19,6 @@ function uniqueProviderRefs(values: readonly string[]): string[] {
   return next;
 }
 
-/** Enumerate one captured manifest generation without reopening ambient discovery policy. */
 export function listManifestSyntheticAuthProviderRefs(index: PluginRegistrySnapshot): string[] {
   return uniqueProviderRefs(index.plugins.flatMap((plugin) => plugin.syntheticAuthRefs ?? []));
 }
@@ -46,14 +44,12 @@ type SyntheticAuthProviderRefParams = LoadPluginRegistryParams & {
   registryDiagnostics?: readonly unknown[];
 };
 
-/** Lists provider refs that can satisfy synthetic auth profile lookups. */
 export function resolveRuntimeSyntheticAuthProviderRefs(
   params: SyntheticAuthProviderRefParams = {},
 ): string[] {
   return resolveRuntimeSyntheticAuthProviderRefState(params).refs;
 }
 
-/** Returns synthetic-auth refs plus whether the control-plane data source was complete. */
 export function resolveRuntimeSyntheticAuthProviderRefState(
   params: SyntheticAuthProviderRefParams = {},
 ): { refs: string[]; complete: boolean } {

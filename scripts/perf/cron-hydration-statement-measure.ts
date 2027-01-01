@@ -1,25 +1,3 @@
-/**
- * Synthetic background-result-heavy hydration owner probe; never use a live root.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cron-hydration-statement-measure.ts \
- *   --root .local/cron-hydration --prepare
- * Repeat without --prepare for timing, or --allocation / --profile for separate passes.
- * Use --no-observe for production wall/CPU/allocation. Diagnostic-channel native
- * timing is a separate pass: its SQL normalization adds work outside statements.
- * The same database has 5,000 sessions and 1k/10k/50k histories (one result and
- * placement per four rows), an unplaced result before compaction, and a short tail.
- * Ordinary and excluded-user histories are negative controls at the same sizes.
- * --revision pins attribution owners; --owner-revision or --owner-source pins the query.
- * --proof asserts slow metadata and real forced-GC scope separation.
- * --body-kib 32 prepares multi-GB overflow rows; --selected 2,5,8 selects 50k histories.
- * --sql separately records native page misses using a task-owned diagnostic extension (requires cc).
- * Operation totals are exact; iterator statement deltas include any nested consumer reads.
- * --cold evicts only this Linux fixture and records kernel physical readBytes.
- * Acceptance: preserve returned bytes and pending results; improve expensive owner
- * CPU/time beyond A/A spread, and disclose every >20% timing/allocation regression.
- * Five interleaved A/A pairs measure fixed-window owner scaling, native statement
- * wall time, thread CPU, and sampled JS allocation (not native SQLite allocation).
- * This is an admitted synchronous owner snapshot, not complete Gateway latency.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createCipheriv, createHash } from "node:crypto";

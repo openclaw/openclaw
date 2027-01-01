@@ -24,6 +24,7 @@ import {
 } from "../memory-workspace-lock.js";
 import type { IndexedMemoryChunk } from "./manager-chunk-writer.js";
 import { prepareMemoryIndexInWorker } from "./manager-cpu-worker-runtime.js";
+import { trackEmbeddingBatch } from "./manager-embedding-batch-progress.js";
 import {
   MemoryManagerEmbeddingCacheOps,
   type MemoryEmbeddingCacheCandidate,
@@ -187,11 +188,13 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     const missingChunks = missingCandidates.map((candidate) => candidate.chunk);
     const batchResult = this.batch.enabled
       ? await runMemoryEmbeddingBatchTimeoutRetry({
+          signal: this.cliSignal,
           onRetry: () =>
             log.warn(`memory embeddings: ${provider.id} batch timed out; retrying once`),
           run: () =>
             batchEmbed({
               agentId: this.agentId,
+              ...(this.cliSignal ? { signal: this.cliSignal } : {}),
               chunks: formatMemoryEmbeddingChunks(
                 missingChunks,
                 provider.model,
@@ -207,12 +210,11 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
             }),
         })
       : null;
-    // Completion accounting is synchronous: concurrent batches cannot interleave updates.
+    this.cliSignal?.throwIfAborted();
     if (batchResult?.kind === "success") {
       if (this.batchFailure.count > 0) {
         log.debug("memory embeddings: batch recovered; resetting failure count");
       }
-      // An in-flight success clears failures without re-enabling disabled batching.
       this.batchFailure = { count: 0 };
     } else if (batchResult) {
       const message = formatErrorMessage(batchResult.error);
@@ -256,7 +258,11 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     }
     const structured = inputs.some((input) => typeof input !== "string");
     const label = structured ? "structured batch" : "batch";
-    const signal = this.backgroundEmbeddingController?.signal;
+    const backgroundSignal = this.backgroundEmbeddingController?.signal;
+    const signal =
+      this.cliSignal && backgroundSignal
+        ? AbortSignal.any([this.cliSignal, backgroundSignal])
+        : (this.cliSignal ?? backgroundSignal);
     const requestItems = inputs.map((input, index) => ({
       input,
       cacheCandidate: cacheCandidates?.[index],
@@ -268,11 +274,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
         maxInputsPerRequest: provider.maxInputsPerRequest,
         run: async (batchItems) => {
           const timeoutMs = this.resolveEmbeddingTimeout("batch", provider, generation?.runtime);
-          log.debug(`memory embeddings: ${label} start`, {
-            provider: provider.id,
-            items: batchItems.length,
-            timeoutMs,
-          });
+          const stop = trackEmbeddingBatch({ provider, label, items: batchItems, timeoutMs });
           const result = await runEmbeddingOperationWithTimeout({
             timeoutMs,
             signal,
@@ -284,7 +286,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
                 this.settings.inputFormat,
                 { signal: operationSignal },
               ),
-          });
+          }).finally(stop);
           if (!structured) {
             log.debug("memory embeddings: batch completed", {
               provider: provider.id,
@@ -320,6 +322,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
       });
     } catch (err) {
       signal?.throwIfAborted();
+      provider.weightsChanged?.throwIfAborted();
       if (!structured) {
         log.debug("memory embeddings: batch failed", {
           provider: provider.id,
@@ -379,8 +382,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
           }),
       });
     } catch (error) {
-      // An interrupted check says nothing about the provider's health.
-      if (provider === this.provider && !signal?.aborted) {
+      if (provider === this.provider && !signal?.aborted && !provider.weightsChanged?.aborted) {
         this.markEmbeddingProviderFailure(error);
       }
       throw error;
@@ -483,6 +485,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     const database = this.database;
     const sourceDatabase = generation?.database ?? this.publishedDatabase;
     await withMemoryWorkspaceLock(this.workspaceDir, async () => {
+      this.cliSignal?.throwIfAborted();
       const assertCurrent = () => {
         this.memoryFiles?.assertCurrent();
         if (
@@ -517,7 +520,6 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
             log.debug("memory source changed while indexing; queued incremental retry", {
               path: entry.path,
             });
-            // A changed file must not veto unrelated sources in the same transaction.
             activeItems.splice(index, 1);
             replacements.splice(index, 1);
           }
@@ -561,14 +563,18 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     generation: MemorySyncProviderGeneration | null,
     retain = true,
   ): Promise<PreparedMemoryIndexEntry | null> {
+    const signal = this.cliSignal;
+    signal?.throwIfAborted();
     const kind = entry.kind;
     const prepare = async (): Promise<PreparedMemoryIndexEntry | null> => {
+      signal?.throwIfAborted();
       if (kind === "multimodal") {
         const multimodalChunk: Awaited<
           ReturnType<NonNullable<typeof this.memoryFiles>["buildMultimodalChunk"]>
         > = await (this.memoryFiles?.buildMultimodalChunk ?? buildMultimodalChunkForIndexing)(
           entry,
         );
+        signal?.throwIfAborted();
         if (!multimodalChunk) {
           this.dirty = true;
           await this.deleteIndexedFile(entry.path, source);
@@ -610,7 +616,13 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
         hardMaxInputTokens: EMBEDDING_BATCH_MAX_TOKENS,
       };
       if (source === "sessions" && entry.streamSessionExport) {
-        const prepared = await prepareSessionIndexSource(entry, settings, this.workspaceDir);
+        const prepared = await prepareSessionIndexSource(
+          entry,
+          settings,
+          this.workspaceDir,
+          signal,
+        );
+        signal?.throwIfAborted();
         this.dirty ||= !prepared;
         return prepared && { entry, source, chunks: prepared.chunks };
       }
@@ -620,16 +632,20 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
         source,
         memoryFiles: this.memoryFiles,
       });
+      signal?.throwIfAborted();
       if (!read) {
         this.dirty = true;
         return null;
       }
-      const prepared = await prepareMemoryIndexInWorker({
-        ...settings,
-        source,
-        content: read.content,
-        pathClassification: read.pathClassification,
-      });
+      const prepared = await prepareMemoryIndexInWorker(
+        {
+          ...settings,
+          source,
+          content: read.content,
+          pathClassification: read.pathClassification,
+        },
+        signal,
+      );
       return {
         entry:
           prepared.contentHash !== undefined ? { ...entry, hash: prepared.contentHash } : entry,
@@ -641,6 +657,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
       source === "sessions" && kind !== "multimodal" && entry.streamSessionExport
         ? await withMemoryWorkspacePreparation(this.workspaceDir, prepare)
         : await withMemoryWorkspaceLock(this.workspaceDir, prepare);
+    signal?.throwIfAborted();
     if (!preparedEntry || !retain) {
       return preparedEntry;
     }
@@ -678,7 +695,6 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
         return [...prepared.map((item) => item.work), ...items.slice(next)];
       }
       const work = items[next++]!;
-      // Multimodal rejection has a source-specific recovery path.
       if (work.entry.kind === "multimodal") {
         await this.indexFileWithGeneration(work.entry, work.source, generation);
         continue;
@@ -799,7 +815,6 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
         cursor++;
       }
       await this.writeChunkGroup(group, generation);
-      // Publication has settled; later groups must not retain completed vectors.
       // oxlint-disable-next-line unicorn/no-array-fill-with-reference-type -- Completed slots are never read or mutated.
       embeddings.fill([], groupStart, offset);
       for (const item of group) {
@@ -826,15 +841,15 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     generation: MemorySyncProviderGeneration | null,
     retain = true,
   ): Promise<void> {
-    // Multimodal files require an embedding provider; skip in FTS-only mode.
+    this.cliSignal?.throwIfAborted();
     if (generation?.kind !== "semantic" && entry.kind === "multimodal") {
       return;
     }
     const prepared = await this.prepareIndexEntry(entry, source, generation, retain);
+    this.cliSignal?.throwIfAborted();
     if (!prepared) {
       return;
     }
-    // An unchanged or truncated session has nothing to embed.
     if (generation?.kind !== "semantic" || prepared.chunks.length === 0) {
       return await this.writeChunkGroup(
         [{ prepared, embeddings: [], vectorReady: false }],
@@ -877,4 +892,3 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     await this.writeChunkGroup([{ prepared, embeddings, vectorReady }], generation);
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

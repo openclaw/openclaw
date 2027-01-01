@@ -51,7 +51,6 @@ it("rejects ambiguous historical names but resolves exact OpenClaw and MCP ids",
   expect(resolve("lookup", evidence)).toBeUndefined();
   expect(resolve("mcp:bundle:lookup")).toBe("mcp:bundle:lookup");
   expect(resolve("openclaw:notes:lookup")).toBe("openclaw:notes:lookup");
-  // Exact MCP ids name their server; bare names need matching server evidence.
   expect(resolve("mcp:granola:granola__list")).toBe("mcp:granola:granola__list");
   expect(resolve("granola__list", { details: { mcpServer: "granola" } })).toBe(
     "mcp:granola:granola__list",

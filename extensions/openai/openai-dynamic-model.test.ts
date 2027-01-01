@@ -134,6 +134,22 @@ describe("OpenAI dynamic model capabilities", () => {
       cacheRead: 0.00001,
       cacheWrite: 0.000125,
     },
+    {
+      id: "gpt-5.6-sol",
+      promptTokens: 272_000,
+      inputRate: 5,
+      output: 0.03,
+      cacheRead: 0.00025,
+      cacheWrite: 0.003125,
+    },
+    {
+      id: "gpt-5.6-sol",
+      promptTokens: 272_001,
+      inputRate: 10,
+      output: 0.045,
+      cacheRead: 0.0005,
+      cacheWrite: 0.00625,
+    },
   ])(
     "prices $id's full request at $promptTokens input tokens",
     ({ id, promptTokens, inputRate, ...expected }) => {
@@ -223,6 +239,49 @@ describe("OpenAI dynamic model capabilities", () => {
         codeMode: "preferred",
       },
     });
+  });
+
+  it("fills missing ChatGPT request defaults only on the subscription endpoint", () => {
+    const provider = buildOpenAIProvider();
+    const model = {
+      id: "gpt-6.2-astra",
+      name: "Astra",
+      provider: "openai",
+      api: "openai-chatgpt-responses",
+      baseUrl: "https://chatgpt.com/backend-api/codex",
+      reasoning: true,
+      input: ["text", "image"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 32_000,
+      maxTokens: 512,
+      maxTokensSource: "configured",
+      compat: { supportsDeveloperRole: false },
+    } satisfies ProviderRuntimeModel;
+    const alias = provider.resolveDynamicModel?.({
+      provider: model.provider,
+      modelId: model.id,
+      providerConfig: { api: model.api, baseUrl: "https://chatgpt.com/backend-api", models: [] },
+      modelRegistry: modelRegistry([model]),
+    });
+    expect(alias?.baseUrl).toBe(model.baseUrl);
+    const normalize = (row: ProviderRuntimeModel, mode: "merge" | "replace" = "merge") =>
+      provider.normalizeResolvedModel?.({
+        provider: row.provider,
+        modelId: row.id,
+        model: row,
+        config: { models: { mode } },
+      }) ?? row;
+    expect(normalize({ ...model, compat: undefined }, "replace").compat).toBeUndefined();
+    expect(normalize(model).compat).toEqual({
+      ...model.compat,
+      cachesInstructions: false,
+      codeMode: "preferred",
+    });
+    expect(
+      normalize({ ...model, baseUrl: "https://relay.example.test/backend-api/codex" }).compat,
+    ).toEqual(model.compat);
+    const override = { cachesInstructions: true, codeMode: "capable" } as const;
+    expect(normalize({ ...model, compat: override }).compat).toEqual(override);
   });
 
   it.each([128_000, 272_000, 700_000])(
@@ -450,7 +509,6 @@ describe("OpenAI dynamic model capabilities", () => {
     expect(model?.compat).toEqual(exact.compat);
   });
 
-  // The API-key listing hides these families; config defaults and session overrides still name them.
   it.each([
     ["gpt-4o", false],
     ["o3", true],

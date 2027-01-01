@@ -26,6 +26,8 @@ vi.mock("./capability-cli/image.js", () => loaded.mock("image", "registerImageCa
 vi.mock("./capability-cli/model.js", () => loaded.mock("model", "registerModelCapabilityCommands"));
 vi.mock("./capability-cli/tts.js", () => loaded.mock("tts", "registerTtsCapabilityCommands"));
 vi.mock("./capability-cli/video.js", () => loaded.mock("video", "registerVideoCapabilityCommands"));
+// mock-isolation: the lazy-loading test records which domain modules load; real modules would load runtimes.
+vi.mock("./capability-cli/music.js", () => loaded.mock("music", "registerMusicCapabilityCommands"));
 vi.mock("./capability-cli/web.js", () => loaded.mock("web", "registerWebCapabilityCommands"));
 
 it("keeps metadata and selected-domain help behind the inference import boundary", async () => {
@@ -54,7 +56,7 @@ it("keeps metadata and selected-domain help behind the inference import boundary
   expect(loaded.modules).toEqual(new Set(["image"]));
 });
 
-const allDomains = ["model", "image", "audio", "tts", "video", "web", "embedding"];
+const allDomains = ["model", "image", "audio", "tts", "video", "music", "web", "embedding"];
 
 it.each([
   { args: ["--", "infer", "--log-level", "debug", "image"], domains: allDomains },
@@ -90,5 +92,42 @@ it.each([
   });
   for (const domain of allDomains) {
     expect(output).toContain(`${domain} `);
+  }
+});
+
+it.each(["", "help"])("prints help for infer %s", async (subcommand) => {
+  const { registerCapabilityCli } = await import("./capability-cli.js");
+  const previousExitCode = process.exitCode;
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const program = new Command()
+    .name("openclaw")
+    .exitOverride()
+    .configureOutput({
+      writeOut: (text) => stdout.push(text),
+      writeErr: (text) => stderr.push(text),
+    });
+  await registerCapabilityCli(program, [
+    "node",
+    "openclaw",
+    "infer",
+    ...(subcommand ? [subcommand] : []),
+  ]);
+  try {
+    process.exitCode = subcommand ? undefined : 1;
+    const parsed = program.parseAsync(subcommand ? ["infer", subcommand] : ["infer"], {
+      from: "user",
+    });
+    if (subcommand) {
+      await expect(parsed).rejects.toMatchObject({ code: "commander.help", exitCode: 0 });
+    } else {
+      await parsed;
+      expect(process.exitCode).toBe(0);
+    }
+    expect(stdout.join("")).toContain("Usage: openclaw infer|capability [options] [command]");
+    expect(stdout.join("")).toContain("  help [command]");
+    expect(stderr).toEqual([]);
+  } finally {
+    process.exitCode = previousExitCode;
   }
 });

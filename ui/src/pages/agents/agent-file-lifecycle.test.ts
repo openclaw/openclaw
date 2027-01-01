@@ -3,7 +3,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { AgentsFilesGetResult, AgentsFilesListResult } from "../../api/types.ts";
+import type {
+  AgentsFilesGetResult,
+  AgentsFilesListResult,
+  AgentsFilesSetResult,
+} from "../../api/types.ts";
 import { createAgentCapability } from "../../lib/agents/index.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
@@ -24,8 +28,32 @@ const AGENT_FILE_GATEWAY_HELLO = gatewayHelloForMethods([
   "agents.files.set",
 ]);
 
-function snapshot(client: GatewayBrowserClient) {
-  return { ...gatewaySnapshot(client), hello: AGENT_FILE_GATEWAY_HELLO };
+function fileGateway(request: (method: string) => Promise<unknown>) {
+  const client = { request } as unknown as GatewayBrowserClient;
+  return gateway({ ...gatewaySnapshot(client), hello: AGENT_FILE_GATEWAY_HELLO });
+}
+
+function fileAgents() {
+  const list = vi.fn<() => Promise<AgentsFilesListResult>>();
+  const get = vi.fn<() => Promise<AgentsFilesGetResult>>();
+  const set = vi
+    .fn<() => Promise<AgentsFilesSetResult>>()
+    .mockRejectedValue(new Error("Unexpected file write"));
+  const currentGateway = fileGateway(async (method) => {
+    switch (method) {
+      case "agents.list":
+        return agentsList;
+      case "agents.files.list":
+        return list();
+      case "agents.files.get":
+        return get();
+      case "agents.files.set":
+        return set();
+      default:
+        throw new Error(`Unexpected request: ${method}`);
+    }
+  });
+  return { list, get, set, currentGateway, agents: createAgentCapability(currentGateway) };
 }
 
 function createFilePage(
@@ -39,30 +67,29 @@ function createFilePage(
   );
 }
 
+const workspace = "/tmp/workspace";
+const agentFile = { name: "AGENTS.md", path: `${workspace}/AGENTS.md` };
+
 function fileList(): AgentsFilesListResult {
   return {
     agentId: "main",
-    workspace: "/tmp/workspace",
-    files: [{ name: "AGENTS.md", path: "/tmp/workspace/AGENTS.md", missing: false }],
+    workspace,
+    files: [{ ...agentFile, missing: false }],
   };
 }
 
-function fileResult(content: string, missing = false) {
-  const list = fileList();
+function fileResult(content: string, missing = false): AgentsFilesGetResult {
   return {
     agentId: "main",
-    workspace: list.workspace,
-    file: { ...list.files[0], missing, content },
+    workspace,
+    file: { ...agentFile, missing, content },
   };
 }
 
 describe("agent file lifecycle", () => {
   it("hydrates a file selected by an early list publication after list loading settles", async () => {
     const list = fileList();
-    const request = vi.fn(async () => ({
-      ...list,
-      file: { ...list.files[0], content: "# Instructions" },
-    }));
+    const request = vi.fn(async () => fileResult("# Instructions"));
     const pending = createDeferred<AgentsFilesListResult>();
     type AgentListener = Parameters<ReturnType<typeof agentsCapability>["subscribe"]>[0];
     const listeners = new Set<AgentListener>();
@@ -87,7 +114,7 @@ describe("agent file lifecycle", () => {
         return () => listeners.delete(listener);
       },
     };
-    const currentGateway = gateway(snapshot({ request } as unknown as GatewayBrowserClient));
+    const currentGateway = fileGateway(request);
     const page = createFilePage(currentGateway, agents);
     published = list;
     listeners.forEach((listener) => listener(agents.state));
@@ -103,21 +130,9 @@ describe("agent file lifecycle", () => {
   it("keeps a failed initial inventory visible until explicit retry", async () => {
     const failed = createDeferred<AgentsFilesListResult>();
     const retry = createDeferred<AgentsFilesListResult>();
-    let listCalls = 0;
-    const request = vi.fn(async (method: string) => {
-      if (method === "agents.files.list") {
-        return ++listCalls === 1 ? failed.promise : retry.promise;
-      }
-      if (method === "agents.list") {
-        return agentsList;
-      }
-      if (method === "agents.files.get") {
-        return fileResult("recovered");
-      }
-      throw new Error(`Unexpected request: ${method}`);
-    });
-    const currentGateway = gateway(snapshot({ request } as unknown as GatewayBrowserClient));
-    const agents = createAgentCapability(currentGateway);
+    const { list, get, currentGateway, agents } = fileAgents();
+    list.mockReturnValueOnce(failed.promise).mockReturnValue(retry.promise);
+    get.mockResolvedValue(fileResult("recovered"));
     await agents.ensureList();
     const initial = agents.ensureFiles("main");
     const page = createFilePage(currentGateway, agents);
@@ -131,9 +146,9 @@ describe("agent file lifecycle", () => {
           "inventory unavailable",
         );
       });
-      expect(listCalls).toBe(1);
+      expect(list).toHaveBeenCalledTimes(1);
       page.read().agentFiles.onLoadFiles("main");
-      expect(listCalls).toBe(2);
+      expect(list).toHaveBeenCalledTimes(2);
       retry.resolve(fileList());
       await vi.waitFor(() => {
         mounted.update(page.read());
@@ -152,45 +167,22 @@ describe("agent file lifecycle", () => {
   it.each(["content read", "file list", "invalidated cache"] as const)(
     "keeps saved file metadata through a pending %s and unrelated agent publication",
     async (pendingRequest) => {
-      const missingFile = { name: "AGENTS.md", path: "/tmp/workspace/AGENTS.md", missing: true };
+      const missingFile = { ...agentFile, missing: true };
       const missingList = { ...fileList(), files: [missingFile] };
       const savedFile = { ...missingFile, missing: false, content: "saved content", size: 13 };
       const savedList = { ...missingList, files: [savedFile] };
       const savedResult = { agentId: "main", workspace: missingList.workspace, file: savedFile };
       const contentRead = createDeferred<AgentsFilesGetResult>();
       const listRead = createDeferred<AgentsFilesListResult>();
-      let listCalls = 0;
-      let contentCalls = 0;
-      const request = vi.fn(async (method: string) => {
-        if (method === "agents.files.list") {
-          listCalls += 1;
-          if (listCalls === 1) {
-            return missingList;
-          }
-          return pendingRequest === "file list" && listCalls === 2
-            ? await listRead.promise
-            : savedList;
-        }
-        if (method === "agents.files.get") {
-          contentCalls += 1;
-          if (contentCalls === 1) {
-            return fileResult("", true);
-          }
-          return pendingRequest !== "file list" && contentCalls === 2
-            ? await contentRead.promise
-            : savedResult;
-        }
-        if (method === "agents.files.set") {
-          return { ok: true, ...savedResult };
-        }
-        if (method === "agents.list") {
-          return { defaultId: "main", agents: [{ id: "main" }] };
-        }
-        throw new Error(`Unexpected request: ${method}`);
-      });
-      const client = { request } as unknown as GatewayBrowserClient;
-      const currentGateway = gateway(snapshot(client));
-      const agents = createAgentCapability(currentGateway);
+      const { list, get, set, currentGateway, agents } = fileAgents();
+      list.mockResolvedValueOnce(missingList).mockResolvedValue(savedList);
+      get.mockResolvedValueOnce(fileResult("", true)).mockResolvedValue(savedResult);
+      set.mockResolvedValue({ ok: true, ...savedResult });
+      if (pendingRequest === "file list") {
+        list.mockReturnValueOnce(listRead.promise);
+      } else {
+        get.mockReturnValueOnce(contentRead.promise);
+      }
       await agents.ensureFiles("main");
       await agents.ensureList();
       const page = createFilePage(currentGateway, agents);
@@ -200,7 +192,7 @@ describe("agent file lifecycle", () => {
       page.read().agentFiles.onFileDraftChange(missingFile.name, savedFile.content);
       page.read().agentFiles.onLoadFiles("main");
       if (pendingRequest !== "file list") {
-        await vi.waitFor(() => expect(contentCalls).toBe(2));
+        await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2));
       }
 
       const expectSavedMetadata = () => {
@@ -243,90 +235,76 @@ describe("agent file lifecycle", () => {
     },
   );
 
-  it.each([false, true])(
-    "renders a failed cache rebuild without replacing a newer save error: %s",
-    async (newerSaveFails) => {
-      const list = fileList();
-      const savedContent = "saved content";
-      const rebuildError = "workspace metadata refresh failed";
-      const writeError = "newer workspace write failed";
-      const rebuild = createDeferred<AgentsFilesListResult>();
-      let listCalls = 0;
-      let writeCalls = 0;
-      const request = vi.fn(async (method: string) => {
-        if (method === "agents.files.list") {
-          listCalls += 1;
-          return listCalls === 1 ? list : await rebuild.promise;
-        }
-        if (method === "agents.files.set") {
-          writeCalls += 1;
-          if (writeCalls > 1) {
-            throw new Error(writeError);
-          }
-          return { ok: true, ...fileResult(savedContent) };
-        }
-        if (method === "agents.list") {
-          return agentsList;
-        }
-        if (method === "agents.files.get") {
-          return fileResult("original");
-        }
-        throw new Error(`Unexpected request: ${method}`);
-      });
-      const client = { request } as unknown as GatewayBrowserClient;
-      const currentGateway = gateway(snapshot(client));
-      const agents = createAgentCapability(currentGateway);
-      await agents.ensureFiles("main");
-      await agents.ensureList();
-      const page = createFilePage(currentGateway, agents);
-      await vi.waitFor(() =>
-        expect(page.data().agentFileEditors["AGENTS.md"]?.content).toBe("original"),
-      );
-      page.read().agentFiles.onFileDraftChange("AGENTS.md", savedContent);
-      const mounted = mountSolid(Agents, page.read());
-      const { container } = mounted;
-      const saveDraft = () => {
+  it("shows a failed cache rebuild until a newer save fails", async () => {
+    const inventory = fileList();
+    const savedContent = "saved content";
+    const rebuildError = "workspace metadata refresh failed";
+    const writeError = "newer workspace write failed";
+    const rebuild = createDeferred<AgentsFilesListResult>();
+    const firstWrite = createDeferred<AgentsFilesSetResult>();
+    const { list, get, set, currentGateway, agents } = fileAgents();
+    list.mockResolvedValueOnce(inventory).mockReturnValue(rebuild.promise);
+    get.mockResolvedValue(fileResult("original"));
+    set.mockReturnValueOnce(firstWrite.promise).mockRejectedValue(new Error(writeError));
+    await agents.ensureFiles("main");
+    await agents.ensureList();
+    const page = createFilePage(currentGateway, agents);
+    await vi.waitFor(() =>
+      expect(page.data().agentFileEditors["AGENTS.md"]?.content).toBe("original"),
+    );
+    page.read().agentFiles.onFileDraftChange("AGENTS.md", savedContent);
+    const mounted = mountSolid(Agents, page.read());
+    const { container } = mounted;
+    const saveDraft = async () => {
+      const button = await vi.waitFor(() => {
         mounted.update(page.read());
-        const button = container.querySelector<HTMLButtonElement>(
+        const save = container.querySelector<HTMLButtonElement>(
           ".agent-file-header .agent-file-actions button.primary",
         );
-        expect(button?.disabled).toBe(false);
-        button?.click();
-      };
+        expect(save?.disabled).toBe(false);
+        return save!;
+      });
+      button.click();
+    };
 
-      try {
-        agents.invalidateFiles(["main"]);
-        saveDraft();
-        await vi.waitFor(() => {
-          expect(page.data().agentFileSaving).toBe(false);
-          expect(page.data().agentFileEditors["AGENTS.md"]?.content).toBe(savedContent);
-          expect(listCalls).toBe(2);
-        });
-        if (newerSaveFails) {
-          page.read().agentFiles.onFileDraftChange("AGENTS.md", "newer draft");
-          saveDraft();
-          expect(await page.data().agentFileOutcome).toEqual({ error: writeError });
-        }
-        rebuild.reject(new Error(rebuildError));
-        await expect(agents.files("main").read).resolves.toEqual({ error: rebuildError });
+    try {
+      await saveDraft();
+      await vi.waitFor(() => expect(set).toHaveBeenCalledTimes(1));
+      agents.invalidateFiles(["main"]);
+      firstWrite.resolve({ ok: true, ...fileResult(savedContent) });
+      await vi.waitFor(() => {
+        expect(page.data().agentFileSaving).toBe(false);
+        expect(page.data().agentFileEditors["AGENTS.md"]?.content).toBe(savedContent);
+        expect(list).toHaveBeenCalledTimes(2);
+      });
+      mounted.update(page.read());
+      rebuild.reject(new Error(rebuildError));
+      await expect(agents.files("main").read).resolves.toEqual({ error: rebuildError });
+      await vi.waitFor(() =>
+        expect(container.querySelector(".callout.danger")?.textContent).toBe(rebuildError),
+      );
 
+      const expectEditor = async (error: string, draft: string) => {
         mounted.update(page.read());
-
         await vi.waitFor(() =>
-          expect(container.querySelector(".callout.danger")?.textContent).toBe(
-            newerSaveFails ? writeError : rebuildError,
-          ),
+          expect(container.querySelector(".callout.danger")?.textContent).toBe(error),
         );
         expect(container.querySelector<HTMLTextAreaElement>(".agent-file-textarea")?.value).toBe(
-          newerSaveFails ? "newer draft" : savedContent,
+          draft,
         );
         expect(page.data().agentFileEditors["AGENTS.md"]?.content).toBe(savedContent);
-      } finally {
-        page.dispose();
-        rebuild.resolve(list);
-        agents.dispose();
-        mounted.dispose();
-      }
-    },
-  );
+      };
+      await expectEditor(rebuildError, savedContent);
+      page.read().agentFiles.onFileDraftChange("AGENTS.md", "newer draft");
+      await saveDraft();
+      expect(await page.data().agentFileOutcome).toEqual({ error: writeError });
+      await expectEditor(writeError, "newer draft");
+    } finally {
+      page.dispose();
+      firstWrite.resolve({ ok: true, ...fileResult(savedContent) });
+      rebuild.resolve(inventory);
+      agents.dispose();
+      mounted.dispose();
+    }
+  });
 });

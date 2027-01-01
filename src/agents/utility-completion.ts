@@ -1,5 +1,7 @@
 import type { Static } from "typebox";
 import type { GatewayCompletionRouteSchema } from "../../packages/gateway-protocol/src/schema/model-runtime-options.js";
+import { isDiagnosticsEnabled } from "../infra/diagnostic-events.js";
+import { runWithBackgroundCompletionTrace } from "../infra/diagnostic-trace-propagation.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { formatAgentRuntimeName } from "../status/agent-runtime-label.js";
 import { assertOperatorModelAllowed } from "./admitted-run-context.js";
@@ -34,6 +36,7 @@ export type UtilityCompletionAttempt = Pick<
 function resolveUtilityCompletionForAgent(
   params: Parameters<typeof resolveSimpleCompletionSelectionForAgent>[0] & {
     preferredProfile?: string;
+    sessionPrimary?: Parameters<typeof resolveAutomaticUtilityRuntimeOverride>[0]["sessionPrimary"];
   },
 ) {
   const selection = resolveSimpleCompletionSelectionForAgent(params);
@@ -46,6 +49,7 @@ function resolveUtilityCompletionForAgent(
         agentId: params.agentId,
         utilityProvider: selection.provider,
         utilityModelId: selection.modelId,
+        sessionPrimary: params.sessionPrimary,
         ...(params.manifestPlugins
           ? {
               metadataSnapshot:
@@ -70,15 +74,26 @@ function resolveUtilityCompletionForAgent(
   };
 }
 
-/** Utility calls share ordinary retry classification without inheriting the main model chain. */
+type UtilityCompletionParams = Parameters<typeof runIsolatedCompletion>[0] & {
+  useUtilityModel?: boolean;
+  onAttempt?: (attempt: UtilityCompletionAttempt) => void;
+  classifyResult?: ModelFallbackResultClassifier<Awaited<ReturnType<typeof runIsolatedCompletion>>>;
+};
+
 export async function runUtilityCompletion(
-  params: Parameters<typeof runIsolatedCompletion>[0] & {
-    useUtilityModel?: boolean;
-    onAttempt?: (attempt: UtilityCompletionAttempt) => void;
-    classifyResult?: ModelFallbackResultClassifier<
-      Awaited<ReturnType<typeof runIsolatedCompletion>>
-    >;
-  },
+  params: UtilityCompletionParams,
+  run?: typeof runIsolatedCompletion,
+) {
+  const { purpose } = params;
+  const execute = () => runUtilityCompletionInScope(params, run);
+  return (purpose === "session-observer" || purpose === "session-activity-summary") &&
+    isDiagnosticsEnabled(params.config)
+    ? runWithBackgroundCompletionTrace(purpose, execute)
+    : execute();
+}
+
+async function runUtilityCompletionInScope(
+  params: UtilityCompletionParams,
   run?: typeof runIsolatedCompletion,
 ) {
   const { onAttempt, classifyResult, ...request } = params;
@@ -101,8 +116,6 @@ export async function runUtilityCompletion(
     return await attempt(request);
   }
   const { runWithModelFallback } = await import("./model-fallback-runner.js");
-  // The caller's currency guard cancels its own work: carry that as the caller-cancel
-  // fact the fallback chain already honors, so a stale task never tries the next model.
   const cancel = new AbortController();
   const { assertCurrent } = params;
   const guarded = assertCurrent
@@ -133,7 +146,6 @@ export async function runUtilityCompletion(
       provider === params.provider && model === params.model
         ? params.agentHarnessRuntimeOverride
         : undefined,
-    // Isolated completion already owns credential selection and profile rotation.
     skipAuthProfileRuntime: true,
     classifyResult,
     run: (provider, model, options) =>
@@ -144,7 +156,9 @@ export async function runUtilityCompletion(
         model,
         ...(options?.modelRoutingProvenance.stage === "fallback"
           ? {
-              authProfileId: provider === params.provider ? params.authProfileId : undefined,
+              authProfileId:
+                options.configuredFallbackProfileId ??
+                (provider === params.provider ? params.authProfileId : undefined),
               agentHarnessRuntimeOverride: undefined,
             }
           : {}),
@@ -153,7 +167,6 @@ export async function runUtilityCompletion(
   return result.result;
 }
 
-/** Keep visible-text retry/fallback in callers; the runtime owns authentication. */
 export async function prepareUtilityCompletionForAgent(
   params: Parameters<typeof resolveUtilityCompletionForAgent>[0],
 ) {
@@ -245,7 +258,6 @@ export async function resolveUtilityCompletionRuntimeForAgent(
       }
       const host = decisions.evaluateEntry(entry, variants, runtime.id);
       const available = decisions.evaluateNative(entry, host, runtime.id);
-      // Preflight leaves temporary credential cooldowns to the execution retry owner.
       return (available.availability === true ||
         (preparedModel && available.unavailableReason === "cooldown")) &&
         decisions.isCurrent()
@@ -293,7 +305,9 @@ export async function hasAvailableUtilityCompletionAuth(
       const prepared = {
         ...params,
         ...candidate,
-        authProfileId: candidate.provider === params.provider ? params.authProfileId : undefined,
+        authProfileId:
+          candidate.configuredFallbackProfileId ??
+          (candidate.provider === params.provider ? params.authProfileId : undefined),
         agentHarnessRuntimeOverride: index === 0 ? params.agentHarnessRuntimeOverride : undefined,
       };
       if (await resolveUtilityCompletionRuntimeForAgent(runtimeParams, prepared)) {

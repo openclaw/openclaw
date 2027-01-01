@@ -17,7 +17,6 @@ import {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>';
-// 1 × 1 lossless WebP.
 const WEBP = Buffer.from("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==", "base64");
 const definition = createThemeDefinitionFixture({
   brandIcon: "rocket",

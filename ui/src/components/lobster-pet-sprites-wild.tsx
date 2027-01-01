@@ -71,7 +71,7 @@ const SKELETON_PARTS = staticSprite(`
 export function LOADING_LOBSTER(props: LobsterEyeProps): JSX.Element {
   return (
     <>
-      {/* Skeleton placeholders stay neutral instead of inheriting palette colors. */}
+      {}
       <g class="lob-skeleton">
         {SKELETON_PARTS()}
         <g class="lob-eye-open" style={props.openEyeStyle}>
@@ -201,7 +201,7 @@ export function BALLOON_LOBSTER(props: LobsterEyeProps): JSX.Element {
 export function ASCII_LOBSTER(props: LobsterEyeProps): JSX.Element {
   return (
     <>
-      {/* Like pet names and lore, terminal glyph art is an English-only easter-egg channel. */}
+      {}
       <g
         class="lob-ascii"
         fill="var(--lob-shell)"
@@ -252,7 +252,6 @@ const PORTAL_REAR = staticSprite(`
 <ellipse class="lob-portal-ring lob-portal-ring--orange" cx="92" cy="58" rx="14" ry="30" fill="#0d1b33" fill-opacity="0.85" stroke="currentColor" stroke-width="3" transform="rotate(10 92 58)"></ellipse>
 `);
 
-// Fixed lobster red preserves the split-body gag while shell/claw vars carry portal identity.
 const PORTAL_FRONT = staticSprite(`
 <ellipse class="lob-portal-ring lob-portal-ring--blue" cx="30" cy="50" rx="14" ry="30" fill="#0d1b33" fill-opacity="0.85" stroke="currentColor" stroke-width="3" transform="rotate(-12 30 50)"></ellipse>
 <path d="M31 30 Q45 20 56 30 Q62 39 60 53 Q58 64 47 70 L31 67 Z" fill="#b0432f"></path>

@@ -1,71 +1,62 @@
-import type { Virtualizer } from "@tanstack/virtual-core";
-import type { TranscriptOffsetState } from "./chat-transcript-offset-observer.ts";
+import type { TranscriptMessageTarget } from "./chat-transcript-session.ts";
+
+type RevealRows = { byId: ReadonlyMap<string, string>; byKey: ReadonlyMap<string, string> };
+const emptyRows: RevealRows = { byId: new Map(), byKey: new Map() };
+const rowFor = (rows: RevealRows, target: TranscriptMessageTarget) =>
+  typeof target === "string" ? rows.byId.get(target) : rows.byKey.get(target.messageKey);
 
 export class ChatMessageReveal {
-  private highlight: { element: HTMLElement; timer: number } | null = null;
+  candidate = emptyRows;
+  committed = emptyRows;
+  private highlight: { elements: HTMLElement[]; timer: number } | null = null;
 
   constructor(private readonly messageElements: ReadonlyMap<string, HTMLElement>) {}
 
-  complete(
-    root: Node | null,
-    state: Pick<TranscriptOffsetState, "scrollCommand">,
-    virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
-    messageRowKeysById: ReadonlyMap<string, string>,
-    rowIndexesByKey: ReadonlyMap<string, number>,
-  ): void {
-    const command = state.scrollCommand;
-    if (command?.target !== "message") {
-      return;
-    }
-    if (this.reveal(root, command, state, virtualizer)) {
-      return;
-    }
-    // Expanding folded work can move the target beyond the initially mounted rows.
-    const rowKey = messageRowKeysById.get(command.messageId);
-    const rowIndex = rowKey ? rowIndexesByKey.get(rowKey) : undefined;
-    if (rowIndex !== undefined) {
-      // Native scroll and row mounts continue the reveal. Requesting another
-      // render here can starve the offset notification that changes the range.
-      virtualizer.scrollToIndex(rowIndex, { align: "center" });
-    }
+  resetRows() {
+    this.committed = this.candidate = emptyRows;
   }
 
-  private reveal(
-    root: Node | null,
-    { messageId, behavior }: { messageId: string; behavior: ScrollBehavior },
-    state: Pick<TranscriptOffsetState, "scrollCommand">,
-    virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
-  ): boolean {
-    const bubble = [...this.messageElements.values()].find(
-      (candidate) =>
-        root?.contains(candidate) &&
-        (candidate.dataset.entryId ?? candidate.dataset.messageId) === messageId,
-    );
-    const element = virtualizer.scrollElement;
-    // Parked DOM has no usable descendant geometry until its row becomes active.
-    if (!bubble || !element || bubble.closest(".chat-virtual-row[data-prepared-row]")) {
-      return false;
-    }
+  rowKey(target: TranscriptMessageTarget): string | undefined {
+    return rowFor(this.committed, target) ?? rowFor(this.candidate, target);
+  }
+
+  find(root: Node | null, target: TranscriptMessageTarget): HTMLElement | undefined {
+    const bubble =
+      typeof target !== "string"
+        ? this.messageElements.get(target.messageKey)
+        : [...this.messageElements.values()].find(
+            (candidate) =>
+              root?.contains(candidate) &&
+              (candidate.dataset.entryId ?? candidate.dataset.messageId) === target,
+          );
+    return bubble && root?.contains(bubble) ? bubble : undefined;
+  }
+
+  mark(
+    root: Node,
+    bubble: HTMLElement,
+    target: TranscriptMessageTarget,
+    behavior: ScrollBehavior,
+  ): void {
     this.clear();
-    // The layout read in scrolling also resets a repeated target's CSS animation.
-    const rect = bubble.getBoundingClientRect();
-    const offset =
-      element.scrollTop +
-      rect.top -
-      element.getBoundingClientRect().top -
-      element.clientTop +
-      (rect.height - element.clientHeight) / 2;
-    // The final bubble offset can arrive synchronously, including when it is already visible.
-    state.scrollCommand = { behavior, target: "message-offset" };
-    virtualizer.scrollToOffset(offset, { behavior });
-    const duration = behavior === "auto" ? 1_000 : 1_200;
-    bubble.style.setProperty("--duration", `${duration}ms`);
-    bubble.classList.add("chat-bubble--reply-target");
+    const duration = behavior === "smooth" ? 1_200 : 1_000;
+    const elements = [bubble];
+    if (typeof target !== "string" && target.matchedKeys) {
+      for (const key of target.matchedKeys) {
+        const part = this.messageElements.get(key);
+        if (part && part !== bubble && root.contains(part)) {
+          elements.push(part);
+        }
+      }
+    }
+    for (const part of elements) {
+      part.style.setProperty("--duration", `${duration}ms`);
+      part.classList.add("chat-bubble--reply-target");
+    }
     this.highlight = {
-      element: bubble,
+      elements,
       timer: window.setTimeout(() => this.clear(), duration),
     };
-    return true;
   }
 
   clear(): void {
@@ -73,8 +64,10 @@ export class ChatMessageReveal {
       return;
     }
     window.clearTimeout(this.highlight.timer);
-    this.highlight.element.classList.remove("chat-bubble--reply-target");
-    this.highlight.element.style.removeProperty("--duration");
+    for (const part of this.highlight.elements) {
+      part.classList.remove("chat-bubble--reply-target");
+      part.style.removeProperty("--duration");
+    }
     this.highlight = null;
   }
 }

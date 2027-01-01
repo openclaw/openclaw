@@ -9,13 +9,17 @@ const mocks = vi.hoisted(() => ({
   check: vi.fn<() => Promise<CliGatewayStateDirOutcome>>(async () => ({ kind: "allow" })),
   debug: vi.fn(),
   log: vi.fn(),
+  error: vi.fn(),
   ensureBootstrap: vi.fn(async () => {}),
 }));
 vi.mock("../state-dir-gateway-check.js", () => ({ checkCliGatewayStateDir: mocks.check }));
 vi.mock("../../logger.js", () => ({ logDebug: mocks.debug }));
 vi.mock("../../runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof Runtime>();
-  return { ...actual, defaultRuntime: { ...actual.defaultRuntime, log: mocks.log } };
+  return {
+    ...actual,
+    defaultRuntime: { ...actual.defaultRuntime, log: mocks.log, error: mocks.error },
+  };
 });
 vi.mock("../command-execution-startup.js", () => ({
   applyCliExecutionStartupPresentation: vi.fn(async () => {}),
@@ -25,12 +29,15 @@ const program = new Command().name("openclaw");
 program.command("configure").action(mocks.action);
 registerPreActionHooks(program, "test");
 let originalArgv: string[];
+let warnSpy: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   originalArgv = [...process.argv];
   vi.clearAllMocks();
+  warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
   process.argv = ["node", "openclaw", "configure"];
 });
 afterEach(() => {
+  warnSpy.mockRestore();
   process.argv = originalArgv;
 });
 
@@ -64,6 +71,8 @@ describe("state-store preAction guard", () => {
     expect(mocks.debug.mock.calls).toEqual(
       kind === "unavailable" ? [["state-store guard unavailable: inspection failed"]] : [],
     );
-    expect(mocks.log.mock.calls).toEqual(kind === "warn" ? [[message]] : []);
+    expect(mocks.log.mock.calls).not.toContainEqual([message]);
+    expect(mocks.error.mock.calls).toEqual([]);
+    expect(warnSpy.mock.calls).toEqual(kind === "warn" ? [[message]] : []);
   });
 });

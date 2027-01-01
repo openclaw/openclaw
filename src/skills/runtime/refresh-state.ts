@@ -46,12 +46,10 @@ export function registerSkillsChangeListener(listener: (event: SkillsChangeEvent
   return registerListener(listeners, listener);
 }
 
-/** Coverage recovery follows content reconciliation; it never creates a source revision. */
 export function notifySkillsWatchAvailable(params: { workspaceDir: string }): void {
   emit({ ...params, reason: "watch-available" });
 }
 
-/** Publish completed discovery facts without doing filesystem work. */
 export function bumpSkillsSnapshotVersion(params?: {
   workspaceDir?: string;
   reason?: SkillsChangeEvent["reason"];
@@ -69,13 +67,11 @@ export function bumpSkillsSnapshotVersion(params?: {
   return publishChange(event);
 }
 
-/** Supporting-file changes refresh copies without rebuilding discovery or publishing snapshots. */
 export function markSkillsSupportingFilesChanged(params: { workspaceDir: string }): void {
   sourceClock = bumpVersion(sourceClock);
   supportingFileVersions.set(params.workspaceDir, sourceClock);
 }
 
-/** Source revisions invalidate discovery and in-flight reads, never consumer generation facts. */
 export function getSkillsSourceVersion(workspaceDir: string): number {
   return Math.max(globalSourceVersion, discoveryVersions.get(workspaceDir) ?? 0);
 }

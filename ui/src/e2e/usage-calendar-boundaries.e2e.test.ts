@@ -49,6 +49,7 @@ async function expectUsageRange(
 suite.define(() => {
   it.each([
     ["Asia/Shanghai", "2026-09-13T16:30:00Z", "2026-09-13", "2026-09-14"],
+    ["America/Nuuk", "2025-04-28T00:30:00Z", "2025-04-28", "2025-04-27"],
     ["America/Los_Angeles", "2026-09-14T02:30:00Z", "2026-09-14", "2026-09-13"],
   ])(
     "uses the selected calendar for date presets in %s at %s",
@@ -118,6 +119,10 @@ suite.define(() => {
             },
           });
           await page.goto(`${suite.server.baseUrl}usage`);
+          const firstDay = new Date(Date.parse(localDate) - 29 * 86_400_000)
+            .toISOString()
+            .slice(0, 10);
+          expect(await page.locator(".usage-date-input").first().inputValue()).toBe(firstDay);
           const agentScope = page.locator(".agent-scope-control openclaw-agent-select");
           await agentScope.locator(".agent-select__trigger").click();
           await agentScope
@@ -132,6 +137,7 @@ suite.define(() => {
             for (const [label, days] of [
               ["Today", 1],
               ["7d", 7],
+              ["30d", 30],
               ["All", null],
             ] as const) {
               const startDate =
@@ -198,7 +204,6 @@ suite.define(() => {
       { locale: "en-US", timezoneId: "America/Santiago", serviceWorkers: "block" },
       async ({ page }) => {
         await page.clock.setFixedTime(new Date(updatedAt));
-        // Thread-local TZ cannot configure native Date; the browser context owns this zone.
         expect(
           await page.evaluate(() => {
             const start = new Date(2026, 8, 6);

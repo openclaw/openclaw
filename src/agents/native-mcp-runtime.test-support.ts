@@ -60,7 +60,6 @@ export function processId(value: unknown): number {
   return value.pid;
 }
 
-/** Independent wire peer: legacy callbacks and modern SDK continuations share fixed data. */
 export async function writeNativeMcpFixture(
   file: string,
   endpoint: string,

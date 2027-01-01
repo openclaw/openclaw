@@ -323,7 +323,7 @@ struct OnboardingWelcomeStep: View {
                                 HStack(spacing: 8) {
                                     ProgressView()
                                         .progressViewStyle(.circular)
-                                        .tint(OpenClawBrand.activationPrimaryActionText)
+                                        .tint(OpenClawBrand.prominentForeground)
                                     Text("Connecting…")
                                         .font(OpenClawType.subheadSemiBold)
                                 }

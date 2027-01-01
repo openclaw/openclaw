@@ -1,16 +1,16 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { compareSessionRowsByUpdatedAt, sessionMatchesArchivedFilter } from "./navigation.ts";
 import {
+  createUiSessionRowMatcher,
   normalizeAgentId,
   parseAgentSessionKey,
   resolveUiSelectedGlobalAgentId,
-  uiSessionRowMatchesSelectedChat,
   type UiSessionDefaultsHost,
 } from "./session-key.ts";
 import {
   isPersistedSessionRow,
   isSessionRowOutsideResultScope,
-  matchesExistingSession,
+  createExistingSessionMatcher,
   parseSessionChangedEvent,
   preserveRosterPresentationMetadata,
   reconcileParsedSessionChangedRow,
@@ -24,11 +24,11 @@ import {
   type ParsedSessionChangedEvent,
 } from "./session-row-reconcile.ts";
 import { preserveOmittedThinkingMetadata } from "./session-thinking-metadata.ts";
+import { replaceWindowRow, sessionCandidates } from "./session-window-index.ts";
 
 export {
   preserveRosterPresentationMetadata,
   readSessionChangedEvent,
-  reconcileSessionChangedRow,
   reconcileSessionRow,
 } from "./session-row-reconcile.ts";
 export type { SessionReconcileOptions, SessionRowObservation } from "./session-row-reconcile.ts";
@@ -38,7 +38,6 @@ export type SessionChangedResult = Omit<
   "reconciled" | "eventTs" | "ownershipChanged" | "disposition"
 > & { result: SessionsListResult | null; admittedRows?: GatewaySessionRow[] };
 
-/** Retain result identity when a membership-preserving projection leaves every row unchanged. */
 export function projectSessionResultRows(
   result: SessionsListResult | null,
   sessions: GatewaySessionRow[],
@@ -55,20 +54,6 @@ export function mapSessionResultRows(
   return result && projectSessionResultRows(result, result.sessions.map(project));
 }
 
-function replaceSessionResultRow(
-  result: SessionsListResult,
-  key: string,
-  row: GatewaySessionRow | undefined,
-): SessionsListResult {
-  const sessions = result.sessions.filter((candidate) => candidate.key !== key);
-  if (row) {
-    sessions.push(row);
-    sessions.sort(compareSessionRowsByUpdatedAt);
-  }
-  return { ...result, count: sessions.length, sessions };
-}
-
-/** Merge canonical and filtered pages with the same cursor/deduplication contract. */
 export function appendSessionResults(
   previous: SessionsListResult,
   page: SessionsListResult,
@@ -100,7 +85,21 @@ export function reconcileRosterPresentationMetadata(
   if (!incoming || !existing) {
     return incoming;
   }
-  const existingByKey = new Map(existing.sessions.map((session) => [session.key, session]));
+  const existingByKey = new Map<string, GatewaySessionRow>();
+  for (const session of existing.sessions) {
+    if (
+      session.derivedTitle !== undefined ||
+      session.lastMessagePreview !== undefined ||
+      session.lastAssistantMessage !== undefined
+    ) {
+      existingByKey.set(session.key, session);
+    } else if (existingByKey.size > 0) {
+      existingByKey.delete(session.key);
+    }
+  }
+  if (existingByKey.size === 0) {
+    return incoming;
+  }
   return mapSessionResultRows(incoming, (session) =>
     preserveRosterPresentationMetadata(session, existingByKey.get(session.key)),
   );
@@ -113,7 +112,8 @@ export function preserveCurrentSessionRow(
   backgroundHydrate: boolean,
 ): SessionsListResult {
   const currentKey = snapshot.sessionKey?.trim();
-  if (!currentKey) {
+  const previous = state.result?.sessions;
+  if (!currentKey || !previous?.length) {
     return result;
   }
   const parsedAgentId = parseAgentSessionKey(currentKey)?.agentId;
@@ -123,9 +123,9 @@ export function preserveCurrentSessionRow(
   if (!parsedAgentId && normalizeAgentId(state.agentId ?? "") !== currentAgentId) {
     return result;
   }
-  const matchesCurrent = (row: GatewaySessionRow) =>
-    uiSessionRowMatchesSelectedChat(snapshot, row.key, currentKey, row.agentId);
-  const previousCurrentRow = state.result?.sessions.find(matchesCurrent);
+  const matches = createUiSessionRowMatcher(snapshot, currentKey);
+  const matchesCurrent = (row: GatewaySessionRow) => matches(row.key, row.agentId);
+  const previousCurrentRow = previous.find(matchesCurrent);
   if (
     previousCurrentRow &&
     (backgroundHydrate || previousCurrentRow.archived === true) &&
@@ -142,40 +142,35 @@ function reconcileSessionChangedSnapshot(
   parsed: ParsedSessionChangedEvent | null,
   options: SessionReconcileOptions = {},
   project?: SessionChangedRowProjection,
+  existing?: GatewaySessionRow,
 ): SessionChangedResult {
   if (!parsed) {
     return { applied: false, result };
   }
-  const [info] = parsed;
-  const selectedGlobalAgentId = info?.agentId ?? options.selectedGlobalAgentId ?? null;
-  const existing = info
-    ? result?.sessions.find((candidate) =>
-        matchesExistingSession(candidate, info.key, selectedGlobalAgentId),
-      )
-    : undefined;
   const { row, admittedRow, reconciled, eventTs, ownershipChanged, disposition, ...eventResult } =
     reconcileParsedSessionChangedRow(existing, parsed, options, project);
   if (disposition === "outside-scope") {
-    // A foreign row cannot advance this query's clock or invalidate its owner facet.
     return { ...eventResult, row: existing, result };
   }
   if (eventResult.deletedKey) {
     if (!result || !existing) {
       return { ...eventResult, result };
     }
-    const sessions = result.sessions.filter((candidate) => candidate !== existing);
+    const sessions = replaceWindowRow(result.sessions, existing, undefined, true);
     return { ...eventResult, result: { ...result, count: sessions.length, sessions } };
   }
   if (!reconciled) {
-    // With no roster, ordinary event fields never establish list admission.
     return !result && eventResult.applied ? { applied: false, result } : { ...eventResult, result };
   }
   if (!result || !existing) {
     return { applied: false, result };
   }
-  const next = row === existing ? result : replaceSessionResultRow(result, existing.key, row);
+  let next = result;
+  if (row !== existing) {
+    const sessions = replaceWindowRow(result.sessions, existing, row);
+    next = { ...result, count: sessions.length, sessions };
+  }
   const timestamped = eventTs !== undefined && eventTs > next.ts ? { ...next, ts: eventTs } : next;
-  // Facets describe the whole query, so the list adapter owns their invalidation.
   const published = ownershipChanged ? { ...timestamped, owners: undefined } : timestamped;
   return { ...eventResult, row, admittedRow, result: published };
 }
@@ -185,27 +180,49 @@ export function reconcileSessionChanged(
   payload: unknown,
   options: SessionReconcileOptions = {},
   project?: SessionChangedRowProjection,
+): SessionChangedResult {
+  return reconcileParsedSessionChanged(
+    result,
+    sessionChangedSnapshots(payload).map(parseSessionChangedEvent),
+    options,
+    project,
+  );
+}
+
+export function reconcileParsedSessionChanged(
+  result: SessionsListResult | null,
+  snapshots: readonly (ParsedSessionChangedEvent | null)[],
+  options: SessionReconcileOptions,
+  project?: SessionChangedRowProjection,
   accepts: (info: SessionChangedEventInfo) => boolean = () => true,
 ): SessionChangedResult {
   let nextResult = result;
   let primary: SessionChangedResult | undefined;
   const admittedRows: GatewaySessionRow[] = [];
-  for (const snapshot of sessionChangedSnapshots(payload)) {
-    const parsed = parseSessionChangedEvent(snapshot);
+  for (const [index, parsed] of snapshots.entries()) {
     const info = parsed?.[0];
-    if (
-      info &&
-      (!accepts(info) ||
-        (snapshot !== payload &&
-          nextResult?.sessions.some(
-            (row) =>
-              matchesExistingSession(row, info.key, info.agentId) &&
-              row.sessionId !== info.sessionId,
-          )))
-    ) {
+    if (info && !accepts(info)) {
       continue;
     }
-    const changed = reconcileSessionChangedSnapshot(nextResult, parsed, options, project);
+    let existing: GatewaySessionRow | undefined;
+    if (info && nextResult) {
+      const candidates = sessionCandidates(nextResult.sessions, info.key);
+      if (candidates.length) {
+        const agentId = info.agentId ?? options.selectedGlobalAgentId ?? null;
+        const matches = createExistingSessionMatcher(info.key, agentId);
+        if (index !== 0) {
+          const ancestor =
+            agentId === info.agentId
+              ? matches
+              : createExistingSessionMatcher(info.key, info.agentId);
+          if (candidates.some((row) => row.sessionId !== info.sessionId && ancestor(row))) {
+            continue;
+          }
+        }
+        existing = candidates.find(matches);
+      }
+    }
+    const changed = reconcileSessionChangedSnapshot(nextResult, parsed, options, project, existing);
     primary ??= changed;
     nextResult = changed.result;
     if (changed.admittedRow) {
@@ -234,7 +251,6 @@ export function reconcileSessionHistory(
     if (!isPersistedSessionRow(row) && !defaults) {
       return null;
     }
-    // An excluded first row never enters a list or its observation callbacks.
     const reduced =
       isPersistedSessionRow(row) &&
       sessionMatchesArchivedFilter(row, options.archivedFilter ?? "active")
@@ -249,12 +265,8 @@ export function reconcileSessionHistory(
       sessions,
     };
   }
-  const matching = result.sessions.find((candidate) =>
-    matchesExistingSession(
-      candidate,
-      row.key,
-      row.agentId ?? options.selectedGlobalAgentId ?? null,
-    ),
+  const matching = result.sessions.find(
+    createExistingSessionMatcher(row.key, row.agentId ?? options.selectedGlobalAgentId ?? null),
   );
   const nextDefaults = defaults
     ? preserveOmittedThinkingMetadata(defaults, result.defaults)
@@ -277,5 +289,12 @@ export function reconcileSessionHistory(
   if (reduced.disposition !== "accepted") {
     return resultWithDefaults;
   }
-  return replaceSessionResultRow(resultWithDefaults, matching?.key ?? row.key, reduced.row);
+  const sessions = matching
+    ? replaceWindowRow(result.sessions, matching, reduced.row)
+    : result.sessions.filter((candidate) => candidate.key !== row.key);
+  if (!matching && reduced.row) {
+    sessions.push(reduced.row);
+    sessions.sort(compareSessionRowsByUpdatedAt);
+  }
+  return { ...resultWithDefaults, count: sessions.length, sessions };
 }

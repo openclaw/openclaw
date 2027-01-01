@@ -6,7 +6,6 @@ import nativeConfig from "./fixtures/native-plugin-config.json" with { type: "js
 
 describe("native Codex config contract", () => {
   it("admits the macOS catalog fixture without requiring supervision", () => {
-    // The Swift catalog test consumes these same bytes through its real config reader.
     expect(validateJsonSchemaValue({ schema: manifest.configSchema, value: nativeConfig }).ok).toBe(
       true,
     );
@@ -18,4 +17,15 @@ it("admits the documented worker-hosted opt-in through the manifest and runtime 
   const config = { appServer: { workerHostedCloud: true } };
   expect(validateJsonSchemaValue({ schema: manifest.configSchema, value: config }).ok).toBe(true);
   expect(readCodexPluginConfig(config)).toEqual(config);
+});
+
+it.each([
+  "ftp://strict.example.test/v1",
+  "https://user@strict.example.test/v1",
+  "https://strict.example.test/v1?route=x",
+  "https://strict.example.test/v1#section",
+])("rejects an invalid direct-tool endpoint in both config owners", (endpoint) => {
+  const config = { appServer: { directToolEndpoints: [endpoint] } };
+  expect(validateJsonSchemaValue({ schema: manifest.configSchema, value: config }).ok).toBe(false);
+  expect(() => readCodexPluginConfig(config)).toThrow("appServer.directToolEndpoints");
 });

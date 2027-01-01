@@ -1,11 +1,7 @@
 import { expressionBuilder, sql, type Expression } from "kysely";
 import { jsonArrayFrom, jsonObjectFrom } from "../../infra/database-engine/json-values.js";
 import { getPostgresPhysicalFacts } from "../../infra/database-engine/physical-facts.js";
-import {
-  executeSqliteQuerySync,
-  getNodeSqliteKysely,
-  sqliteStringSet,
-} from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
 import { getAdmittedSqliteSchemaFacts } from "../../infra/sqlite-schema-facts.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
@@ -41,8 +37,8 @@ import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js"
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
 import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
 import { transcriptEventNavigationSql, transcriptPredicateSql } from "./transcript-payload.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
-// SQL JSON projections retain their declared shape but cross the driver as TEXT.
 function decodeJsonProjection<T>(value: T | string): T {
   if (typeof value !== "string") {
     return value;
@@ -63,7 +59,6 @@ function decodeJsonProjection<T>(value: T | string): T {
   return decoded as T;
 }
 
-/** One statement admits all hot facts, inside the command transaction or an autocommit read. */
 export function hydrateSessionActorState(
   database: OpenClawAgentDatabase,
   target: SessionActorTarget,
@@ -72,7 +67,7 @@ export function hydrateSessionActorState(
   previous?: SessionActorStoredState,
 ): SessionActorStoredState {
   const keys = collectSessionEntryLookupKeys(target.sessionKey);
-  const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db);
+  const db = getTranscriptKysely<OpenClawAgentKyselyDatabase>(database.db);
   const tables =
     getAdmittedSqliteSchemaFacts(database.db)?.tables ??
     new Set(
@@ -162,7 +157,6 @@ export function hydrateSessionActorState(
             ),
         )
       : predicate.lit(false);
-  // Validate in this same SQL snapshot; a changed transcript still loads its canonical window.
   const loadWindow = <T>(rows: Expression<T>) =>
     predicate.case().when(reuse).then(null).else(rows).end();
   const rows = executeSqliteQuerySync(
@@ -219,7 +213,6 @@ export function hydrateSessionActorState(
                   "idempotency_key",
                   "input_id",
                   "lifecycle_generation",
-                  "message_json",
                   "request_hash",
                   "run_id",
                   "seq",
@@ -233,12 +226,6 @@ export function hydrateSessionActorState(
                     : pending.val(null)
                   ).as("end_cause"),
                 )
-                .select((pending) =>
-                  (tableHasColumn(database.db, "session_pending_inputs", "origin_source_json")
-                    ? pending.ref("origin_source_json")
-                    : pending.val(null)
-                  ).as("origin_source_json"),
-                )
                 .where(
                   "session_pending_inputs.session_key",
                   "=",
@@ -249,7 +236,6 @@ export function hydrateSessionActorState(
                   "=",
                   eb.ref("session_nodes.current_session_id"),
                 )
-                // Consumed source bodies stay durable, not resident in every actor.
                 .where("consumed_event_id", "is", null)
                 .orderBy("accepted_at")
                 .orderBy("input_id"),
@@ -433,7 +419,6 @@ export function hydrateSessionActorState(
     if (row === selected) {
       participants = records;
     }
-    // Snapshot comparisons use decoded entries; only node columns need exact persisted bytes.
     const {
       skills_snapshot_json: _skills,
       system_prompt_report_json: _systemPrompt,
@@ -532,7 +517,7 @@ export function hydrateSessionActorState(
       hasBoard: Boolean(selected?.actor_has_board),
       participants,
       members,
-      pendingInputs: [],
+      hasUnconsumedInputs: false,
       completionKeys: [],
       transcript: {
         version: contextVersion,
@@ -579,9 +564,7 @@ export function hydrateSessionActorState(
   return state;
 }
 
-/** Derives disclosure only from the actor's owned postimage, without touching SQLite. */
 export function projectSessionActorHotState(state: SessionActorStoredState): SessionActorHotState {
-  // Replace-only metadata stays actor-owned; reads and receipts detach at publication.
   const hot: SessionActorHotState = {
     target: state.hot.target,
     version: state.hot.version,
@@ -591,7 +574,7 @@ export function projectSessionActorHotState(state: SessionActorStoredState): Ses
     writeToken: state.hot.writeToken,
     hasBoard: state.hasBoard,
     dependencySessionIds: [],
-    pendingInputs: [],
+    hasUnconsumedInputs: false,
     completionKeys: [],
     transcript: {
       version: { ...state.hot.transcript.version },
@@ -615,11 +598,12 @@ export function projectSessionActorHotState(state: SessionActorStoredState): Ses
       ...(hot.entry ? [hot.entry.sessionId] : []),
     ]),
   ].toSorted();
-  hot.pendingInputs = [...state.pendingInputs.values()].map(
-    ({ message_json: _message, ...row }) => row,
-  );
-  // Durable history stays with its reader. Publishing these indexes on every
-  // append made the receipt proportional to the entire transcript.
+  for (const row of state.pendingInputs.values()) {
+    if (row.consumed_event_id === null) {
+      hot.hasUnconsumedInputs = true;
+      break;
+    }
+  }
   hot.transcript.modelContext = {
     kind: "unavailable",
     reason: state.transcript.coldArchive ? "cold" : "projection",

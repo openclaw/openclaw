@@ -62,7 +62,6 @@ type ChannelNativeApprovalRuntimeAdapter<
     onStopped?: () => Promise<void> | void;
   };
 
-/** Creates a channel-native approval runtime with synchronous availability callbacks. */
 export function createChannelNativeApprovalRuntime<
   TPendingEntry,
   TPreparedTarget,
@@ -88,7 +87,6 @@ export function createChannelNativeApprovalRuntime<
   return createChannelNativeApprovalRuntimeAsync(adapter);
 }
 
-/** Creates the shared gateway approval runtime backed by channel-native delivery hooks. */
 export function createChannelNativeApprovalRuntimeAsync<
   TPendingEntry,
   TPreparedTarget,
@@ -194,6 +192,7 @@ export function createChannelNativeApprovalRuntimeAsync<
         notifyOriginWhenDmOnly: false,
       };
       let deliveredTargets: ChannelApprovalNativePlannedTarget[] = [];
+      const uncertainTargets: ChannelApprovalNativePlannedTarget[] = [];
       try {
         const pendingContent = await adapter.buildPendingContent({
           request,
@@ -217,7 +216,6 @@ export function createChannelNativeApprovalRuntimeAsync<
             if (!preparedTarget) {
               continue;
             }
-            // Different surfaces can converge on the same prepared message target.
             if (deliveredKeys.has(preparedTarget.dedupeKey)) {
               adapter.onDuplicateSkipped?.({ ...target, preparedTarget });
               continue;
@@ -225,6 +223,7 @@ export function createChannelNativeApprovalRuntimeAsync<
             const entry = await adapter.deliverTarget({
               ...target,
               preparedTarget: preparedTarget.target,
+              onDeliveryUncertain: () => uncertainTargets.push(plannedTarget),
             });
             if (!entry) {
               continue;
@@ -246,6 +245,7 @@ export function createChannelNativeApprovalRuntimeAsync<
           request,
           deliveryPlan,
           deliveredTargets,
+          uncertainTargets,
         });
       }
     },

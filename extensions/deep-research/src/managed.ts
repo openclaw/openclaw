@@ -22,9 +22,6 @@ export function assertManagedRequest(request: ResearchRequest) {
   }
 }
 
-/** These structured router refusals occur before this write-route handler. The
- * provider reports endpoint outcomes inside successful RPC envelopes instead.
- * Transport failures, timeouts and unclassified protocol errors remain ambiguous. */
 function refusedBeforeProviderDispatch(error: unknown) {
   if (!isGatewayClientRequestError(error) || !error.details || typeof error.details !== "object") {
     return false;
@@ -105,8 +102,6 @@ export function managedClient(
           : !response.ok
             ? response.handle
             : undefined;
-      // A receipt or definitive refusal is a local custody fact, not permission
-      // to continue. Record it before delivery fences can discard the outcome.
       if (handle || (!response.ok && response.state === "blocked")) {
         await startCustody?.retainOutcome(handle);
       }
@@ -117,8 +112,6 @@ export function managedClient(
   };
 }
 
-/** Cancellation is a request, not a terminal observation. A rejected cancellation
- * must not prevent retrieving a report that finished in the meantime. */
 export async function reconcileManaged(
   client: ReturnType<typeof managedClient>,
   handle: ResearchAdapterSnapshot["handle"],
@@ -133,9 +126,7 @@ export async function reconcileManaged(
     if (response.ok) {
       return response;
     }
-  } catch {
-    // The next client invocation revalidates signal and authority before any effect.
-  }
+  } catch {}
   return client({ version: 1, action: "poll", handle }, signal);
 }
 
@@ -169,7 +160,6 @@ function managedResult(snapshot: ResearchAdapterSnapshot): ResearchResult {
   };
 }
 
-/** Persist failures across wake/restart boundaries; a paused receipt is not unlimited retry permission. */
 export function recordManagedPollFailure(
   job: ResearchJob,
   response: Extract<ResearchAdapterReply, { ok: false }>,
