@@ -70,6 +70,7 @@ import { subagentAttachmentRootForRun } from "./subagents/subagent-attachment-pa
 import { applySwarmCollectorToolContract } from "./subagents/swarm/swarm-collector-capability.js";
 import { toolPolicyNames } from "./tool-operation-identity.js";
 import { buildDeclaredToolAllowlistContext } from "./tool-policy-declared-context.js";
+import { isToolAllowedByPolicies } from "./tool-policy-match.js";
 import type { ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
 import {
   DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY,
@@ -111,7 +112,8 @@ export function* assembleOpenClawCodingTools(
       sandboxToolPolicy: sandbox?.tools,
       pluginMetadataSnapshot: options?.preparedModelRuntime?.metadataSnapshot,
     });
-  const { agentId, runtimePluginToolGrant } = capabilityProfile.policy;
+  const { policy } = capabilityProfile;
+  const { agentId, runtimePluginToolGrant } = policy;
   const skipOrdinaryToolConstruction =
     capabilityProfile.policy.globalPolicy?.deny?.some((name) => name.trim() === "*") === true &&
     !(options?.swarmCollector && options.swarmOutputSchema);
@@ -365,6 +367,16 @@ export function* assembleOpenClawCodingTools(
   let sessionExec: AnyAgentTool | undefined;
   const pluginToolOptions = {
     ...options,
+    webSearchEnabled:
+      options?.webSearchEnabled !== false &&
+      isToolAllowedByPolicies("web_search", [
+        policy.globalPolicy,
+        policy.globalProviderPolicy,
+        policy.agentPolicy,
+        policy.agentProviderPolicy,
+        policy.sandboxPolicy,
+        policy.subagentPolicy,
+      ]),
     resolveSessionExec:
       !sandbox?.enabled &&
       options?.pluginExecutionAuthority &&
