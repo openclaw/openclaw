@@ -278,8 +278,8 @@ struct ChatComposerPanelHost: ViewModifier {
             }
             .coordinateSpace(name: ObjectIdentifier(self.controller))
             .modifier(ChatModelPickerPresenter(chat: self.stage == nil ? chat : nil))
-            .onChange(of: self.controller.panel) { _, panel in
-                if panel == .model { self.stage?.chat = chat }
+            .onChange(of: self.controller.panel == .model ? ObjectIdentifier(self.viewModel) : nil) { _, shown in
+                if shown != nil { self.stage?.chat = chat }
             }
             .onDisappear {
                 if self.controller.panel == .model { self.controller.dismiss() }
