@@ -763,9 +763,9 @@ test.for([
   },
   {
     label: "stay within the size bound",
-    runIds: Array(5).fill("run-0"),
+    runIds: Array(18).fill("run-0"),
     pad: 1_990,
-    sizes: [1, 3, 1],
+    sizes: [1, 14, 3],
   },
 ])("completions pending behind a completion turn $label", async (testCase, { signal }) => {
   const { runIds } = testCase;
@@ -785,17 +785,24 @@ test.for([
   });
   const directory = await fs.realpath(await fs.mkdtemp(path.join(state.workspaceDir, "batch-")));
   const release = (job: number) => path.join(directory, job === 1 ? "first" : "later");
-  for (const [index, runId] of runIds.entries()) {
-    const job = index + 1;
+  const start = async (runId: string, job: number) => {
     const script = `const t = setInterval(() => { if (require("node:fs").existsSync(${JSON.stringify(release(job))})) { clearInterval(t); process.stdout.write("BATCH_${job}" + "x".repeat(${testCase.pad ?? 0})); } }, 20);`;
     runningSession(
       (await backgroundExec(sessionKey, { agentId: "main", runId })(`batch-${job}`, script))
         .details,
     );
+  };
+  const commands = runIds.map((runId, index) => ({ runId, job: index + 1 }));
+  for (const { runId, job } of commands.slice(0, 15)) {
+    await start(runId, job);
   }
   await fs.writeFile(release(1), "");
   await withinTest(firstTurn.promise, signal);
   await fs.writeFile(release(2), "");
+  await withinTest(waitForExecScope(sessionKey), signal);
+  for (const { runId, job } of commands.slice(15)) {
+    await start(runId, job);
+  }
   await withinTest(waitForExecScope(sessionKey), signal);
   // The finished commands wait in their stored rows while the first turn runs.
   expect(receipts).toHaveLength(1);
@@ -804,7 +811,7 @@ test.for([
   await vi.waitFor(() => expect(receipts).toHaveLength(turnCount), { timeout: 30_000 });
   await completion(signal);
   const observed = calls.map((params) => ({
-    jobs: (params.prompt.match(/BATCH_\d/g) ?? [])
+    jobs: (params.prompt.match(/BATCH_\d+/g) ?? [])
       .map((job) => Number(job.slice(6)))
       .toSorted((a, b) => a - b),
     runId: params.inputProvenance?.runId,
@@ -812,9 +819,9 @@ test.for([
   expect(observed[0]?.jobs).toEqual([1]);
   if (testCase.sizes) {
     expect(observed.map((turn) => turn.jobs.length)).toEqual(testCase.sizes);
-    expect(observed.flatMap((turn) => turn.jobs).toSorted((a, b) => a - b)).toEqual([
-      1, 2, 3, 4, 5,
-    ]);
+    expect(observed.flatMap((turn) => turn.jobs).toSorted((a, b) => a - b)).toEqual(
+      runIds.map((_, index) => index + 1),
+    );
     return;
   }
   expect(observed.toSorted((a, b) => (a.jobs[0] ?? 0) - (b.jobs[0] ?? 0))).toEqual(
