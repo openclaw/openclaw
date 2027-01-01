@@ -291,7 +291,12 @@ export function isSideChatEntry(
 
 export function preserveCreationStamp<
   T extends Partial<ReturnType<typeof buildSessionCreationStamp>> & SidebarPlacement,
->(entry: T, authoritative: Partial<ReturnType<typeof buildSessionCreationStamp>> | undefined): T {
+>(
+  entry: T,
+  authoritative:
+    | (Partial<ReturnType<typeof buildSessionCreationStamp>> & SidebarPlacement)
+    | undefined,
+): T {
   return authoritative
     ? {
         ...entry,
@@ -300,7 +305,10 @@ export function preserveCreationStamp<
         $creatorSession: authoritative.$creatorSession,
         createdSurface:
           authoritative.createdSurface === "side-chat" &&
-          (entry.sidebarRoot || entry.$sidebarParentKey)
+          !(
+            isSideChatEntry(authoritative) &&
+            isSideChatEntry({ ...entry, createdSurface: "side-chat" })
+          )
             ? undefined
             : authoritative.createdSurface,
         createdActor: authoritative.createdActor,

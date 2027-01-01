@@ -1,5 +1,5 @@
 import path from "node:path";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
 import * as processControl from "../agents/bash-process-control.js";
 import { getSession, listRunningSessions } from "../agents/bash-process-registry.js";
@@ -343,15 +343,42 @@ test("archiving one session archives hidden workers but keeps visible chats acti
 });
 
 test("side chats follow their main chat until they are moved to the sidebar", async () => {
-  const { storePath } = await createSessionStoreDir();
+  const stores = await createConfiguredGlobalAgentSessionStore();
+  onTestFinished(() => resetConfiguredGlobalAgentSessionStore(stores));
+  const { mainStorePath: storePath, workStorePath } = stores;
   const mainChat = "agent:main:dashboard:main-chat";
+  const otherAgent = "agent:work:dashboard:side-chat";
+  const promotedEarlier = "agent:main:dashboard:side-chat-promoted-earlier";
+  const stuckMain = "agent:main:dashboard:stuck-main";
+  const stuckSideChat = "agent:main:dashboard:stuck-side-chat";
   const sideChat = "agent:main:dashboard:side-chat";
   const putAway = "agent:main:dashboard:side-chat-put-away";
   const moved = "agent:main:dashboard:side-chat-moved";
   const fork = "agent:main:dashboard:fork";
   const child = { ...sharedEntry, parentSessionKey: mainChat } as const;
   await writeSessionStore({
+    agentId: "work",
+    storePath: workStorePath,
     entries: {
+      [otherAgent]: sessionStoreEntry("side-chat-work", { ...child, createdSurface: "side-chat" }),
+    },
+  });
+  await writeSessionStore({
+    agentId: "main",
+    storePath,
+    entries: {
+      [promotedEarlier]: sessionStoreEntry("side-chat-promoted-earlier", {
+        ...child,
+        createdSurface: "side-chat",
+        sidebarRoot: true,
+      }),
+      [stuckMain]: sessionStoreEntry("stuck-main", sharedEntry),
+      [stuckSideChat]: sessionStoreEntry("stuck-side-chat", {
+        ...sharedEntry,
+        parentSessionKey: stuckMain,
+        createdSurface: "side-chat",
+        modelSelectionLocked: true,
+      }),
       [mainChat]: sessionStoreEntry("main-chat", sharedEntry),
       [sideChat]: sessionStoreEntry("side-chat", { ...child, createdSurface: "side-chat" }),
       [putAway]: sessionStoreEntry("side-chat-put-away", {
@@ -364,7 +391,10 @@ test("side chats follow their main chat until they are moved to the sidebar", as
     },
   });
   const actor = { client: identifiedClient("archive-owner") };
-  const read = (sessionKey: string) => loadSessionEntry({ storePath, sessionKey });
+  const read = (sessionKey: string) =>
+    sessionKey === otherAgent
+      ? loadSessionEntry({ agentId: "work", storePath: workStorePath, sessionKey })
+      : loadSessionEntry({ agentId: "main", storePath, sessionKey });
   const patch = async (key: string, sessionId: string, change: Record<string, unknown>) => {
     const result = await directSessionReq(
       "sessions.patch",
@@ -379,15 +409,27 @@ test("side chats follow their main chat until they are moved to the sidebar", as
   await patch(moved, "side-chat-moved", { sidebarRoot: false });
   expect(read(moved)).toMatchObject({ parentSessionKey: mainChat });
   expect(read(moved)?.createdSurface).toBeUndefined();
+  await patch(promotedEarlier, "side-chat-promoted-earlier", { sidebarRoot: false });
+  expect(read(promotedEarlier)?.createdSurface).toBeUndefined();
 
   await patch(mainChat, "main-chat", { archived: true });
   await expect.poll(() => read(sideChat)?.archivedAt).toEqual(expect.any(Number));
+  await expect.poll(() => read(otherAgent)?.archivedAt).toEqual(expect.any(Number));
   expect(read(moved)?.archivedAt).toBeUndefined();
   expect(read(fork)?.archivedAt).toBeUndefined();
 
   await patch(mainChat, "main-chat", { archived: false });
   await expect.poll(() => read(sideChat)?.archivedAt).toBeUndefined();
+  await expect.poll(() => read(otherAgent)?.archivedAt).toBeUndefined();
   expect(read(putAway)?.archivedAt).toBe(1);
+
+  const refused = await directSessionReq(
+    "sessions.delete",
+    { key: stuckMain, expectedSessionId: "stuck-main" },
+    actor,
+  );
+  expect(refused).toMatchObject({ ok: false, error: { code: "UNAVAILABLE", retryable: true } });
+  expect(read(stuckMain)?.sessionId).toBe("stuck-main");
 
   const deleted = await directSessionReq(
     "sessions.delete",
@@ -395,7 +437,11 @@ test("side chats follow their main chat until they are moved to the sidebar", as
     actor,
   );
   expect(deleted.ok, deleted.error?.message).toBe(true);
-  await expect.poll(() => [read(sideChat), read(putAway)]).toEqual([undefined, undefined]);
+  expect([read(sideChat), read(putAway), read(otherAgent)]).toEqual([
+    undefined,
+    undefined,
+    undefined,
+  ]);
   expect(read(moved)?.sessionId).toBe("side-chat-moved");
   expect(read(fork)?.sessionId).toBe("fork");
 });
@@ -411,6 +457,7 @@ test("reconciliation repairs prior archives without interrupting work or modifyi
   const pinned = "agent:main:subagent:pinned";
   const missing = "agent:main:subagent:missing";
   const unlinked = "agent:main:subagent:unlinked";
+  const orphan = "agent:main:dashboard:orphan-side-chat";
   await writeSessionStore({
     entries: {
       [parent]: sessionStoreEntry("old-archive", { archivedAt: 1 }),
@@ -429,6 +476,12 @@ test("reconciliation repairs prior archives without interrupting work or modifyi
       [pinned]: sessionStoreEntry("pinned", { spawnedBy: parent, pinnedAt: 1 }),
       [missing]: sessionStoreEntry("missing", { spawnedBy: "agent:main:missing-parent" }),
       [unlinked]: sessionStoreEntry("unlinked"),
+      [orphan]: sessionStoreEntry("orphan-side-chat", {
+        createdVia: "operator",
+        createdSurface: "side-chat",
+        parentSessionKey: "agent:main:dashboard:deleted-main",
+        pinnedAt: 1,
+      }),
     },
   });
   const store = { agentId: "main", storePath };
@@ -450,12 +503,14 @@ test("reconciliation repairs prior archives without interrupting work or modifyi
   try {
     expect(await sweep(true)).toMatchObject({
       archived: 0,
-      unresolved: 2,
-      samples: [missing, unlinked],
+      unresolved: 3,
+      samples: expect.arrayContaining([missing, orphan, unlinked]),
     });
+    expect(archivedAt(orphan)).toBeUndefined();
     expect(archivedAt(settled)).toBeUndefined();
-    expect(await sweep()).toMatchObject({ archived: 1, unresolved: 2 });
+    expect(await sweep()).toMatchObject({ archived: 2, unresolved: 2 });
     expect(archivedAt(settled)).toEqual(expect.any(Number));
+    expect(archivedAt(orphan)).toEqual(expect.any(Number));
     expect(archivedAt(running)).toBeUndefined();
     expect(onInterrupt).not.toHaveBeenCalled();
   } finally {

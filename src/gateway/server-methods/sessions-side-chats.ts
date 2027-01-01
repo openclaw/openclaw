@@ -1,5 +1,4 @@
-import { listSessionChildEntriesReadOnly } from "../../config/sessions/session-entry-children-read.js";
-import { sideChatParentKey } from "../../config/sessions/session-subagent-archive.js";
+import { listSideChats } from "../../config/sessions/session-subagent-archive.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import { sessionLog } from "./sessions-shared.js";
@@ -10,21 +9,18 @@ type SideChats = Awaited<ReturnType<typeof listSideChats>>;
 
 const queue = new KeyedAsyncQueue();
 
-async function listSideChats(mainChat: MainChat) {
-  const children = await listSessionChildEntriesReadOnly({ ...mainChat, projection: "list" });
-  return children.filter(({ entry }) => sideChatParentKey(entry) === mainChat.sessionKey);
-}
+const queueKey = (mainChat: MainChat) => JSON.stringify([mainChat.storePath, mainChat.sessionKey]);
 
 function followMainChat(
   context: GatewayRequestContext,
   mainChat: MainChat,
-  action: "archive" | "restore" | "delete",
+  action: "archive" | "restore",
   run: (sideChats: SideChats) => Promise<string[]>,
 ): Promise<void> {
   return context.trackExecution(() =>
-    queue.enqueue(JSON.stringify([mainChat.storePath, mainChat.sessionKey]), async () => {
+    queue.enqueue(queueKey(mainChat), async () => {
       try {
-        const errors = await run(await listSideChats(mainChat));
+        const errors = await run(await listSideChats(context.getRuntimeConfig(), mainChat));
         if (errors.length > 0) {
           throw new Error(errors.join("; "));
         }
@@ -39,7 +35,6 @@ function followMainChat(
 
 async function patchSideChats(
   context: GatewayRequestContext,
-  mainChat: MainChat,
   sideChats: SideChats,
   archived: boolean,
 ): Promise<string[]> {
@@ -51,9 +46,9 @@ async function patchSideChats(
     client: null,
     context,
     patch: { archived },
-    targets: sideChats.map(({ sessionKey, entry }) => ({
+    targets: sideChats.map(({ sessionKey, entry, store }) => ({
       key: sessionKey,
-      agentId: mainChat.agentId,
+      agentId: store.agentId,
       expectedSessionId: entry.sessionId,
       commitGuard: () => undefined,
     })),
@@ -68,7 +63,6 @@ export function archiveSideChats(context: GatewayRequestContext, mainChat: MainC
   return followMainChat(context, mainChat, "archive", (sideChats) =>
     patchSideChats(
       context,
-      mainChat,
       sideChats.filter(({ entry }) => entry.archivedAt === undefined),
       true,
     ),
@@ -83,7 +77,6 @@ export function restoreSideChats(
   return followMainChat(context, mainChat, "restore", (sideChats) =>
     patchSideChats(
       context,
-      mainChat,
       sideChats.filter(({ entry }) => (entry.archivedAt ?? 0) >= mainChatArchivedAt),
       false,
     ),
@@ -94,15 +87,18 @@ export function deleteSideChats(
   context: GatewayRequestContext,
   mainChat: MainChat,
   history: { purge: true } | { deleteTranscript: boolean },
-) {
-  return followMainChat(context, mainChat, "delete", async (sideChats) => {
+): Promise<string[]> {
+  return queue.enqueue(queueKey(mainChat), async () => {
     const { deleteGatewaySession } = await import("./sessions-delete.js");
     const errors: string[] = [];
-    for (const { sessionKey, entry } of sideChats) {
+    for (const { sessionKey, entry, store } of await listSideChats(
+      context.getRuntimeConfig(),
+      mainChat,
+    )) {
       const result = await deleteGatewaySession({
         params: {
           key: sessionKey,
-          agentId: mainChat.agentId,
+          agentId: store.agentId,
           expectedSessionId: entry.sessionId,
           ...history,
         },

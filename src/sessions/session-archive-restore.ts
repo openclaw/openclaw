@@ -1,5 +1,5 @@
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
-import { listSessionChildEntriesReadOnly } from "../config/sessions/session-entry-children-read.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntryMetadataRead } from "../config/sessions/session-entry-source-authority.js";
 import {
@@ -7,7 +7,7 @@ import {
   sessionEntryCommitGuardOptions,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
-import { sideChatParentKey } from "../config/sessions/session-subagent-archive.js";
+import { listSideChats } from "../config/sessions/session-subagent-archive.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { SessionWorkStartChangedError } from "../config/sessions/work-start-error.js";
 import {
@@ -17,6 +17,7 @@ import {
   type SessionWorkerPlacementContext,
 } from "../gateway/worker-environments/session-placement-lifecycle.js";
 import { runSessionMutation } from "./session-controller.lifecycle.js";
+import { parseAgentSessionKey } from "./session-key-utils.js";
 
 export async function restoreArchivedSession(params: {
   assertCurrent: SessionSourceAssertion;
@@ -138,17 +139,21 @@ export async function restoreArchivedSession(params: {
       return updatedEntry ?? undefined;
     },
   });
-  if (restored && restored.archivedAt === undefined) {
-    for (const child of await listSessionChildEntriesReadOnly(scope)) {
-      if (
-        sideChatParentKey(child.entry) === sessionKey &&
-        (child.entry.archivedAt ?? 0) >= snapshotArchivedAt
-      ) {
+  const agentId = params.agentId ?? parseAgentSessionKey(sessionKey)?.agentId;
+  if (restored && restored.archivedAt === undefined && agentId) {
+    const sideChats = await listSideChats(getRuntimeConfigSnapshot() ?? {}, {
+      agentId,
+      sessionKey,
+      storePath,
+    });
+    for (const sideChat of sideChats) {
+      if ((sideChat.entry.archivedAt ?? 0) >= snapshotArchivedAt) {
         await restoreArchivedSession({
           ...params,
-          entry: child.entry,
+          ...sideChat.store,
+          entry: sideChat.entry,
           placementContext,
-          sessionKey: child.sessionKey,
+          sessionKey: sideChat.sessionKey,
         });
       }
     }

@@ -559,6 +559,20 @@ async function deleteGatewaySessionInScope(
             if (mutationCleanupError) {
               throw new SessionDeletionError(mutationCleanupError);
             }
+            const sideChatErrors = await deleteSideChats(
+              context,
+              { agentId: target.agentId, sessionKey: target.canonicalKey, storePath },
+              purge ? { purge } : { deleteTranscript },
+            );
+            if (sideChatErrors.length > 0) {
+              throw new SessionDeletionError(
+                errorShape(
+                  ErrorCodes.UNAVAILABLE,
+                  `Session ${key} was not deleted because a side chat could not be deleted: ${sideChatErrors.join("; ")}`,
+                  { retryable: true },
+                ),
+              );
+            }
             const postCleanupTarget = { entry: (await refreshCurrent()).entry, target };
             const postCleanupEntry = postCleanupTarget.entry;
             const deletedWorktreeId = normalizeOptionalString(postCleanupEntry?.worktree?.id);
@@ -691,13 +705,6 @@ async function deleteGatewaySessionInScope(
       return { ok: false, error: error.error };
     }
     const response = publishDeletion(deletion);
-    if (deletion.deleted) {
-      void deleteSideChats(
-        context,
-        { agentId: target.agentId, sessionKey: target.canonicalKey, storePath },
-        purge ? { purge } : { deleteTranscript },
-      );
-    }
     if (purge && deletion.historyPending) {
       return {
         ok: false,

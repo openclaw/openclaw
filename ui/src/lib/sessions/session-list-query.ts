@@ -275,7 +275,9 @@ export function canApplySessionListSnapshot(
         (options.boardFace !== undefined && excluded.boardFace !== options.boardFace) ||
         (options.includeGlobal === false && excluded.kind === "global") ||
         (options.excludeDock !== false && excluded.isDock === true) ||
-        (options.excludeSideChats === true && excluded.createdSurface === "side-chat") ||
+        (options.excludeSideChats === true &&
+          excluded.createdSurface === "side-chat" &&
+          !excluded.archived) ||
         (options.includeUnknown === false && excluded.kind === "unknown") ||
         !sessionMatchesArchivedFilter(excluded, options.archivedFilter ?? "active") ||
         (options.involvingMe === true && excluded.hiddenFromInvolvingMe === true))

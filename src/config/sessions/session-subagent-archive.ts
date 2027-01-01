@@ -31,6 +31,31 @@ export function sideChatParentKey(entry: SessionEntry): string | undefined {
   return isSideChatEntry(entry) ? entry.parentSessionKey : undefined;
 }
 
+export async function listSideChats(
+  cfg: OpenClawConfig,
+  mainChat: SessionStoreTarget & { sessionKey: string },
+): Promise<Array<SessionEntrySummary & { store: SessionStoreTarget }>> {
+  const { sessionKey, ...ownStore } = mainChat;
+  const stores = parseAgentSessionKey(sessionKey)
+    ? [ownStore, ...(await resolveAllAgentSessionStoreTargetsAsync(cfg))]
+    : [ownStore];
+  const found = new Map<string, SessionEntrySummary & { store: SessionStoreTarget }>();
+  for (const store of stores) {
+    const children = await listSessionChildEntriesReadOnly({
+      ...store,
+      sessionKey,
+      projection: "list",
+    });
+    for (const child of children) {
+      if (sideChatParentKey(child.entry) === sessionKey && !found.has(child.sessionKey)) {
+        const agentId = parseAgentSessionKey(child.sessionKey)?.agentId ?? store.agentId;
+        found.set(child.sessionKey, { ...child, store: { ...store, agentId } });
+      }
+    }
+  }
+  return [...found.values()];
+}
+
 function isSubagent(sessionKey: string, entry: SessionEntry): boolean {
   return (
     entry.createdIndependently !== true &&
@@ -54,6 +79,9 @@ async function archiveSubagentEntries(scope: ArchiveScope, children: readonly Ar
   }
   const preservation = await prepareSessionMaintenancePreservation(scope.storePath, {
     env: scope.env,
+    unpinned: new Set(
+      children.filter(({ entry }) => isSideChatEntry(entry)).map(({ sessionKey }) => sessionKey),
+    ),
   });
   const observed = new Map(children.map((child) => [child.sessionKey, child]));
   const unprotected = (entries: SessionEntrySummary[]) => {
@@ -67,11 +95,15 @@ async function archiveSubagentEntries(scope: ArchiveScope, children: readonly Ar
     });
     return entries.filter(
       ({ sessionKey, entry }) =>
-        entry.pinnedAt === undefined &&
+        (entry.pinnedAt === undefined || isSideChatEntry(entry)) &&
         entry.pluginOwnerId === undefined &&
         entry.delivery?.kind !== "external" &&
         listChatRunningSessions({ ...scope, sessionKey }).length === 0 &&
-        !shouldPreserveMaintenanceEntry({ key: sessionKey, entry, preserveKeys }),
+        !shouldPreserveMaintenanceEntry({
+          key: sessionKey,
+          entry: isSideChatEntry(entry) ? { ...entry, pinnedAt: undefined } : entry,
+          preserveKeys,
+        }),
     );
   };
   try {
@@ -99,7 +131,10 @@ async function archiveSubagentEntries(scope: ArchiveScope, children: readonly Ar
             );
             return selected.map(({ sessionKey, entry }) => ({
               sessionKey,
-              entry: mergeSessionEntryPreserveActivity(entry, { archivedAt }),
+              entry: mergeSessionEntryPreserveActivity(entry, {
+                archivedAt,
+                ...(isSideChatEntry(entry) ? { pinnedAt: undefined } : {}),
+              }),
             }));
           },
           assertCommitAllowed() {

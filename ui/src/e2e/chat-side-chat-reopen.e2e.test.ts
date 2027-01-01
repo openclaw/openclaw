@@ -146,6 +146,26 @@ suite.define(() => {
     });
   });
 
+  it("opens a side chat link beside its main chat and lets you close the main chat", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const sideChat = sessions[2]!;
+      await installMockGateway(page, { sessionKey: parentKey, sessions });
+      await page.goto(new URL(controlUiSessionPath(sideChat.key), suite.server.baseUrl).href);
+      await expect.poll(() => visibleChats(page).count()).toBe(2);
+      await shown(page, "Latest question");
+
+      const mainChat = visibleChats(page).first();
+      await mainChat.getByRole("textbox", { name: "Chat composer", exact: true }).click();
+      await expect.poll(() => new URL(page.url()).pathname).not.toContain("latest");
+      await mainChat.getByRole("button", { name: "Close pane", exact: true }).click();
+      await expect.poll(() => visibleChats(page).count()).toBe(1);
+      await expect.poll(() => new URL(page.url()).pathname).toContain("latest");
+      await page.waitForTimeout(500);
+      expect(await visibleChats(page).count()).toBe(1);
+      await shown(page, "Latest question");
+    });
+  });
+
   it("switches away from a new side chat every time", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       await installMockGateway(page, { sessionKey: parentKey, sessions });

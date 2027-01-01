@@ -107,6 +107,8 @@ export function createChatPageState(
   let routeHref = window.location.href;
   let unboundRoute: SessionChatRouteData | undefined;
   let processedRouteData: SessionChatRouteData | undefined;
+  let arrivedSessionKey: string | undefined;
+  let arrivalPending = false;
   const draftFocus = new RouteDraftComposerFocus(host);
   const messageCache: ChatMessageCache = new Map();
   const snapshotStore = new SessionSnapshotStore(messageCache);
@@ -237,6 +239,14 @@ export function createChatPageState(
       }
       syncRouteBindings();
       retainedSessions.settleRoute();
+      if (routeChanged && !areUiSessionKeysEquivalent(arrivedSessionKey ?? "", data.sessionKey)) {
+        arrivedSessionKey = data.sessionKey;
+        arrivalPending = true;
+      }
+    }
+    if (arrivalPending && arrivedSessionKey && context().gateway.snapshot.phase === "connected") {
+      arrivalPending = false;
+      void showBesideMainChat(arrivedSessionKey);
     }
     if (data) {
       const pane = retainedSessions.findPane(layout.activePaneId, data.sessionKey);
@@ -365,11 +375,24 @@ export function createChatPageState(
     }
   };
 
-  function showBesideMainChat(sessionKey: string) {
-    const row = context().sessions.state.result?.sessions.find((candidate) =>
-      areUiSessionKeysEquivalent(candidate.key, sessionKey),
-    );
-    if (row?.createdSurface !== "side-chat" || !row.parentSessionKey || !sessionSplitAvailable()) {
+  async function showBesideMainChat(sessionKey: string) {
+    const { sessions } = context();
+    const matches = (key: string | undefined) => areUiSessionKeysEquivalent(key ?? "", sessionKey);
+    const row =
+      sessions.state.result?.sessions.find((candidate) => matches(candidate.key)) ??
+      (await sessions
+        .describe({ key: sessionKey, includeDerivedTitles: true })
+        .then(({ session }) => session)
+        .catch(() => null));
+    if (
+      row?.createdSurface !== "side-chat" ||
+      !row.parentSessionKey ||
+      disposed ||
+      state.splitLayout ||
+      !sessionSplitAvailable() ||
+      !matches(arrivedSessionKey) ||
+      !matches(paneData()?.sessionKey)
+    ) {
       return;
     }
     const mainChat = classicLayout(row.parentSessionKey);
@@ -379,11 +402,7 @@ export function createChatPageState(
   function syncRouteToActivePane() {
     const layout = state.splitLayout;
     const sessionKey = paneData()?.sessionKey?.trim();
-    if (!sessionKey || pendingCreate()) {
-      return;
-    }
-    if (!layout) {
-      showBesideMainChat(sessionKey);
+    if (!layout || !sessionKey || pendingCreate()) {
       return;
     }
     const activePane = findPane(layout, layout.activePaneId)?.pane;
@@ -486,6 +505,7 @@ export function createChatPageState(
     agentId?: string,
   ) {
     if (props.presented) {
+      arrivedSessionKey = sessionKey;
       navigateChatPage(context(), props.data, sessionKey, replace, explicitFace, agentId);
     }
   }

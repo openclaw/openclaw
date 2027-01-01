@@ -78,7 +78,10 @@ export function collectActiveSessionWorkAdmissionKeys(params: {
 
 export async function prepareSessionMaintenancePreservation(
   storePath: string,
-  options: { native?: boolean; env?: NodeJS.ProcessEnv } = {},
+  {
+    unpinned,
+    ...options
+  }: { native?: boolean; env?: NodeJS.ProcessEnv; unpinned?: ReadonlySet<string> } = {},
   storePaths: Iterable<string> = [storePath],
 ): Promise<PreparedSessionMaintenancePreservation> {
   const target = resolveExplicitIncognitoAgentSqliteTarget(storePath, { env: options.env });
@@ -123,7 +126,9 @@ export async function prepareSessionMaintenancePreservation(
       if (operation) {
         personalPins.retainOperation(operation);
       }
-      const keys = new Set<string>(personalPins.sessionKeys);
+      const keys = new Set<string>(
+        [...personalPins.sessionKeys].filter((key) => !unpinned?.has(key)),
+      );
       let archivingDeferred = false;
       addSessionMaintenancePreserveKeys(
         keys,
