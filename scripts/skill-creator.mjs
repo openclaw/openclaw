@@ -48,7 +48,9 @@ function decimalDigits(value) {
   return value.replace(/[\p{Nd}--[0-9]]/gv, (digit) => {
     const code = digit.codePointAt(0);
     let first = code;
-    while (/\p{Nd}/u.test(String.fromCodePoint(first - 1))) first--;
+    while (/\p{Nd}/u.test(String.fromCodePoint(first - 1))) {
+      first--;
+    }
     return String((code - first) % 10);
   });
 }
@@ -69,7 +71,9 @@ function integerPart(value, radix) {
   const digits = text.replace(/^[+-]/, "");
   const [grammar, prefix] = integerRadices[radix];
   const match = grammar.exec(digits);
-  if (!match) throw new Error("Invalid !!int value");
+  if (!match) {
+    throw new Error("Invalid !!int value");
+  }
   return (text.startsWith("-") ? -1n : 1n) * BigInt(prefix + match[1]);
 }
 
@@ -77,14 +81,22 @@ function resolveInteger(value) {
   const text = value.replaceAll("_", "");
   const body = text.replace(/^[+-]/, "");
   const sign = text.startsWith("-") ? -1n : 1n;
-  if (body.startsWith("0b")) return sign * integerPart(body.slice(2), 2);
-  if (body.startsWith("0x")) return sign * integerPart(body.slice(2), 16);
-  if (body.startsWith("0")) return sign * integerPart(body, 8);
+  if (body.startsWith("0b")) {
+    return sign * integerPart(body.slice(2), 2);
+  }
+  if (body.startsWith("0x")) {
+    return sign * integerPart(body.slice(2), 16);
+  }
+  if (body.startsWith("0")) {
+    return sign * integerPart(body, 8);
+  }
   return sign * body.split(":").reduce((sum, part) => sum * 60n + integerPart(part, 10), 0n);
 }
 
 function resolveBinary(value) {
-  if (Buffer.byteLength(value) !== value.length) throw new Error("Invalid !!binary character");
+  if (Buffer.byteLength(value) !== value.length) {
+    throw new Error("Invalid !!binary character");
+  }
   const encoded = value.replace(/[^A-Za-z0-9+/=]/g, "");
   const digits = encoded.replaceAll("=", "");
   const rest = digits.length % 4;
@@ -98,13 +110,19 @@ function explicitFloat(value) {
   const scalar = value.replaceAll("_", "").toLowerCase();
   const sign = scalar.startsWith("-") ? -1 : 1;
   const magnitude = scalar.replace(/^[+-]/, "");
-  if (magnitude === ".inf") return sign * Infinity;
-  if (magnitude === ".nan") return NaN;
+  if (magnitude === ".inf") {
+    return sign * Infinity;
+  }
+  if (magnitude === ".nan") {
+    return Number.NaN;
+  }
   return (
     sign *
     magnitude.split(":").reduce((sum, component) => {
       const part = numericText(component);
-      if (/^[+-]?nan$/.test(part)) return NaN;
+      if (/^[+-]?nan$/.test(part)) {
+        return Number.NaN;
+      }
       if (/^[+-]?inf(?:inity)?$/.test(part)) {
         return sum * 60 + (part.startsWith("-") ? -Infinity : Infinity);
       }
@@ -121,7 +139,9 @@ function resolveTimestamp(value) {
     /^(\d{4})-(\d{1,2})-(\d{1,2})(?:(?:[Tt]|[ \t]+)(\d{1,2}):(\d{2}):(\d{2})(?:\.(\d*))?(?:[ \t]*(?:Z|([+-])(\d{1,2})(?::(\d{2}))?))?)?$/.exec(
       value,
     );
-  if (!match) throw new Error("Invalid !!timestamp value");
+  if (!match) {
+    throw new Error("Invalid !!timestamp value");
+  }
   const [, year, month, day, hour, minute, second, fraction, sign, tzHour, tzMinute] = match;
   const date = new Date(0);
   date.setUTCFullYear(Number(year), Number(month) - 1, Number(day));
@@ -148,10 +168,18 @@ function resolveTimestamp(value) {
 
 function skillYamlTags(tags) {
   const resolved = tags.flatMap((tag) => {
-    if (tag.tag === yamlTag("set")) return { ...tag, resolve: undefined };
-    if (pairSequenceTags.has(tag.tag)) return { ...tag, nodeClass: undefined, resolve: undefined };
-    if (tag.tag === "tag:yaml.org,2002:null") return [tag, { ...tag, default: false }];
-    if (tag.tag === "tag:yaml.org,2002:binary") return { ...tag, resolve: resolveBinary };
+    if (tag.tag === yamlTag("set")) {
+      return { ...tag, resolve: undefined };
+    }
+    if (pairSequenceTags.has(tag.tag)) {
+      return { ...tag, nodeClass: undefined, resolve: undefined };
+    }
+    if (tag.tag === "tag:yaml.org,2002:null") {
+      return [tag, { ...tag, default: false }];
+    }
+    if (tag.tag === "tag:yaml.org,2002:binary") {
+      return { ...tag, resolve: resolveBinary };
+    }
     if (tag.tag === mergeTag) {
       return [
         { ...tag, default: true },
@@ -159,16 +187,21 @@ function skillYamlTags(tags) {
       ];
     }
     if (tag.tag === "tag:yaml.org,2002:bool") {
-      if (!tag.test.test("yes"))
+      if (!tag.test.test("yes")) {
         return { ...tag, test: /^(?:no|No|NO|false|False|FALSE|off|Off|OFF)$/ };
+      }
       return [
         { ...tag, test: /^(?:yes|Yes|YES|true|True|TRUE|on|On|ON)$/ },
         {
           ...tag,
           default: false,
           resolve(value) {
-            if (/^(?:yes|true|on)$/i.test(value)) return true;
-            if (/^(?:no|false|off)$/i.test(value)) return false;
+            if (/^(?:yes|true|on)$/i.test(value)) {
+              return true;
+            }
+            if (/^(?:no|false|off)$/i.test(value)) {
+              return false;
+            }
             throw new Error("Invalid !!bool value");
           },
         },
@@ -235,15 +268,19 @@ function projectionText(map, targets, strings, flattened) {
       const target = targets.get(key) ?? key;
       return valueKey(target) && !strings.has(target);
     });
-    if (field && field.value === null) return "";
+    if (field && field.value === null) {
+      return "";
+    }
     node = targets.get(field?.value) ?? field?.value;
   }
-  if (!isScalar(node)) throw new Error("Expected a scalar value in tagged mapping");
+  if (!isScalar(node)) {
+    throw new Error("Expected a scalar value in tagged mapping");
+  }
   return node.source;
 }
 
 function isMergeKey(node) {
-  return node?.tag === mergeTag || (typeof node?.value === "symbol" && !!node.addToJSMap);
+  return node?.tag === mergeTag || (typeof node?.value === "symbol" && Boolean(node.addToJSMap));
 }
 
 function constructedNodes(doc, targets, projected) {
@@ -254,7 +291,9 @@ function constructedNodes(doc, targets, projected) {
   const flattened = new Map();
   function flattenMapping(map) {
     let view = flattened.get(map);
-    if (view?.arity !== undefined) return view;
+    if (view?.arity !== undefined) {
+      return view;
+    }
     if (!view) {
       view = { entries: map.items.slice() };
       flattened.set(map, view);
@@ -266,22 +305,31 @@ function constructedNodes(doc, targets, projected) {
       if (!isMergeKey(key)) {
         if (valueKey(key)) {
           strings.add(key);
-          if (isMap(key)) projected.add(key);
+          if (isMap(key)) {
+            projected.add(key);
+          }
         }
         index++;
         continue;
       }
       view.entries.splice(index, 1);
       const operand = targets.get(pair.value) ?? pair.value;
-      if (isMap(operand)) merged.push(flattenMapping(operand));
-      else if (isSeq(operand)) {
+      if (isMap(operand)) {
+        merged.push(flattenMapping(operand));
+      } else if (isSeq(operand)) {
         const sources = operand.items.map((item) => {
           const source = targets.get(item) ?? item;
-          if (!isMap(source)) throw new Error("Merge requires a mapping");
+          if (!isMap(source)) {
+            throw new Error("Merge requires a mapping");
+          }
           return flattenMapping(source);
         });
-        for (let i = sources.length - 1; i >= 0; i--) merged.push(sources[i]);
-      } else throw new Error("Merge requires a mapping or sequence of mappings");
+        for (let i = sources.length - 1; i >= 0; i--) {
+          merged.push(sources[i]);
+        }
+      } else {
+        throw new Error("Merge requires a mapping or sequence of mappings");
+      }
     }
     const own = flattened.get(map);
     if (!merged.length) {
@@ -293,7 +341,9 @@ function constructedNodes(doc, targets, projected) {
     let arity = 0;
     for (const part of [...merged, own]) {
       arity = Math.min(2, arity + (part.arity ?? part.entries.length));
-      for (const entry of part.entries) entries.add(entry);
+      for (const entry of part.entries) {
+        entries.add(entry);
+      }
       for (const entry of part.output ?? part.entries) {
         output.delete(entry);
         output.add(entry);
@@ -304,11 +354,19 @@ function constructedNodes(doc, targets, projected) {
     return result;
   }
   function construct(node) {
-    if (isMergeKey(targets.get(node) ?? node)) throw new Error("Merge tag requires a mapping key");
-    if (!node || live.has(node)) return;
+    if (isMergeKey(targets.get(node) ?? node)) {
+      throw new Error("Merge tag requires a mapping key");
+    }
+    if (!node || live.has(node)) {
+      return;
+    }
     live.add(node);
-    if (isAlias(node)) return construct(targets.get(node));
-    if (valueKey(node) && !strings.has(node)) throw new Error("Value tag requires a mapping key");
+    if (isAlias(node)) {
+      return construct(targets.get(node));
+    }
+    if (valueKey(node) && !strings.has(node)) {
+      throw new Error("Value tag requires a mapping key");
+    }
     if (projected.has(node)) {
       const text = projectionText(node, targets, strings, flattened);
       const constructor = doc.schema.tags.find(
@@ -316,7 +374,9 @@ function constructedNodes(doc, targets, projected) {
       );
       const value = constructor.resolve(text);
       scalars.set(node, isScalar(value) ? value.value : value);
-    } else if (isCollection(node)) pending.push(node);
+    } else if (isCollection(node)) {
+      pending.push(node);
+    }
   }
   construct(doc.contents);
   for (const coll of pending) {
@@ -324,8 +384,9 @@ function constructedNodes(doc, targets, projected) {
       for (const child of coll.items) {
         const item = targets.get(child) ?? child;
         const view = flattened.get(item);
-        if (!isMap(item) || (view?.arity ?? item.items.length) !== 1)
+        if (!isMap(item) || (view?.arity ?? item.items.length) !== 1) {
           throw new Error("Expected a single mapping entry in pairs or omap");
+        }
         const [entry] = view?.entries ?? item.items;
         construct(entry.key);
         construct(entry.value);
@@ -336,7 +397,9 @@ function constructedNodes(doc, targets, projected) {
       const view = flattenMapping(coll);
       for (const entry of view.entries) {
         const key = targets.get(entry.key) ?? entry.key;
-        if (isCollection(key) && !projected.has(key)) throw new Error("Unhashable mapping key");
+        if (isCollection(key) && !projected.has(key)) {
+          throw new Error("Unhashable mapping key");
+        }
         construct(entry.key);
         construct(entry.value);
       }
@@ -346,7 +409,9 @@ function constructedNodes(doc, targets, projected) {
       if (isPair(child)) {
         construct(child.key);
         construct(child.value);
-      } else construct(child);
+      } else {
+        construct(child);
+      }
     }
   }
   const mapping = flattened.get(doc.contents);
@@ -373,16 +438,25 @@ function constructFields(doc, source) {
   visit(doc, {
     Pair(_position, pair, parents) {
       const parent = parents.at(-1);
-      if (!isMap(parent) || !parent.flow || !pair.srcToken) return;
+      if (!isMap(parent) || !parent.flow || !pair.srcToken) {
+        return;
+      }
       const { start, key, sep } = pair.srcToken;
       const colon = sep?.find((token) => token.type === "map-value-ind");
-      if (!colon || start.some((token) => token.type === "explicit-key-ind")) return;
+      if (!colon || start.some((token) => token.type === "explicit-key-ind")) {
+        return;
+      }
       const first = start.find((token) => token.type === "anchor" || token.type === "tag") ?? key;
-      if (!first) throw new Error("Missing key before flow mapping value");
+      if (!first) {
+        throw new Error("Missing key before flow mapping value");
+      }
       const span = source.slice(first.offset, colon.offset);
-      if (span.includes("\n")) throw new Error("Implicit mapping keys must fit on one line");
-      if (span.length > 2048 || (span.length > 1024 && [...span].length > 1024))
+      if (span.includes("\n")) {
+        throw new Error("Implicit mapping keys must fit on one line");
+      }
+      if (span.length > 2048 || (span.length > 1024 && [...span].length > 1024)) {
         throw new Error("Implicit mapping key is too long");
+      }
     },
     Node(position, node, parents) {
       if (problems.length) {
@@ -392,15 +466,23 @@ function constructFields(doc, source) {
             ? parent.srcToken.items[position].start
             : parent.srcToken?.[position === "key" ? "start" : "sep"];
           const tag = props?.find((token) => token.type === "tag");
-          if (tag) tagOwners.set(tag.offset, node);
-        } else if (isScalar(node)) tagOwners.set(node.range[0], node);
+          if (tag) {
+            tagOwners.set(tag.offset, node);
+          }
+        } else if (isScalar(node)) {
+          tagOwners.set(node.range[0], node);
+        }
       }
       if (node.anchor) {
-        if (anchors.has(node.anchor)) throw new Error("Duplicate anchor: " + node.anchor);
+        if (anchors.has(node.anchor)) {
+          throw new Error("Duplicate anchor: " + node.anchor);
+        }
         anchors.set(node.anchor, node);
       }
       if (isAlias(node)) {
-        if (!anchors.has(node.source)) throw new Error("Unresolved alias: " + node.source);
+        if (!anchors.has(node.source)) {
+          throw new Error("Unresolved alias: " + node.source);
+        }
         targets.set(node, anchors.get(node.source));
       } else if (isMap(node) && projectionTags.has(node.tag)) {
         projected.add(node);
@@ -409,11 +491,21 @@ function constructFields(doc, source) {
   });
   const { live, fields } = constructedNodes(doc, targets, projected);
   for (const problem of problems) {
+    const offset = problem.pos[0];
+    if (
+      problem.code === "MISSING_CHAR" &&
+      source[offset] === "#" &&
+      "'\"]}".includes(source[offset - 1])
+    ) {
+      continue;
+    }
     const tagProblem =
       problem.code === "TAG_RESOLVE_FAILED" || problem.code === "BAD_COLLECTION_TYPE";
     if (tagProblem) {
       const owner = tagOwners.get(problem.pos[0]);
-      if (owner && (!live.has(owner) || projected.has(owner))) continue;
+      if (owner && (!live.has(owner) || projected.has(owner))) {
+        continue;
+      }
     }
     if (tagProblem || doc.errors.includes(problem)) {
       const before = source.slice(0, problem.pos[0]);
@@ -433,9 +525,13 @@ function stripWhitespace(text, endOnly = false) {
   const space = /[\p{White_Space}\x1c-\x1f]/u;
   let start = 0;
   let end = text.length;
-  while (end > 0 && space.test(text[end - 1])) end--;
+  while (end > 0 && space.test(text[end - 1])) {
+    end--;
+  }
   if (!endOnly) {
-    while (start < end && space.test(text[start])) start++;
+    while (start < end && space.test(text[start])) {
+      start++;
+    }
   }
   return text.slice(start, end);
 }
@@ -471,12 +567,16 @@ async function validate(directory) {
   let fields;
   try {
     const doc = documents.next().value;
-    if (!documents.next().done) throw new Error("Multiple documents");
+    if (!documents.next().done) {
+      throw new Error("Multiple documents");
+    }
     fields = constructFields(doc, source);
   } catch (error) {
     throw new Error("Invalid YAML in frontmatter: " + error.message, { cause: error });
   }
-  if (!(fields instanceof Map)) throw new Error("Frontmatter must be a YAML dictionary");
+  if (!(fields instanceof Map)) {
+    throw new Error("Frontmatter must be a YAML dictionary");
+  }
   const unknown = [...fields.keys()].filter((key) => !allowedKeys.has(key));
   if (unknown.length) {
     throw new Error(
@@ -544,11 +644,15 @@ async function outputTarget(file, base = process.cwd(), links = new Set()) {
   const parts = file.slice(root.length).split(process.platform === "win32" ? /[\\/]+/ : /\/+/);
   let current = path.resolve(base, root);
   for (const part of parts) {
-    if (!part) continue;
+    if (!part) {
+      continue;
+    }
     const next = path.join(current, part);
     const info = await lstatIfPresent(next);
     if (info?.isSymbolicLink()) {
-      if (links.has(next)) throw new Error("Symlink cycle: " + next);
+      if (links.has(next)) {
+        throw new Error("Symlink cycle: " + next);
+      }
       links.add(next);
       current = await outputTarget(await readlink(next), current, links);
       links.delete(next);
@@ -593,7 +697,7 @@ function archiveDate(date) {
   return new Date(date.getTime() - date.getMilliseconds() - 1000 * (date.getSeconds() % 2));
 }
 
-async function writeArchive(root, staging, target, archive) {
+async function writeArchive(root, staging, target, archive, previous) {
   const entries = await listFiles(root, staging, target);
   const sink = createWriteStream(archive, { flags: "wx" });
   const closed = finished(sink);
@@ -608,6 +712,14 @@ async function writeArchive(root, staging, target, archive) {
     });
     for (const entry of entries) {
       const before = await lstat(entry.file);
+      if (
+        previous &&
+        before.dev === previous.dev &&
+        before.ino === previous.ino &&
+        entry.file.normalize().toLowerCase() === target.normalize().toLowerCase()
+      ) {
+        continue;
+      }
       if (before.isSymbolicLink()) {
         console.log("[WARN] Skipping symlink: " + entry.file);
         continue;
@@ -653,15 +765,17 @@ async function packageSkill(directory, destination) {
   }
   await validate(root);
   const output = await outputTarget(destination);
-  if (!(await lstatIfPresent(output))) await mkdir(output, { recursive: true });
+  if (!(await lstatIfPresent(output))) {
+    await mkdir(output, { recursive: true });
+  }
   const name = path.basename(root) + ".skill";
   const file = path.join(await realpath(output), name);
   const target = await outputTarget(name, path.dirname(file));
   const staging = await mkdtemp(path.join(path.dirname(target), ".skill-"));
   try {
     const archive = path.join(staging, path.basename(file));
-    await writeArchive(root, staging, target, archive);
     const previous = await lstatIfPresent(target);
+    await writeArchive(root, staging, target, archive, previous);
     if (previous) {
       await chmod(archive, previous.mode & 0o7777);
     }

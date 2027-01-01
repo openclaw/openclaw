@@ -336,6 +336,9 @@ describe("detached skill-creator CLI", () => {
     ["name: valid\ndescription: words\nunsupported: true", false, "Unexpected key"],
     ["name: valid\ndescription: |\n  ---\n  Still in the scalar.", true, "valid"],
     ['"name": quoted\n\'description\': "Summarize # reports" # <notes>', true, "valid"],
+    ['name: sample\ndescription: "Useful"# notes\nmetadata: {field: [a, b]}# more', true, "valid"],
+    ["name: sample\ndescription: 'Useful'# notes\nmetadata: []# more", true, "valid"],
+    ["name: sample\ndescription: |# notes\n  Useful", false, "Invalid YAML"],
     ["name: valid # note\ndescription: Summarize\n  reports # <notes>", true, "valid"],
     ["name: valid\ndescription: 'User''s # <reports>' # note", false, "angle brackets"],
     ["name: valid\ndescription: >2-\n  Summarize\n  ---\n  # <notes>", false, "angle brackets"],
@@ -470,6 +473,22 @@ describe("detached skill-creator CLI", () => {
     expect(run("validate").status).toBe(1);
     fs.writeFileSync(manifest, "---\nname: partial\ndescription: unfinished\n");
     expect(run("validate").stderr).toContain("Invalid frontmatter format");
+  });
+
+  it("excludes an alternate spelling of the output only when it names the same file", async () => {
+    const { source, run } = fixture();
+    const output = path.join(source, "my-skill.skill");
+    fs.writeFileSync(path.join(source, "MY-SKILL.SKILL"), "existing resource");
+    const aliasesOutput = fs.existsSync(output);
+    const result = run("package", source);
+    expect(result.status, result.stderr).toBe(0);
+    const zip = await JSZip.loadAsync(fs.readFileSync(output), { checkCRC32: true });
+    const alternate = zip.file("my-skill/MY-SKILL.SKILL");
+    if (aliasesOutput) {
+      expect(alternate).toBeNull();
+    } else {
+      expect(await alternate?.async("string")).toBe("existing resource");
+    }
   });
 
   it("writes a readable archive in POSIX entry order and excludes the previous output", async () => {
