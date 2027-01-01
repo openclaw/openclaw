@@ -331,6 +331,26 @@ it("shows name matches first and adds text matches from the current search only"
   await vi.advanceTimersByTimeAsync(0);
   expect(props()).toMatchObject({ searchingContents: false });
   expect(props().list?.browser).toMatchObject({ search: "count", entries: [], truncated: true });
+
+  const resolved = contents.get("recount");
+  props().onSearch("recount");
+  await vi.advanceTimersByTimeAsync(160);
+  await vi.waitFor(() => expect(contents.get("recount")).not.toBe(resolved));
+  const earlier = contents.get("recount")!;
+  props().onSearch("inventory");
+  await vi.advanceTimersByTimeAsync(160);
+  props().onSearch("recount");
+  await vi.advanceTimersByTimeAsync(160);
+  await vi.waitFor(() => expect(contents.get("recount")).not.toBe(earlier));
+  earlier.reject(new Error("text search unavailable"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(props()).toMatchObject({ searchingContents: true });
+  expect(props().list?.browser?.truncated).not.toBe(true);
+  contents.get("recount")!.resolve(searchListing("recount", [inside]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(props()).toMatchObject({ searchingContents: false });
+  expect(props().list?.browser).toMatchObject({ search: "recount", entries: [inside] });
+  expect(props().list?.browser?.truncated).not.toBe(true);
 });
 
 it("keeps mobile Files search to names", async () => {

@@ -15,7 +15,7 @@ import {
 } from "../../agents/workspace-access.js";
 import { root as fsSafeRoot, FsSafeError, type ReadResult } from "../../infra/fs-safe.js";
 import { isPathInside } from "../../infra/path-guards.js";
-import { decodeUtf8Strict } from "../../infra/workspace-text-search.js";
+import { decodeUtf8Strict } from "../../infra/text-content.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 
 type LocalWorkspaceRoot = Awaited<ReturnType<typeof fsSafeRoot>>;

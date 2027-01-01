@@ -1155,6 +1155,35 @@ describe("sessions.files RPC handlers", () => {
     },
   );
 
+  it("stops a contents search when its configured budget ends", async () => {
+    writeWorkspace("notes/plan.md", "move the launch review to March\n");
+    const run = filesystemWorker.runFsSafeFilesystemTask;
+    using worker = vi
+      .spyOn(filesystemWorker, "runFsSafeFilesystemTask")
+      .mockImplementation(async (command, options) => {
+        if (command.type === "search-workspace-text") {
+          return new Promise<never>(() => {});
+        }
+        return run(command, options);
+      });
+    const started = Date.now();
+    const result = await files.ok(
+      "list",
+      { path: "", search: "launch review", contents: true },
+      {
+        getRuntimeConfig: () => ({
+          agents: { entries: { main: {} } },
+          timeouts: { "gateway.session-file-content-search": 100 },
+        }),
+      },
+    );
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(result.browser).toMatchObject({ entries: [], truncated: true });
+    expect(
+      worker.mock.calls.filter(([command]) => command.type === "search-workspace-text"),
+    ).toHaveLength(1);
+  });
+
   it("returns no text matches once session access is lost during a contents search", async () => {
     writeWorkspace("notes/plan.md", "move the launch review to March\n");
     const search = { path: "", search: "launch review", contents: true };

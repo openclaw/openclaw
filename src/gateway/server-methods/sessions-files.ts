@@ -23,6 +23,7 @@ import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { loadAgentIdentityFromWorkspaceAsync } from "../../agents/identity-file.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { DEFAULT_IDENTITY_FILENAME } from "../../agents/workspace-bootstrap-policy.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import {
   releaseSessionFilePreviewGrant,
   sessionFilePreviewBinding,
@@ -347,7 +348,20 @@ async function handleSessionFilesRead(
                     : await listSessionWorkspaceFiles({
                         ...loaded,
                         ...query,
-                        contents: request.params.contents,
+                        ...(request.params.contents
+                          ? {
+                              contents: {
+                                deadline:
+                                  performance.timeOrigin +
+                                  performance.now() +
+                                  resolveTimeoutMs(
+                                    "gateway.session-file-content-search",
+                                    30_000,
+                                    context.getRuntimeConfig(),
+                                  ),
+                              },
+                            }
+                          : {}),
                         assertCurrent: contentSearch
                           ? () => {
                               contentSearch.assertLatest();

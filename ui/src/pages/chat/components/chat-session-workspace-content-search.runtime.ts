@@ -44,24 +44,21 @@ export function searchSessionWorkspaceContents(
   };
   workspace.contentSearch = contentSearch;
   const incomplete: WorkspaceBrowser = { path: "", entries: [], truncated: true };
-  const finish = (browser?: WorkspaceBrowser) => {
-    const list = workspace.list;
-    if (browser && isCurrentListing() && list?.browser) {
-      workspace.list = { ...list, browser: withContentMatches(list.browser, browser) };
+  const finish = (browser: WorkspaceBrowser) => {
+    if (workspace.contentSearch !== contentSearch) {
+      return;
     }
-    if (workspace.contentSearch === contentSearch) {
-      delete workspace.contentSearch;
+    delete workspace.contentSearch;
+    const list = workspace.list;
+    if (isCurrentListing() && list?.browser) {
+      workspace.list = { ...list, browser: withContentMatches(list.browser, browser) };
     }
     sessionWorkspaceForHost(state).publish();
   };
   contentSearch.request.then(
     (files) =>
       finish(
-        files && files.root === workspace.list?.root
-          ? files.browser
-          : workspace.contentSearch === contentSearch
-            ? incomplete
-            : undefined,
+        files && files.root === workspace.list?.root && files.browser ? files.browser : incomplete,
       ),
     () => finish(incomplete),
   );

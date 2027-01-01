@@ -20,8 +20,8 @@ import {
 } from "../../infra/fs-safe-filesystem-worker.js";
 import { FsSafeError, withTimeout } from "../../infra/fs-safe.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import { decodeUtf8Strict, isDetectedTextMime } from "../../infra/text-content.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
-import { decodeUtf8Strict, isDetectedTextMime } from "../../infra/workspace-text-search.js";
 import { BROWSER_IMAGE_MIME_TYPES } from "../../shared/browser-image-mime-types.js";
 import { isWorkspaceScratchPath, SCRATCH_EXPIRED_MESSAGE } from "../../shared/scratch-expiry.js";
 import type { ReadFileConflict } from "../worker-environments/local-workspace-types.js";
@@ -468,7 +468,7 @@ export async function listSessionWorkspaceFiles(
   params: LoadedSessionFiles & {
     path?: string;
     search?: string;
-    contents?: boolean;
+    contents?: { deadline: number };
     assertCurrent?: () => void;
     resolveActivity?: ActivityPathResolver;
   },
@@ -524,7 +524,7 @@ export async function listSessionWorkspaceFiles(
     if (search) {
       const { entries, truncated } = (
         await searchWorkspaceEntries(readRoot, [search], relevance, assertCurrent, {
-          contents: params.contents,
+          ...(params.contents ? { contents: params.contents } : {}),
         })
       )[0]!;
       return {

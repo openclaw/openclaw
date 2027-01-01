@@ -6,6 +6,7 @@ import type {
   FsSafeWorkspaceObservationReply,
 } from "./fs-safe-copy-worker-contract.js";
 import { FsSafeError, root } from "./fs-safe.js";
+import { decodeUtf8Strict, isDetectedTextMime } from "./text-content.js";
 
 type TextSearch = Extract<FsSafeWorkspaceObservationCommand, { type: "search-workspace-text" }>;
 type TextSearchReply = Extract<FsSafeWorkspaceObservationReply, { type: "search-workspace-text" }>;
@@ -13,32 +14,6 @@ type TextSearchReply = Extract<FsSafeWorkspaceObservationReply, { type: "search-
 const TEXT_SEARCH_CONCURRENCY = 16;
 const MAX_MATCH_SNIPPET_CHARS = 160;
 const LINE_BREAK = /\r\n|\r|\n/g;
-const DETECTED_TEXT_MIME_TYPES = new Set([
-  "application/rtf",
-  "application/xml",
-  "application/x-ms-regedit",
-  "model/stl",
-]);
-
-export function isDetectedTextMime(mimeType: string): boolean {
-  return (
-    mimeType.startsWith("text/") ||
-    mimeType.endsWith("+xml") ||
-    DETECTED_TEXT_MIME_TYPES.has(mimeType)
-  );
-}
-
-export function decodeUtf8Strict(buffer: Buffer): string | undefined {
-  if (buffer.includes(0)) {
-    return undefined;
-  }
-  try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer);
-  } catch {
-    return undefined;
-  }
-}
-
 export async function searchWorkspaceText(command: TextSearch): Promise<TextSearchReply> {
   const workspace = await root(command.rootDir, {
     hardlinks: "reject",

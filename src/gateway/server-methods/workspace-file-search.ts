@@ -21,7 +21,6 @@ import {
 
 export const MAX_SEARCH_ENTRIES = 500;
 const MAX_SEARCH_VISITED_ENTRIES = 5_000;
-const CONTENT_SEARCH_FOLDER_MS = 30_000;
 export const SEARCH_IGNORED_DIRS = new Set([".git", ".hg"]);
 export const SEARCH_INCOMPLETE_DIRS = new Set([
   ".next",
@@ -37,7 +36,7 @@ export async function searchWorkspaceEntries(
   searches: readonly string[],
   relevance?: ReadonlyMap<string, SessionFileRelevance>,
   assertCurrent?: () => void,
-  options?: { contents?: boolean },
+  options?: { contents?: { deadline: number } },
 ) {
   const results = searches.map((search) => ({
     query: foldSearchCase(search).normalize("NFC"),
@@ -61,7 +60,8 @@ export async function searchWorkspaceEntries(
     }
     return !open;
   };
-  const contents = options?.contents === true;
+  const contents = options?.contents !== undefined;
+  const contentDeadline = options?.contents?.deadline ?? 0;
   const contentRoot =
     typeof readRoot === "string" ? readRoot : "access" in readRoot ? undefined : readRoot.rootReal;
   const pending: string[] = [""];
@@ -128,9 +128,18 @@ export async function searchWorkspaceEntries(
             contentRoot,
             contentCandidates.map(({ browserPath }) => browserPath),
             queries,
+            contentDeadline,
+            assertCurrent,
           )
         : undefined;
       assertCurrent?.();
+      if (performance.timeOrigin + performance.now() >= contentDeadline) {
+        pending.length = 0;
+        children.length = 0;
+        for (const result of results) {
+          result.truncated ||= result.open;
+        }
+      }
       for (const [index, { browserPath, dirent }] of contentCandidates.entries()) {
         const matches = found?.[index];
         const pathFolded = foldSearchCase(browserPath).normalize("NFC");
@@ -162,21 +171,36 @@ export async function searchWorkspaceEntries(
   return results.map(({ entries, truncated }) => ({ entries, truncated }));
 }
 
-async function searchFolderText(rootDir: string, paths: string[], queries: string[]) {
-  const deadline = performance.timeOrigin + performance.now() + CONTENT_SEARCH_FOLDER_MS;
+async function searchFolderText(
+  rootDir: string,
+  paths: string[],
+  queries: string[],
+  deadline: number,
+  assertCurrent?: () => void,
+) {
+  const remaining = deadline - (performance.timeOrigin + performance.now());
+  if (!Number.isFinite(remaining) || remaining <= 0) {
+    return undefined;
+  }
+  const controller = new AbortController();
+  const abortTimer = setTimeout(() => controller.abort(), remaining);
+  abortTimer.unref?.();
   try {
     const reply = await withTimeout(
-      runFsSafeFilesystemTask({
-        type: "search-workspace-text",
-        nativeMode: getFsSafeNativeConfig().mode,
-        rootDir,
-        paths: paths.map(literalHomeRelativePath),
-        queries,
-        maxBytes: WORKSPACE_PREVIEW_MAX_BYTES,
-        workspaceKey: path.resolve(rootDir),
-        deadline,
-      }),
-      CONTENT_SEARCH_FOLDER_MS,
+      runFsSafeFilesystemTask(
+        {
+          type: "search-workspace-text",
+          nativeMode: getFsSafeNativeConfig().mode,
+          rootDir,
+          paths: paths.map(literalHomeRelativePath),
+          queries,
+          maxBytes: WORKSPACE_PREVIEW_MAX_BYTES,
+          workspaceKey: path.resolve(rootDir),
+          deadline,
+        },
+        { signal: controller.signal, ...(assertCurrent ? { beforeDispatch: assertCurrent } : {}) },
+      ),
+      remaining,
     );
     assertFsSafeFilesystemSuccess(reply);
     if (reply.retryable || !reply.matches || !reply.failed) {
@@ -195,5 +219,7 @@ async function searchFolderText(rootDir: string, paths: string[], queries: strin
     return found;
   } catch {
     return undefined;
+  } finally {
+    clearTimeout(abortTimer);
   }
 }
