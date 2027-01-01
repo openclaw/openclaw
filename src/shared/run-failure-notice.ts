@@ -68,6 +68,16 @@ export const HISTORY_SUMMARY_FAILED_MESSAGE = formatRunFailurePresentationText(
   HISTORY_SUMMARY_FAILED_PRESENTATION,
 );
 
+const MODEL_SETTINGS_CHANGED_PRESENTATION = {
+  title: "Model settings changed during this reply.",
+  description: "Check what finished before retrying.",
+  recoveries: ["retry"],
+} satisfies RunFailurePresentation;
+
+export const MODEL_SETTINGS_CHANGED_FAILURE_TEXT = formatRunFailurePresentationText(
+  MODEL_SETTINGS_CHANGED_PRESENTATION,
+);
+
 export const STATE_CONTENTION_PRESENTATION = {
   title: "Your request was interrupted while the server was busy.",
   description: "Check its status before trying again.",
@@ -203,7 +213,11 @@ export function readRunFailureNotice(
   const summary = desktop
     ? (desktopSummary ?? plainTextProviderRejection(notice.summary))
     : notice.summary;
-  const presentation = readRunFailurePresentation(notice.presentation);
+  const presentation =
+    readRunFailurePresentation(notice.presentation) ??
+    (notice.summary === `⚠️ ${MODEL_SETTINGS_CHANGED_FAILURE_TEXT}`
+      ? MODEL_SETTINGS_CHANGED_PRESENTATION
+      : undefined);
   return {
     runId: notice.runId,
     summary,
