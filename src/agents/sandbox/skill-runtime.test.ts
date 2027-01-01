@@ -351,7 +351,8 @@ it.skipIf(process.platform !== "linux").for([
   async ([name, family], ctx) => {
     const executable = resolveExecutablePath(family);
     if (!executable) {
-      return ctx.skip(`${family} unavailable`);
+      ctx.skip(`${family} unavailable`);
+      return;
     }
     const f = setup();
     const root = temps.make("sandbox-runtime-wrapper-");
@@ -372,7 +373,7 @@ it.skipIf(process.platform !== "linux").for([
     );
     const execute = promisify(execFile);
     let shadowCommand = false;
-    let callerProfile: string | undefined;
+    const env: NodeJS.ProcessEnv = { PATH: path.relative(root, bin) };
     f.run.mockReset().mockImplementation(async (request) => {
       const result = spawnSync(
         "/bin/sh",
@@ -383,7 +384,7 @@ it.skipIf(process.platform !== "linux").for([
           ...(request.args ?? []),
         ],
         {
-          env: { PATH: path.relative(root, bin), OPENCLAW_TEST_PROFILE: callerProfile },
+          env,
           cwd: root,
           encoding: "buffer",
         },
@@ -431,7 +432,7 @@ it.skipIf(process.platform !== "linux").for([
       ).toBe("pending");
       expect(await fs.readFile(attempts, "utf8")).toBe("absent\nabsent\n");
     }
-    callerProfile = "caller";
+    env.OPENCLAW_TEST_PROFILE = "caller";
     expect(await admitSandboxSkillRuntime(input)).toMatchObject(requiredRuntime);
     expect(await fs.readFile(attempts, "utf8")).toBe("absent\nabsent\ncaller\n");
     const [document] = projectSandboxSkillFiles(
