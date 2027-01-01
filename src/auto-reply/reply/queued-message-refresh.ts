@@ -7,11 +7,11 @@ import { normalizeInboundTextNewlines } from "./inbound-text.js";
 import {
   isFollowupRunAborted,
   resolveFollowupAbortSignal,
-  type FollowupRun,
+  type InternalFollowupRun,
 } from "./queue/types.js";
 
 export function bindQueuedMessageRefresh(
-  source: FollowupRun,
+  source: InternalFollowupRun,
   {
     MediaUnderstanding: media,
     LinkUnderstanding: links,
@@ -53,25 +53,21 @@ export function bindQueuedMessageRefresh(
       return undefined;
     }
     const remaining = Math.floor(3_000 - (performance.now() - batchStartedAt));
-    let refreshed: Awaited<ReturnType<typeof message.read>>;
+    let latest: string | undefined;
     if (remaining > 0) {
       const abort = resolveFollowupAbortSignal(source);
       const timeout = AbortSignal.timeout(remaining);
       const readSignal = AbortSignal.any(abort ? [signal, abort, timeout] : [signal, timeout]);
-      refreshed = await racePromiseWithAbortSignal(
-        () => message.read(readSignal),
-        readSignal,
-      ).catch(() => undefined);
+      latest = await racePromiseWithAbortSignal(() => message.read(readSignal), readSignal).catch(
+        () => undefined,
+      );
     }
     if (signal.aborted || isFollowupRunAborted(source)) {
       return undefined;
     }
-    const latest = typeof refreshed === "string" ? refreshed : refreshed?.text;
-    const reply = typeof refreshed === "object" ? refreshed.reply : undefined;
+    const reply = latest === undefined ? undefined : lifecycle.readQueuedReplyTarget?.();
     const previous = recorder.message?.content;
-    let edited: NonNullable<
-      Awaited<ReturnType<NonNullable<typeof recorder.prepareQueuedMessage>>>
-    >["edited"];
+    let edited: { prompt: string; summaryLine: string; transcriptPrompt?: string } | undefined;
     if (latest !== undefined && latest !== message.original) {
       const replacement = render(latest);
       const page = links?.length ? "\n\n" + normalizeInboundTextNewlines(links.join("\n")) : "";
@@ -98,23 +94,23 @@ export function bindQueuedMessageRefresh(
         (edited.transcriptPrompt ?? edited.prompt).slice(offset).trim(),
       );
     }
-    if (reply) {
-      edited = {
-        summaryLine: source.summaryLine ?? body,
-        prompt: source.prompt,
-        transcriptPrompt: source.transcriptPrompt,
-        ...edited,
-        messageId: reply.messageId,
-        originatingThreadId: reply.threadId,
-        originatingReplyToId: reply.replyToId,
-        currentInboundContext: refreshQueuedReplyContext(source.currentInboundContext, reply),
-      };
-    }
+    const refreshed = reply
+      ? {
+          summaryLine: source.summaryLine ?? body,
+          prompt: source.prompt,
+          transcriptPrompt: source.transcriptPrompt,
+          ...edited,
+          messageId: reply.messageId,
+          originatingThreadId: reply.threadId,
+          originatingReplyToId: reply.replyToId,
+          currentInboundContext: refreshQueuedReplyContext(source.currentInboundContext, reply),
+        }
+      : edited;
     return {
-      edited,
+      edited: refreshed,
       finish: (accepted: boolean) => {
         if (accepted || recorder.hasPersisted() || recorder.getPendingInputMessage?.()) {
-          Object.assign(source, edited);
+          Object.assign(source, refreshed);
           recorder.prepareQueuedMessage = undefined;
           lifecycle.queuedMessage = undefined;
         } else if (edited) {

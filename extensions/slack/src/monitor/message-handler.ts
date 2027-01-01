@@ -31,7 +31,11 @@ import {
   buildSlackDebounceKey,
   buildTopLevelSlackConversationKey,
 } from "./message-handler/debounce-key.js";
-import type { PreparedSlackMessage, SlackMessageSourceOptions } from "./message-handler/types.js";
+import type {
+  PreparedSlackMessage,
+  SlackMessageSourceOptions,
+  SlackQueuedReplyTarget,
+} from "./message-handler/types.js";
 import { getSlackThreadReplySessionKey } from "./session-run-targets.js";
 import { createSlackThreadTsResolver } from "./thread-resolution.js";
 
@@ -412,14 +416,17 @@ export function createSlackMessageHandler(params: {
                   (interval): interval is number =>
                     interval !== undefined && Number.isFinite(interval) && interval > 0,
                 );
+                let queuedReplyTarget: SlackQueuedReplyTarget | undefined;
                 prepared.turnAdoptionLifecycle = {
                   ...turnAdoptionLifecycle,
                   admission: "exclusive",
+                  readQueuedReplyTarget: parts ? () => queuedReplyTarget : undefined,
                   queuedMessage:
                     parts && prepared.ctxPayload.BodyForAgent
                       ? {
                           original: prepared.ctxPayload.BodyForAgent.trim(),
                           read: async (signal) => {
+                            queuedReplyTarget = undefined;
                             signal.throwIfAborted();
                             const remaining = surviving.flatMap((entry, index) =>
                               isWithdrawnIngress(entry.opts.turnAdoptionLifecycle?.abortSignal)
@@ -438,17 +445,14 @@ export function createSlackMessageHandler(params: {
                               replyToMode: prepared.replyToMode,
                               isDirectMessage: prepared.isDirectMessage,
                             });
-                            return target.messageTs
-                              ? {
-                                  text,
-                                  reply: {
-                                    messageId: target.messageTs,
-                                    threadId:
-                                      prepared.forcedReplyThreadTs ?? target.messageThreadId,
-                                    replyToId: target.replyToId,
-                                  },
-                                }
-                              : text;
+                            if (target.messageTs) {
+                              queuedReplyTarget = {
+                                messageId: target.messageTs,
+                                threadId: prepared.forcedReplyThreadTs ?? target.messageThreadId,
+                                replyToId: target.replyToId,
+                              };
+                            }
+                            return text;
                           },
                         }
                       : undefined,

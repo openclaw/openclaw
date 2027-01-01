@@ -332,15 +332,19 @@ describe("followup queue durable input consumption", () => {
         updateMode: "none",
       });
       recorders.push(recorder);
+      let replyTarget = { messageId: "temporary", threadId: "temporary-thread" };
       const read = vi
-        .fn(async () => ({
-          text: latest,
-          reply: { messageId: "survivor", threadId: "surviving-thread" },
-        }))
-        .mockResolvedValueOnce({
-          text: "temporary caption",
-          reply: { messageId: "temporary", threadId: "temporary-thread" },
-        });
+        .fn(async () => {
+          replyTarget = { messageId: "survivor", threadId: "surviving-thread" };
+          return latest;
+        })
+        .mockResolvedValueOnce("temporary caption");
+      const turnAdoptionLifecycle = {
+        admission: "exclusive" as const,
+        onAdopted() {},
+        queuedMessage: { original: "", read },
+        readQueuedReplyTarget: () => replyTarget,
+      };
       const prefix = "[media attached: photo.png]\n";
       const prompt = prefix + MEDIA_ONLY_USER_TEXT;
       const context = buildInboundUserContext({
@@ -364,11 +368,7 @@ describe("followup queue durable input consumption", () => {
             fragments: [{ kind: "conversation-data", text: context }],
           },
           userTurnTranscriptRecorder: recorder,
-          turnAdoptionLifecycle: {
-            admission: "exclusive",
-            onAdopted() {},
-            queuedMessage: { original: "", read },
-          },
+          turnAdoptionLifecycle,
         },
         { agentId: "main", sessionKey, sessionId, config },
       );

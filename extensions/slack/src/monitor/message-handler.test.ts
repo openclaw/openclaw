@@ -459,13 +459,16 @@ describe("createSlackMessageHandler", () => {
               await turnLifecycle.onAbandoned?.();
               continue;
             }
-            const refreshed = await turnLifecycle.queuedMessage?.read(new AbortController().signal);
-            const body =
-              (typeof refreshed === "string" ? refreshed : refreshed?.text) ??
-              turn.ctxPayload.BodyForAgent!;
+            const legacyRead = async (): Promise<string | undefined> =>
+              turnLifecycle.queuedMessage?.read(new AbortController().signal);
+            const body = (await legacyRead()) ?? turn.ctxPayload.BodyForAgent!;
             if (turn === queued[0]) {
               const latest = timestamps.findLast((_, index) => index !== deleted);
-              expect(refreshed).toMatchObject({ reply: { messageId: latest, threadId: latest } });
+              expect(turnLifecycle.readQueuedReplyTarget?.()).toEqual({
+                messageId: latest,
+                threadId: latest,
+                replyToId: undefined,
+              });
             }
             await turnLifecycle.onAdopted();
             delivered.push(body);

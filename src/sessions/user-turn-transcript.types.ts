@@ -1,6 +1,5 @@
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outcome.types.js";
-import type { CurrentInboundPromptContext } from "../agents/internal-runtime-context.js";
 import type { SessionInputLifecycleAdmission } from "../config/sessions/session-input-lifecycle.js";
 import type { SessionMessageRewriteResult } from "../config/sessions/session-message-rewrite.types.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
@@ -166,15 +165,7 @@ export type UserTurnTranscriptRecorder = {
     batchStartedAt?: number,
   ) => Promise<
     | {
-        edited?: {
-          prompt: string;
-          transcriptPrompt?: string;
-          summaryLine: string;
-          messageId?: string;
-          originatingThreadId?: string;
-          originatingReplyToId?: string;
-          currentInboundContext?: CurrentInboundPromptContext;
-        };
+        edited?: { prompt: string; transcriptPrompt?: string; summaryLine: string };
         finish: (accepted: boolean) => void;
       }
     | undefined
