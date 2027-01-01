@@ -621,9 +621,12 @@ it("keeps that ID on every Retry when the Gateway already knows the message", as
   ]);
 });
 
-it("keeps the ID of an unconfirmed offline message when the next attempt fails in the browser", async () => {
+it.each([
+  ["fails in the browser", new GatewayPayloadLimitError(1000, 500)],
+  ["is refused by the Gateway", gatewayRequestError("INVALID_REQUEST", "Refused")],
+])("keeps the ID of an unconfirmed offline message when the next attempt %s", async (_, error) => {
   const { input } = await loseAck();
-  const send = vi.fn(ack("started")).mockRejectedValueOnce(new GatewayPayloadLimitError(1000, 500));
+  const send = vi.fn(ack("started")).mockRejectedValueOnce(error);
   const host = makeAnchoredHost({ "chat.send": send });
   await subscribeAndResume(host);
   expect(send).toHaveBeenCalledOnce();
