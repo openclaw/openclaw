@@ -1050,26 +1050,38 @@ describe("gateway send conversation ownership", () => {
   });
 
   it("preserves source transcript mirror order before message.action responses", async () => {
-    const firstMirrorDeferred = createDeferred<SessionTranscriptAppendResult>();
+    const controller = new AbortController();
+    const store = await import("../../media/store.remote.runtime.js");
+    using download = vi.spyOn(store, "saveRemoteMediaForStore").mockImplementationOnce(
+      ({ abortSignal }) =>
+        new Promise<never>((_, reject) => {
+          abortSignal?.addEventListener("abort", () => reject(abortSignal.reason), { once: true });
+        }),
+    );
     registerMessageActionPlugin();
     mocks.dispatchChannelMessageAction.mockResolvedValue(
       jsonResult({ ok: true, messageId: "tg-ordered" }),
     );
     mocks.appendAssistantMessageToSessionTranscript
-      .mockReturnValueOnce(firstMirrorDeferred.promise)
+      .mockImplementationOnce(async () => {
+        await appendTranscriptCall(0)?.prepareDisplayContent();
+        return transcriptResult("message-first");
+      })
       .mockResolvedValueOnce(transcriptResult("message-second"));
 
+    const request = createTelegramSourceSendRequest(
+      "chat-123",
+      "first visible reply",
+      "idem-ordered-source-message-action-1",
+    );
     const first = startRequest(
-      createTelegramSourceSendRequest(
-        "chat-123",
-        "first visible reply",
-        "idem-ordered-source-message-action-1",
-      ),
+      { ...request, params: { ...request.params, mediaUrl: "https://example.test/chart.png" } },
       {
+        signal: controller.signal,
         client: agentRuntimeClient("agent:main:telegram:direct:chat-123"),
       },
     );
-    await waitForCalls(mocks.appendAssistantMessageToSessionTranscript);
+    await waitForCalls(download);
     const second = startRequest(
       createTelegramSourceSendRequest(
         "chat-123",
@@ -1082,12 +1094,14 @@ describe("gateway send conversation ownership", () => {
       },
     );
 
+    await waitForCalls(mocks.dispatchChannelMessageAction, 2);
     expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledTimes(1);
     expect(first.respond).not.toHaveBeenCalled();
     expect(second.respond).not.toHaveBeenCalled();
     expect(appendTranscriptCall(0)).toMatchObject({ text: "first visible reply" });
 
-    firstMirrorDeferred.resolve(transcriptResult("message-first"));
+    controller.abort();
+    expect(download.mock.calls[0]?.[0].abortSignal).toBe(controller.signal);
     await first.promise;
     await second.promise;
 
