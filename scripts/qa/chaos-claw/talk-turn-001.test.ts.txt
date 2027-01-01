@@ -1,0 +1,351 @@
+// src/gateway/server.talk-turn-001.product.test.ts
+import assert from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { rename, writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import { it } from "vitest";
+import { WebSocket, WebSocketServer } from "ws";
+import { buildXaiRealtimeVoiceProvider } from "../../extensions/xai/realtime-voice-provider.js";
+import { broadcastFor, createBroadcastPeer } from "./server-broadcast.test-support.js";
+import { createGatewayRequestContext } from "./server-request-context.js";
+import { makeContextParams } from "./server-request-context.test-support.js";
+import { sendTalkRealtimeRelayAudio, stopTalkRealtimeRelaySession } from "./talk/relay/operations.js";
+import { createTalkRealtimeRelaySession } from "./talk/relay/session-create.js";
+import { usePersistentRelayTestState } from "./talk/relay/session-state.test-support.js";
+import { prepareTalkSessionTarget } from "./talk/session-target.js";
+
+const TITLE = "keeps late interrupted output out of the active Talk response";
+const PRODUCT = "f0ebf9de1700fe9537d4c99e2d20c14c13d3ab28";
+const TREE = "d8dc866582d6f3a181040779d921f7f271db7392";
+const tracked = new Map<string, string>();
+usePersistentRelayTestState(tracked);
+
+type Obj = Record<string, unknown>;
+function obj(x: unknown): Obj {
+  assert.ok(x !== null && typeof x === "object" && !Array.isArray(x));
+  return x as Obj;
+}
+function text(x: unknown): string {
+  assert.ok(typeof x === "string" && x.length > 0);
+  return x;
+}
+const hash = (x: Buffer | string) => createHash("sha256").update(x).digest("hex");
+function audio(x: unknown): Buffer {
+  const b64 = text(x);
+  assert.ok(b64.length <= 1024);
+  const bytes = Buffer.from(b64, "base64");
+  assert.ok(bytes.length > 0 && bytes.length % 2 === 0);
+  assert.equal(bytes.toString("base64"), b64);
+  return bytes;
+}
+
+// Equal lengths make a byte-count-only implementation insufficient.
+const A0 = Buffer.from("0100020003000400", "hex");
+const MIC = Buffer.from("1100120013001400", "hex");
+const B0 = Buffer.from("2100220023002400", "hex");
+const LATE = Buffer.from("3100320033003400", "hex");
+const B1 = Buffer.from("4100420043004400", "hex");
+const STALE_TEXT = "The interrupted folio was amber.";
+const FINAL_TEXT = "The current folio is blue.";
+
+it(TITLE, { timeout: 60_000, retry: 0 }, async ({ signal }) => {
+  const bind = {
+    validation: process.env.CASE_HEAD, product: process.env.CASE_PRODUCT,
+    tree: process.env.CASE_TREE, run: process.env.CASE_RUN, attempt: process.env.CASE_ATTEMPT,
+  };
+  assert.equal(bind.product, PRODUCT);
+  assert.equal(bind.tree, TREE);
+  assert.equal(bind.attempt, "1");
+
+  let stage = "setup";
+  const ownerId = randomUUID();
+  // The stock receiver parses the broadcaster's serialized frame with JSON.parse.
+  // Neither receiver obtains events from the provider callbacks or harness history.
+  const owner = createBroadcastPeer<unknown>(ownerId, true);
+  const other = createBroadcastPeer<unknown>(randomUUID(), true);
+  const bus = broadcastFor([owner, other]);
+  const context = createGatewayRequestContext(makeContextParams({
+    clients: bus.clients,
+    broadcastToConnIds: bus.broadcastToConnIds,
+  }));
+  const cfg = {};
+  context.getRuntimeConfig = () => cfg;
+
+  const a = `response-${randomUUID()}`, b = `response-${randomUUID()}`;
+  const ai = `item-${randomUUID()}`, bi = `item-${randomUUID()}`;
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0, path: "/v1/realtime" });
+  let peer: WebSocket | undefined;
+  let relayId = "";
+  let stopped = false, stopping = false, bad = false;
+  let connections = 0, updates = 0;
+  let micCallAt = -1;
+  const micReceived: { seen: number; bytes: number; digest: string }[] = [];
+  const sent: {
+    kind: string; seen: number; response: string | null; item: string | null; value: string | null;
+  }[] = [];
+
+  const frames = () => owner.frames.filter(frame => frame.event === "talk.event");
+  const has = (type: string, predicate: (p: Obj) => boolean = () => true) =>
+    frames().some(frame => {
+      const p = obj(frame.payload);
+      return p.relaySessionId === relayId && p.type === type && predicate(p);
+    });
+  async function until(predicate: () => boolean) {
+    const end = Date.now() + 8_000;
+    for (;;) {
+      signal.throwIfAborted();
+      assert.ok(!bad && !has("error"), "unexpected relay or peer failure");
+      if (predicate()) return;
+      assert.ok(Date.now() < end, "required receiver observation missing");
+      await delay(5);
+    }
+  }
+
+  // Capture the actual outgoing peer frame and the receiver high-water mark
+  // before sending it. No provider frame is synthesized on the receiver side.
+  async function send(kind: string, event: Obj) {
+    const socket = peer;
+    assert.ok(socket && socket.readyState === WebSocket.OPEN);
+    const wire = JSON.stringify(event);
+    const f = obj(JSON.parse(wire));
+    const nested = f.response ? obj(f.response) : undefined;
+    const rid = f.response_id ?? nested?.id;
+    const value = f.delta !== undefined ? hash(audio(f.delta)) :
+      f.text !== undefined ? hash(text(f.text)) :
+      nested?.status !== undefined ? text(nested.status) : null;
+    sent.push({
+      kind, seen: frames().length, response: rid === undefined ? null : hash(text(rid)),
+      item: f.item_id === undefined ? null : hash(text(f.item_id)), value,
+    });
+    await new Promise<void>((resolve, reject) =>
+      socket.send(wire, err => err ? reject(err) : resolve()));
+  }
+  const created = (id: string) => ({ type: "response.created", response: { id } });
+  const chunk = (id: string, item: string, bytes: Buffer) => ({
+    type: "response.output_audio.delta", response_id: id, item_id: item,
+    content_index: 0, output_index: 0, delta: bytes.toString("base64"),
+  });
+  const transcript = (id: string, item: string, value: string) => ({
+    type: "response.output_text.done", response_id: id, item_id: item,
+    content_index: 0, output_index: 0, text: value,
+  });
+  const done = (id: string, status: "cancelled" | "completed") => ({
+    type: "response.done", response: { id, status, output: [] },
+  });
+
+  server.on("error", () => { bad = true; });
+  server.on("connection", socket => {
+    connections++;
+    if (peer || connections !== 1) { bad = true; return; }
+    peer = socket;
+    socket.on("error", () => { bad = true; });
+    socket.on("close", () => { if (!stopping) bad = true; });
+    socket.on("message", data => {
+      try {
+        const f = obj(JSON.parse(data.toString()));
+        if (f.type === "session.update") {
+          assert.equal(++updates, 1);
+          assert.equal(obj(obj(f.session).turn_detection).type, "server_vad");
+          socket.send(JSON.stringify({ type: "session.updated" }));
+        } else if (f.type === "input_audio_buffer.append") {
+          const bytes = audio(f.audio);
+          assert.deepEqual(bytes, MIC);
+          assert.equal(micReceived.length, 0);
+          micReceived.push({ seen: frames().length, bytes: bytes.length, digest: hash(bytes) });
+        }
+        // Ordinary truncate/mark traffic is not a cancellation receipt.
+        // In particular, server VAD need not send response.cancel.
+      } catch {
+        bad = true;
+      }
+    });
+  });
+
+  try {
+    await once(server, "listening");
+    const addr = server.address();
+    assert.ok(addr && typeof addr !== "string" && addr.address === "127.0.0.1");
+    const sessionTarget = await prepareTalkSessionTarget(cfg, "agent:main:main");
+    const result = createTalkRealtimeRelaySession({
+      cfg, context, connId: ownerId, sessionTarget,
+      provider: buildXaiRealtimeVoiceProvider(),
+      // Never inspect the upgrade headers, log this config, or put it in evidence.
+      providerConfig: { baseUrl: `http://127.0.0.1:${addr.port}/v1`, apiKey: randomBytes(32).toString("hex") },
+      instructions: "Use the folio exercise.", tools: [], controlSource: "none",
+    });
+    relayId = text(result.relaySessionId);
+    tracked.set(relayId, ownerId);
+    assert.equal(result.provider, "xai");
+    assert.equal(result.transport, "gateway-relay");
+    assert.equal(result.audio.inputEncoding, "pcm16");
+    assert.equal(result.audio.outputEncoding, "pcm16");
+    await until(() => has("ready"));
+
+    stage = "first-audio";
+    await send("create-A", created(a));
+    await send("audio-A", chunk(a, ai, A0));
+    await until(() => has("audio", p =>
+      p.responseId === a && p.itemId === ai && audio(p.audioBase64).equals(A0)));
+
+    stage = "speech";
+    micCallAt = frames().length;
+    await sendTalkRealtimeRelayAudio({
+      relaySessionId: relayId, connId: ownerId, audioBase64: MIC.toString("base64"),
+    });
+    await until(() => micReceived.length === 1);
+    await send("vad", { type: "input_audio_buffer.speech_started" });
+    await until(() => has("clear", p => p.reason === "barge-in"));
+
+    stage = "successor";
+    // At this pin B.created can be what settles A after server VAD. Do not
+    // wait for a synthetic response.cancel or inject an early A.done.
+    await send("create-B", created(b));
+    await until(() => has("audioDone", p => p.responseId === a &&
+      obj(p.talkEvent).type === "turn.cancelled") &&
+      frames().filter(f => obj(f.payload).type === "responseStarted").length === 2);
+    await send("audio-B-first", chunk(b, bi, B0));
+    await until(() => has("audio", p =>
+      p.responseId === b && p.itemId === bi && audio(p.audioBase64).equals(B0)));
+
+    stage = "late-input";
+    await send("late-audio-A", chunk(a, ai, LATE));
+    await send("late-text-A", transcript(a, ai, STALE_TEXT));
+    await send("late-done-A", done(a, "cancelled"));
+
+    stage = "final-output";
+    await send("audio-B-final", chunk(b, bi, B1));
+    await until(() => has("audio", p =>
+      p.responseId === b && p.itemId === bi && audio(p.audioBase64).equals(B1)));
+    await send("text-B", transcript(b, bi, FINAL_TEXT));
+    await until(() => has("transcript", p =>
+      p.role === "assistant" && p.final === true && p.text === FINAL_TEXT));
+    assert.equal(has("audioDone", p => p.responseId === b), false);
+    await send("done-B", done(b, "completed"));
+    await until(() => has("audioDone", p =>
+      p.responseId === b && obj(p.talkEvent).type === "turn.ended"));
+
+    stage = "drain";
+    stopping = true;
+    await stopTalkRealtimeRelaySession({ relaySessionId: relayId, connId: ownerId });
+    stopped = true;
+    tracked.delete(relayId);
+    await until(() => has("close"));
+    assert.equal(connections, 1); assert.equal(updates, 1); assert.equal(micReceived.length, 1);
+    assert.equal(other.frames.filter(f => f.event === "talk.event").length, 0);
+
+    stage = "receiver";
+    type Received = {
+      n: number; kind: string; turn: string | null; response: string | null;
+      item: string | null; value: string | null; bytes: number;
+    };
+    const rx: Received[] = [];
+    let prevSeq = 0;
+    for (const [i, frame] of frames().entries()) {
+      assert.equal(frame.type, "event");
+      assert.ok(Number.isSafeInteger(frame.seq) && frame.seq > prevSeq);
+      prevSeq = frame.seq;
+      const p = obj(frame.payload);
+      assert.equal(p.relaySessionId, relayId);
+      assert.ok(!JSON.stringify(p).includes(STALE_TEXT));
+      const t = p.talkEvent === undefined ? undefined : obj(p.talkEvent);
+      if (t) {
+        assert.equal(t.sessionId, relayId); assert.equal(t.provider, "xai");
+        assert.equal(t.transport, "gateway-relay");
+      }
+      const kind = text(p.type);
+      let turn: string | null = null, response: string | null = null, item: string | null = null;
+      let value: string | null = null, bytes = 0;
+      if (kind === "responseStarted") {
+        assert.equal(t, undefined);
+        turn = hash(text(p.turnId));
+      } else if (kind === "audio") {
+        assert.equal(t?.type, "output.audio.delta"); turn = hash(text(t.turnId));
+        response = hash(text(p.responseId)); item = hash(text(p.itemId));
+        const buf = audio(p.audioBase64);
+        assert.equal(obj(t.payload).byteLength, buf.length);
+        value = hash(buf); bytes = buf.length;
+      } else if (kind === "clear") {
+        assert.equal(t?.type, "output.audio.done"); assert.equal(t.final, true);
+        assert.equal(p.reason, "barge-in"); assert.equal(obj(t.payload).reason, p.reason);
+        turn = hash(text(t.turnId)); value = p.reason;
+      } else if (kind === "audioDone") {
+        assert.ok(t && (t.type === "turn.cancelled" || t.type === "turn.ended"));
+        assert.equal(t.final, true); turn = hash(text(t.turnId)); response = hash(text(p.responseId));
+        const reason = obj(t.payload).reason;
+        assert.equal(reason, t.type === "turn.cancelled" ? "cancelled" : "completed");
+        value = `${t.type}:${reason}`;
+      } else if (kind === "transcript") {
+        assert.equal(p.role, "assistant"); assert.equal(p.final, true);
+        assert.equal(t?.type, "output.text.done"); assert.equal(t.final, true);
+        assert.equal(p.text, FINAL_TEXT); assert.equal(obj(t.payload).text, p.text);
+        turn = hash(text(t.turnId)); value = hash(text(p.text));
+      } else if (kind === "inputAudio") {
+        assert.ok(t); turn = hash(text(t.turnId));
+        if (p.byteLength === 0) {
+          assert.equal(t.type, "turn.started");
+        } else {
+          assert.equal(t.type, "input.audio.delta");
+          assert.equal(p.byteLength, MIC.length); assert.equal(obj(t.payload).byteLength, MIC.length);
+          bytes = MIC.length;
+        }
+      } else if (kind === "ready") {
+        assert.equal(t?.type, "session.ready");
+      } else if (kind === "mark") {
+        assert.equal(t, undefined); text(p.markName);
+      } else if (kind === "close") {
+        assert.equal(p.reason, "completed"); assert.equal(t?.type, "session.closed");
+        assert.equal(t.final, true); assert.equal(obj(t.payload).reason, "completed");
+        value = "completed";
+      } else {
+        assert.fail("unexpected owner relay event");
+      }
+      rx.push({ n: i + 1, kind, turn, response, item, value, bytes });
+    }
+
+    const select = (kind: string) => rx.filter(e => e.kind === kind);
+    const starts = select("responseStarted"), chunks = select("audio"), clears = select("clear");
+    const ends = select("audioDone"), texts = select("transcript");
+    assert.equal(starts.length, 2);
+    const [ta, tb] = starts.map(e => text(e.turn));
+    assert.notEqual(ta, tb);
+    assert.deepEqual(chunks.map(e => [e.turn,e.response,e.item,e.value]), [
+      [ta,hash(a),hash(ai),hash(A0)], [tb,hash(b),hash(bi),hash(B0)], [tb,hash(b),hash(bi),hash(B1)],
+    ]);
+    assert.deepEqual(clears.map(e => e.turn), [ta]);
+    assert.deepEqual(ends.map(e => [e.turn,e.response,e.value]), [
+      [ta,hash(a),"turn.cancelled:cancelled"], [tb,hash(b),"turn.ended:completed"],
+    ]);
+    assert.deepEqual(texts.map(e => [e.turn,e.value]), [[tb,hash(FINAL_TEXT)]]);
+    assert.deepEqual(select("inputAudio").filter(e => e.bytes).map(e => e.turn), [ta]);
+    assert.equal(select("ready").length, 1); assert.equal(select("close").length, 1);
+    assert.equal(rx.at(-1)?.kind, "close");
+    assert.ok(!bad);
+
+    const data = JSON.stringify({
+      ...bind, relay: hash(relayId), owner: hash(ownerId), connections, updates, bystander: 0,
+      micCallAt, mic: micReceived[0], sent, rx,
+    });
+    assert.ok(Buffer.byteLength(data) <= 6000);
+    await writeFile("/evidence/case.tmp", data, {flag:"wx"});
+    await rename("/evidence/case.tmp", "/evidence/case.json");
+    stage = "complete";
+  } finally {
+    try {
+      stopping = true;
+      if (relayId && !stopped) {
+        await stopTalkRealtimeRelaySession({relaySessionId: relayId, connId: ownerId});
+        tracked.delete(relayId);
+      }
+    } finally {
+      try {
+        for (const s of server.clients) s.close();
+        await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
+      } finally {
+        const diag = JSON.stringify({...bind,stage});
+        assert.ok(Buffer.byteLength(diag) <= 1024);
+        await writeFile("/evidence/diagnostic.json", diag, {flag:"wx"});
+      }
+    }
+  }
+});
