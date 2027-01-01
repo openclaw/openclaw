@@ -150,17 +150,6 @@ internal fun LiveCameraDialog(
   LaunchedEffect(audioReady, browser, muted, playbackEnabled) {
     if (audioReady) browser?.setAudio(viewModel.currentTalkAudioState())
   }
-  val audioPermission =
-    rememberLiveCallPermissionLauncher(
-      viewModel = viewModel,
-      permission = Manifest.permission.RECORD_AUDIO,
-      onGranted = start,
-      onDenied = { error = nativeString("Microphone permission is required for live camera.") },
-      onCanceled = {
-        stop()
-        onDismiss()
-      },
-    )
   session?.let { owner ->
     val stopped by owner.terminatedByGateway.collectAsState()
     LaunchedEffect(stopped) {
@@ -197,7 +186,7 @@ internal fun LiveCameraDialog(
   LaunchedEffect(target) {
     runCatching { viewModel.requireLiveCameraTransport(target) }
       .onSuccess {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) start() else audioPermission()
+        start()
       }.onFailure { error = it.message ?: nativeString("Could not start live camera.") }
   }
   DisposableEffect(lifecycleOwner, target) {

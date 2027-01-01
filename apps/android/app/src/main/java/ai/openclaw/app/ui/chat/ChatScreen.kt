@@ -18,7 +18,6 @@ import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.OUTBOX_RENAME_CHANGED_ERROR
 import ai.openclaw.app.chat.OUTBOX_RENAME_UNVERIFIED_ERROR
-import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
@@ -40,7 +39,6 @@ import ai.openclaw.app.operatorScopesAllowRead
 import ai.openclaw.app.operatorScopesAllowWrite
 import ai.openclaw.app.providerDisplayName
 import ai.openclaw.app.providerQualifiedRef
-import ai.openclaw.app.requiresSetup
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.selectedChatModelSendBlockingReason
 import ai.openclaw.app.ui.AppModalBottomSheet
@@ -55,6 +53,7 @@ import ai.openclaw.app.ui.relativeSessionTime
 import ai.openclaw.app.ui.rememberWindowDisplayFeatureState
 import ai.openclaw.app.ui.settingsGatewayName
 import ai.openclaw.app.ui.sidebarAttentionSessionKey
+import ai.openclaw.app.ui.voiceGatewayName
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.LocalActivity
@@ -116,7 +115,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.window.layout.DisplayFeature
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -161,7 +159,6 @@ internal fun ChatScreen(
   talkActive: Boolean,
   showSidebarButton: Boolean,
   onOpenSidebar: () -> Unit,
-  onToggleTalk: () -> Unit,
   onOpenDashboard: (String) -> Unit,
   onOpenGatewaySettings: () -> Unit,
   onOpenProvidersModels: () -> Unit = onOpenGatewaySettings,
@@ -170,11 +167,8 @@ internal fun ChatScreen(
   features: List<DisplayFeature> = emptyList(),
   offlineNotice: ChatOfflineNoticeKind,
 ) {
-  var liveCameraTarget by remember { mutableStateOf<SelectedTalkTarget?>(null) }
-  var talkStarting by remember { mutableStateOf(false) }
-  liveCameraTarget?.let { target ->
-    key(target) { LiveCameraDialog(viewModel, target, onDismiss = { liveCameraTarget = null }) }
-  }
+  val talkEntry = rememberTalkEntry(viewModel)
+  val talkSetupCheck by viewModel.talkSetupCheck.collectAsState()
   val messages by viewModel.chatMessages.collectAsState()
   val sideAnswers by viewModel.chatSideAnswers.collectAsState()
   val messageReactions by viewModel.chatMessageReactions.collectAsState()
@@ -289,7 +283,7 @@ internal fun ChatScreen(
     resolveGatewayDefaultAgentId(activeGatewayStableId, gatewayDefaultAgentId, gatewayComposerDefaultAgentOwner)
   val sessionAgentId = resolveAgentIdFromMainSessionKey(sessionKey) ?: sessionOwnerAgentId ?: effectiveGatewayDefaultAgentId ?: "main"
   LaunchedEffect(activeGatewayStableId, sessionKey, selectionGeneration, sessionAgentId, gatewayConnectionDisplay.isConnected) {
-    if (liveCameraTarget != null && (!gatewayConnectionDisplay.isConnected || liveCameraTarget != viewModel.selectedTalkTarget())) liveCameraTarget = null
+    talkEntry.onSelectionChanged(gatewayConnectionDisplay.isConnected)
   }
   val composerOwner =
     resolveChatComposerOwner(
@@ -359,7 +353,7 @@ internal fun ChatScreen(
   var desktopPromptOwner by remember(composerOwner, controlPage) { mutableStateOf<Any?>(null) }
   var dismissedDesktopOwners by remember(composerOwner, controlPage) { mutableStateOf<Set<Any>>(emptySet()) }
   val foreground = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
-  val canPresentDesktop = foreground && composerOwnerReady && chatUnobscured && !talkStarting && liveCameraTarget == null
+  val canPresentDesktop = foreground && composerOwnerReady && chatUnobscured && !talkEntry.occupied
   val acceptsDesktopCommand = composerOwnerReady && chatUnobscured && gatewayConnectionDisplay.isConnected
   var presentedDesktopCommand by remember(composerOwner, controlPage, selectionGeneration, acceptsDesktopCommand) {
     mutableStateOf<DesktopCommandPresentation?>(null)
@@ -940,6 +934,8 @@ internal fun ChatScreen(
     tabletopPanes = tabletopPanes,
     features = features,
     conversationStatus = conversationStatus,
+    nodePermissionRetryEnabled = healthOk && pendingRunCount == 0,
+    onRetryNodePermission = { message -> viewModel.sendChatFollowUp(message, composerOwner) },
     browser = { availableHeight ->
       if (composerOwnerReady && dismissedBrowserPresentations[composerOwner] != browserPresentation?.identity) {
         browserPresentation?.let { presentation ->
@@ -981,6 +977,12 @@ internal fun ChatScreen(
         }
       },
       composerNotices = {
+        TalkSetupNotice(
+          check = talkSetupCheck,
+          gatewayName = voiceGatewayName(viewModel),
+          onSetUp = { talkEntry.setupOpen = true },
+          onDismiss = viewModel::clearTalkSetupCheck,
+        )
         if (!tabletop) conversationStatus()
         if (connectorCatalog == ChatConnectorCatalog.Failed) ConnectorsUnavailable(onRetry = { viewModel.refreshChatConnectors(sessionKey) })
         val currentFailure = modelFailure?.takeIf { it.appliesTo(sessionKey, selectedModelRef) }
@@ -1131,26 +1133,8 @@ internal fun ChatScreen(
         }
       },
       talkActive = talkActive,
-      talkStarting = talkStarting,
-      onToggleTalk = {
-        if (talkActive || viewModel.talkSetupReadiness.value.launch.requiresSetup) {
-          onToggleTalk()
-        } else if (!talkStarting) {
-          val target = viewModel.selectedTalkTarget()
-          talkStarting = true
-          scope.launch {
-            try {
-              if (viewModel.shouldStartWebRtcTalk(target)) liveCameraTarget = target else onToggleTalk()
-            } catch (failure: CancellationException) {
-              throw failure
-            } catch (_: Exception) {
-              viewModel.showTalkSetupMessage(nativeText("Could not load Talk configuration. Check the selected Gateway and try again."))
-            } finally {
-              talkStarting = false
-            }
-          }
-        }
-      },
+      talkStarting = talkEntry.starting,
+      onToggleTalk = { if (talkActive) viewModel.setTalkModeEnabled(false) else talkEntry.start() },
       onFixConnection = onOpenGatewaySettings,
       onRetryConnection = viewModel::refreshGatewayConnection,
       onAbort = viewModel::abortChat,

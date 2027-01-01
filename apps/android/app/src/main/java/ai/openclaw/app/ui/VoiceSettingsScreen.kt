@@ -74,8 +74,7 @@ internal fun VoiceSettingsScreen(
   val connection by viewModel.gatewayConnectionDisplay.collectAsState()
   val connected = connection.isConnected
   val activeGatewayStableId by viewModel.activeGatewayStableId.collectAsState()
-  val pairedGateways by viewModel.pairedGateways.collectAsState()
-  val gatewayName = pairedGateways.firstOrNull { it.stableId == activeGatewayStableId }?.displayName ?: nativeString("Gateway")
+  val gatewayName = voiceGatewayName(viewModel)
   val savedWakeWords by viewModel.voiceWakeWords.collectAsState()
   val wakeWordsSave by viewModel.voiceWakeWordsSave.collectAsState()
   var page by rememberSaveable { mutableStateOf(VoiceSettingsPage.Overview) }

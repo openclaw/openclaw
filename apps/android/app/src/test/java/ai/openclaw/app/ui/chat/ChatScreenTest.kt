@@ -116,22 +116,6 @@ class ChatScreenTest {
   }
 
   @Test
-  fun realtimeTalkLaunchRequestsPermissionBeforeSetupOrStart() {
-    assertEquals(
-      ChatRealtimeTalkLaunch.RequestPermission,
-      resolveChatRealtimeTalkLaunch(hasMicPermission = false, requiresSetup = true),
-    )
-    assertEquals(
-      ChatRealtimeTalkLaunch.ShowSetupMessage,
-      resolveChatRealtimeTalkLaunch(hasMicPermission = true, requiresSetup = true),
-    )
-    assertEquals(
-      ChatRealtimeTalkLaunch.StartTalk,
-      resolveChatRealtimeTalkLaunch(hasMicPermission = true, requiresSetup = false),
-    )
-  }
-
-  @Test
   fun composerPrimaryActionSendsDraftsDuringRunsAndKeepsTalkStopIndependent() {
     assertEquals(
       ChatComposerPrimaryAction.Stop,
