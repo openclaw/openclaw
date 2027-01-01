@@ -1664,12 +1664,13 @@ describe("recoverEmbeddedRunAttempt", () => {
       },
     ],
   ])("continues the existing transcript after %s", async (_label, scenario) => {
+    const silent = scenario.terminal?.kind === "timeout";
     const fixture = await recoverAfterTransportDrop(scenario);
     expect(fixture.recovery).toMatchObject({
       action: "retry",
-      ...(scenario.terminal?.kind === "timeout" ? { lastRetryFailoverReason: "timeout" } : {}),
+      ...(silent ? { lastRetryFailoverReason: "timeout" } : {}),
     });
-    expect(fixture.failoverRetryController.transientRetryCount).toBe(1);
+    expect(fixture.failoverRetryController.transientRetryCount).toBe(silent ? 0 : 1);
     expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
     expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
       messages: undefined,
@@ -1680,7 +1681,10 @@ describe("recoverEmbeddedRunAttempt", () => {
     expect(fixture.onAgentEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         stream: "run_status",
-        data: expect.objectContaining({ phase: "retrying", retryAttempt: 1 }),
+        data: expect.objectContaining({
+          phase: "retrying",
+          ...(silent ? { reason: "silent" } : { retryAttempt: 1 }),
+        }),
       }),
     );
   });
