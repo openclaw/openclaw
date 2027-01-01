@@ -76,6 +76,13 @@ const GATEWAY_UNAVAILABLE_CONNECT_RETRIES = 4;
 const GATEWAY_RETURN_WAIT_SECONDS = 600;
 const GATEWAY_RETURN_NOTICE_MS = 60_000;
 
+class GatewayTurnRestartedError extends Error {
+  constructor(readonly turnWasRunning: boolean) {
+    super("The Gateway restarted before this turn finished.");
+    this.name = "GatewayTurnRestartedError";
+  }
+}
+
 type AgentCliOpts = {
   message?: string;
   messageFile?: string;
@@ -598,6 +605,7 @@ async function agentViaGatewayCommand(
   const follower = createYieldFollower({ json: opts.json, timeoutSeconds, runtime });
   let followedResponse: GatewayAgentResponse | undefined;
   const deliveryChannel = normalizeOptionalString(opts.replyChannel) ?? channel;
+  let turnWasRunning = false;
   const turnParams = {
     message: body,
     agentId,
@@ -641,6 +649,7 @@ async function agentViaGatewayCommand(
           signal: signalBridge.signal,
           onAccepted: (payload) => {
             runContext.accepted = readAcceptedRunContext(payload);
+            turnWasRunning = true;
           },
           onSignalAbort: async (request) => {
             if (follower.following) {
@@ -653,6 +662,7 @@ async function agentViaGatewayCommand(
           onResponse: async (request, connection, result) => {
             // SAFETY: the same final `agent` response this call returns as `response` below.
             let turn = result as GatewayAgentResponse;
+            turnWasRunning ||= turn.status === "in_flight";
             for (let asks = 0; turn.status === "in_flight"; asks += 1) {
               if (isSessionResetCommand(body)) {
                 break;
@@ -746,6 +756,11 @@ async function agentViaGatewayCommand(
   if (!response) {
     throw new Error("gateway agent call did not return a response");
   }
+  if (!follower.following && response.status === "timeout" && response.stopReason === "restart") {
+    const restarted = new GatewayTurnRestartedError(turnWasRunning);
+    recordCliGatewayRunFailure(restarted, response.runId);
+    throw restarted;
+  }
   markAgentRunExitCode(response.status);
   if (follower.following) {
     const payloads = follower.finish(runContext.accepted?.sessionKey);
@@ -774,9 +789,13 @@ async function agentViaGatewayCommandWithTransientRetries(
         throw err;
       }
       const dispatched = isGatewayTransportError(err) && err.requestDispatched === true;
-      requestSent ||= Boolean(runContext.accepted) || dispatched;
+      const restarted = err instanceof GatewayTurnRestartedError;
+      requestSent ||= Boolean(runContext.accepted) || dispatched || restarted;
       const connectionLost = isGatewayRpcUnavailableError(err);
-      if (dispatched && connectionLost && isGatewayTransportError(err) && err.code) {
+      if (
+        (dispatched && connectionLost && isGatewayTransportError(err) && err.code) ||
+        (restarted && (err.turnWasRunning || !runContext.resendUntil))
+      ) {
         runContext.resendUntil =
           Date.now() +
           resolveAgentTimeoutMs({
@@ -792,7 +811,7 @@ async function agentViaGatewayCommandWithTransientRetries(
         ? "Gateway agent connection closed during handshake"
         : unavailableRetry && isRefusedGatewayAgentConnect(err)
           ? "Gateway refused the connection"
-          : unavailableRetry && isRestartingGatewayAgentUpgrade(err)
+          : restarted || (unavailableRetry && isRestartingGatewayAgentUpgrade(err))
             ? "Gateway is restarting"
             : resendWaitMs > 0 && connectionLost
               ? "Lost the connection to the Gateway"
@@ -804,6 +823,7 @@ async function agentViaGatewayCommandWithTransientRetries(
         const unavailable =
           isRefusedGatewayAgentConnect(err) || isRestartingGatewayAgentUpgrade(err);
         if (
+          restarted ||
           ((isGatewayTransportError(err) || unavailable) && (requestSent || !unavailable)) ||
           (runContext.resendUntil && err instanceof GatewayFeatureUnsupportedError)
         ) {

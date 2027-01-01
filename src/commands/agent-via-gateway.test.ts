@@ -934,6 +934,47 @@ it.each([1006, 1012])(
   },
 );
 
+it("keeps waiting when the Gateway reports a turn stopped by its restart", async () => {
+  vi.useFakeTimers();
+  const stopped = { runId: "run-1", status: "timeout", summary: "aborted", stopReason: "restart" };
+  callGateway.mockResolvedValueOnce(stopped);
+  callGateway.mockResolvedValueOnce(stopped);
+  callGateway.mockRejectedValueOnce(createGatewayRefusedError());
+  callGateway.mockResolvedValueOnce(gatewaySuccessReply("resumed reply"));
+
+  const run = runText({ sessionKey: "agent:main:restart" });
+  await vi.advanceTimersByTimeAsync(60_000);
+  await run;
+
+  const calls = callGateway.mock.calls.map(([request]) => request);
+  expect(calls).toHaveLength(4);
+  expect(calls[1].requiredCapabilities).toEqual([GATEWAY_SERVER_CAPS.AGENT_RESEND_REPLY]);
+  expect(new Set(calls.map(({ params }) => params.idempotencyKey)).size).toBe(1);
+  expect(runtime.log).toHaveBeenCalledWith("resumed reply");
+  expect(process.exitCode).toBeUndefined();
+});
+
+it("stops waiting 10 minutes after a turn was stopped by a restart", async () => {
+  vi.useFakeTimers();
+  const startedAt = Date.now();
+  callGateway.mockResolvedValue({
+    runId: "run-1",
+    status: "timeout",
+    summary: "aborted",
+    stopReason: "restart",
+  });
+  let gaveUpAt: number | undefined;
+  const run = runText({ sessionKey: "agent:main:restart" }).catch((error: unknown) => {
+    gaveUpAt = (Date.now() - startedAt) / 1_000;
+    return error;
+  });
+  await vi.advanceTimersByTimeAsync(700_000);
+
+  expect(String(await run)).toContain("The Gateway restarted before this turn finished.");
+  expect(gaveUpAt).toBe(600);
+  expect(mockMessages(runtime.error).join("\n")).toContain("may still be running");
+});
+
 it("does not resend to a Gateway that cannot look up the reply", async () => {
   vi.useFakeTimers();
   const unsupported = new GatewayFeatureUnsupportedError("unsupported");
