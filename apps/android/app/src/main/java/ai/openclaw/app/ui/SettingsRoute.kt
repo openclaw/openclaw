@@ -47,6 +47,7 @@ internal enum class SettingsRoute(
   Language(nativeText("App language"), Icons.Default.Language, SettingsCategory.Phone),
   Gateway(nativeText("Gateway"), ClawIcons.Gateway, SettingsCategory.OpenClaw),
   GatewayConnection(nativeText("Connection"), ClawIcons.Gateway, SettingsCategory.OpenClaw),
+  SignOut(nativeText("Sign out"), ClawIcons.Gateway, SettingsCategory.OpenClaw),
   GatewayAccess(nativeText("Gateway access"), ClawIcons.Gateway, SettingsCategory.OpenClaw),
   Security(nativeText("Security"), ClawIcons.Permissions, SettingsCategory.OpenClaw),
   Appearance(nativeText("Appearance"), ClawIcons.Appearance, SettingsCategory.Phone),

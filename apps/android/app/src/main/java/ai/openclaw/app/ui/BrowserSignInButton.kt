@@ -11,13 +11,9 @@ import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.ui.design.ClawPrimaryButton
-import ai.openclaw.app.ui.design.ClawSecondaryButton
 import ai.openclaw.app.ui.design.ClawTextButton
-import ai.openclaw.app.ui.design.ClawTheme
 import android.content.Intent
 import androidx.activity.compose.LocalActivity
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -101,9 +97,16 @@ internal class BrowserSignIn(
   val changing: Boolean,
   val error: String?,
   val start: () -> Unit,
-  val askToSignOut: () -> Unit,
+  // For a page that already states the origin and this warning, so nothing asks twice.
+  val startWarning: () -> String?,
+  val launch: () -> Unit,
+  val signOutWarning: String,
+  val signOut: () -> Unit,
   val finishSigningOut: () -> Unit,
 )
+
+@Composable
+internal fun browserLeaveWarning(): String = BrowserConfirmation.Leave.warning.resolveNativeText()
 
 @Composable
 internal fun rememberBrowserSignIn(
@@ -148,44 +151,27 @@ internal fun rememberBrowserSignIn(
   confirmation?.let { action ->
     BrowserConfirmationPrompt(action, onCancel = { confirmation = null }) {
       confirmation = null
-      if (action == BrowserConfirmation.SignOut) signOut() else launch()
+      launch()
     }
   }
+
+  fun startConfirmation(): BrowserConfirmation? =
+    when {
+      sessions.hasSession(target) -> BrowserConfirmation.Replace
+      sessions.ownsAccountData(origin) || viewModel.pairedGateways.value.any { it.stableId == endpoint.stableId } -> BrowserConfirmation.Enroll
+      else -> null
+    }
   return BrowserSignIn(
     signOutPending = origin in pendingSignOuts && !changing,
     changing = changing,
     error = error,
-    start = {
-      when {
-        sessions.hasSession(target) -> confirmation = BrowserConfirmation.Replace
-        sessions.ownsAccountData(origin) || viewModel.pairedGateways.value.any { it.stableId == endpoint.stableId } -> confirmation = BrowserConfirmation.Enroll
-        else -> launch()
-      }
-    },
-    askToSignOut = { confirmation = BrowserConfirmation.SignOut },
+    start = { startConfirmation()?.let { confirmation = it } ?: launch() },
+    startWarning = { startConfirmation()?.warning?.resolveNativeText() },
+    launch = ::launch,
+    signOutWarning = BrowserConfirmation.SignOut.warning.resolveNativeText(),
+    signOut = { signOut() },
     finishSigningOut = { signOut(retry = true) },
   )
-}
-
-@Composable
-internal fun BrowserSignInButton(
-  viewModel: MainViewModel,
-  endpoint: GatewayEndpoint,
-  signedIn: Boolean = false,
-  onConnect: (LaunchBrowserSignIn) -> Unit,
-) {
-  val login = rememberBrowserSignIn(viewModel, endpoint, onConnect) ?: return
-  Column {
-    login.error?.let { Text(it, color = ClawTheme.colors.warning) }
-    if (login.signOutPending) {
-      ClawSecondaryButton(text = nativeString("Finish signing out"), onClick = login.finishSigningOut, modifier = Modifier.fillMaxWidth())
-      return@Column
-    }
-    ClawSecondaryButton(text = nativeString("Sign in with browser"), onClick = login.start, enabled = !login.changing, modifier = Modifier.fillMaxWidth())
-    if (signedIn) {
-      ClawSecondaryButton(text = nativeString("Sign out of saved browser session"), onClick = login.askToSignOut, enabled = !login.changing, modifier = Modifier.fillMaxWidth())
-    }
-  }
 }
 
 /** Shows which proxy the browser will sign in to before leaving the app. */

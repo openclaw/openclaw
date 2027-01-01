@@ -39,10 +39,10 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
@@ -163,7 +163,7 @@ class GatewaySettingsScreenTest {
         admitOperator(owner.begin(target), endpoint)
       }
       openLogin("Team Gateway")
-      composeRule.onNodeWithText("Sign out of saved browser session").performScrollTo().assertIsDisplayed()
+      composeRule.onNodeWithText("End browser session").performScrollTo().assertIsDisplayed()
       back()
       composeRule.onNodeWithText("Forget Gateway").performScrollTo().performClick()
       composeRule.onNodeWithText("Forget Team Gateway?").assertIsDisplayed()
@@ -172,10 +172,9 @@ class GatewaySettingsScreenTest {
       composeRule.onNodeWithText("Saved Gateways").assertDoesNotExist()
       composeRule.runOnIdle { prefs.gatewayRegistry.upsert(entry) }
       openLogin("Team Gateway")
-      composeRule.onNodeWithText("Sign in with browser").performScrollTo().assertIsDisplayed()
       capture("readded-browser-gateway")
-      composeRule.onNodeWithText("None").assertIsDisplayed()
-      composeRule.onNodeWithText("Sign out of saved browser session").assertDoesNotExist()
+      composeRule.onNodeWithText("None").assertIsSelected()
+      composeRule.onNodeWithText("End browser session").assertDoesNotExist()
       assertFalse(owner.hasSession(target))
     }
   }
@@ -203,49 +202,40 @@ class GatewaySettingsScreenTest {
       }
       val otherProfile = app.prefs.loadBrowserSessionProfiles()[other.browserSessionOrigin()]
       openLogin()
-      composeRule.onNodeWithText("Sign in with browser").performScrollTo()
-      capture("saved-browser-signout")
-      composeRule.onNodeWithText("Proxy authentication").performScrollTo().performClick()
-      composeRule.onNodeWithText("Remove login").performScrollTo().performClick()
-      composeRule.onNodeWithText("Change proxy login?").assertIsDisplayed()
-      composeRule.onNode(hasText("Cancel") and hasAnyAncestor(hasAnyDescendant(hasText("Change proxy login?")))).performClick()
-      composeRule.onNodeWithText("Cancel").performClick()
-      assertTrue(owner.hasSession(target))
-      assertEquals("Unsent in the previous account", model.chatComposerState.textDrafts[currentOwner])
-      composeRule.onNodeWithText("Browser sign-in").assertIsDisplayed()
-      composeRule.onNodeWithText("Sign in with browser").performScrollTo().performClick()
-      composeRule.onNodeWithText("Replace browser sign-in?").assertIsDisplayed()
-      composeRule.onNodeWithText("unsent drafts", substring = true).assertIsDisplayed()
-      capture("replace-browser-login", dialog = true)
-      composeRule.onNodeWithText("Cancel").performClick()
-      assertTrue(owner.hasSession(target))
-      assertEquals("Unsent in the previous account", model.chatComposerState.textDrafts[currentOwner])
-      composeRule
-        .onNodeWithText("Sign out of saved browser session")
-        .performScrollTo()
-        .assertIsDisplayed()
-        .performClick()
-      composeRule.onNodeWithText("Sign out of browser session?").assertIsDisplayed()
-      composeRule.onNodeWithText("unsent drafts", substring = true).assertIsDisplayed()
-      capture("confirm-browser-signout", dialog = true)
-      composeRule.onNodeWithText("Cancel").performClick()
-      assertTrue(owner.hasSession(target))
-      assertEquals("Unsent in the previous account", model.chatComposerState.textDrafts[currentOwner])
-      composeRule.onNodeWithText("Sign out of saved browser session").performClick()
+      capture("saved-browser-login")
+
+      fun cancelReview(
+        action: String,
+        question: String,
+      ) {
+        composeRule.onNodeWithText(action).performClick()
+        composeRule.onNodeWithText(question).assertIsDisplayed()
+        composeRule.onNodeWithText("unsent drafts", substring = true).performScrollTo().assertIsDisplayed()
+        capture(action.lowercase().replace(' ', '-'))
+        composeRule.onNodeWithText("Cancel").performClick()
+        assertTrue(owner.hasSession(target))
+        assertEquals("Unsent in the previous account", model.chatComposerState.textDrafts[currentOwner])
+      }
+      cancelReview("Review browser sign-in", "Sign in to the proxy")
+      cancelReview("End browser session", "End the browser session?")
+      composeRule.onNodeWithText("None").performClick()
+      cancelReview("Remove login", "Remove proxy login?")
+      composeRule.onNodeWithText("Browser sign-in").performClick()
+      composeRule.onNodeWithText("End browser session").performScrollTo().performClick()
       val cleanup = ReflectionHelpers.getField<Mutex>(model, "shareLaunchMutex")
       val grant = checkNotNull(owner.authorization(GatewayEndpoint.manual(target.host, target.port, true)))
       val request = Request.Builder().url(target).build()
       grant.requireCurrent(request)
       assertTrue(cleanup.tryLock())
       try {
-        composeRule.onNodeWithText("Sign out").performClick()
+        composeRule.onNodeWithText("End session").performClick()
         drainWithMainLooper {
           withTimeout(5_000) {
             while (runCatching { grant.requireCurrent(request) }.isSuccess) delay(10)
           }
         }
         assertEquals("", app.prefs.loadBrowserSessionProfiles()[target.browserSessionOrigin()])
-        composeRule.onNodeWithText("Sign in with browser").assertIsNotEnabled()
+        composeRule.onNodeWithText("Review browser sign-in").assertIsNotEnabled()
       } finally {
         cleanup.unlock()
       }
@@ -256,8 +246,8 @@ class GatewaySettingsScreenTest {
       }
       // The session disappears before the sign-out task re-enables the button on Main.
       composeRule.waitUntil {
-        composeRule.onAllNodes(hasText("Sign in with browser") and isEnabled()).fetchSemanticsNodes().size == 1 &&
-          composeRule.onAllNodesWithText("Sign out of saved browser session").fetchSemanticsNodes().isEmpty()
+        composeRule.onAllNodes(hasText("Review browser sign-in") and isEnabled()).fetchSemanticsNodes().size == 1 &&
+          composeRule.onAllNodesWithText("End browser session").fetchSemanticsNodes().isEmpty()
       }
       assertFalse(owner.hasSession(target))
       assertTrue(owner.hasSession(other))
@@ -267,12 +257,12 @@ class GatewaySettingsScreenTest {
       assertNull(model.chatComposerState.attachments.value[currentOwner])
       assertNull(app.chatShareDraftQueue.ownerOf(104L))
       assertEquals("Unrelated", model.chatComposerState.textDrafts[otherOwner])
-      composeRule.onNodeWithText("Sign in with browser").performScrollTo().assertIsDisplayed()
+      back()
       composeRule.onNodeWithText("Signed out").assertIsDisplayed()
       capture("signed-out-browser")
-      composeRule.onNodeWithText("Sign in with browser").performClick()
-      composeRule.onNodeWithText("Use browser sign-in?").assertIsDisplayed()
-      capture("confirm-browser-enrollment", dialog = true)
+      openPage("Proxy login")
+      composeRule.onNodeWithText("Review browser sign-in").performClick()
+      composeRule.onNodeWithText("unsent drafts", substring = true).performScrollTo().assertIsDisplayed()
       composeRule.onNodeWithText("Cancel").performClick()
       assertFalse(owner.hasSession(target))
     }
