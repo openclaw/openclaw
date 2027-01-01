@@ -367,7 +367,10 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         sessionKey: this.sessionKey,
         agentId: parseAgentSessionKey(this.sessionKey)?.agentId ?? this.agentId,
         dispatchEvent: (event) => this.element.dispatchEvent(event),
-        transcriptLoadingChanged: this.synchronizeForegroundTranscript,
+        transcriptLoadingChanged: () => {
+          this.synchronizeForegroundTranscript();
+          this.scheduleTranscriptRetry();
+        },
       },
       this.chatMessagesBySession,
     );

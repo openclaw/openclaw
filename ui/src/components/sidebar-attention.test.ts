@@ -7,7 +7,11 @@ import { createDeferred as deferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { ModelAuthStatusResult } from "../api/types.ts";
 import type { ApplicationContext, ApplicationGateway } from "../app/context.ts";
-import { client as mockClient, createGatewayHarness } from "../app/overlays-access.test-support.ts";
+import {
+  approvalRecord,
+  client as mockClient,
+  createGatewayHarness,
+} from "../app/overlays-access.test-support.ts";
 import { createApplicationOverlays } from "../app/overlays.ts";
 import {
   createSidebarAttentionStore,
@@ -888,11 +892,13 @@ describe("sidebar attention refresh ownership", () => {
       await waitForFast(() => expect(element.querySelector(decisionSelector)).not.toBeNull());
       element.querySelector<HTMLButtonElement>(decisionSelector)!.click();
       expect(decideApproval).toHaveBeenCalledExactlyOnceWith("allow-once", "selected");
-      expect(request).toHaveBeenCalledWith("approval.resolve", {
-        id: "selected",
-        kind: "exec",
-        decision: "allow-once",
-      });
+      await waitForFast(() =>
+        expect(request).toHaveBeenCalledWith("approval.resolve", {
+          id: "selected",
+          kind: "exec",
+          decision: "allow-once",
+        }),
+      );
       await waitForFast(() =>
         expect(element.querySelector<HTMLButtonElement>(decisionSelector)?.disabled).toBe(true),
       );
@@ -908,7 +914,10 @@ describe("sidebar attention refresh ownership", () => {
       if (reopen) {
         tab.focus();
       }
-      resolution.resolve({ ok: true });
+      resolution.resolve({
+        applied: true,
+        ...approvalRecord("selected", "allowed", "allow-once"),
+      });
       await decideApproval.mock.results[0]!.value;
       flush();
 
@@ -921,7 +930,10 @@ describe("sidebar attention refresh ownership", () => {
         ),
       );
     } finally {
-      resolution.resolve({ ok: true });
+      resolution.resolve({
+        applied: true,
+        ...approvalRecord("selected", "allowed", "allow-once"),
+      });
       overlays.dispose();
     }
   });

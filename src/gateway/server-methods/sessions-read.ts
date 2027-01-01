@@ -1,4 +1,5 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { WorkerTaskQueueAbortError } from "@openclaw/worker-runtime";
 import {
@@ -126,7 +127,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      const windowKey = client?.connId && JSON.stringify([client.connId, params.scope]);
+      const windowKey = client?.connId && stableStringify([client.connId, params.scope]);
       let search = windowKey ? windowSearches.get(windowKey) : undefined;
       if (windowKey && search?.query !== query) {
         search?.controller.abort(new WorkerTaskQueueAbortError("Replaced by a newer search"));
