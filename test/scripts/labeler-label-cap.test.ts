@@ -85,8 +85,10 @@ function labelFixture(labelNames: string[], addError?: Error, execute = executeS
 const areaLabels = (count: number) => Array.from({ length: count }, (_, index) => `area: ${index}`);
 
 it.each([
-  [0, 94],
-  [93, 1],
+  [0, 84],
+  [83, 1],
+  [84, 0],
+  [93, 0],
   [100, 0],
 ])("budgets new area labels with %i existing labels", async (count, limit) => {
   using temp = mkdtempDisposableSync(join(tmpdir(), "labeler-"));
