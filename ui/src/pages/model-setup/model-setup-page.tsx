@@ -28,3 +28,7 @@ export function ModelSetupPage(props: ModelSetupPageProps) {
     </openclaw-model-setup-page>
   );
 }
+
+export function FirstRunModelSetup(props: Omit<ModelSetupPageProps, "routeData">) {
+  return <ModelSetupPage {...props} routeData={{ firstRun: true }} />;
+}
