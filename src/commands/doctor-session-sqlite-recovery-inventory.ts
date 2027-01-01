@@ -363,14 +363,20 @@ export function collectRecoveryInventory(params: {
       classify(runOutcome.outcome, runOutcome.reason);
     } else if (
       refs.some(
-        ({ run, target }) =>
-          !run.manifest.completedAt ||
-          target.validationBeforeArchive !== "passed" ||
+        ({ run, target, move }) =>
+          ((!run.manifest.completedAt || target.validationBeforeArchive !== "passed") &&
+            (!runOutcome || move.artifact?.reason === "pre-cron-repair-backup")) ||
           target.issues.some((issue) => !isSessionSqliteMigrationWarning(issue)),
       )
     ) {
       classify("protected", "incomplete-recovery-operation");
-    } else if (refs.some(({ move }) => move.artifact?.classification === "protected")) {
+    } else if (
+      refs.some(
+        ({ move }) =>
+          move.artifact?.classification === "protected" &&
+          move.artifact.reason !== "pre-cron-repair-backup",
+      )
+    ) {
       classify(
         "protected",
         refs.find((ref) => ref.move.artifact?.classification === "protected")!.move.artifact!

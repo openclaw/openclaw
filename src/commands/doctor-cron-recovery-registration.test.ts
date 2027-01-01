@@ -8,7 +8,6 @@ import { runWithDoctorMigrationBackup } from "../infra/update-doctor-migration-a
 import {
   createUpdateRun,
   finishUpdateRun,
-  recordUpdateRunPhase,
   recordUpdateRunVerification,
 } from "../infra/update-run-ledger.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
@@ -276,7 +275,7 @@ it("does not complete a backup borrowed from another startup repair", async () =
   });
 });
 
-it.each(["env", "ledger", "standalone"] as const)(
+it.each(["env", "trial", "standalone"] as const)(
   "keeps the cron copy protected until the initiating update verifies (%s)",
   async (mode) => {
     await withOpenClawTestState({ label: "cron-recovery-initiating" }, async (state) => {
@@ -291,9 +290,21 @@ it.each(["env", "ledger", "standalone"] as const)(
       const initiating = createUpdateRun({ trigger: "cli" }, { env: state.env });
       if (mode === "env") {
         vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", initiating.runId);
-      } else if (mode === "ledger") {
-        recordUpdateRunPhase(initiating.runId, "restarting", {}, { env: state.env });
-        vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
+      } else if (mode === "trial") {
+        const { resolvePrefix, writeTrial } = await import("../update/store.js");
+        await writeTrial(
+          {
+            v: 2,
+            runId: initiating.runId,
+            phase: "trial",
+            target: "releases/candidate",
+            previous: "releases/stable",
+            version: "2026.12.26",
+            createdAt: Date.now(),
+            attempts: 1,
+          },
+          resolvePrefix(state.env),
+        );
       }
       try {
         await withDoctorConfigMaintenance(async () => {

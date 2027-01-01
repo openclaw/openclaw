@@ -14,7 +14,7 @@ import {
   type SessionSqliteMigrationTargetManifest,
 } from "../infra/session-sqlite-migration-manifest.js";
 import { UPDATE_RUN_ID_PATTERN } from "../infra/update-displaced-database-receipt.js";
-import { findActiveUpdateRun, getUpdateRun } from "../infra/update-run-reader.js";
+import { getUpdateRun } from "../infra/update-run-reader.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { VERSION } from "../version.js";
@@ -171,22 +171,17 @@ export function completeDoctorMigrationBackups(
   }
 }
 
-function resolveCronRepairUpdateRunId(env: NodeJS.ProcessEnv): string | undefined {
+function resolveCronRepairUpdateRunId(
+  env: NodeJS.ProcessEnv,
+  admittedRunId?: string,
+): string | undefined {
   try {
-    const candidateRunId = env.OPENCLAW_UPDATE_RUN_ID?.trim();
+    const candidateRunId = env.OPENCLAW_UPDATE_RUN_ID?.trim() || admittedRunId?.trim();
     if (candidateRunId && UPDATE_RUN_ID_PATTERN.test(candidateRunId)) {
       const run = getUpdateRun(candidateRunId, { env });
       return run?.status === "running" && run.finishedAtMs === null ? candidateRunId : undefined;
     }
-    if (env.OPENCLAW_UPDATE_IN_PROGRESS !== "1") {
-      return undefined;
-    }
-    const active = findActiveUpdateRun({ env });
-    return active?.status === "running" &&
-      active.finishedAtMs === null &&
-      ["activating", "restarting", "verifying"].includes(active.phase)
-      ? active.runId
-      : undefined;
+    return undefined;
   } catch {
     return undefined;
   }
@@ -194,7 +189,7 @@ function resolveCronRepairUpdateRunId(env: NodeJS.ProcessEnv): string | undefine
 
 export function completeDoctorMigrationRepairBackup(
   env: NodeJS.ProcessEnv,
-  registration: { manifestPath: string; archivePath: string },
+  registration: { manifestPath: string; archivePath: string; admittedUpdateRunId?: string },
 ): boolean {
   const maintenance = getOpenClawDatabaseMaintenanceScope();
   if (!maintenance?.ownsSchemaMaintenance) {
@@ -255,9 +250,14 @@ export function completeDoctorMigrationRepairBackup(
     throw new Error(`Live database changed before backup completion: ${target.sqlitePath}`);
   }
   maintenance.assertAdmission();
-  const ownerRunId = manifest.updateRunId ?? resolveCronRepairUpdateRunId(env);
+  const ownerRunId =
+    manifest.updateRunId ?? resolveCronRepairUpdateRunId(env, registration.admittedUpdateRunId);
   if (ownerRunId) {
     manifest.updateRunId = ownerRunId;
+  } else if (move.artifact) {
+    // Standalone hold in a form shipped cleanup readers already honor;
+    // the candidate reader releases it after a later successful update.
+    move.artifact.classification = "protected";
   }
   target.validationBeforeArchive = "passed";
   manifest.completedAt = new Date().toISOString();

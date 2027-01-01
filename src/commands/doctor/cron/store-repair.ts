@@ -347,9 +347,13 @@ export async function completeCronRepairBackup(
   try {
     const { completeDoctorMigrationRepairBackup } =
       await import("../../doctor-migration-backup-artifacts.js");
+    const { readTrial, resolvePrefix } = await import("../../../update/store.js");
+    const trial = await readTrial(resolvePrefix(scope.env)).catch(() => null);
     completeDoctorMigrationRepairBackup(scope.env, {
       manifestPath: backup.manifestPath,
       archivePath: backup.backupPath,
+      admittedUpdateRunId:
+        trial && (trial.phase === "pending" || trial.phase === "trial") ? trial.runId : undefined,
     });
     return [];
   } catch (error) {
