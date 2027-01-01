@@ -544,6 +544,10 @@ test("reconciliation repairs prior archives without interrupting work or modifyi
     expect(archivedAt(settled)).toEqual(expect.any(Number));
     expect(archivedAt(orphan)).toEqual(expect.any(Number));
     expect(archivedAt(pinnedOrphan)).toBeUndefined();
+    expect(loadSessionEntry({ ...store, sessionKey: pinnedOrphan })).toMatchObject({
+      sidebarRoot: true,
+      pinnedAt: 1,
+    });
     expect(archivedAt(running)).toBeUndefined();
     expect(onInterrupt).not.toHaveBeenCalled();
   } finally {

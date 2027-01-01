@@ -21,7 +21,7 @@ import {
 } from "../test-helpers/modal-dialog.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
-import { sessionMenuReasons } from "./session-menu-access.ts";
+import { markableHiddenRuns, sessionMenuReasons } from "./session-menu-access.ts";
 import type { SessionMenuAction } from "./session-menu-solid.tsx";
 import {
   createHarness as createBaseHarness,
@@ -260,6 +260,7 @@ describe("patchSessionRows", () => {
       subagentSummary: { ...withMine.subagentSummary!, unreadHiddenRuns: [mine, theirs] },
     };
     const h = createHarness({ scopes: ["operator.sessions.write"] });
+    expect(markableHiddenRuns(h.scope.gateway.snapshot, parent)).toEqual([mine]);
     await h.action({ kind: "toggle-unread" }, [parent], true);
     expect(h.request.mock.calls.map(([, params]) => params)).toEqual([
       { targets: [sessionTarget(parent)], patch: { unread: false } },

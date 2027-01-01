@@ -25,10 +25,14 @@ import { mergeSessionEntryPreserveActivity, type SessionEntry } from "./types.js
 const ARCHIVE_PAGE_SIZE = 32;
 
 type ArchiveScope = SessionStoreTarget & { env?: NodeJS.ProcessEnv; signal?: AbortSignal };
-type ArchiveChild = SessionEntrySummary & { parentKey: string };
+type ArchiveChild = SessionEntrySummary & { parentKey: string; orphan?: true };
 
 function sideChatParentKey(entry: SessionEntry): string | undefined {
   return isSideChatEntry(entry) ? entry.parentSessionKey : undefined;
+}
+
+export function isSideChatOf(entry: SessionEntry, mainChatKey: string): boolean {
+  return sideChatParentKey(entry) === mainChatKey;
 }
 
 export function wasArchivedWithMainChat(entry: SessionEntry): boolean {
@@ -118,30 +122,41 @@ async function archiveSubagentEntries(scope: ArchiveScope, children: readonly Ar
       scope.signal?.throwIfAborted();
       const becameBusy = new Error("Subagent archive deferred");
       let selected: SessionEntrySummary[] = [];
+      let detached: SessionEntrySummary[] = [];
       try {
         const committed = await settleSessionEntryExactReplacements({
           ...scope,
           sessionKeys,
           update(entries) {
             const archivedAt = Date.now();
-            selected = unprotected(
-              entries.filter(({ sessionKey, entry }) => {
-                const child = observed.get(sessionKey);
-                return (
-                  child &&
-                  entry.sessionId === child.entry.sessionId &&
-                  entry.lifecycleRevision === child.entry.lifecycleRevision &&
-                  archiveParentKey(sessionKey, entry) === child.parentKey
-                );
-              }),
+            const current = entries.filter(({ sessionKey, entry }) => {
+              const child = observed.get(sessionKey);
+              return (
+                child &&
+                entry.archivedAt === undefined &&
+                entry.sessionId === child.entry.sessionId &&
+                entry.lifecycleRevision === child.entry.lifecycleRevision &&
+                archiveParentKey(sessionKey, entry) === child.parentKey
+              );
+            });
+            selected = unprotected(current);
+            detached = current.filter(
+              ({ sessionKey, entry }) =>
+                entry.pinnedAt !== undefined && observed.get(sessionKey)?.orphan === true,
             );
-            return selected.map(({ sessionKey, entry }) => ({
-              sessionKey,
-              entry: mergeSessionEntryPreserveActivity(entry, {
-                archivedAt,
-                ...(isSideChatEntry(entry) ? { $archivedWithParentAt: archivedAt } : {}),
-              }),
-            }));
+            return [
+              ...selected.map(({ sessionKey, entry }) => ({
+                sessionKey,
+                entry: mergeSessionEntryPreserveActivity(entry, {
+                  archivedAt,
+                  ...(isSideChatEntry(entry) ? { $archivedWithParentAt: archivedAt } : {}),
+                }),
+              })),
+              ...detached.map(({ sessionKey, entry }) => ({
+                sessionKey,
+                entry: mergeSessionEntryPreserveActivity(entry, { sidebarRoot: true }),
+              })),
+            ];
           },
           assertCommitAllowed() {
             scope.signal?.throwIfAborted();
@@ -152,7 +167,7 @@ async function archiveSubagentEntries(scope: ArchiveScope, children: readonly Ar
             }
           },
         });
-        return committed.size;
+        return selected.filter(({ sessionKey }) => committed.has(sessionKey)).length;
       } catch (error) {
         if (error !== becameBusy) {
           throw error;
@@ -345,7 +360,7 @@ export async function reconcileSubagentArchivePage(params: {
       if (!parent) {
         if (key === parentKey) {
           if (sideChat && !params.reportOnly) {
-            eligible.push({ ...child, parentKey });
+            eligible.push({ ...child, parentKey, orphan: true });
           } else {
             recordUnresolved(sessionKey);
           }

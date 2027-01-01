@@ -54,7 +54,7 @@ import {
 } from "./app-sidebar-session-menu-renderers.tsx";
 import "../styles/sidebar-menus.css";
 import { canRetryGatewayStatus } from "./gateway-status.ts";
-import { sessionMenuReasons } from "./session-menu-access.ts";
+import { markableHiddenRuns, sessionMenuReasons } from "./session-menu-access.ts";
 import { moveSessionFromMenu } from "./session-menu-move.ts";
 import { SessionMenu, type SessionMenuAction } from "./session-menu-solid.tsx";
 import {
@@ -424,7 +424,7 @@ function renderSidebarMenus(
         const deleteAllowed = createMemo(() => canDeleteSessionRows(rows(), mainKey()));
         const allUnread = createMemo(() =>
           rows().every(
-            (row) => row.unread || (row.subagentSummary?.unreadHiddenRuns?.length ?? 0) > 0,
+            (row) => row.unread || markableHiddenRuns(context()?.gateway.snapshot, row).length > 0,
           ),
         );
         const allArchived = createMemo(() => rows().every((row) => row.archived === true));

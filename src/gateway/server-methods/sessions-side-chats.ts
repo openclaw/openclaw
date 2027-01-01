@@ -1,6 +1,7 @@
 import { finishInterruptedSessionPurges } from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import {
+  isSideChatOf,
   listSideChats,
   wasArchivedWithMainChat,
 } from "../../config/sessions/session-subagent-archive.js";
@@ -63,7 +64,16 @@ export function archiveSideChats(
       archivedWithParent: true,
       context,
       patch: { archived: true },
-      targets: active.map(({ target }) => Object.assign({ commitGuard: () => undefined }, target)),
+      targets: active.map(({ target }) =>
+        Object.assign(
+          {
+            commitGuard: () => undefined,
+            expectedSidebarRoot: false,
+            expectedSidebarParentKey: null,
+          },
+          target,
+        ),
+      ),
     });
     if (!result.ok) {
       return [result.error.message];
@@ -119,6 +129,10 @@ export function deleteSideChats(
     }
     for (const { sessionKey, target, store } of sideChats) {
       try {
+        const current = await readSessionEntryReadOnlyInWorker({ ...store, sessionKey });
+        if (current && !isSideChatOf(current, mainChat.sessionKey)) {
+          continue;
+        }
         const result = await deleteGatewaySession({
           params: { ...target, ...constraints },
           client: null,
