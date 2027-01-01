@@ -156,6 +156,174 @@ it.each([
   expect(isDeliveredCurrentSourceReply(params)).toBe(expected);
 });
 
+const threadUnderInbound = { threadId: "1" };
+it.each([
+  ["a top-level answer after the first reply", {}, {}, true],
+  ["a top-level answer before the first reply", { value: false }, {}, false],
+  ["the first reply itself", {}, { receipt: threadUnderInbound }, true],
+  ["the first reply with only a reply ID", {}, { receipt: { replyToId: "1" } }, true],
+  ["another thread", {}, { receipt: { threadId: "9" } }, false],
+  ["another thread in the parts", {}, { receipt: { parts: [{ threadId: "9" }] } }, false],
+  [
+    "parts in two threads",
+    {},
+    { receipt: { parts: [threadUnderInbound, { threadId: "9" }] } },
+    false,
+  ],
+  ["a failed first reply", {}, { ok: false, status: "failed" }, false],
+  ["another chat", {}, { channelId: "C999" }, false],
+  ["a top-level post from a real thread", { required: true }, {}, false],
+  ["a top-level answer after the first batched reply", { mode: "batched" }, {}, true],
+  [
+    "a top-level answer before the first batched reply",
+    { mode: "batched", value: false },
+    {},
+    false,
+  ],
+] as const)("judges %s by where it went", (_name, context, payload, expected) => {
+  const {
+    value = true,
+    required = false,
+    mode = "first",
+  } = context as {
+    value?: boolean;
+    required?: boolean;
+    mode?: "first" | "batched";
+  };
+  const params = source("slack", "C123", {
+    sourceReplyFinal: true,
+    toolContext: {
+      currentMessageId: "1",
+      currentThreadTs: "1",
+      replyToMode: mode,
+      sameChannelThreadRequired: required,
+      hasRepliedRef: { value },
+    },
+    deliveredPayload: { ok: true, messageId: "2", channelId: "C123", receipt: {}, ...payload },
+  });
+  expect(isDeliveredCurrentSourceReply(params)).toBe(expected);
+});
+
+function installDirectQuotePlugin() {
+  channelPluginMocks.getChannelPlugin.mockReturnValue({
+    threading: { directReplyToPreservesRecipient: true } satisfies NonNullable<
+      ChannelPlugin["threading"]
+    >,
+  });
+}
+
+type QuotedReplyCase = {
+  quoted?: string;
+  chatType?: "direct" | "group";
+  threadTs?: string;
+  deliveredTo?: string;
+  channel?: string;
+  threadsOff?: boolean;
+  withoutTurn?: boolean;
+  poll?: boolean;
+  requestedThread?: string;
+};
+it.each<[string, QuotedReplyCase, { answers: boolean; saved: boolean }]>([
+  ["direct chat quoting a steered message", {}, { answers: false, saved: true }],
+  ["direct chat without a source turn", { withoutTurn: true }, { answers: false, saved: true }],
+  [
+    "direct chat quoting the run's own message",
+    { quoted: "wa-run" },
+    { answers: true, saved: true },
+  ],
+  ["a poll with a quote receipt", { poll: true }, { answers: false, saved: false }],
+  ["explicit thread", { requestedThread: "thread-2" }, { answers: false, saved: false }],
+  ["group quoting another message", { chatType: "group" }, { answers: false, saved: false }],
+  ["direct chat inside a thread", { threadTs: "thread-1" }, { answers: false, saved: false }],
+  [
+    "quote sent to another recipient",
+    { deliveredTo: "+15550002222" },
+    { answers: false, saved: false },
+  ],
+  ["direct chat with threads off", { threadsOff: true }, { answers: false, saved: true }],
+  [
+    "Slack direct chat with threads off",
+    { channel: "slack", threadsOff: true },
+    { answers: false, saved: false },
+  ],
+  ["Feishu direct chat", { channel: "feishu" }, { answers: false, saved: false }],
+])(
+  "keeps saving separate from answering the turn: %s",
+  async (_name, variant, { answers, saved }) => {
+    const { quoted = "wa-steered", chatType = "direct", threadTs, deliveredTo } = variant;
+    if (!variant.channel) {
+      installDirectQuotePlugin();
+    } else {
+      channelPluginMocks.getLoadedChannelPlugin.mockReturnValue({
+        threading: { directReplyToPreservesRecipient: true },
+      });
+      channelPluginMocks.getChannelPlugin.mockReturnValue({ threading: {} });
+    }
+    const params = source(variant.channel ?? "testchat", "+15550001111", {
+      action: variant.poll ? "poll" : "send",
+      sourceReplyFinal: variant.withoutTurn ? undefined : true,
+      idempotencyKey: "send-1",
+      actionParams: {
+        target: "+15550001111",
+        message: "answer",
+        replyTo: quoted,
+        threadId: variant.requestedThread,
+      },
+      toolContext: {
+        currentChatType: chatType,
+        currentMessageId: "wa-run",
+        currentSourceTurnId: variant.withoutTurn ? undefined : "turn-1",
+        ...(threadTs ? { currentThreadTs: threadTs } : {}),
+        ...(variant.threadsOff
+          ? { currentThreadTs: "wa-run", replyToMode: "off", sameChannelThreadRequired: false }
+          : {}),
+      },
+      deliveredPayload: {
+        deliveryStatus: "sent",
+        result: {
+          messageId: "wa-out",
+          toJid: deliveredTo ?? "+15550001111",
+          receipt: { replyToId: quoted, parts: [{ replyToId: quoted }] },
+        },
+      },
+    });
+    expect(isDeliveredCurrentSourceReply(params)).toBe(answers);
+    await expect(mirrorDeliveredSourceReplyToTranscript(params)).resolves.toBe(saved);
+    expect(transcriptMocks.append).toHaveBeenCalledTimes(saved ? 1 : 0);
+    if (saved) {
+      expect(transcriptMocks.append).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionKey: params.sessionKey,
+          text: "answer",
+          idempotencyKey: answers ? "send-1:terminal-receipt:turn-1" : "send-1",
+          deliveryMirror: expect.objectContaining({ final: answers }),
+        }),
+      );
+    }
+  },
+);
+
+const quoteReceipt = { replyToId: "steered" };
+const sentQuote = { messageId: "sent-id", toJid: "peer", receipt: quoteReceipt };
+
+it.each([
+  ["missing delivery", { receipt: quoteReceipt }],
+  ["missing message ID", { ok: true, toJid: "peer", receipt: quoteReceipt }],
+  ["missing recipient", { messageId: "sent-id", receipt: quoteReceipt }],
+  ["mixed recipients", { ...sentQuote, receipt: { ...quoteReceipt, parts: [{ toJid: "other" }] } }],
+  ["another thread", { ...sentQuote, threadId: "another" }],
+  ["partial send", { ...sentQuote, ...partial }],
+  ["failed send", { ...sentQuote, ...failed }],
+] as const)("does not save a quoted reply with %s", async (_name, deliveredPayload) => {
+  installDirectQuotePlugin();
+  const params = source("testchat", "peer", {
+    toolContext: { currentChatType: "direct", currentMessageId: "original" },
+    deliveredPayload,
+  });
+  await expect(mirrorDeliveredSourceReplyToTranscript(params)).resolves.toBe(false);
+  expect(transcriptMocks.append).not.toHaveBeenCalled();
+});
+
 it("keeps a non-send action outside transcript ownership", async () => {
   const params = source("testchat", "direct:user-1", {
     action: "thread-reply",

@@ -272,7 +272,17 @@ async function writeWorkspacePatch(root: string, baseTree: string, currentTree: 
   const outputPath = path.join(root, ".git", "workspace.patch");
   await writeWorkspaceGitOutput({
     root,
-    args: ["diff", "--binary", "--full-index", "--no-renames", baseTree, currentTree, "--"],
+    args: [
+      "diff-tree",
+      "-r",
+      "-p",
+      "--binary",
+      "--full-index",
+      "--no-renames",
+      baseTree,
+      currentTree,
+      "--",
+    ],
     outputPath,
     maxBytes: MAX_RECONCILIATION_TOTAL_BYTES,
     limitError: "Cloud workspace patch exceeds its byte limit",
@@ -368,7 +378,7 @@ export async function applyWorkspacePatch(params: {
       params.root,
       args,
       params.patch,
-      { GIT_DIR: path.join(temporary, ".git") },
+      { GIT_DIR: path.join(temporary, ".git"), LC_ALL: "C" },
       params.assertCurrent,
     );
   });
@@ -384,7 +394,9 @@ function validateJournalSnapshot(journal: WorkerWorkspaceReconciliationJournal):
   }
 }
 
-async function createWorkspaceRecoveryPatch(params: WorkspaceRecoveryContext): Promise<Uint8Array> {
+async function createWorkspaceRecoveryPatch(
+  params: WorkspaceRecoveryContext,
+): Promise<{ patch: Uint8Array; cutOffAdditions: string[] }> {
   return await withWorkspaceGitDirectory("recovery", async (temporary) => {
     await requireGit(temporary, ["init", "--quiet", "--object-format=sha1"]);
     await requireGit(temporary, ["index-pack", "--stdin"], params.journal.basePack);
@@ -401,15 +413,14 @@ async function createWorkspaceRecoveryPatch(params: WorkspaceRecoveryContext): P
       }
     }
     const actualEntries: WorkerWorkspaceManifestEntry[] = [];
+    const cutOffAdditions: string[] = [];
     const actualNodes = await readWorkspaceNodes(params.root, [...paths]);
     for (const entryPath of [...paths].toSorted()) {
       const actual = actualNodes.get(entryPath);
       if (!actual) {
-        const baseEntry = baseByPath.get(entryPath);
-        const appliedEntry = appliedByPath.get(entryPath);
-        if (baseEntry && appliedEntry) {
-          throw workspaceRecoveryConflict(entryPath);
-        }
+        // Git may have removed this file mid-apply, or someone deleted it since. #108398 refused
+        // both to protect the deletion. Restore instead: a returned file is easy to delete again,
+        // while a refused undo leaves the chat stuck.
         continue;
       }
       const baseEntry = baseByPath.get(entryPath);
@@ -420,6 +431,15 @@ async function createWorkspaceRecoveryPatch(params: WorkspaceRecoveryContext): P
       }
       if (appliedEntry && sameEntry(actual, appliedEntry)) {
         actualEntries.push(appliedEntry);
+        continue;
+      }
+      if (
+        !baseEntry &&
+        appliedEntry?.type === "file" &&
+        actual.type === "file" &&
+        actual.size < appliedEntry.size
+      ) {
+        cutOffAdditions.push(entryPath);
         continue;
       }
       const isJournalDirectory =
@@ -455,7 +475,10 @@ async function createWorkspaceRecoveryPatch(params: WorkspaceRecoveryContext): P
           source: { root: temporary, tree: params.journal.baseTree },
         })
       : params.journal.baseTree;
-    return await readWorkspacePatch(temporary, actualTree, recoveryBaseTree);
+    return {
+      patch: await readWorkspacePatch(temporary, actualTree, recoveryBaseTree),
+      cutOffAdditions,
+    };
   });
 }
 
@@ -689,7 +712,7 @@ export async function recoverWorkerWorkspaceReconciliation(params: {
     return;
   } catch {}
   await assertWorkspaceRecoveryDirectoriesRecoverable(recovery);
-  const recoveryPatch = await createWorkspaceRecoveryPatch(recovery);
+  const { patch: recoveryPatch, cutOffAdditions } = await createWorkspaceRecoveryPatch(recovery);
   await prepareNonDirectoryTargets(
     root,
     journal.baseEntries,
@@ -698,6 +721,29 @@ export async function recoverWorkerWorkspaceReconciliation(params: {
     params.buildCacheInputs !== undefined,
   );
   await applyWorkspacePatch({ root, patch: recoveryPatch, assertCurrent: params.assertCurrent });
+  if (cutOffAdditions.length > 0) {
+    const workspaceRoot = await openFsSafeRoot(root, {
+      assertBeforeMutation: params.assertCurrent,
+    });
+    const baseDirectories = new Set(journal.baseDirectories ?? []);
+    for (const entry of journal.baseEntries) {
+      for (const ancestor of workspacePathAncestors(entry.path)) {
+        baseDirectories.add(ancestor);
+      }
+    }
+    for (const entryPath of cutOffAdditions) {
+      const addedAncestor = [...workspacePathAncestors(entryPath)].find(
+        (ancestor) => !baseDirectories.has(ancestor),
+      );
+      const backupDirectory = path.posix.dirname(addedAncestor ?? entryPath);
+      const backupName = `${path.posix.basename(entryPath)}.openclaw-cut-off-${Date.now()}`;
+      await workspaceRoot.move(
+        entryPath,
+        backupDirectory === "." ? backupName : `${backupDirectory}/${backupName}`,
+        { overwrite: false },
+      );
+    }
+  }
   await restoreWorkspaceJournalDirectories(recovery);
   await assertWorkspaceRecoveryBase(recovery);
 }

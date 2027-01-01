@@ -1,5 +1,6 @@
 import { getSafeSessionStorage } from "../../local-storage.ts";
 import type { SessionState } from "../sessions/session-capability.ts";
+import { retireMirroredSession } from "./outbox-mirror.ts";
 import {
   nextDraftRevision,
   readDraftRevisionState,
@@ -60,6 +61,7 @@ export function retireStoredComposerDrafts(
       }
       const scope = { sessionKey: target.key, agentId: target.agentId };
       const storeSessionKey = storedChatOutboxScopeKey(scope);
+      retireMirroredSession(storageTarget, storeSessionKey, target.retireBeforeRevision);
       const session = store.sessions[storeSessionKey];
       const storedRevision = session?.draftRevision ?? 0;
       const currentRevision = readDraftRevisionState(

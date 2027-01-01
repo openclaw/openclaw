@@ -8,30 +8,26 @@ import { expect, it } from "vitest";
 import { readAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { shouldCompact } from "../../plugin-sdk/agent-core.js";
 import { readModelFallbackNotice } from "../../shared/model-fallback-notice.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { useNativeProcessFixture } from "../harness/acp-native-process.test-support.js";
+import { stageCompiledAcpPlugins } from "./acpx-compiled-plugins.test-support.js";
+import { acpxGeminiFallbackEntrypoints } from "./acpx-gemini-fallback-runtime.test-support.js";
 import type { AgentCommandOpts } from "./types.js";
 
-// Match the compiled plugin loader's host module realm so its private turn authority is shared.
-const requireHost = createRequire(import.meta.url);
-const { setRuntimeConfigSnapshot } = requireHost(
-  "../../config/runtime-snapshot.ts",
-) as typeof import("../../config/runtime-snapshot.js");
-const { upsertSessionEntry, getSessionEntryAsync } = requireHost(
-  "../../plugin-sdk/session-store-runtime.ts",
-) as typeof import("../../plugin-sdk/session-store-runtime.js");
-const { readVisibleSessionTranscriptMessageEntries } = requireHost(
-  "../../plugin-sdk/session-transcript-runtime.ts",
-) as typeof import("../../plugin-sdk/session-transcript-runtime.js");
-const { agentCommandFromSystem } = requireHost(
-  "../agent-command.ts",
-) as typeof import("../agent-command.js");
-const { retirePreparedModelRuntimeAgent } = requireHost(
-  "../prepared-model-runtime.ts",
-) as typeof import("../prepared-model-runtime.js");
+const {
+  agentCommandFromSystem,
+  getSessionEntryAsync,
+  readVisibleSessionTranscriptMessageEntries,
+  retirePreparedModelRuntimeAgent,
+  setRuntimeConfigSnapshot,
+  upsertSessionEntry,
+} = createRequire(import.meta.url)(
+  fileURLToPath(resolveRuntimeWorkerUrl(acpxGeminiFallbackEntrypoints.host)),
+) as typeof import("./acpx-gemini-fallback-host.test-support.js");
 
 useNativeProcessFixture();
 
@@ -157,6 +153,7 @@ for (const item of [
 ]) process.stdout.write(JSON.stringify(item) + "\\n");
 `,
         );
+        const compiledPlugins = await stageCompiledAcpPlugins(state, ["acpx", "google"]);
         const bin = state.path("bin");
         await fs.mkdir(bin);
         if (process.platform === "win32") {
@@ -174,7 +171,10 @@ for (const item of [
           abortSignal: signal,
         });
         await withEnvAsync(
-          { PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}` },
+          {
+            ...compiledPlugins,
+            PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+          },
           async () => {
             try {
               const initial = await runCommand(cfg, options("Establish Gemini."));

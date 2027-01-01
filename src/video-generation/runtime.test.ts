@@ -243,6 +243,7 @@ it("uses a provider URL when the same video asset has an empty buffer", async ()
 
 it("overlays selected-model capabilities before option guards and normalization", async () => {
   let seenCapabilityLookupTimeoutMs: number | undefined;
+  let seenCapabilityLookupProviderOptions: Record<string, unknown> | undefined;
   const requests = useCapturingProvider({
     id: "openrouter",
     capabilities: {
@@ -256,6 +257,7 @@ it("overlays selected-model capabilities before option guards and normalization"
     },
     resolveModelCapabilities: async (ctx) => {
       seenCapabilityLookupTimeoutMs = ctx.timeoutMs;
+      seenCapabilityLookupProviderOptions = ctx.providerOptions;
       return {
         providerOptions: { seed: "number", draft: "boolean", camera_fixed: "boolean" },
         generate: {
@@ -287,6 +289,11 @@ it("overlays selected-model capabilities before option guards and normalization"
     timeoutMs: 120_000,
   });
   expect(seenCapabilityLookupTimeoutMs).toBe(5_000);
+  expect(seenCapabilityLookupProviderOptions).toEqual({
+    seed: 42,
+    draft: true,
+    camera_fixed: false,
+  });
   expect(result.ignoredOverrides).toEqual([{ key: "audio", value: true }]);
   expect(result.normalization).toEqual({
     durationSeconds: { requested: 5.4, applied: 6, supportedValues: [4, 6, 8] },

@@ -147,6 +147,24 @@ const discordActionFieldSchemas: readonly ChannelMessageToolSchemaContribution[]
     categoryId: optionalStringSchema(),
     clearParent: optionalBooleanSchema("Clear parent/category when supported."),
   }),
+  actionFields(["channel-edit"], {
+    availableTags: Type.Optional(
+      Type.Array(
+        Type.Object({
+          id: optionalStringSchema(),
+          name: Type.String(),
+          emoji_name: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+          emoji_id: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+          moderated: Type.Optional(Type.Boolean()),
+        }),
+        {
+          minItems: 1,
+          description:
+            "Complete, nonempty replacement list of forum/media tags. Include IDs for tags to retain.",
+        },
+      ),
+    ),
+  }),
 ];
 
 export const discordMessageActions: ChannelMessageActionAdapter = {

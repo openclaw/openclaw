@@ -374,7 +374,7 @@ export const contract = defineFeatureContract({
     save_page: {
       kind: "action",
       description:
-        "Create or edit a page in the authorized scope. requestId must be a generated lowercase UUID, never a source ID or slug; it may be omitted only during a host pre-compaction memory flush, when Knowledge derives it from the flush ID and normalized title. Creates omit id/expectedRevision/expectedHash; edits require all three from knowledge_record. Reuse requestId and identical payload for retries; inspect knowledge_mutation after an uncertain result. Calls share a serialized service lane, not a multi-record transaction. Aliases, tags, dependencies and fields replace their collections when supplied (empty clears); omission preserves on edit. To change only aliases, use knowledge_annotate aliases. Optional expectedOntologyFingerprint fences the observed schema. Append file evidence returned by knowledge_attach using attachments (no count cap). Legacy source text remains supported; saved pages are immediately available with no approval step. A published receipt is a completed save; accepted publication conflicts retain recovery material and block publication. Requests rejected before acceptance are not saved." +
+        "Create or edit a page in the authorized scope. requestId must be a generated lowercase UUID, never a source ID or slug; it may be omitted only during a host pre-compaction memory flush, when Knowledge derives it from the flush ID and normalized title. Creates omit id/expectedRevision/expectedHash; edits require all three from knowledge_record. Reuse requestId and identical payload for retries; inspect knowledge_mutation after an uncertain result. Calls share a serialized service lane, not a multi-record transaction. Aliases, tags, dependencies and fields replace their collections when supplied (empty clears); omission preserves on edit. To change only aliases, use knowledge_annotate aliases. Optional expectedOntologyFingerprint fences the observed schema. attachments (no count cap): evidence returned by knowledge_attach, or only {source,start_line,end_line} for saved evidence with a source ID. Legacy source text remains supported; saved pages are immediately available with no approval step. A published receipt is a completed save; accepted publication conflicts retain recovery material and block publication. Requests rejected before acceptance are not saved." +
         BUDGET_NOTE,
       input: SavePage,
       output: receipt,
@@ -436,7 +436,7 @@ export const contract = defineFeatureContract({
     correct: {
       kind: "action",
       description:
-        "Correct one active claim or relationship with authorization. Copy its search correctionRef unchanged and omit id and expected fields, or supply verified fields individually. A verbatim userExcerpt keeps kind and subjects. A date edit keeps text and evidence unless replaced. Use a full replacement for beliefs or structured fields. Read authored text at offset 0. Strip excerpt, excerptTruncated and verified from citations. Missing assertionOrigin means source. One write supersedes the original. Exact retries recover the receipt.",
+        "Correct one claim or relationship with authorization. Use correctionRef alone or id and verified expected fields from knowledge_record and knowledge_status. Read knowledge_record with includeEvidence=true and offset=0. If evidence lacks source, copy the full citation without excerpt, excerptTruncated or verified. Title defaults to body. claim_kind and assertion_origin carry over. Compact citations keep links. Pass entities with full citations. Set saved fields or list removals in clear. Supply attribution if citations differ. Use userExcerpt for direct statements, body and evidence for beliefs or structured fields.",
       input: CorrectAgentInput,
       output: receipt,
       tool: { name: "knowledge_correct", label: "Correct knowledge" },
@@ -479,7 +479,7 @@ export const contract = defineFeatureContract({
     recall: {
       kind: "action",
       description:
-        "Agent tool for explicit automatic-recall approval, in owner-private conversations or conversations an owner granted saves to private knowledge. Set a short summary plus optional trigger phrases, importance and host project keys on one exact active record; the service supplies approval identity/time. Source and agent-inference claims cannot be approved. Clear removes recall metadata. Revision/hash preconditions and exact request replay use the normal publication receipt and local Git checkpoint path. Corrections do not inherit approval.",
+        "Agent tool for explicit automatic-recall approval, in owner-private conversations or conversations an owner granted saves to private knowledge. Set a short summary plus trigger phrases, optional importance and project keys limiting the triggers on one exact active record; the service supplies approval identity/time. Source and agent-inference claims cannot be approved. Clear removes recall metadata. Revision/hash preconditions and exact request replay use the normal publication receipt and local Git checkpoint path. Corrections do not inherit approval.",
       input: RecallInput,
       output: receipt,
       tool: { name: "knowledge_recall", label: "Curate automatic recall" },

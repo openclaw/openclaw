@@ -53,7 +53,12 @@ export function createWorkerRuntimeInstallProgressPublisher(params: {
             if (stopped) {
               return;
             }
-            const observations = Array.from(nodeIds, (nodeId) => params.readInstall(nodeId));
+            const observedEnvironmentIds = new Set<string>();
+            for (const nodeId of nodeIds) {
+              for (const environmentId of params.readInstall(nodeId)?.environmentIds ?? []) {
+                observedEnvironmentIds.add(environmentId);
+              }
+            }
             for (const placement of placements.values()) {
               const environment = placement.environmentId
                 ? params.environments.get(placement.environmentId)
@@ -75,9 +80,7 @@ export function createWorkerRuntimeInstallProgressPublisher(params: {
               }
               if (
                 placement.state === "provisioning" &&
-                observations.some((observation) =>
-                  observation?.environmentIds.includes(environment.environmentId),
-                )
+                observedEnvironmentIds.has(environment.environmentId)
               ) {
                 markDiagnosticRunProgress({
                   sessionId: placement.sessionId,

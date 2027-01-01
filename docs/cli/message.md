@@ -120,7 +120,7 @@ openclaw message send --channel discord \
 | `--delivery <json>`     | Delivery preferences.                                                                                                          |
 | `--reply-to <id>`       | Reply to a message. On Slack, a thread timestamp.                                                                              |
 | `--thread-id <id>`      | Telegram forum topic, or Slack thread timestamp.                                                                               |
-| `--force-document`      | Send images and videos without channel compression (Slack, Telegram, WhatsApp).                                                |
+| `--force-document`      | Send images and videos without channel compression (Slack, Telegram, WhatsApp). On WhatsApp, also send audio as a document.    |
 | `--silent`              | Send without a notification (Telegram, Discord).                                                                               |
 | `--gif-playback`        | Play a video as a GIF (WhatsApp).                                                                                              |
 
@@ -229,6 +229,11 @@ Private archived threads are not listed. If you know a thread's id, read it with
 | `timeout`                 | `--guild-id`, `--user-id`                    | `--duration-min` or `--until` (leave out both to end the timeout), `--reason`                 |
 | `kick`                    | `--guild-id`, `--user-id`                    | `--reason`                                                                                    |
 | `ban`                     | `--guild-id`, `--user-id`                    | `--delete-days`, `--reason`                                                                   |
+
+If both `--duration-min` and a nonblank `--until` are set for `timeout`, `--until` takes
+precedence and a warning is printed on stderr. Pass only one of them to avoid the
+warning. An empty or whitespace-only `--until` is treated as unset: no warning is
+printed and `--duration-min` is used.
 
 ### Broadcast
 

@@ -1,15 +1,20 @@
 import SwiftUI
 
 struct ChatReplyPreview: View {
+    @Environment(OpenClawChatViewModel.self) private var model: OpenClawChatViewModel?
     let target: OpenClawChatReplyTarget
     let onCancel: () -> Void
 
     var body: some View {
+        let senderLabel = self.target.displaySender(in: self.model)
         let preview = ChatReplyQuote.previewText(self.target.text)
         HStack(spacing: 6) {
             Image(systemName: "message")
                 .foregroundStyle(.secondary)
-            Text(String(format: String(localized: "Replying to %@"), self.target.senderLabel))
+            if let avatar = target.avatar {
+                ChatReplyAvatar(source: avatar, name: senderLabel)
+            }
+            Text(String(format: String(localized: "Replying to %@"), senderLabel))
                 .font(OpenClawChatTypography.captionSemiBold)
                 .lineLimit(1)
             Text(preview.text + (preview.isTruncated ? "..." : ""))
@@ -32,17 +37,22 @@ struct ChatReplyPreview: View {
 
 #if os(iOS)
 struct ChatReplyPill: View {
+    @Environment(OpenClawChatViewModel.self) private var model: OpenClawChatViewModel?
     let target: OpenClawChatReplyTarget
     let onCancel: () -> Void
     @ScaledMetric(relativeTo: .subheadline) private var height = ChatActivityPillMetrics.height
 
     var body: some View {
+        let senderLabel = self.target.displaySender(in: self.model)
         HStack(spacing: 4) {
             Image(systemName: "arrow.turn.up.left")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            Text(String(format: String(localized: "Replying to %@"), self.target.senderLabel))
+            if let avatar = target.avatar {
+                ChatReplyAvatar(source: avatar, name: senderLabel)
+            }
+            Text(String(format: String(localized: "Replying to %@"), senderLabel))
                 .font(OpenClawChatTypography.footnoteSemiBold)
                 .lineLimit(1)
                 .truncationMode(.tail)

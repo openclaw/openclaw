@@ -115,6 +115,20 @@ const routes = [
     style: undefined,
     extra: [true, "low"],
   },
+  {
+    name: "ClawRouter GPT-5",
+    provider: "clawrouter",
+    modelId: "openai/gpt-5.5",
+    api: "openai-responses",
+    baseUrl: "https://clawrouter.openclaw.ai/v1",
+    runtime: "openclaw",
+    authMode: "api-key",
+    authRequirement: "api-key",
+    personality: "off",
+    behavior: behaviorBytes,
+    style: friendlyBytes,
+    extra: [undefined, "low"],
+  },
 ] as const;
 
 describe("model profile parity at attempt preparation", () => {

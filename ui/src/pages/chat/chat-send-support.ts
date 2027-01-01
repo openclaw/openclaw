@@ -1,3 +1,4 @@
+import { isBangCommandInput } from "../../../../src/shared/bash-command-input.ts";
 import type { SessionsListResult } from "../../api/types.ts";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import type { RetainedChatSubmission } from "../../app/chat-submissions.ts";
@@ -89,7 +90,7 @@ export function acceptsChatAmbientContext(
   message: string,
   intent?: ChatQueueItem["intent"],
 ): boolean {
-  return !intent && !message.startsWith("/") && !message.startsWith("!");
+  return !intent && !message.startsWith("/") && !isBangCommandInput(message);
 }
 
 function requiresChatInputConsumption(item: ChatQueueItem): boolean {
@@ -214,6 +215,7 @@ export function retireDeliveredQueuedUserTurn(
   runId: string | undefined,
   scope: StoredChatOutboxScope,
   options?: {
+    terminalError?: boolean;
     retainUntilConsumed?: boolean;
     inputConsumed?: boolean;
     routingSessionKey?: string;
@@ -232,6 +234,9 @@ export function retireDeliveredQueuedUserTurn(
       : readDeliveredQueuedChatSendForRun(host, runId, scope);
   if (stored === "storage-failed") {
     return stored;
+  }
+  if (options?.terminalError && stored?.sendState === "held") {
+    return "retained";
   }
   const routingSessionKey =
     options?.routingSessionKey ??
@@ -286,7 +291,6 @@ export function retireDeliveredQueuedUserTurn(
     const submission = submissions.retain({
       kind: "delivered",
       deliveryKey,
-      requestOrder: remembered?.kind === "delivered" ? remembered.requestOrder : undefined,
       owner,
       sessionKey,
       agentId: stored.agentId,

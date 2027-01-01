@@ -866,6 +866,58 @@ describe("diagnostic support export", () => {
     expect(combined).toContain("health snapshot failed");
   });
 
+  it("hides chat names in config errors from the status, health, log and config file", async () => {
+    const error = "channels.slack.channels.zebrahaus.requireMention: must be boolean";
+    const cleaned = "channels.slack.channels.<redacted>: must be boolean";
+    const configPath = path.join(tempDir, "openclaw.json");
+    writeJson(configPath, {});
+    const originalStatSync = fs.statSync.bind(fs);
+    vi.spyOn(fs, "statSync").mockImplementation((target, options) => {
+      if (target === configPath) {
+        throw new Error(error);
+      }
+      return originalStatSync(target, options as never);
+    });
+    const file = path.join(tempDir, "logs", "openclaw.log");
+    vi.mocked(logTailModule.readConfiguredLogTail).mockResolvedValue({
+      ...emptyLogTail(file),
+      lines: [JSON.stringify({ level: "warn", msg: error })],
+    });
+    const entries = await exportEntries({
+      readStatusSnapshot: async () => ({
+        config: {
+          cli: {
+            issues: [
+              { path: "channels.slack.channels.zebrahaus.x", message: "must be boolean" },
+              { path: "channels.modelByChannel.slack.Team: zebrahaus", message: "expected string" },
+              { path: "tools.web.x_search", message: "expected object" },
+            ],
+          },
+        },
+      }),
+      readHealthSnapshot: async () => {
+        throw new Error(error);
+      },
+    });
+
+    expect(readJsonEntry(entries, "status/gateway-status.json")).toHaveProperty(
+      "data.config.cli.issues",
+      [
+        { path: "channels.slack.channels.<redacted>", message: "<redacted>" },
+        { path: "channels.modelByChannel.slack.<redacted>", message: "<redacted>" },
+        { path: "tools.web.x_search", message: "<redacted>" },
+      ],
+    );
+    for (const name of [
+      "health/gateway-health.json",
+      "logs/openclaw-sanitized.jsonl",
+      "config/shape.json",
+    ]) {
+      expect(entries[name], name).toContain(cleaned);
+    }
+    expect(Object.values(entries).join("\n")).not.toContain("zebrahaus");
+  });
+
   it("keeps writing when log tail collection fails", async () => {
     const fakeToken = "sk-test-log-tail-secret-token-1234567890";
     vi.mocked(logTailModule.readConfiguredLogTail).mockRejectedValue(
@@ -953,6 +1005,49 @@ describe("diagnostic support export", () => {
       expect(result.path).toBe(path.join(fs.realpathSync(physical), "bundle.zip"));
       expect(fs.existsSync(result.path)).toBe(true);
       expect(fs.existsSync(path.join(tempDir, "bundle.zip"))).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "rejects a directory suffix on an existing output file without replacing it",
+    async () => {
+      const subdir = path.join(tempDir, "sub");
+      const outputPath = path.join(tempDir, "existing.zip");
+      fs.mkdirSync(subdir);
+      fs.writeFileSync(outputPath, "marker");
+
+      for (const candidate of [`${outputPath}/`, `${outputPath}/.`, `${subdir}/../existing.zip/`]) {
+        await expect(writeDiagnosticSupportExport({ outputPath: candidate })).rejects.toMatchObject(
+          {
+            code: "ENOTDIR",
+          },
+        );
+        expect(fs.readFileSync(outputPath, "utf8")).toBe("marker");
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "writes into directories with a directory suffix and still replaces a plain file path",
+    async () => {
+      const expectedName = `openclaw-diagnostics-2026-04-22T12-00-01-000Z-${process.pid}.zip`;
+      for (const [directoryName, suffix] of [
+        ["exports-slash", "/"],
+        ["exports-dot", "/."],
+      ] as const) {
+        const directory = path.join(tempDir, directoryName);
+        fs.mkdirSync(directory);
+        const result = await writeDiagnosticSupportExport({ outputPath: `${directory}${suffix}` });
+        expect(result.path).toBe(path.join(directory, expectedName));
+        expect(fs.existsSync(result.path)).toBe(true);
+      }
+
+      const filePath = path.join(tempDir, "explicit.zip");
+      fs.writeFileSync(filePath, "old export");
+      const result = await writeDiagnosticSupportExport({ outputPath: filePath });
+      expect(result.path).toBe(filePath);
+      const zip = await JSZip.loadAsync(fs.readFileSync(filePath));
+      expect(zip.file("manifest.json")).toBeTruthy();
     },
   );
 

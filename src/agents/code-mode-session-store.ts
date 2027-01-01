@@ -48,20 +48,24 @@ type ReplaySnapshot = {
   projection: Projection;
   sessionKey: string;
   bytes: number;
+  retention: number;
   unregister: () => void;
 };
 const replaySnapshots = resolveGlobalSingleton<{
   entries: Map<string, ReplaySnapshot>;
   unsubscribe: (() => void) | undefined;
+  evictedRetention: number;
 }>(
   Symbol.for("openclaw.codeModeReplaySnapshots"),
   () => ({
     entries: new Map<string, ReplaySnapshot>(),
     unsubscribe: undefined,
+    evictedRetention: 0,
   }),
   (cache) => {
     cache.unsubscribe?.();
     cache.unsubscribe = undefined;
+    cache.evictedRetention = 0;
     for (const snapshot of cache.entries.values()) {
       snapshot.unregister();
     }
@@ -115,6 +119,35 @@ function replayAdmitted(
   if (bytes > maxBytes) {
     return projection;
   }
+  const retention = replaySnapshots.evictedRetention + version.rawSeq;
+  let retainedBytes = bytes;
+  let retainedCount = 1;
+  for (const snapshot of replaySnapshots.entries.values()) {
+    retainedBytes += snapshot.bytes;
+    retainedCount++;
+  }
+  const evicted: [string, ReplaySnapshot][] = [];
+  for (const entry of [...replaySnapshots.entries].toSorted(
+    (left, right) => left[1].retention - right[1].retention,
+  )) {
+    if ((retainedCount <= 16 && retainedBytes <= maxBytes) || entry[1].retention > retention) {
+      break;
+    }
+    evicted.push(entry);
+    retainedCount--;
+    retainedBytes -= entry[1].bytes;
+  }
+  if (retainedCount > 16 || retainedBytes > maxBytes) {
+    replaySnapshots.evictedRetention = retention;
+    return projection;
+  }
+  for (const [scope, snapshot] of evicted) {
+    replaySnapshots.evictedRetention = Math.max(
+      replaySnapshots.evictedRetention,
+      snapshot.retention,
+    );
+    discardReplaySnapshot(scope);
+  }
   replaySnapshots.unsubscribe ??= sessionChanges.subscribeFacts((change) => {
     if ("all" in change || change.facts?.kind === "removed") {
       for (const [scope, snapshot] of replaySnapshots.entries) {
@@ -135,19 +168,9 @@ function replayAdmitted(
     projection,
     sessionKey: binding.actor.target.sessionKey,
     bytes,
+    retention,
     unregister,
   });
-  let retainedBytes = 0;
-  for (const snapshot of replaySnapshots.entries.values()) {
-    retainedBytes += snapshot.bytes;
-  }
-  for (const [scope, snapshot] of replaySnapshots.entries) {
-    if (replaySnapshots.entries.size <= 16 && retainedBytes <= maxBytes) {
-      break;
-    }
-    retainedBytes -= snapshot.bytes;
-    discardReplaySnapshot(scope);
-  }
   return projection;
 }
 

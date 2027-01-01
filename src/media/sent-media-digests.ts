@@ -5,19 +5,38 @@ import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { sha256File, sha256Hex } from "../infra/crypto-digest.js";
 
 export const sentMediaDigestsKey = Symbol.for("openclaw.messageDelivery.sentMediaDigests");
-type SentMediaDigests = { [sentMediaDigestsKey]?: ReadonlyMap<string, string> };
+type SentMediaDigests = {
+  [sentMediaDigestsKey]?: ReadonlyMap<string, string>;
+  allMediaDelivered?: boolean;
+};
 export const sentMediaDigestScope = new AsyncLocalStorage<Map<string, string>>();
+
+function sentMediaDigest(data: Buffer): string {
+  return `${data.length}:${sha256Hex(data)}`;
+}
+
+export function createDeliveredMediaContentMatcher(
+  data: Buffer,
+): (send: object & SentMediaDigests) => boolean {
+  const digest = sentMediaDigest(data);
+  return (send) =>
+    send.allMediaDelivered === true &&
+    [...(send[sentMediaDigestsKey]?.values() ?? [])].includes(digest);
+}
 
 export function recordSentMediaDigest(filePath: string, data: Buffer): void {
   const digests = sentMediaDigestScope.getStore();
   if (digests) {
-    const digest = `${data.length}:${sha256Hex(data)}`;
+    const digest = sentMediaDigest(data);
     digests.set(filePath, (digests.get(filePath) ?? digest) === digest ? digest : "");
   }
 }
 
 export function copySentMediaDigests(owner?: object & SentMediaDigests): SentMediaDigests {
-  return { [sentMediaDigestsKey]: owner?.[sentMediaDigestsKey] };
+  const digests = owner?.[sentMediaDigestsKey];
+  return digests
+    ? { [sentMediaDigestsKey]: digests, allMediaDelivered: owner.allMediaDelivered }
+    : {};
 }
 
 export async function findRewrittenSentMedia(owner: object & SentMediaDigests): Promise<string[]> {

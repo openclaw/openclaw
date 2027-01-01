@@ -19,7 +19,11 @@ import {
   recordAgentDeletionRecoveryHolds,
   resolveAgentDeletionRecoveryHolds,
 } from "./agent-deletion-journal-recovery.js";
-import { getPreparedAgentDeletionDiscovery } from "./agent-deletion-journal-status.js";
+import {
+  getPreparedAgentDeletionDiscovery,
+  getPreparedAgentDeletionJournalStatus,
+  invalidateAgentDeletionJournalStatus,
+} from "./agent-deletion-journal-status.js";
 import {
   completeAgentDeletionJournalInDatabase as completeJournal,
   updateAgentDeletionJournalPathsInDatabase as updateJournalPaths,
@@ -130,6 +134,36 @@ it.each(["runtime", "runtime-discovery", "maintenance", "legacy"] as const)(
     });
   },
 );
+
+it("prepares unfinished deletions from a discovery snapshot until a newer status is known", async () => {
+  await withState({ scenario: "minimal" }, async (state) => {
+    const options = { env: state.env };
+    const { path: statePath } = openStateDb(options);
+    const ids = ["completed", "removed", "invalidated", "finished"];
+    for (const id of ids) {
+      beginJournal(journalInput(state, id), options);
+    }
+    writeState((writer) => {
+      completeJournal(writer, "finished", "delete-finished");
+      writer.db.exec("UPDATE agent_deletion_journal SET agent_id = 'earlier-' || agent_id");
+    }, options);
+    const discover = () => prepareSnapshot(options, "runtime-discovery").read();
+    const statuses = () =>
+      ids.map((id) => getPreparedAgentDeletionJournalStatus(statePath, `earlier-${id}`));
+    await discover();
+    expect(statuses()).toEqual(["pending", "pending", "pending", undefined]);
+    writeState((writer) => {
+      completeJournal(writer, "earlier-completed", "delete-completed");
+    }, options);
+    expect(removeJournal("earlier-removed", "delete-removed", options)).toBe(true);
+    await discover();
+    expect(statuses()).toEqual(["complete", "absent", "pending", undefined]);
+    writeState((writer) => {
+      invalidateAgentDeletionJournalStatus(writer.db, "earlier-invalidated");
+    }, options);
+    expect(statuses()).toEqual(["complete", "absent", undefined, undefined]);
+  });
+});
 
 it("reads fresh deletion and surviving-owner facts from its captured source without host SQL", async () => {
   await withState({ scenario: "minimal" }, async (state) => {

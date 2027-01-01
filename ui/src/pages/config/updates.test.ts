@@ -799,6 +799,26 @@ describe("renderUpdates", () => {
   });
 
   it.each([
+    undefined,
+    { kind: "git", upstreamRef: "origin/release", upstreamSha: "a".repeat(40), commitsBehind: 3 },
+  ] as const)("shows only the installed Git kind with target %j", (target) => {
+    renderUpdates({
+      update: {
+        updateSchedule: { channel: "stable", autoEnabled: false, install: { kind: "git" }, target },
+        updateAvailable: null,
+      },
+    });
+    if (target) {
+      expect(now().querySelector(".updates-event__title")?.textContent).toBe(
+        "3 new commits on release",
+      );
+    }
+    expect(row("Installed as").querySelector(".settings-row__control")?.textContent).toBe(
+      "Git checkout",
+    );
+  });
+
+  it.each([
     [{ status: "current" }, "Up to date"],
     [{ status: "behind", commitsBehind: 3 }, "3 new commits on main"],
     [{ status: "ahead", commitsAhead: 2 }, "2 commits ahead of tracked upstream"],
@@ -814,7 +834,9 @@ describe("renderUpdates", () => {
     });
 
     expect(now().querySelector(".updates-event__title")?.textContent).toBe(title);
-    expect(text("Installed as")).toContain("Git checkout on main");
+    expect(row("Installed as").querySelector(".settings-row__control")?.textContent).toBe(
+      "Git checkout",
+    );
   });
 
   it.each([

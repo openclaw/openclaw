@@ -16,6 +16,14 @@ import { prepareGatewayServiceInstall } from "./gateway-service-setup.js";
 const mocks = vi.hoisted(() => ({
   resolvePreferredBunPath: vi.fn(),
   runGlobalPackageUpdateSteps: vi.fn(),
+  installGatewayTerminalCli:
+    vi.fn<typeof import("../daemon/terminal-cli.js").installGatewayTerminalCli>(),
+}));
+
+// mock-isolation: Terminal publication has separate filesystem and native-shell coverage.
+vi.mock("../daemon/terminal-cli.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/terminal-cli.js")>()),
+  installGatewayTerminalCli: mocks.installGatewayTerminalCli,
 }));
 
 vi.mock("node:fs", async (importOriginal) =>
@@ -83,6 +91,9 @@ describe("Gateway service planned from a disposable npx CLI", () => {
     argv = process.argv;
     process.argv = ["node", path.join(npxPackage, "openclaw.mjs"), "gateway", "install"];
     events.length = 0;
+    mocks.installGatewayTerminalCli.mockImplementation(async () => {
+      events.push("terminal-installed");
+    });
     stagedFiles = undefined;
     mocks.runGlobalPackageUpdateSteps.mockImplementation(
       async (params: {
@@ -293,6 +304,7 @@ describe("Gateway service planned from a disposable npx CLI", () => {
         "swapped",
         "definition-written",
         settled,
+        "terminal-installed",
       ]);
     },
   );

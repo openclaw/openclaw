@@ -106,21 +106,17 @@ export type ResearchResult = {
   };
 };
 
+const jobActions = ["status", "result", "resume", "cancel"] as const;
+const jobId = text(64);
+const idempotencyKey = text(128);
+
 export const researchToolSchema = Type.Union([
   Type.Object(
-    { action: Type.Literal("start"), idempotencyKey: text(128), request: researchRequestSchema },
+    { action: Type.Literal("start"), idempotencyKey, request: researchRequestSchema },
     { additionalProperties: false },
   ),
   Type.Object(
-    {
-      action: Type.Union([
-        Type.Literal("status"),
-        Type.Literal("result"),
-        Type.Literal("resume"),
-        Type.Literal("cancel"),
-      ]),
-      jobId: text(64),
-    },
+    { action: Type.Enum(jobActions, { type: "string" }), jobId },
     { additionalProperties: false },
   ),
   Type.Object({ action: Type.Literal("capabilities") }, { additionalProperties: false }),
@@ -131,5 +127,17 @@ export const researchToolDefinition = {
   label: "Deep Research",
   description:
     "Start, inspect, resume or cancel evidence-backed research. Portable uses the configured isolated model runtime (explicit OAuth-only uses direct completion) and configured web tools; Google uses an explicitly activated managed research service. Reuse the same idempotency key for a retried start. Results include honest gaps and route-specific evidence.",
-  parameters: researchToolSchema,
+  parameters: Type.Object(
+    {
+      action: Type.Enum(["start", ...jobActions, "capabilities"], {
+        type: "string",
+        description:
+          "For start, supply idempotencyKey and request. For capabilities, supply no other fields. For all other actions, supply jobId.",
+      }),
+      idempotencyKey: Type.Optional(idempotencyKey),
+      request: Type.Optional(researchRequestSchema),
+      jobId: Type.Optional(jobId),
+    },
+    { additionalProperties: false },
+  ),
 };

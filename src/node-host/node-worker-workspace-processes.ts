@@ -10,6 +10,7 @@ import {
   appendCapturedOutput,
   createCapturedOutputBuffers,
   finalizeCapturedOutput,
+  trackUtf8Output,
   type CapturedOutputBuffers,
 } from "../process/exec-output.js";
 import {
@@ -338,6 +339,7 @@ export class NodeWorkerWorkspaceProcesses {
               stream === "stdout"
                 ? NODE_WORKER_WORKSPACE_STDOUT_MAX_BYTES
                 : NODE_WORKER_WORKSPACE_STDERR_MAX_BYTES;
+            trackUtf8Output(output[stream], bytes);
             appendCapturedOutput(output[stream], bytes, limit, "tail");
             if (output[stream].truncatedBytes > 0) {
               this.supervisor.cancel(runId);

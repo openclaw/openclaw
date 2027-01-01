@@ -111,7 +111,9 @@ describe("iMessage plugin payload attachments", () => {
       );
       expect(factoryWarnings).toHaveLength(1);
       expect(factoryWarnings[0]?.[0]).toContain("createIMessageConversationBindingManagerV2");
-      expect(factoryWarnings[0]?.[0]).toContain("first January 2027 stable release");
+      expect(factoryWarnings[0]?.[0]).toContain(
+        "removal is pending until published plugins have migrated",
+      );
     } finally {
       bindings.stop();
     }
@@ -325,7 +327,16 @@ describe("iMessage plugin payload attachments", () => {
         expect(errors.mock.calls).toEqual([
           [expect.stringContaining("belongs to a different chat")],
         ]);
-        expect(nativeClient.request).not.toHaveBeenCalled();
+        expect(nativeClient.request.mock.calls).toEqual([
+          [
+            "send",
+            expect.objectContaining({
+              chat_id: 123,
+              text: "Part of my reply may be missing. Please ask again.",
+            }),
+            expect.any(Object),
+          ],
+        ]);
         return;
       }
       expect(errors.mock.calls).toEqual([]);

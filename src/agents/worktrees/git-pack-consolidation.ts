@@ -70,6 +70,7 @@ export async function writeConsolidatedPack(
   const objects = `${index}-objects`;
   let retainStaging = false;
   try {
+    // Mark the pack ourselves: index-pack --promisor also writes linked local objects to an unreported pack.
     const alias = `!failed() { result=$?; printf 'Git %s failed (exit %s)\\n' "$1" "$result" >&2; return "$result"; }
     f() {
       if command -v ionice >/dev/null 2>&1; then ionice -c 3 -p $$ >/dev/null 2>&1; fi
@@ -81,10 +82,11 @@ export async function writeConsolidatedPack(
       done
       awk 'NF == 0 { pack++; next } { print pack, $1, $2 }' "$2" > "$3" || return
       sort -S 32M -k1,1n -k2,2n -o "$3" "$3" && cut -d ' ' -f 3 "$3" > "$2" && rm "$3" || return
-      (GIT_ALLOC_LIMIT=67108864 git pack-objects --stdout --delta-base-offset --window=10 < "$2" && : > "$2" || failed pack-objects) |
-        git index-pack --stdin --threads=1 --no-rev-index --max-input-size=${bytes} -o "$3" "$1" >/dev/null || { failed 'staging index-pack'; return; }
+      pack=$( (GIT_ALLOC_LIMIT=67108864 git pack-objects --stdout --delta-base-offset --window=10 < "$2" && : > "$2" || failed pack-objects) |
+        git index-pack --stdin --threads=1 --no-rev-index --max-input-size=${bytes} -o "$3" "$1") || { failed 'staging index-pack'; return; }
       [ ! -s "$2" ] || return 1
-      git index-pack --stdin --threads=1${promisor ? " --promisor" : ""} < "$1" || failed 'publication index-pack'
+      ${promisor ? ': > "$4/pack-${pack#pack?}.promisor" || return' : ""}
+      git index-pack --stdin --threads=1 < "$1" || failed 'publication index-pack'
     }; f`;
     const result = await runBoundedPackGit(
       repoRoot,

@@ -156,10 +156,33 @@ registerOpenClawStateDatabaseAsyncResource({
   },
 });
 
+let storeDrainSignal: AbortSignal | undefined;
+
+export function deferSessionStoreIdleRetirementUntil(tail: Promise<void>): void {
+  const signal = getGatewayShutdownCleanupSignal();
+  if (!signal.aborted) {
+    return;
+  }
+  storeDrainSignal = signal;
+  const release = () => {
+    if (storeDrainSignal !== signal) {
+      return;
+    }
+    storeDrainSignal = undefined;
+    if (signal === getGatewayShutdownCleanupSignal()) {
+      armDatabaseWorkerIdleRetirement(sessionStoreLane);
+    }
+  };
+  void tail.then(release, release);
+}
+
 function retireIdleDatabaseWorkers(pressure = false, critical = false): void {
   for (const lane of databaseWorkerLanes) {
     if (
       lane.pending > 0 ||
+      (!pressure &&
+        lane === sessionStoreLane &&
+        storeDrainSignal === getGatewayShutdownCleanupSignal()) ||
       lane.rotation ||
       !lane.native ||
       (pressure && !isWorkerIdleForPressure(lane.idleSince, critical))

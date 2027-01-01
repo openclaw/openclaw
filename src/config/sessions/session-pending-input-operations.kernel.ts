@@ -29,6 +29,7 @@ import {
 } from "./session-accessor.sqlite-pending-inputs.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { readTranscriptMessageByScopedIdempotencyKey } from "./session-accessor.sqlite-transcript-identity.js";
+import { assertRecordingLeaf } from "./session-accessor.sqlite-transcript-parent.js";
 import {
   readSessionActorTransactionState,
   writableSessionActorMap,
@@ -49,6 +50,7 @@ import {
   parseSessionPendingInputMessage,
   projectSessionPendingInputCustody,
   restagePendingInputMessageJson,
+  withoutPolicy,
 } from "./session-pending-input-value.js";
 import type { SessionPendingInputCustodyRow } from "./session-pending-input.types.js";
 
@@ -121,7 +123,8 @@ export function mutatePendingInput(
         const actor = readSessionActorTransactionState(current, input);
         const needsBody =
           input.kind === "stage" ||
-          (input.kind === "finish" && input.legacyOwedOutput !== undefined);
+          (input.kind === "finish" &&
+            (input.disposition === "cancelled" || input.legacyOwedOutput !== undefined));
         let row: SessionPendingInputRow | SessionPendingInputCustodyRow | undefined;
         let bodyRow: SessionPendingInputRow | undefined;
         if (needsBody) {
@@ -130,8 +133,14 @@ export function mutatePendingInput(
         } else {
           row = readSessionPendingInputCustodyByKey(current, input, input.idempotencyKey);
         }
+        const replayGeneration =
+          input.kind === "finish" &&
+          input.disposition === "cancelled" &&
+          input.endCause === "user-stop"
+            ? input.replayGeneration
+            : undefined;
         const entry =
-          input.kind === "finish"
+          input.kind === "finish" && replayGeneration === undefined
             ? undefined
             : input.authorityAgentId
               ? readSessionEntryRow(current, input.sessionKey, "list")?.entry
@@ -144,7 +153,10 @@ export function mutatePendingInput(
           idempotencyKey: input.idempotencyKey,
           runId: input.runId,
           requestHash: input.requestHash,
-          lifecycleGeneration: input.lifecycleGeneration,
+          lifecycleGeneration:
+            replayGeneration !== undefined && row?.lifecycle_generation === replayGeneration
+              ? replayGeneration
+              : input.lifecycleGeneration,
         };
         const grant: PendingInputCustodyGrant = {
           kind: "pending-input-settlement-custody",
@@ -161,7 +173,7 @@ export function mutatePendingInput(
               }
             : {}),
         };
-        if (input.kind !== "finish") {
+        if (input.kind !== "finish" || replayGeneration !== undefined) {
           if (entry?.sessionId !== input.sessionId) {
             throw new SessionPendingInputCustodyError(
               "Pending input no longer owns the admitted session",
@@ -182,7 +194,7 @@ export function mutatePendingInput(
           row &&
           (row.run_id !== input.runId ||
             row.request_hash !== input.requestHash ||
-            row.lifecycle_generation !== input.lifecycleGeneration ||
+            row.lifecycle_generation !== receipt.lifecycleGeneration ||
             (input.kind === "finish" && row.input_id !== input.inputId))
         ) {
           throw new SessionPendingInputCustodyError(
@@ -194,6 +206,9 @@ export function mutatePendingInput(
         }
         withoutSqliteDatabaseWriteScope(current.db, () => admit("transaction", grant));
         if (input.kind === "stage") {
+          if (!row && input.recordingLeaf !== undefined) {
+            assertRecordingLeaf(current, input.sessionId, input.recordingLeaf);
+          }
           ensureSessionPendingInputsSchema(current.db);
           if (input.trackCompletion && !tableExists(current.db, SESSION_INPUT_COMPLETIONS_TABLE)) {
             ensureSessionInputCompletionsSchema(current.db);
@@ -296,6 +311,7 @@ export function mutatePendingInput(
             state: input.disposition,
             end_cause: input.endCause,
             origin_source_json: null,
+            ...(bodyRow && { message_json: withoutPolicy(bodyRow.message_json) }),
           };
           const result = executeSqliteQuerySync(
             current.db,

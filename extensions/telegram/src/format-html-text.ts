@@ -47,14 +47,20 @@ export function wrapFileReferencesInHtml(html: string): string {
       };
     }
     const { standalone, orphanedTld } = fileReferencePatterns;
-    const wrapped = text.replace(standalone, (match, prefix: string, filename: string) => {
-      if (filename.startsWith("//") || /https?:\/\/$/i.test(prefix)) {
-        return match;
-      }
-      return `${prefix}<code>${escapeTelegramHtml(filename)}</code>`;
-    });
-    return wrapped.replace(orphanedTld, (match, prefix: string, tld: string) =>
-      prefix === ">" ? match : `${prefix}<code>${escapeTelegramHtml(tld)}</code>`,
-    );
+    const wrapOrphaned = (segment: string) =>
+      segment.replace(orphanedTld, (match, prefix: string, tld: string) =>
+        prefix === ">" ? match : `${prefix}<code>${escapeTelegramHtml(tld)}</code>`,
+      );
+    let result = "";
+    let cursor = 0;
+    for (const match of text.matchAll(standalone)) {
+      const [full, prefix = "", filename = ""] = match;
+      result += wrapOrphaned(text.slice(cursor, match.index));
+      result += filename.startsWith("//")
+        ? full
+        : `${prefix}<code>${escapeTelegramHtml(filename)}</code>`;
+      cursor = match.index + full.length;
+    }
+    return result + wrapOrphaned(text.slice(cursor));
   });
 }
