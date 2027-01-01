@@ -73,18 +73,13 @@ self.addEventListener("message", (event) => {
 
 const OFFLINE_SHELL_URL = new URL(`${SCOPE_PATH}__offline_shell__`, SCOPE_URL).href;
 
-function permitsHttpStorage(response) {
-  return (
-    !response.redirected &&
-    !/(?:^|,)\s*no-store(?:\s|,|=|$)/i.test(response.headers.get("Cache-Control") || "")
-  );
-}
-
 function cacheableResponse(response) {
   return (
     response.ok &&
-    permitsHttpStorage(response) &&
-    !/(?:^|,)\s*private(?:\s|,|=|$)/i.test(response.headers.get("Cache-Control") || "") &&
+    !response.redirected &&
+    !/(?:^|,)\s*(?:no-store|private)(?:\s|,|=|$)/i.test(
+      response.headers.get("Cache-Control") || "",
+    ) &&
     !/(?:^|,)\s*(?:cookie|authorization|x-openclaw-gateway-authorization)\s*(?:,|$)/i.test(
       response.headers.get("Vary") || "",
     ) &&
@@ -200,31 +195,6 @@ async function reuseOfflineAsset(cache, asset, previous) {
 }
 
 const failedAssetFetches = new WeakSet();
-const missingBundles = new Set();
-
-function updateMissingBundle(path, response) {
-  if (response.status !== 404 && !missingBundles.has(path)) {
-    return;
-  }
-  // A URL alone can't identify a missing variant. After a repair, let the browser
-  // match Vary itself so a reload doesn't bypass a usable private copy.
-  const vary = (response.headers.get("Vary") || "")
-    .toLowerCase()
-    .split(",")
-    .map((field) => field.trim())
-    .filter(Boolean);
-  if (!permitsHttpStorage(response) || vary.includes("*")) {
-    return;
-  }
-  if (response.status === 200) {
-    missingBundles.delete(path);
-  } else if (response.status === 404 && vary.every((field) => field === "accept-encoding")) {
-    const matches = (asset) => asset.path === path;
-    if (OFFLINE_BOOT?.assets.some(matches) || OFFLINE_BOOT?.deferredAssets.some(matches)) {
-      missingBundles.add(path);
-    }
-  }
-}
 
 async function cacheOfflineAsset(cache, asset, signal, previous) {
   try {
@@ -250,9 +220,6 @@ async function cacheOfflineAsset(cache, asset, signal, previous) {
       return false;
     }
     failedAssetFetches.delete(asset);
-    if (response.ok) {
-      updateMissingBundle(asset.path, response);
-    }
     if (!cacheableResponse(response) || signal.aborted) {
       return false;
     }
@@ -472,27 +439,47 @@ async function isRecoveryWindow(clientId) {
   return false;
 }
 
+function reusableBundleMiss(response, path) {
+  if (response.status !== 404 || response.redirected || response.headers.has("WWW-Authenticate")) {
+    return false;
+  }
+  const control = response.headers.get("Cache-Control") || "";
+  const vary = response.headers.get("Vary") || "";
+  if (
+    /(?:^|,)\s*(?:no-cache|no-store)(?:\s|,|=|$)/i.test(control) ||
+    /(?:^|,)\s*max-age\s*=\s*"?0+"?\s*(?:,|$)/i.test(control) ||
+    /(?:^|,)\s*(?:\*|cookie|authorization|x-openclaw-gateway-authorization)\s*(?:,|$)/i.test(vary)
+  ) {
+    return false;
+  }
+  const matches = (asset) => asset.path === path;
+  return OFFLINE_BOOT.assets.some(matches) || OFFLINE_BOOT.deferredAssets.some(matches);
+}
+
 async function fetchControlUiRequest(event, cacheable, bundlePath) {
   const { request, clientId } = event;
   try {
-    // A recovery navigation can still hit an HTTP-cached 404 after the file is back.
+    // A different tab can repair the private HTTP copy during the client lookup,
+    // even with a hard reload that bypasses this worker.
     const recovering =
+      OFFLINE_BOOT &&
       bundlePath &&
       request.cache === "default" &&
-      missingBundles.has(bundlePath) &&
       clientId &&
       (await isRecoveryWindow(clientId));
-    // Another tab can repair the HTTP copy while clients.get() is pending.
-    const response =
-      recovering && missingBundles.has(bundlePath)
-        ? await fetch(request, {
-            cache: "reload",
-            referrer: request.referrer,
-            referrerPolicy: request.referrerPolicy,
-          })
-        : await fetch(request);
-    if (bundlePath) {
-      updateMissingBundle(bundlePath, response);
+    let response = await fetch(request);
+    if (recovering && reusableBundleMiss(response, bundlePath)) {
+      const refreshed = await fetch(request, {
+        cache: "reload",
+        referrer: request.referrer,
+        referrerPolicy: request.referrerPolicy,
+      }).catch(() => null);
+      if (!refreshed) {
+        await reportControlUiHttpFailure(event);
+        return response;
+      }
+      void response.body?.cancel().catch(() => {});
+      response = refreshed;
     }
     if (response.status === 401) {
       await reportControlUiHttpFailure(event);
@@ -534,12 +521,13 @@ async function matchControlUiAsset(request, currentVersion) {
   return undefined;
 }
 
-const CONDITIONAL_HEADERS = [
+const PARTIAL_OR_CONDITIONAL_HEADERS = [
   "If-Modified-Since",
   "If-None-Match",
   "If-Unmodified-Since",
   "If-Match",
   "If-Range",
+  "Range",
 ];
 
 function isVersionedPublicAsset(url, pathname) {
@@ -674,8 +662,7 @@ self.addEventListener("fetch", (event) => {
     !event.request.headers.has("Authorization") &&
     !event.request.headers.has("X-OpenClaw-Gateway-Authorization") &&
     event.request.cache !== "no-store" &&
-    // Chromium exposes conditional GETs as no-cache even when their responses don't replace the HTTP copy.
-    !CONDITIONAL_HEADERS.some((header) => event.request.headers.has(header));
+    !PARTIAL_OR_CONDITIONAL_HEADERS.some((header) => event.request.headers.has(header));
 
   respondToControlUiRequest(event, async () => {
     const cacheable = permitsCache && (hashedAsset || isVersionedPublicAsset(url, pathname));
