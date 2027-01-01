@@ -6715,6 +6715,7 @@ class ChatComposerLayoutTest {
     composeRule.runOnIdle { assertTrue(model.handleShareLaunchIntent(shared)) }
     composeRule.waitUntil { composeRule.onAllNodesWithText("To ", substring = true).fetchSemanticsNodes().isNotEmpty() }
     composeRule.onNodeWithText("To ", substring = true).assertIsDisplayed()
+    composeRule.onNodeWithText("Skipped 1 file · Unsupported file type").assertIsDisplayed()
     editor.assertIsDisplayed().assertTextEquals("Draft during retry\n\nShared line").performTextReplacement("Draft during retry")
     composeRule.runOnUiThread { model.disconnect() }
     composeRule.waitUntil { composeRule.runOnIdle { !model.chatHealthOk.value } }

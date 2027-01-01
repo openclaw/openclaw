@@ -8,17 +8,29 @@ import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawStatus
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.statusColors
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -78,6 +90,8 @@ private fun skippedAttachmentLine(
     SkippedAttachmentReason.AccessEnded -> nativeString("Skipped \$files · Access ended. Share again.", files)
   }
 
+private fun unreadableAttachmentsText(count: Int): String = if (count == 1) nativeString("Couldn’t read the file") else nativeString("Couldn’t read \$count files", count)
+
 @Composable
 internal fun ChatShareNotices(
   skipped: List<SkippedAttachment>,
@@ -96,7 +110,7 @@ internal fun ChatShareNotices(
       ClawStatusStrip(nativeString("Preparing attachments"), strip)
     } else if (unreadable.isNotEmpty()) {
       ClawStatusStrip(
-        text = if (unreadable.size == 1) nativeString("Couldn’t read the file") else nativeString("Couldn’t read \$count files", unreadable.size),
+        text = unreadableAttachmentsText(unreadable.size),
         modifier = strip,
         icon = ImageVector.vectorResource(R.drawable.ic_symbol_error_outline),
         status = ClawStatus.Danger,
@@ -120,11 +134,50 @@ internal fun ChatShareNotices(
 internal fun ChatShareDestination(
   agentName: String?,
   chatTitle: String,
+  skipped: List<SkippedAttachment>,
+  attachments: List<PendingAttachment>,
+  onOpenDetails: (() -> Unit)?,
 ) {
-  Text(
-    text = if (agentName == null) nativeString("To \$chat", chatTitle) else nativeString("To \$agent · \$chat", agentName, chatTitle),
-    modifier = Modifier.fillMaxWidth().padding(start = 18.dp, top = 4.dp, end = 18.dp, bottom = 2.dp),
-    style = ClawTheme.type.label,
-    color = ClawTheme.colors.textMuted,
-  )
+  val destination = if (agentName == null) nativeString("To \$chat", chatTitle) else nativeString("To \$agent · \$chat", agentName, chatTitle)
+  val unreadable = attachments.count { it.preparation == AttachmentPreparation.Failed }
+  val notice =
+    buildList {
+      if (unreadable > 0) add(unreadableAttachmentsText(unreadable))
+      addAll(skippedAttachmentLines(skipped))
+    }.joinToString(" · ")
+  val padding = Modifier.fillMaxWidth().padding(start = 18.dp, top = 4.dp, end = 18.dp, bottom = 2.dp)
+  if (onOpenDetails == null || notice.isEmpty()) {
+    Text(destination, padding, style = ClawTheme.type.label, color = ClawTheme.colors.textMuted)
+    return
+  }
+  BoxWithConstraints(padding) {
+    val destinationWidth = maxWidth * 0.4f
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+      Text(
+        text = destination,
+        modifier = Modifier.widthIn(max = destinationWidth),
+        style = ClawTheme.type.label,
+        color = ClawTheme.colors.textMuted,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+      Row(
+        modifier =
+          Modifier
+            .weight(1f)
+            .clickable(onClickLabel = nativeString("Details"), onClick = onOpenDetails)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Icon(
+          ImageVector.vectorResource(if (unreadable > 0) R.drawable.ic_symbol_error_outline else R.drawable.ic_symbol_info),
+          contentDescription = null,
+          modifier = Modifier.size(16.dp),
+          tint = if (unreadable > 0) ClawTheme.colors.statusColors(ClawStatus.Danger, neutral = ClawTheme.colors.text).first else ClawTheme.colors.text,
+        )
+        Text(notice, style = ClawTheme.type.label, color = ClawTheme.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+      }
+    }
+  }
 }

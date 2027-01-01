@@ -1017,6 +1017,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatShareReview.kt","kind":"ui-call","surface":"android","id":"native.android.c75fa2fea11f713f","source":"1 file"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatShareReview.kt","kind":"ui-call","surface":"android","id":"native.android.e0743b157dc9f705","source":"Couldn’t read $count files"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatShareReview.kt","kind":"ui-call","surface":"android","id":"native.android.3f431c6560418bad","source":"Couldn’t read the file"},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatShareReview.kt","kind":"ui-call","surface":"android","id":"native.android.aed9932f49d4b00a","source":"Details"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatShareReview.kt","kind":"ui-call","surface":"android","id":"native.android.185cbd9020bae3ac","source":"Dismiss"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatShareReview.kt","kind":"ui-call","surface":"android","id":"native.android.6fe51d2b42fbbe16","source":"Preparing attachments"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatShareReview.kt","kind":"ui-call","surface":"android","id":"native.android.87b0e8649b3a231f","source":"Skipped $files · Access ended. Share again."},

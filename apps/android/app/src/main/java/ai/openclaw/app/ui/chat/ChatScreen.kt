@@ -1067,7 +1067,12 @@ internal fun ChatScreen(
           )
         }
       },
-      shareDestination = shareReview?.let { { ChatShareDestination(viewModel.chatComposerAgentName(composerOwner), activeSessionTitle) } },
+      shareDestination =
+        shareReview?.let { review ->
+          { onOpenDetails ->
+            ChatShareDestination(viewModel.chatComposerAgentName(composerOwner), activeSessionTitle, review.skipped, attachments, onOpenDetails)
+          }
+        },
       voiceNoteState = voiceNoteState,
       voiceNoteElapsedMs = voiceNoteElapsedMs,
       voiceNoteLevel = voiceNoteLevel,
