@@ -630,10 +630,9 @@ test(
       await expect
         .poll(() => Promise.all(joins.map((task) => get(task.id))), { timeout: 3000 })
         .toMatchObject(
-          joins.map((task) => ({
-            id: task.id,
-            ...(mode === "command-exit-yield" ? failed : completed),
-          })),
+          joins.map((task) =>
+            Object.assign({ id: task.id }, mode === "command-exit-yield" ? failed : completed),
+          ),
         );
       if (mode !== "command-exit-yield") {
         expect(gateway.logs()).not.toContain("no url configured for outbound A2A");
